@@ -1,0 +1,24 @@
+# DZ23
+
+> Plataforma empresarial brasileira para CRM, atendimento por WhatsApp, PDV,
+> financeiro, automações e IA Sofia. Operada por LEANDRO MARCOS PRADO LTDA,
+> CNPJ 64.339.333/0001-22, Águas Lindas de Goiás — GO.
+
+## Páginas públicas
+
+- [Página inicial](https://www.dz23.com.br/): visão geral, recursos, segmentos e planos.
+- [Dúvidas frequentes](https://www.dz23.com.br/#duvidas): respostas curtas sobre instalação, teste grátis, isolamento de dados e aprovação de ações da IA. Também publicadas como FAQPage em JSON-LD na página inicial.
+- [Termos de uso](https://www.dz23.com.br/termos): condições de uso da plataforma.
+- [Política de privacidade](https://www.dz23.com.br/privacidade): privacidade, segurança e LGPD.
+- [Excluir conta](https://www.dz23.com.br/excluir-conta): como pedir exclusão de conta e dados, e o que acontece depois.
+
+## Contato oficial
+
+- [WhatsApp](https://wa.me/5561981003000) — +55 61 98100-3000
+- [E-mail](mailto:contato@dz23.com.br)
+
+## O que não indexar
+
+As áreas autenticadas, dados de clientes e APIs privadas não devem ser
+indexados. A aplicação fica em app.dz23.com.br, que publica o próprio
+robots.txt bloqueando todo o rastreamento.

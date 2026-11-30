@@ -1,0 +1,289 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const getStatus = vi.fn();
+const getChannelPreference = vi.fn();
+const setChannelPreference = vi.fn();
+const activateEvolutionSofia = vi.fn();
+const activateMetaSofia = vi.fn();
+const setPreferredChannel = vi.fn();
+const connectEvolution = vi.fn();
+const deleteMetaConnection = vi.fn();
+const deleteEvolutionInstance = vi.fn();
+
+vi.mock("@/config/runtime", () => ({
+  runtime: { USE_REST_API: true },
+}));
+
+vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+
+vi.mock("@/stores/whatsappStore", () => ({
+  useWhatsappStore: () => ({
+    status: "disconnected",
+    number: null,
+    lastSync: null,
+    mode: "human",
+    queue: [],
+    quickReplies: [],
+    setMode: vi.fn(),
+    disconnect: vi.fn(),
+    sync: vi.fn(),
+    addAgent: vi.fn(),
+    removeAgent: vi.fn(),
+    addQuickReply: vi.fn(),
+    removeQuickReply: vi.fn(),
+  }),
+}));
+
+vi.mock("@/stores/whatsappChannelPreferenceStore", () => ({
+  useWhatsAppChannelPreferenceStore: () => ({
+    provider: null,
+    setPreferredChannel,
+  }),
+}));
+
+vi.mock("@/services/whatsapp-runtime-api-client", () => ({
+  WhatsAppRuntimeApiClient: {
+    getStatus: (...args: unknown[]) => getStatus(...args),
+    getChannelPreference: (...args: unknown[]) => getChannelPreference(...args),
+    setChannelPreference: (...args: unknown[]) => setChannelPreference(...args),
+    activateEvolutionSofia: (...args: unknown[]) => activateEvolutionSofia(...args),
+    activateMetaSofia: (...args: unknown[]) => activateMetaSofia(...args),
+    getEvolutionConnectionState: vi.fn(),
+    connectEvolution: (...args: unknown[]) => connectEvolution(...args),
+    disconnectEvolution: vi.fn(),
+    deleteMetaConnection: (...args: unknown[]) => deleteMetaConnection(...args),
+    deleteEvolutionInstance: (...args: unknown[]) => deleteEvolutionInstance(...args),
+  },
+}));
+
+vi.mock("@/services/whatsapp", () => ({ sendTestMessage: vi.fn() }));
+import { WhatsappPage } from "./WhatsappPage";
+
+function runtimeStatus(evolutionRouteActive = false) {
+  return {
+    management: { canManageInstance: true },
+    meta: {
+      status: "configured", configured: true, webhookUrl: "", callbackUrl: "", apiVersion: "v23.0",
+      outboundConfigured: true, signatureValidationConfigured: true, required: {}, optional: {},
+      phone: { checked: true, status: "CONNECTED", codeVerificationStatus: "VERIFIED" },
+    },
+    evolution: {
+      status: "configured", configured: true, webhookUrl: "", required: {}, optional: {},
+      instanceDefaultConfigured: true, connection: { state: "open", connected: true, checked: true, connectedPhoneNumber: "+595975805599" },
+    },
+    sofia: {
+      nativePipelineEnabled: true,
+      inboundCanReply: evolutionRouteActive,
+      routes: {
+        meta: { checked: true, active: true, companyScoped: true },
+        evolution: { checked: true, active: evolutionRouteActive, companyScoped: true },
+      },
+    },
+  };
+}
+
+describe("WhatsappPage backend-backed controls", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getStatus.mockResolvedValue(runtimeStatus(false));
+    getChannelPreference.mockResolvedValue({ provider: "meta_whatsapp", options: [
+      { provider: "meta_whatsapp", connected: true, label: "Meta WhatsApp Cloud API" },
+      { provider: "evolution", connected: true, label: "Evolution API" },
+    ] });
+    setChannelPreference.mockImplementation(async (provider: string) => ({ provider, options: [
+      { provider: "meta_whatsapp", connected: true, label: "Meta WhatsApp Cloud API" },
+      { provider: "evolution", connected: true, label: "Evolution API" },
+    ] }));
+    activateEvolutionSofia.mockResolvedValue({ instanceName: "company-instance", active: true });
+    activateMetaSofia.mockResolvedValue({ phoneNumberId: "phone-company", active: true });
+    connectEvolution.mockResolvedValue({ state: "connecting", qrCode: "data:image/png;base64,qr" });
+    deleteMetaConnection.mockResolvedValue(undefined);
+    deleteEvolutionInstance.mockResolvedValue(undefined);
+  });
+
+  it("shows the real Evolution destination number returned by the provider", async () => {
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByText(/linha pareada \+595975805599/i)).toBeVisible();
+  });
+
+  it("keeps channel setup here and sends the operator to the unified Atendimento inbox", async () => {
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("link", { name: "Abrir Atendimento" })).toHaveAttribute(
+      "href",
+      "/dashboard/mensagens",
+    );
+    expect(screen.queryByText("Conversas carregadas")).not.toBeInTheDocument();
+  });
+
+  it("persists the selected sending channel before changing the visible state", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    await waitFor(() => expect(getChannelPreference).toHaveBeenCalled());
+    const evolution = screen.getByRole("radio", { name: /Evolution API \(QR Code\)/ });
+    await user.click(evolution);
+
+    await waitFor(() => expect(setChannelPreference).toHaveBeenCalledWith("evolution"));
+    expect(setPreferredChannel).toHaveBeenLastCalledWith({
+      provider: "evolution",
+      connectionId: "backend-evolution-default",
+    });
+  });
+
+  it("keeps the Evolution connection action visible when Meta is already connected", async () => {
+    const user = userEvent.setup();
+    const status = runtimeStatus(false);
+    status.evolution.connection = {
+      state: "close",
+      connected: false,
+      checked: true,
+      connectedPhoneNumber: "+595975805599",
+    };
+    getStatus.mockResolvedValue(status);
+
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    const connect = await screen.findByRole("button", { name: "Conectar e gerar QR Code" });
+    expect(screen.getAllByText("Evolution API (QR Code)").length).toBeGreaterThan(0);
+    await user.click(connect);
+
+    await waitFor(() => expect(connectEvolution).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("heading", { name: "Escaneie o QR Code" })).toBeVisible();
+    expect(screen.getByRole("img", { name: /QR Code de conexão do WhatsApp/ })).toBeVisible();
+  });
+
+  it("lets an administrator replace the connected Evolution instance and opens a fresh QR Code", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    await user.click(await screen.findByRole("button", { name: "Trocar WhatsApp" }));
+    expect(screen.getByRole("heading", { name: "Trocar o WhatsApp da Evolution?" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Remover e gerar novo QR Code" }));
+
+    await waitFor(() => expect(deleteEvolutionInstance).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(connectEvolution).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("heading", { name: "Escaneie o QR Code" })).toBeVisible();
+  });
+
+  it("activates Sofia through the real company endpoint instead of a local mode toggle", async () => {
+    const user = userEvent.setup();
+    getChannelPreference.mockResolvedValue({ provider: "evolution", options: [] });
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    const activate = await screen.findByRole("button", { name: "Ativar respostas da Sofia" });
+    await user.click(activate);
+
+    await waitFor(() => expect(activateEvolutionSofia).toHaveBeenCalledTimes(1));
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("radio", { name: "Sofia responde primeiro" })).not.toBeInTheDocument();
+  });
+
+  it("activates Sofia explicitly for the selected Meta company connection", async () => {
+    const user = userEvent.setup();
+    getChannelPreference.mockResolvedValue({ provider: "meta_whatsapp", options: [
+      { provider: "meta_whatsapp", connected: true, label: "Meta WhatsApp Cloud API" },
+    ] });
+    getStatus.mockResolvedValue(runtimeStatus(false));
+    const status = runtimeStatus(false);
+    status.sofia.routes.meta.active = false;
+    status.sofia.inboundCanReply = false;
+    getStatus.mockResolvedValue(status);
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    const activate = await screen.findByRole("button", { name: "Ativar respostas da Sofia" });
+    await user.click(activate);
+
+    await waitFor(() => expect(activateMetaSofia).toHaveBeenCalledTimes(1));
+    expect(activateEvolutionSofia).not.toHaveBeenCalled();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets an administrator edit, select and safely delete the official Meta connection", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("button", { name: "Selecionado" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Editar" })).toHaveAttribute(
+      "href",
+      "/dashboard/configuracoes/integracoes/meta_whatsapp",
+    );
+    await user.click(screen.getByRole("button", { name: "Excluir" }));
+    expect(screen.getByRole("heading", { name: "Excluir conexão do WhatsApp oficial?" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Excluir conexão" }));
+
+    await waitFor(() => expect(deleteMetaConnection).toHaveBeenCalledTimes(1));
+    expect(getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not expose Meta as a selectable channel when the server does not list it", async () => {
+    const status = runtimeStatus(false);
+    status.meta.outboundConfigured = false;
+    status.meta.phone.codeVerificationStatus = "EXPIRED";
+    getStatus.mockResolvedValue(status);
+    getChannelPreference.mockResolvedValue({ provider: null, options: [
+      { provider: "evolution", connected: false, label: "Evolution API", reasonCode: "EVOLUTION_NOT_CONNECTED" },
+    ] });
+
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("button", { name: "Conectar por QR Code" })).toBeVisible();
+    expect(screen.queryByRole("radio", { name: /WhatsApp oficial \(Meta\)/ })).not.toBeInTheDocument();
+  });
+
+  it("offers each connection path with an honest label when no number is connected (F0-B6)", async () => {
+    const status = runtimeStatus(false);
+    status.meta.outboundConfigured = false;
+    getStatus.mockResolvedValue(status);
+    getChannelPreference.mockResolvedValue({ provider: null, options: [
+      { provider: "evolution", connected: false, label: "Evolution API", reasonCode: "EVOLUTION_NOT_CONNECTED" },
+    ] });
+
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("button", { name: "Conectar por QR Code" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Usar um número oficial da Meta" })).toHaveAttribute("href", "/dashboard/configuracoes/integracoes/meta_whatsapp");
+    expect(screen.queryByText("Ver as duas formas de conexão")).not.toBeInTheDocument();
+  });
+
+  it("does not advertise Meta as connected when the server exposes no selectable Meta channel", async () => {
+    const status = runtimeStatus(false);
+    status.evolution.connection = {
+      state: "close",
+      connected: false,
+      checked: true,
+      connectedPhoneNumber: "+595975805599",
+    };
+    getStatus.mockResolvedValue(status);
+    getChannelPreference.mockResolvedValue({ provider: null, options: [
+      { provider: "evolution", connected: false, label: "Evolution API", reasonCode: "EVOLUTION_NOT_CONNECTED" },
+    ] });
+
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("button", { name: "Conectar por QR Code" })).toBeVisible();
+    expect(screen.getAllByText("WhatsApp não conectado").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Número ativo")).not.toBeInTheDocument();
+  });
+
+  it("keeps a connected Meta number selectable when only its one-time registration code expired", async () => {
+    const status = runtimeStatus(false);
+    status.meta.phone.codeVerificationStatus = "EXPIRED";
+    getStatus.mockResolvedValue(status);
+    getChannelPreference.mockResolvedValue({ provider: "meta_whatsapp", options: [
+      { provider: "meta_whatsapp", connected: true, label: "Meta WhatsApp Cloud API" },
+      { provider: "evolution", connected: false, label: "Evolution API", reasonCode: "EVOLUTION_NOT_CONNECTED" },
+    ] });
+
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+
+    expect(await screen.findByRole("button", { name: "Selecionado" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /WhatsApp oficial \(Meta\)/ })).toBeEnabled();
+    expect(screen.getByText(/codigo de registro expirado \(envio conectado\)/i)).toBeVisible();
+    expect(screen.getAllByText("WhatsApp oficial (Meta)").length).toBeGreaterThan(0);
+  });
+});

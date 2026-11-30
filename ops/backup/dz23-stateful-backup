@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+umask 077
+
+backup_root="${DZ23_STATEFUL_BACKUP_ROOT:-/home/ubuntu/dz23-stateful-backups}"
+retention_days="${DZ23_STATEFUL_BACKUP_RETENTION_DAYS:-0}"
+lock_file="${DZ23_STATEFUL_BACKUP_LOCK_FILE:-/run/lock/dz23-stateful-backup.lock}"
+minio_container="${MINIO_CONTAINER:?MINIO_CONTAINER is required}"
+qdrant_container="${QDRANT_CONTAINER:?QDRANT_CONTAINER is required}"
+qdrant_snapshot_root="${QDRANT_SNAPSHOT_ROOT:-/opt/dz23/qdrant/snapshots}"
+curl_image="${QDRANT_CURL_IMAGE:-curlimages/curl:8.16.0@sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6}"
+coolify_root="${COOLIFY_ROOT:-/data/coolify}"
+dz23_redis_container="${DZ23_REDIS_CONTAINER:?DZ23_REDIS_CONTAINER is required}"
+coolify_redis_container="${COOLIFY_REDIS_CONTAINER:?COOLIFY_REDIS_CONTAINER is required}"
+evolution_redis_container="${EVOLUTION_REDIS_CONTAINER:?EVOLUTION_REDIS_CONTAINER is required}"
+
+if ! [[ "$retention_days" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+  echo "DZ23_STATEFUL_BACKUP_RETENTION_DAYS must be 0 (disabled) or an integer from 1 to 9999." >&2
+  exit 2
+fi
+
+for container in "$minio_container" "$qdrant_container" "$dz23_redis_container" \
+  "$coolify_redis_container" "$evolution_redis_container"; do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)" != "true" ]]; then
+    echo "Required stateful service container is not running: $container" >&2
+    exit 3
+  fi
+done
+
+for tool in docker find flock gzip install jq mv sha256sum sort tar xargs; do
+  command -v "$tool" >/dev/null || { echo "Required tool is missing: $tool" >&2; exit 3; }
+done
+
+install -d -m 0700 "$backup_root"
+install -d -m 0755 "$(dirname "$lock_file")"
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "Another DZ23 stateful backup is already running." >&2
+  exit 4
+fi
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+partial="$backup_root/.partial-$stamp"
+destination="$backup_root/$stamp"
+
+cleanup() {
+  if [[ "$partial" == "$backup_root"/.partial-20??????T??????Z && -d "$partial" ]]; then
+    rm -rf -- "$partial"
+  fi
+}
+trap cleanup EXIT
+
+install -d -m 0700 "$partial/minio" "$partial/qdrant" "$partial/redis"
+
+for required_path in applications services databases ssh source/.env; do
+  if [[ ! -e "$coolify_root/$required_path" ]]; then
+    echo "Required Coolify recovery path was not found: $required_path" >&2
+    exit 5
+  fi
+done
+
+coolify_config_files="$(find \
+  "$coolify_root/applications" "$coolify_root/services" "$coolify_root/databases" \
+  "$coolify_root/ssh" "$coolify_root/source/.env" -xdev -type f | wc -l)"
+if ! [[ "$coolify_config_files" =~ ^[1-9][0-9]*$ ]]; then
+  echo "A required recovery scope did not contain files." >&2
+  exit 5
+fi
+
+tar --exclude='ssh/mux/*' -czf "$partial/coolify-config.tar.gz" -C "$coolify_root" \
+  applications services databases ssh source/.env
+gzip -t "$partial/coolify-config.tar.gz"
+
+backup_redis() {
+  local label="$1"
+  local container="$2"
+  local save_result
+  local save_state
+  local attempts=0
+
+  save_result="$(docker exec "$container" sh -ceu '
+    export REDISCLI_AUTH="${REDIS_PASSWORD:-}"
+    redis-cli --raw BGSAVE 2>/dev/null || true
+  ')"
+  case "$save_result" in
+    "Background saving started"|"Background saving scheduled"|*"already in progress"*) ;;
+    *) echo "Redis BGSAVE did not start for $label." >&2; exit 5 ;;
+  esac
+
+  while [[ "$attempts" -lt 60 ]]; do
+    save_state="$(docker exec "$container" sh -ceu '
+      export REDISCLI_AUTH="${REDIS_PASSWORD:-}"
+      redis-cli --raw INFO persistence 2>/dev/null \
+        | sed -n "s/^rdb_bgsave_in_progress://p;s/^rdb_last_bgsave_status://p" \
+        | tr -d "\r"
+    ')"
+    if [[ "$save_state" == $'0\nok' ]]; then
+      break
+    fi
+    attempts=$((attempts + 1))
+    sleep 1
+  done
+  if [[ "$save_state" != $'0\nok' ]]; then
+    echo "Redis BGSAVE did not complete successfully for $label." >&2
+    exit 5
+  fi
+
+  docker cp "$container:/data/dump.rdb" "$partial/redis/$label.rdb" >/dev/null
+  redis_image="$(docker inspect -f '{{.Config.Image}}' "$container")"
+  docker run --rm -v "$partial/redis:/backup:ro" --entrypoint redis-check-rdb \
+    "$redis_image" "/backup/$label.rdb" >/dev/null
+  docker exec "$container" sh -ceu '
+    export REDISCLI_AUTH="${REDIS_PASSWORD:-}"
+    redis-cli --raw DBSIZE 2>/dev/null
+  '
+}
+
+dz23_redis_keys="$(backup_redis dz23 "$dz23_redis_container")"
+coolify_redis_keys="$(backup_redis coolify "$coolify_redis_container")"
+evolution_redis_keys="$(backup_redis evolution "$evolution_redis_container")"
+for key_count in "$dz23_redis_keys" "$coolify_redis_keys" "$evolution_redis_keys"; do
+  if ! [[ "$key_count" =~ ^[0-9]+$ ]]; then
+    echo "A Redis key count was invalid." >&2
+    exit 5
+  fi
+done
+
+minio_image="$(docker inspect -f '{{.Config.Image}}' "$minio_container")"
+minio_user="$(docker exec "$minio_container" printenv MINIO_ROOT_USER)"
+minio_password="$(docker exec "$minio_container" printenv MINIO_ROOT_PASSWORD)"
+if [[ -z "$minio_user" || -z "$minio_password" ]]; then
+  echo "MinIO credentials are not available inside the service container." >&2
+  exit 5
+fi
+
+printf '%s\n%s\n' "$minio_user" "$minio_password" | docker run --rm -i \
+  --network "container:$minio_container" \
+  -v "$partial/minio:/backup" \
+  --entrypoint /bin/sh \
+  "$minio_image" -ceu '
+    read -r minio_user
+    read -r minio_password
+    mc alias set source http://127.0.0.1:9000 "$minio_user" "$minio_password" >/dev/null
+    mc mirror --overwrite --preserve source/dz23-storage /backup/dz23-storage >/dev/null
+    mc mirror --overwrite --preserve source/dz23-validation /backup/dz23-validation >/dev/null
+  '
+unset minio_user minio_password
+
+minio_storage_objects="$(find "$partial/minio/dz23-storage" -type f | wc -l)"
+minio_validation_objects="$(find "$partial/minio/dz23-validation" -type f | wc -l)"
+for object_count in "$minio_storage_objects" "$minio_validation_objects"; do
+  if ! [[ "$object_count" =~ ^[1-9][0-9]*$ ]]; then
+    echo "A required MinIO bucket did not produce any objects." >&2
+    exit 5
+  fi
+done
+
+qdrant_api_key="$(docker exec "$qdrant_container" sed -n 's/^[[:space:]]*api_key:[[:space:]]*//p' /qdrant/config/production.yaml | head -n 1 | tr -d "\"'")"
+if [[ -z "$qdrant_api_key" ]]; then
+  echo "Qdrant API key is missing from the mounted production configuration." >&2
+  exit 5
+fi
+
+qdrant_request() {
+  local method="$1"
+  local path="$2"
+  local body="${3:-}"
+
+  printf '%s\n%s\n' "$qdrant_api_key" "$body" | docker run --rm -i \
+    --network "container:$qdrant_container" \
+    --entrypoint /bin/sh \
+    "$curl_image" -ceu '
+      read -r api_key
+      IFS= read -r body || true
+      if [ -n "$body" ]; then
+        exec curl -fsS -X "$1" -H "api-key: $api_key" -H "Content-Type: application/json" \
+          --data-binary "$body" "http://127.0.0.1:6333$2"
+      fi
+      exec curl -fsS -X "$1" -H "api-key: $api_key" "http://127.0.0.1:6333$2"
+    ' sh "$method" "$path"
+}
+
+collections_json="$(qdrant_request GET /collections)"
+mapfile -t collections < <(jq -er '.result.collections | map(.name) | .[]' <<<"$collections_json")
+if [[ "${#collections[@]}" -lt 1 ]]; then
+  echo "Qdrant returned no collections to back up." >&2
+  exit 5
+fi
+
+for collection in "${collections[@]}"; do
+  if ! [[ "$collection" =~ ^[a-zA-Z0-9_-]{1,255}$ ]]; then
+    echo "Qdrant returned an unsafe collection name." >&2
+    exit 5
+  fi
+
+  snapshot_json="$(qdrant_request POST "/collections/$collection/snapshots")"
+  snapshot_name="$(jq -er '.result.name' <<<"$snapshot_json")"
+  expected_checksum="$(jq -er '.result.checksum' <<<"$snapshot_json")"
+  if ! [[ "$snapshot_name" =~ ^[a-zA-Z0-9_.-]{1,512}$ && "$expected_checksum" =~ ^[a-f0-9]{64}$ ]]; then
+    echo "Qdrant returned invalid snapshot metadata." >&2
+    exit 5
+  fi
+
+  snapshot_source="$qdrant_snapshot_root/$collection/$snapshot_name"
+  if [[ ! -f "$snapshot_source" ]]; then
+    echo "Qdrant snapshot was not found on the configured host path." >&2
+    exit 5
+  fi
+
+  install -d -m 0700 "$partial/qdrant/$collection"
+  install -m 0600 "$snapshot_source" "$partial/qdrant/$collection/$snapshot_name"
+  actual_checksum="$(sha256sum "$partial/qdrant/$collection/$snapshot_name" | cut -d' ' -f1)"
+  if [[ "$actual_checksum" != "$expected_checksum" ]]; then
+    echo "Qdrant snapshot checksum mismatch." >&2
+    exit 5
+  fi
+
+  qdrant_request DELETE "/collections/$collection/snapshots/$snapshot_name" >/dev/null
+done
+unset qdrant_api_key
+
+# Alguns clientes de copia preservam 0644 apesar do umask. Fechar permissoes
+# somente na arvore nova, antes de publicar o manifesto e o destino final.
+python3 - "$partial" "$backup_root" <<'PY_BACKUP_MODES'
+from pathlib import Path
+import os, re, stat, sys
+root, parent = Path(sys.argv[1]), Path(sys.argv[2])
+if (os.geteuid() != 0 or root.is_symlink() or parent.is_symlink()
+        or root.parent.resolve(strict=True) != parent.resolve(strict=True)
+        or not re.fullmatch(r'(?:\.partial-)?20[0-9]{6}T[0-9]{6}Z', root.name)):
+    raise SystemExit('Unsafe backup permission target.')
+entries = [root]
+for current, dirs, files, _ in os.fwalk(root, follow_symlinks=False):
+    entries.extend(Path(current) / name for name in dirs + files)
+# Validar a arvore inteira antes da primeira alteracao.
+for path in entries:
+    meta = path.lstat()
+    if (meta.st_uid != 0 or not (stat.S_ISREG(meta.st_mode) or stat.S_ISDIR(meta.st_mode))
+            or (stat.S_ISREG(meta.st_mode) and meta.st_nlink != 1)):
+        raise SystemExit('Unsafe backup inode; no permission changed.')
+for path in entries:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        meta = os.fstat(fd)
+        if meta.st_uid != 0 or not (stat.S_ISREG(meta.st_mode) or stat.S_ISDIR(meta.st_mode)):
+            raise SystemExit('Backup inode changed during permission update.')
+        if stat.S_ISREG(meta.st_mode) and meta.st_nlink != 1:
+            raise SystemExit('Backup hard link appeared during permission update.')
+        os.fchmod(fd, 0o700 if stat.S_ISDIR(meta.st_mode) else 0o600)
+    finally:
+        os.close(fd)
+PY_BACKUP_MODES
+
+cat > "$partial/README.txt" <<EOF
+DZ23 automated stateful service backup
+created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+minio_storage_objects=$minio_storage_objects
+minio_validation_objects=$minio_validation_objects
+qdrant_collections=${#collections[@]}
+coolify_config_files=$coolify_config_files
+dz23_redis_keys=$dz23_redis_keys
+coolify_redis_keys=$coolify_redis_keys
+evolution_redis_keys=$evolution_redis_keys
+minio_mode=logical object mirror through authenticated API
+qdrant_mode=native collection snapshots through authenticated API
+local_archive_mode=root-only compressed recovery archives
+restore_policy=isolated target only; never restore over production
+EOF
+
+(
+  cd "$partial"
+  find minio qdrant redis -type f -print0 | sort -z | xargs -0 sha256sum > PAYLOAD_SHA256SUMS
+  sha256sum coolify-config.tar.gz >> PAYLOAD_SHA256SUMS
+  [[ "$(wc -l < PAYLOAD_SHA256SUMS)" -ge 4 ]]
+  sha256sum -c PAYLOAD_SHA256SUMS >/dev/null
+  sha256sum README.txt PAYLOAD_SHA256SUMS > SHA256SUMS
+  sha256sum -c SHA256SUMS >/dev/null
+)
+
+mv -- "$partial" "$destination"
+trap - EXIT
+
+if (( retention_days > 0 )); then
+  find "$backup_root" -mindepth 1 -maxdepth 1 -type d \
+    -name '20??????T??????Z' -mtime "+$retention_days" -print0 \
+    | xargs -0r rm -rf --
+fi
+
+printf 'DZ23_STATEFUL_BACKUP=PASS\nBACKUP_DIR=%s\nMINIO_OBJECTS=%s\nQDRANT_COLLECTIONS=%s\nCOOLIFY_CONFIG_FILES=%s\nREDIS_RDB_FILES=3\n' \
+  "$destination" "$((minio_storage_objects + minio_validation_objects))" "${#collections[@]}" \
+  "$coolify_config_files"

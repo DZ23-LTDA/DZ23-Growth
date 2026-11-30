@@ -1,0 +1,137 @@
+import { SignJWT } from 'jose';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { buildTestApp } from './helpers/app.js';
+
+import type { JwtClaimsPayload } from '../api/src/security/index.js';
+import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
+
+const allowedUnitId = '22222222-2222-4222-8222-222222222222';
+const deniedUnitId = '33333333-3333-4333-8333-333333333333';
+const allowedEventId = '20000000-0000-4000-8000-000000000001';
+const legacyEventId = '20000000-0000-4000-8000-000000000002';
+const deniedEventId = '20000000-0000-4000-8000-000000000003';
+
+const records: Record<string, WorkspaceRecordData> = {
+  [allowedEventId]: event(allowedEventId, 'Allowed', allowedUnitId),
+  [legacyEventId]: event(legacyEventId, 'Legacy'),
+  [deniedEventId]: event(deniedEventId, 'Denied', deniedUnitId),
+};
+
+describe('/api/calendar business-unit authorization', () => {
+  const closeCallbacks: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    while (closeCallbacks.length) await closeCallbacks.pop()?.();
+  });
+
+  it('creates in an active unit, preserves legacy creation and denies another unit', async () => {
+    const context = await unitScopedApp();
+    vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
+    const create = vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedEventId, ...input.data }));
+    const headers = { authorization: `Bearer ${await managerToken()}` };
+
+    const allowed = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Allowed', allowedUnitId) });
+    const legacy = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Legacy') });
+    const denied = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Denied', deniedUnitId) });
+
+    expect(allowed.statusCode, allowed.body).toBe(200);
+    expect(legacy.statusCode, legacy.body).toBe(200);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error.code).toBe('AUTH_PERMISSION_DENIED');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0]?.[0].data.businessUnitId).toBe(allowedUnitId);
+  });
+
+  it('lists only legacy and active-unit events through the repository scope contract', async () => {
+    const context = await unitScopedApp();
+    const list = vi.spyOn(context.app.workspaceRecords, 'list').mockImplementation(async (input) => {
+      const visible = Object.values(records).filter((record) => !record.businessUnitId || input.businessUnitIds?.includes(String(record.businessUnitId)));
+      return { items: visible, page: input.page, pageSize: input.pageSize, total: visible.length };
+    });
+
+    const response = await context.app.inject({ method: 'GET', url: '/api/calendar', headers: { authorization: `Bearer ${await managerToken()}` } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([allowedEventId, legacyEventId]);
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [allowedUnitId] }));
+  });
+
+  it('enforces unit access and immutable assignment on read, update and delete', async () => {
+    const context = await unitScopedApp();
+    vi.spyOn(context.app.workspaceRecords, 'get').mockImplementation(async (input) => records[input.id]);
+    vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
+    const update = vi.spyOn(context.app.workspaceRecords, 'update').mockImplementation(async (input) => ({ ...records[input.id], ...input.data }));
+    const remove = vi.spyOn(context.app.workspaceRecords, 'delete').mockResolvedValue(true);
+    const headers = { authorization: `Bearer ${await managerToken()}` };
+
+    expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${allowedEventId}`, headers })).statusCode).toBe(200);
+    expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(200);
+    expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { title: 'Updated' } })).statusCode).toBe(200);
+    const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { businessUnitId: deniedUnitId } });
+    expect(reassigned.statusCode).toBe(409);
+    expect(reassigned.json().error.code).toBe('CALENDAR_BUSINESS_UNIT_IMMUTABLE');
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(200);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopes availability checks so inaccessible units cannot be inferred', async () => {
+    const context = await unitScopedApp();
+    const listAll = vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
+    vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedEventId, ...input.data }));
+
+    const response = await context.app.inject({ method: 'POST', url: '/api/calendar', headers: { authorization: `Bearer ${await managerToken()}` }, payload: eventPayload('Scoped availability', allowedUnitId) });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(listAll).toHaveBeenCalledWith(expect.objectContaining({ resource: 'calendar', businessUnitIds: [allowedUnitId] }));
+  });
+
+  it('registers explicit Route Policy for every calendar method', async () => {
+    const context = await unitScopedApp();
+    const policies = context.app.routePolicyRegistry.list().filter((item) => item.path.startsWith('/api/calendar'));
+    expect(policies.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
+      'DELETE /api/calendar/:id', 'GET /api/calendar', 'GET /api/calendar/:id',
+      'HEAD /api/calendar', 'HEAD /api/calendar/:id', 'PATCH /api/calendar/:id', 'POST /api/calendar',
+    ]);
+  });
+
+  async function unitScopedApp() {
+    const context = await buildTestApp({}, {
+      membershipFallbackData: {
+        tenantMemberships: [{ actorId: 'manager-1', tenantId: 'tenant_1', role: 'manager', status: 'active' }],
+        companyMemberships: [{ actorId: 'manager-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'manager', status: 'active' }],
+        businessUnitMemberships: [{ actorId: 'manager-1', tenantId: 'tenant_1', companyId: 'company-1', businessUnitId: allowedUnitId, status: 'ACTIVE' }],
+      },
+    });
+    closeCallbacks.push(context.close);
+    return context;
+  }
+});
+
+function event(id: string, title: string, businessUnitId?: string): WorkspaceRecordData {
+  return { id, ...eventPayload(title, businessUnitId) };
+}
+
+function eventPayload(title: string, businessUnitId?: string): WorkspaceRecordData {
+  return {
+    title,
+    startAt: '2026-09-08T14:00:00.000Z',
+    durationMin: 30,
+    professionalId: `professional-${title.toLowerCase()}`,
+    professional: `Professional ${title}`,
+    status: 'confirmado',
+    ...(businessUnitId ? { businessUnitId } : {}),
+  };
+}
+
+async function managerToken(): Promise<string> {
+  const now = Math.floor(Date.now() / 1_000);
+  return new SignJWT({
+    tenantId: 'tenant_1', role: 'manager', allowedRoles: ['manager'], allowedBusinessUnitIds: [allowedUnitId],
+    allowedCompanyIds: [{ tenantId: 'tenant_1', companyId: 'company-1' }],
+  } satisfies JwtClaimsPayload)
+    .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test')
+    .setSubject('manager-1').setIssuedAt(now).setExpirationTime(now + 3_600)
+    .sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+}

@@ -1,0 +1,75 @@
+import type { InboxChannel, InboxScope } from '../inbox/index.js';
+
+export type ChannelHealthState =
+  | 'never_configured'
+  | 'configured'
+  | 'disconnected'
+  | 'degraded'
+  | 'healthy';
+
+export type ChannelKind = InboxChannel;
+export type ChannelMessageKind = 'text' | 'audio' | 'image' | 'document';
+export type ChannelDeliveryStatus = 'accepted' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'uncertain';
+
+export type ChannelAddress = {
+  externalId: string;
+  displayName?: string;
+  email?: string;
+  phone?: string;
+};
+
+export type ChannelMedia = {
+  externalId?: string;
+  url?: string;
+  mimeType?: string;
+  fileName?: string;
+  sha256?: string;
+  sizeBytes?: number;
+};
+
+export type ChannelInboundMessage = {
+  providerMessageId: string;
+  providerConversationId?: string;
+  idempotencyKey: string;
+  sender: ChannelAddress;
+  kind: ChannelMessageKind;
+  body: string;
+  media?: ChannelMedia;
+  occurredAt: Date;
+};
+
+export type ChannelProviderHealth = {
+  state: ChannelHealthState;
+  reasonCode?: string;
+  lastSyncAt?: Date;
+  lastEventAt?: Date;
+  lastDeliveryAt?: Date;
+};
+
+export interface ChannelProvider {
+  readonly channel: ChannelKind;
+  health(scope: InboxScope): Promise<ChannelProviderHealth>;
+  send(input: {
+    scope: InboxScope;
+    recipient: ChannelAddress;
+    idempotencyKey: string;
+    kind: ChannelMessageKind;
+    body: string;
+    media?: ChannelMedia;
+  }): Promise<{ providerMessageId: string; status: ChannelDeliveryStatus }>;
+}
+
+export type OmnichannelIngestResult = {
+  duplicate: boolean;
+  contactId: string;
+  conversationId: string;
+  messageId: string;
+  outboxId?: string;
+};
+
+export class OmnichannelError extends Error {
+  constructor(readonly code: string, message: string, readonly statusCode: number) {
+    super(message);
+    this.name = 'OmnichannelError';
+  }
+}

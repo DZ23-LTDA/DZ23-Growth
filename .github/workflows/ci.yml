@@ -1,0 +1,373 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+    branches: [main]
+  # Permite rodar o CI a mao para um branch de PR.
+  #
+  # Sem isto, um branch de PR fica sem NENHUMA forma de verificar quando o
+  # `pull_request` nao cria run -- que e o que acontece nesta conta (medido em
+  # 4 runs). `gh workflow run` responde 422 sem este gatilho.
+  #
+  # Nao muda `runs-on` nem permissoes: o CodeQL continua em ubuntu-latest e os
+  # outros jobs como estao. Sao 4 linhas de gatilho e nada mais.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Install Chromium runtime for production prerender
+        run: npm exec -- playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run verify:production-bundle
+      - run: npm run performance:harness:test
+      - run: npm run test:coverage
+      - run: npm audit --omit=dev
+
+  playwright-responsive:
+    name: Playwright responsive onboarding contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Install Chromium runtime
+        run: npm exec -- playwright install --with-deps chromium
+      - name: Run deterministic desktop, mobile and tablet journeys
+        run: npm exec -- playwright test e2e/onboarding.spec.ts --project=chromium --project=mobile-chromium --project=tablet-chromium
+        env:
+          VITE_API_MODE: api
+          VITE_API_URL: http://127.0.0.1:8787
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: playwright-responsive-evidence
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: error
+          retention-days: 30
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm run typecheck
+        working-directory: backend
+      - run: npm run lint
+        working-directory: backend
+      - run: npm run build
+        working-directory: backend
+      # F0-C4b: as suítes *.integration.test.ts rodam só no job postgres-integration (com CI=true
+      # e sem URL de banco elas falham em vez de pular).
+      - run: npm run test:coverage -- --exclude "tests/**/*.integration.test.ts"
+        working-directory: backend
+      - run: npm run security:secrets
+        working-directory: backend
+      - run: npm run env:validate:examples
+        working-directory: backend
+      - run: npm run db:migration:validate
+        working-directory: backend
+      - name: Validate backend production dependency tree
+        run: npm ls --omit=dev --all
+        working-directory: backend
+      - name: Audit backend production dependencies
+        working-directory: backend
+        run: |
+          for attempt in 1 2 3; do
+            set +e
+            audit_output="$(npm audit --omit=dev 2>&1)"
+            audit_status=$?
+            set -e
+            printf '%s\n' "$audit_output"
+            if [ "$audit_status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eiq 'audit endpoint returned an error|npm warn audit (400|408|429|5[0-9]{2})|ECONNRESET|ETIMEDOUT' <<<"$audit_output"; then
+              exit "$audit_status"
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit "$audit_status"
+            fi
+            sleep "$((attempt * 10))"
+          done
+
+  postgres-integration:
+    name: PostgreSQL tenant integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: dz23_test
+          POSTGRES_USER: dz23_test
+          POSTGRES_PASSWORD: dz23_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dz23_test -d dz23_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm run build
+        working-directory: backend
+      - name: Bootstrap separated PostgreSQL roles
+        shell: bash
+        env:
+          PGPASSWORD: dz23_test_password
+        run: |
+          psql -h localhost -U dz23_test -d dz23_test -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE dz23_migrator LOGIN PASSWORD 'dz23_migrator_password' NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE dz23_app LOGIN PASSWORD 'dz23_app_password' NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE dz23_scheduler LOGIN PASSWORD 'dz23_scheduler_password' NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE dz23_rotation_verifier LOGIN PASSWORD 'dz23_rotation_verifier_password' NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE dz23_omnichannel_worker LOGIN PASSWORD 'dz23_omnichannel_worker_password' NOSUPERUSER NOBYPASSRLS NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION;
+          GRANT CONNECT ON DATABASE dz23_test TO dz23_migrator, dz23_app, dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
+          GRANT CREATE ON DATABASE dz23_test TO dz23_migrator;
+          GRANT USAGE, CREATE ON SCHEMA public TO dz23_migrator;
+          GRANT USAGE ON SCHEMA public TO dz23_app;
+          GRANT USAGE ON SCHEMA public TO dz23_rotation_verifier;
+          GRANT USAGE ON SCHEMA public TO dz23_omnichannel_worker;
+          ALTER DEFAULT PRIVILEGES FOR ROLE dz23_migrator IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dz23_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE dz23_migrator IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO dz23_app;
+          SQL
+          printf '%s\n' \
+            'localhost:5432:dz23_test:dz23_migrator:dz23_migrator_password' \
+            'localhost:5432:dz23_test:dz23_app:dz23_app_password' \
+            'localhost:5432:dz23_test:dz23_scheduler:dz23_scheduler_password' > /tmp/dz23_pgpass
+          printf '%s\n' 'localhost:5432:dz23_test:dz23_rotation_verifier:dz23_rotation_verifier_password' >> /tmp/dz23_pgpass
+          printf '%s\n' 'localhost:5432:dz23_test:dz23_omnichannel_worker:dz23_omnichannel_worker_password' >> /tmp/dz23_pgpass
+          chmod 600 /tmp/dz23_pgpass
+      - name: Apply migrations to PostgreSQL
+        run: npm run db:migration:run
+        working-directory: backend
+        env:
+          DATABASE_MIGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test
+          DATABASE_URL: postgresql://dz23_app@localhost:5432/dz23_test
+          DATABASE_SCHEDULER_URL: postgresql://dz23_scheduler@localhost:5432/dz23_test
+          ROTATION_VERIFIER_DATABASE_ROLE: dz23_rotation_verifier
+          PGPASSFILE: /tmp/dz23_pgpass
+      - name: Prove niche onboarding contracts
+        working-directory: backend
+        env:
+          PGPASSWORD: dz23_test_password
+          PGOPTIONS: -c dz23.app_role=dz23_app -c dz23.scheduler_role=dz23_scheduler
+        run: |
+          psql -h localhost -U dz23_test -d dz23_test -v ON_ERROR_STOP=1 \
+            -f tests/sql/niche-onboarding.integration.sql
+      - name: Prove tenant isolation against PostgreSQL
+        run: npm test -- --run tests/tenant-http-database.integration.test.ts tests/inventory-business-unit-database.integration.test.ts tests/rbac-tenant-business-unit-matrix.integration.test.ts tests/operational-onboarding-database.integration.test.ts tests/database-rls-assets.integration.test.ts tests/database-rls-inbox.integration.test.ts tests/database-rls-pos-fiscal.integration.test.ts tests/database-rls-workspace.integration.test.ts tests/database-federated-identity.integration.test.ts tests/rotation-attestation-database.integration.test.ts tests/rls-coverage.integration.test.ts tests/omnichannel-worker-role.integration.test.ts tests/omnichannel-outbound-dispatch.integration.test.ts tests/omnichannel-resend-once.integration.test.ts tests/omnichannel-lease-exhausted-sent.integration.test.ts tests/omnichannel-pause-settle.integration.test.ts tests/plan-limit-usage.integration.test.ts tests/billing-d6e.integration.test.ts tests/billing-d6f.integration.test.ts tests/billing-d6g.integration.test.ts tests/password-reset-outbox-worker.integration.test.ts tests/c4b-rls-reinforcements.integration.test.ts tests/b7-cleanup.integration.test.ts tests/b7-billing.integration.test.ts tests/e1-mobile-tables.integration.test.ts tests/e1b-migration-row-guards.integration.test.ts tests/member-management-dec64.integration.test.ts tests/billing-grace-m2.integration.test.ts tests/membership-tenant-admin-f0g3.integration.test.ts
+        working-directory: backend
+        env:
+          TENANT_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test
+          TENANT_MIGRATION_DATABASE_INTEGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test
+          OPERATIONAL_ONBOARDING_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test
+          OPERATIONAL_ONBOARDING_MIGRATION_DATABASE_INTEGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test
+          OPERATIONAL_ONBOARDING_DATABASE_ISOLATED: 'true'
+          RLS_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test
+          RLS_SCHEDULER_DATABASE_INTEGRATION_URL: postgresql://dz23_scheduler@localhost:5432/dz23_test
+          RLS_MIGRATION_DATABASE_INTEGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test
+          RLS_ROTATION_VERIFIER_DATABASE_INTEGRATION_URL: postgresql://dz23_rotation_verifier@localhost:5432/dz23_test
+          RLS_OMNICHANNEL_WORKER_DATABASE_INTEGRATION_URL: postgresql://dz23_omnichannel_worker@localhost:5432/dz23_test
+          QA_DATABASE_URL: postgresql://dz23_migrator@localhost:5432/dz23_test
+          PGPASSFILE: /tmp/dz23_pgpass
+
+  public-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [frontend, backend, postgres-integration]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run smoke:public
+
+  codeql:
+    name: CodeQL (JavaScript/TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: github/codeql-action/init@a2983b8bed1923f44751c5c43237f479442827b3 # v3
+        with:
+          languages: javascript-typescript
+          config-file: ./.github/codeql/codeql-config.yml
+      - uses: github/codeql-action/analyze@a2983b8bed1923f44751c5c43237f479442827b3 # v3
+        with:
+          output: codeql-results
+          upload: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: codeql-sarif
+          path: codeql-results/*.sarif
+          if-no-files-found: error
+          retention-days: 30
+      - name: Enforce reviewed CodeQL baseline
+        # Em PR o CodeQL roda diff-informed e nao reporta achados em arquivos nao tocados.
+        # Sem isto, o verificador trata "fora do diff" como "resolvido" e reprova todo PR.
+        env:
+          CODEQL_DIFF_INFORMED: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
+        run: node scripts/verify-codeql-sarif.mjs codeql-results/*.sarif
+
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
+      - name: Generate frontend SBOM
+        run: npm sbom --package-lock-only --sbom-format=cyclonedx > frontend-sbom.cdx.json
+      - name: Generate backend SBOM
+        working-directory: backend
+        run: npm sbom --package-lock-only --sbom-format=cyclonedx > backend-sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom-cyclonedx
+          path: |
+            frontend-sbom.cdx.json
+            backend/backend-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+  container-scan:
+    name: Container image scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: frontend
+            context: .
+            dockerfile: Dockerfile
+            image: dz23-frontend:ci
+            build_args: '--build-arg SOURCE_COMMIT=${{ github.sha }}'
+          - name: backend
+            context: backend
+            dockerfile: Dockerfile
+            image: dz23-backend:ci
+            build_args: '--build-arg SOURCE_COMMIT=${{ github.sha }} --build-arg BUILD_SHA=${{ github.sha }}'
+          - name: rotation-verifier
+            context: backend
+            dockerfile: Dockerfile
+            image: dz23-rotation-verifier:ci
+            build_args: '--target rotation-verifier'
+          - name: admin-master
+            context: .
+            dockerfile: Dockerfile.admin
+            image: dz23-admin-master:ci
+            build_args: '--build-arg SOURCE_COMMIT=${{ github.sha }} --build-arg VITE_API_URL=https://api.dz23.com.br'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build ${{ matrix.name }} image
+        run: docker build -f "${{ matrix.dockerfile }}" ${{ matrix.build_args }} --tag "${{ matrix.image }}" "${{ matrix.context }}"
+      - name: Smoke Admin Master container
+        if: matrix.name == 'admin-master'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          container_name="dz23-admin-master-ci-${GITHUB_RUN_ID}"
+          cleanup() { docker rm -f "$container_name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run --detach --name "$container_name" --publish 18080:8080 "$IMAGE" >/dev/null
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:18080/ >/tmp/dz23-admin-master.html; then
+              break
+            fi
+            sleep 1
+          done
+          test -s /tmp/dz23-admin-master.html
+          grep -q 'DZ23' /tmp/dz23-admin-master.html
+          for path in / /login /auth/login; do
+            curl --fail --silent --show-error "http://127.0.0.1:18080${path}" >/dev/null
+          done
+          test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$container_name")" = 'DZ23 Admin Master'
+      - uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: ${{ matrix.image }}
+          format: sarif
+          output: trivy-${{ matrix.name }}.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          limit-severities-for-sarif: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-${{ matrix.name }}-sarif
+          path: trivy-${{ matrix.name }}.sarif
+          if-no-files-found: error
+          retention-days: 30
+      - name: Enforce zero fixable high or critical vulnerabilities
+        run: |
+          count="$(jq '[.runs[]?.results[]?] | length' "trivy-${{ matrix.name }}.sarif")"
+          if [ "$count" -ne 0 ]; then
+            jq -r '.runs[]?.results[]? | "\(.ruleId // "unknown") \(.level // "unknown"): \(.message.text // "no message")"' "trivy-${{ matrix.name }}.sarif"
+            echo "Trivy reported $count fixable HIGH/CRITICAL vulnerability finding(s)."
+            exit 1
+          fi

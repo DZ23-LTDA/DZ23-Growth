@@ -1,0 +1,58 @@
+services:
+  dz23-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dz23-api:production-example
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3333
+      API_PUBLIC_URL: https://api.dz23.com.br
+      APP_PUBLIC_URL: https://app.dz23.com.br
+      AUTH_PUBLIC_URL: https://auth.dz23.com.br
+      CORS_ORIGIN: https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br
+      INTERNAL_ROUTES_ENABLED: "false"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: ${JWT_ISSUER:?JWT_ISSUER is required}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:?JWT_AUDIENCE is required}
+      JWT_ALLOWED_ALGORITHMS: HS256
+      JWT_CLOCK_TOLERANCE_SECONDS: 30
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:?MINIO_ENDPOINT is required}
+      MINIO_INTERNAL_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:?MINIO_INTERNAL_ENDPOINT is required}
+      MINIO_BUCKET_DZ23_STORAGE: dz23-storage
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      QDRANT_URL: ${QDRANT_URL:?QDRANT_URL is required}
+      QDRANT_INTERNAL_URL: ${QDRANT_INTERNAL_URL:?QDRANT_INTERNAL_URL is required}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    pids_limit: 256
+    ports:
+      - "127.0.0.1:3333:3333"
+    networks:
+      - dz23-internal
+    healthcheck:
+      # Liveness only: dependency readiness is monitored separately and must not
+      # restart the API while an external dependency is transiently unavailable.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3333/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 30s
+
+networks:
+  dz23-internal:
+    external: true
+    name: kpt4c1io67qkd3d3oaf6jdh5

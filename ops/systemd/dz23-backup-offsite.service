@@ -1,0 +1,39 @@
+[Unit]
+Description=DZ23 encrypted offsite backup v2
+Wants=network-online.target
+After=network-online.target dz23-postgres-backup.service dz23-stateful-backup.service
+
+[Service]
+Type=oneshot
+LoadCredential=restic_password:/etc/dz23/credentials/restic-password
+LoadCredential=repository:/etc/dz23/credentials/offsite-repository
+LoadCredential=repository_sha256:/etc/dz23/credentials/offsite-repository-sha256
+LoadCredential=aws_access_key_id:/etc/dz23/credentials/offsite-access-key-id
+LoadCredential=aws_secret_access_key:/etc/dz23/credentials/offsite-secret-access-key
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=RESTIC_CACHE_DIR=/var/cache/dz23-restic
+Environment=DZ23_RESTIC_BINARY=/usr/local/libexec/dz23-restic-bounded
+ExecStart=/usr/local/sbin/dz23-backup-offsite-restic
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+CacheDirectory=dz23-restic
+CacheDirectoryMode=0700
+ReadWritePaths=/run/lock /var/cache/dz23-restic
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=2h
+CPUQuota=80%
+MemoryMax=2G
+IOWeight=25
+
+[Install]
+WantedBy=multi-user.target

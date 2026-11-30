@@ -1,0 +1,11 @@
+[Unit]
+Description=Agenda diaria do backup DZ23 dos servicos nao gerenciados
+
+[Timer]
+# 04:20 UTC: escalonado apos os schedules do Coolify (02:00 e 03:00)
+OnCalendar=*-*-* 04:20:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

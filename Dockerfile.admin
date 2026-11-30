@@ -1,0 +1,51 @@
+ARG SOURCE_COMMIT
+ARG VITE_API_URL=https://api.dz23.com.br
+ARG VITE_ADMIN_HOST=adm.dz23.com.br
+
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS builder
+WORKDIR /app
+ARG VITE_API_URL
+ARG VITE_ADMIN_HOST
+ENV VITE_APP_SHELL=admin-master
+ENV VITE_API_MODE=api
+ENV VITE_API_URL=$VITE_API_URL
+# Host do Admin Master (isAdminMasterHost). No PC o compose passa adm.dz23.localhost.
+ENV VITE_ADMIN_HOST=$VITE_ADMIN_HOST
+
+RUN apk upgrade --no-cache \
+  && apk add --no-cache chromium nss freetype harfbuzz ttf-freefont
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# O JS (VITE_API_URL) e a CSP do nginx saem do MESMO valor, validado antes do build.
+RUN node scripts/nginx-api-origin.mjs nginx.admin.conf /app/nginx.generated.conf
+RUN npm run test:admin-master-host \
+ && npx --no-install tsc -p tsconfig.build.json \
+ && npx --no-install vite build --mode admin-master
+
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS runner
+ARG SOURCE_COMMIT
+USER root
+RUN apk upgrade --no-cache
+RUN test -n "$SOURCE_COMMIT" \
+ && printf '%s' "$SOURCE_COMMIT" | grep -Eq '^[0-9a-f]{40}$' \
+ || { printf '\nSOURCE_COMMIT invalido: SHA Git completo de 40 hex obrigatorio.\n' >&2; exit 1; }
+LABEL org.opencontainers.image.revision="$SOURCE_COMMIT" \
+      org.opencontainers.image.source="https://github.com/LMPrado-DZ23/dz23-ia" \
+      org.opencontainers.image.title="DZ23 Admin Master"
+COPY --from=builder /app/nginx.generated.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/html
+RUN test -s /usr/share/nginx/html/admin.html \
+ && mv /usr/share/nginx/html/admin.html /usr/share/nginx/html/index.html \
+ && test -s /usr/share/nginx/html/index.html
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD wget --quiet --tries=1 --spider http://127.0.0.1:8080/ || exit 1
+CMD ["nginx", "-g", "daemon off;"]

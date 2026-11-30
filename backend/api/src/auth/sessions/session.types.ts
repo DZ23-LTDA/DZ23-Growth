@@ -1,0 +1,179 @@
+export const authSessionStatuses = ['active', 'revoked', 'expired'] as const;
+
+export type AuthSessionStatus = typeof authSessionStatuses[number];
+
+export type AuthSessionMetadata = {
+  deviceId?: string;
+  deviceName?: string;
+  ipHash?: string;
+  userAgentHash?: string;
+};
+
+export type AuthSession = {
+  id: string;
+  userId: string;
+  tenantId: string;
+  companyIds: string[];
+  allowedBusinessUnitIds?: string[];
+  role: string;
+  status: AuthSessionStatus;
+  refreshTokenVersion: number;
+  metadata: AuthSessionMetadata;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  revokedAt?: string;
+  lastUsedAt?: string;
+  refreshRotatedAt?: string;
+};
+
+export type SessionIdentity = {
+  userId: string;
+  tenantId: string;
+  companyIds: string[];
+  allowedBusinessUnitIds?: string[];
+  role: string;
+  issued: boolean;
+};
+
+export type CreateSessionInput = {
+  userId: string;
+  tenantId: string;
+  companyIds: string[];
+  allowedBusinessUnitIds?: string[];
+  role: string;
+  metadata?: AuthSessionMetadata;
+  expiresAt: string;
+  refreshTokenVersion?: number;
+};
+
+export type RevokeSessionInput = {
+  sessionId: string;
+  revokedAt?: string;
+};
+
+export type UpdateSessionMetadataInput = {
+  sessionId: string;
+  metadata: AuthSessionMetadata;
+  updatedAt?: string;
+};
+
+export type RevokeAllUserSessionsInput = {
+  userId: string;
+  revokedAt?: string;
+  reasonCode?: string;
+};
+
+export type RevokeAllUserSessionsResult = {
+  userId: string;
+  revokedCount: number;
+  revokedSessionIds: string[];
+};
+
+export type RevokeOtherUserSessionsInput = {
+  userId: string;
+  currentSessionId: string;
+  tenantId?: string;
+  revokedAt?: string;
+  reasonCode?: string;
+};
+
+export type SessionRetentionPolicy = {
+  expiredSessionRetentionDays: number;
+  revokedSessionRetentionDays: number;
+  minimumRetentionDays: number;
+};
+
+export type SessionAuditRetentionPolicy = {
+  defaultRetentionDays: number;
+  criticalEventRetentionDays: number;
+  minimumCriticalRetentionDays: number;
+};
+
+export type SessionCleanupInput = {
+  now?: Date;
+  sessionPolicy?: SessionRetentionPolicy;
+  auditPolicy?: SessionAuditRetentionPolicy;
+};
+
+export type SessionCleanupResult = {
+  expiredCount: number;
+  cleanedCount: number;
+  cleanedSessionIds: string[];
+};
+
+export type RefreshTokenRotationInput = {
+  sessionId: string;
+  refreshToken: string;
+  newRefreshToken: string;
+  /** Session validated by the public handler in this same request. */
+  validatedSession?: AuthSession;
+  rotatedAt?: string;
+  audit?: {
+    requestId?: string;
+    ipHash?: string;
+    userAgentHash?: string;
+  };
+};
+
+export type RefreshTokenRotationResult =
+  | {
+      success: true;
+      session: AuthSession;
+      refreshToken: string;
+      refreshTokenVersion: number;
+    }
+  | {
+      success: false;
+      code: 'SESSION_EXPIRED' | 'SESSION_REVOKED' | 'REFRESH_TOKEN_REUSED' | 'REFRESH_TOKEN_INVALID';
+      message: string;
+    };
+
+export type RefreshTokenReuseDetectionResult = {
+  reused: boolean;
+  /** A browser reload may replay a request whose response was aborted locally. */
+  grace?: boolean;
+  code?: 'REFRESH_TOKEN_REUSED' | 'REFRESH_TOKEN_INVALID';
+  session?: AuthSession;
+};
+
+export type SessionValidationResult =
+  | {
+      valid: true;
+      session: AuthSession;
+    }
+  | {
+      valid: false;
+      code: 'SESSION_EXPIRED' | 'SESSION_REVOKED' | 'SESSION_NOT_FOUND';
+      message: string;
+    };
+
+export type SessionRepository = {
+  createSession(input: CreateSessionInput): Promise<AuthSession>;
+  getSessionById(sessionId: string): Promise<AuthSession | undefined>;
+  getRefreshTokenHash(sessionId: string): Promise<string | undefined>;
+  getPreviousRefreshTokenHash(sessionId: string): Promise<string | undefined>;
+  revokeSession(input: RevokeSessionInput): Promise<AuthSession | undefined>;
+  updateSessionMetadata(input: UpdateSessionMetadataInput): Promise<AuthSession | undefined>;
+  markRefreshRotated(input: {
+    sessionId: string;
+    refreshTokenHash?: string;
+    expectedRefreshTokenHash?: string;
+    refreshTokenVersion?: number;
+    rotatedAt?: string;
+  }): Promise<AuthSession | undefined>;
+  listActiveSessionsByUser(userId: string, tenantId?: string): Promise<AuthSession[]>;
+  listSessions?(): Promise<AuthSession[]>;
+  markSessionExpired?(sessionId: string, expiredAt?: string): Promise<AuthSession | undefined>;
+  deleteSessions?(sessionIds: string[]): Promise<number>;
+};
+
+export type SessionCreationResult = {
+  issued: boolean;
+  reason?: 'SESSIONS_NOT_IMPLEMENTED';
+  identity: SessionIdentity;
+};
+
+export interface AuthSessionCleanupJob {
+  run(input?: SessionCleanupInput): Promise<SessionCleanupResult>;
+}

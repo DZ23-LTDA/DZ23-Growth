@@ -1,0 +1,266 @@
+import { buildApp } from '../../api/src/app.js';
+import type { AgentExecutionService, AgentToolService } from '../../api/src/agent-executions/index.js';
+import {
+  AiMemoryAuditRepositoryFactory,
+  AiMemoryAuditService,
+  QdrantMemoryService,
+} from '../../api/src/ai/memory/index.js';
+import {
+  SofiaForgetAuditRepositoryFactory,
+  SofiaForgetAuditService,
+  SofiaForgetIdempotencyRepositoryFactory,
+  SofiaForgetIdempotencyService,
+  SofiaOrchestratorRepositoryFactory,
+  SofiaOrchestratorService,
+} from '../../api/src/ai/sofia/index.js';
+import {
+  AccountFlowRepositoryFactory,
+  AccountFlowService,
+  AuthAttemptRepositoryFactory,
+  AuthAttemptsService,
+  AuthSessionAuditRepositoryFactory,
+  AuthSessionAuditService,
+  CredentialRepositoryFactory,
+  CredentialsService,
+  SessionRepositoryFactory,
+  SessionsService,
+} from '../../api/src/auth/index.js';
+import {
+  CompaniesService,
+  CompanyPolicy,
+  CompanyRepositoryFactory,
+  CompanySettingsService,
+  InMemoryCompanySettingsRepository,
+} from '../../api/src/companies/index.js';
+import { ConfigService } from '../../api/src/config/config.service.js';
+import { DatabaseService } from '../../api/src/database/index.js';
+import { MembershipRepositoryFactory, MembershipService } from '../../api/src/membership/index.js';
+import {
+  InMemoryOperationalOnboardingWriter,
+  OperationalOnboardingService,
+} from '../../api/src/operational-onboarding/index.js';
+import { RedisService } from '../../api/src/redis/index.js';
+import {
+  DisconnectedObjectStorageClient,
+  DisconnectedSignedUrlService,
+  StorageAuditRepositoryFactory,
+  StorageAuditService,
+  StorageService,
+} from '../../api/src/storage/index.js';
+import { UserRepositoryFactory, UsersService } from '../../api/src/users/index.js';
+import { validEnv } from './env.js';
+
+import type {
+  AiMemoryAuditRepository,
+  QdrantClientAdapter,
+} from '../../api/src/ai/memory/index.js';
+import type { InMemorySofiaOrchestratorData } from '../../api/src/ai/sofia/index.js';
+import type { AuthSessionAuditRepository } from '../../api/src/auth/index.js';
+import type {
+  AccountFlowRepository,
+  AuthAttemptRepository,
+  CredentialRepository,
+} from '../../api/src/auth/index.js';
+import type { InMemoryCompanyRepositoryData } from '../../api/src/companies/index.js';
+import type { InMemoryMembershipRepositoryData } from '../../api/src/membership/index.js';
+import type { OperationalOnboardingWriter } from '../../api/src/operational-onboarding/index.js';
+import { InMemoryWorkspaceModuleAccessService } from '../../api/src/workspace-records/index.js';
+import type { WorkspaceModuleAccess } from '../../api/src/workspace-records/index.js';
+import type { InMemoryUserRepositoryData } from '../../api/src/users/index.js';
+import type { BillingService } from '../../api/src/billing/index.js';
+
+export type BuildTestAppOptions = {
+  membershipFallbackData?: InMemoryMembershipRepositoryData;
+  companiesFallbackData?: InMemoryCompanyRepositoryData;
+  usersFallbackData?: InMemoryUserRepositoryData;
+  aiMemoryAdapter?: QdrantClientAdapter;
+  aiMemoryAuditRepository?: AiMemoryAuditRepository;
+  authSessionAuditRepository?: AuthSessionAuditRepository;
+  authAttemptRepository?: AuthAttemptRepository;
+  credentialRepository?: CredentialRepository;
+  accountFlowRepository?: AccountFlowRepository;
+  sofiaOrchestratorFallbackData?: InMemorySofiaOrchestratorData;
+  operationalOnboardingWriter?: OperationalOnboardingWriter;
+  billing?: BillingService;
+  storageService?: StorageService;
+  agentExecutions?: AgentExecutionService;
+  agentTools?: AgentToolService;
+  moduleAccess?: WorkspaceModuleAccess;
+};
+
+const defaultMembershipFallbackData: InMemoryMembershipRepositoryData = {
+  tenantMemberships: [
+    { actorId: 'user-1', tenantId: 'tenant_1', role: 'manager', status: 'active' },
+    { actorId: 'manager-1', tenantId: 'tenant_1', role: 'manager', status: 'active' },
+    { actorId: 'viewer-1', tenantId: 'tenant_1', role: 'viewer', status: 'active' },
+    { actorId: 'tenant_admin-1', tenantId: 'tenant_1', role: 'tenant_admin', status: 'active' },
+    { actorId: 'tenant_owner-1', tenantId: 'tenant_1', role: 'tenant_owner', status: 'active' },
+    { actorId: 'operator-1', tenantId: 'tenant_1', role: 'operator', status: 'active' },
+    { actorId: 'system-1', tenantId: 'tenant_1', role: 'system', status: 'active' },
+    { actorId: 'platform_owner-1', tenantId: 'tenant_1', role: 'platform_owner', status: 'active' },
+  ],
+  companyMemberships: [
+    { actorId: 'user-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'manager', status: 'active' },
+    { actorId: 'manager-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'manager', status: 'active' },
+    { actorId: 'viewer-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'viewer', status: 'active' },
+    { actorId: 'tenant_admin-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'manager', status: 'active' },
+    { actorId: 'tenant_owner-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'manager', status: 'active' },
+    { actorId: 'operator-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'operator', status: 'active' },
+    { actorId: 'system-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'system', status: 'active' },
+    { actorId: 'platform_owner-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'platform_owner', status: 'active' },
+  ],
+};
+
+const defaultCompaniesFallbackData: InMemoryCompanyRepositoryData = {
+  companies: [
+    {
+      id: 'company-1',
+      tenantId: 'tenant_1',
+      slug: 'company-one',
+      name: 'Company One',
+      status: 'active',
+      type: 'services_and_commerce',
+      createdAt: '2026-07-02T00:00:00.000Z',
+      updatedAt: '2026-07-02T00:00:00.000Z',
+    },
+  ],
+};
+
+const defaultUsersFallbackData: InMemoryUserRepositoryData = {
+  users: [
+    'user-1',
+    'manager-1',
+    'viewer-1',
+    'tenant_admin-1',
+    'tenant_owner-1',
+    'operator-1',
+    'system-1',
+    'platform_owner-1',
+  ].map((id) => ({
+    id,
+    email: `${id}@dz23.com.br`,
+    status: 'active',
+    profile: { displayName: id },
+    createdAt: '2026-07-02T00:00:00.000Z',
+    updatedAt: '2026-07-02T00:00:00.000Z',
+  })),
+};
+
+export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: BuildTestAppOptions = {}) {
+  const config = ConfigService.fromEnv(validEnv(overrides));
+  const database = new DatabaseService(config);
+  const redis = new RedisService(config);
+  const storage = options.storageService ?? new StorageService(config, new DisconnectedObjectStorageClient(), new DisconnectedSignedUrlService());
+  const storageAudit = new StorageAuditService(new StorageAuditRepositoryFactory(config, database));
+  const aiMemory = new QdrantMemoryService(config, options.aiMemoryAdapter);
+  const aiMemoryAudit = new AiMemoryAuditService(new AiMemoryAuditRepositoryFactory(config, database, {
+    ...(options.aiMemoryAuditRepository ? { fallbackRepository: options.aiMemoryAuditRepository } : {}),
+  }));
+  const sofiaForgetAudit = new SofiaForgetAuditService(new SofiaForgetAuditRepositoryFactory(config, database));
+  const sofiaForgetIdempotency = new SofiaForgetIdempotencyService(
+    new SofiaForgetIdempotencyRepositoryFactory(config, database),
+  );
+  const sofiaOrchestrator = new SofiaOrchestratorService(new SofiaOrchestratorRepositoryFactory(config, database, {
+    ...(options.sofiaOrchestratorFallbackData ? { fallbackData: options.sofiaOrchestratorFallbackData } : {}),
+  }));
+  const users = new UsersService(new UserRepositoryFactory(config, database, {
+    fallbackData: options.usersFallbackData ?? defaultUsersFallbackData,
+  }));
+  const credentials = new CredentialsService(new CredentialRepositoryFactory(config, database, {
+    ...(options.credentialRepository ? { fallbackRepository: options.credentialRepository } : {}),
+  }));
+  const authAttempts = new AuthAttemptsService(new AuthAttemptRepositoryFactory(config, database, {
+    ...(options.authAttemptRepository ? { fallbackRepository: options.authAttemptRepository } : {}),
+  }));
+  const accountFlows = new AccountFlowService(new AccountFlowRepositoryFactory(config, database, {
+    ...(options.accountFlowRepository ? { fallbackRepository: options.accountFlowRepository } : {}),
+  }));
+  const authSessionAudit = new AuthSessionAuditService(new AuthSessionAuditRepositoryFactory(config, database, {
+    ...(options.authSessionAuditRepository ? { fallbackRepository: options.authSessionAuditRepository } : {}),
+  }));
+  const sessions = new SessionsService(new SessionRepositoryFactory(config, database), authSessionAudit);
+  const membership = new MembershipService(new MembershipRepositoryFactory(config, database, {
+    fallbackData: options.membershipFallbackData ?? defaultMembershipFallbackData,
+  }));
+  const companies = new CompaniesService(new CompanyRepositoryFactory(config, database, {
+    fallbackData: options.companiesFallbackData ?? defaultCompaniesFallbackData,
+  }), new CompanyPolicy(), membership);
+  const companySettings = new CompanySettingsService(new InMemoryCompanySettingsRepository(), companies);
+  const operationalOnboardingWriter = options.operationalOnboardingWriter ?? new InMemoryOperationalOnboardingWriter();
+  const operationalOnboarding = new OperationalOnboardingService(operationalOnboardingWriter);
+  const app = await buildApp(
+    config,
+    database,
+    redis,
+    storage,
+    storageAudit,
+    aiMemory,
+    aiMemoryAudit,
+    sofiaForgetAudit,
+    sofiaForgetIdempotency,
+    sofiaOrchestrator,
+    users,
+    membership,
+    companies,
+    companySettings,
+    credentials,
+    authAttempts,
+    accountFlows,
+    authSessionAudit,
+    sessions,
+    operationalOnboarding,
+    undefined,
+    // Cobrança: por padrão a do app, sem assinatura. Um teste que exercita rota
+    // protegida por direito precisa de uma licença ativa, porque a verificação
+    // nega licença ausente ANTES de olhar qualquer exceção.
+    options.billing,
+    undefined,
+    options.agentExecutions,
+    options.agentTools,
+    options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
+  );
+
+  return {
+    app,
+    config,
+    database,
+    redis,
+    storage,
+    storageAudit,
+    aiMemory,
+    aiMemoryAudit,
+    sofiaForgetAudit,
+    sofiaForgetIdempotency,
+    sofiaOrchestrator,
+    users,
+    credentials,
+    authAttempts,
+    accountFlows,
+    authSessionAudit,
+    sessions,
+    membership,
+    companies,
+    companySettings,
+    operationalOnboarding,
+    operationalOnboardingWriter,
+    async close() {
+      await sofiaForgetIdempotency.shutdown();
+      await sofiaForgetAudit.shutdown();
+      await sofiaOrchestrator.shutdown();
+      await authAttempts.shutdown();
+      await accountFlows.shutdown();
+      await authSessionAudit.shutdown();
+      await credentials.shutdown();
+      await sessions.shutdown();
+      await users.shutdown();
+      await membership.shutdown();
+      await companies.shutdown();
+      await aiMemoryAudit.shutdown();
+      await aiMemory.shutdown();
+      await storage.shutdown();
+      await redis.shutdown();
+      await database.shutdown();
+      await app.close();
+    },
+  };
+}

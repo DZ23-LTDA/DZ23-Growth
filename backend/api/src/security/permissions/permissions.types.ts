@@ -1,0 +1,25 @@
+export type Permission =
+  | 'platform:admin'
+  | 'platform:read'
+  | 'user:read:self'
+  | 'company:read'
+  | 'billing:read'
+  | 'billing:manage'
+  | 'workspace:data:read'
+  | 'workspace:data:write'
+  | 'storage:upload'
+  | 'storage:read'
+  | 'storage:delete'
+  | 'ai:memory:index'
+  | 'ai:memory:read'
+  | 'sofia:memory:read'
+  | 'sofia:memory:index'
+  | 'sofia:forget:memory_document'
+  | 'sofia:forget:customer'
+  | 'sofia:forget:conversation'
+  | 'sofia:forget:company'
+  | 'sofia:forget:tenant'
+  | 'sofia:forget:module'
+  | 'sofia:forget:physical_delete';
+
+export type PermissionScope = 'global' | 'tenant' | 'company' | 'system';

@@ -1,0 +1,52 @@
+# Worker do outbox de e-mail do fluxo de contas (reset de senha / OTP).
+#
+# Imagem separada da API, de propósito: o worker é o único processo que fala com
+# o outbox pelo papel `dz23_scheduler`, e o deploy dele é independente. Também é
+# ele que tira a entrega de e-mail do caminho de request da API.
+#
+# Build (no contexto `backend/`):
+#   docker build -f Dockerfile.worker -t dz23-outbox-worker:<sha> .
+# Run:
+#   docker run --env-file .env.production dz23-outbox-worker:<sha>
+#
+# Não roda como root e não carrega npm/npx na imagem final.
+FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS deps
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN apk upgrade --no-cache \
+  && npm ci
+
+FROM deps AS build
+COPY . .
+RUN npm run build
+
+FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS runner
+ARG SERVICE_VERSION=1.0.0
+ARG SOURCE_COMMIT=unknown
+ARG BUILD_SHA=unknown
+WORKDIR /app
+ENV NODE_ENV=production
+ENV SERVICE_VERSION=${SERVICE_VERSION}
+ENV SOURCE_COMMIT=${SOURCE_COMMIT}
+ENV BUILD_SHA=${BUILD_SHA}
+ENV OUTBOX_WORKER_HEALTH_PORT=3334
+COPY package.json package-lock.json* ./
+RUN apk upgrade --no-cache \
+  && npm ci --omit=dev --omit=optional \
+  && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+COPY --chown=node:node --from=build /app/dist ./dist
+# The production database URL uses Supabase's verified CA path. Keep the
+# public CA certificate in the worker image so the scheduler can establish
+# the same TLS connection as the API.
+COPY --chown=node:node --from=build /app/supabase-ca.crt ./supabase-ca.crt
+EXPOSE 3334
+USER node
+
+# Healthcheck no /health do worker: 200 quando não há fila vencida, 503 quando
+# há backlog parado há mais de 5 minutos. Não é liveness do processo -- é
+# "a fila está sendo drenada?", que é o que faltava em produção.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3334/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+
+CMD ["node", "dist/api/src/scheduler/password-reset-outbox.main.js"]

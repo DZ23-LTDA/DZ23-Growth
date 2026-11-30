@@ -1,0 +1,356 @@
+import { isIP } from 'node:net';
+import { z } from 'zod';
+
+import { defaultInternalServiceToken, isUnsafeInternalServiceToken } from './internal-service-token.js';
+
+const booleanString = z.enum(['true', 'false']).transform((value) => value === 'true');
+const optionalNonEmptyString = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.string().min(1).optional(),
+);
+const optionalPositiveInteger = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.coerce.number().int().positive().optional(),
+);
+const optionalVerifierKeyring = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.string().superRefine((value, context) => {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      const entries = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.entries(parsed) : [];
+      if (entries.length === 0 || entries.some(([keyId, key]) => keyId.length < 3 || typeof key !== 'string' || key.length < 32)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: 'ROTATION_VERIFIER_KEYRING_INVALID' });
+      }
+    } catch {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'ROTATION_VERIFIER_KEYRING_INVALID' });
+    }
+  }).optional(),
+);
+const gitShaPattern = /^[a-f0-9]{7,40}$/iu;
+const staleServiceVersions = new Set(['0.1.0', 'local', 'test-build']);
+const currentServiceVersion = '1.0.0';
+
+export const envSchema = z.object({
+  APP_PUBLIC_URL: z.string().url(),
+  API_PUBLIC_URL: z.string().url(),
+  API_INTERNAL_URL: z.string().url(),
+  AUTH_PUBLIC_URL: z.string().url(),
+  WEBAUTHN_ORIGIN: optionalNonEmptyString.pipe(z.string().url().optional()),
+  WEBAUTHN_RP_ID: optionalNonEmptyString.pipe(z.string().regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu).optional()),
+  STORAGE_INTERNAL_URL: z.string().url(),
+  QDRANT_INTERNAL_URL: z.string().url(),
+  EVOLUTION_INTERNAL_URL: z.string().url(),
+  MINIO_INTERNAL_ENDPOINT: z.string().url(),
+  MINIO_BUCKET_DZ23_STORAGE: z.string().min(1),
+  STORAGE_PROVIDER: z.enum(['minio', 's3']),
+  DATABASE_URL: z.string().url(),
+  DATABASE_MIGRATION_URL: optionalNonEmptyString.pipe(z.string().url().optional()),
+  DATABASE_SCHEDULER_URL: optionalNonEmptyString.pipe(z.string().url().optional()),
+  ROTATION_VERIFIER_DATABASE_ROLE: optionalNonEmptyString.pipe(z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/u).optional()),
+  // F0-D6e: as travas de limite seguram uma conexão enquanto o corpo usa outra; com 1 o pool trava.
+  DATABASE_POOL_MAX: z.coerce.number().int().min(2, 'DATABASE_POOL_MAX deve ser >= 2 (as travas de cobrança usam uma conexão e o corpo outra).').default(10),
+  DATABASE_POOL_MIN: z.coerce.number().int().min(0).default(0),
+  DATABASE_IDLE_TIMEOUT: z.coerce.number().int().positive().default(30000),
+  DATABASE_CONNECTION_TIMEOUT: z.coerce.number().int().positive().default(5000),
+  DATABASE_STATEMENT_TIMEOUT: z.coerce.number().int().positive().default(30000),
+  DATABASE_SSL: booleanString.default(() => false),
+  DATABASE_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(1),
+  DATABASE_RETRY_BACKOFF: z.coerce.number().int().min(0).default(250),
+  JWT_SECRET: z.string().min(32),
+  JWT_ISSUER: z.string().min(1),
+  JWT_AUDIENCE: z.string().min(1),
+  JWT_ALLOWED_ALGORITHMS: z.string().min(1).transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  JWT_CLOCK_TOLERANCE_SECONDS: z.coerce.number().int().min(0).max(300).default(30),
+  REDIS_URL: z.string().url(),
+  REDIS_TLS: booleanString.default(() => false),
+  REDIS_CONNECTION_TIMEOUT: z.coerce.number().int().positive().default(5000),
+  REDIS_COMMAND_TIMEOUT: z.coerce.number().int().positive().default(5000),
+  REDIS_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(1),
+  REDIS_RETRY_BACKOFF: z.coerce.number().int().min(0).default(250),
+  REDIS_KEY_PREFIX: z.string().min(1),
+  MINIO_ENDPOINT: z.string().url(),
+  MINIO_ACCESS_KEY: z.string().min(1),
+  MINIO_SECRET_KEY: z.string().min(1),
+  MINIO_REGION: z.string().min(1),
+  MINIO_USE_SSL: booleanString.default(() => false),
+  STORAGE_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().min(1).max(604800).default(900),
+  QDRANT_URL: z.string().url(),
+  QDRANT_API_KEY: z.string().min(1).optional(),
+  QDRANT_COLLECTION_PREFIX: z.string().min(1).default('dz23'),
+  QDRANT_VECTOR_SIZE: z.coerce.number().int().positive().default(1536),
+  QDRANT_DISTANCE: z.enum(['Cosine', 'Euclid', 'Dot']).default('Cosine'),
+  QDRANT_TIMEOUT_MS: z.coerce.number().int().positive().default(1500),
+  QDRANT_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(1),
+  QDRANT_RETRY_BACKOFF_MS: z.coerce.number().int().min(0).default(100),
+  AI_MEMORY_ENABLED: booleanString.default(() => false),
+  AI_MEMORY_DEFAULT_TOP_K: z.coerce.number().int().positive().max(50).default(5),
+  AI_MEMORY_SCORE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.7),
+  OLLAMA_EMBEDDING_MODEL: optionalNonEmptyString,
+  GOOGLE_AUTH_CLIENT_ID: optionalNonEmptyString,
+  GOOGLE_CLIENT_ID: optionalNonEmptyString,
+  GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
+  GOOGLE_REDIRECT_URI: optionalNonEmptyString,
+  DEEPSEEK_API_KEY: optionalNonEmptyString,
+  SOFIA_ENTERPRISE_ENABLED: booleanString.default(() => true),
+  // D22: a Sofia usa DeepSeek (principal) e Ollama Cloud (alternativa); 'auto' segue essa ordem.
+  SOFIA_LLM_PROVIDER: z.enum(['auto', 'deepseek', 'ollama', 'disabled']).default('auto'),
+  SOFIA_LLM_MODEL: optionalNonEmptyString,
+  OLLAMA_BASE_URL: optionalNonEmptyString,
+  OLLAMA_URL: optionalNonEmptyString,
+  OLLAMA_MODEL: optionalNonEmptyString,
+  OLLAMA_CLOUD_URL: optionalNonEmptyString,
+  OLLAMA_CLOUD_MODEL: optionalNonEmptyString,
+  OLLAMA_API_KEY: optionalNonEmptyString,
+  OLLAMA_TIMEOUT_MS: z.coerce.number().int().positive().max(60000).default(12000),
+  SOFIA_CHANNEL_SEND_TIMEOUT_MS: z.coerce.number().int().positive().max(60000).default(20000),
+  EVOLUTION_API_URL: optionalNonEmptyString,
+  EVOLUTION_URL: z.string().url(),
+  EVOLUTION_API_KEY: optionalNonEmptyString,
+  EVOLUTION_INSTANCE_DEFAULT: optionalNonEmptyString,
+  EVOLUTION_WEBHOOK_SECRET: optionalNonEmptyString,
+  META_API_VERSION: optionalNonEmptyString,
+  META_VERIFY_TOKEN: optionalNonEmptyString,
+  META_APP_SECRET: optionalNonEmptyString,
+  WHATSAPP_ACCESS_TOKEN: optionalNonEmptyString,
+  WHATSAPP_PHONE_NUMBER_ID: optionalNonEmptyString,
+  WHATSAPP_BUSINESS_ACCOUNT_ID: optionalNonEmptyString,
+  WHATSAPP_API_VERSION: optionalNonEmptyString,
+  WHATSAPP_VERIFY_TOKEN: optionalNonEmptyString,
+  WHATSAPP_APP_SECRET: optionalNonEmptyString,
+  NODE_ENV: z.enum(['development', 'test', 'production']),
+  HOST: z.string().min(1).default('0.0.0.0'),
+  PORT: z.coerce.number().int().min(1).max(65535),
+  OUTBOX_WORKER_INTERVAL_MS: optionalPositiveInteger.default(15000),
+  OUTBOX_WORKER_BATCH_SIZE: optionalPositiveInteger.default(10),
+  OUTBOX_WORKER_LEASE_MS: optionalPositiveInteger.default(60000),
+  OUTBOX_WORKER_MAX_ATTEMPTS: optionalPositiveInteger.default(5),
+  OUTBOX_WORKER_HEALTH_PORT: optionalPositiveInteger.default(3334),
+  OUTBOX_WORKER_ONCE: z.enum(['0', '1']).default('0').transform((value) => value === '1'),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(1).default(0),
+  TRUST_PROXY_ADDRESSES: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean))
+    .superRefine((addresses, context) => {
+      if (addresses.some((address) => isIP(address.startsWith('::ffff:') ? address.slice(7) : address) === 0)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, message: 'TRUST_PROXY_ADDRESS_INVALID' });
+      }
+    }),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']),
+  SERVICE_NAME: z.string().min(1).default('dz23-backend'),
+  SERVICE_VERSION: z.string().min(1).default('1.0.0'),
+  SOURCE_COMMIT: optionalNonEmptyString,
+  BUILD_SHA: z.string().min(1).default('local'),
+  CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
+  RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+  RATE_LIMIT_WINDOW: z.string().min(1).default('1 minute'),
+  METRICS_ENABLED: booleanString.default(() => true),
+  TRACING_ENABLED: booleanString.default(() => false),
+  FEATURE_FLAGS_ENABLED: booleanString.default(() => false),
+  BILLING_ENABLED: booleanString.default(() => false),
+  BILLING_CHECKOUT_PROVIDER: z.enum(['stripe']).default('stripe'),
+  BILLING_RETURN_URL_ORIGINS: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  RESEND_API_KEY: optionalNonEmptyString,
+  EMAIL_PROVIDER: optionalNonEmptyString,
+  SMTP_HOST: optionalNonEmptyString,
+  SMTP_USER: optionalNonEmptyString,
+  SMTP_PASSWORD: optionalNonEmptyString,
+  SMTP_FROM: optionalNonEmptyString,
+  POSTHOG_KEY: optionalNonEmptyString,
+  POSTHOG_PROJECT_ID: optionalNonEmptyString,
+  POSTHOG_HOST: optionalNonEmptyString,
+  SENTRY_DSN: optionalNonEmptyString,
+  SENTRY_AUTH_TOKEN: optionalNonEmptyString,
+  SENTRY_ORG: optionalNonEmptyString,
+  SENTRY_PROJECT: optionalNonEmptyString,
+  GRAFANA_URL: optionalNonEmptyString,
+  GRAFANA_API_TOKEN: optionalNonEmptyString,
+  GRAFANA_SERVICE_ACCOUNT_TOKEN: optionalNonEmptyString,
+  GRAFANA_ALERT_WEBHOOK_URL: optionalNonEmptyString,
+  VAPID_SUBJECT: optionalNonEmptyString,
+  VAPID_PUBLIC_KEY: optionalNonEmptyString,
+  VAPID_PRIVATE_KEY: optionalNonEmptyString,
+  STRIPE_SECRET_KEY: optionalNonEmptyString,
+  STRIPE_WEBHOOK_SECRET: optionalNonEmptyString,
+  STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
+  STRIPE_PRODUCT_STARTER: optionalNonEmptyString,
+  STRIPE_PRICE_STARTER_MONTHLY: optionalNonEmptyString,
+  STRIPE_PRICE_STARTER_SIX_MONTH: optionalNonEmptyString,
+  STRIPE_PRICE_STARTER_YEARLY: optionalNonEmptyString,
+  STRIPE_PRODUCT_PROFESSIONAL: optionalNonEmptyString,
+  STRIPE_PRICE_PROFESSIONAL_MONTHLY: optionalNonEmptyString,
+  STRIPE_PRICE_PROFESSIONAL_SIX_MONTH: optionalNonEmptyString,
+  STRIPE_PRICE_PROFESSIONAL_YEARLY: optionalNonEmptyString,
+  STRIPE_PRODUCT_BUSINESS: optionalNonEmptyString,
+  STRIPE_PRICE_BUSINESS_MONTHLY: optionalNonEmptyString,
+  STRIPE_PRICE_BUSINESS_SIX_MONTH: optionalNonEmptyString,
+  STRIPE_PRICE_BUSINESS_YEARLY: optionalNonEmptyString,
+  STRIPE_PRODUCT_ENTERPRISE: optionalNonEmptyString,
+  STRIPE_PRICE_ENTERPRISE_MONTHLY: optionalNonEmptyString,
+  STRIPE_PRICE_ENTERPRISE_SIX_MONTH: optionalNonEmptyString,
+  STRIPE_PRICE_ENTERPRISE_YEARLY: optionalNonEmptyString,
+  INTERNAL_ROUTES_ENABLED: booleanString.default(() => false),
+  INTERNAL_ROUTES_ALLOWED_ENVIRONMENTS: z.string().min(1).default('test,development')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  INTERNAL_SERVICE_TOKEN: z.string().min(32).default(defaultInternalServiceToken),
+  SECRET_ROTATION_FINGERPRINT_KEY: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  ROTATION_VERIFIER_PUBLIC_KEYS_JSON: optionalVerifierKeyring,
+  INTERNAL_SERVICE_NAME: z.string().min(1).default('dz23-internal'),
+  INTERNAL_SERVICE_ALLOWED_NAMES: z.string().min(1).default('dz23-internal')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  INTERNAL_ROUTES_ALLOWED_IPS: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  INTERNAL_ROUTES_ALLOWED_CIDRS: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  INTERNAL_TRUST_PROXY_HEADERS: booleanString.default(() => false),
+  INTERNAL_TRUSTED_PROXY_CIDRS: z.string().default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
+  // F0-D8b (DEC-51): quem envia `outbound_send`. `api` = o worker interno da API (padrão do
+  // código, testes e dev sem compose); `dedicated` = o processo dz23-worker-omnichannel, que
+  // pede o envio pela rota interna /api/internal/omnichannel/outbox/:id/dispatch com o token
+  // próprio abaixo (nome de serviço dz23-omnichannel-worker). Nunca os dois.
+  OMNICHANNEL_OUTBOX_DISPATCH_MODE: z.enum(['api', 'dedicated']).default('api'),
+  OMNICHANNEL_WORKER_SERVICE_TOKEN: optionalNonEmptyString,
+});
+
+/** Igual a OMNICHANNEL_WORKER_SERVICE_NAME (omnichannel/outbound-dispatch.service.ts; teste confere). */
+const RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME = 'dz23-omnichannel-worker';
+
+const validatedEnvSchema = envSchema.superRefine((value, context) => {
+  if (value.TRUST_PROXY_HOPS === 1 && value.TRUST_PROXY_ADDRESSES.length === 0) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['TRUST_PROXY_ADDRESSES'], message: 'TRUST_PROXY_ADDRESS_ALLOWLIST_REQUIRED' });
+  }
+  if (value.OMNICHANNEL_OUTBOX_DISPATCH_MODE === 'dedicated') {
+    const token = value.OMNICHANNEL_WORKER_SERVICE_TOKEN;
+    if (!token || isUnsafeInternalServiceToken(token) || token === value.INTERNAL_SERVICE_TOKEN) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['OMNICHANNEL_WORKER_SERVICE_TOKEN'],
+        message: 'OMNICHANNEL_WORKER_SERVICE_TOKEN_REQUIRED: com OMNICHANNEL_OUTBOX_DISPATCH_MODE=dedicated, o token do worker precisa ser forte e diferente de INTERNAL_SERVICE_TOKEN.',
+      });
+    }
+  }
+  // F0-D8c: o nome do worker dedicado só vale com o token próprio dele. Se o serviço interno
+  // padrão pudesse se apresentar com esse nome, o token padrão alcançaria a rota de envio.
+  if (value.INTERNAL_SERVICE_NAME === RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['INTERNAL_SERVICE_NAME'], message: `INTERNAL_SERVICE_NAME não pode ser ${RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME} (reservado ao worker dedicado).` });
+  }
+  if (value.INTERNAL_SERVICE_ALLOWED_NAMES.includes(RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['INTERNAL_SERVICE_ALLOWED_NAMES'], message: `INTERNAL_SERVICE_ALLOWED_NAMES não pode conter ${RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME} (reservado ao worker dedicado).` });
+  }
+  if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['INTERNAL_SERVICE_TOKEN'],
+      message: 'INTERNAL_SERVICE_TOKEN precisa ser um segredo forte e não pode usar valor de exemplo quando as rotas internas estão habilitadas.',
+    });
+  }
+});
+
+export type AppEnv = z.infer<typeof envSchema>;
+
+function trimEnvValue(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function normalizeBuildMetadataSource(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const sourceCommit = trimEnvValue(source.SOURCE_COMMIT);
+  const buildSha = trimEnvValue(source.BUILD_SHA);
+  const serviceVersion = trimEnvValue(source.SERVICE_VERSION);
+  const evolutionUrl = trimEnvValue(source.EVOLUTION_URL);
+  const evolutionApiUrl = trimEnvValue(source.EVOLUTION_API_URL);
+  const ollamaUrl = trimEnvValue(source.OLLAMA_URL);
+  const ollamaBaseUrl = trimEnvValue(source.OLLAMA_BASE_URL);
+  const normalizedSource: NodeJS.ProcessEnv = { ...source };
+
+  if (!evolutionUrl && evolutionApiUrl) {
+    normalizedSource.EVOLUTION_URL = evolutionApiUrl;
+  }
+
+  if (!ollamaUrl && ollamaBaseUrl) {
+    normalizedSource.OLLAMA_URL = ollamaBaseUrl;
+  }
+
+  if (sourceCommit && gitShaPattern.test(sourceCommit) && sourceCommit !== buildSha) {
+    normalizedSource.BUILD_SHA = sourceCommit;
+  }
+
+  if (!serviceVersion || staleServiceVersions.has(serviceVersion)) {
+    normalizedSource.SERVICE_VERSION = currentServiceVersion;
+  }
+
+  return normalizedSource;
+}
+
+export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
+  return validatedEnvSchema.parse(normalizeBuildMetadataSource(source));
+}
+
+export function loadOptionalDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = source.DATABASE_URL;
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+
+export function loadOptionalMigrationDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string | undefined {
+  const migrationUrl = source.DATABASE_MIGRATION_URL;
+  if (typeof migrationUrl === 'string' && migrationUrl.trim().length > 0) return migrationUrl;
+  return loadOptionalDatabaseUrl(source);
+}
+
+export function loadOptionalSchedulerDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string | undefined {
+  const schedulerUrl = source.DATABASE_SCHEDULER_URL;
+  return typeof schedulerUrl === 'string' && schedulerUrl.trim().length > 0 ? schedulerUrl : undefined;
+}
+
+export function loadOptionalRotationVerifierDatabaseRole(source: NodeJS.ProcessEnv = process.env): string | undefined {
+  const role = source.ROTATION_VERIFIER_DATABASE_ROLE;
+  return typeof role === 'string' && role.trim().length > 0 ? role.trim() : undefined;
+}
+
+const childProcessEnvironmentKeys = [
+  'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL',
+] as const;
+
+export function loadChildProcessEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const key of childProcessEnvironmentKeys) {
+    const value = source[key];
+    if (typeof value === 'string' && value.length > 0) environment[key] = value;
+  }
+  return environment;
+}
+
+/**
+ * F0-D8: variáveis do worker dedicado da fila do omnichannel. Ele não usa o ConfigService da
+ * API (não recebe JWT, Redis nem a URL do papel da aplicação); só estas chaves saem daqui e
+ * são validadas em scheduler/omnichannel-outbox.runtime.ts.
+ */
+export const OMNICHANNEL_WORKER_ENV_KEYS = [
+  'DATABASE_OMNICHANNEL_WORKER_URL',
+  'DATABASE_SSL',
+  'DATABASE_CONNECTION_TIMEOUT',
+  'DATABASE_STATEMENT_TIMEOUT',
+  'OMNICHANNEL_WORKER_HEALTH_PORT',
+  'OMNICHANNEL_WORKER_HEALTH_HOST',
+  'OMNICHANNEL_WORKER_INTERVAL_MS',
+  'OMNICHANNEL_WORKER_BATCH_SIZE',
+  'OMNICHANNEL_WORKER_LEASE_MS',
+  // F0-D8b: envio pela rota interna da API (os dois juntos, ou nenhum: só inbound).
+  'OMNICHANNEL_API_INTERNAL_URL',
+  'OMNICHANNEL_WORKER_SERVICE_TOKEN',
+  'OMNICHANNEL_WORKER_DISPATCH_TIMEOUT_MS',
+  // F0-D8c: prazo do provedor (o do worker precisa ser maior) e o modo, para recusar subir
+  // com rota de envio quando quem envia é a API.
+  'SOFIA_CHANNEL_SEND_TIMEOUT_MS',
+  'OMNICHANNEL_OUTBOX_DISPATCH_MODE',
+  'OUTBOX_WORKER_ONCE',
+] as const;
+
+export function loadOmnichannelWorkerEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const key of OMNICHANNEL_WORKER_ENV_KEYS) {
+    const value = source[key];
+    if (typeof value === 'string') environment[key] = value;
+  }
+  return environment;
+}

@@ -1,0 +1,11 @@
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "./theme.css";
+
+@source "../src";
+
+/* F0-E1 (A09): marcador desta folha para scripts/verify-production-bundle.mjs (o nome do arquivo
+   gerado muda com o Rollup; o marcador não). Não tem efeito visual. */
+:root {
+  --dz23-css-bundle: application;
+}

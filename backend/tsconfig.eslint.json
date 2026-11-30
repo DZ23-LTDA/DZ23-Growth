@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "api/**/*.ts",
+    "packages/**/*.ts",
+    "shared/**/*.ts",
+    "workers/**/*.ts",
+    "scripts/**/*.ts",
+    "tests/**/*.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": ["dist", "node_modules", "coverage"]
+}

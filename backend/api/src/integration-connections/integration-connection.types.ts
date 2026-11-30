@@ -1,0 +1,158 @@
+export const integrationProviderIds = [
+  "meta_whatsapp",
+  "evolution",
+  "focus_nfe",
+  "stripe",
+  "resend",
+  "smtp",
+  "google_workspace",
+  "deepseek",
+  "ollama_cloud",
+] as const;
+
+export type IntegrationProviderId = (typeof integrationProviderIds)[number];
+
+export interface IntegrationScope {
+  tenantId: string;
+  companyId: string;
+}
+
+export interface IntegrationCredentialInput {
+  apiKey: string;
+  baseUrl?: string;
+}
+
+export interface IntegrationRuntimeCredential {
+  apiKey: string;
+  baseUrl?: string;
+}
+
+export type IntegrationCredentialSet = Readonly<Record<string, string>>;
+
+export interface IntegrationCredentialSetInput {
+  credentials: IntegrationCredentialSet;
+  baseUrl?: string;
+}
+
+export interface IntegrationRuntimeCredentialSet {
+  credentials: IntegrationCredentialSet;
+  baseUrl?: string;
+}
+
+export interface EncryptedCredentialEnvelope {
+  version: 1;
+  algorithm: "AES-256-GCM";
+  keyId: string;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  authTag: string;
+}
+
+export type IntegrationConnectionStatus = "connected" | "pending_verification" | "error";
+
+export interface IntegrationConnectionRecord extends IntegrationScope {
+  id: string;
+  providerId: IntegrationProviderId;
+  credential: EncryptedCredentialEnvelope;
+  baseUrl?: string;
+  status: IntegrationConnectionStatus;
+  lastTestedAt: Date;
+  lastErrorCode?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IntegrationConnectionView extends IntegrationScope {
+  id: string;
+  providerId: IntegrationProviderId;
+  status: IntegrationConnectionStatus;
+  baseUrl?: string;
+  lastTestedAt: string;
+  lastErrorCode?: string;
+  createdAt: string;
+  updatedAt: string;
+  webhookPath?: string;
+}
+
+export type IntegrationAuditOperation =
+  | "save"
+  | "test"
+  | "disconnect"
+  | "list_workflows"
+  | "list_executions"
+  | "invoke_webhook"
+  | "list_channels"
+  | "send_message"
+  | "search_resources"
+  | "create_page"
+  | "list_contacts"
+  | "list_deals"
+  | "upsert_contact"
+  | "list_persons"
+  | "upsert_person"
+  | "list_products"
+  | "list_orders"
+  | "list_customers"
+  | "list_payments"
+  | "upsert_customer"
+  | "send_email"
+  | "generate_ai"
+  | "get_payment"
+  | "get_order"
+  | "create_pix"
+  | "create_payment"
+  | "list_payment_links"
+  | "create_payment_link"
+  | "list_sales"
+  | "list_companies"
+  | "get_service_invoice"
+  | "process_webhook"
+  | "sync_tracking"
+  | "dispatch_tracking_command"
+  | "query_data_verification"
+  | "create_enrollment_token"
+  | "reconcile_managed_device"
+  | "dispatch_device_command"
+  | "remove_managed_device";
+export type IntegrationAuditOutcome = "success" | "failure";
+
+export interface IntegrationAuditEvent extends IntegrationScope {
+  actorId: string;
+  providerId: IntegrationProviderId;
+  operation: IntegrationAuditOperation;
+  outcome: IntegrationAuditOutcome;
+  connectionId?: string;
+  errorCode?: string;
+  occurredAt: Date;
+}
+
+export interface IntegrationAuditRecorder {
+  record(event: IntegrationAuditEvent): Promise<void>;
+}
+
+export interface IntegrationValidationContext {
+  providerId: IntegrationProviderId;
+  apiKey: string;
+  baseUrl?: string;
+  signal: AbortSignal;
+}
+
+export interface IntegrationCredentialSetValidationContext {
+  providerId: IntegrationProviderId;
+  credentials: IntegrationCredentialSet;
+  baseUrl?: string;
+  signal: AbortSignal;
+}
+
+export interface IntegrationValidationResult {
+  accountLabel?: string;
+}
+
+export type IntegrationValidator = (
+  context: IntegrationValidationContext,
+) => Promise<IntegrationValidationResult>;
+
+export type IntegrationCredentialSetValidator = (
+  context: IntegrationCredentialSetValidationContext,
+) => Promise<IntegrationValidationResult>;

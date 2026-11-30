@@ -1,0 +1,210 @@
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, Ban, CheckCircle2, Clock3, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
+import { toast } from "sonner";
+
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { EmptyState } from "@/components/common/EmptyState";
+import { AgentOperationsDialog } from "@/components/agents/AgentOperationsDialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { friendlyMessage } from "@/lib/http/errorMapper";
+import { agentExecutionService, type AgentToolOperation } from "@/services/agent-execution.service";
+import { useAgents } from "@/services/hooks";
+import type { Agent } from "@/types/entities";
+
+type OperationAction = "approve" | "cancel" | "resume";
+type Filter = "pending" | "active" | "completed" | "all";
+
+const statusLabel: Record<AgentToolOperation["status"], string> = {
+  pending_approval: "Aguardando aprovação",
+  approved: "Aprovada",
+  running: "Em execução",
+  completed: "Concluída",
+  failed: "Falhou",
+  denied: "Negada",
+  expired: "Expirada",
+  cancelled: "Cancelada",
+};
+
+const statusIcon = {
+  pending_approval: Clock3,
+  approved: ShieldCheck,
+  running: RefreshCw,
+  completed: CheckCircle2,
+  failed: AlertCircle,
+  denied: XCircle,
+  expired: Clock3,
+  cancelled: Ban,
+} satisfies Record<AgentToolOperation["status"], typeof Clock3>;
+
+const riskLabel = { low: "Baixo", medium: "Médio", high: "Alto", critical: "Crítico" } as const;
+
+function belongsToFilter(operation: AgentToolOperation, filter: Filter) {
+  if (filter === "pending") return operation.status === "pending_approval";
+  if (filter === "active") return ["approved", "running", "failed"].includes(operation.status);
+  if (filter === "completed") return ["completed", "denied", "expired", "cancelled"].includes(operation.status);
+  return true;
+}
+
+export function SofiaApprovalsPage() {
+  usePageTitle("Aprovações da Sofia");
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<Filter>("pending");
+  const [agentFilter, setAgentFilter] = useState("all");
+  const [decision, setDecision] = useState<{ operation: AgentToolOperation; action: OperationAction } | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [operatingAgent, setOperatingAgent] = useState<Agent | null>(null);
+  const agentsQuery = useAgents();
+  const activeAgents = useMemo(() => (agentsQuery.data ?? []).filter((agent) => agent.active), [agentsQuery.data]);
+  const selectedAgent = activeAgents.find((agent) => agent.id === selectedAgentId) ?? activeAgents[0] ?? null;
+
+  const operationsQuery = useQuery({
+    queryKey: ["agent-tool-operations"],
+    queryFn: () => agentExecutionService.operations(),
+    refetchInterval: 15_000,
+  });
+
+  const actionMutation = useMutation({
+    mutationFn: ({ operation, action }: { operation: AgentToolOperation; action: OperationAction }) =>
+      agentExecutionService.operationAction(operation.id, action),
+    onSuccess: (_result, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ["agent-tool-operations"] });
+      toast.success(variables.action === "approve" ? "Ação aprovada e processada." : variables.action === "cancel" ? "Ação cancelada." : "Execução retomada.");
+    },
+    onError: (cause) => toast.error(friendlyMessage(cause)),
+    onSettled: () => setDecision(null),
+  });
+
+  const operations = useMemo(() => operationsQuery.data ?? [], [operationsQuery.data]);
+  const agentIds = useMemo(() => [...new Set(operations.map((operation) => operation.agentId))], [operations]);
+  const filtered = useMemo(
+    () => operations.filter((operation) => belongsToFilter(operation, filter) && (agentFilter === "all" || operation.agentId === agentFilter)),
+    [agentFilter, filter, operations],
+  );
+  const pendingCount = operations.filter((operation) => operation.status === "pending_approval").length;
+  const runningCount = operations.filter((operation) => ["approved", "running"].includes(operation.status)).length;
+  const failedCount = operations.filter((operation) => operation.status === "failed").length;
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-6 w-6 text-primary" />
+            <h1 className="text-2xl font-semibold tracking-tight">Central de Aprovações da Sofia</h1>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">Revise ações da Sofia antes que elas sejam executadas.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={selectedAgent?.id ?? ""} onValueChange={setSelectedAgentId} disabled={agentsQuery.isLoading || activeAgents.length === 0}>
+            <SelectTrigger className="w-full sm:w-56" aria-label="Agente que preparará a ação"><SelectValue placeholder={agentsQuery.isLoading ? "Carregando agentes" : "Selecione um agente"} /></SelectTrigger>
+            <SelectContent>{activeAgents.map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectContent>
+          </Select>
+          <Button disabled={!selectedAgent} onClick={() => selectedAgent && setOperatingAgent(selectedAgent)}><Plus className="mr-2 h-4 w-4" />Preparar nova ação</Button>
+          <Button variant="outline" disabled={operationsQuery.isFetching} onClick={() => void operationsQuery.refetch()}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${operationsQuery.isFetching ? "animate-spin" : ""}`} />Atualizar
+          </Button>
+        </div>
+      </header>
+
+      <Alert>
+        <ShieldCheck className="h-4 w-4" />
+        <AlertTitle>Controle humano obrigatório</AlertTitle>
+        <AlertDescription>Ferramentas da Sofia com impacto relevante são executadas somente após aprovação humana e ficam registradas na trilha de auditoria.</AlertDescription>
+      </Alert>
+
+      <section className="grid gap-3 sm:grid-cols-3">
+        <MetricCard title="Aguardando" value={pendingCount} hint="exigem decisão humana" />
+        <MetricCard title="Em andamento" value={runningCount} hint="aprovadas ou executando" />
+        <MetricCard title="Precisam de atenção" value={failedCount} hint="falhas com diagnóstico" />
+      </section>
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <Tabs value={filter} onValueChange={(value) => setFilter(value as Filter)}>
+          <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
+            <TabsTrigger value="pending">Pendentes</TabsTrigger>
+            <TabsTrigger value="active">Em andamento</TabsTrigger>
+            <TabsTrigger value="completed">Histórico</TabsTrigger>
+            <TabsTrigger value="all">Todas</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <Select value={agentFilter} onValueChange={setAgentFilter}>
+          <SelectTrigger className="w-full lg:w-72"><SelectValue placeholder="Todos os agentes" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Todos os agentes</SelectItem>
+            {agentIds.map((agentId) => <SelectItem key={agentId} value={agentId}>Agente {agentId.slice(0, 8)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {operationsQuery.isError ? (
+        <Alert variant="destructive"><AlertCircle className="h-4 w-4" /><AlertTitle>Não foi possível carregar as aprovações</AlertTitle><AlertDescription>{friendlyMessage(operationsQuery.error)}</AlertDescription></Alert>
+      ) : filtered.length === 0 ? (
+        <EmptyState icon={ShieldCheck} title={filter === "pending" ? "Nenhuma aprovação pendente" : "Nenhuma operação neste filtro"} description="As ações solicitadas pela Sofia aparecerão aqui com contexto e trilha de auditoria." />
+      ) : (
+        <section className="grid gap-4 xl:grid-cols-2">
+          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} onAction={(action) => setDecision({ operation, action })} />)}
+        </section>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(decision)}
+        onOpenChange={(open) => !open && !actionMutation.isPending && setDecision(null)}
+        title={decision?.action === "approve" ? "Aprovar e executar esta ação?" : decision?.action === "resume" ? "Retomar esta execução?" : "Cancelar esta ação?"}
+        description={decision?.operation.explanation ?? "Revise a operação antes de continuar."}
+        impact={decision?.action === "approve" ? "A operação poderá alterar dados ou comunicar terceiros imediatamente." : undefined}
+        reversible={decision?.operation.reversible ?? decision?.operation.approvalClass === "direct"}
+        destructive={decision?.action === "cancel"}
+        confirmLabel={decision?.action === "approve" ? "Aprovar e executar" : decision?.action === "resume" ? "Retomar" : "Cancelar ação"}
+        onConfirm={() => decision && actionMutation.mutate(decision)}
+      />
+      <AgentOperationsDialog agent={operatingAgent} onClose={() => { setOperatingAgent(null); void queryClient.invalidateQueries({ queryKey: ["agent-tool-operations"] }); }} />
+    </div>
+  );
+}
+
+function MetricCard({ title, value, hint }: { title: string; value: number; hint: string }) {
+  return <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">{title}</p><p className="mt-1 text-2xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></CardContent></Card>;
+}
+
+function OperationCard({ operation, busy, onAction }: { operation: AgentToolOperation; busy: boolean; onAction(action: OperationAction): void }) {
+  const Icon = statusIcon[operation.status];
+  const expiresAt = operation.expiresAt ? new Date(operation.expiresAt) : null;
+  const expiresSoon = expiresAt ? expiresAt.getTime() - Date.now() < 5 * 60_000 : false;
+  return (
+    <Card className={operation.status === "pending_approval" ? "border-primary/40" : undefined}>
+      <CardHeader className="space-y-3 pb-3">
+        <div className="flex items-start justify-between gap-3">
+          <CardTitle className="text-base leading-snug">{operation.toolTitle ?? operation.explanation}</CardTitle>
+          <Badge variant={operation.status === "failed" ? "destructive" : operation.status === "completed" ? "default" : "secondary"}><Icon className="mr-1 h-3 w-3" />{statusLabel[operation.status]}</Badge>
+        </div>
+        <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+          <span>Ferramenta: {operation.toolName}</span><span>·</span><span>Risco: {riskLabel[operation.riskLevel ?? "medium"]}</span><span>·</span><span>Custo: {operation.costUnits} unidade(s)</span><span>·</span><span>{new Date(operation.createdAt).toLocaleString("pt-BR")}</span>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="space-y-1 rounded-md border p-3 text-sm"><p className="font-medium">Ação solicitada</p><p>{operation.explanation}</p><p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">Impacto:</span> {operation.impact ?? "Alteração restrita à empresa autenticada."}</p><p className="text-xs text-muted-foreground">{operation.reversible ? "Pode ser revertida operacionalmente." : "Não possui reversão automática."}{operation.externalEffect ? " Afeta terceiros ou um provedor externo." : " Não comunica terceiros nesta etapa."}</p></div>
+        <dl className="grid gap-2 rounded-md bg-muted/50 p-3 text-xs sm:grid-cols-2">
+          <div><dt className="text-muted-foreground">Solicitada por</dt><dd className="font-medium">{operation.requestedBy}</dd></div>
+          <div><dt className="text-muted-foreground">Agente</dt><dd className="font-medium">{operation.agentId.slice(0, 8)}</dd></div>
+          {operation.approvedBy && <div><dt className="text-muted-foreground">Aprovada por</dt><dd className="font-medium">{operation.approvedBy}</dd></div>}
+          {expiresAt && <div><dt className="text-muted-foreground">Expira em</dt><dd className={expiresSoon ? "font-medium text-destructive" : "font-medium"}>{expiresAt.toLocaleString("pt-BR")}</dd></div>}
+          {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">Diagnóstico</dt><dd className="font-mono text-destructive">{operation.errorCode}</dd></div>}
+        </dl>
+        <div className="flex flex-wrap justify-end gap-2">
+          {operation.status === "pending_approval" && <Button disabled={busy} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}
+          {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button variant="outline" disabled={busy} onClick={() => onAction("cancel")}><Ban className="mr-2 h-4 w-4" />Cancelar</Button>}
+          {operation.status === "failed" && operation.approvalClass === "direct" && <Button variant="outline" disabled={busy} onClick={() => onAction("resume")}><RotateCcw className="mr-2 h-4 w-4" />Retomar</Button>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default SofiaApprovalsPage;

@@ -1,0 +1,30 @@
+// F0-B6 (auditoria Qwen da B5b): formas de URL que chegam a um endereço interno. Usado pelo teste
+// do backend e pelo teste do navegador, para as duas regras recusarem exatamente o mesmo conjunto.
+export const URLS_INTERNAS = [
+  'https://100.64.1.1',
+  'https://100.127.255.254',
+  'https://2130706433',
+  'https://0x7f000001',
+  'https://0177.0.0.1',
+  'https://127.1',
+  'https://0',
+  'https://[::ffff:127.0.0.1]',
+  'https://[::ffff:7f00:1]',
+  'https://[::ffff:0:127.0.0.1]',
+  'https://[::127.0.0.1]',
+  'https://[64:ff9b::10.0.0.1]',
+  'https://[64:ff9b::a9fe:a9fe]',
+  'https://[2002:a00:1::]',
+  'https://[2002:7f00:1::1]',
+  'https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]',
+  'https://[::]',
+  'https://[::1]',
+  'https://[fd00::1]',
+  'https://[fe80::1]',
+  'https://localhost',
+  'https://api.localhost',
+  // F0-B7: nome com ponto final (FQDN absoluto) resolve igual ao sem ponto.
+  'https://localhost.',
+  'https://api.localhost.',
+  'https://LOCALHOST..',
+];

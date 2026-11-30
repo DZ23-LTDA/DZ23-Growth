@@ -1,0 +1,408 @@
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { EmptyState } from "@/components/common/EmptyState";
+import { Download, Printer, BarChart3 } from "lucide-react";
+import { useContacts } from "@/services/hooks/useContacts";
+import { useProducts } from "@/services/hooks/useProducts";
+import type { InventoryMeta, InventoryMovement } from "@/stores/inventoryStore";
+import { useInboxStore } from "@/stores/inboxStore";
+import type { Sale } from "@/stores/posStore";
+import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { useFinance, useTasks } from "@/services/hooks";
+import { useInventoryMeta, useInventoryMovements } from "@/services/hooks/useInventory";
+import { usePosSales } from "@/services/hooks/usePos";
+import { useDeals } from "@/services/hooks/usePipeline";
+import type { Invoice } from "@/stores/financeStore";
+import type { Product, Task } from "@/types/sofia";
+
+const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
+const int = (v: number) => new Intl.NumberFormat("pt-BR").format(v);
+
+type PeriodKey = "7d" | "30d" | "90d" | "365d" | "all";
+const PERIODS: { key: PeriodKey; label: string; days: number | null }[] = [
+  { key: "7d", label: "Últimos 7 dias", days: 7 },
+  { key: "30d", label: "Últimos 30 dias", days: 30 },
+  { key: "90d", label: "Últimos 90 dias", days: 90 },
+  { key: "365d", label: "Último ano", days: 365 },
+  { key: "all", label: "Todo o período", days: null },
+];
+
+function inPeriod(iso: string | undefined, days: number | null): boolean {
+  if (!iso) return days === null;
+  if (days === null) return true;
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return false;
+  return t >= Date.now() - days * 86_400_000;
+}
+
+function exportCsv(filename: string, rows: Record<string, unknown>[]) {
+  if (rows.length === 0) { toast.error("Sem dados para exportar"); return; }
+  const headers = Object.keys(rows[0]);
+  const csv = [
+    headers.join(","),
+    ...rows.map((r) => headers.map((h) => JSON.stringify(r[h] ?? "")).join(",")),
+  ].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+  toast.success("CSV exportado");
+}
+
+interface Metric { label: string; value: string }
+
+export function ReportRowsMobile({ rows }: { rows: Record<string, unknown>[] }) {
+  return (
+    <div className="space-y-3 md:hidden" data-testid="report-mobile-rows">
+      {rows.slice(0, 8).map((row, index) => (
+        <article key={index} className="rounded-lg border bg-card p-4">
+          <dl className="space-y-2 text-sm">
+            {Object.entries(row).map(([label, value]) => (
+              <div key={label} className="flex items-start justify-between gap-4 border-b pb-2 last:border-0 last:pb-0">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="max-w-[65%] text-right font-medium break-words">{String(value ?? "—")}</dd>
+              </div>
+            ))}
+          </dl>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function ReportCard({
+  title,
+  metrics,
+  rows,
+  csv,
+  emptyHint,
+}: {
+  title: string;
+  metrics: Metric[];
+  rows: Record<string, unknown>[];
+  csv: string;
+  emptyHint: string;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+        <CardTitle className="text-base">{title}</CardTitle>
+        <div className="flex gap-1">
+          <Button size="sm" variant="ghost" onClick={() => exportCsv(csv, rows)}>
+            <Download className="mr-1 h-3 w-3" />CSV
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => window.print()}>
+            <Printer className="mr-1 h-3 w-3" />Imprimir
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {metrics.map((m) => (
+            <div key={m.label} className="rounded-lg border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">{m.label}</div>
+              <div className="text-lg font-semibold">{m.value}</div>
+            </div>
+          ))}
+        </div>
+        {rows.length === 0 ? (
+          <EmptyState title="Sem dados no período" description={emptyHint} />
+        ) : (
+          <>
+          <div className="hidden overflow-x-auto md:block" data-testid="report-desktop-table">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b text-left text-muted-foreground">
+                  {Object.keys(rows[0]).map((k) => (
+                    <th key={k} className="py-2 font-medium">{k}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.slice(0, 8).map((r, i) => (
+                  <tr key={i} className="border-b last:border-0">
+                    {Object.keys(rows[0]).map((k) => (
+                      <td key={k} className="py-2">{String(r[k] ?? "—")}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ReportRowsMobile rows={rows} />
+          {rows.length > 8 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Mostrando 8 de {rows.length} registros. Use CSV para exportar tudo.
+            </p>
+          )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function ReportsPage() {
+  usePageTitle("Relatórios");
+  const [period, setPeriod] = useState<PeriodKey>("30d");
+  const days = PERIODS.find((p) => p.key === period)?.days ?? null;
+  const activeModules = useEffectiveModuleActiveMap();
+  const isActive = (moduleId: string) => activeModules[moduleId] === true;
+
+  const { data: contacts = [] } = useContacts({ enabled: isActive("contacts") });
+  const { data: productsData = [] } = useProducts({ enabled: isActive("products") });
+  const { data: tasksData = [] } = useTasks({ enabled: isActive("tasks") });
+  const { data: pipelineCols = [] } = useDeals({ enabled: isActive("crm") });
+  const { data: invoicesData = [] } = useFinance({ enabled: isActive("finance") });
+  const products = productsData as Product[];
+  const tasks = tasksData as Task[];
+  const invoices = invoicesData as Invoice[];
+  const { data: invMovementsData = [] } = useInventoryMovements(undefined, { enabled: isActive("inventory") });
+  const invMovements = invMovementsData as InventoryMovement[];
+  const { data: invMetaData = {} } = useInventoryMeta({ enabled: isActive("inventory") });
+  const invMeta = invMetaData as Record<string, InventoryMeta>;
+  const threads = useInboxStore((s) => s.threads);
+  const { data: salesData = [] } = usePosSales({ enabled: isActive("pos") });
+  const sales = salesData as Sale[];
+
+  const consolidated = useMemo(() => {
+    const now = Date.now();
+    const invPeriod = invoices.filter((i) => inPeriod(i.paidAt ?? i.createdAt, days));
+    const paidNow = invPeriod.filter((i) => i.status === "paga");
+    const open = invoices.filter((i) => i.status === "aberta");
+    const overdue = invoices.filter((i) =>
+      i.status === "vencida" || (i.status === "aberta" && i.dueAt && new Date(i.dueAt).getTime() < now),
+    );
+    const pipeline = pipelineCols.flatMap((c) => c.deals.map((d) => ({ ...d, columnTitle: c.title })));
+    const won = pipeline.filter((d) => /ganho|fechad|conclu/i.test(d.columnTitle));
+    const lost = pipeline.filter((d) => /perdid|cancel/i.test(d.columnTitle));
+    const conversion = pipeline.length > 0 ? (won.length / pipeline.length) * 100 : 0;
+    const lowStock = products.filter((p) => {
+      const min = invMeta[p.id]?.minStock ?? 0;
+      return p.active && p.stock <= min && p.stock <= 5;
+    });
+    const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && t.dueAt && new Date(t.dueAt).getTime() < now);
+    const pendingThreads = threads.filter((t) => t.status !== "Resolvida");
+    const salesPeriod = sales.filter((s) => s.status === "concluida" && inPeriod(s.createdAt, days));
+    const salesRevenue = salesPeriod.reduce((a, s) => a + s.total, 0);
+    return {
+      paidRevenue: paidNow.reduce((a, i) => a + i.amount, 0),
+      openReceivable: open.reduce((a, i) => a + i.amount, 0),
+      overdueValue: overdue.reduce((a, i) => a + i.amount, 0),
+      pipelineValue: pipeline.reduce((a, d) => a + d.value, 0),
+      pipelineCount: pipeline.length,
+      wonCount: won.length,
+      lostCount: lost.length,
+      conversion,
+      lowStockCount: lowStock.length,
+      overdueTasksCount: overdueTasks.length,
+      pendingThreadsCount: pendingThreads.length,
+      salesRevenue,
+      salesCount: salesPeriod.length,
+      invPeriod,
+      pipeline,
+      overdueTasks,
+      pendingThreads,
+      lowStock,
+      salesPeriod,
+    };
+  }, [invoices, pipelineCols, products, invMeta, tasks, threads, sales, days]);
+
+  const kpis: Metric[] = [
+    { label: "Receita (pago)", value: fmt(consolidated.paidRevenue) },
+    { label: "A receber", value: fmt(consolidated.openReceivable) },
+    { label: "Vencido", value: fmt(consolidated.overdueValue) },
+    { label: "Oportunidades", value: int(consolidated.pipelineCount) },
+    { label: "Conversão", value: `${consolidated.conversion.toFixed(1)}%` },
+    { label: "Estoque baixo", value: int(consolidated.lowStockCount) },
+    { label: "Tarefas atrasadas", value: int(consolidated.overdueTasksCount) },
+    { label: "Atend. pendentes", value: int(consolidated.pendingThreadsCount) },
+  ];
+
+  const showFinance = isActive("finance");
+  const showCrm = isActive("crm");
+  const showTasks = isActive("tasks");
+  const showProducts = isActive("products") || isActive("inventory");
+  const showInventory = isActive("inventory");
+  const showInbox = isActive("whatsapp");
+  const showPos = isActive("pos");
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Relatórios</h1>
+          <p className="text-sm text-muted-foreground">
+            Indicadores consolidados dos módulos ativos. Dados reais dos stores Core.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">Período</span>
+          <Select value={period} onValueChange={(v) => setPeriod(v as PeriodKey)}>
+            <SelectTrigger className="h-9 w-[190px]"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PERIODS.map((p) => (
+                <SelectItem key={p.key} value={p.key}>{p.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </header>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BarChart3 className="h-4 w-4" /> Visão consolidada
+          </CardTitle>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => exportCsv("kpis-consolidados.csv", kpis.map((m) => ({ Indicador: m.label, Valor: m.value })))}
+          >
+            <Download className="mr-1 h-3 w-3" />CSV
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-4">
+            {kpis.map((m) => (
+              <div key={m.label} className="rounded-lg border bg-muted/30 p-3">
+                <div className="text-xs text-muted-foreground">{m.label}</div>
+                <div className="text-lg font-semibold">{m.value}</div>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {showFinance && (
+          <ReportCard
+            title="Financeiro"
+            csv="financeiro.csv"
+            emptyHint="Nenhuma fatura no período. Crie uma fatura em /finance."
+            metrics={[
+              { label: "Recebido", value: fmt(consolidated.paidRevenue) },
+              { label: "Em aberto", value: fmt(consolidated.openReceivable) },
+              { label: "Vencido", value: fmt(consolidated.overdueValue) },
+              { label: "Faturas", value: int(consolidated.invPeriod.length) },
+            ]}
+            rows={consolidated.invPeriod.map((f) => ({
+              Cliente: f.customer, Descrição: f.description, Valor: f.amount, Status: f.status, Vencimento: f.dueAt?.slice(0, 10) ?? "",
+            }))}
+          />
+        )}
+
+        {showCrm && (
+          <ReportCard
+            title="CRM"
+            csv="crm.csv"
+            emptyHint="Nenhuma oportunidade cadastrada. Adicione em /crm."
+            metrics={[
+              { label: "Contatos", value: int(contacts.length) },
+              { label: "Oportunidades", value: int(consolidated.pipelineCount) },
+              { label: "Ganhas", value: int(consolidated.wonCount) },
+              { label: "Valor total", value: fmt(consolidated.pipelineValue) },
+            ]}
+            rows={consolidated.pipeline.map((p) => ({
+              Empresa: p.company, Contato: p.contact, Valor: p.value, Etapa: p.columnTitle,
+            }))}
+          />
+        )}
+
+        {showTasks && (
+          <ReportCard
+            title="Tarefas"
+            csv="tarefas.csv"
+            emptyHint="Nenhuma tarefa. Crie em Tarefas."
+            metrics={[
+              { label: "Total", value: int(tasks.length) },
+              { label: "Concluídas", value: int(tasks.filter((t) => t.status === "Concluída").length) },
+              { label: "Atrasadas", value: int(consolidated.overdueTasksCount) },
+              { label: "Alta prioridade", value: int(tasks.filter((t) => t.priority === "Alta").length) },
+            ]}
+            rows={tasks.map((t) => ({
+              Título: t.title, Responsável: t.owner, Prioridade: t.priority, Status: t.status, Prazo: t.dueAt?.slice(0, 10) ?? "",
+            }))}
+          />
+        )}
+
+        {showProducts && (
+          <ReportCard
+            title="Estoque & Produtos"
+            csv="produtos.csv"
+            emptyHint="Sem produtos cadastrados."
+            metrics={[
+              { label: "Produtos", value: int(products.length) },
+              { label: "Ativos", value: int(products.filter((p) => p.active).length) },
+              { label: "Estoque baixo", value: int(consolidated.lowStockCount) },
+              { label: "Estoque total", value: int(products.reduce((a, b) => a + b.stock, 0)) },
+            ]}
+            rows={products.map((p) => ({
+              SKU: p.sku, Nome: p.name, Estoque: p.stock, Mínimo: invMeta[p.id]?.minStock ?? 0, Preço: p.price,
+            }))}
+          />
+        )}
+
+        {showInventory && (
+          <ReportCard
+            title="Movimentações de estoque"
+            csv="estoque-movimentacoes.csv"
+            emptyHint="Sem movimentações no período."
+            metrics={[
+              { label: "Entradas", value: int(invMovements.filter((m) => m.type === "entrada" && inPeriod(m.createdAt, days)).length) },
+              { label: "Saídas", value: int(invMovements.filter((m) => m.type === "saida" && inPeriod(m.createdAt, days)).length) },
+              { label: "Ajustes", value: int(invMovements.filter((m) => m.type === "ajuste" && inPeriod(m.createdAt, days)).length) },
+              { label: "Total mov.", value: int(invMovements.filter((m) => inPeriod(m.createdAt, days)).length) },
+            ]}
+            rows={invMovements.filter((m) => inPeriod(m.createdAt, days)).map((m) => ({
+              Produto: products.find((p) => p.id === m.productId)?.name ?? m.productId,
+              Tipo: m.type, Qtd: m.quantity, Motivo: m.reason ?? "", Data: m.createdAt.slice(0, 10),
+            }))}
+          />
+        )}
+
+        {showPos && (
+          <ReportCard
+            title="PDV / Vendas"
+            csv="pdv.csv"
+            emptyHint="Nenhuma venda no período."
+            metrics={[
+              { label: "Vendas", value: int(consolidated.salesCount) },
+              { label: "Receita", value: fmt(consolidated.salesRevenue) },
+              { label: "Ticket médio", value: fmt(consolidated.salesCount > 0 ? consolidated.salesRevenue / consolidated.salesCount : 0) },
+              { label: "Canceladas", value: int(sales.filter((s) => s.status === "cancelada" && inPeriod(s.createdAt, days)).length) },
+            ]}
+            rows={consolidated.salesPeriod.map((s) => ({
+              Data: s.createdAt.slice(0, 10), Itens: s.items.length, Total: s.total, Vendedor: s.vendor ?? "",
+            }))}
+          />
+        )}
+
+        {showInbox && (
+          <ReportCard
+            title="Atendimentos (Inbox)"
+            csv="atendimentos.csv"
+            emptyHint="Sem atendimentos ativos."
+            metrics={[
+              { label: "Total", value: int(threads.length) },
+              { label: "Pendentes", value: int(consolidated.pendingThreadsCount) },
+              { label: "SLA estourado", value: int(threads.filter((t) => t.status !== "Resolvida" && new Date(t.slaDueAt).getTime() < Date.now()).length) },
+              { label: "Resolvidas", value: int(threads.filter((t) => t.status === "Resolvida").length) },
+            ]}
+            rows={threads.map((t) => ({
+              Cliente: t.customer, Canal: t.channel, Prioridade: t.priority, Status: t.status, Responsável: t.assignee ?? "—",
+            }))}
+          />
+        )}
+
+      </div>
+    </div>
+  );
+}
+
+export default ReportsPage;

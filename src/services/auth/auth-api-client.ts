@@ -1,0 +1,286 @@
+import { api, ApiError } from "@/lib/api";
+import { runtime } from "@/config/runtime";
+
+export interface ApiEnvelope<T> {
+  success?: boolean;
+  data?: T;
+  error?: {
+    code?: string;
+    message?: string;
+  } | null;
+  requestId?: string;
+  timestamp?: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+  tenantSlug?: string;
+  companySlug?: string;
+}
+
+export interface GoogleAuthConfig {
+  enabled: boolean;
+  clientId?: string;
+}
+
+export interface RefreshRequest {
+  sessionId: string;
+}
+
+export interface LogoutRequest {
+  sessionId: string;
+  revokeAllDevices?: boolean;
+}
+
+export interface PasswordResetRequest {
+  email: string;
+}
+
+export interface PasswordResetConfirmRequest {
+  token: string;
+  password: string;
+}
+
+export interface PasswordChangeRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface DeviceSession {
+  sessionId: string;
+  current?: boolean;
+  status?: string;
+  createdAt?: string;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  deviceLabel?: string | null;
+  ipHint?: string | null;
+  userAgentHint?: string | null;
+}
+
+export interface SecurityEvent {
+  id: string;
+  action:
+    | "session_created"
+    | "session_revoked"
+    | "session_device_renamed"
+    | "session_revoke_all_requested"
+    | "refresh_reused"
+    | "refresh_failed"
+    | "passkey_registered"
+    | "passkey_authenticated"
+    | "passkey_authentication_failed"
+    | "passkey_removed";
+  status: "success" | "failed" | "denied";
+  createdAt: string;
+  reasonCode?: string | null;
+  deviceHint?: string | null;
+}
+
+export interface TokenPairResponse {
+  accessToken: string;
+  expiresAt: string;
+  sessionId?: string;
+  onboardingRequired: boolean;
+  nextRoute: "/onboarding" | null;
+}
+
+export type AuthResponseData = Record<string, unknown>;
+
+export interface CompleteOnboardingProfileResponse {
+  completed: true;
+  completedAt: string;
+  onboardingRequired: false;
+  nextRoute: null;
+}
+
+const refreshRequests = new Map<string, Promise<TokenPairResponse>>();
+
+async function requestRefresh(input: RefreshRequest): Promise<TokenPairResponse> {
+  const execute = async () => {
+    const raw = await api.post<unknown>("/api/auth/refresh", input, {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<TokenPairResponse>(raw);
+  };
+
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("dz23-auth-refresh", execute);
+  }
+  return execute();
+}
+
+function unwrapEnvelope<T>(raw: unknown): T {
+  if (raw && typeof raw === "object" && "success" in raw) {
+    const envelope = raw as ApiEnvelope<T>;
+    if (envelope.success === false) {
+      throw new ApiError({
+        code: "server",
+        message: envelope.error?.message ?? "Falha na autenticação.",
+        requestId: envelope.requestId,
+      });
+    }
+    return envelope.data as T;
+  }
+  if (raw && typeof raw === "object" && "data" in raw) {
+    return (raw as { data: T }).data;
+  }
+  return raw as T;
+}
+
+export const AuthApiClient = {
+  async login(input: LoginRequest): Promise<AuthResponseData> {
+    const raw = await api.post<unknown>("/api/auth/login", input, {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<AuthResponseData>(raw);
+  },
+
+  async googleConfig(): Promise<GoogleAuthConfig> {
+    const raw = await api.get<unknown>("/api/auth/google/config", {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<GoogleAuthConfig>(raw);
+  },
+
+  async loginWithGoogle(credential: string): Promise<AuthResponseData> {
+    const raw = await api.post<unknown>("/api/auth/google", { credential, acceptTerms: true }, {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<AuthResponseData>(raw);
+  },
+
+  async refresh(input: RefreshRequest): Promise<TokenPairResponse> {
+    const current = refreshRequests.get(input.sessionId);
+    if (current) return current;
+
+    const request = requestRefresh(input);
+    refreshRequests.set(input.sessionId, request);
+    try {
+      return await request;
+    } finally {
+      if (refreshRequests.get(input.sessionId) === request) {
+        refreshRequests.delete(input.sessionId);
+      }
+    }
+  },
+
+  async logout(input: LogoutRequest): Promise<void> {
+    await api.post<unknown>("/api/auth/logout", input, {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+  },
+
+  async requestPasswordReset(input: PasswordResetRequest): Promise<void> {
+    await api.post<unknown>("/api/auth/password/reset/request", input, {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+  },
+
+  async confirmPasswordReset(input: PasswordResetConfirmRequest): Promise<void> {
+    const raw = await api.post<unknown>("/api/auth/password/reset/confirm", input, {
+      skipAuth: true,
+      skipTenant: true,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    unwrapEnvelope<unknown>(raw);
+  },
+
+  async changePassword(input: PasswordChangeRequest): Promise<{ revokedOtherSessions: number }> {
+    const raw = await api.post<unknown>("/api/auth/password/change", input, {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<{ revokedOtherSessions: number }>(raw);
+  },
+
+  async me(accessToken?: string | null): Promise<AuthResponseData> {
+    const raw = await api.get<unknown>("/api/auth/me", {
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<AuthResponseData>(raw);
+  },
+
+  async completeOnboardingProfile(): Promise<CompleteOnboardingProfileResponse> {
+    const raw = await api.post<unknown>("/api/onboarding/profile/complete", {}, {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<CompleteOnboardingProfileResponse>(raw);
+  },
+
+  async listSessions(): Promise<DeviceSession[]> {
+    const raw = await api.get<unknown>("/api/auth/sessions", {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    const data = unwrapEnvelope<unknown>(raw);
+    if (Array.isArray(data)) return data as DeviceSession[];
+    if (data && typeof data === "object" && Array.isArray((data as { sessions?: unknown[] }).sessions)) {
+      return (data as { sessions: DeviceSession[] }).sessions;
+    }
+    return [];
+  },
+
+  async listSecurityEvents(): Promise<SecurityEvent[]> {
+    const raw = await api.get<unknown>("/api/auth/security-events", {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    const data = unwrapEnvelope<unknown>(raw);
+    if (data && typeof data === "object" && Array.isArray((data as { events?: unknown[] }).events)) {
+      return (data as { events: SecurityEvent[] }).events;
+    }
+    return [];
+  },
+
+  async renameSession(sessionId: string, deviceLabel: string): Promise<DeviceSession> {
+    const raw = await api.patch<unknown>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { deviceLabel },
+      { skipGlobalErrorHandler: true, retry: false },
+    );
+    return unwrapEnvelope<DeviceSession>(raw);
+  },
+
+  async revokeSession(sessionId: string): Promise<void> {
+    await api.delete<unknown>(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+  },
+
+  async revokeOtherSessions(): Promise<{ revokedCount: number; preservedSessionId: string }> {
+    const raw = await api.post<unknown>("/api/auth/sessions/revoke-others", {}, {
+      skipGlobalErrorHandler: true,
+      retry: false,
+    });
+    return unwrapEnvelope<{ revokedCount: number; preservedSessionId: string }>(raw);
+  },
+};
+
+export function assertApiModeConfigured(): void {
+  if (runtime.USE_REST_API && !runtime.API_URL) {
+    throw new Error("VITE_API_URL precisa estar configurado para autenticação real.");
+  }
+}

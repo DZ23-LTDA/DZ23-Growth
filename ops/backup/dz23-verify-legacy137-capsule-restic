@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+recovery_root=${DZ23_RECOVERY_ROOT:-/var/lib/dz23-backup-recovery}
+manifest_tool=${DZ23_LEGACY137_MANIFEST_TOOL:-/usr/local/libexec/dz23-legacy137-capsule-manifest.py}
+credentials_dir=${DZ23_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:-}}
+restic_binary=${DZ23_RESTIC_BINARY:-/usr/local/libexec/dz23-restic-bounded}
+lock_file=${DZ23_OFFSITE_LOCK_FILE:-/run/lock/dz23-backup-offsite.lock}
+snapshot_id=${1:-}
+[[ "$snapshot_id" =~ ^[0-9a-f]{64}$ ]] || { echo 'Usage: dz23-verify-legacy137-capsule-restic SNAPSHOT_ID' >&2; exit 2; }
+
+[[ -n "$credentials_dir" && -d "$credentials_dir" && ! -L "$credentials_dir" ]] || { echo 'A systemd credentials directory is required.' >&2; exit 2; }
+for credential in restic_password repository repository_sha256 aws_access_key_id aws_secret_access_key; do
+  [[ -f "$credentials_dir/$credential" && ! -L "$credentials_dir/$credential" ]] || { echo 'A required credential file is unavailable.' >&2; exit 2; }
+  read -r uid file_mode links < <(stat -Lc '%u %a %h' -- "$credentials_dir/$credential")
+  [[ "$uid" == 0 && "$links" == 1 ]] && (( (8#$file_mode & 077) == 0 )) || { echo 'Credential file permissions are unsafe.' >&2; exit 2; }
+done
+RESTIC_PASSWORD_FILE="$credentials_dir/restic_password"
+RESTIC_REPOSITORY="$(<"$credentials_dir/repository")"
+expected_repository_sha256="$(<"$credentials_dir/repository_sha256")"
+AWS_ACCESS_KEY_ID="$(<"$credentials_dir/aws_access_key_id")"
+AWS_SECRET_ACCESS_KEY="$(<"$credentials_dir/aws_secret_access_key")"
+export RESTIC_PASSWORD_FILE RESTIC_REPOSITORY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+[[ "$(printf %s "$RESTIC_REPOSITORY" | sha256sum | awk '{print $1}')" == "$expected_repository_sha256" ]] || { echo 'Restic repository does not match the reviewed destination.' >&2; exit 2; }
+
+run_id="legacy137-offsite-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+run_dir="$recovery_root/$run_id"
+restore_root="$run_dir/target"
+receipt="$run_dir/receipt.txt"
+install -d -m 0700 "$restore_root" "$(dirname "$lock_file")"
+cleanup() {
+  python3 - "$restore_root" "$run_dir" <<'PY'
+from pathlib import Path
+import shutil, sys
+target = Path(sys.argv[1]).resolve()
+run_dir = Path(sys.argv[2]).resolve()
+if target.parent != run_dir or run_dir.parent.name != 'dz23-backup-recovery':
+    raise SystemExit('refusing unsafe restore cleanup')
+if target.exists():
+    shutil.rmtree(target)
+PY
+}
+fail() {
+  rc=$?
+  trap - ERR
+  cleanup || true
+  printf 'DZ23_LEGACY137_RESTORE=FAIL\nfailed_at_utc=%s\nexit_code=%s\nrestored_payload_removed=true\nproduction_data_mutated=false\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" > "$receipt"
+  sha256sum "$receipt" > "$receipt.sha256"
+  exit "$rc"
+}
+trap fail ERR
+
+exec 9>"$lock_file"
+flock -n 9 || { echo 'Another DZ23 offsite operation is active.' >&2; exit 3; }
+"$restic_binary" restore "$snapshot_id" --target "$restore_root" >/dev/null
+capsule="$restore_root/home/ubuntu/migration-incoming/direct-source-137-20260919"
+manifest="$restore_root/var/lib/dz23-backup-recovery/legacy137-capsule-manifest-v1"
+[[ -d "$capsule" && -d "$manifest" ]] || { echo 'Restored snapshot is missing required roots.' >&2; exit 6; }
+(cd "$manifest" && sha256sum -c SHA256SUMS >/dev/null)
+actual_manifest="$run_dir/actual-tree.jsonl"
+summary="$($manifest_tool create "$capsule" "$actual_manifest")"
+if ! cmp -s -- "$manifest/tree.jsonl" "$actual_manifest"; then
+  python3 - "$manifest/tree.jsonl" "$actual_manifest" "$run_dir/tree-diff.txt" <<'PY'
+import json, sys
+expected_path, actual_path, output_path = sys.argv[1:]
+def read(path):
+    with open(path, encoding='utf-8') as source:
+        return {item['path']: item for item in map(json.loads, source)}
+expected, actual = read(expected_path), read(actual_path)
+differences = []
+for path in sorted(expected.keys() | actual.keys()):
+    if expected.get(path) != actual.get(path):
+        differences.append({'path': path, 'expected': expected.get(path), 'actual': actual.get(path)})
+with open(output_path, 'w', encoding='utf-8') as output:
+    json.dump({'difference_count': len(differences), 'first_differences': differences[:50]}, output, sort_keys=True, separators=(',', ':'))
+    output.write('\n')
+raise SystemExit('restored capsule differs from immutable manifest')
+PY
+fi
+tree_sha256="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tree_sha256"])' "$summary")"
+files="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["files"])' "$summary")"
+directories="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["directories"])' "$summary")"
+symlinks="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["symlinks"])' "$summary")"
+bytes="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["bytes"])' "$summary")"
+(cd "$capsule" && sha256sum -c SHA256SUMS >/dev/null)
+metadata_tree_sha256="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["tree_sha256"])' "$manifest/metadata.json")"
+[[ "$tree_sha256" == "$metadata_tree_sha256" ]] || { echo 'Restored capsule tree hash does not match metadata.' >&2; exit 6; }
+manifest_sha256="$(sha256sum "$manifest/SHA256SUMS" | awk '{print $1}')"
+cleanup
+python3 - "$actual_manifest" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+if path.is_file() and path.parent.name.startswith('legacy137-offsite-restore-'):
+    path.unlink()
+PY
+
+cat > "$receipt" <<EOF
+DZ23_LEGACY137_RESTORE=PASS
+verified_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+snapshot_id=$snapshot_id
+capsule_manifest_sha256=$manifest_sha256
+capsule_tree_sha256=$tree_sha256
+files=$files
+directories=$directories
+symlinks=$symlinks
+bytes=$bytes
+full_tree_byte_verification=PASS
+primary_artifact_checksums=PASS
+restored_payload_removed=true
+production_data_mutated=false
+EOF
+sha256sum "$receipt" > "$receipt.sha256"
+trap - ERR
+cat "$receipt"
+printf 'receipt=%s\nreceipt_sha256=%s\n' "$receipt" "$(sha256sum "$receipt" | awk '{print $1}')"

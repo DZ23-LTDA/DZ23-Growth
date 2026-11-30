@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+# Restic documents these as global flags. Keeping them in this fixed wrapper
+# preserves the reviewed producer's source/manifest/locking semantics.
+exec /usr/local/bin/restic \
+  --limit-upload=20480 \
+  --limit-download=40960 \
+  --option=s3.connections=4 \
+  "$@"

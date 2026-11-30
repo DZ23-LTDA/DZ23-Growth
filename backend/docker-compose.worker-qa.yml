@@ -1,0 +1,84 @@
+# Ambiente ISOLADO do worker do outbox -- sem produção, sem runner no 150.
+#
+# Sobe: postgres 17 (schema mínimo do auth), o outbox com o mesmo DDL medido em
+# produção, e o worker. O "e-mail" é um servidor HTTP local que registra a
+# entrega (não sai nada para a internet).
+#
+# Uso:
+#   docker compose -f docker-compose.worker-qa.yml up -d --build
+#   docker compose -f docker-compose.worker-qa.yml logs -f worker
+#   docker compose -f docker-compose.worker-qa.yml down -v
+name: dz23-outbox-worker-qa
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: placeholder_user
+      POSTGRES_PASSWORD: placeholder_password
+      POSTGRES_DB: qa
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U placeholder_user']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    ports:
+      - '55433:5432'
+
+  mail:
+    # Receptor de e-mail falso: só registra o POST e responde 200.
+    image: node:22-alpine
+    command:
+      - node
+      - -e
+      - |
+        const http = require('node:http');
+        let count = 0;
+        http.createServer((req, res) => {
+          let body = '';
+          req.on('data', (chunk) => { body += chunk; });
+          req.on('end', () => {
+            count += 1;
+            console.log(JSON.stringify({ event: 'mail.received', count, bytes: body.length }));
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{"id":"qa-mail-1"}');
+          });
+        }).listen(8025, '0.0.0.0', () => console.log('mail ready on 8025'));
+    ports:
+      - '8025:8025'
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      # O papel do scheduler é o que tem SELECT/UPDATE no outbox.
+      DATABASE_URL: postgresql://placeholder_user:placeholder_password@db:5432/qa
+      DATABASE_SCHEDULER_URL: postgresql://placeholder_user:placeholder_password@db:5432/qa
+      DATABASE_SCHEMA: dz23_api
+      # Aponta o provedor para o receptor falso (o dispatcher usa Resend; aqui
+      # trocamos por HTTP local via OVERRIDE abaixo no README da QA).
+      RESEND_API_KEY: qa-fake-key
+      SMTP_FROM: 'DZ23 QA <no-reply@dz23.test>'
+      APP_PUBLIC_URL: 'http://localhost:5173'
+      OUTBOX_WORKER_INTERVAL_MS: '3000'
+      OUTBOX_WORKER_BATCH_SIZE: '5'
+      OUTBOX_WORKER_LEASE_MS: '20000'
+      OUTBOX_WORKER_MAX_ATTEMPTS: '3'
+      OUTBOX_WORKER_HEALTH_PORT: '3334'
+    ports:
+      - '3334:3334'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3334/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

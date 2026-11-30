@@ -1,0 +1,137 @@
+import { api } from "@/lib/api";
+
+export interface CompanySettingsDto {
+  id?: string;
+  tenantId: string;
+  companyId: string;
+  cnpj?: string;
+  legalName?: string;
+  tradeName?: string;
+  stateRegistration?: string;
+  municipalRegistration?: string;
+  taxRegime?: string;
+  legalNature?: string;
+  cnae?: string;
+  registrationStatus?: string;
+  segment?: string;
+  phone?: string;
+  email?: string;
+  website?: string;
+  address?: string;
+  addressNumber?: string;
+  complement?: string;
+  neighborhood?: string;
+  postalCode?: string;
+  city?: string;
+  municipalityCode?: string;
+  state?: string;
+  country?: string;
+  businessHours?: string;
+  whatsappOutboundProvider?: "meta_whatsapp" | "evolution";
+  fiscalProvider?: "focus_nfe";
+  inboxMode?: "sofia" | "human" | "hybrid";
+  serviceSettings?: Record<string, unknown>;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CompanyDto {
+  id: string;
+  tenantId?: string;
+  name: string;
+  slug: string;
+  plan?: string;
+  branding?: {
+    brandName?: string;
+    accent?: string;
+    logoUrl?: string;
+  };
+  status?: string;
+  type?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type CompanyProfilePatch = {
+  name?: string;
+  slug?: string;
+};
+
+export type CompanySettingsPatch = Partial<
+  Pick<
+    CompanySettingsDto,
+    | "cnpj"
+    | "legalName"
+    | "tradeName"
+    | "stateRegistration"
+    | "municipalRegistration"
+    | "taxRegime"
+    | "legalNature"
+    | "cnae"
+    | "registrationStatus"
+    | "segment"
+    | "phone"
+    | "email"
+    | "website"
+    | "address"
+    | "addressNumber"
+    | "complement"
+    | "neighborhood"
+    | "postalCode"
+    | "city"
+    | "municipalityCode"
+    | "state"
+    | "country"
+    | "businessHours"
+    | "whatsappOutboundProvider"
+    | "fiscalProvider"
+    | "inboxMode"
+    | "serviceSettings"
+  >
+>;
+
+interface ApiEnvelope<T> {
+  success?: boolean;
+  data?: T;
+}
+
+function unwrap<T>(value: ApiEnvelope<T> | T): T {
+  if (value && typeof value === "object" && "data" in value) {
+    return (value as ApiEnvelope<T>).data as T;
+  }
+
+  return value as T;
+}
+
+export const CompanySettingsApiClient = {
+  async updateCompany(companyId: string, patch: CompanyProfilePatch): Promise<CompanyDto> {
+    const result = await api.patch<ApiEnvelope<CompanyDto>>(
+      `/api/companies/${encodeURIComponent(companyId)}`,
+      patch,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+
+    return unwrap(result);
+  },
+
+  async get(companyId: string): Promise<CompanySettingsDto> {
+    const result = await api.get<ApiEnvelope<CompanySettingsDto>>(
+      `/api/companies/${encodeURIComponent(companyId)}/settings`,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+
+    return unwrap(result);
+  },
+
+  async update(companyId: string, patch: CompanySettingsPatch): Promise<CompanySettingsDto> {
+    const result = await api.patch<ApiEnvelope<CompanySettingsDto>>(
+      `/api/companies/${encodeURIComponent(companyId)}/settings`,
+      patch,
+      { retry: false, skipGlobalErrorHandler: true },
+    );
+
+    return unwrap(result);
+  },
+};

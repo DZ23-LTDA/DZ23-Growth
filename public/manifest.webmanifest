@@ -1,0 +1,19 @@
+{
+  "name": "DZ23 — Growth Command Center",
+  "short_name": "DZ23",
+  "description": "Plataforma premium para CRM, atendimento, IA, automações e gestão financeira.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "/assets/logo/favicon-16.png", "sizes": "16x16", "type": "image/png" },
+    { "src": "/assets/logo/favicon-32.png", "sizes": "32x32", "type": "image/png" },
+    { "src": "/assets/logo/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/assets/logo/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/logo/logo@2x.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

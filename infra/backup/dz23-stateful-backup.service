@@ -1,0 +1,19 @@
+[Unit]
+Description=DZ23 MinIO and Qdrant backup
+Requires=docker.service
+After=docker.service dz23-postgres-backup.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/dz23/stateful-backup.env
+ExecStart=/usr/local/sbin/dz23-stateful-backup
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/dz23-stateful-backups /run/lock
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+umask 077
+
+backup_root="${DZ23_BACKUP_ROOT:-/home/ubuntu/dz23-backups}"
+retention_days="${DZ23_BACKUP_RETENTION_DAYS:-0}"
+lock_file="${DZ23_BACKUP_LOCK_FILE:-/run/lock/dz23-postgres-backup.lock}"
+api_container_prefix="${DZ23_API_CONTAINER_PREFIX:-ilpq1qfz496ec30yng1eg14g}"
+
+if ! [[ "$retention_days" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+  echo "DZ23_BACKUP_RETENTION_DAYS must be 0 (disabled) or an integer from 1 to 9999." >&2
+  exit 2
+fi
+if ! [[ "$api_container_prefix" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}$ ]]; then
+  echo "DZ23_API_CONTAINER_PREFIX is invalid." >&2
+  exit 2
+fi
+
+dz23_container="${DZ23_DB_CONTAINER:?DZ23_DB_CONTAINER is required}"
+evolution_container="${EVOLUTION_DB_CONTAINER:?EVOLUTION_DB_CONTAINER is required}"
+coolify_container="${COOLIFY_DB_CONTAINER:?COOLIFY_DB_CONTAINER is required}"
+
+install -d -m 0700 "$backup_root"
+install -d -m 0755 "$(dirname "$lock_file")"
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "Another DZ23 backup is already running." >&2
+  exit 3
+fi
+
+for container in "$dz23_container" "$evolution_container" "$coolify_container"; do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)" != "true" ]]; then
+    echo "Required database container is not running: $container" >&2
+    exit 4
+  fi
+done
+
+mapfile -t api_containers < <(docker ps --filter "name=^/${api_container_prefix}-" --format '{{.Names}}')
+if [[ "${#api_containers[@]}" -ne 1 ]]; then
+  echo "Expected exactly one running DZ23 API container, found ${#api_containers[@]}." >&2
+  exit 5
+fi
+runtime_image="$(docker inspect -f '{{.Config.Image}}' "${api_containers[0]}")"
+tag_revision="${runtime_image##*:}"
+image_revision="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "${api_containers[0]}")"
+build_sha=""
+if [[ "$image_revision" =~ ^[0-9a-f]{40}$ ]]; then
+  build_sha="$image_revision"
+fi
+if [[ "$tag_revision" =~ ^[0-9a-f]{40}$ ]]; then
+  if [[ -n "$build_sha" && "$build_sha" != "$tag_revision" ]]; then
+    echo "The running API image tag and OCI revision label disagree." >&2
+    exit 5
+  fi
+  build_sha="$tag_revision"
+fi
+if [[ -z "$build_sha" ]]; then
+  echo "The running API image does not expose a valid release SHA." >&2
+  exit 5
+fi
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+partial="$backup_root/.partial-$stamp"
+destination="$backup_root/$stamp"
+
+cleanup() {
+  if [[ "$partial" == "$backup_root"/.partial-20??????T??????Z && -d "$partial" ]]; then
+    rm -rf -- "$partial"
+  fi
+}
+trap cleanup EXIT
+
+install -d -m 0700 "$partial"
+
+dump_database() {
+  local container="$1"
+  local database="$2"
+  local output="$3"
+
+  docker exec "$container" sh -ceu '
+    database="$1"
+    pg_dump -U "$POSTGRES_USER" -d "$database" --format=custom --no-owner --no-acl
+  ' sh "$database" | gzip -9 > "$output"
+  gzip -t "$output"
+  [[ "$(stat -c %s "$output")" -gt 1024 ]]
+}
+
+dz23_database="$(docker exec "$dz23_container" sh -ceu 'printf %s "${POSTGRES_DB:-dz23}"')"
+evolution_database="$(docker exec "$evolution_container" sh -ceu 'printf %s "${POSTGRES_DB:-evolution}"')"
+coolify_database="$(docker exec "$coolify_container" sh -ceu 'printf %s "${POSTGRES_DB:-coolify}"')"
+
+dump_database "$dz23_container" "$dz23_database" "$partial/dz23-postgres.dump.gz"
+dump_database "$evolution_container" "$evolution_database" "$partial/evolution-postgres.dump.gz"
+dump_database "$coolify_container" "$coolify_database" "$partial/coolify-postgres.dump.gz"
+
+# Keep the portable archives; recovery of the application also needs owners/ACLs.
+docker exec "$dz23_container" sh -ceu '
+  pg_dump -U "$POSTGRES_USER" -d "$1" --schema-only --format=custom --lock-wait-timeout=5s
+' sh "$dz23_database" | gzip -9 > "$partial/dz23-schema-security.dump.gz"
+gzip -t "$partial/dz23-schema-security.dump.gz"
+[[ "$(stat -c %s "$partial/dz23-schema-security.dump.gz")" -gt 1024 ]]
+
+docker exec -i "$dz23_container" sh -ceu '
+  exec psql -X -q -U "$POSTGRES_USER" -d "$1" -At -v ON_ERROR_STOP=1
+' sh "$dz23_database" > "$partial/dz23-role-security.json" <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT json_build_object(
+  'format', 1,
+  'role_settings_included', false,
+  'roles', (SELECT json_agg(r) FROM (
+    SELECT rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
+      rolreplication, rolbypassrls, rolconnlimit, rolvaliduntil,
+      rolconfig IS NOT NULL AS has_role_settings
+    FROM pg_roles WHERE rolname !~ '^pg_' AND rolname <> 'postgres' ORDER BY rolname
+  ) r),
+  'memberships', (SELECT coalesce(json_agg(m), '[]'::json) FROM (
+    SELECT pg_get_userbyid(roleid) AS role, pg_get_userbyid(member) AS member,
+      admin_option, inherit_option, set_option
+    FROM pg_auth_members WHERE pg_get_userbyid(member) !~ '^pg_' ORDER BY roleid, member
+  ) m)
+);
+ROLLBACK;
+SQL
+python3 - "$partial/dz23-role-security.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+assert metadata['format'] == 1 and isinstance(metadata['roles'], list) and metadata['roles']
+assert isinstance(metadata['memberships'], list)
+assert metadata['role_settings_included'] is False
+PY
+
+docker exec -i "$dz23_container" sh -ceu '
+  exec psql -X -q -U "$POSTGRES_USER" -d "$1" -At -v ON_ERROR_STOP=1
+' sh "$dz23_database" > "$partial/dz23-database-security.json" <<'SQL'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT json_build_object(
+  'format', 1,
+  'database_owner', pg_get_userbyid(database.datdba),
+  'acl', coalesce((SELECT json_agg(entry ORDER BY entry->>'grantee', entry->>'privilege_type')
+    FROM (
+      SELECT json_build_object(
+        'grantor', pg_get_userbyid(expanded.grantor),
+        'grantee', CASE WHEN expanded.grantee = 0 THEN 'PUBLIC'
+                        ELSE pg_get_userbyid(expanded.grantee) END,
+        'privilege_type', expanded.privilege_type,
+        'is_grantable', expanded.is_grantable
+      ) AS entry
+      FROM aclexplode(coalesce(database.datacl, acldefault('d', database.datdba))) AS expanded
+    ) entries), '[]'::json)
+)
+FROM pg_database AS database
+WHERE database.datname = current_database();
+ROLLBACK;
+SQL
+python3 - "$partial/dz23-database-security.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+assert set(metadata) == {'format', 'database_owner', 'acl'}
+assert metadata['format'] == 1 and metadata['database_owner'] == 'dz23_migrator'
+assert isinstance(metadata['acl'], list) and metadata['acl']
+keys = {'grantor', 'grantee', 'privilege_type', 'is_grantable'}
+allowed_roles = {'PUBLIC', 'dz23_app', 'dz23_migrator', 'dz23_scheduler', 'dz23_rotation_verifier'}
+allowed_privileges = {'CONNECT', 'CREATE', 'TEMPORARY'}
+assert all(set(entry) == keys for entry in metadata['acl'])
+assert all(entry['grantor'] == 'dz23_migrator' for entry in metadata['acl'])
+assert all(entry['grantee'] in allowed_roles for entry in metadata['acl'])
+assert all(entry['privilege_type'] in allowed_privileges for entry in metadata['acl'])
+assert all(entry['is_grantable'] is False for entry in metadata['acl'])
+assert any(entry['grantee'] == 'dz23_migrator' and entry['privilege_type'] == 'CREATE'
+           for entry in metadata['acl'])
+PY
+
+migration_count="$(docker exec "$dz23_container" sh -ceu '
+  psql -U "$POSTGRES_USER" -d "$1" -Atqc "select count(*) from public.schema_migrations"
+' sh "$dz23_database")"
+if ! [[ "$migration_count" =~ ^[1-9][0-9]{0,5}$ ]]; then
+  echo "Could not capture a valid schema migration count." >&2
+  exit 5
+fi
+
+table_count() {
+  local container="$1"
+  local database="$2"
+
+  docker exec "$container" sh -ceu '
+    psql -U "$POSTGRES_USER" -d "$1" -Atqc \
+      "select count(*) from information_schema.tables where table_schema = '\''public'\''"
+  ' sh "$database"
+}
+
+evolution_table_count="$(table_count "$evolution_container" "$evolution_database")"
+coolify_table_count="$(table_count "$coolify_container" "$coolify_database")"
+for table_count_value in "$evolution_table_count" "$coolify_table_count"; do
+  if ! [[ "$table_count_value" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "Could not capture a valid application table count." >&2
+    exit 5
+  fi
+done
+
+docker exec "$dz23_container" sh -ceu '
+  psql -U "$POSTGRES_USER" -d "$1" -Atqc \
+    "select format('"'"'CREATE ROLE %I NOLOGIN;'"'"', rolname)
+       from pg_roles
+      where rolname !~ '"'"'^pg_'"'"' and rolname <> '"'"'postgres'"'"'
+      order by rolname"
+' sh "$dz23_database" > "$partial/dz23-required-roles.sql"
+
+role_count="$(grep -c '^CREATE ROLE ' "$partial/dz23-required-roles.sql" || true)"
+if [[ "$role_count" -lt 1 ]]; then
+  echo "No application roles were captured for restore." >&2
+  exit 5
+fi
+
+cat > "$partial/README.txt" <<EOF
+DZ23 automated PostgreSQL backup
+backup_format=4
+created_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+build_sha=$build_sha
+migration_count=$migration_count
+postgresql=dz23-postgres.dump.gz
+evolution=evolution-postgres.dump.gz
+evolution_table_count=$evolution_table_count
+coolify=coolify-postgres.dump.gz
+coolify_table_count=$coolify_table_count
+roles=dz23-required-roles.sql (NOLOGIN roles only; no passwords)
+schema_security=dz23-schema-security.dump.gz (DZ23 schema only, ownership and ACL included)
+role_security=dz23-role-security.json (attributes and memberships, no credentials or setting values)
+database_security=dz23-database-security.json (database owner and ACL only; no credentials)
+restore_sequence=DZ23 role stubs; reviewed role attributes/memberships; security schema; portable archive data-only; application checks
+role_settings_policy=review protected configuration for roles with has_role_settings; no settings or passwords exported
+snapshot_policy=each archive is transactionally consistent; schema sidecar captured separately; freeze migrations during recovery-grade capture
+restore_policy=isolated target only; never restore over production
+EOF
+
+(
+  cd "$partial"
+  sha256sum dz23-postgres.dump.gz evolution-postgres.dump.gz coolify-postgres.dump.gz dz23-required-roles.sql README.txt dz23-schema-security.dump.gz dz23-role-security.json dz23-database-security.json > SHA256SUMS
+  sha256sum -c SHA256SUMS >/dev/null
+)
+
+mv -- "$partial" "$destination"
+trap - EXIT
+
+if (( retention_days > 0 )); then
+  find "$backup_root" -mindepth 1 -maxdepth 1 -type d \
+    -name '20??????T??????Z' -mtime "+$retention_days" -print0 \
+    | xargs -0r rm -rf --
+fi
+
+printf 'DZ23_BACKUP=PASS\nBACKUP_DIR=%s\nBUILD_SHA=%s\nMIGRATION_COUNT=%s\nREQUIRED_ROLES=%s\n' \
+  "$destination" "$build_sha" "$migration_count" "$role_count"
+find "$destination" -maxdepth 1 -type f -printf '%f|%s bytes\n' | sort

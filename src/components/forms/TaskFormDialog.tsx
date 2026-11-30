@@ -1,0 +1,171 @@
+import { useEffect, useMemo, useState, useRef } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useContacts } from "@/services/hooks/useContacts";
+import { useCreateTask, useUpdateTask } from "@/services/hooks";
+import { useDeals } from "@/services/hooks/usePipeline";
+import type { Task, TaskPriority, TaskStatus } from "@/types/sofia";
+import { rejeitarCampo, limparInvalido } from "@/lib/focus-invalid-field";
+
+interface Props {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  task?: Task | null;
+  defaultClientId?: string;
+  defaultDealId?: string;
+}
+
+const empty = {
+  title: "", description: "", clientId: "none", dealId: "none", owner: "Ana Souza", dueAt: "",
+  priority: "Média" as TaskPriority, status: "Pendente" as TaskStatus,
+};
+
+export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defaultDealId }: Props) {
+  const { data: clients = [] } = useContacts();
+  const { data: columns = [] } = useDeals();
+  const deals = useMemo(() => columns.flatMap((c) => c.deals), [columns]);
+  const createTask = useCreateTask();
+  const updateTask = useUpdateTask();
+  const [form, setForm] = useState(empty);
+
+  useEffect(() => {
+    if (task) {
+      setForm({
+        title: task.title,
+        description: task.description ?? "",
+        clientId: task.clientId ?? "none",
+        dealId: task.dealId ?? "none",
+        owner: task.owner,
+        dueAt: task.dueAt ? task.dueAt.slice(0, 16) : "",
+        priority: task.priority,
+        status: task.status,
+      });
+    } else setForm({
+      ...empty,
+      clientId: defaultClientId ?? "none",
+      dealId: defaultDealId ?? "none",
+    });
+  }, [task, open, defaultClientId, defaultDealId]);
+
+  const tituloRef = useRef<HTMLInputElement>(null);
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.title.trim()) {
+      rejeitarCampo(tituloRef.current, "Título é obrigatório");
+      return;
+    }
+    const data = {
+      title: form.title.trim(),
+      description: form.description.trim() || undefined,
+      clientId: form.clientId !== "none" ? form.clientId : undefined,
+      dealId: form.dealId !== "none" ? form.dealId : undefined,
+      owner: form.owner,
+      dueAt: form.dueAt ? new Date(form.dueAt).toISOString() : undefined,
+      priority: form.priority,
+      status: form.status,
+    };
+    if (task) {
+      updateTask.mutate(
+        { id: task.id, patch: data },
+        {
+          onSuccess: () => {
+            toast.success("Tarefa atualizada");
+            onOpenChange(false);
+          },
+          onError: () => toast.error("Nao foi possivel atualizar a tarefa"),
+        },
+      );
+      return;
+    }
+    createTask.mutate(data, {
+      onSuccess: () => {
+        toast.success("Tarefa criada com sucesso");
+        onOpenChange(false);
+      },
+      onError: () => toast.error("Nao foi possivel criar a tarefa"),
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{task ? "Editar tarefa" : "Nova tarefa"}</DialogTitle>
+          <DialogDescription>Acompanhe atividades vinculadas a clientes e oportunidades.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+          <Field label="Título *" className="sm:col-span-2">
+            <Input
+              ref={tituloRef}
+              value={form.title}
+              onChange={(e) => { limparInvalido(tituloRef.current); setForm({ ...form, title: e.target.value }); }}
+            />
+          </Field>
+          <Field label="Cliente">
+            <Select value={form.clientId} onValueChange={(v) => setForm({ ...form, clientId: v })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Nenhum</SelectItem>
+                {clients.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field label="Oportunidade">
+            <Select value={form.dealId} onValueChange={(v) => setForm({ ...form, dealId: v })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Nenhuma</SelectItem>
+                {deals.map((d) => <SelectItem key={d.id} value={d.id}>{d.contact} · {d.company}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field label="Responsável">
+            <Input value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} />
+          </Field>
+          <Field label="Data e hora">
+            <Input type="datetime-local" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />
+          </Field>
+          <Field label="Prioridade">
+            <Select value={form.priority} onValueChange={(v) => setForm({ ...form, priority: v as TaskPriority })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Alta">Alta</SelectItem>
+                <SelectItem value="Média">Média</SelectItem>
+                <SelectItem value="Baixa">Baixa</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field label="Status" className="sm:col-span-2">
+            <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as TaskStatus })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Pendente">Pendente</SelectItem>
+                <SelectItem value="Em andamento">Em andamento</SelectItem>
+                <SelectItem value="Concluída">Concluída</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field label="Descrição" className="sm:col-span-2">
+            <Textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          </Field>
+          <DialogFooter className="sm:col-span-2">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+            <Button type="submit">{task ? "Salvar alterações" : "Criar tarefa"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+  return <div className={`space-y-1.5 ${className ?? ""}`}><Label className="text-xs">{label}</Label>{children}</div>;
+}

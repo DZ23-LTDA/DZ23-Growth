@@ -1,0 +1,623 @@
+{
+  "version": 1,
+  "configVersion": 1,
+  "generatedAt": "2026-07-19T23:22:14.394Z",
+  "sizes": [
+    128,
+    256,
+    512,
+    1024
+  ],
+  "quality": 82,
+  "entries": [
+    {
+      "id": "sofia-alerting",
+      "hash": "7ab704cf647efa4d",
+      "configVersion": 1,
+      "sourceBytes": 4165774,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-alerting.webp",
+          "bytes": 2362
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-alerting.webp",
+          "bytes": 5722
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-alerting.webp",
+          "bytes": 13732
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-alerting.webp",
+          "bytes": 40934
+        }
+      ]
+    },
+    {
+      "id": "sofia-analyzing",
+      "hash": "e76c9a4e33fbf8ec",
+      "configVersion": 1,
+      "sourceBytes": 4091652,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-analyzing.webp",
+          "bytes": 2590
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-analyzing.webp",
+          "bytes": 6256
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-analyzing.webp",
+          "bytes": 14950
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-analyzing.webp",
+          "bytes": 40180
+        }
+      ]
+    },
+    {
+      "id": "sofia-approving",
+      "hash": "6e249dc7b1bd5a18",
+      "configVersion": 1,
+      "sourceBytes": 5010344,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-approving.webp",
+          "bytes": 2906
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-approving.webp",
+          "bytes": 6902
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-approving.webp",
+          "bytes": 17476
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-approving.webp",
+          "bytes": 56396
+        }
+      ]
+    },
+    {
+      "id": "sofia-celebrating",
+      "hash": "d07bdf293378d34c",
+      "configVersion": 1,
+      "sourceBytes": 3985360,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-celebrating.webp",
+          "bytes": 2306
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-celebrating.webp",
+          "bytes": 5518
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-celebrating.webp",
+          "bytes": 12884
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-celebrating.webp",
+          "bytes": 37250
+        }
+      ]
+    },
+    {
+      "id": "sofia-done",
+      "hash": "e3a0d05b7e47c941",
+      "configVersion": 1,
+      "sourceBytes": 5487424,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-done.webp",
+          "bytes": 3388
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-done.webp",
+          "bytes": 7856
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-done.webp",
+          "bytes": 20134
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-done.webp",
+          "bytes": 67404
+        }
+      ]
+    },
+    {
+      "id": "sofia-doubt",
+      "hash": "405348c4094c7c89",
+      "configVersion": 1,
+      "sourceBytes": 6001035,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-doubt.webp",
+          "bytes": 3310
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-doubt.webp",
+          "bytes": 8292
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-doubt.webp",
+          "bytes": 22796
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-doubt.webp",
+          "bytes": 81840
+        }
+      ]
+    },
+    {
+      "id": "sofia-explaining",
+      "hash": "1adbefb4dddca858",
+      "configVersion": 1,
+      "sourceBytes": 6157494,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-explaining.webp",
+          "bytes": 3606
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-explaining.webp",
+          "bytes": 9140
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-explaining.webp",
+          "bytes": 24418
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-explaining.webp",
+          "bytes": 82588
+        }
+      ]
+    },
+    {
+      "id": "sofia-happy",
+      "hash": "f515ac5756a0c55c",
+      "configVersion": 1,
+      "sourceBytes": 5959589,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-happy.webp",
+          "bytes": 3456
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-happy.webp",
+          "bytes": 8738
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-happy.webp",
+          "bytes": 23668
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-happy.webp",
+          "bytes": 83186
+        }
+      ]
+    },
+    {
+      "id": "sofia-hello",
+      "hash": "62a3807c42b9573f",
+      "configVersion": 1,
+      "sourceBytes": 4134817,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-hello.webp",
+          "bytes": 2814
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-hello.webp",
+          "bytes": 6710
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-hello.webp",
+          "bytes": 15846
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-hello.webp",
+          "bytes": 41146
+        }
+      ]
+    },
+    {
+      "id": "sofia-home",
+      "hash": "cd891796d4153207",
+      "configVersion": 1,
+      "sourceBytes": 4043373,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-home.webp",
+          "bytes": 2648
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-home.webp",
+          "bytes": 6164
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-home.webp",
+          "bytes": 14312
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-home.webp",
+          "bytes": 42100
+        }
+      ]
+    },
+    {
+      "id": "sofia-loading",
+      "hash": "dc5839368a08bca3",
+      "configVersion": 1,
+      "sourceBytes": 4485302,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-loading.webp",
+          "bytes": 2504
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-loading.webp",
+          "bytes": 6094
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-loading.webp",
+          "bytes": 14672
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-loading.webp",
+          "bytes": 48506
+        }
+      ]
+    },
+    {
+      "id": "sofia-offline",
+      "hash": "aa4c4ad224220052",
+      "configVersion": 1,
+      "sourceBytes": 6154793,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-offline.webp",
+          "bytes": 3534
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-offline.webp",
+          "bytes": 8708
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-offline.webp",
+          "bytes": 23186
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-offline.webp",
+          "bytes": 74266
+        }
+      ]
+    },
+    {
+      "id": "sofia-online",
+      "hash": "3fa3c0c03a9d1ac1",
+      "configVersion": 1,
+      "sourceBytes": 6054653,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-online.webp",
+          "bytes": 3562
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-online.webp",
+          "bytes": 8988
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-online.webp",
+          "bytes": 23842
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-online.webp",
+          "bytes": 82586
+        }
+      ]
+    },
+    {
+      "id": "sofia-processing",
+      "hash": "c11577af05145ccf",
+      "configVersion": 1,
+      "sourceBytes": 6178248,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-processing.webp",
+          "bytes": 3790
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-processing.webp",
+          "bytes": 9476
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-processing.webp",
+          "bytes": 25332
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-processing.webp",
+          "bytes": 77898
+        }
+      ]
+    },
+    {
+      "id": "sofia-sending",
+      "hash": "669f2e5dd06f84a5",
+      "configVersion": 1,
+      "sourceBytes": 4332390,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-sending.webp",
+          "bytes": 2752
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-sending.webp",
+          "bytes": 6494
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-sending.webp",
+          "bytes": 15736
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-sending.webp",
+          "bytes": 46142
+        }
+      ]
+    },
+    {
+      "id": "sofia-surprised",
+      "hash": "c0702fb89d81f3ad",
+      "configVersion": 1,
+      "sourceBytes": 5971802,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-surprised.webp",
+          "bytes": 3396
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-surprised.webp",
+          "bytes": 8382
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-surprised.webp",
+          "bytes": 23060
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-surprised.webp",
+          "bytes": 81256
+        }
+      ]
+    },
+    {
+      "id": "sofia-thinking",
+      "hash": "4c5d37a26908fa4e",
+      "configVersion": 1,
+      "sourceBytes": 5905231,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-thinking.webp",
+          "bytes": 3462
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-thinking.webp",
+          "bytes": 8504
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-thinking.webp",
+          "bytes": 23538
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-thinking.webp",
+          "bytes": 79356
+        }
+      ]
+    },
+    {
+      "id": "sofia-typing",
+      "hash": "c1b03da716258343",
+      "configVersion": 1,
+      "sourceBytes": 5023533,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-typing.webp",
+          "bytes": 3352
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-typing.webp",
+          "bytes": 8818
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-typing.webp",
+          "bytes": 24900
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-typing.webp",
+          "bytes": 77016
+        }
+      ]
+    },
+    {
+      "id": "sofia-waiting",
+      "hash": "d10f2ef87d331486",
+      "configVersion": 1,
+      "sourceBytes": 4636289,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-waiting.webp",
+          "bytes": 2740
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-waiting.webp",
+          "bytes": 6638
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-waiting.webp",
+          "bytes": 17158
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-waiting.webp",
+          "bytes": 52950
+        }
+      ]
+    },
+    {
+      "id": "sofia-waving",
+      "hash": "19479f448033c7ea",
+      "configVersion": 1,
+      "sourceBytes": 5123335,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-waving.webp",
+          "bytes": 3076
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-waving.webp",
+          "bytes": 7416
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-waving.webp",
+          "bytes": 18802
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-waving.webp",
+          "bytes": 59708
+        }
+      ]
+    },
+    {
+      "id": "sofia-working",
+      "hash": "d380c6ddf59e52c6",
+      "configVersion": 1,
+      "sourceBytes": 4321571,
+      "sizes": [
+        {
+          "width": 128,
+          "path": "/assets/sofia/webp/128/sofia-working.webp",
+          "bytes": 2648
+        },
+        {
+          "width": 256,
+          "path": "/assets/sofia/webp/256/sofia-working.webp",
+          "bytes": 6592
+        },
+        {
+          "width": 512,
+          "path": "/assets/sofia/webp/512/sofia-working.webp",
+          "bytes": 16788
+        },
+        {
+          "width": 1024,
+          "path": "/assets/sofia/webp/1024/sofia-working.webp",
+          "bytes": 50284
+        }
+      ]
+    }
+  ],
+  "videos": [
+    {
+      "id": "sofia-animated",
+      "hash": "2c404ab7a56d8a2e",
+      "sourceBytes": 2507707,
+      "path": "/assets/sofia/video/sofia-animated.mp4",
+      "bytes": 2507707,
+      "poster": {
+        "path": "/assets/sofia/posters/sofia-animated.webp",
+        "bytes": 14618,
+        "sourceId": "sofia-home"
+      }
+    }
+  ],
+  "totals": {
+    "sourceBytes": 109731716,
+    "outputBytes": 4454157,
+    "reductionPct": 95.94,
+    "count": 21,
+    "videoCount": 1
+  }
+}

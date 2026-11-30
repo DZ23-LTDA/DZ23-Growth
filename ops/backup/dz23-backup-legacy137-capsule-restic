@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+capsule_root=${DZ23_LEGACY137_CAPSULE_ROOT:-/home/ubuntu/migration-incoming/direct-source-137-20260919}
+manifest_root=${DZ23_LEGACY137_MANIFEST_ROOT:-/var/lib/dz23-backup-recovery/legacy137-capsule-manifest-v1}
+manifest_tool=${DZ23_LEGACY137_MANIFEST_TOOL:-/usr/local/libexec/dz23-legacy137-capsule-manifest.py}
+lock_file=${DZ23_OFFSITE_LOCK_FILE:-/run/lock/dz23-backup-offsite.lock}
+cache_dir=${RESTIC_CACHE_DIR:-/var/cache/dz23-restic}
+credentials_dir=${DZ23_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:-}}
+restic_binary=${DZ23_RESTIC_BINARY:-/usr/local/libexec/dz23-restic-bounded}
+retention_mode=${DZ23_LEGACY137_RETENTION_MODE:-disabled}
+mode=${1:-backup}
+
+case "$mode" in
+  backup|--initialize-manifest|--dry-run) ;;
+  *) echo 'Usage: dz23-backup-legacy137-capsule-restic [--initialize-manifest|--dry-run]' >&2; exit 2 ;;
+esac
+
+for command in sha256sum stat readlink dirname flock install python3 sed awk date; do
+  command -v "$command" >/dev/null || { echo "Required command is unavailable: $command" >&2; exit 2; }
+done
+
+[[ -d "$capsule_root" && ! -L "$capsule_root" ]] || { echo 'Legacy capsule root is unavailable or unsafe.' >&2; exit 4; }
+read -r capsule_mode < <(stat -Lc '%a' -- "$capsule_root")
+(( (8#$capsule_mode & 022) == 0 )) || { echo 'Legacy capsule root is group/other writable.' >&2; exit 4; }
+[[ -x "$manifest_tool" && -f "$manifest_tool" && ! -L "$manifest_tool" ]] || { echo 'Trusted capsule manifest tool is unavailable.' >&2; exit 2; }
+
+install -d -m 0700 "$manifest_root" "$(dirname "$lock_file")"
+tree_manifest="$manifest_root/tree.jsonl"
+metadata="$manifest_root/metadata.json"
+outer_manifest="$manifest_root/SHA256SUMS"
+
+if [[ "$mode" == --initialize-manifest ]]; then
+  [[ ! -e "$tree_manifest" && ! -e "$metadata" && ! -e "$outer_manifest" ]] || {
+    echo 'Immutable capsule manifest is already initialized.' >&2
+    exit 5
+  }
+  temporary_manifest="$manifest_root/.tree.jsonl.$$"
+  summary="$($manifest_tool create "$capsule_root" "$temporary_manifest")"
+  tree_sha256="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tree_sha256"])' "$summary")"
+  primary_manifest_sha256="$(sha256sum "$capsule_root/SHA256SUMS" | awk '{print $1}')"
+  python3 - "$metadata" "$capsule_root" "$summary" "$primary_manifest_sha256" <<'PY'
+import datetime, json, os, sys
+path, capsule, summary, primary = sys.argv[1:]
+value = json.loads(summary)
+value.update({
+    'format': 1,
+    'capsule_root': capsule,
+    'created_at_utc': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    'primary_sha256sums_sha256': primary,
+    'retention': {'keep_last': 3, 'keep_daily': 7, 'keep_weekly': 8, 'keep_monthly': 12},
+})
+descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+    json.dump(value, output, sort_keys=True, separators=(',', ':'))
+    output.write('\n')
+PY
+  mv -- "$temporary_manifest" "$tree_manifest"
+  (cd "$manifest_root" && sha256sum tree.jsonl metadata.json > SHA256SUMS)
+  chmod 0600 "$tree_manifest" "$metadata" "$outer_manifest"
+  printf 'DZ23_LEGACY137_MANIFEST_INITIALIZED=PASS\nCAPSULE_TREE_SHA256=%s\n' "$tree_sha256"
+  exit 0
+fi
+
+for artifact in "$tree_manifest" "$metadata" "$outer_manifest"; do
+  [[ -f "$artifact" && ! -L "$artifact" ]] || { echo 'Immutable capsule manifest is incomplete.' >&2; exit 4; }
+  read -r uid artifact_mode links < <(stat -Lc '%u %a %h' -- "$artifact")
+  [[ "$uid" == 0 && "$links" == 1 ]] && (( (8#$artifact_mode & 077) == 0 )) || {
+    echo 'Immutable capsule manifest permissions are unsafe.' >&2; exit 4;
+  }
+done
+(cd "$manifest_root" && sha256sum -c SHA256SUMS >/dev/null)
+summary="$($manifest_tool verify "$capsule_root" "$tree_manifest")"
+tree_sha256="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tree_sha256"])' "$summary")"
+metadata_tree_sha256="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["tree_sha256"])' "$metadata")"
+[[ "$tree_sha256" =~ ^[0-9a-f]{64}$ && "$tree_sha256" == "$metadata_tree_sha256" ]] || { echo 'Capsule tree hash is not bound by metadata.' >&2; exit 4; }
+(cd "$capsule_root" && sha256sum -c SHA256SUMS >/dev/null)
+capsule_manifest_sha256="$(sha256sum "$outer_manifest" | awk '{print $1}')"
+
+if [[ "$mode" == --dry-run ]]; then
+  printf 'DZ23_LEGACY137_CAPSULE_PREFLIGHT=PASS\nCAPSULE_MANIFEST_SHA256=%s\nCAPSULE_TREE_SHA256=%s\n' "$capsule_manifest_sha256" "$tree_sha256"
+  exit 0
+fi
+
+[[ -n "$credentials_dir" && -d "$credentials_dir" && ! -L "$credentials_dir" ]] || { echo 'A systemd credentials directory is required.' >&2; exit 2; }
+assert_root_only_file() {
+  local path=$1 label=$2 uid file_mode links parent
+  [[ -f "$path" && ! -L "$path" ]] || { echo "$label must be a regular non-symlink file." >&2; exit 2; }
+  read -r uid file_mode links < <(stat -Lc '%u %a %h' -- "$path")
+  [[ "$uid" == 0 && "$links" == 1 ]] && (( (8#$file_mode & 077) == 0 )) || { echo "$label permissions are unsafe." >&2; exit 2; }
+  parent="$(dirname "$(readlink -f -- "$path")")"
+  while [[ "$parent" != / ]]; do
+    read -r uid file_mode < <(stat -Lc '%u %a' -- "$parent")
+    [[ "$uid" == 0 ]] && (( (8#$file_mode & 022) == 0 )) || { echo "$label has an unsafe parent directory." >&2; exit 2; }
+    parent="$(dirname "$parent")"
+  done
+}
+for credential in restic_password repository repository_sha256 aws_access_key_id aws_secret_access_key; do
+  assert_root_only_file "$credentials_dir/$credential" "credential:$credential"
+done
+[[ -x "$restic_binary" && -f "$restic_binary" && ! -L "$restic_binary" ]] || { echo 'Trusted Restic binary is unavailable.' >&2; exit 2; }
+
+RESTIC_PASSWORD_FILE="$credentials_dir/restic_password"
+RESTIC_REPOSITORY="$(<"$credentials_dir/repository")"
+expected_repository_sha256="$(<"$credentials_dir/repository_sha256")"
+AWS_ACCESS_KEY_ID="$(<"$credentials_dir/aws_access_key_id")"
+AWS_SECRET_ACCESS_KEY="$(<"$credentials_dir/aws_secret_access_key")"
+export RESTIC_PASSWORD_FILE RESTIC_REPOSITORY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+[[ "$RESTIC_REPOSITORY" == s3:https://* && "$RESTIC_REPOSITORY" != *'@'* && "$RESTIC_REPOSITORY" != *'?'* && "$RESTIC_REPOSITORY" != *'#'* ]] || { echo 'RESTIC_REPOSITORY must be a credential-free HTTPS S3 endpoint.' >&2; exit 2; }
+[[ "$(printf %s "$RESTIC_REPOSITORY" | sha256sum | awk '{print $1}')" == "$expected_repository_sha256" ]] || { echo 'Restic repository does not match the reviewed destination.' >&2; exit 2; }
+[[ -d "$cache_dir" && ! -L "$cache_dir" ]] || { echo 'Restic cache directory is unavailable.' >&2; exit 2; }
+[[ "$retention_mode" == disabled || "$retention_mode" == explicit ]] || { echo 'DZ23_LEGACY137_RETENTION_MODE must be disabled or explicit.' >&2; exit 2; }
+
+exec 9>"$lock_file"
+flock -n 9 || { echo 'Another DZ23 offsite operation is active.' >&2; exit 3; }
+"$restic_binary" cat config >/dev/null
+tag="legacy137-tree-$tree_sha256"
+existing="$($restic_binary snapshots --json --host dz23-production)"
+snapshot_id="$(python3 -c 'import json,sys; required=set(sys.argv[1:]); d=json.load(sys.stdin); ids=[x.get("id","") for x in d if required.issubset(set(x.get("tags",[])))]; print(ids[-1] if ids else "")' dz23-legacy137-capsule legacy137-complete-v1 "$tag" <<<"$existing")"
+if [[ -z "$snapshot_id" ]]; then
+  backup_json="$($restic_binary backup "$capsule_root" "$manifest_root" --host dz23-production --tag dz23-legacy137-capsule --tag legacy137-complete-v1 --tag "$tag" --tag legacy137-retention-v1 --no-scan --json)"
+  snapshot_id="$(sed -n 's/.*"snapshot_id":"\([0-9a-f]\{64\}\)".*/\1/p' <<<"$backup_json" | tail -1)"
+fi
+[[ "$snapshot_id" =~ ^[0-9a-f]{64}$ ]] || { echo 'Restic did not confirm the capsule snapshot.' >&2; exit 6; }
+
+retention_policy=disabled
+if [[ "$retention_mode" == explicit ]]; then
+  # Repository reclamation remains a separate reviewed operation.
+  "$restic_binary" forget --host dz23-production --tag dz23-legacy137-capsule \
+    --keep-last 3 --keep-daily 7 --keep-weekly 8 --keep-monthly 12 >/dev/null
+  retention_policy=last:3,daily:7,weekly:8,monthly:12
+fi
+"$restic_binary" check --read-data-subset=5% >/dev/null
+
+printf 'DZ23_LEGACY137_CAPSULE_BACKUP=PASS\nLEGACY137_SNAPSHOT_ID=%s\nCAPSULE_MANIFEST_SHA256=%s\nCAPSULE_TREE_SHA256=%s\nRETENTION_POLICY=%s\n' \
+  "$snapshot_id" "$capsule_manifest_sha256" "$tree_sha256" "$retention_policy"

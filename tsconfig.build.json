@@ -1,0 +1,24 @@
+{
+  "//": [
+    "Verificação de tipos do BUILD de produção: o mesmo tsconfig, sem os testes.",
+    "",
+    "Os testes não são embarcados, e alguns importam o backend de propósito —",
+    "é assim que o teste de acordo do cálculo de crédito compara as DUAS",
+    "implementações, que era exatamente a lacuna onde o defeito morava. Mas o",
+    ".dockerignore exclui `backend` do contexto da imagem do site, então incluir",
+    "os testes aqui fazia o build quebrar no contêiner enquanto passava na",
+    "máquina de quem escreveu.",
+    "",
+    "Os testes continuam com tipos verificados por `npm run check` e pela CI,",
+    "que rodam sobre o repositório inteiro."
+  ],
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "src/**/*.spec.ts",
+    "src/**/*.spec.tsx",
+    "src/**/__tests__/**",
+    "src/test/**"
+  ]
+}

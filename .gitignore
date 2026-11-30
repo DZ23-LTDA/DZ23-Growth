@@ -1,0 +1,76 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+.output
+.vinxi
+.tanstack/**
+.nitro
+*.local
+*.tsbuildinfo
+
+# Local environment and operator-only secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+.secrets/
+.credentials/
+*.secret
+*.secrets
+*.password
+*.passwd
+*.credential
+*.credentials
+auth-password*.txt
+e2e-password*.txt
+go-live-password*.txt
+
+# Wrangler / Cloudflare
+.wrangler/
+.dev.vars
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Playwright
+/playwright-report
+/test-results
+/playwright/.cache
+
+# Test coverage
+/coverage
+/backend/coverage
+runtime-artifacts/
+
+# Sofia asset originals (processed via scripts/optimize-sofia-assets.mjs)
+assets-source/
+
+# Bancada de auditoria: specs Playwright ad-hoc e configs com caminho absoluto
+# da máquina de quem auditou. Ferramenta de diagnóstico, não entrega do produto.
+audit-tmp/
+playwright.audit.config.ts
+playwright.prod-audit.config.ts
+
+# Credenciais locais (senhas de teste do seed etc.). Nunca versionar (F0-B8).
+credenciais/
+
+# F0-E2: artefatos locais que nunca vao para o repositorio
+evidencias/
+.superpowers/

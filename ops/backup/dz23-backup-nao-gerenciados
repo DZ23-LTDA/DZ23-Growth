@@ -1,0 +1,210 @@
+#!/bin/bash
+# Backup dos serviços stateful que o Coolify NÃO gerencia como recurso de banco.
+# Criado pela missão 20260909T143832Z-prep150. Aditivo, reversível.
+# Não modifica runtime existente. Não pausa serviço. Não abre porta.
+set -uo pipefail
+umask 077
+
+BASE=/data/platform/backup-cache/local
+LOG_DIR=/var/log/dz23-backup
+LOG=$LOG_DIR/backup-nao-gerenciados.log
+LOCK_DIR=/run/dz23-backup
+LOCK=$LOCK_DIR/backup-nao-gerenciados.lock
+ENVF=${R2_ENV_FILE:-/etc/dz23-backup/r2.env} # arquivo root-only, subconjunto mínimo
+R2_UPLOADER=${R2_UPLOADER:-/data/platform/shared/backup-jobs/r2put.py}
+EVOLUTION_DB_CONTAINER=${EVOLUTION_DB_CONTAINER:?EVOLUTION_DB_CONTAINER is required}
+COOLIFY_DB_CONTAINER=${COOLIFY_DB_CONTAINER:?COOLIFY_DB_CONTAINER is required}
+QDRANT_CONTAINER=${QDRANT_CONTAINER:?QDRANT_CONTAINER is required}
+QDRANT_CORE_COMPOSE_PROJECT=${QDRANT_CORE_COMPOSE_PROJECT:?QDRANT_CORE_COMPOSE_PROJECT is required}
+QDRANT_CORE_APPLICATION_ID=${QDRANT_CORE_APPLICATION_ID:?QDRANT_CORE_APPLICATION_ID is required}
+MINIO_VOLUME_PATH=${MINIO_VOLUME_PATH:?MINIO_VOLUME_PATH is required}
+RETENCAO_LOCAL_DIAS=${DZ23_UNMANAGED_BACKUP_RETENTION_DAYS:-0}
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+
+# Todos os caminhos escritos pelo serviço precisam ser controlados por root.
+install -d -o root -g root -m 0700 "$BASE" "$LOG_DIR" "$LOCK_DIR"
+for dir in "$BASE" "$LOG_DIR" "$LOCK_DIR"; do
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = "0:700" ] \
+    || { echo "FALHA: diretório inseguro: $dir" >&2; exit 1; }
+done
+if [ -e "$LOG" ] || [ -L "$LOG" ]; then
+  [ -f "$LOG" ] && [ ! -L "$LOG" ] && [ "$(stat -c '%u:%h' "$LOG")" = "0:1" ] \
+    || { echo "FALHA: log inseguro: $LOG" >&2; exit 1; }
+fi
+touch "$LOG"
+chown root:root "$LOG"
+chmod 0600 "$LOG"
+
+log(){ echo "[$(date -u +%FT%TZ)] $*" >> "$LOG"; }
+
+limpar_retencao_local(){
+  local removidos=0 bytes=0 arq tam rc=0
+  if [ "$RETENCAO_LOCAL_DIAS" -eq 0 ]; then
+    log "RETENCAO: desativada; nenhum backup local sera removido automaticamente"
+    return 0
+  fi
+  while IFS= read -r -d '' arq; do
+    tam=$(stat -c %s "$arq" 2>/dev/null || echo 0)
+    if rm -f -- "$arq"; then
+      removidos=$((removidos + 1))
+      bytes=$((bytes + tam))
+    else
+      log "FALHA: retenção não removeu $(basename "$arq")"
+      rc=1
+    fi
+  done < <(
+    find "$BASE" -maxdepth 1 -type f -mtime +"$RETENCAO_LOCAL_DIAS" \
+      \( -name '*.gz' -o -name '*.dump' -o -name '*.snapshot' -o -name '*.sha256' \) \
+      -print0 2>/dev/null
+  )
+  [ "$removidos" -gt 0 ] && log "RETENCAO: removidos ${removidos} arquivo(s), ${bytes} bytes"
+  return "$rc"
+}
+
+# Lock: impede execução concorrente
+if ! mkdir "$LOCK" 2>/dev/null; then
+  log "ABORTADO: já existe execução em curso ($LOCK)"; exit 0
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+# A recuperação de capacidade aprovada remove primeiro apenas o cache BuildKit
+# inativo. Backups antigos permanecem disponíveis até um novo conjunto concluir.
+mkdir -p "$BASE"
+
+# Guarda de capacidade: não roda se o disco continuar apertado.
+LIVRE=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+if [ "${LIVRE:-0}" -lt 55 ]; then
+  log "ABORTADO: apenas ${LIVRE}GB livres (mínimo 55GB)"; exit 1
+fi
+
+enviar_r2(){  # $1=arquivo local  $2=chave remota
+  [ -f "$ENVF" ] || { log "R2: env ausente, upload pulado para $2"; return 1; }
+  # shellcheck source=/dev/null
+  ( set -a; . "$ENVF"; set +a
+    python3 "$R2_UPLOADER" "$1" "$2" ) >> "$LOG" 2>&1
+}
+
+dump_pg(){  # $1=container  $2=rotulo  $3=banco(ou __ALL__)
+  local c="$1" rot="$2" db="$3" u rc=0
+  sudo=""; command -v sudo >/dev/null && [ "$(id -u)" != "0" ] && sudo=sudo
+  u=$($sudo docker inspect "$c" -f '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep -m1 '^POSTGRES_USER=' | cut -d= -f2-)
+  [ -z "$u" ] && u=postgres
+  # Sufixo reflete o formato REAL: pg_dumpall gera SQL texto (gzip),
+  # pg_dump -Fc gera formato custom, que ja e comprimido e NAO deve levar .gz.
+  local out
+  if [ "$db" = "__ALL__" ]; then
+    out="$BASE/${rot}-${STAMP}.sql.gz"
+    if ! $sudo docker exec -e PGU="$u" "$c" sh -c 'pg_dumpall -U "$PGU"' 2>>"$LOG" | gzip -9 > "$out"; then
+      log "FALHA: $rot pg_dumpall/gzip retornou erro"; rm -f "$out"; return 1
+    fi
+  else
+    out="$BASE/${rot}-${STAMP}.dump"
+    if ! $sudo docker exec -e PGU="$u" -e PGDB="$db" "$c" sh -c 'pg_dump -U "$PGU" -d "$PGDB" -Fc' 2>>"$LOG" > "$out"; then
+      log "FALHA: $rot pg_dump retornou erro"; rm -f "$out"; return 1
+    fi
+  fi
+  local tam; tam=$(stat -c %s "$out" 2>/dev/null || echo 0)
+  if [ "$tam" -lt 1024 ]; then log "FALHA: $rot gerou apenas ${tam} bytes"; rm -f "$out"; return 1; fi
+  local sha; sha=$(sha256sum "$out" | cut -d' ' -f1)
+  echo "$sha  $(basename "$out")" > "$out.sha256"
+  log "OK: $rot -> $(basename "$out") ${tam} bytes sha256=${sha:0:16}…"
+  enviar_r2 "$out" "dz23-nao-gerenciados/${rot}/$(basename "$out")" \
+    && log "R2 OK: $rot" || { log "R2 FALHOU: $rot"; rc=1; }
+  enviar_r2 "$out.sha256" "dz23-nao-gerenciados/${rot}/$(basename "$out").sha256" \
+    && log "R2 SHA OK: $rot" || { log "R2 FALHOU: $rot checksum"; rc=1; }
+  return "$rc"
+}
+
+dump_minio(){
+  # Backup do volume do MinIO por leitura direta. Nao pausa, nao reinicia e nao
+  # escreve nada no container de producao. O MinIO grava objetos de forma
+  # atomica (escreve e renomeia), entao um tar do volume captura objetos
+  # completos -- nunca metade de um upload em curso.
+  local V=$MINIO_VOLUME_PATH
+  [ -d "$V" ] || { log "MinIO: volume ausente"; return 1; }
+  local out="$BASE/minio-${STAMP}.tar.gz" rc=0
+  if ! tar -czf "$out" -C "$V" . 2>>"$LOG"; then
+    log "FALHA: minio tar retornou erro"; rm -f "$out"; return 1
+  fi
+  local tam; tam=$(stat -c %s "$out" 2>/dev/null || echo 0)
+  if [ "$tam" -lt 1024 ]; then log "FALHA: minio gerou apenas ${tam} bytes"; rm -f "$out"; return 1; fi
+  local sha; sha=$(sha256sum "$out" | cut -d' ' -f1)
+  echo "$sha  $(basename "$out")" > "$out.sha256"
+  log "OK: minio -> $(basename "$out") ${tam} bytes sha256=${sha:0:16}…"
+  enviar_r2 "$out" "dz23-nao-gerenciados/minio/$(basename "$out")" && log "R2 OK: minio" || { log "R2 FALHOU: minio"; rc=1; }
+  enviar_r2 "$out.sha256" "dz23-nao-gerenciados/minio/$(basename "$out").sha256" \
+    && log "R2 SHA OK: minio" || { log "R2 FALHOU: minio checksum"; rc=1; }
+  return "$rc"
+}
+
+dump_qdrant(){
+  local sudo=""; command -v sudo >/dev/null && [ "$(id -u)" != "0" ] && sudo=sudo
+  local ip key out cols col nome tam sha rc=0
+  local -a core_containers=()
+  ip=$($sudo docker inspect "$QDRANT_CONTAINER" -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')
+  [ -z "$ip" ] && { log "FALHA: qdrant container não encontrado"; return 1; }
+  mapfile -t core_containers < <($sudo docker ps -aq \
+    --filter "label=com.docker.compose.project=$QDRANT_CORE_COMPOSE_PROJECT" \
+    --filter "label=coolify.applicationId=$QDRANT_CORE_APPLICATION_ID")
+  [ "${#core_containers[@]}" -eq 1 ] || {
+    log "FALHA: esperado exatamente um container Core para obter a credencial do qdrant; encontrados=${#core_containers[@]}"
+    return 1
+  }
+  key=$($sudo docker inspect "${core_containers[0]}" -f '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | grep -m1 '^QDRANT_API_KEY=' | cut -d= -f2-)
+  [ -n "$key" ] || { log "FALHA: credencial do qdrant ausente no container Core"; return 1; }
+  if ! cols=$(curl -fsS --max-time 20 -H "api-key: $key" "http://$ip:6333/collections" | python3 -c "import json,sys;[print(c['name']) for c in json.load(sys.stdin)['result']['collections']]" 2>>"$LOG"); then
+    log "FALHA: qdrant não listou coleções"; return 1
+  fi
+  [ -z "$cols" ] && { log "FALHA: qdrant não possui coleções para proteger"; return 1; }
+  while IFS= read -r col; do
+    [ -z "$col" ] && continue
+    if [[ ! "$col" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      log "FALHA: qdrant encontrou nome de coleção inseguro"; rc=1; continue
+    fi
+    if ! curl -fsS --max-time 120 -X POST -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots" >/dev/null 2>>"$LOG"; then
+      log "FALHA: qdrant/$col não criou snapshot"; rc=1; continue
+    fi
+    nome=$(curl -fsS --max-time 30 -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots" | python3 -c "import json,sys;s=json.load(sys.stdin)['result'];print(sorted(s,key=lambda x:x['creation_time'])[-1]['name']) if s else ''" 2>>"$LOG")
+    [ -z "$nome" ] && { log "FALHA: qdrant/$col sem snapshot após criação"; rc=1; continue; }
+    out="$BASE/qdrant-${col}-${STAMP}.snapshot"
+    if ! curl -fsS --max-time 300 -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots/$nome" -o "$out" 2>>"$LOG"; then
+      log "FALHA: qdrant/$col download do snapshot falhou"; rm -f "$out"; rc=1
+      curl -fsS --max-time 60 -X DELETE -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots/$nome" >/dev/null 2>>"$LOG" \
+        || log "FALHA: qdrant/$col não removeu snapshot após download falho"
+      continue
+    fi
+    tam=$(stat -c %s "$out" 2>/dev/null || echo 0)
+    if [ "$tam" -lt 128 ]; then
+      log "FALHA: qdrant/$col snapshot vazio"; rm -f "$out"; rc=1
+      curl -fsS --max-time 60 -X DELETE -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots/$nome" >/dev/null 2>>"$LOG" \
+        || log "FALHA: qdrant/$col não removeu snapshot vazio"
+      continue
+    fi
+    sha=$(sha256sum "$out" | cut -d' ' -f1)
+    echo "$sha  $(basename "$out")" > "$out.sha256"
+    log "OK: qdrant/$col -> $(basename "$out") ${tam} bytes sha256=${sha:0:16}…"
+    enviar_r2 "$out" "dz23-nao-gerenciados/qdrant/$(basename "$out")" && log "R2 OK: qdrant/$col" || { log "R2 FALHOU: qdrant/$col"; rc=1; }
+    enviar_r2 "$out.sha256" "dz23-nao-gerenciados/qdrant/$(basename "$out").sha256" \
+      && log "R2 SHA OK: qdrant/$col" || { log "R2 FALHOU: qdrant/$col checksum"; rc=1; }
+    # remove o snapshot do lado do Qdrant para não crescer o volume de produção
+    if ! curl -fsS --max-time 60 -X DELETE -H "api-key: $key" "http://$ip:6333/collections/$col/snapshots/$nome" >/dev/null 2>>"$LOG"; then
+      log "FALHA: qdrant/$col não removeu snapshot temporário"; rc=1
+    fi
+  done <<< "$cols"
+  return "$rc"
+}
+
+log "===== início $STAMP ====="
+RESULTADO=0
+dump_pg "$EVOLUTION_DB_CONTAINER" evolution-real evolution || RESULTADO=1
+dump_pg "$COOLIFY_DB_CONTAINER" coolify-instancia __ALL__ || RESULTADO=1
+dump_qdrant || RESULTADO=1
+dump_minio || RESULTADO=1
+
+# Só aplica a retenção depois que todos os dumps e uploads do conjunto novo
+# passaram. Assim uma falha nunca apaga o último backup local conhecido.
+if [ "$RESULTADO" -eq 0 ]; then
+  limpar_retencao_local || RESULTADO=1
+fi
+log "===== fim status=$RESULTADO ====="
+exit "$RESULTADO"

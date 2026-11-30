@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Read-only integrity gate for the paired DZ23 PostgreSQL/stateful backups.
+set -euo pipefail
+
+fail() {
+  printf 'DZ23_CURRENT_BACKUPS=FAIL reason=%s\n' "$1" >&2
+  exit 1
+}
+
+if (( $# != 0 && $# != 3 )); then
+  fail invalid_arguments
+fi
+
+postgres_root=${1:-/home/ubuntu/dz23-backups}
+stateful_root=${2:-/home/ubuntu/dz23-stateful-backups}
+backup_date=${3:-$(date -u +%Y%m%d)}
+[[ $backup_date =~ ^20[0-9]{6}$ ]] || fail invalid_date
+[[ -d $postgres_root && -d $stateful_root ]] || fail backup_root_missing
+
+latest_set() {
+  local root=$1
+  local -a sets
+  mapfile -t sets < <(find "$root" -mindepth 1 -maxdepth 1 -type d \
+    -name "${backup_date}T??????Z" -printf '%f\n' | sort)
+  (( ${#sets[@]} > 0 )) || return 1
+  printf '%s\n' "${sets[${#sets[@]}-1]}"
+}
+
+postgres_id=$(latest_set "$postgres_root") || fail postgres_set_missing
+stateful_id=$(latest_set "$stateful_root") || fail stateful_set_missing
+[[ $stateful_id > $postgres_id ]] || fail backup_pair_order_invalid
+postgres_set=$postgres_root/$postgres_id
+stateful_set=$stateful_root/$stateful_id
+
+manifest_has() {
+  local manifest=$1 name=$2
+  awk -v name="$name" '$2 == name { n++ } END { exit !(n == 1) }' "$manifest"
+}
+
+[[ -f $postgres_set/SHA256SUMS && -f $stateful_set/SHA256SUMS \
+   && -f $stateful_set/PAYLOAD_SHA256SUMS ]] || fail manifest_missing
+# Only backup format 4 is accepted (DEC-33).
+[[ -f $postgres_set/README.txt \
+   && $(grep -c '^backup_format=' "$postgres_set/README.txt" || true) -eq 1 \
+   && $(sed -n 's/^backup_format=//p' "$postgres_set/README.txt") == 4 ]] \
+  || fail postgres_backup_format_invalid
+
+for name in README.txt dz23-postgres.dump.gz dz23-schema-security.dump.gz \
+  evolution-postgres.dump.gz coolify-postgres.dump.gz \
+  dz23-required-roles.sql dz23-role-security.json dz23-database-security.json; do
+  manifest_has "$postgres_set/SHA256SUMS" "$name" || fail postgres_manifest_incomplete
+done
+[[ $(wc -l < "$postgres_set/SHA256SUMS") -eq 8 ]] \
+  || fail postgres_manifest_incomplete
+for name in README.txt PAYLOAD_SHA256SUMS; do
+  manifest_has "$stateful_set/SHA256SUMS" "$name" || fail stateful_manifest_incomplete
+done
+[[ $(wc -l < "$stateful_set/SHA256SUMS") -eq 2 ]] \
+  || fail stateful_manifest_incomplete
+for name in coolify-config.tar.gz \
+  redis/dz23.rdb redis/coolify.rdb redis/evolution.rdb; do
+  manifest_has "$stateful_set/PAYLOAD_SHA256SUMS" "$name" \
+    || fail stateful_payload_incomplete
+done
+awk '$2 ~ /^minio\// { found=1 } END { exit !found }' \
+  "$stateful_set/PAYLOAD_SHA256SUMS" || fail minio_payload_missing
+awk '$2 ~ /^qdrant\// { found=1 } END { exit !found }' \
+  "$stateful_set/PAYLOAD_SHA256SUMS" || fail qdrant_payload_missing
+
+readme_count() {
+  local field=$1 value
+  value=$(sed -n "s/^${field}=//p" "$stateful_set/README.txt")
+  [[ $value =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$value"
+}
+
+minio_storage=$(readme_count minio_storage_objects) || fail stateful_readme_invalid
+minio_validation=$(readme_count minio_validation_objects) || fail stateful_readme_invalid
+qdrant_collections=$(readme_count qdrant_collections) || fail stateful_readme_invalid
+readme_count coolify_config_files >/dev/null || fail stateful_readme_invalid
+
+[[ -d $stateful_set/minio/dz23-storage \
+   && -d $stateful_set/minio/dz23-validation \
+   && -d $stateful_set/qdrant \
+   && -d $stateful_set/redis ]] || fail stateful_payload_incomplete
+[[ -z $(find "$stateful_set" -type l -print -quit) ]] \
+  || fail stateful_symlink_present
+[[ $(find "$stateful_set/minio/dz23-storage" -type f | wc -l) \
+   -eq $minio_storage \
+   && $(find "$stateful_set/minio/dz23-validation" -type f | wc -l) \
+   -eq $minio_validation \
+   && $(find "$stateful_set/qdrant" -type f | wc -l) \
+   -eq $qdrant_collections \
+   && $(find "$stateful_set/redis" -type f | wc -l) -eq 3 ]] \
+  || fail stateful_inventory_mismatch
+payload_files=$(find "$stateful_set/minio" "$stateful_set/qdrant" \
+  "$stateful_set/redis" -type f | wc -l)
+[[ $(wc -l < "$stateful_set/PAYLOAD_SHA256SUMS") -eq $((payload_files + 1)) ]] \
+  || fail stateful_manifest_incomplete
+
+(cd "$postgres_set" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1) \
+  || fail postgres_checksum_mismatch
+(cd "$stateful_set" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1 \
+  && sha256sum -c --quiet PAYLOAD_SHA256SUMS >/dev/null 2>&1) \
+  || fail stateful_checksum_mismatch
+(cd "$stateful_set" && gzip -t -- coolify-config.tar.gz >/dev/null 2>&1) \
+  || fail stateful_gzip_invalid
+(cd "$postgres_set" && gzip -t -- dz23-postgres.dump.gz \
+  dz23-schema-security.dump.gz \
+  evolution-postgres.dump.gz coolify-postgres.dump.gz >/dev/null 2>&1) \
+  || fail postgres_gzip_invalid
+
+printf 'DZ23_CURRENT_BACKUPS=PASS postgres_set=%s stateful_set=%s\n' \
+  "$postgres_id" "$stateful_id"

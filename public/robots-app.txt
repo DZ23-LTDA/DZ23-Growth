@@ -1,0 +1,4 @@
+# app.dz23.com.br é a aplicação autenticada, não conteúdo público.
+# O site institucional (www.dz23.com.br) tem o seu próprio robots.txt.
+User-agent: *
+Disallow: /

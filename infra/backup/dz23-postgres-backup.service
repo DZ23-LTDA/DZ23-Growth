@@ -1,0 +1,19 @@
+[Unit]
+Description=DZ23 PostgreSQL backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/dz23/backup.env
+ExecStart=/usr/local/sbin/dz23-postgres-backup
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/dz23-backups /run/lock
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,334 @@
+import Fastify, { LogController } from 'fastify';
+import fastifyCookie from '@fastify/cookie';
+import { randomUUID } from 'node:crypto';
+
+import { AiMemoryAuditRepositoryFactory, AiMemoryAuditService, createQdrantMemoryService } from './ai/memory/index.js';
+import type { AgentExecutionService, AgentToolService } from './agent-executions/index.js';
+import { WorkspaceModuleAccessService } from './workspace-records/index.js';
+import type { WorkspaceModuleAccess } from './workspace-records/index.js';
+import {
+  SofiaForgetAuditRepositoryFactory,
+  SofiaForgetAuditService,
+  SofiaForgetIdempotencyRepositoryFactory,
+  SofiaForgetIdempotencyService,
+  SofiaOrchestratorRepositoryFactory,
+  SofiaOrchestratorService,
+} from './ai/sofia/index.js';
+import {
+  AccountFlowRepositoryFactory,
+  AccountFlowService,
+  Argon2PasswordVerifier,
+  AuthAttemptRepositoryFactory,
+  AuthAttemptsService,
+  AuthSessionAuditRepositoryFactory,
+  AuthSessionAuditService,
+  CredentialRepositoryFactory,
+  CredentialsService,
+  SessionRepositoryFactory,
+  SessionsService,
+} from './auth/index.js';
+import {
+  BillingService,
+  BillingProvisioningService,
+  BillingRepositoryFactory,
+  BillingRepositoryProxy,
+  DrizzleBillingProvisioningRepository,
+  InMemoryBillingRepository,
+  ResendProvisioningEmailSender,
+  StripeNodeBillingGateway,
+  createBillingPlansFromEnv,
+} from './billing/index.js';
+import {
+  CompaniesService,
+  CompanyPolicy,
+  CompanyRepositoryFactory,
+  CompanySettingsRepository,
+  CompanySettingsService,
+} from './companies/index.js';
+import { ConfigService } from './config/config.service.js';
+import { createLoggerOptions } from './core/logger.js';
+import { DatabaseService } from './database/index.js';
+import { DeveloperApiKeyRepositoryFactory, DeveloperApiKeyService } from './developer/index.js';
+import { registerPublicAssetRoutes } from './plugins/public-assets.js';
+import { MembershipRepositoryFactory, MembershipService } from './membership/index.js';
+import { DeploymentPlanRepository, OperationalOnboardingRepository, OperationalOnboardingService } from './operational-onboarding/index.js';
+import { registerAccountFlowsPlugin } from './plugins/account-flows.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    workspaceModuleAccess: WorkspaceModuleAccess;
+    analytics: AnalyticsService;
+  }
+}
+import { registerAgentExecutionsPlugin } from './plugins/agent-executions.js';
+import { registerAssetsPlugin } from './plugins/assets.js';
+import { registerAiMemoryPlugin } from './plugins/ai-memory.js';
+import { registerAuthPlugin } from './plugins/auth.js';
+import { registerAuthAttemptsPlugin } from './plugins/auth-attempts.js';
+import { registerAuthSessionAuditPlugin } from './plugins/auth-session-audit.js';
+import { registerBillingPlugin } from './plugins/billing.js';
+import { registerBillingProvisioningPlugin } from './plugins/billing-provisioning.js';
+import { registerCompaniesPlugin } from './plugins/companies.js';
+import { registerConfigPlugin } from './plugins/config.js';
+import { registerCredentialsPlugin } from './plugins/credentials.js';
+import { registerDatabasePlugin } from './plugins/database.js';
+import { registerDeveloperApiKeysPlugin } from './plugins/developer-api-keys.js';
+import { registerErrorHandlerPlugin } from './plugins/error-handler.js';
+import { registerMembershipPlugin } from './plugins/membership.js';
+import { registerOperationalOnboardingPlugin } from './plugins/operational-onboarding.js';
+import { registerProviderWebhookEvidencePlugin } from './plugins/provider-webhook-evidence.js';
+import { registerInternalRoutesPlugin } from './plugins/internal-routes.js';
+import { registerInternalAuthPlugin } from './plugins/internal-auth.js';
+import { registerInternalNetworkPlugin } from './plugins/internal-network.js';
+import { registerLoggerPlugin } from './plugins/logger.js';
+import { registerPublicAuthRoutes } from './plugins/public-auth.js';
+import { registerPublicAutomationRoutes } from './plugins/public-automations.js';
+import { registerPublicBillingRoutes } from './plugins/public-billing.js';
+import { registerPublicBrandingRoutes } from './plugins/public-branding.js';
+import { registerPublicBusinessUnitRoutes } from './plugins/public-business-units.js';
+import { registerPublicDeveloperRoutes } from './plugins/public-developer.js';
+import { registerPublicDashboardRoutes } from './plugins/public-dashboard.js';
+import { registerPublicDocumentRoutes } from './plugins/public-documents.js';
+import { registerPublicObservabilityRoutes } from './plugins/public-observability.js';
+import { registerPublicOperationalIntelligenceRoutes } from './plugins/public-operational-intelligence.js';
+import { registerPublicFiscalFocusRoutes } from './plugins/public-fiscal-focus.js';
+import { registerPublicIntegrationConnectionRoutes } from './plugins/public-integration-connections.js';
+import { registerPublicIntegrationOAuthRoutes } from './plugins/public-integration-oauth.js';
+import { registerPublicInboxRoutes } from './plugins/public-inbox.js';
+import { registerPublicOnboardingRoutes } from './plugins/public-onboarding.js';
+import { registerPublicPasskeyRoutes } from './plugins/public-passkeys.js';
+import { registerPublicPrivacyRoutes } from './plugins/public-privacy.js';
+import { registerPublicWebVitalsRoutes } from './plugins/public-web-vitals.js';
+import { registerPublicProfileRoutes } from './plugins/public-profile.js';
+import { registerPublicPlatformRoutes } from './plugins/public-platform.js';
+import { registerPublicPosRoutes } from './plugins/public-pos.js';
+import { registerPublicPushRoutes } from './plugins/public-push.js';
+import { registerPublicSofiaRoutes } from './plugins/public-sofia.js';
+import { registerPublicWebhookRoutes } from './plugins/public-webhooks.js';
+import { registerPublicWhatsAppRoutes } from './plugins/public-whatsapp.js';
+import { registerPublicWorkspaceRecordRoutes } from './plugins/public-workspace-records.js';
+import { registerPublicLookupRoutes } from './plugins/public-lookups.js';
+import { registerRequestIdPlugin } from './plugins/request-id.js';
+import { registerRedisPlugin } from './plugins/redis.js';
+import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
+import { registerSecurityPlugins } from './plugins/security.js';
+import { registerSessionsPlugin } from './plugins/sessions.js';
+import { registerSofiaOrchestratorPlugin } from './plugins/sofia-orchestrator.js';
+import { registerStoragePlugin } from './plugins/storage.js';
+import { registerSwagger } from './plugins/swagger.js';
+import { registerUsersPlugin } from './plugins/users.js';
+import { RedisService } from './redis/index.js';
+import { registerSystemRoutes } from './routes/system.js';
+import { StorageAuditRepositoryFactory, StorageAuditService, StorageService } from './storage/index.js';
+import { UserRepositoryFactory, UsersService } from './users/index.js';
+
+import type { FastifyInstance } from 'fastify';
+import { createAnalytics, type AnalyticsService } from './analytics/index.js';
+
+export async function buildApp(
+  config = ConfigService.fromEnv(),
+  database = new DatabaseService(config),
+  redis = new RedisService(config),
+  storage = new StorageService(config),
+  storageAudit = new StorageAuditService(new StorageAuditRepositoryFactory(config, database)),
+  aiMemory = createQdrantMemoryService(config),
+  aiMemoryAudit = new AiMemoryAuditService(new AiMemoryAuditRepositoryFactory(config, database)),
+  sofiaForgetAudit = new SofiaForgetAuditService(new SofiaForgetAuditRepositoryFactory(config, database)),
+  sofiaForgetIdempotency = new SofiaForgetIdempotencyService(
+    new SofiaForgetIdempotencyRepositoryFactory(config, database),
+  ),
+  sofiaOrchestrator = new SofiaOrchestratorService(new SofiaOrchestratorRepositoryFactory(config, database)),
+  users = new UsersService(new UserRepositoryFactory(config, database)),
+  membership = new MembershipService(new MembershipRepositoryFactory(config, database)),
+  companies = new CompaniesService(new CompanyRepositoryFactory(config, database), new CompanyPolicy(), membership),
+  companySettings = new CompanySettingsService(new CompanySettingsRepository(database), companies),
+  credentials = new CredentialsService(new CredentialRepositoryFactory(config, database)),
+  authAttempts = new AuthAttemptsService(new AuthAttemptRepositoryFactory(config, database)),
+  accountFlows = new AccountFlowService(new AccountFlowRepositoryFactory(config, database)),
+  authSessionAudit = new AuthSessionAuditService(new AuthSessionAuditRepositoryFactory(config, database)),
+  sessions = new SessionsService(new SessionRepositoryFactory(config, database), authSessionAudit),
+  operationalOnboarding = new OperationalOnboardingService(new OperationalOnboardingRepository(database), undefined, undefined, new DeploymentPlanRepository(database)),
+  billingProvisioning = createBillingProvisioningService(config, database, credentials),
+  billing = createBillingService(config, database, billingProvisioning),
+  developerApiKeys = new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
+  agentExecutions?: AgentExecutionService,
+  agentTools?: AgentToolService,
+  moduleAccess?: WorkspaceModuleAccess,
+  // Fica no fim da lista de propósito: `buildApp` é chamado com argumentos
+  // posicionais, e inserir um parâmetro no meio desloca todos os seguintes.
+  analytics = createAnalytics(config),
+): Promise<FastifyInstance> {
+  const env = config.env;
+  const app: FastifyInstance = Fastify({
+    logger: createLoggerOptions(env),
+    logController: new LogController({ disableRequestLogging: true }),
+    genReqId: (request) => {
+      const header = request.headers['x-request-id'];
+      return typeof header === 'string' && header.length > 0 ? header : randomUUID();
+    },
+    requestIdHeader: 'x-request-id',
+    trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
+  });
+
+  await app.register(fastifyCookie);
+
+  await registerConfigPlugin(app, config);
+  await registerDatabasePlugin(app, database);
+  await registerProviderWebhookEvidencePlugin(app, config);
+  await registerDeveloperApiKeysPlugin(app, developerApiKeys);
+  await registerUsersPlugin(app, users);
+  await registerCredentialsPlugin(app, credentials);
+  await registerAuthAttemptsPlugin(app, authAttempts);
+  await registerAccountFlowsPlugin(app, accountFlows);
+  await registerAuthSessionAuditPlugin(app, authSessionAudit);
+  await registerSessionsPlugin(app, sessions);
+  await registerBillingProvisioningPlugin(app, billingProvisioning);
+  await registerBillingPlugin(app, billing);
+  operationalOnboarding.setFeaturePolicy(app.billing.features);
+  operationalOnboarding.setAnalytics(analytics.service);
+  app.billing.setAnalytics(analytics.service);
+  await registerMembershipPlugin(app, membership);
+  await registerOperationalOnboardingPlugin(app, operationalOnboarding);
+  await registerCompaniesPlugin(app, companies, companySettings);
+  await registerSecurityPlugins(app, config);
+  await registerAuthPlugin(app, config);
+  await registerInternalAuthPlugin(app, config);
+  await registerInternalNetworkPlugin(app, config);
+  await registerRoutePolicyPlugin(app);
+  await registerAiMemoryPlugin(app, aiMemory, aiMemoryAudit, sofiaForgetAudit, sofiaForgetIdempotency);
+  await registerSofiaOrchestratorPlugin(app, sofiaOrchestrator);
+  await registerRedisPlugin(app, redis);
+  await registerStoragePlugin(app, storage, storageAudit);
+  await registerAssetsPlugin(app, config);
+  await registerRequestIdPlugin(app);
+  await registerLoggerPlugin(app);
+  await registerErrorHandlerPlugin(app);
+  await registerSwagger(app, config);
+  await registerPublicBusinessUnitRoutes(app, config);
+  await registerPublicIntegrationConnectionRoutes(app, config);
+  await registerPublicWorkspaceRecordRoutes(app, config);
+  const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
+    app.workspaceRecords,
+    app.billing.features,
+    { list: (scope) => app.integrationConnections.list(scope) },
+  );
+  app.decorate('workspaceModuleAccess', resolvedModuleAccess);
+  analytics.service.attachLogger(app.log);
+  app.decorate('analytics', analytics.service);
+  app.log.info(
+    { provider: analytics.status.provider, configured: analytics.status.configured },
+    'analytics provider resolved',
+  );
+  app.addHook('onClose', async () => {
+    await analytics.service.flush();
+  });
+  await registerPublicDashboardRoutes(app, config);
+  await registerInternalRoutesPlugin(app, config);
+  await registerPublicAutomationRoutes(app, config);
+  await registerPublicAssetRoutes(app, config);
+  await registerPublicAuthRoutes(app, config);
+  await registerPublicBillingRoutes(app, config);
+  await registerPublicBrandingRoutes(app, config);
+  await registerPublicOnboardingRoutes(app, config);
+  await registerPublicPasskeyRoutes(app, config);
+  await registerPublicPrivacyRoutes(app, config);
+  await registerPublicWebVitalsRoutes(app, config);
+  await registerPublicProfileRoutes(app, config);
+  await registerPublicPlatformRoutes(app, config);
+  await registerPublicPosRoutes(app, config);
+  await registerPublicPushRoutes(app, config);
+  await registerPublicSofiaRoutes(app, config);
+  await registerPublicWebhookRoutes(app, config);
+  await registerPublicWhatsAppRoutes(app, config);
+  await registerPublicLookupRoutes(app, config);
+  await registerPublicDeveloperRoutes(app, config);
+  await registerPublicDocumentRoutes(app, config);
+  await registerPublicObservabilityRoutes(app, config);
+  await registerPublicOperationalIntelligenceRoutes(app, config);
+  await registerAgentExecutionsPlugin(app, config, database, agentExecutions, agentTools);
+  await registerPublicIntegrationOAuthRoutes(app, config);
+  await registerPublicInboxRoutes(app, config);
+  await registerPublicFiscalFocusRoutes(app, config, resolvedModuleAccess);
+  await registerSystemRoutes(app, config);
+
+  return app;
+}
+
+export function buildTrustProxyPolicy(hops: number, trustedAddresses: readonly string[] = []): false | ((address: string, hop: number) => boolean) {
+  if (hops === 0) return false;
+  if (hops !== 1) throw new Error('TRUST_PROXY_SINGLE_HOP_REQUIRED');
+  if (trustedAddresses.length === 0) throw new Error('TRUST_PROXY_ADDRESS_ALLOWLIST_REQUIRED');
+  const allowlist = new Set(trustedAddresses.map(normalizeProxyAddress));
+  return (address, hop) => hop === 0 && allowlist.has(normalizeProxyAddress(address));
+}
+
+function normalizeProxyAddress(address: string): string {
+  return address.toLowerCase().replace(/^::ffff:/u, '');
+}
+
+/**
+ * F0-D6f (DeepSeek D6e): uma só fábrica de billing por banco — e com ela um só cliente,
+ * um só portão de travas (UsageLockGate) e, sem banco, um só repositório em memória.
+ * Billing e provisionamento montavam cada um a sua: dois portões somavam vagas acima do
+ * pool, e a trava/marcador de assinatura do provisionamento não era a mesma do webhook.
+ */
+const billingRepositoryFactories = new WeakMap<DatabaseService, BillingRepositoryFactory>();
+
+function sharedBillingRepositoryFactory(config: ConfigService, database: DatabaseService): BillingRepositoryFactory {
+  let factory = billingRepositoryFactories.get(database);
+  if (!factory) {
+    const fallbackRepository = new InMemoryBillingRepository({ plans: createBillingPlansFromEnv(config.env) });
+    factory = new BillingRepositoryFactory(config, database, { fallbackRepository });
+    billingRepositoryFactories.set(database, factory);
+  }
+  return factory;
+}
+
+function createBillingService(
+  config: ConfigService,
+  database: DatabaseService,
+  provisioning?: BillingProvisioningService,
+): BillingService {
+  const repositoryFactory = sharedBillingRepositoryFactory(config, database);
+  return new BillingService(repositoryFactory, {
+    ...billingServiceOptions(config),
+    ...(provisioning ? { provisioning } : {}),
+    ...checkoutGatewayOptions(config, new BillingRepositoryProxy(repositoryFactory)),
+  });
+}
+
+function createBillingProvisioningService(
+  config: ConfigService,
+  database: DatabaseService,
+  credentials: CredentialsService,
+): BillingProvisioningService {
+  const repositoryFactory = sharedBillingRepositoryFactory(config, database);
+  return new BillingProvisioningService({
+    repository: new DrizzleBillingProvisioningRepository(database),
+    billingRepository: new BillingRepositoryProxy(repositoryFactory),
+    credentials,
+    passwordVerifier: new Argon2PasswordVerifier(),
+    emailSender: new ResendProvisioningEmailSender(config),
+    appPublicUrl: config.get('APP_PUBLIC_URL'),
+  });
+}
+
+function billingServiceOptions(config: ConfigService) {
+  const stripeWebhookSecret = config.get('STRIPE_WEBHOOK_SECRET');
+  const stripeConnectWebhookSecret = config.get('STRIPE_CONNECT_WEBHOOK_SECRET');
+  return {
+    ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
+    ...(stripeConnectWebhookSecret ? { stripeConnectWebhookSecret } : {}),
+  };
+}
+
+function checkoutGatewayOptions(config: ConfigService, repository: BillingRepositoryProxy) {
+  // Cobrança só pelo Stripe (D10).
+  const checkoutGateway = config.get('STRIPE_SECRET_KEY')
+    ? new StripeNodeBillingGateway({
+        secretKey: config.get('STRIPE_SECRET_KEY')!,
+        repository,
+      })
+    : undefined;
+  return checkoutGateway ? { checkoutGateway } : {};
+}

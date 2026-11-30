@@ -1,0 +1,34 @@
+export {
+  handlePlatformAudit,
+  handlePlatformAiMemory,
+  handlePlatformBilling,
+  handlePlatformCompanies,
+  handlePlatformFeatureFlags,
+  handlePlatformIntegrationRotate,
+  handlePlatformEvolutionInventory,
+  handlePlatformIntegrations,
+  handlePlatformIntegrationTest,
+  handlePlatformLogs,
+  handlePlatformOverview,
+  handlePlatformSaveSettings,
+  handlePlatformSecurityAlerts,
+  handlePlatformSecretRotation,
+  handlePlatformSecretRotationAttest,
+  handlePlatformServices,
+  handlePlatformHealth,
+  handlePlatformSettings,
+  handlePlatformTenants,
+  handlePlatformUsers,
+  handlePlatformWebhookRetry,
+  handlePlatformWebhooks,
+} from './platform.handlers.js';
+
+export { handlePlatformAggregate } from './platform-aggregate.handlers.js';
+export type {
+  PlatformAggregateEntry,
+  PlatformAggregateOrigem,
+  PlatformAggregateProduct,
+  PlatformAggregateResponse,
+  PlatformAggregateRow,
+} from './platform-aggregate.types.js';
+export type { PlatformAggregateRepository } from './platform-aggregate.repository.js';

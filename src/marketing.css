@@ -1,0 +1,24 @@
+@import "tailwindcss" source(none);
+@import "./theme.css";
+
+@source "./pages/LandingPage.tsx";
+@source "./components/billing/BillingCycleToggle.tsx";
+@source "./components/common/AppErrorBoundary.tsx";
+@source "./components/marketing/SofiaSalesAssistant.tsx";
+
+@source "./components/sofia/SofiaMascot.tsx";
+@source "./app/MarketingRoot.tsx";
+@source inline("grid min-h-screen place-items-center p-6");
+
+@supports (content-visibility: auto) {
+  .marketing-deferred-section {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 900px;
+  }
+}
+
+/* F0-E1 (A09): marcador desta folha para scripts/verify-production-bundle.mjs (o nome do arquivo
+   gerado muda com o Rollup; o marcador não). Não tem efeito visual. */
+:root {
+  --dz23-css-bundle: marketing;
+}

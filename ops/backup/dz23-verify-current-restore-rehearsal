@@ -1,0 +1,1100 @@
+#!/usr/bin/env bash
+# Restore the current coordinated DZ23 recovery unit into disposable targets.
+# This program never attaches production networks, publishes ports or mounts
+# production volumes. Only a compact receipt survives cleanup.
+set -Eeuo pipefail
+umask 077
+
+fail() {
+  failure_reason=$1
+  return 1
+}
+
+if (( EUID != 0 )); then
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=root_required' >&2
+  exit 2
+fi
+if (( $# > 1 )); then
+  echo 'Usage: dz23-verify-current-restore-rehearsal [coordinated-recovery-id]' >&2
+  exit 2
+fi
+
+postgres_root=${DZ23_BACKUP_ROOT:-/home/ubuntu/dz23-backups}
+stateful_root=${DZ23_STATEFUL_BACKUP_ROOT:-/home/ubuntu/dz23-stateful-backups}
+recovery_root=${DZ23_RECOVERY_ROOT:-/var/lib/dz23-backup-recovery}
+evidence_root=${DZ23_RESTORE_EVIDENCE_ROOT:-/var/lib/dz23-restore-rehearsal}
+work_root=${DZ23_RESTORE_WORK_ROOT:-/var/lib/dz23-restore-rehearsal-work}
+lock_file=${DZ23_RESTORE_LOCK_FILE:-/run/lock/dz23-restore-rehearsal.lock}
+max_backup_file_bytes=${DZ23_RESTORE_MAX_BACKUP_FILE_BYTES:-21474836480}
+
+pg18_image=${DZ23_RESTORE_PG18_IMAGE:-postgres:18-alpine}
+pg16_image=${DZ23_RESTORE_PG16_IMAGE:-postgres:16-alpine}
+pg15_image=${DZ23_RESTORE_PG15_IMAGE:-postgres:15-alpine}
+redis_image=${DZ23_RESTORE_REDIS_IMAGE:-redis:7-alpine}
+minio_image=${DZ23_RESTORE_MINIO_IMAGE:-quay.io/minio/minio:latest}
+qdrant_image=${DZ23_RESTORE_QDRANT_IMAGE:-qdrant/qdrant:latest}
+curl_image=${DZ23_RESTORE_CURL_IMAGE:-curlimages/curl:8.16.0@sha256:463eaf6072688fe96ac64fa623fe73e1dbe25d8ad6c34404a669ad3ce1f104b6}
+coolify_image=${DZ23_RESTORE_COOLIFY_IMAGE:-ghcr.io/coollabsio/coolify:latest}
+
+for tool in awk cut date docker find flock grep gzip install python3 readlink sed seq sha256sum sleep sort stat tar; do
+  command -v "$tool" >/dev/null || {
+    echo "DZ23_RESTORE_REHEARSAL=FAIL reason=missing_tool tool=$tool" >&2
+    exit 3
+  }
+done
+
+for root in "$postgres_root" "$stateful_root" "$recovery_root"; do
+  [[ -d $root && ! -L $root ]] || {
+    echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=unsafe_backup_root' >&2
+    exit 3
+  }
+done
+install -d -m 0700 "$evidence_root" "$work_root"
+lock_dir=$(dirname "$lock_file")
+install -d -m 0755 "$lock_dir"
+[[ ! -L $lock_dir && $(stat -c '%u' "$lock_dir") -eq 0 ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=unsafe_lock_directory' >&2
+  exit 3
+}
+if [[ -e $lock_file || -L $lock_file ]]; then
+  [[ -f $lock_file && ! -L $lock_file \
+     && $(stat -c '%u:%h' "$lock_file") == 0:1 ]] || {
+    echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=unsafe_lock_file' >&2
+    exit 3
+  }
+fi
+exec 9>>"$lock_file"
+flock -n 9 || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=already_running' >&2
+  exit 4
+}
+
+coordinated_id=${1:-}
+if [[ -z $coordinated_id ]]; then
+  mapfile -t recovery_ids < <(find "$recovery_root" -mindepth 1 -maxdepth 1 -type d \
+    -name 'coordinated-recovery-20??????T??????Z' -printf '%f\n' | sort)
+  (( ${#recovery_ids[@]} > 0 )) || {
+    echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=coordinated_recovery_missing' >&2
+    exit 5
+  }
+  coordinated_id=${recovery_ids[${#recovery_ids[@]}-1]}
+fi
+[[ $coordinated_id =~ ^coordinated-recovery-20[0-9]{6}T[0-9]{6}Z$ ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=invalid_coordinated_id' >&2
+  exit 5
+}
+
+coordinated_dir=$recovery_root/$coordinated_id
+receipt_source=$coordinated_dir/receipt.txt
+receipt_manifest=$coordinated_dir/SHA256SUMS
+[[ -d $coordinated_dir && ! -L $coordinated_dir && -f $receipt_source \
+   && ! -L $receipt_source && -f $receipt_manifest && ! -L $receipt_manifest ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=coordinated_receipt_missing' >&2
+  exit 5
+}
+
+canonical_child() {
+  local child=$1 parent=$2 child_real parent_real
+  child_real=$(readlink -f -- "$child")
+  parent_real=$(readlink -f -- "$parent")
+  [[ $child_real == "$parent_real"/* && ! -L $child ]] || return 1
+  printf '%s\n' "$child_real"
+}
+
+coordinated_dir=$(canonical_child "$coordinated_dir" "$recovery_root") || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=coordinated_path_escape' >&2
+  exit 5
+}
+receipt_source=$coordinated_dir/receipt.txt
+receipt_manifest=$coordinated_dir/SHA256SUMS
+expected_receipt_sha=$(awk -v path="$receipt_source" '$2 == path { print $1 }' "$receipt_manifest")
+[[ $expected_receipt_sha =~ ^[0-9a-f]{64}$ \
+   && $(awk -v path="$receipt_source" '$2 == path { n++ } END { print n+0 }' "$receipt_manifest") -eq 1 \
+   && $(sha256sum "$receipt_source" | cut -d' ' -f1) == "$expected_receipt_sha" ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=coordinated_receipt_checksum' >&2
+  exit 5
+}
+grep -qx 'DZ23_COORDINATED_RECOVERY=PASS' "$receipt_source" || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=coordinated_recovery_not_pass' >&2
+  exit 5
+}
+
+receipt_field() {
+  local field=$1 value count
+  count=$(grep -c "^${field}=" "$receipt_source" || true)
+  (( count == 1 )) || return 1
+  value=$(sed -n "s/^${field}=//p" "$receipt_source")
+  [[ -n $value ]] || return 1
+  printf '%s\n' "$value"
+}
+
+postgres_id=$(receipt_field postgres_set) || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=postgres_id_missing' >&2
+  exit 5
+}
+stateful_id=$(receipt_field stateful_set) || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=stateful_id_missing' >&2
+  exit 5
+}
+backup_build_sha=$(receipt_field build_sha) || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=build_sha_missing' >&2
+  exit 5
+}
+api_image_ref=$(receipt_field api_image_ref) || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_ref_missing' >&2
+  exit 5
+}
+[[ $postgres_id =~ ^20[0-9]{6}T[0-9]{6}Z$ \
+   && $stateful_id =~ ^20[0-9]{6}T[0-9]{6}Z$ \
+   && $backup_build_sha =~ ^[0-9a-f]{40}$ \
+   && $api_image_ref =~ ^[a-z0-9][a-z0-9._/-]{1,200}:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=invalid_backup_id' >&2
+  exit 5
+}
+postgres_set=$(canonical_child "$postgres_root/$postgres_id" "$postgres_root") || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=postgres_path_escape' >&2
+  exit 5
+}
+stateful_set=$(canonical_child "$stateful_root/$stateful_id" "$stateful_root") || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=stateful_path_escape' >&2
+  exit 5
+}
+
+[[ -z $(find "$postgres_set" "$stateful_set" -type l -print -quit) ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=backup_symlink_present' >&2
+  exit 5
+}
+[[ -z $(find "$postgres_set" "$stateful_set" -type f -links +1 -print -quit) ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=backup_hardlink_present' >&2
+  exit 5
+}
+(
+  cd "$postgres_set"
+  sha256sum -c --quiet SHA256SUMS
+  gzip -t -- dz23-postgres.dump.gz dz23-schema-security.dump.gz \
+    evolution-postgres.dump.gz coolify-postgres.dump.gz
+)
+
+[[ $max_backup_file_bytes =~ ^[1-9][0-9]{6,12}$ ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=invalid_backup_size_limit' >&2
+  exit 5
+}
+while IFS= read -r -d '' backup_file; do
+  backup_size=$(stat -c '%s' "$backup_file")
+  (( backup_size > 0 && backup_size <= max_backup_file_bytes )) || {
+    echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=backup_file_size_out_of_bounds' >&2
+    exit 5
+  }
+done < <(find "$postgres_set" "$stateful_set" -type f -print0)
+(
+  cd "$stateful_set"
+  sha256sum -c --quiet SHA256SUMS
+  sha256sum -c --quiet PAYLOAD_SHA256SUMS
+  gzip -t -- coolify-config.tar.gz
+)
+
+api_image_archive=$(receipt_field api_image_archive) || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_missing' >&2; exit 5; }
+api_image_archive_sha=$(receipt_field api_image_archive_sha256) || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_checksum_missing' >&2; exit 5; }
+api_image_archive_bytes=$(receipt_field api_image_archive_bytes) || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_size_missing' >&2; exit 5; }
+[[ $api_image_archive == api-image.tar.gz && $api_image_archive_sha =~ ^[0-9a-f]{64}$ && $api_image_archive_bytes =~ ^[1-9][0-9]*$ && $api_image_archive_bytes -le $max_backup_file_bytes ]] || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_metadata_invalid' >&2; exit 5; }
+api_image_archive_path=$(canonical_child "$coordinated_dir/$api_image_archive" "$coordinated_dir") || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_path_escape' >&2; exit 5; }
+[[ -f $api_image_archive_path && ! -L $api_image_archive_path && $(stat -c '%s' -- "$api_image_archive_path") == "$api_image_archive_bytes" && $(sha256sum "$api_image_archive_path" | cut -d' ' -f1) == "$api_image_archive_sha" ]] || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_checksum' >&2; exit 5; }
+gzip -t "$api_image_archive_path" || { echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_archive_gzip_invalid' >&2; exit 5; }
+
+if ! docker image inspect "$api_image_ref" >/dev/null 2>&1; then
+  gzip -dc -- "$api_image_archive_path" | docker load >/dev/null
+fi
+docker image inspect "$api_image_ref" >/dev/null 2>&1 || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_ref_unavailable' >&2
+  exit 6
+}
+api_image=$api_image_ref
+for image in "$pg18_image" "$pg16_image" "$pg15_image" "$redis_image" \
+  "$minio_image" "$qdrant_image" "$curl_image" "$api_image" "$coolify_image"; do
+  docker image inspect "$image" >/dev/null 2>&1 || {
+    echo "DZ23_RESTORE_REHEARSAL=FAIL reason=image_missing image=$image" >&2
+    exit 6
+  }
+done
+[[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$api_image") \
+   == "$backup_build_sha" ]] || {
+  echo 'DZ23_RESTORE_REHEARSAL=FAIL reason=api_image_revision_mismatch' >&2
+  exit 6
+}
+
+started_epoch=$(date -u +%s)
+token=$(python3 - <<'PY_TOKEN'
+import secrets
+print(secrets.token_hex(4))
+PY_TOKEN
+)
+run_id="restore-rehearsal-$(date -u +%Y%m%dT%H%M%SZ)-$token"
+[[ $run_id =~ ^restore-rehearsal-20[0-9]{6}T[0-9]{6}Z-[0-9a-f]{8}$ ]]
+container_prefix="dz23-$run_id"
+network_name="$container_prefix-net"
+work_dir="$work_root/$run_id"
+evidence_dir="$evidence_root/$run_id"
+receipt="$evidence_dir/receipt.txt"
+install -d -m 0700 "$work_dir" "$evidence_dir"
+
+failure_reason=unexpected_error
+postgres_dz23_tables=0
+postgres_dz23_migrations=0
+postgres_evolution_tables=0
+postgres_coolify_tables=0
+redis_dz23_keys=0
+redis_coolify_keys=0
+redis_evolution_keys=0
+expected_redis_dz23=0
+expected_redis_coolify=0
+expected_redis_evolution=0
+minio_storage_objects=0
+minio_validation_objects=0
+qdrant_collections=0
+coolify_config_files=0
+isolated_api_checks=NOT_RUN
+isolated_migration_apply=NOT_RUN
+isolated_database_runtime_contract=NOT_RUN
+isolated_api_internal_ready_http_status=NOT_RUN
+isolated_api_build=none
+isolated_migration_status=NOT_RUN
+isolated_database_security=NOT_RUN
+isolated_role_security=NOT_RUN
+isolated_coolify_controller=NOT_RUN
+isolated_coolify_health=NOT_RUN
+isolated_coolify_login=NOT_RUN
+isolated_coolify_image_id=none
+isolated_coolify_docker_socket_mounted=false
+isolated_coolify_restored_ssh_mounted=false
+
+cleanup() {
+  local exit_code=$? container name label network_label finished_epoch elapsed backup_epoch backup_age status
+  trap - EXIT ERR INT TERM
+
+  mapfile -t owned_containers < <(docker ps -aq \
+    --filter "label=com.dz23.restore-rehearsal=$run_id" 2>/dev/null || true)
+  for container in "${owned_containers[@]}"; do
+    name=$(docker inspect -f '{{.Name}}' "$container" 2>/dev/null | sed 's#^/##' || true)
+    label=$(docker inspect -f '{{index .Config.Labels "com.dz23.restore-rehearsal"}}' \
+      "$container" 2>/dev/null || true)
+    if [[ $name == "$container_prefix"-* && $label == "$run_id" ]]; then
+      docker rm -f "$container" >/dev/null 2>&1 || true
+    fi
+  done
+  network_label=$(docker network inspect -f \
+    '{{index .Labels "com.dz23.restore-rehearsal"}}' "$network_name" 2>/dev/null || true)
+  if [[ $network_label == "$run_id" ]]; then
+    docker network rm "$network_name" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -d $work_dir && ! -L $work_dir \
+     && $(readlink -f "$work_dir") == "$(readlink -f "$work_root")/$run_id" ]]; then
+    rm -rf -- "$work_dir"
+  fi
+
+  finished_epoch=$(date -u +%s)
+  elapsed=$(( finished_epoch - started_epoch ))
+  backup_epoch=$(date -u -d "${postgres_id:0:8} ${postgres_id:9:2}:${postgres_id:11:2}:${postgres_id:13:2}Z" +%s)
+  backup_age=$(( started_epoch - backup_epoch ))
+  (( backup_age >= 0 )) || backup_age=0
+  status=PASS
+  if (( exit_code != 0 )); then status=FAIL; fi
+
+  cat > "$receipt" <<EOF
+DZ23_RESTORE_REHEARSAL=$status
+run_id=$run_id
+coordinated_recovery=$coordinated_id
+postgres_set=$postgres_id
+stateful_set=$stateful_id
+started_at_utc=$(date -u -d "@$started_epoch" +%Y-%m-%dT%H:%M:%SZ)
+finished_at_utc=$(date -u -d "@$finished_epoch" +%Y-%m-%dT%H:%M:%SZ)
+rto_rehearsal_seconds=$elapsed
+rpo_snapshot_age_seconds=$backup_age
+postgres_dz23_tables=$postgres_dz23_tables
+postgres_dz23_migrations=$postgres_dz23_migrations
+postgres_evolution_tables=$postgres_evolution_tables
+postgres_coolify_tables=$postgres_coolify_tables
+redis_dz23_keys=$redis_dz23_keys
+redis_coolify_keys=$redis_coolify_keys
+redis_evolution_keys=$redis_evolution_keys
+redis_dz23_expected_keys=$expected_redis_dz23
+redis_coolify_expected_keys=$expected_redis_coolify
+redis_evolution_expected_keys=$expected_redis_evolution
+minio_storage_objects=$minio_storage_objects
+minio_validation_objects=$minio_validation_objects
+qdrant_collections=$qdrant_collections
+coolify_config_files=$coolify_config_files
+isolated_api_checks=$isolated_api_checks
+isolated_migration_apply=$isolated_migration_apply
+isolated_database_runtime_contract=$isolated_database_runtime_contract
+isolated_api_internal_ready_http_status=$isolated_api_internal_ready_http_status
+isolated_api_build=$isolated_api_build
+isolated_migration_status=$isolated_migration_status
+isolated_database_security=$isolated_database_security
+isolated_role_security=$isolated_role_security
+isolated_coolify_controller=$isolated_coolify_controller
+isolated_coolify_health=$isolated_coolify_health
+isolated_coolify_login=$isolated_coolify_login
+isolated_coolify_image_id=$isolated_coolify_image_id
+isolated_coolify_docker_socket_mounted=$isolated_coolify_docker_socket_mounted
+isolated_coolify_restored_ssh_mounted=$isolated_coolify_restored_ssh_mounted
+docker_internal_network=true
+published_ports=0
+production_volumes_mounted=0
+production_data_mutated=false
+temporary_resources_removed=true
+failure_reason=$([[ $status == PASS ]] && printf none || printf '%s' "$failure_reason")
+EOF
+  sha256sum "$receipt" > "$receipt.sha256"
+  chmod -R go-rwx "$evidence_dir"
+  printf 'DZ23_RESTORE_REHEARSAL=%s receipt=%s\n' "$status" "$receipt"
+  exit "$exit_code"
+}
+trap cleanup EXIT ERR INT TERM
+
+docker network create --internal \
+  --label "com.dz23.restore-rehearsal=$run_id" "$network_name" >/dev/null
+[[ $(docker network inspect -f '{{index .Labels "com.dz23.restore-rehearsal"}}' "$network_name") == "$run_id" \
+   && $(docker network inspect -f '{{.Internal}}' "$network_name") == true \
+   && $(docker network inspect -f '{{len .Containers}}' "$network_name") == 0 ]] \
+  || fail isolated_network_validation_failed
+
+read_field() {
+  local file=$1 field=$2 value count
+  count=$(grep -c "^${field}=" "$file" || true)
+  (( count == 1 )) || return 1
+  value=$(sed -n "s/^${field}=//p" "$file")
+  [[ $value =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$value"
+}
+
+pg_readme=$postgres_set/README.txt
+stateful_readme=$stateful_set/README.txt
+# Only backup format 4 is accepted (DEC-33).
+[[ $(grep -c '^backup_format=' "$pg_readme" || true) -eq 1 \
+   && $(sed -n 's/^backup_format=//p' "$pg_readme") == 4 ]] || fail postgres_backup_format_invalid
+expected_dz23_migrations=$(read_field "$pg_readme" migration_count) || fail invalid_postgres_readme
+expected_evolution_tables=$(read_field "$pg_readme" evolution_table_count) || fail invalid_postgres_readme
+expected_coolify_tables=$(read_field "$pg_readme" coolify_table_count) || fail invalid_postgres_readme
+expected_minio_storage=$(read_field "$stateful_readme" minio_storage_objects) || fail invalid_stateful_readme
+expected_minio_validation=$(read_field "$stateful_readme" minio_validation_objects) || fail invalid_stateful_readme
+expected_qdrant_collections=$(read_field "$stateful_readme" qdrant_collections) || fail invalid_stateful_readme
+expected_coolify_files=$(read_field "$stateful_readme" coolify_config_files) || fail invalid_stateful_readme
+expected_redis_dz23=$(read_field "$stateful_readme" dz23_redis_keys) || fail invalid_stateful_readme
+expected_redis_coolify=$(read_field "$stateful_readme" coolify_redis_keys) || fail invalid_stateful_readme
+expected_redis_evolution=$(read_field "$stateful_readme" evolution_redis_keys) || fail invalid_stateful_readme
+
+wait_postgres() {
+  local container=$1 attempts=0
+  until docker logs "$container" 2>&1 \
+      | grep -q 'PostgreSQL init process complete; ready for start up'; do
+    (( attempts+=1 ))
+    (( attempts < 90 )) || fail postgres_initialization_timeout
+    sleep 1
+  done
+  attempts=0
+  until docker exec "$container" pg_isready -U postgres -d restore >/dev/null 2>&1; do
+    (( attempts+=1 ))
+    (( attempts < 90 )) || fail postgres_start_timeout
+    sleep 1
+  done
+}
+
+restore_postgres() {
+  local label=$1 image=$2 archive=$3 mode=$4 expected_tables=${5:-0}
+  local container="$container_prefix-pg-$label" data_dir="$work_dir/postgres-$label"
+  local tables migrations
+  install -d -m 0700 "$data_dir"
+  docker run -d --pull never --name "$container" \
+    --label "com.dz23.restore-rehearsal=$run_id" \
+    --network "$network_name" --network-alias "pg-$label" \
+    --memory 2g --cpus 1.5 --pids-limit 512 \
+    --security-opt no-new-privileges=true \
+    -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=restore -e PGDATA=/var/lib/postgresql/data \
+    --mount "type=bind,src=$data_dir,dst=/var/lib/postgresql/data" \
+    --mount "type=bind,src=$postgres_set,dst=/backup,readonly" \
+    "$image" >/dev/null
+  wait_postgres "$container"
+
+  if [[ $mode == dz23 ]]; then
+    docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore \
+      < "$postgres_set/dz23-required-roles.sql" >/dev/null \
+      || fail postgres_dz23_roles_restore_failed
+    python3 - "$postgres_set/dz23-role-security.json" \
+      > "$work_dir/dz23-role-security.sql" <<'PY_ROLE_SECURITY'
+import json, sys
+
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+if set(metadata) != {'format', 'roles', 'memberships', 'role_settings_included'}:
+    raise SystemExit('unexpected role security fields')
+if metadata['format'] != 1 or metadata['role_settings_included'] is not False:
+    raise SystemExit('unexpected role security format')
+
+allowed_roles = {'dz23_app', 'dz23_migrator', 'dz23_scheduler', 'dz23_rotation_verifier'}
+role_keys = {
+    'rolname', 'rolcanlogin', 'rolsuper', 'rolinherit', 'rolcreaterole',
+    'rolcreatedb', 'rolreplication', 'rolbypassrls', 'rolconnlimit',
+    'rolvaliduntil', 'has_role_settings',
+}
+roles = metadata['roles']
+if not isinstance(roles, list) or {role['rolname'] for role in roles} != allowed_roles:
+    raise SystemExit('unexpected role set')
+if metadata['memberships'] != []:
+    raise SystemExit('unexpected role memberships')
+for role in roles:
+    if set(role) != role_keys:
+        raise SystemExit('unexpected role fields')
+    if role['rolcanlogin'] is not True:
+        raise SystemExit('application role must be a production login role')
+    if any(role[field] is not False for field in (
+        'rolsuper', 'rolinherit', 'rolcreaterole', 'rolcreatedb',
+        'rolreplication', 'rolbypassrls', 'has_role_settings',
+    )):
+        raise SystemExit('unsafe role attribute')
+    if role['rolconnlimit'] != -1 or role['rolvaliduntil'] is not None:
+        raise SystemExit('unsupported role lifetime or connection limit')
+    print(
+        f"ALTER ROLE {role['rolname']} WITH NOLOGIN NOSUPERUSER NOINHERIT "
+        "NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;"
+    )
+PY_ROLE_SECURITY
+    chmod 0600 "$work_dir/dz23-role-security.sql"
+    docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore \
+      < "$work_dir/dz23-role-security.sql" >/dev/null \
+      || fail postgres_dz23_role_security_restore_failed
+    docker exec "$container" psql -X -U postgres -d restore -Atqc \
+      "select case when count(*)=4
+                    and bool_and(not rolcanlogin and not rolsuper and not rolinherit
+                      and not rolcreaterole and not rolcreatedb and not rolreplication
+                      and not rolbypassrls and rolconnlimit=-1)
+                   then 'PASS' else 'FAIL' end
+         from pg_roles
+        where rolname in ('dz23_app','dz23_migrator','dz23_scheduler','dz23_rotation_verifier')" \
+      | grep -qx PASS || fail postgres_dz23_role_security_validation_failed
+    isolated_role_security=PASS
+    python3 - "$postgres_set/dz23-database-security.json" \
+      > "$work_dir/dz23-database-security.sql" <<'PY_DATABASE_SECURITY'
+import json, sys
+
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+
+if set(metadata) != {'format', 'database_owner', 'acl'}:
+    raise SystemExit('unexpected database security fields')
+if metadata['format'] != 1 or metadata['database_owner'] != 'dz23_migrator':
+    raise SystemExit('unexpected database security owner or format')
+
+allowed_roles = {'PUBLIC', 'dz23_app', 'dz23_migrator', 'dz23_scheduler', 'dz23_rotation_verifier'}
+allowed_privileges = {'CONNECT', 'CREATE', 'TEMPORARY'}
+entries = metadata['acl']
+if not isinstance(entries, list) or not entries:
+    raise SystemExit('database ACL is empty')
+expected_keys = {'grantor', 'grantee', 'privilege_type', 'is_grantable'}
+if any(set(entry) != expected_keys for entry in entries):
+    raise SystemExit('unexpected database ACL fields')
+if any(entry['grantor'] != 'dz23_migrator' for entry in entries):
+    raise SystemExit('unexpected database ACL grantor')
+if any(entry['grantee'] not in allowed_roles for entry in entries):
+    raise SystemExit('unexpected database ACL grantee')
+if any(entry['privilege_type'] not in allowed_privileges for entry in entries):
+    raise SystemExit('unexpected database ACL privilege')
+if any(entry['is_grantable'] is not False for entry in entries):
+    raise SystemExit('grant options are not supported')
+if not any(entry['grantee'] == 'dz23_migrator' and entry['privilege_type'] == 'CREATE'
+           for entry in entries):
+    raise SystemExit('migrator CREATE privilege is missing')
+
+print('ALTER DATABASE restore OWNER TO dz23_migrator;')
+print('REVOKE ALL ON DATABASE restore FROM PUBLIC, dz23_app, dz23_migrator, dz23_scheduler, dz23_rotation_verifier;')
+for role in sorted(allowed_roles):
+    privileges = sorted({entry['privilege_type'] for entry in entries if entry['grantee'] == role})
+    if not privileges:
+        continue
+    target = 'PUBLIC' if role == 'PUBLIC' else role
+    print(f"GRANT {', '.join(privileges)} ON DATABASE restore TO {target};")
+PY_DATABASE_SECURITY
+    chmod 0600 "$work_dir/dz23-database-security.sql"
+    docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d restore \
+      < "$work_dir/dz23-database-security.sql" >/dev/null \
+      || fail postgres_dz23_database_security_restore_failed
+    docker exec "$container" psql -X -U postgres -d restore -Atqc \
+      "select case when pg_get_userbyid(datdba)='dz23_migrator'
+                    and has_database_privilege('dz23_migrator', current_database(), 'CREATE')
+                    and has_database_privilege('dz23_app', current_database(), 'CONNECT')
+                    and has_database_privilege('dz23_scheduler', current_database(), 'CONNECT')
+                   then 'PASS' else 'FAIL' end
+         from pg_database where datname=current_database()" | grep -qx PASS \
+      || fail postgres_dz23_database_security_validation_failed
+    isolated_database_security=PASS
+    gzip -dc "$postgres_set/dz23-schema-security.dump.gz" \
+      | docker exec -i "$container" pg_restore -U postgres -d restore \
+          --exit-on-error >/dev/null \
+      || fail postgres_dz23_schema_restore_failed
+    gzip -dc "$postgres_set/$archive" \
+      | docker exec -i "$container" pg_restore -U postgres -d restore \
+          --data-only --disable-triggers --exit-on-error >/dev/null \
+      || fail postgres_dz23_data_restore_failed
+  else
+    gzip -dc "$postgres_set/$archive" \
+      | docker exec -i "$container" pg_restore -U postgres -d restore \
+          --no-owner --no-acl --exit-on-error >/dev/null \
+      || fail "postgres_${label}_restore_failed"
+  fi
+
+  tables=$(docker exec "$container" psql -X -U postgres -d restore -Atqc \
+    "select count(*) from information_schema.tables where table_schema='public'")
+  [[ $tables =~ ^[1-9][0-9]*$ ]] || fail "postgres_${label}_empty"
+  if (( expected_tables > 0 )); then
+    (( tables == expected_tables )) || fail "postgres_${label}_table_count_mismatch"
+  fi
+  if [[ $mode == dz23 ]]; then
+    migrations=$(docker exec "$container" psql -X -U postgres -d restore -Atqc \
+      'select count(*) from public.schema_migrations')
+    [[ $migrations == "$expected_dz23_migrations" ]] || fail postgres_dz23_migration_count_mismatch
+    docker exec "$container" psql -X -U postgres -d restore -Atqc \
+      "select case when to_regclass('public.companies') is not null
+                    and to_regclass('public.company_memberships') is not null
+                    and to_regclass('public.sofia_conversation_log') is not null
+                   then 'PASS' else 'FAIL' end" | grep -qx PASS \
+      || fail postgres_dz23_key_tables_missing
+    postgres_dz23_tables=$tables
+    postgres_dz23_migrations=$migrations
+  elif [[ $label == evolution ]]; then
+    postgres_evolution_tables=$tables
+  else
+    postgres_coolify_tables=$tables
+  fi
+  if [[ $label != dz23 && $label != coolify ]]; then
+    docker rm -f "$container" >/dev/null
+  fi
+}
+
+restore_postgres dz23 "$pg18_image" dz23-postgres.dump.gz dz23
+restore_postgres evolution "$pg16_image" evolution-postgres.dump.gz portable "$expected_evolution_tables"
+restore_postgres coolify "$pg15_image" coolify-postgres.dump.gz portable "$expected_coolify_tables"
+
+restore_redis() {
+  local label=$1 expected=$2
+  local container="$container_prefix-redis-$label" data_dir="$work_dir/redis-$label"
+  local keys loaded expired log attempts=0
+  install -d -m 0700 "$data_dir"
+  # The parent work tree is root-only. Redis drops privileges before reading
+  # the RDB, so the disposable copy itself must remain readable in-container.
+  install -m 0644 "$stateful_set/redis/$label.rdb" "$data_dir/dump.rdb"
+  docker run --rm --pull never --network none \
+    --label "com.dz23.restore-rehearsal=$run_id" \
+    --mount "type=bind,src=$data_dir,dst=/data,readonly" \
+    --entrypoint redis-check-rdb "$redis_image" /data/dump.rdb >/dev/null
+  docker run -d --pull never --name "$container" \
+    --label "com.dz23.restore-rehearsal=$run_id" \
+    --network "$network_name" --network-alias "redis-$label" \
+    --memory 512m --cpus 0.5 --pids-limit 256 \
+    --security-opt no-new-privileges=true \
+    --mount "type=bind,src=$data_dir,dst=/data" "$redis_image" \
+    redis-server --appendonly no --save '' >/dev/null
+  until docker exec "$container" redis-cli ping 2>/dev/null | grep -qx PONG; do
+    (( attempts+=1 ))
+    (( attempts < 60 )) || fail "redis_${label}_start_timeout"
+    sleep 1
+  done
+  keys=$(docker exec "$container" redis-cli --raw DBSIZE)
+  log=$(docker logs "$container" 2>&1)
+  loaded=$(sed -n 's/.*keys loaded: \([0-9][0-9]*\), keys expired:.*/\1/p' <<<"$log" | tail -1)
+  expired=$(sed -n 's/.*keys loaded: [0-9][0-9]*, keys expired: \([0-9][0-9]*\).*/\1/p' <<<"$log" | tail -1)
+  [[ $keys =~ ^[0-9]+$ && $loaded =~ ^[0-9]+$ && $expired =~ ^[0-9]+$ ]] \
+    || fail "redis_${label}_load_evidence_missing"
+  if (( expected == 0 )); then
+    # An RDB may retain entries whose TTL elapsed after BGSAVE. They are
+    # decoded and discarded during load; the recovered logical DBSIZE is 0.
+    (( keys == 0 )) || fail "redis_${label}_unexpected_keys"
+  else
+    # TTL-backed keys can expire between capture and rehearsal. The Redis load
+    # log proves how many valid records were decoded before later expirations.
+    (( loaded + expired >= expected && keys > 0 && keys <= loaded )) \
+      || fail "redis_${label}_key_count_mismatch"
+  fi
+  case "$label" in
+    dz23) redis_dz23_keys=$keys ;;
+    coolify) redis_coolify_keys=$keys ;;
+    evolution) redis_evolution_keys=$keys ;;
+  esac
+  if [[ $label != dz23 && $label != coolify ]]; then
+    docker rm -f "$container" >/dev/null
+  fi
+}
+
+restore_redis dz23 "$expected_redis_dz23"
+restore_redis coolify "$expected_redis_coolify"
+restore_redis evolution "$expected_redis_evolution"
+
+python3 - "$stateful_set/coolify-config.tar.gz" "$work_dir/coolify" \
+  "$expected_coolify_files" > "$work_dir/archive-counts.txt" <<'PY_ARCHIVES'
+from pathlib import Path
+import os, sys, tarfile
+
+def restore(source, target, expected):
+    target = Path(target)
+    target.mkdir(mode=0o700)
+    with tarfile.open(source, 'r:gz') as archive:
+        members = archive.getmembers()
+        for member in members:
+            path = Path(member.name)
+            if path.is_absolute() or '..' in path.parts or member.issym() or member.islnk():
+                raise SystemExit('unsafe archive member')
+        archive.extractall(target, filter='data')
+    count = sum(1 for p in target.rglob('*') if p.is_file() and not p.is_symlink())
+    if count != int(expected):
+        raise SystemExit(f'archive file count mismatch: {count} != {expected}')
+    return count
+
+coolify = restore(sys.argv[1], sys.argv[2], sys.argv[3])
+print(f'{coolify}')
+PY_ARCHIVES
+read -r coolify_config_files < "$work_dir/archive-counts.txt"
+[[ $coolify_config_files =~ ^[0-9]+$ \
+   && $coolify_config_files == "$expected_coolify_files" ]] \
+  || fail archive_count_mismatch
+
+# Boot the restored Coolify controller on the same isolated network as its
+# disposable PostgreSQL and Redis copies. The production Docker socket,
+# networks, volumes and SSH keys are deliberately unavailable. The restored
+# source/.env supplies the encryption key needed to read the copied database;
+# process-level overrides redirect every runtime dependency to disposable
+# aliases and disable workers, migration, seeding and update activity.
+coolify_container="$container_prefix-coolify"
+coolify_ssh_empty="$work_dir/coolify-ssh-empty"
+install -d -m 0700 "$coolify_ssh_empty"
+for restored_path in applications services databases source/.env; do
+  [[ -e "$work_dir/coolify/$restored_path" \
+     && ! -L "$work_dir/coolify/$restored_path" ]] \
+    || fail coolify_restored_config_missing
+done
+isolated_coolify_image_id=$(docker image inspect -f '{{.Id}}' "$coolify_image")
+[[ $isolated_coolify_image_id =~ ^sha256:[0-9a-f]{64}$ ]] \
+  || fail coolify_image_id_invalid
+
+docker run -d --pull never --name "$coolify_container" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --network "$network_name" --network-alias coolify-restore \
+  --memory 2g --cpus 1 --pids-limit 1024 \
+  --security-opt no-new-privileges=true \
+  -e APP_URL=http://coolify-restore:8080 \
+  -e DB_HOST=pg-coolify -e DB_PORT=5432 -e DB_DATABASE=restore \
+  -e DB_USERNAME=postgres -e DB_PASSWORD= \
+  -e REDIS_HOST=redis-coolify -e REDIS_PORT=6379 -e REDIS_PASSWORD= \
+  -e SELF_HOSTED=true -e AUTOUPDATE=false -e DO_NOT_TRACK=true \
+  -e MIGRATION_ENABLED=false -e SEEDER_ENABLED=false \
+  -e HORIZON_ENABLED=false -e SCHEDULER_ENABLED=false \
+  --mount "type=bind,src=$work_dir/coolify/source/.env,dst=/var/www/html/.env,readonly" \
+  --mount "type=bind,src=$work_dir/coolify/applications,dst=/var/www/html/storage/app/applications" \
+  --mount "type=bind,src=$work_dir/coolify/services,dst=/var/www/html/storage/app/services" \
+  --mount "type=bind,src=$work_dir/coolify/databases,dst=/var/www/html/storage/app/databases" \
+  --mount "type=bind,src=$coolify_ssh_empty,dst=/var/www/html/storage/app/ssh" \
+  "$coolify_image" >/dev/null
+
+[[ -z $(docker port "$coolify_container") \
+   && $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$coolify_container") == "$network_name" \
+   && $(docker inspect -f '{{.RestartCount}}' "$coolify_container") == 0 \
+   && $(docker inspect -f '{{range .Mounts}}{{println .Destination}}{{end}}' "$coolify_container" \
+        | grep -Fx '/var/run/docker.sock' || true) == '' ]] \
+  || fail coolify_isolation_contract_failed
+
+coolify_ready=false
+for _ in $(seq 1 180); do
+  if docker run --rm --pull never --network "$network_name" "$curl_image" \
+      --max-time 5 -fsS http://coolify-restore:8080/api/health 2>/dev/null \
+      | grep -qx OK; then
+    coolify_ready=true
+    break
+  fi
+  [[ $(docker inspect -f '{{.State.Running}}' "$coolify_container" 2>/dev/null || true) == true ]] \
+    || fail coolify_controller_stopped
+  sleep 1
+done
+[[ $coolify_ready == true ]] || fail coolify_controller_health_timeout
+isolated_coolify_health=PASS
+
+coolify_login_status=$(docker run --rm --pull never --network "$network_name" "$curl_image" \
+  --max-time 15 -sS -L -o /dev/null -w '%{http_code}' \
+  http://coolify-restore:8080/login) \
+  || fail coolify_controller_login_failed
+[[ $coolify_login_status == 200 \
+   && $(docker inspect -f '{{.State.Running}}' "$coolify_container") == true \
+   && $(docker inspect -f '{{.RestartCount}}' "$coolify_container") == 0 ]] \
+  || fail coolify_controller_runtime_unhealthy
+isolated_coolify_login=PASS
+isolated_coolify_controller=PASS
+
+minio_container="$container_prefix-minio"
+minio_data="$work_dir/minio-data"
+install -d -m 0700 "$minio_data"
+minio_user="restore_$token"
+minio_password="$(python3 - <<'PY_PASSWORD'
+import secrets
+print(secrets.token_urlsafe(24))
+PY_PASSWORD
+)"
+docker run -d --pull never --name "$minio_container" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --network "$network_name" --network-alias minio-restore \
+  --memory 1g --cpus 1 --pids-limit 256 --security-opt no-new-privileges=true \
+  -e MINIO_ROOT_USER="$minio_user" -e MINIO_ROOT_PASSWORD="$minio_password" \
+  --mount "type=bind,src=$minio_data,dst=/data" \
+  "$minio_image" server /data >/dev/null
+for _ in $(seq 1 60); do
+  if docker run --rm --pull never --network "$network_name" "$curl_image" \
+      --max-time 5 -fsS http://minio-restore:9000/minio/health/ready >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+printf '%s\n%s\n' "$minio_user" "$minio_password" | docker run --rm -i --pull never \
+  --network "$network_name" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --mount "type=bind,src=$stateful_set/minio,dst=/backup,readonly" \
+  --entrypoint /bin/sh "$minio_image" -ceu '
+    read -r user
+    read -r password
+    mc alias set isolated http://minio-restore:9000 "$user" "$password" >/dev/null
+    mc mb --ignore-existing isolated/dz23-storage isolated/dz23-validation >/dev/null
+    mc mirror --overwrite /backup/dz23-storage isolated/dz23-storage >/dev/null
+    mc mirror --overwrite /backup/dz23-validation isolated/dz23-validation >/dev/null
+    storage=$(mc find isolated/dz23-storage | wc -l)
+    validation=$(mc find isolated/dz23-validation | wc -l)
+    printf "%s %s\n" "$storage" "$validation"
+  ' > "$work_dir/minio-counts.txt"
+read -r minio_storage_objects minio_validation_objects < "$work_dir/minio-counts.txt"
+[[ $minio_storage_objects == "$expected_minio_storage" \
+   && $minio_validation_objects == "$expected_minio_validation" ]] \
+  || fail minio_object_count_mismatch
+
+qdrant_container="$container_prefix-qdrant"
+qdrant_storage="$work_dir/qdrant-storage"
+install -d -m 0700 "$qdrant_storage"
+docker run -d --pull never --name "$qdrant_container" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --network "$network_name" --network-alias qdrant-restore \
+  --memory 2g --cpus 1.5 --pids-limit 512 --security-opt no-new-privileges=true \
+  --mount "type=bind,src=$qdrant_storage,dst=/qdrant/storage" \
+  "$qdrant_image" >/dev/null
+qdrant_ready=false
+for _ in $(seq 1 90); do
+  if docker run --rm --pull never --network "$network_name" "$curl_image" \
+      --max-time 5 -fsS http://qdrant-restore:6333/collections >/dev/null 2>&1; then
+    qdrant_ready=true
+    break
+  fi
+  sleep 1
+done
+[[ $qdrant_ready == true ]] || fail qdrant_start_timeout
+
+while IFS= read -r snapshot; do
+  relative=${snapshot#"$stateful_set/qdrant/"}
+  collection=${relative%%/*}
+  [[ $collection =~ ^[A-Za-z0-9_-]{1,255}$ && $relative == "$collection"/* ]] \
+    || fail unsafe_qdrant_snapshot_path
+  docker run --rm --pull never --network "$network_name" \
+    --label "com.dz23.restore-rehearsal=$run_id" \
+    --user 0:0 \
+    --mount "type=bind,src=$stateful_set/qdrant,dst=/backup,readonly" \
+    "$curl_image" --max-time 300 -fsS -X POST \
+      -F "snapshot=@/backup/$relative" \
+      "http://qdrant-restore:6333/collections/$collection/snapshots/upload?priority=snapshot" \
+      >/dev/null
+  docker run --rm --pull never --network "$network_name" "$curl_image" \
+    --max-time 10 -fsS "http://qdrant-restore:6333/collections/$collection" >/dev/null
+  (( qdrant_collections+=1 ))
+done < <(find "$stateful_set/qdrant" -mindepth 2 -maxdepth 2 -type f -name '*.snapshot' | sort)
+(( qdrant_collections == expected_qdrant_collections )) || fail qdrant_collection_count_mismatch
+
+api_container="$container_prefix-api"
+api_env="$work_dir/api.env"
+mapfile -t database_passwords < <(python3 - <<'PY_DATABASE_PASSWORDS'
+import secrets
+for _ in range(4):
+    print(secrets.token_hex(24))
+PY_DATABASE_PASSWORDS
+)
+(( ${#database_passwords[@]} == 4 )) || fail isolated_database_password_generation_failed
+app_password=${database_passwords[0]}
+migrator_password=${database_passwords[1]}
+scheduler_password=${database_passwords[2]}
+rotation_verifier_password=${database_passwords[3]}
+printf "ALTER ROLE dz23_app LOGIN PASSWORD '%s';\nALTER ROLE dz23_migrator LOGIN PASSWORD '%s';\nALTER ROLE dz23_scheduler LOGIN PASSWORD '%s';\nALTER ROLE dz23_rotation_verifier LOGIN PASSWORD '%s';\n" \
+  "$app_password" "$migrator_password" "$scheduler_password" "$rotation_verifier_password" \
+  | docker exec -i "$container_prefix-pg-dz23" psql -X -v ON_ERROR_STOP=1 \
+      -U postgres -d restore >/dev/null \
+  || fail isolated_database_roles_enable_failed
+runtime_database_contract_check() {
+  local label query error_path
+  label=$1
+  query=$2
+  error_path=$work_dir/database-runtime-contract-"$label".err
+  if PGPASSWORD="$app_password" docker exec -e PGPASSWORD="$app_password" \
+      "$container_prefix-pg-dz23" psql -X -h 127.0.0.1 -U dz23_app -d restore \
+        -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -qc "$query" >/dev/null 2>"$error_path"; then
+    return 0
+  fi
+  python3 - "$label" "$error_path" "$evidence_dir/database-runtime-contract-failure.json" <<'PY_RUNTIME_DATABASE'
+from pathlib import Path
+import json, re, sys
+label, error_path, evidence_path = sys.argv[1:]
+error = Path(error_path).read_text(encoding='utf-8', errors='replace')
+match = re.search(r'ERROR:\s+([0-9A-Z]{5})', error)
+evidence_path = Path(evidence_path)
+evidence_path.write_text(json.dumps({
+    'probe': label,
+    'sqlstate': match.group(1) if match else 'UNKNOWN',
+}, sort_keys=True) + '\n', encoding='utf-8')
+PY_RUNTIME_DATABASE
+  chmod 0600 "$evidence_dir/database-runtime-contract-failure.json" 2>/dev/null || true
+  fail isolated_database_runtime_contract_failed
+}
+jwt_secret=$(python3 - <<'PY_JWT'
+import secrets
+print(secrets.token_urlsafe(48))
+PY_JWT
+)
+internal_token=$(python3 - <<'PY_INTERNAL_TOKEN'
+import secrets
+print(secrets.token_urlsafe(48))
+PY_INTERNAL_TOKEN
+)
+cat > "$api_env" <<EOF
+NODE_ENV=production
+HOST=0.0.0.0
+PORT=3333
+LOG_LEVEL=warn
+SERVICE_NAME=dz23-restore-rehearsal
+SERVICE_VERSION=1.0.0-restore
+BUILD_SHA=$backup_build_sha
+SOURCE_COMMIT=$backup_build_sha
+APP_PUBLIC_URL=https://app.restore.invalid
+API_PUBLIC_URL=http://api-restore:3333
+API_INTERNAL_URL=http://api-restore:3333
+AUTH_PUBLIC_URL=http://api-restore:3333/auth
+CORS_ORIGIN=https://app.restore.invalid
+DATABASE_URL=postgresql://dz23_app:$app_password@pg-dz23:5432/restore
+DATABASE_MIGRATION_URL=postgresql://dz23_migrator:$migrator_password@pg-dz23:5432/restore
+DATABASE_SCHEDULER_URL=postgresql://dz23_scheduler:$scheduler_password@pg-dz23:5432/restore
+DATABASE_SCHEMA=public
+DATABASE_POOL_MAX=4
+DATABASE_POOL_MIN=0
+DATABASE_SSL=false
+DATABASE_RETRY_ATTEMPTS=1
+DATABASE_RETRY_BACKOFF=100
+ROTATION_VERIFIER_DATABASE_ROLE=dz23_rotation_verifier
+JWT_SECRET=$jwt_secret
+JWT_ISSUER=dz23-restore
+JWT_AUDIENCE=dz23-restore-api
+JWT_ALLOWED_ALGORITHMS=HS256
+REDIS_URL=redis://redis-dz23:6379
+REDIS_TLS=false
+REDIS_KEY_PREFIX=dz23:restore:$token:
+STORAGE_PROVIDER=minio
+STORAGE_INTERNAL_URL=http://minio-restore:9000
+MINIO_INTERNAL_ENDPOINT=http://minio-restore:9000
+MINIO_ENDPOINT=https://storage.restore.invalid
+MINIO_BUCKET_DZ23_STORAGE=dz23-storage
+MINIO_ACCESS_KEY=$minio_user
+MINIO_SECRET_KEY=$minio_password
+MINIO_REGION=us-east-1
+MINIO_USE_SSL=false
+QDRANT_INTERNAL_URL=http://qdrant-restore:6333
+QDRANT_URL=http://qdrant-restore:6333
+QDRANT_COLLECTION_PREFIX=dz23
+QDRANT_VECTOR_SIZE=1536
+QDRANT_DISTANCE=Cosine
+QDRANT_TIMEOUT_MS=5000
+QDRANT_RETRY_ATTEMPTS=1
+QDRANT_RETRY_BACKOFF_MS=100
+AI_MEMORY_ENABLED=true
+SOFIA_ENTERPRISE_ENABLED=false
+SOFIA_LLM_PROVIDER=disabled
+EVOLUTION_INTERNAL_URL=http://evolution-disabled.invalid
+EVOLUTION_URL=http://evolution-disabled.invalid
+BILLING_ENABLED=false
+FEATURE_FLAGS_ENABLED=false
+METRICS_ENABLED=false
+TRACING_ENABLED=false
+INTERNAL_ROUTES_ENABLED=false
+INTERNAL_SERVICE_TOKEN=$internal_token
+INTERNAL_SERVICE_NAME=dz23-restore
+INTERNAL_SERVICE_ALLOWED_NAMES=dz23-restore
+INTERNAL_ROUTES_ALLOWED_ENVIRONMENTS=test,development
+EOF
+chmod 0600 "$api_env"
+
+migration_result="$work_dir/migration-run.json"
+set +e
+docker run --rm --pull never --network "$network_name" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --memory 2g --cpus 1.5 --pids-limit 512 --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop ALL --security-opt no-new-privileges=true \
+  --env-file "$api_env" --entrypoint node "$api_image" \
+  dist/api/src/database/migration/runner.js > "$migration_result" 2>&1
+migration_exit=$?
+set -e
+if ! python3 - "$migration_result" "$evidence_dir/migration-run-failure.json" "$migration_exit" <<'PY_MIGRATION_RUN'
+from pathlib import Path
+import json, sys
+
+result_path, evidence_path, exit_code = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+try:
+    payload = json.loads(result_path.read_text(encoding='utf-8'))
+except (OSError, json.JSONDecodeError):
+    payload = None
+if not isinstance(payload, dict):
+    evidence_path.write_text(json.dumps({'exit_code': exit_code, 'error': 'UNPARSEABLE_MIGRATION_RESULT'}) + '\n', encoding='utf-8')
+    raise SystemExit(1)
+error = payload.get('error')
+pending = payload.get('pending')
+if exit_code != 0 or error or pending != 0:
+    evidence_path.write_text(json.dumps({
+        'exit_code': exit_code,
+        'error': str(error or 'UNKNOWN')[:160],
+        'pending': pending if isinstance(pending, int) else None,
+    }, sort_keys=True) + '\n', encoding='utf-8')
+    raise SystemExit(1)
+raise SystemExit(0)
+PY_MIGRATION_RUN
+then
+  chmod 0600 "$evidence_dir/migration-run-failure.json" 2>/dev/null || true
+  fail isolated_migration_apply_failed
+fi
+isolated_migration_apply=PASS
+runtime_database_contract_check auth_sessions 'select company_ids from auth_sessions limit 0'
+runtime_database_contract_check auth_login_attempts 'select id from auth_login_attempts limit 0'
+runtime_database_contract_check workspace_records 'select id from workspace_records limit 0'
+isolated_database_runtime_contract=PASS
+
+docker run -d --pull never --name "$api_container" \
+  --label "com.dz23.restore-rehearsal=$run_id" \
+  --network "$network_name" --network-alias api-restore \
+  --memory 2g --cpus 1.5 --pids-limit 512 --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop ALL --security-opt no-new-privileges=true \
+  --env-file "$api_env" "$api_image" >/dev/null
+
+api_ready=false
+for _ in $(seq 1 120); do
+  if [[ $(docker inspect -f '{{.State.Running}}' "$api_container" 2>/dev/null || true) != true ]]; then
+    docker logs --tail 100 "$api_container" 2>&1 \
+      | sed -E 's/((token|secret|password|api[_-]?key)[^ :=]*[ :=]+)[^ ,}"[:space:]]+/\1[REDACTED]/Ig' \
+      > "$evidence_dir/api-startup-failure.log" || true
+    chmod 0600 "$evidence_dir/api-startup-failure.log" 2>/dev/null || true
+    fail isolated_api_exited
+  fi
+  if docker run --rm --pull never --network "$network_name" "$curl_image" \
+      --max-time 5 -fsS http://api-restore:3333/api/health >/dev/null 2>&1; then
+    api_ready=true
+    break
+  fi
+  sleep 1
+done
+[[ $api_ready == true ]] || fail isolated_api_start_timeout
+
+for endpoint in health live version; do
+  docker run --rm --pull never --network "$network_name" "$curl_image" \
+    --max-time 10 -fsS "http://api-restore:3333/api/$endpoint" \
+    > "$work_dir/api-$endpoint.json" \
+    || fail "isolated_api_${endpoint}_failed"
+done
+if ! printf '%s\n' "$internal_token" | docker run --rm -i --pull never \
+  --network "$network_name" --entrypoint /bin/sh "$curl_image" -ceu '
+    read -r token
+    exec curl --max-time 30 -sS -w "\n%{http_code}" -H "x-internal-service-token: $token" \
+      http://api-restore:3333/api/internal/ready
+  ' > "$work_dir/api-internal-ready.response"; then
+  fail isolated_api_internal_ready_transport_failed
+fi
+if ! isolated_api_internal_ready_http_status=$(python3 - "$work_dir/api-internal-ready.response" \
+  "$work_dir/api-internal-ready.json" "$evidence_dir/api-internal-ready-failure.json" <<'PY_INTERNAL_READY'
+from pathlib import Path
+import json, re, sys
+
+raw_path, success_path, evidence_path = map(Path, sys.argv[1:])
+raw = raw_path.read_bytes()
+body, separator, status = raw.rpartition(b'\n')
+if not separator or not re.fullmatch(rb'[0-9]{3}', status):
+    raise SystemExit('missing HTTP status from isolated internal readiness request')
+status_text = status.decode('ascii')
+if status_text == '200':
+    success_path.write_bytes(body)
+    print(status_text)
+    raise SystemExit(0)
+
+summary = {'http_status': int(status_text), 'error_code': 'UNPARSEABLE', 'dependencies': []}
+try:
+    payload = json.loads(body.decode('utf-8'))
+    error = payload.get('error') if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        summary['error_code'] = str(error.get('code', 'UNKNOWN'))[:80]
+        details = error.get('details')
+        dependencies = details.get('dependencies') if isinstance(details, dict) else None
+        if isinstance(dependencies, list):
+            summary['dependencies'] = sorted({str(item)[:80] for item in dependencies if isinstance(item, str)})
+except (UnicodeDecodeError, json.JSONDecodeError):
+    pass
+evidence_path.write_text(json.dumps(summary, sort_keys=True) + '\n', encoding='utf-8')
+print(status_text)
+raise SystemExit(0)
+PY_INTERNAL_READY
+); then
+  fail isolated_api_internal_ready_response_invalid
+fi
+if [[ $isolated_api_internal_ready_http_status != 200 ]]; then
+  fail isolated_api_internal_ready_failed
+fi
+
+python3 - "$work_dir" "$backup_build_sha" <<'PY_API_CHECKS'
+from pathlib import Path
+import json, sys
+
+root, build = Path(sys.argv[1]), sys.argv[2]
+def load(name):
+    with (root / name).open(encoding='utf-8') as source:
+        value = json.load(source)
+    if value.get('success') is not True or value.get('error') is not None:
+        raise SystemExit(f'{name}: response is not successful')
+    return value['data']
+
+health = load('api-health.json')
+live = load('api-live.json')
+version = load('api-version.json')
+ready = load('api-internal-ready.json')
+if health.get('status') != 'ok' or live.get('status') != 'live':
+    raise SystemExit('health or live status mismatch')
+if version.get('build') != build or version.get('environment') != 'production':
+    raise SystemExit('version identity mismatch')
+required = (
+    'database', 'redis', 'storage', 'storageAudit', 'aiMemory',
+    'aiMemoryAudit', 'sofiaForgetAudit', 'sofiaForgetIdempotency',
+    'credentials', 'authAttempts', 'accountFlows', 'authSessionAudit',
+    'sessions', 'users', 'membership', 'companies', 'billing',
+)
+failed = [name for name in required if ready.get(name, {}).get('status') != 'connected']
+if failed:
+    raise SystemExit('unready dependencies: ' + ','.join(failed))
+PY_API_CHECKS
+
+docker exec "$api_container" node dist/api/src/database/migration/status.js \
+  > "$work_dir/migration-status.txt" 2>&1 \
+  || fail isolated_migration_status_failed
+python3 - "$work_dir/migration-status.txt" <<'PY_MIGRATION_STATUS'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    status = json.load(source)
+if status.get('statusReliable') is not True or status.get('pending') != 0:
+    raise SystemExit('isolated migration ledger is not current and reliable')
+if status.get('applied') != status.get('total') or status.get('ledgerOnly', 0) != 0:
+    raise SystemExit('isolated migration ledger count mismatch')
+PY_MIGRATION_STATUS
+isolated_api_checks=PASS
+isolated_api_build=$backup_build_sha
+isolated_migration_status=PASS
+unset internal_token jwt_secret minio_password app_password migrator_password scheduler_password rotation_verifier_password
+
+failure_reason=none
+trap cleanup EXIT
+exit 0

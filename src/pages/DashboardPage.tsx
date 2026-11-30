@@ -1,0 +1,761 @@
+import { lazy, Suspense, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router";
+import {
+  AlertCircle,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Download,
+  LayoutGrid,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { EmptyState } from "@/components/common/EmptyState";
+import { IntegrationsHealth } from "@/components/dashboard/IntegrationsHealth";
+import { SofiaExecutiveSummary } from "@/components/dashboard/SofiaExecutiveSummary";
+import { buildAvailabilityNotice } from "@/services/dashboard-availability";
+import { greetingForHour } from "@/lib/greeting";
+import { MODULES } from "@/stores/modulesStore";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useAuth } from "@/hooks/useAuth";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { useTenant } from "@/hooks/useTenant";
+import { exportCsv } from "@/lib/csv";
+import {
+  dashboardQueryKey,
+  getDashboardSummary,
+  type DashboardMetricDto,
+  type DashboardAttentionItemDto,
+  type DashboardFinanceOverviewDto,
+  type DashboardJourneyStageDto,
+  type DashboardOperationOverviewDto,
+  type DashboardMetricKey,
+  type DashboardPeriodKey,
+  type DashboardResource,
+  type DashboardServiceOverviewDto,
+  getDashboardInsight,
+  dashboardInsightQueryKey,
+} from "@/services/dashboard.service";
+import { useDashboardPrefsStore } from "@/stores/dashboardPrefsStore";
+
+const DashboardRevenueChart = lazy(() =>
+  import("@/components/dashboard/DashboardRevenueChart").then((module) => ({ default: module.DashboardRevenueChart })),
+);
+const CustomizeDashboardDialog = lazy(() =>
+  import("@/components/dashboard/CustomizeDashboardDialog").then((module) => ({ default: module.CustomizeDashboardDialog })),
+);
+const ClientFormDialog = lazy(() =>
+  import("@/components/forms/ClientFormDialog").then((module) => ({ default: module.ClientFormDialog })),
+);
+const TaskFormDialog = lazy(() =>
+  import("@/components/forms/TaskFormDialog").then((module) => ({ default: module.TaskFormDialog })),
+);
+const OpportunityFormDialog = lazy(() =>
+  import("@/components/forms/OpportunityFormDialog").then((module) => ({ default: module.OpportunityFormDialog })),
+);
+
+const PERIOD_LABELS: Record<DashboardPeriodKey, string> = {
+  "30d": "Últimos 30 dias",
+  "90d": "Últimos 90 dias",
+  "180d": "Últimos 180 dias",
+};
+
+/**
+ * `basis` is not decoration: four of these six count the situation right now,
+ * and only two count movement inside the chosen period. The section used to
+ * announce "Últimos 30 dias para toda a página" over all of them, so the panel
+ * appeared to contradict itself — "Oportunidades abertas 0" beside a commercial
+ * journey reporting one opportunity, or 36 conversations above SLA in a company
+ * with 30 conversations. Both numbers were right; the page was describing them
+ * wrongly. Taken from the backend's own `definitions` contract, where
+ * openDeals, receivablesOpen, tasksOpen and automationsConfigured are all
+ * defined as "current" and only contactsCreated and revenueReceived as "inside
+ * the requested period".
+ */
+const METRIC_META: Record<
+  DashboardMetricKey,
+  { label: string; description: string; href: string; basis: "period" | "current" }
+> = {
+  revenue_received: {
+    label: "Receita recebida",
+    description: "Valores efetivamente recebidos",
+    href: "/dashboard/financeiro",
+    basis: "period",
+  },
+  receivables_open: {
+    label: "Contas a receber",
+    description: "Valores em aberto ou vencidos",
+    href: "/dashboard/financeiro",
+    basis: "current",
+  },
+  open_deals: {
+    label: "Oportunidades abertas",
+    description: "Negócios ainda em andamento",
+    href: "/dashboard/vendas",
+    basis: "current",
+  },
+  contacts_created: {
+    label: "Novos contatos",
+    description: "Contatos criados no período",
+    href: "/dashboard/contatos",
+    basis: "period",
+  },
+  tasks_open: {
+    label: "Tarefas abertas",
+    description: "Tarefas que ainda exigem ação",
+    href: "/dashboard/tarefas",
+    basis: "current",
+  },
+  automations_configured: {
+    label: "Automações configuradas",
+    description: "Fluxos registrados no período",
+    href: "/dashboard",
+    basis: "current",
+  },
+};
+
+/** Said on every card, so no reader has to guess which clock a number is on. */
+const BASIS_LABEL = {
+  period: "no período",
+  current: "agora",
+} as const;
+
+const METRIC_PRIORITY: DashboardMetricKey[] = [
+  "revenue_received",
+  "receivables_open",
+  "open_deals",
+  "contacts_created",
+  "tasks_open",
+];
+
+export function DashboardPage() {
+  usePageTitle("Dashboard");
+  const { tenant } = useTenant();
+  const { user } = useAuth();
+  const enabledWidgets = useDashboardPrefsStore((state) => state.enabled);
+  const [period, setPeriod] = useState<DashboardPeriodKey>("30d");
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [opportunityOpen, setOpportunityOpen] = useState(false);
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const filters = useMemo(
+    () => ({ companyId: tenant.company.id, period, timezone }),
+    [period, tenant.company.id, timezone],
+  );
+  const canUseCrm = user?.permissions.includes("crm.view") === true;
+  const canUseContacts = user?.permissions.includes("contacts.view") === true;
+  const canUseTasks = user?.permissions.includes("tasks.view") === true;
+  const canUseFinance = user?.permissions.includes("finance.view") === true;
+  const canUseAutomations = user?.permissions.includes("automations.view") === true;
+  const canUseSofia = user?.permissions.includes("sofia.view") === true;
+  const summaryQuery = useQuery({
+    queryKey: dashboardQueryKey(tenant.company.id, filters),
+    queryFn: () => getDashboardSummary(filters),
+    staleTime: 30_000,
+  });
+  // The insight is a second, slower call on purpose: the numbers must render
+  // even when Sofia is unavailable.
+  const insightQuery = useQuery({
+    queryKey: dashboardInsightQueryKey(tenant.company.id, filters),
+    queryFn: () => getDashboardInsight(filters),
+    enabled: canUseSofia && summaryQuery.data?.availability !== "unavailable",
+    staleTime: 120_000,
+    retry: false,
+  });
+
+  const metrics = useMemo(() => {
+    const byKey = new Map(summaryQuery.data?.metrics.map((metric) => [metric.key, metric]));
+    return METRIC_PRIORITY.map((key) => byKey.get(key))
+      .filter((metric): metric is DashboardMetricDto => Boolean(metric))
+      .slice(0, 5);
+  }, [summaryQuery.data?.metrics]);
+  const availabilityNotice = useMemo(
+    () => buildAvailabilityNotice(summaryQuery.data),
+    [summaryQuery.data],
+  );
+  const deniedResources = useMemo(
+    () => new Set(availabilityNotice?.deniedResources ?? []),
+    [availabilityNotice],
+  );
+  const hasWidget = (id: (typeof enabledWidgets)[number]) => enabledWidgets.includes(id);
+  const dashboardDataAvailable = !summaryQuery.isError && summaryQuery.data?.availability !== "unavailable";
+
+  const handleExport = () => {
+    const summary = summaryQuery.data;
+    if (!summary || summary.availability === "unavailable") {
+      toast.error("Os dados do dashboard não estão disponíveis para exportação.");
+      return;
+    }
+    const common = {
+      empresa_id: tenant.company.id,
+      empresa: tenant.company.name,
+      disponibilidade: summary.availability,
+      periodo_inicio: summary.period.from,
+      periodo_fim: summary.period.to,
+      fuso_horario: summary.period.timezone,
+      consultado_em: summary.generatedAt,
+    };
+    try {
+      exportCsv("dashboard-resumo", [
+        ...summary.metrics.map((metric) => ({
+          ...common,
+          tipo: "indicador",
+          indicador: METRIC_META[metric.key].label,
+          valor_atual: metric.value,
+          valor_anterior: metric.previousValue ?? null,
+          variacao_percentual: metric.changePercent ?? null,
+          unidade: metric.unit,
+          status: metric.status,
+          origem: metric.source,
+          atualizado_na_origem_em: metric.sourceUpdatedAt ?? null,
+        })),
+        ...summary.datasets.map((dataset) => ({
+          ...common,
+          tipo: "disponibilidade_da_fonte",
+          origem: dataset.resource,
+          status: dataset.status,
+          motivo: dataset.reasonCode ?? "",
+          registros_considerados: dataset.recordCount,
+        })),
+        ...summary.revenue.map((point) => ({
+          ...common,
+          tipo: "receita_e_despesas",
+          mes: point.period,
+          receita: point.revenue,
+          despesas: point.expenses,
+        })),
+        ...summary.attention.items.map((item) => ({
+          ...common,
+          tipo: "atencao",
+          alerta_id: item.id,
+          severidade: item.severity,
+          titulo: item.title,
+          descricao: item.description,
+          prazo: item.dueAt,
+          responsavel: item.responsible,
+          impacto: item.impact,
+          origem: item.source,
+          registro_origem_id: item.sourceId,
+          proxima_acao: item.actionLabel,
+        })),
+      ]);
+      toast.success("Resumo do dashboard exportado com os filtros atuais.");
+    } catch {
+      toast.error("Não foi possível gerar o arquivo. Tente novamente.");
+    }
+  };
+
+  const greeting = greetingForHour(new Date().getHours());
+  const firstName = user?.name.trim().split(/\s+/u)[0];
+
+  return (
+    <div className="space-y-6">
+      <header className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
+        <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-primary">Central de Comando Operacional</p>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+              {firstName ? `${greeting}, ${firstName}` : greeting}
+            </h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              {tenant.company.name} · veja o que mudou e escolha a próxima ação.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+            <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+              Período global
+              <Select value={period} onValueChange={(value) => setPeriod(value as DashboardPeriodKey)}>
+                <SelectTrigger className="w-full sm:w-48" aria-label="Selecionar período global">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(PERIOD_LABELS).map(([key, label]) => (
+                    <SelectItem key={key} value={key}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+            <Button variant="outline" onClick={() => setCustomizeOpen(true)}>
+              <LayoutGrid className="h-4 w-4" /> Personalizar
+            </Button>
+            <Button variant="outline" onClick={handleExport} disabled={!summaryQuery.data}>
+              <Download className="h-4 w-4" /> Exportar
+            </Button>
+            {canUseCrm ? (
+              <Button onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button>
+            ) : canUseTasks ? (
+              <Button onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button>
+            ) : canUseContacts ? (
+              <Button onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {summaryQuery.isError ? (
+        <DashboardError onRetry={() => void summaryQuery.refetch()} />
+      ) : null}
+
+      {summaryQuery.data?.availability === "unavailable" ? <DashboardUnavailable /> : null}
+
+      {availabilityNotice ? (
+        <div role="status" aria-label="Disponibilidade dos indicadores" className="flex gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+          <div>
+            <p className="text-sm font-medium">{availabilityNotice.title}</p>
+            <p className="text-xs opacity-80">{availabilityNotice.detail}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {hasWidget("stats") && dashboardDataAvailable ? <section aria-labelledby="executive-indicators-title">
+        <div className="mb-3 flex items-end justify-between gap-4">
+          <div>
+            <h2 id="executive-indicators-title" className="text-lg font-semibold">Indicadores executivos</h2>
+            <p className="text-sm text-muted-foreground">
+              Cada card diz se conta {PERIOD_LABELS[period].toLowerCase()} ou a situação de agora.
+            </p>
+          </div>
+          {summaryQuery.data ? (
+            <p className="hidden text-xs text-muted-foreground sm:block">
+              Consultado {formatDateTime(summaryQuery.data.generatedAt)}
+            </p>
+          ) : null}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {summaryQuery.isLoading
+            ? Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-40 rounded-lg" />)
+            : metrics.map((metric) => <ExecutiveMetricCard key={metric.key} metric={metric} denied={deniedResources.has(metric.source)} />)}
+        </div>
+        {!summaryQuery.isLoading && metrics.length === 0 && !summaryQuery.isError ? (
+          <EmptyState title="Sem indicadores disponíveis" description="Não há dados autorizados para este período." />
+        ) : null}
+      </section> : null}
+
+      {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
+        <AttentionPanel
+          items={(summaryQuery.data?.attention.items ?? []).filter((item) =>
+            (item.source === "tasks" && canUseTasks)
+              || (item.source === "finance" && canUseFinance)
+              || (item.source === "automations" && canUseAutomations))}
+          total={summaryQuery.data?.attention.total ?? 0}
+          loading={summaryQuery.isLoading}
+          partial={summaryQuery.data?.availability === "partial"}
+        />
+        {canUseSofia ? (
+          <SofiaExecutiveSummary
+            insight={insightQuery.data}
+            loading={insightQuery.isLoading}
+            error={insightQuery.isError}
+            onRetry={() => void insightQuery.refetch()}
+          />
+        ) : null}
+      </section> : null}
+
+      {hasWidget("revenueChart") && dashboardDataAvailable ? (
+        <section aria-label="Receita e fluxo de caixa">
+          <Suspense fallback={<Skeleton className="h-96 rounded-xl" />}>
+            <DashboardRevenueChart data={summaryQuery.data?.revenue ?? []} loading={summaryQuery.isLoading} />
+          </Suspense>
+        </section>
+      ) : null}
+
+      {dashboardDataAvailable && summaryQuery.data ? (
+        <CommercialJourney stages={summaryQuery.data.commercialJourney} />
+      ) : null}
+
+      {dashboardDataAvailable && summaryQuery.data ? (
+        <section aria-label="Financeiro, atendimento e operação" className="grid gap-4 xl:grid-cols-2">
+          {canUseFinance ? <FinanceOverview data={summaryQuery.data.financeOverview} /> : null}
+          <ServiceOverview data={summaryQuery.data.serviceOverview} />
+          <OperationOverview data={summaryQuery.data.operationOverview} />
+        </section>
+      ) : null}
+
+      {dashboardDataAvailable ? <IntegrationsHealth /> : null}
+
+      {(hasWidget("quickActions") && (canUseContacts || canUseTasks || canUseCrm)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid gap-4 lg:grid-cols-2">
+        {hasWidget("quickActions") ? <Card className="rounded-xl">
+          <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
+          <CardContent className="grid gap-2 sm:grid-cols-3">
+            {canUseContacts ? <Button variant="outline" onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button> : null}
+            {canUseTasks ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
+            {canUseCrm ? <Button variant="outline" onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button> : null}
+          </CardContent>
+        </Card> : null}
+        {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading} /> : null}
+      </section> : null}
+
+      {enabledWidgets.length === 0 ? (
+        <EmptyState
+          title="Nenhum painel opcional ativo"
+          description="Os controles principais continuam disponíveis. Use Personalizar para restaurar os indicadores e análises."
+          action={<Button variant="outline" onClick={() => setCustomizeOpen(true)}><LayoutGrid className="h-4 w-4" /> Personalizar</Button>}
+        />
+      ) : null}
+
+      {customizeOpen ? <Suspense fallback={null}><CustomizeDashboardDialog open onOpenChange={setCustomizeOpen} /></Suspense> : null}
+      {contactOpen ? <Suspense fallback={null}><ClientFormDialog open onOpenChange={setContactOpen} /></Suspense> : null}
+      {taskOpen ? <Suspense fallback={null}><TaskFormDialog open onOpenChange={setTaskOpen} /></Suspense> : null}
+      {opportunityOpen ? <Suspense fallback={null}><OpportunityFormDialog open onOpenChange={setOpportunityOpen} /></Suspense> : null}
+    </div>
+  );
+}
+
+function ExecutiveMetricCard({ metric, denied }: { metric: DashboardMetricDto; denied: boolean }) {
+  const meta = METRIC_META[metric.key];
+  const TrendIcon = metric.trend === "up" ? ArrowUpRight : metric.trend === "down" ? ArrowDownRight : ArrowRight;
+  const change = metric.changePercent;
+  // A card whose area the reader may not open must not offer to take them there:
+  // the click used to land on "Acesso negado", after a banner that had called the
+  // same thing a temporary fault.
+  const Wrapper = ({ children }: { children: React.ReactNode }) => denied
+    ? <div className="rounded-xl">{children}</div>
+    : <Link to={meta.href} className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{children}</Link>;
+  return (
+    <Wrapper>
+      <Card className={`h-full rounded-xl transition ${denied ? "" : "hover:border-primary/50"}`}>
+        <CardContent className="p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm text-muted-foreground">
+                {meta.label} <span className="whitespace-nowrap">· {BASIS_LABEL[meta.basis]}</span>
+              </p>
+              <p className="mt-2 text-2xl font-semibold">{formatMetric(metric)}</p>
+            </div>
+            <TrendIcon className="h-5 w-5 text-primary" aria-hidden="true" />
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">{meta.description}</p>
+          <p className="mt-2 text-xs font-medium text-primary">
+            {change == null ? "Sem comparação confiável" : `${change > 0 ? "+" : ""}${change.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% vs. período anterior`}
+          </p>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            {denied
+              ? "Seu perfil não tem acesso a esta área"
+              : metric.sourceUpdatedAt ? `Origem atualizada ${formatDateTime(metric.sourceUpdatedAt)}` : "Sem atualização registrada na origem"}
+          </p>
+        </CardContent>
+      </Card>
+    </Wrapper>
+  );
+}
+
+function AttentionPanel({ items, total, loading, partial }: { items: DashboardAttentionItemDto[]; total: number; loading: boolean; partial: boolean }) {
+  const visible = items.slice(0, 5);
+  return (
+    <Card className="rounded-xl" aria-labelledby="attention-title">
+      <CardHeader>
+        <h2 id="attention-title" className="text-base font-semibold leading-none tracking-tight">O que exige atenção</h2>
+        <p aria-live="polite" className="text-sm text-muted-foreground">
+          {total > 0 ? `${total} ${total === 1 ? "item exige" : "itens exigem"} ação, ordenados por gravidade e prazo.` : "Exceções comprovadas, ordenadas por gravidade e prazo."}
+        </p>
+      </CardHeader>
+      <CardContent>
+        {loading ? <Skeleton className="h-52 w-full rounded-lg" /> : items.length === 0 ? (
+          <EmptyState title="Nenhuma pendência comprovada agora" description={partial ? "Nenhuma pendência foi encontrada nas fontes disponíveis; parte dos dados está indisponível." : "Não encontramos tarefas vencidas, cobranças atrasadas ou automações com falha."} />
+        ) : (
+          <>
+            <ul className="space-y-3">
+              {visible.map((item) => <AttentionRow key={item.id} item={item} />)}
+            </ul>
+            {items.length > visible.length ? <p className="mt-3 text-xs text-muted-foreground">Mostrando {visible.length} de {items.length} itens autorizados.</p> : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
+  const severity = {
+    critical: { label: "Crítica", className: "border-destructive/40 bg-destructive/5 text-destructive" },
+    high: { label: "Alta", className: "border-amber-400/50 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100" },
+    medium: { label: "Média", className: "border-border bg-muted/40 text-foreground" },
+  }[item.severity];
+  return (
+    <li className={`rounded-lg border p-4 ${severity.className}`}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full border border-current/30 px-2 py-0.5 text-xs font-semibold">{severity.label}</span>
+            <p className="break-words text-sm font-semibold">{item.title}</p>
+          </div>
+          <p className="mt-2 text-sm">{item.description}</p>
+          <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
+            <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
+            {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
+            {item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
+          </dl>
+        </div>
+        <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 bg-background text-foreground">
+          <Link to={item.actionHref} aria-label={`${item.actionLabel}: ${item.title}`}>{item.actionLabel}<ArrowRight className="h-4 w-4" aria-hidden="true" /></Link>
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean }) {
+  return (
+    <Card className="rounded-xl">
+      <CardHeader><CardTitle className="text-base">Atividades recentes</CardTitle></CardHeader>
+      <CardContent>
+        {loading ? <Skeleton className="h-36 w-full rounded-lg" /> : !summary?.recentActivity.items.length ? (
+          <EmptyState title="Sem atividades no período" description="Novas movimentações autorizadas aparecerão aqui." />
+        ) : (
+          <ul className="divide-y divide-border">
+            {summary.recentActivity.items.map((item) => (
+              <li key={`${item.resource}-${item.id}`} className="py-3 first:pt-0 last:pb-0">
+                <p className="text-sm font-medium">{item.title}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt)}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const JOURNEY_LABELS: Record<DashboardJourneyStageDto["key"], string> = {
+  contacts: "Novos contatos",
+  conversations: "Conversas iniciadas",
+  opportunities: "Oportunidades",
+  proposals: "Propostas",
+  sales: "Vendas",
+  receipts: "Recebimentos",
+};
+
+function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
+  const availableStages = stages.filter((stage) => stage.status === "available");
+  return (
+    <section aria-labelledby="commercial-journey-title">
+      <div className="mb-3">
+        <h2 id="commercial-journey-title" className="text-lg font-semibold">Jornada comercial</h2>
+        <p className="text-sm text-muted-foreground">
+          Cada etapa diz se conta o movimento do período ou o que está parado nela agora.
+        </p>
+      </div>
+      {availableStages.length === 0 ? (
+        <UnavailableSection message="A jornada comercial não está disponível para este acesso ou período." />
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          {availableStages.map((stage) => (
+            <Link key={stage.key} to={stage.href} className="min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <Card className="h-full rounded-xl transition hover:border-primary/50">
+                <CardContent className="p-4">
+                  <p className="text-sm text-muted-foreground">
+                    {JOURNEY_LABELS[stage.key]}
+                    {/* Tolerante a um servidor mais antigo: sem o campo, o card
+                        mostra só o nome, nunca um separador solto. */}
+                    {BASIS_LABEL[stage.basis] ? (
+                      <span className="whitespace-nowrap"> · {BASIS_LABEL[stage.basis]}</span>
+                    ) : null}
+                  </p>
+                  <p className="mt-2 text-2xl font-semibold">{stage.count == null ? "Indisponível" : stage.count.toLocaleString("pt-BR")}</p>
+                  {stage.value != null ? <p className="mt-1 text-sm font-medium">{formatMoney(stage.value)}</p> : null}
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    {/*
+                      Was "Conversão não comprovável" — accurate and unreadable.
+                      It appeared on five cards in a row and told an owner
+                      nothing about what to do.
+                    */}
+                    {stage.conversionFromPrevious == null
+                      ? "Ainda não dá para calcular a conversão: falta ligar estes registros aos da etapa anterior."
+                      : `${stage.conversionFromPrevious.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% da etapa anterior`}
+                  </p>
+                </CardContent>
+              </Card>
+            </Link>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
+  return (
+    <Card className="rounded-xl" aria-labelledby="finance-overview-title">
+      <CardHeader>
+        <h2 id="finance-overview-title" className="text-base font-semibold leading-none tracking-tight">Receita e fluxo de caixa</h2>
+        <p className="text-sm text-muted-foreground">Movimentações e obrigações confirmadas. Saldo líquido não representa lucro.</p>
+      </CardHeader>
+      <CardContent>
+        {data.status === "unavailable" ? <UnavailableSection message="Os dados financeiros não estão disponíveis para este acesso ou período." /> : (
+          <dl className="grid gap-3 sm:grid-cols-2">
+            <OverviewValue label="Recebido" value={data.received} money />
+            <OverviewValue label="A receber no período" value={data.receivableForecast} money />
+            <OverviewValue label="A receber vencido" value={data.receivableOverdue} money />
+            <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
+            <OverviewValue label="Despesas pagas" value={data.expensesPaid} money />
+            <OverviewValue label="Movimento líquido de caixa" value={data.netCashFlow} money />
+            <OverviewValue label="Fluxo líquido projetado" value={data.projectedNetFlow} money />
+          </dl>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
+  return (
+    <Card className="rounded-xl" aria-labelledby="service-overview-title">
+      <CardHeader>
+        <h2 id="service-overview-title" className="text-base font-semibold leading-none tracking-tight">Atendimento</h2>
+        <p className="text-sm text-muted-foreground">Fila operacional comprovada pelas conversas autorizadas.</p>
+      </CardHeader>
+      <CardContent>
+        {data.status === "unavailable" ? <UnavailableSection message="Os dados de atendimento não estão disponíveis para este acesso ou período." /> : (
+          <div className="space-y-4">
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <OverviewValue label="Aguardando resposta" value={data.awaitingTeamResponse} />
+              <OverviewValue label="Em atendimento" value={data.inProgress} />
+              <OverviewValue label="Sem responsável" value={data.unassigned} />
+              <OverviewValue label="Acima do SLA" value={data.aboveSla} />
+              <OverviewValue label="Primeira resposta média" value={data.firstResponseAverageMinutes} suffix=" min" />
+            </dl>
+            {data.priorities.length > 0 ? (
+              <div>
+                <h3 className="text-sm font-semibold">Conversas prioritárias</h3>
+                <ul className="mt-2 divide-y divide-border">
+                  {data.priorities.slice(0, 5).map((item) => (
+                    <li key={item.id} className="flex min-w-0 flex-col gap-1 py-3 first:pt-0 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-medium">{item.customer}</p>
+                        <p className="text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
+                      </div>
+                      {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt)}</time> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : <p className="text-sm text-muted-foreground">Nenhuma conversa prioritária comprovada agora.</p>}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function OperationOverview({ data }: { data: DashboardOperationOverviewDto }) {
+  return (
+    <Card className="rounded-xl xl:col-span-2" aria-labelledby="operation-overview-title">
+      <CardHeader>
+        <h2 id="operation-overview-title" className="text-base font-semibold leading-none tracking-tight">Operação do dia</h2>
+        <p className="text-sm text-muted-foreground">Compromissos atuais e módulos opcionais habilitados para a empresa.</p>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {data.tasks.status === "unavailable" ? <UnavailableSection message="As tarefas operacionais não estão disponíveis para este acesso." /> : (
+          <dl className="grid gap-3 sm:grid-cols-3">
+            <OverviewValue label="Tarefas para hoje" value={data.tasks.dueToday} />
+            <OverviewValue label="Tarefas atrasadas" value={data.tasks.overdue} />
+            <OverviewValue label="Tarefas abertas" value={data.tasks.open} />
+          </dl>
+        )}
+        {data.enabledOptionalModules.length > 0 ? (
+          <div>
+            <h3 className="text-sm font-semibold">Módulos opcionais ativos</h3>
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {/*
+                The owner decides here which modules to keep, and the chips used
+                to read "financial-docs", "knowledge-base" — the internal
+                slugs. The module catalogue already has the commercial name
+                for each; falling back to the slug only when a module is unknown
+                keeps a newly added one visible instead of blank.
+              */}
+              {data.enabledOptionalModules.map((moduleId) => (
+                <li key={moduleId} className="max-w-full break-words rounded-full border px-3 py-1 text-xs">
+                  {MODULES.find((module) => module.id === moduleId)?.name ?? moduleId}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function OverviewValue({ label, value, money = false, suffix = "" }: { label: string; value: number | null; money?: boolean; suffix?: string }) {
+  return (
+    <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-1 break-words text-lg font-semibold">{value == null ? "Indisponível" : money ? formatMoney(value) : `${value.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}${suffix}`}</dd>
+    </div>
+  );
+}
+
+function UnavailableSection({ message }: { message: string }) {
+  return <p role="status" className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">{message} Nenhum valor foi substituído por zero.</p>;
+}
+
+function DashboardError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Card className="rounded-xl border-destructive/40" role="alert">
+      <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex gap-3">
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+          <div>
+            <p className="text-sm font-medium">Não foi possível atualizar o dashboard</p>
+            <p className="text-xs text-muted-foreground">Os números não serão substituídos por zeros. Tente novamente.</p>
+          </div>
+        </div>
+        <Button variant="outline" size="sm" onClick={onRetry}><RefreshCw className="h-4 w-4" /> Tentar novamente</Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function DashboardUnavailable() {
+  return (
+    <Card className="rounded-xl border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950" role="status">
+      <CardContent className="flex gap-3 p-5 text-amber-950 dark:text-amber-100">
+        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+        <div>
+          <p className="text-sm font-medium">Os indicadores não estão disponíveis para este acesso</p>
+          <p className="text-xs opacity-80">Nenhum valor foi substituído por zero. Verifique suas permissões ou tente novamente mais tarde.</p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function formatMetric(metric: DashboardMetricDto): string {
+  if (metric.status === "unavailable" || metric.value == null) return "Indisponível";
+  return metric.unit === "BRL" ? formatMoney(metric.value) : metric.value.toLocaleString("pt-BR");
+}
+
+function formatMoney(value: number): string {
+  return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })
+    : "data indisponível";
+}
+
+function resourceLabel(resource: DashboardResource): string {
+  return ({ contacts: "Contatos", deals: "Vendas", finance: "Financeiro", tasks: "Tarefas", automations: "Automações", whatsapp: "Atendimento", modules: "Módulos" })[resource];
+}
+
+function serviceReasonLabel(reason: "sla_breached" | "awaiting_team" | "unassigned"): string {
+  return ({ sla_breached: "SLA vencido", awaiting_team: "Aguardando equipe", unassigned: "Sem responsável" })[reason];
+}
+

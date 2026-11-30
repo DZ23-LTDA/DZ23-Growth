@@ -1,0 +1,11 @@
+[Unit]
+Description=Upload verified DZ23 backup to independent storage
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 America/Sao_Paulo
+RandomizedDelaySec=10m
+Persistent=true
+Unit=dz23-backup-offsite.service
+
+[Install]
+WantedBy=timers.target

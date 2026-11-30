@@ -1,0 +1,226 @@
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  /* Bolten-inspired landing palette */
+  --color-bolten-bg: #f3f4f6;
+  --color-bolten-ink: #0f1115;
+  --color-bolten-orange: #ff5a1f;
+  --color-bolten-orange-soft: #ffd9c7;
+  /* Escurecido de #16a34a: com texto branco por cima aquele verde dava 3,33:1,
+     abaixo dos 4,5:1 exigidos. Este dá 5,02:1 e mantém a mesma família. */
+  --color-bolten-green: #15803d;
+  --color-bolten-green-hover: #166534;
+  /* DZ23 brand */
+  --color-dz23-blue: #1e6fe0;
+  --color-dz23-blue-soft: #dbe8fb;
+  --color-dz23-blue-deep: #0b3d8c;
+  --color-mascot-shell: var(--mascot-shell);
+  --color-mascot-blue: var(--mascot-blue);
+  --color-mascot-lamp: var(--mascot-lamp);
+
+}
+
+:root {
+  --radius: 0.5rem;
+  /* Absolute on purpose. The density switch changes the root font size
+     (14/15/16px), so a rem value here would shrink the minimum tap area to
+     38.5px in compact mode. Density may change type and spacing; it must not
+     shrink an accessibility floor. */
+  --ux-touch-target: 44px;
+  --ux-content-max: 72rem;
+  --ux-section-gap: 1.5rem;
+  /* Light, professional B2B palette */
+  --background: oklch(0.985 0.002 250);
+  --foreground: oklch(0.21 0.02 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.02 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.02 255);
+  --primary: oklch(0.5 0.13 255);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.005 250);
+  --secondary-foreground: oklch(0.28 0.02 255);
+  --muted: oklch(0.965 0.004 250);
+  --muted-foreground: oklch(0.52 0.015 255);
+  --accent: oklch(0.95 0.015 250);
+  --accent-foreground: oklch(0.28 0.02 255);
+  /* Três usos precisam passar ao mesmo tempo: texto branco sobre ele, ele como
+     texto sobre fundo claro, e ele como texto sobre o PRÓPRIO tom a 10% (padrão
+     dos crachás de estado). Em 0.6 davam 4,23 / 4,17 / 3,9; em 0.56 o terceiro
+     ainda ficava em 4,24. Em 0.52 são 6,12 / 5,86 / 4,95. */
+  --destructive: oklch(0.52 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.92 0.005 250);
+  --input: oklch(0.92 0.005 250);
+  --ring: oklch(0.5 0.13 255);
+  --chart-1: oklch(0.55 0.13 255);
+  --chart-2: oklch(0.65 0.13 180);
+  --chart-3: oklch(0.68 0.14 145);
+  --chart-4: oklch(0.7 0.13 60);
+  --chart-5: oklch(0.6 0.15 20);
+  --sidebar: oklch(0.985 0.002 250);
+  --sidebar-foreground: oklch(0.3 0.015 255);
+  --sidebar-primary: oklch(0.5 0.13 255);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.95 0.005 250);
+  --sidebar-accent-foreground: oklch(0.28 0.02 255);
+  --sidebar-border: oklch(0.92 0.005 250);
+  --sidebar-ring: oklch(0.5 0.13 255);
+  --mascot-ink: oklch(0.18 0.02 250);
+  --mascot-shell-highlight: oklch(1 0 0);
+  --mascot-shell: oklch(0.965 0.006 250);
+  --mascot-shell-shadow: oklch(0.875 0.015 248);
+  --mascot-blue-light: oklch(0.68 0.16 252);
+  --mascot-blue: oklch(0.5 0.18 255);
+  --mascot-blue-deep: oklch(0.31 0.15 258);
+  --mascot-eye: oklch(0.99 0 0);
+  --mascot-cheek: oklch(0.82 0.11 22);
+  --mascot-lamp-core: oklch(0.98 0.12 92);
+  --mascot-lamp: oklch(0.9 0.16 86);
+  --mascot-lamp-shadow: oklch(0.74 0.14 72);
+  --mascot-muted: oklch(0.66 0.012 250);
+  --mascot-muted-2: oklch(0.52 0.012 250);
+  --mascot-muted-3: oklch(0.36 0.012 250);
+  --mascot-screen-glow: oklch(0.91 0.06 245);
+  --mascot-ground: color-mix(in oklab, var(--mascot-blue) 12%, transparent);
+  --mascot-ground-strong: color-mix(in oklab, var(--mascot-blue) 22%, transparent);
+  --mascot-shadow-color: oklch(0.18 0.02 250);
+  --mascot-drop: 0 22px 26px color-mix(in oklab, var(--mascot-blue) 16%, transparent);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family:
+      "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-width: 320px;
+  }
+
+  html {
+    background-color: var(--color-background);
+  }
+}
+
+@layer components {
+  .ux-page {
+    width: 100%;
+    max-width: var(--ux-content-max);
+    margin-inline: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--ux-section-gap);
+  }
+
+  .ux-touch-target {
+    min-height: var(--ux-touch-target);
+    min-width: var(--ux-touch-target);
+  }
+
+  .ux-mobile-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  @media (min-width: 640px) {
+    .ux-mobile-stack {
+      flex-direction: row;
+      align-items: center;
+    }
+  }
+
+  .sofia-surface {
+    background-color: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+  }
+
+  .sofia-panel {
+    background-color: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+  }
+
+  .sofia-grid-bg {
+    background-color: var(--color-background);
+  }
+}
+
+/* Live density — applied by ThemeApplier via data-density on <html> */
+html[data-density="compact"] {
+  font-size: 14px;
+}
+html[data-density="normal"] {
+  font-size: 15px;
+}
+html[data-density="comfortable"] {
+  font-size: 16px;
+}
+
+/* Sofia mascot idle motion — disabled under prefers-reduced-motion. */
+@keyframes sofia-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes sofia-breath {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.02); }
+}
+.sofia-motion-float > * {
+  animation: sofia-float 3.6s ease-in-out infinite;
+  will-change: transform;
+}
+.sofia-motion-breath > * {
+  animation: sofia-breath 4.2s ease-in-out infinite;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sofia-motion-float > *,
+  .sofia-motion-breath > * {
+    animation: none !important;
+  }
+}
+

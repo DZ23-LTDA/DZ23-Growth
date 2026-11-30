@@ -1,0 +1,13 @@
+# DECISÃO ASSUMIDA: normalizar terminações de linha para LF em todo o repo,
+# evitando que checkouts no Windows (OneDrive/Git for Windows com core.autocrlf=true)
+# gerem diffs gigantes de CRLF vs LF como o observado nesta análise (2026-07-09).
+* text=auto eol=lf
+
+# Arquivos binários não devem passar por normalização de EOL.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

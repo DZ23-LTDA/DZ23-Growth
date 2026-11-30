@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify current DZ23 backup pair after daily producers
+
+[Timer]
+OnCalendar=*-*-* 05:00:00 America/Sao_Paulo
+Persistent=true
+Unit=dz23-current-backup-verify.service
+
+[Install]
+WantedBy=timers.target

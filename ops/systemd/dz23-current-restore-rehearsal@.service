@@ -1,0 +1,25 @@
+[Unit]
+Description=Restore a coordinated DZ23 recovery unit into isolated disposable targets
+Documentation=file:/usr/local/sbin/dz23-verify-current-restore-rehearsal
+After=docker.service local-fs.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dz23-verify-current-restore-rehearsal coordinated-recovery-%i
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/home/ubuntu/dz23-backups /home/ubuntu/dz23-stateful-backups /var/lib/dz23-backup-recovery
+ReadWritePaths=/var/lib/dz23-restore-rehearsal /var/lib/dz23-restore-rehearsal-work /run/lock /run/docker.sock
+CPUQuota=200%
+MemoryMax=8G
+IOWeight=10
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+StandardOutput=journal
+StandardError=journal

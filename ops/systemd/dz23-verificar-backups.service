@@ -1,0 +1,11 @@
+[Unit]
+Description=Verificacao de saude dos backups DZ23
+[Service]
+Type=oneshot
+ExecStart=/data/platform/shared/observability/verificar-backups.sh
+StandardOutput=append:/data/platform/shared/observability/logs/verificacao.log
+StandardError=append:/data/platform/shared/observability/logs/verificacao.log
+User=root
+CPUQuota=20%
+MemoryMax=128M
+Nice=15

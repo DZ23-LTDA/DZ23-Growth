@@ -1,0 +1,299 @@
+import { IntegrationConnectionError, normalizeIntegrationProviderError } from "./integration-connection.errors.js";
+import { assertSafeIntegrationBaseUrl } from "./integration-base-url.security.js";
+import {
+  validateResendCredentials,
+  validateSmtpCredentials,
+} from "./email-integration.consumer.js";
+import { OLLAMA_CLOUD_BASE_URL, validateOllamaCredentials } from "./ollama-integration.consumer.js";
+import { validateMetaWhatsAppCredentials } from "./meta-whatsapp-integration.consumer.js";
+import { fetchPinnedPublicUrl } from '../security/public-network-fetch.js';
+import {
+  type IntegrationProviderId,
+  type IntegrationCredentialSetValidator,
+  type IntegrationValidationResult,
+  type IntegrationValidator,
+} from "./integration-connection.types.js";
+
+export interface IntegrationProviderDefinition {
+  id: IntegrationProviderId;
+  displayName: string;
+  defaultBaseUrl?: string;
+  requiresCustomBaseUrl?: boolean;
+  validate: IntegrationValidator;
+  credentialFields?: readonly string[];
+  optionalCredentialFields?: readonly string[];
+  validateCredentialSet?: IntegrationCredentialSetValidator;
+}
+
+export interface IntegrationProviderRegistryOptions {
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+interface ProviderRequest {
+  path: string;
+  method?: "GET" | "POST";
+  headers: Record<string, string>;
+}
+
+export { assertSafeIntegrationBaseUrl } from './integration-base-url.security.js';
+
+function requiredApiKey(apiKey: string): string {
+  const trimmed = apiKey.trim();
+  if (trimmed.length < 8 || trimmed.length > 8192) {
+    throw new IntegrationConnectionError(
+      "INTEGRATION_API_KEY_INVALID",
+      "Integration API key is invalid.",
+      400,
+    );
+  }
+  return trimmed;
+}
+
+async function readFailure(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  return text.slice(0, 200).replace(/[^\x20-\x7E]/g, " ");
+}
+
+function providerRejection(response: Response): IntegrationConnectionError {
+  if (response.status === 401) {
+    return new IntegrationConnectionError("INTEGRATION_CREDENTIAL_REJECTED", "Integration provider rejected the credential.", 400);
+  }
+  if (response.status === 403) {
+    return new IntegrationConnectionError("INTEGRATION_PROVIDER_PERMISSION_DENIED", "Integration credential does not have the required permission.", 400);
+  }
+  if (response.status === 429) {
+    return new IntegrationConnectionError("INTEGRATION_PROVIDER_RATE_LIMITED", "Integration provider rate limit was reached.", 429);
+  }
+  if (response.status === 404 || response.status === 405) {
+    return new IntegrationConnectionError("INTEGRATION_PROVIDER_ENDPOINT_REJECTED", "Integration provider endpoint rejected the validation request.", 502);
+  }
+  if (response.status >= 500) {
+    return new IntegrationConnectionError("INTEGRATION_PROVIDER_UNAVAILABLE", "Integration provider is temporarily unavailable.", 502);
+  }
+  return new IntegrationConnectionError("INTEGRATION_PROVIDER_REQUEST_REJECTED", "Integration provider rejected the validation request.", 400);
+}
+
+export class IntegrationProviderRegistry {
+  private readonly definitions: ReadonlyMap<
+    IntegrationProviderId,
+    IntegrationProviderDefinition
+  >;
+
+  constructor(options: IntegrationProviderRegistryOptions = {}) {
+    const fetcher = options.fetch ?? fetch;
+    const timeoutMs = options.timeoutMs ?? 8_000;
+    const requestValidator = (
+      defaultBaseUrl: string | undefined,
+      buildRequest: (apiKey: string) => ProviderRequest,
+    ): IntegrationValidator => {
+      return async (context): Promise<IntegrationValidationResult> => {
+        const baseUrl = context.baseUrl
+          ? assertSafeIntegrationBaseUrl(context.baseUrl)
+          : defaultBaseUrl;
+        if (!baseUrl) {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_BASE_URL_REQUIRED",
+            "A base URL is required for this provider.",
+            400,
+          );
+        }
+        const request = buildRequest(requiredApiKey(context.apiKey));
+        const timeout = AbortSignal.timeout(timeoutMs);
+        const signal = AbortSignal.any([context.signal, timeout]);
+        let response: Response;
+        try {
+          const deadline = new Promise<never>((_, reject) => {
+            const rejectTimeout = () => reject(timeout.reason ?? new DOMException("Provider request timed out", "TimeoutError"));
+            if (timeout.aborted) rejectTimeout();
+            else timeout.addEventListener("abort", rejectTimeout, { once: true });
+          });
+          response = await Promise.race([
+            fetchPinnedPublicUrl(new URL(request.path, `${baseUrl}/`), {
+              method: request.method ?? "GET",
+              headers: request.headers,
+              signal,
+              redirect: "error",
+            }, fetcher),
+            deadline,
+          ]);
+        } catch (error) {
+          throw normalizeIntegrationProviderError(error, timeout.aborted);
+        }
+        if (!response.ok) {
+          await readFailure(response);
+          throw providerRejection(response);
+        }
+        return {};
+      };
+    };
+
+    const bearer = (path: string): ((apiKey: string) => ProviderRequest) =>
+      (apiKey) => ({
+        path,
+        headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+      });
+    const definitions: IntegrationProviderDefinition[] = [
+      {
+        id: "meta_whatsapp",
+        displayName: "Meta WhatsApp Cloud API",
+        defaultBaseUrl: "https://graph.facebook.com",
+        credentialFields: ["accessToken", "phoneNumberId", "wabaId", "verifyToken", "appSecret"],
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_CREDENTIAL_SET_REQUIRED",
+            "Meta WhatsApp requires a credential set.",
+            400,
+          );
+        },
+        validateCredentialSet: async (context) => validateMetaWhatsAppCredentials(
+          context.credentials,
+          { fetch: fetcher, timeoutMs, signal: context.signal },
+        ),
+      },
+      {
+        // Evolution API is self-hosted: the company informs its own public HTTPS
+        // server and the global API key, sent in the documented `apikey` header.
+        id: "evolution",
+        displayName: "Evolution API (WhatsApp)",
+        requiresCustomBaseUrl: true,
+        validate: requestValidator(undefined, (apiKey) => ({
+          path: "/instance/fetchInstances",
+          headers: { apikey: apiKey, accept: "application/json" },
+        })),
+      },
+      {
+        id: "focus_nfe",
+        displayName: "Focus NFe",
+        defaultBaseUrl: "https://api.focusnfe.com.br",
+        validate: requestValidator("https://api.focusnfe.com.br", (apiKey) => ({
+          path: "/v2/empresas",
+          headers: {
+            authorization: `Basic ${Buffer.from(`${apiKey}:`).toString("base64")}`,
+            accept: "application/json",
+          },
+        })),
+      },
+      {
+        // Stripe is the only payment provider (D10) and is operated by DZ23 at
+        // platform level; companies never store their own Stripe key here.
+        id: "stripe",
+        displayName: "Stripe",
+        defaultBaseUrl: "https://api.stripe.com",
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_PROVIDER_PLATFORM_MANAGED",
+            "Stripe is managed by DZ23 and does not accept company credentials.",
+            400,
+          );
+        },
+      },
+      {
+        id: "resend",
+        displayName: "Resend",
+        defaultBaseUrl: "https://api.resend.com",
+        credentialFields: ["apiKey", "fromEmail"],
+        optionalCredentialFields: ["fromName"],
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_CREDENTIAL_SET_REQUIRED",
+            "Resend requires an API key and verified sender email.",
+            400,
+          );
+        },
+        validateCredentialSet: async (context) => {
+          const account = await validateResendCredentials(context.credentials, {
+            signal: context.signal,
+            timeoutMs,
+            fetch: fetcher,
+          });
+          return { accountLabel: account.label };
+        },
+      },
+      {
+        id: "smtp",
+        displayName: "SMTP",
+        credentialFields: [
+          "host",
+          "port",
+          "secure",
+          "username",
+          "password",
+          "fromEmail",
+        ],
+        optionalCredentialFields: ["fromName"],
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_CREDENTIAL_SET_REQUIRED",
+            "SMTP requires server and sender credentials.",
+            400,
+          );
+        },
+        validateCredentialSet: async (context) => {
+          const account = await validateSmtpCredentials(context.credentials, {
+            signal: context.signal,
+            timeoutMs,
+          });
+          return { accountLabel: account.label };
+        },
+      },
+      {
+        // Google Workspace (login and calendar) is connected only through the
+        // OAuth flow in /api/integration-oauth; it never accepts an API key.
+        id: "google_workspace",
+        displayName: "Google Workspace",
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_OAUTH_REQUIRED",
+            "Google Workspace must be connected through OAuth.",
+            400,
+          );
+        },
+      },
+      {
+        id: "deepseek",
+        displayName: "DeepSeek",
+        defaultBaseUrl: "https://api.deepseek.com",
+        validate: requestValidator("https://api.deepseek.com", bearer("/models")),
+      },
+      {
+        id: "ollama_cloud",
+        displayName: "Ollama Cloud",
+        defaultBaseUrl: OLLAMA_CLOUD_BASE_URL,
+        credentialFields: ["model", "bearerToken"],
+        validate: async () => {
+          throw new IntegrationConnectionError(
+            "INTEGRATION_CREDENTIAL_SET_REQUIRED",
+            "Ollama Cloud requires a model and an API key.",
+            400,
+          );
+        },
+        validateCredentialSet: async (context) => validateOllamaCredentials(
+          context.credentials,
+          context.baseUrl ?? OLLAMA_CLOUD_BASE_URL,
+          {
+            signal: context.signal,
+            timeoutMs,
+          },
+        ),
+      },
+    ];
+    this.definitions = new Map(definitions.map((item) => [item.id, item]));
+  }
+
+  get(providerId: IntegrationProviderId): IntegrationProviderDefinition {
+    const definition = this.definitions.get(providerId);
+    if (!definition) {
+      throw new IntegrationConnectionError(
+        "INTEGRATION_PROVIDER_UNSUPPORTED",
+        "Integration provider is not supported.",
+        404,
+      );
+    }
+    return definition;
+  }
+
+  list(): IntegrationProviderDefinition[] {
+    return [...this.definitions.values()];
+  }
+}

@@ -1,0 +1,101 @@
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import { isNull } from 'drizzle-orm';
+
+export const channelRouting = pgTable('channel_routing', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  provider: text('provider').notNull().default('meta_whatsapp'),
+  channelKey: text('channel_key').notNull(),
+  displayName: text('display_name'),
+  tenantId: uuid('tenant_id').notNull(),
+  companyId: uuid('company_id'),
+  project: text('project').notNull(),
+  qdrantCollection: text('qdrant_collection').notNull(),
+  autoReplyEnabled: boolean('auto_reply_enabled').notNull().default(true),
+  businessHours: jsonb('business_hours'),
+  status: text('status').notNull().default('active'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('uq_channel_routing_provider_channel_key_active').on(table.provider, table.channelKey).where(isNull(table.deletedAt)),
+  index('idx_channel_routing_channel_key').on(table.channelKey),
+  index('idx_channel_routing_tenant').on(table.tenantId),
+  index('idx_channel_routing_company').on(table.companyId),
+  index('idx_channel_routing_project').on(table.project),
+  index('idx_channel_routing_status').on(table.status),
+]);
+
+export const sofiaHumanQueue = pgTable('sofia_human_queue', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  companyId: uuid('company_id'),
+  project: text('project').notNull(),
+  contactWaId: text('contact_wa_id').notNull(),
+  contactName: text('contact_name'),
+  messageId: text('message_id').notNull(),
+  messageText: text('message_text'),
+  reason: text('reason').notNull(),
+  intent: text('intent'),
+  confidence: numeric('confidence'),
+  status: text('status').notNull().default('pending'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('uq_sofia_human_queue_message_active').on(table.messageId),
+  index('idx_sofia_human_queue_tenant').on(table.tenantId),
+  index('idx_sofia_human_queue_company').on(table.companyId),
+  index('idx_sofia_human_queue_project').on(table.project),
+  index('idx_sofia_human_queue_contact').on(table.contactWaId),
+  index('idx_sofia_human_queue_status').on(table.status),
+  index('idx_sofia_human_queue_reason').on(table.reason),
+]);
+
+export const sofiaConversationLog = pgTable('sofia_conversation_log', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  companyId: uuid('company_id'),
+  project: text('project').notNull(),
+  contactWaId: text('contact_wa_id').notNull(),
+  direction: text('direction').notNull(),
+  messageId: text('message_id').notNull(),
+  messageType: text('message_type').notNull().default('text'),
+  intent: text('intent'),
+  confidence: numeric('confidence'),
+  provider: text('provider'),
+  status: text('status').notNull().default('recorded'),
+  latencyMs: integer('latency_ms'),
+  rawEventHash: text('raw_event_hash'),
+  llmProvider: text('llm_provider'),
+  llmModel: text('llm_model'),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  totalTokens: integer('total_tokens'),
+  reportedCostUsdMicros: integer('reported_cost_usd_micros'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('uq_sofia_conversation_log_message_direction_active').on(table.messageId, table.direction),
+  index('idx_sofia_conversation_log_tenant').on(table.tenantId),
+  index('idx_sofia_conversation_log_company').on(table.companyId),
+  index('idx_sofia_conversation_log_project').on(table.project),
+  index('idx_sofia_conversation_log_contact').on(table.contactWaId),
+  index('idx_sofia_conversation_log_direction').on(table.direction),
+  index('idx_sofia_conversation_log_created_at').on(table.createdAt),
+]);
+
+export type ChannelRoutingRow = typeof channelRouting.$inferSelect;
+export type SofiaHumanQueueRow = typeof sofiaHumanQueue.$inferSelect;
+export type SofiaConversationLogRow = typeof sofiaConversationLog.$inferSelect;

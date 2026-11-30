@@ -1,0 +1,130 @@
+import compress from '@fastify/compress';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import jwt from '@fastify/jwt';
+import rateLimit from '@fastify/rate-limit';
+
+import { JoseJwtAuthAdapter, createJwtAuthConfig } from '../security/index.js';
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { ConfigService } from '../config/config.service.js';
+
+function normalizeCorsOrigin(value: string): string | undefined {
+  const candidate = value.trim();
+  if (!candidate || candidate === '*' || candidate.includes('*')) return undefined;
+
+  try {
+    const url = new URL(candidate);
+    const isHttpOrigin = url.protocol === 'http:' || url.protocol === 'https:';
+    const hasNoPath = url.pathname === '' || url.pathname === '/';
+    const hasNoCredentials = !url.username && !url.password;
+    if (!isHttpOrigin || !hasNoPath || url.search || url.hash || !hasNoCredentials) return undefined;
+
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseOriginList(value: string): string[] {
+  return value
+    .split(',')
+    .map(normalizeCorsOrigin)
+    .filter((origin): origin is string => Boolean(origin));
+}
+
+function buildDz23CanonicalOrigins(appPublicUrl: string): string[] {
+  try {
+    const url = new URL(appPublicUrl);
+    if (!url.hostname.endsWith('dz23.com.br')) return [];
+    return [`${url.protocol}//app.dz23.com.br`, `${url.protocol}//www.dz23.com.br`, `${url.protocol}//dz23.com.br`];
+  } catch {
+    return [];
+  }
+}
+
+function resolveCorsOrigin(config: ConfigService): string | string[] {
+  const env = config.env;
+  const origins = [
+    ...parseOriginList(env.CORS_ORIGIN),
+    ...parseOriginList(env.APP_PUBLIC_URL),
+    ...env.BILLING_RETURN_URL_ORIGINS.flatMap(parseOriginList),
+    ...buildDz23CanonicalOrigins(env.APP_PUBLIC_URL),
+  ];
+  const uniqueOrigins = Array.from(new Set(origins));
+  return uniqueOrigins.length > 1 ? uniqueOrigins : uniqueOrigins[0] ?? [];
+}
+
+function isCorsOriginAllowed(origin: string, allowedOrigins: string | string[]): boolean {
+  if (typeof allowedOrigins === 'string') return origin === allowedOrigins;
+  return allowedOrigins.includes(origin);
+}
+
+function applyCorsHeaders(origin: string | undefined, allowedOrigins: string | string[], reply: FastifyReply): void {
+  if (!origin || !isCorsOriginAllowed(origin, allowedOrigins)) return;
+
+  reply.header('Access-Control-Allow-Origin', origin);
+  reply.header('Access-Control-Allow-Credentials', 'true');
+  reply.header('Access-Control-Allow-Methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
+  reply.header(
+    'Access-Control-Allow-Headers',
+    'content-type, authorization, x-tenant-id, x-request-id, idempotency-key',
+  );
+  reply.header('Vary', 'Origin');
+}
+
+function allowCorsPreflightWithoutRateLimit(request: FastifyRequest): boolean {
+  return request.method === 'OPTIONS';
+}
+
+export async function registerSecurityPlugins(app: FastifyInstance, config: ConfigService): Promise<void> {
+  const env = config.env;
+  const corsOrigin = resolveCorsOrigin(config);
+  const rateLimitJwt = new JoseJwtAuthAdapter(createJwtAuthConfig(config));
+
+  await app.register(helmet, {
+    hidePoweredBy: true,
+    global: true,
+  });
+  await app.register(cors, {
+    origin: corsOrigin,
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+  app.addHook('onRequest', async (request, reply) => {
+    applyCorsHeaders(request.headers.origin, corsOrigin, reply);
+  });
+  await app.register(rateLimit, {
+    max: env.RATE_LIMIT_MAX,
+    timeWindow: env.RATE_LIMIT_WINDOW,
+    allowList: allowCorsPreflightWithoutRateLimit,
+    keyGenerator: async (request) => rateLimitKey(request, rateLimitJwt),
+  });
+  await app.register(compress);
+  await app.register(jwt, {
+    secret: env.JWT_SECRET,
+  });
+
+  app.addHook('onSend', async (request, reply) => {
+    reply.removeHeader('x-powered-by');
+    reply.header(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+    );
+    if (request.url.startsWith('/api/')) {
+      reply.header('Cache-Control', 'no-store');
+    }
+  });
+}
+
+async function rateLimitKey(request: FastifyRequest, jwtAdapter: JoseJwtAuthAdapter): Promise<string> {
+  const ipKey = `ip:${request.ip}`;
+  const authorization = request.headers.authorization;
+  if (!authorization) return ipKey;
+  const match = /^Bearer\s+([^\s]+)$/iu.exec(authorization.trim());
+  if (!match?.[1]) return ipKey;
+  const validation = await jwtAdapter.validateToken(match[1]);
+  if (!validation.valid || !validation.authClaims) return ipKey;
+  if (validation.authClaims.sessionId) return `session:${validation.authClaims.sessionId}`;
+  return `actor:${validation.authClaims.userId}`;
+}

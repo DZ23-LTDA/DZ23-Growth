@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+
+import type { SQL } from 'drizzle-orm';
+
+import { agentToolOperations } from '../api/src/agent-executions/agent-execution.schema.js';
+import { sofiaConversationLog } from '../api/src/ai/sofia/orchestrator/sofia-orchestrator.schema.js';
+import { documentAuditEvents } from '../api/src/documents/document.schema.js';
+import { workspaceRecords } from '../api/src/workspace-records/workspace-records.schema.js';
+import { workspaceActivityEvents } from '../api/src/operational-intelligence/operational-intelligence.schema.js';
+import { OperationalIntelligenceService } from '../api/src/operational-intelligence/operational-intelligence.service.js';
+
+type CapturedCondition = { table: unknown; condition: unknown };
+
+function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: Record<string, unknown>[]; activity?: Record<string, unknown>[]; documents?: Record<string, unknown>[]; conversations?: Record<string, unknown>[] }, captured: CapturedCondition[] = []) {
+  const client = {
+    select: () => ({
+      from: (table: unknown) => ({
+        where: (condition: unknown) => {
+          captured.push({ table, condition });
+          return ({
+          orderBy: () => ({
+            limit: () => ({
+              execute: async () => table === workspaceRecords ? (rows.records ?? []) : table === agentToolOperations ? (rows.operations ?? []) : table === workspaceActivityEvents ? (rows.activity ?? []) : table === documentAuditEvents ? (rows.documents ?? []) : table === sofiaConversationLog ? (rows.conversations ?? []) : [],
+            }),
+          }),
+        });
+        },
+      }),
+    }),
+  };
+  return {
+    getClient: () => client,
+    withTenantScope: async <T>(_scope: unknown, handler: (transaction: typeof client) => Promise<T>) => handler(client),
+  };
+}
+
+describe('OperationalIntelligenceService', () => {
+  it('binds tenant and company to every universal timeline and recommendation query', async () => {
+    const captured: CapturedCondition[] = [];
+    const service = new OperationalIntelligenceService(databaseWith({}, captured) as never);
+
+    await service.timeline({ tenantId: 'tenant-a', companyId: 'company-a' });
+    await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' });
+
+    const dialect = new PgDialect();
+    const timelineQueries = captured.slice(0, 4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+    const recommendationQueries = captured.slice(4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+
+    expect(timelineQueries).toHaveLength(4);
+    expect(recommendationQueries).toHaveLength(2);
+    for (const query of timelineQueries) {
+      expect(query.sql).toMatch(/tenant_id.*company_id/u);
+      expect(query.params).toEqual(expect.arrayContaining(['tenant-a', 'company-a']));
+      expect(query.params).not.toEqual(expect.arrayContaining(['tenant-b', 'company-b']));
+    }
+    for (const query of recommendationQueries) {
+      expect(query.sql).toMatch(/tenant_id.*company_id/u);
+      expect(query.params).toEqual(expect.arrayContaining(['tenant-b', 'company-b']));
+      expect(query.params).not.toEqual(expect.arrayContaining(['tenant-a', 'company-a']));
+    }
+  });
+
+  it('keeps timeline tenant-scoped and combines workspace with Sofia activity', async () => {
+    const service = new OperationalIntelligenceService(databaseWith({
+      activity: [{ id: 'event-1', resource: 'contacts', recordId: 'contact-1', action: 'updated', actorId: 'user-1', snapshot: { name: 'Maria', status: 'active' }, occurredAt: new Date('2026-07-27T10:00:00Z') }],
+      operations: [{ id: 'operation-1', toolName: 'send_message', status: 'completed', requestedBy: 'user-1', createdAt: new Date('2026-07-27T11:00:00Z') }],
+    }) as never);
+
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' });
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ source: 'sofia', action: 'completed' });
+    expect(result[1]).toMatchObject({ source: 'workspace', title: 'Maria', status: 'active' });
+  });
+
+  it('derives only evidence-backed next actions from current operational records', async () => {
+    const service = new OperationalIntelligenceService(databaseWith({
+      records: [
+        { id: 'task-1', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-20' }, updatedAt: new Date('2026-07-20') },
+        { id: 'invoice-1', resource: 'finance', data: { status: 'overdue' }, updatedAt: new Date('2026-07-26') },
+        { id: 'deal-1', resource: 'deals', data: { status: 'open' }, updatedAt: new Date('2026-07-01') },
+        { id: 'stock-1', resource: 'products', data: { stock: 2, minStock: 5 }, updatedAt: new Date('2026-07-26') },
+        { id: 'deleted', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-01' }, deletedAt: new Date('2026-07-25'), updatedAt: new Date('2026-07-25') },
+      ],
+      operations: [{ id: 'approval-1', status: 'pending_approval' }],
+    }) as never);
+
+    const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' });
+    expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up', 'inventory']);
+    expect(result.find((item) => item.kind === 'approval')).toMatchObject({ requiresApproval: true, count: 1 });
+    expect(result.find((item) => item.kind === 'task')).toMatchObject({ count: 1 });
+    expect(result.find((item) => item.kind === 'follow_up')).toMatchObject({ href: '/dashboard/vendas', count: 1 });
+  });
+
+  it('adds document audit trails without crossing the requested scope', async () => {
+    const service = new OperationalIntelligenceService(databaseWith({
+      documents: [{ id: 'document-event-1', targetType: 'document', targetId: '7c123da0-8552-4f2e-97fb-d7ed0d37c455', action: 'document.created', actorId: 'user-1', occurredAt: new Date('2026-07-27T12:00:00Z') }],
+    }) as never);
+
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' });
+
+    expect(result).toEqual([
+      expect.objectContaining({ id: 'document:document-event-1', resource: 'documents', action: 'document.created', title: 'Documento criado' }),
+    ]);
+  });
+
+  it('returns only document events when the universal timeline is filtered by documents', async () => {
+    const service = new OperationalIntelligenceService(databaseWith({
+      documents: [{ id: 'document-event-1', targetId: '7c123da0-8552-4f2e-97fb-d7ed0d37c455', action: 'document.created', actorId: 'user-1', occurredAt: new Date('2026-07-27T12:00:00Z') }],
+      conversations: [{ id: 'conversation-in', contactWaId: '5511999999999', direction: 'inbound', messageType: 'text', provider: 'evolution', status: 'recorded', createdAt: new Date('2026-07-27T14:00:00Z') }],
+    }) as never);
+
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'documents' });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ resource: 'documents', id: 'document:document-event-1' });
+  });
+
+  it('adds privacy-safe native conversation events ordered with the universal timeline', async () => {
+    const service = new OperationalIntelligenceService(databaseWith({
+      conversations: [
+        { id: 'conversation-in', contactWaId: '5511999999999', direction: 'inbound', messageType: 'audio', provider: 'evolution', status: 'recorded', createdAt: new Date('2026-07-27T14:00:00Z') },
+        { id: 'conversation-out', contactWaId: '5511999999999', direction: 'outbound', messageType: 'text', provider: 'meta_whatsapp', status: 'sent', createdAt: new Date('2026-07-27T15:00:00Z') },
+      ],
+    }) as never);
+
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'conversations', recordId: '5511999999999' });
+
+    expect(result).toEqual([
+      expect.objectContaining({ id: 'conversation:conversation-out', resource: 'conversations', recordId: '5511999999999', action: 'message.sent', title: 'WhatsApp oficial · texto enviado', status: 'sent' }),
+      expect.objectContaining({ id: 'conversation:conversation-in', resource: 'conversations', recordId: '5511999999999', action: 'message.received', title: 'WhatsApp por QR Code · áudio recebido', status: 'recorded' }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain('messageText');
+  });
+});

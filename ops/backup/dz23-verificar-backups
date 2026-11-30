@@ -1,0 +1,117 @@
+#!/bin/bash
+# Verificação de saúde dos backups DZ23. Somente leitura. Não reinicia nada.
+# Saída: linhas ESTADO|componente|detalhe  + código de saída (0 ok, 1 alerta)
+set -uo pipefail
+ALERTA=0
+BASE=/data/platform/backup-cache/local
+COOL=/data/coolify/backups/databases
+MAX_IDADE_H=30          # alerta se o backup mais recente passar disso
+MIN_TAMANHO=1024
+
+emit(){ echo "$1|$2|$3"; [ "$1" = "ALERTA" ] && ALERTA=1; return 0; }
+
+# 1. idade do backup local mais recente de cada classe
+for dir in "$BASE" "$COOL"; do
+  [ -d "$dir" ] || { emit ALERTA "dir:$dir" "diretorio ausente"; continue; }
+  recente=$(find "$dir" -type f \( -name '*.gz' -o -name '*.dump' -o -name '*.snapshot' \) -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1)
+  if [ -z "$recente" ]; then emit ALERTA "dir:$(basename $dir)" "nenhum backup encontrado"; continue; fi
+  ts=${recente%% *}; arq=${recente#* }
+  idade=$(( ( $(date +%s) - ${ts%.*} ) / 3600 ))
+  tam=$(stat -c %s "$arq" 2>/dev/null || echo 0)
+  if [ "$idade" -gt "$MAX_IDADE_H" ]; then emit ALERTA "idade:$(basename $dir)" "${idade}h (limite ${MAX_IDADE_H}h)"
+  else emit OK "idade:$(basename $dir)" "${idade}h"; fi
+  # Dump vazio NUNCA e backup valido. Nao ha excecao por banco conhecido:
+  # um dump minusculo significa que nada foi protegido, e o painel exibindo
+  # "sucesso" e justamente o modo de falha que se quer evitar.
+  if [ "$tam" -lt "$MIN_TAMANHO" ]; then
+    emit ALERTA "dump-vazio:$(basename $dir)" "${tam} bytes em $(basename $arq)"
+  fi
+done
+
+# 1a. cada componente não gerenciado precisa ter backup próprio e recente.
+while IFS='|' read -r componente padrao; do
+  recente=$(find "$BASE" -maxdepth 1 -type f -name "$padrao" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1)
+  if [ -z "$recente" ]; then
+    emit ALERTA "componente:$componente" "nenhum backup encontrado"; continue
+  fi
+  ts=${recente%% *}; arq=${recente#* }
+  idade=$(( ( $(date +%s) - ${ts%.*} ) / 3600 ))
+  tam=$(stat -c %s "$arq" 2>/dev/null || echo 0)
+  [ "$idade" -gt "$MAX_IDADE_H" ] \
+    && emit ALERTA "componente:$componente" "${idade}h (limite ${MAX_IDADE_H}h)" \
+    || emit OK "componente:$componente" "${idade}h"
+  [ "$tam" -lt "$MIN_TAMANHO" ] && emit ALERTA "componente:$componente" "${tam} bytes em $(basename "$arq")"
+done <<'COMPONENTES'
+evolution|evolution-real-*.dump
+coolify|coolify-instancia-*.sql.gz
+minio|minio-*.tar.gz
+qdrant|qdrant-*.snapshot
+COMPONENTES
+
+# 1b. NENHUM backup das ultimas 48h pode estar vazio
+for dir in "$BASE" "$COOL"; do
+  [ -d "$dir" ] || continue
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    tam=$(stat -c %s "$f" 2>/dev/null || echo 0)
+    [ "$tam" -lt "$MIN_TAMANHO" ] && emit ALERTA "dump-vazio" "$(basename "$f") ${tam} bytes"
+  done < <(find "$dir" -type f -mtime -2 \( -name '*.gz' -o -name '*.dump' -o -name '*.snapshot' \) 2>/dev/null)
+done
+
+# 1c. checksum divergente: cada backup precisa bater com o proprio .sha256
+for f in "$BASE"/*.sha256; do
+  [ -e "$f" ] || continue
+  alvo="${f%.sha256}"
+  [ -f "$alvo" ] || { emit ALERTA "checksum" "$(basename "$alvo") ausente mas .sha256 existe"; continue; }
+  esperado=$(cut -d' ' -f1 "$f" 2>/dev/null)
+  obtido=$(sha256sum "$alvo" 2>/dev/null | cut -d' ' -f1)
+  if [ -n "$esperado" ] && [ "$esperado" != "$obtido" ]; then
+    emit ALERTA "checksum-divergente" "$(basename "$alvo")"
+  fi
+done
+
+# 2. o job dos nao gerenciados falhou na ultima execucao?
+LOG=/var/log/dz23-backup/backup-nao-gerenciados.log
+if [ -f "$LOG" ]; then
+  evento=$(grep -nE '===== (inicio|início)|ABORTADO:' "$LOG" | tail -1)
+  ultimo=${evento%%:*}
+  detalhe=${evento#*:}
+  if [ -n "$evento" ] && printf '%s\n' "$detalhe" | grep -q 'ABORTADO:'; then
+    emit ALERTA "job:nao-gerenciados" "${detalhe#*ABORTADO: }"
+  elif [ -n "$ultimo" ]; then
+    falhas=$(tail -n +"$ultimo" "$LOG" | grep -cE 'FALHA|R2 FALHOU')
+    [ "$falhas" -gt 0 ] && emit ALERTA "job:nao-gerenciados" "${falhas} falha(s) na ultima execucao" \
+                        || emit OK "job:nao-gerenciados" "sem falhas"
+  else
+    emit ALERTA "job:nao-gerenciados" "nenhuma execucao registrada"
+  fi
+else emit ALERTA "job:nao-gerenciados" "log ausente"; fi
+
+# 3. timer ativo?
+systemctl is-active --quiet dz23-backup-nao-gerenciados.timer \
+  && emit OK "timer" "ativo" || emit ALERTA "timer" "inativo"
+
+# 4. schedules do Coolify ativos e com destino S3
+n=$(docker exec coolify-db psql -U coolify -d coolify -tAc \
+    "select count(*) from scheduled_database_backups where enabled and save_s3 and s3_storage_id is not null" 2>/dev/null | tr -d ' ')
+# Espera-se 1 schedule oficial: postgres-dz23-api. O de evolution-db foi
+# removido de proposito por apontar para banco vazio; o banco real do Evolution
+# e protegido pela unidade dz23-backup-nao-gerenciados.
+[ "${n:-0}" -ge 1 ] && emit OK "schedules-coolify" "${n} ativo(s) com S3" \
+                    || emit ALERTA "schedules-coolify" "nenhum schedule ativo com S3"
+
+# 5. restore test atrasado? (limite 30 dias)
+RT=/var/lib/dz23-backup-recovery
+ult=$(find "$RT" -name RESULTADO.txt -printf '%T@\n' 2>/dev/null | sort -rn | head -1)
+if [ -n "$ult" ]; then
+  dias=$(( ( $(date +%s) - ${ult%.*} ) / 86400 ))
+  [ "$dias" -gt 30 ] && emit ALERTA "restore-test" "${dias} dias desde o ultimo" \
+                     || emit OK "restore-test" "${dias} dias"
+else emit ALERTA "restore-test" "nenhum restore test registrado"; fi
+
+# 6. capacidade
+livre=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+[ "${livre:-0}" -lt 50 ] && emit ALERTA "disco" "${livre}GB livres (NO-GO <50GB)" || emit OK "disco" "${livre}GB livres"
+ram=$(free | awk '/Mem:/{printf "%d",$3/$2*100}')
+[ "$ram" -gt 75 ] && emit ALERTA "ram" "${ram}%" || emit OK "ram" "${ram}%"
+exit $ALERTA

@@ -1,0 +1,35 @@
+.git
+.github
+.lovable
+.env
+.env.*
+.secrets
+.credentials
+
+node_modules
+dist
+!dist
+coverage
+playwright-report
+test-results
+runtime-artifacts
+assets-source
+
+backend
+# A matriz comercial é o único arquivo do backend que a imagem do site precisa:
+# a tabela de preços e o mapa de módulos derivam dela, em vez de manter cópias.
+# Verificado com um build real do Docker: a exceção reinclui só este caminho.
+!backend/shared
+docs
+e2e
+infra
+
+*.local
+*.log
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+

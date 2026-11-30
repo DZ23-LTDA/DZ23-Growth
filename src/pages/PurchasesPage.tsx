@@ -1,0 +1,249 @@
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { CrudTable, StatusPill } from "@/components/common/CrudTable";
+import { EntityFormDialog, type FieldDef } from "@/components/common/EntityFormDialog";
+import { type PurchaseOrder, type PurchaseStatus, type PurchaseEvent } from "@/stores/purchasesStore";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { useContacts } from "@/services/hooks/useContacts";
+import { useCreateFinanceItem } from "@/services/hooks/useFinance";
+import { useProducts, useUpdateProduct } from "@/services/hooks/useProducts";
+import { usePurchasesHooks } from "@/services/hooks";
+import { useRegisterMovement } from "@/services/hooks/useInventory";
+
+const STATUSES: PurchaseStatus[] = ["Rascunho", "Enviado", "Recebido", "Cancelado"];
+const tone = (s: PurchaseStatus) => s === "Recebido" ? "green" : s === "Cancelado" ? "red" : s === "Enviado" ? "blue" : "gray";
+const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
+const now = () => new Date().toISOString();
+
+export function PurchasesPage() {
+  usePageTitle("Compras");
+  const { data: itemsData = [] } = usePurchasesHooks.useList();
+  const items = itemsData as PurchaseOrder[];
+  const createPurchaseMutation = usePurchasesHooks.useCreate();
+  const createPurchase = Object.assign(
+    (data: Partial<PurchaseOrder>) => createPurchaseMutation.mutate(data),
+    createPurchaseMutation,
+  );
+  const updatePurchaseMutation = usePurchasesHooks.useUpdate();
+  const updatePurchase = Object.assign(
+    (id: string, patch: Partial<PurchaseOrder>) => updatePurchaseMutation.mutate({ id, patch }),
+    updatePurchaseMutation,
+  );
+  const removePurchaseMutation = usePurchasesHooks.useRemove();
+  const removePurchase = Object.assign((id: string) => removePurchaseMutation.mutate(id), removePurchaseMutation);
+
+  const { data: clients = [] } = useContacts();
+  const { data: products = [] } = useProducts();
+  const updateProduct = useUpdateProduct();
+  const createInvoice = useCreateFinanceItem();
+  const registerMovement = useRegisterMovement();
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<PurchaseOrder | null>(null);
+  const [timelineOf, setTimelineOf] = useState<PurchaseOrder | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((i) => {
+      const mq = !q || i.number.toLowerCase().includes(q) || i.supplier.toLowerCase().includes(q);
+      const ms = statusFilter === "all" || i.status === statusFilter;
+      return mq && ms;
+    });
+  }, [items, search, statusFilter]);
+
+  const appendTimeline = (p: PurchaseOrder, e: PurchaseEvent, patch: Partial<PurchaseOrder> = {}) => {
+    updatePurchase.mutate({ id: p.id, patch: { ...patch, timeline: [...(p.timeline ?? []), e] } });
+  };
+
+  const approve = async (p: PurchaseOrder) => {
+    const total = p.quantity * p.unitCost;
+    const inv = await createInvoice.mutateAsync({
+      customer: p.supplier,
+      description: `Compra ${p.number} · ${p.productName}`,
+      amount: total,
+      direction: "pagar",
+      origin: "compra",
+      status: "aberta",
+      dueAt: new Date(Date.now() + 86400000 * 14).toISOString(),
+      category: "Fornecedores",
+    });
+    appendTimeline(p, { at: now(), kind: "finance", message: `Conta a pagar criada (${fmt(total)})` }, {
+      status: "Enviado",
+      approvedAt: now(),
+      invoiceId: inv.id,
+    });
+    toast.success("Compra aprovada — conta a pagar gerada");
+  };
+
+  const receive = async (p: PurchaseOrder) => {
+    if (p.productId) {
+      const prod = products.find((x) => x.id === p.productId);
+      if (prod) {
+        registerMovement.mutate({
+          productId: p.productId,
+          type: "entrada",
+          quantity: p.quantity,
+          reason: `Recebimento compra ${p.number}`,
+          reference: p.id,
+        });
+        updateProduct.mutate({ id: p.productId, patch: { stock: prod.stock + p.quantity } });
+      }
+    }
+    // Se ainda não havia conta a pagar (foi direto para recebido)
+    let extraPatch: Partial<PurchaseOrder> = { status: "Recebido", receivedAt: now() };
+    let invMsg = "Sem produto vinculado — estoque não movimentado";
+    if (p.productId) invMsg = `Entrada de ${p.quantity} un no estoque`;
+    if (!p.invoiceId) {
+      const total = p.quantity * p.unitCost;
+      const inv = await createInvoice.mutateAsync({
+        customer: p.supplier,
+        description: `Compra ${p.number} · ${p.productName}`,
+        amount: total,
+        direction: "pagar",
+        origin: "compra",
+        status: "aberta",
+        dueAt: new Date(Date.now() + 86400000 * 14).toISOString(),
+        category: "Fornecedores",
+      });
+      extraPatch = { ...extraPatch, invoiceId: inv.id };
+    }
+    updatePurchase.mutate({
+      id: p.id,
+      patch: {
+        ...extraPatch,
+        timeline: [
+          ...(p.timeline ?? []),
+          { at: now(), kind: "inventory", message: invMsg },
+          { at: now(), kind: "received", message: "Compra recebida" },
+        ],
+      },
+    });
+    toast.success("Compra recebida — estoque e financeiro atualizados");
+  };
+
+  const cancel = (p: PurchaseOrder) => {
+    appendTimeline(p, { at: now(), kind: "status", message: "Compra cancelada" }, { status: "Cancelado" });
+    toast.success("Compra cancelada");
+  };
+
+  return (
+    <>
+      <CrudTable<PurchaseOrder>
+        title="Compras"
+        description="Pedidos a fornecedores integrados a Financeiro, Estoque e Contatos."
+        items={filtered}
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Buscar por número ou fornecedor"
+        isFiltered={search.trim().length > 0 || statusFilter !== "all"}
+        emptyTitle="Nenhum pedido de compra registrado"
+        emptyDescription="Crie um pedido para acompanhar fornecedores, status e recebimento."
+        emptyFilteredTitle="Nenhum resultado para esse filtro"
+        createLabel="Novo pedido"
+        filters={
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Todos status</SelectItem>
+              {STATUSES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        }
+        onCreate={() => { setEditing(null); setOpen(true); }}
+        onEdit={(i) => { setEditing(i); setOpen(true); }}
+        onDelete={(i) => removePurchase.mutate(i.id)}
+        extraActions={(i) => (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setTimelineOf(i)}>Timeline</Button>
+            {i.status === "Rascunho" && <Button size="sm" variant="ghost" onClick={() => approve(i)}>Aprovar</Button>}
+            {(i.status === "Rascunho" || i.status === "Enviado") && (
+              <Button size="sm" variant="ghost" onClick={() => receive(i)}>Receber</Button>
+            )}
+            {i.status !== "Recebido" && i.status !== "Cancelado" && (
+              <Button size="sm" variant="ghost" onClick={() => cancel(i)}>Cancelar</Button>
+            )}
+          </>
+        )}
+        columns={[
+          { key: "n", header: "Número", render: (i) => <span className="font-mono text-xs">{i.number}</span> },
+          { key: "s", header: "Fornecedor", render: (i) => (
+            <span className="font-medium">{i.supplier}{i.supplierId && <span className="ml-1 text-xs text-muted-foreground">· vinculado</span>}</span>
+          ) },
+          { key: "p", header: "Produto", render: (i) => i.productName },
+          { key: "q", header: "Qtd", render: (i) => i.quantity },
+          { key: "t", header: "Total", render: (i) => fmt(i.quantity * i.unitCost) },
+          { key: "st", header: "Status", render: (i) => <StatusPill tone={tone(i.status)}>{i.status}</StatusPill> },
+        ]}
+      />
+
+      <EntityFormDialog
+        open={open} onOpenChange={setOpen}
+        title={editing ? "Editar pedido" : "Novo pedido"}
+        fields={[
+          { name: "number", label: "Número", type: "text", required: true },
+          { name: "supplierId", label: "Fornecedor (contato)", type: "select",
+            options: [{ value: "", label: "— livre —" }, ...clients.map((c) => ({ value: c.id, label: `${c.company ?? c.name}` }))] },
+          { name: "supplier", label: "Fornecedor (nome livre)", type: "text", required: true },
+          { name: "productId", label: "Produto (vincular)", type: "select",
+            options: [{ value: "", label: "— livre —" }, ...products.map((p) => ({ value: p.id, label: p.name }))] },
+          { name: "productName", label: "Produto (nome livre)", type: "text", required: true },
+          { name: "quantity", label: "Quantidade", type: "number", required: true },
+          { name: "unitCost", label: "Custo unitário", type: "number", required: true },
+          { name: "status", label: "Status", type: "select", options: STATUSES.map((s) => ({ value: s, label: s })), required: true },
+        ] as FieldDef[]}
+        initial={editing ?? { status: "Rascunho", quantity: 1, unitCost: 0 }}
+        onSubmit={(v) => {
+          const supplierId = (v.supplierId as string) || undefined;
+          const productId = (v.productId as string) || undefined;
+          const linkedSupplier = supplierId ? clients.find((c) => c.id === supplierId) : null;
+          const linkedProduct = productId ? products.find((p) => p.id === productId) : null;
+          const data: Omit<PurchaseOrder, "id" | "createdAt"> = {
+            number: String(v.number ?? ""),
+            supplier: linkedSupplier?.company ?? linkedSupplier?.name ?? String(v.supplier ?? ""),
+            supplierId,
+            productName: linkedProduct?.name ?? String(v.productName ?? ""),
+            productId,
+            quantity: Number(v.quantity ?? 0),
+            unitCost: Number(v.unitCost ?? 0),
+            status: (v.status as PurchaseStatus) ?? "Rascunho",
+          };
+          if (editing) {
+            updatePurchase.mutate({
+              id: editing.id,
+              patch: {
+                ...data,
+                timeline: [...(editing.timeline ?? []), { at: now(), kind: "note", message: "Pedido atualizado" }],
+              },
+            });
+            toast.success("Pedido atualizado");
+          } else {
+            createPurchase.mutate({ ...data, timeline: [{ at: now(), kind: "created", message: "Pedido criado" }] });
+            toast.success("Pedido criado");
+          }
+        }}
+      />
+
+      <Dialog open={!!timelineOf} onOpenChange={(o) => !o && setTimelineOf(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Timeline · {timelineOf?.number}</DialogTitle></DialogHeader>
+          <div className="space-y-2 max-h-96 overflow-auto">
+            {(timelineOf?.timeline ?? []).length === 0 && (
+              <p className="text-sm text-muted-foreground">Nenhum evento registrado.</p>
+            )}
+            {(timelineOf?.timeline ?? []).map((e, idx) => (
+              <div key={idx} className="rounded-md border p-2 text-sm">
+                <div className="text-xs text-muted-foreground">{new Date(e.at).toLocaleString("pt-BR")} · {e.kind}</div>
+                <div>{e.message}</div>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

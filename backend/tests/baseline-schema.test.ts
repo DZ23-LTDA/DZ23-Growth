@@ -1,0 +1,472 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { describe, expect, it } from 'vitest';
+
+import { businessTypeIds } from '../api/src/operational-onboarding/index.js';
+
+/*
+ * F0-C2: a cadeia antiga de migrações virou uma linha de base única, gerada do
+ * pg_dump de um banco novo com a cadeia aplicada. Os testes antigos conferiam o
+ * texto de cada migração; aqui as mesmas propriedades de segurança são
+ * conferidas no esquema final, objeto por objeto.
+ *
+ * F0-C4: uma migração para a frente fecha as lacunas herdadas (RLS, append-only,
+ * search_path). As propriedades de RLS e de privilégio são conferidas no efeito
+ * somado da linha de base com ela; o banco real é conferido em
+ * rls-coverage.integration.test.ts.
+ */
+
+const migrationDir = new URL('../api/src/database/migration/', import.meta.url);
+const scriptsDir = new URL('scripts/', migrationDir);
+const baselineName = '20261128100000_baseline_dz23_v1.sql';
+const c4Name = '20261128110000_rls_e_auditoria_completos.sql';
+const sql = readFileSync(new URL(baselineName, scriptsDir), 'utf8').replace(/\r\n/gu, '\n');
+const c4 = readFileSync(new URL(c4Name, scriptsDir), 'utf8').replace(/\r\n/gu, '\n');
+
+const runtimeRoles = ['dz23_app', 'dz23_scheduler', 'dz23_rotation_verifier'] as const;
+// Migrações para a frente posteriores à C4 (cada uma conferida no próprio teste).
+const FORWARD_MIGRATIONS = [
+  '20261128130000_omnichannel_worker_role.sql', // F0-D8: omnichannel-worker-role-migration.test.ts
+  '20261128140000_omnichannel_outbound_dispatch.sql', // F0-D8b: omnichannel-outbound-dispatch-migration.test.ts
+  '20261128160000_omnichannel_dispatch_at_most_once.sql', // F0-D8c: omnichannel-dispatch-at-most-once-migration.test.ts
+  '20261128170000_storage_quota_reservations.sql', // F0-D6c: storage-quota-reservations-migration.test.ts
+  '20261128180000_billing_subscription_event_order.sql', // F0-D6d: billing-subscription-event-order-migration.test.ts
+  '20261128190000_inbox_message_resend_link.sql', // F0-D8d: inbox-message-resend-link-migration.test.ts
+  '20261128200000_billing_snapshot_failure_reconciliation.sql', // F0-D6e: billing-snapshot-failure-reconciliation-migration.test.ts
+  '20261128210000_omnichannel_lease_exhausted_sent.sql', // F0-D8e: omnichannel-lease-exhausted-sent.test.ts
+  '20261128220000_billing_webhook_claim_subscription_tombstone.sql', // F0-D6f: billing-webhook-claim-tombstone-migration.test.ts
+  '20261128230000_omnichannel_settle_exhausted_while_paused.sql', // F0-D8f: omnichannel-d8f-pause-settle.test.ts
+  '20261128240000_billing_webhook_claim_token_restrictive_marker.sql', // F0-D6g: billing-claim-token-marker-migration.test.ts
+  '20261128250000_c4b_reforcos_rls.sql', // F0-C4b: c4b-rls-reinforcements-migration.test.ts
+  '20261128270000_b7_limpeza_final.sql', // F0-B7: b7-cleanup-migration.test.ts
+  '20261128280000_e1_remove_tabelas_app_celular.sql', // F0-E1: e1-mobile-tables-migration.test.ts
+  '20261128290000_f0g_plataforma_e_catalogo.sql', // F0-G (B1/B3): f0g-plataforma-catalogo-migration.test.ts
+  '20261128300000_f0g2_catalogo_somente_leitura.sql', // F0-G2: f0g2-catalogo-privilegios-migration.test.ts
+  '20261128310000_f0g3_catalogo_privilegio_coluna.sql', // F0-G3: f0g3-catalogo-colunas-migration.test.ts
+];
+
+// Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a
+// frente, na ordem em que o motor as aplica.
+const forwardSql = FORWARD_MIGRATIONS.map((file) => readFileSync(new URL(file, scriptsDir), 'utf8').replace(/\r\n/gu, '\n'));
+const schema = [sql, c4, ...forwardSql].join('\n');
+
+// F0-C4 zerou as lacunas herdadas da cadeia antiga. Exceção só com justificativa escrita aqui.
+const TENANT_TABLES_WITHOUT_RLS_EXCEPTIONS: Record<string, string> = {};
+
+// Auditoria e evidência que a C4 tornou append-only (REVOKE + gatilho reject_audit_mutation).
+const C4_APPEND_ONLY_TABLES = [
+  'agent_execution_audit', 'agent_tool_audit_events', 'ai_memory_audit_events', 'auth_session_audit_events',
+  'developer_api_key_audit_events', 'document_audit_events', 'external_identity_audit_events', 'fiscal_audit_events',
+  'fiscal_provider_preference_audit', 'inbox_audit_events', 'integration_connection_audit_events',
+  'integration_oauth_audit_events', 'invoice_history', 'observability_audit_events',
+  'observability_integration_audit_events', 'privacy_audit_events', 'sofia_forget_audit_events', 'storage_audit_events',
+  'subscription_audit', 'tenant_asset_audit_events', 'tenant_branding_audit_events', 'whatsapp_channel_preference_audit',
+].map((table) => `public.${table}`).sort();
+
+type Table = { qualified: string; columns: string[] };
+
+const tables: Table[] = [...sql.matchAll(/^CREATE TABLE (\w+\.\w+) \(\n([\s\S]*?)\n\);$/gmu)].map((match) => ({
+  qualified: match[1]!,
+  columns: match[2]!.split('\n')
+    .map((line) => line.trim().match(/^"?([a-z_][a-z0-9_]*)"? /u)?.[1])
+    .filter((name): name is string => Boolean(name) && name !== 'CONSTRAINT'),
+}));
+
+// REVOKE UPDATE, DELETE, TRUNCATE da C4 sobre os GRANT da linha de base.
+const c4Revoked = new Map([...c4.matchAll(/^REVOKE UPDATE, DELETE, TRUNCATE ON TABLE (\w+\.\w+) FROM ([\w, ]+);$/gmu)]
+  .map((match) => [match[1]!, match[2]!.split(', ')] as const));
+const tableGrants = [...sql.matchAll(/^GRANT (.+?) ON TABLE (\w+\.\w+) TO (\w+);$/gmu)].map((match) => ({
+  privileges: c4Revoked.get(match[2]!)?.includes(match[3]!)
+    ? match[1]!.split(',').filter((privilege) => !['UPDATE', 'DELETE', 'TRUNCATE'].includes(privilege)).join(',')
+    : match[1]!,
+  table: match[2]!,
+  role: match[3]!,
+})).filter((grant) => grant.privileges.length > 0);
+
+type FunctionDef = { qualified: string; body: string };
+// `qualified` usa a assinatura com nomes de parâmetro, a mesma dos GRANT/REVOKE do pg_dump.
+const functions: FunctionDef[] = [...sql.matchAll(/^-- FUNCTION: [^\n]+\n(CREATE FUNCTION [\s\S]*?)(?=\n-- [A-Z ]+: )/gmu)].map((match) => ({
+  qualified: match[1]!.slice('CREATE FUNCTION '.length, match[1]!.indexOf(' RETURNS ')),
+  body: match[1]!,
+}));
+
+function rls(table: string, mode: 'ENABLE' | 'FORCE'): boolean {
+  return new RegExp(`^ALTER TABLE (ONLY )?${table.replace('.', '\\.')} ${mode} ROW LEVEL SECURITY;$`, 'mu').test(schema);
+}
+
+const policies = [...schema.matchAll(/^CREATE POLICY (\w+) ON (\w+\.\w+)([ \n][\s\S]*?);$/gmu)].map((match) => ({
+  name: match[1]!,
+  table: match[2]!,
+  text: match[0],
+}));
+
+function policiesOn(table: string): string[] {
+  return policies.filter((policy) => policy.table === table).map((policy) => policy.text);
+}
+
+function functionName(qualified: string): string {
+  return qualified.replace(/\(.*$/u, '');
+}
+
+describe('linha de base única do banco (F0-C2)', () => {
+  it('começa pela linha de base e a C4, e não há rollback de migrações antigas', () => {
+    const files = readdirSync(scriptsDir).filter((file) => file.endsWith('.sql')).sort();
+    expect(files.slice(0, 2)).toEqual([baselineName, c4Name]);
+    // Depois da C4 só migrações para a frente, cada uma com o seu teste estático.
+    for (const file of files.slice(2)) expect(FORWARD_MIGRATIONS, file).toContain(file);
+    const down = fileURLToPath(new URL('down/', migrationDir));
+    expect(existsSync(down) ? readdirSync(down).filter((file) => file.endsWith('.sql')) : []).toEqual([]);
+  });
+
+  it('roda dentro da transação do motor sem vazar configuração para a próxima migração', () => {
+    expect(sql).not.toMatch(/^\\/mu); // nenhum meta-comando do psql (\restrict etc.)
+    expect(sql).not.toMatch(/^SET (?!LOCAL )/mu);
+    expect(sql).not.toMatch(/set_config\('search_path', '', false\)/u);
+    expect(sql).toContain("SELECT pg_catalog.set_config('search_path', '', true);");
+    expect(sql.trimEnd().endsWith('SET LOCAL search_path TO DEFAULT;')).toBe(true);
+    expect(sql).not.toMatch(/^\s*(BEGIN|COMMIT|ROLLBACK);/mu);
+    expect(sql).toContain('CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;');
+    expect(sql).not.toMatch(/CREATE EXTENSION (?!IF NOT EXISTS)/u);
+    expect(sql).not.toMatch(/schema_migrations/u);
+    // A C4 qualifica todo nome e não mexe em search_path de sessão nem em transação.
+    expect(c4).not.toMatch(/^\\/mu);
+    expect(c4).not.toMatch(/^\s*(BEGIN|COMMIT|ROLLBACK)\s*;|^SET (?!LOCAL )/imu);
+    expect(c4).not.toMatch(/(CREATE|ALTER) ROLE|PASSWORD|BYPASSRLS/u);
+  });
+
+  it('cria os papéis só se faltarem, sem login, sem senha e sem atalho de RLS', () => {
+    expect(sql).not.toMatch(/(CREATE|ALTER) ROLE[^\n]*PASSWORD/iu);
+    expect(sql).not.toMatch(/ENCRYPTED PASSWORD|PASSWORD '/iu);
+    expect(sql).not.toMatch(/CREATE ROLE[^\n]* LOGIN/u);
+    expect(sql).toContain("CREATE ROLE %I NOLOGIN NOSUPERUSER NOINHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS");
+    expect(sql).toContain('IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = role_name)');
+    for (const role of ['dz23_migrator', ...runtimeRoles]) expect(sql).toContain(`'${role}'`);
+    expect(sql).toContain('DZ23_DATABASE_ROLE_MUST_NOT_BYPASS_RLS');
+    expect(sql).toContain('DZ23_DATABASE_ROLE_MUST_BE_NOINHERIT');
+    expect(sql).toContain('DZ23_DATABASE_APP_ROLE_MUST_BE_dz23_app');
+    expect(sql).not.toMatch(/ALTER ROLE/u);
+  });
+
+  it('força RLS com política em toda tabela com tenant_id que um papel de execução alcança', () => {
+    const reachable = new Set(tableGrants
+      .filter((grant) => grant.role === 'dz23_app' || grant.role === 'dz23_scheduler')
+      .map((grant) => grant.table));
+    const tenantTables = tables.filter((table) => table.columns.includes('tenant_id'));
+    expect(tenantTables.length).toBeGreaterThan(100);
+
+    const unprotected = tenantTables
+      .filter((table) => reachable.has(table.qualified))
+      .filter((table) => !rls(table.qualified, 'ENABLE') || !rls(table.qualified, 'FORCE') || policiesOn(table.qualified).length === 0)
+      .map((table) => table.qualified)
+      .sort();
+    // A linha de base traz GRANT explícitos de DML ao papel da aplicação (herdados do ALTER
+    // DEFAULT PRIVILEGES da cadeia antiga); a C4 forçou RLS com política em todas. Uma tabela nova
+    // com tenant_id sem RLS quebra este teste, a não ser que entre nas exceções justificadas.
+    expect(unprotected.filter((table) => !TENANT_TABLES_WITHOUT_RLS_EXCEPTIONS[table])).toEqual([]);
+    for (const reason of Object.values(TENANT_TABLES_WITHOUT_RLS_EXCEPTIONS)) expect(reason.length).toBeGreaterThan(20);
+    // Toda política nova da C4 é só para a aplicação ou para o migrador.
+    for (const policy of [...c4.matchAll(/^CREATE POLICY (\w+) ON (\w+\.\w+) .*$/gmu)]) {
+      expect(policy[0], policy[1]).toMatch(/ TO (dz23_app|dz23_migrator) /u);
+    }
+
+    // Toda tabela de dz23_api com tenant_id tem RLS forçado (hoje ali só há views).
+    const apiTenantTables = tenantTables.filter((table) => table.qualified.startsWith('dz23_api.'));
+    expect(apiTenantTables.filter((table) => !rls(table.qualified, 'ENABLE') || !rls(table.qualified, 'FORCE'))).toEqual([]);
+    // As views de compatibilidade em dz23_api respeitam o RLS da tabela física.
+    const apiViews = [...sql.matchAll(/^CREATE VIEW (dz23_api\.\w+)( WITH \([^)]*\))? AS/gmu)];
+    expect(apiViews.length).toBeGreaterThan(0);
+    for (const view of apiViews) expect(view[2], view[1]).toContain("security_invoker='true'");
+  });
+
+  it('não liga RLS sem forçar e só o migrador tem política irrestrita', () => {
+    const enabled = [...schema.matchAll(/^ALTER TABLE (?:ONLY )?(\w+\.\w+) ENABLE ROW LEVEL SECURITY;$/gmu)].map((m) => m[1]!);
+    expect(enabled.length).toBeGreaterThan(40);
+    expect(enabled.filter((table) => !rls(table, 'FORCE'))).toEqual([]);
+    for (const table of enabled) expect(policiesOn(table).length, table).toBeGreaterThan(0);
+
+    expect(policies.length).toBeGreaterThan(90);
+    const unrestricted = policies.filter((policy) => /(USING|WITH CHECK) \(true\)/u.test(policy.text));
+    expect(unrestricted.length).toBeGreaterThan(0);
+    // Exceção: o verificador de rotação lê webhook_events, mas só as colunas de metadado que
+    // recebeu por GRANT de coluna (conferido no teste de privilégios).
+    const verifierRead = 'CREATE POLICY webhook_events_verifier ON public.webhook_events FOR SELECT TO dz23_rotation_verifier USING (true);';
+    expect(sql).toContain(verifierRead);
+    for (const policy of unrestricted.filter((p) => p.text !== verifierRead)) {
+      expect(policy.text, policy.name).toMatch(/ TO dz23_migrator\s+(USING|WITH CHECK)/u);
+    }
+    // Políticas de inquilino leem o escopo da transação e falham fechado sem ele.
+    expect(schema).not.toMatch(/current_setting\('dz23\.[a-z_]+'::text\)/u);
+  });
+
+  it('dá aos papéis de execução só o mínimo e mantém auditoria e evidência append-only', () => {
+    expect(sql).not.toMatch(/^GRANT [^\n]* TO PUBLIC;$/mu);
+    for (const grant of tableGrants.filter((g) => runtimeRoles.includes(g.role as typeof runtimeRoles[number]))) {
+      const privileges = grant.privileges.replace(/\([^)]*\)/gu, '').split(',');
+      for (const privilege of privileges) {
+        expect(['SELECT', 'INSERT', 'UPDATE', 'DELETE'], `${grant.role} ${grant.privileges} ${grant.table}`).toContain(privilege);
+      }
+    }
+    const appendOnly = /(audit|evidence|attestation|verification|_history)/u;
+    // Nenhuma tabela de auditoria/evidência aceita UPDATE/DELETE de papel de execução (a C4 revogou
+    // o que a cadeia antiga deixou).
+    expect(tableGrants
+      .filter((grant) => runtimeRoles.includes(grant.role as typeof runtimeRoles[number]) && appendOnly.test(grant.table))
+      .filter((grant) => /UPDATE|DELETE|TRUNCATE/u.test(grant.privileges))
+      .map((grant) => grant.table)
+      .sort()).toEqual([]);
+    // E o gatilho da C4 recusa UPDATE, DELETE e TRUNCATE até do dono.
+    expect([...c4.matchAll(/^REVOKE UPDATE, DELETE, TRUNCATE ON TABLE (\w+\.\w+) FROM dz23_app, dz23_scheduler, dz23_rotation_verifier;$/gmu)]
+      .map((match) => match[1]!).sort()).toEqual(C4_APPEND_ONLY_TABLES);
+    for (const table of C4_APPEND_ONLY_TABLES) {
+      const name = table.slice('public.'.length);
+      expect(c4, table).toContain(`CREATE TRIGGER trg_${name}_append_only BEFORE DELETE OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION dz23_private.reject_audit_mutation();`);
+      expect(c4, table).toContain(`CREATE TRIGGER trg_${name}_no_truncate BEFORE TRUNCATE ON ${table} FOR EACH STATEMENT EXECUTE FUNCTION dz23_private.reject_audit_mutation();`);
+    }
+    // As que a cadeia tornou append-only continuam assim.
+    for (const table of ['tenant_asset_audit_events', 'tenant_branding_audit_events', 'sofia_forget_audit_events',
+      'operational_onboarding_audit_events', 'auth_session_audit_events', 'secret_rotation_attestations', 'provider_webhook_evidence']) {
+      expect(tableGrants.filter((grant) => grant.table === `public.${table}` && /UPDATE|DELETE/u.test(grant.privileges)), table).toEqual([]);
+    }
+
+    expect(tableGrants.filter((grant) => grant.role === 'dz23_scheduler')
+      .map((grant) => `${grant.privileges} ${grant.table}`).sort()).toEqual([
+      'SELECT,INSERT,UPDATE public.auth_password_reset_tokens',
+      'SELECT,UPDATE dz23_api.auth_password_reset_request_outbox',
+    ]);
+    const verifier = tableGrants.filter((grant) => grant.role === 'dz23_rotation_verifier');
+    expect(verifier.every((grant) => /^SELECT(,INSERT)?$|^SELECT\(\w+\)$/u.test(grant.privileges))).toBe(true);
+    // O verificador lê só metadados do webhook, coluna a coluna, nunca o payload.
+    expect(verifier.filter((grant) => grant.table === 'public.webhook_events')
+      .every((grant) => /^SELECT\((stripe_event_id|event_type|status|payload_hash|processed_at|created_at|deleted_at)\)$/u.test(grant.privileges))).toBe(true);
+  });
+
+  it('protege toda função SECURITY DEFINER (search_path fixo, sem PUBLIC)', () => {
+    expect(functions.length).toBe(53);
+    const definers = functions.filter((fn) => /SECURITY DEFINER/u.test(fn.body));
+    expect(definers.length).toBeGreaterThan(15);
+    for (const fn of definers) {
+      expect(fn.body, fn.qualified).toMatch(/\n {4}SET search_path TO /u);
+      if (/RETURNS trigger/u.test(fn.body)) continue; // função de gatilho não é chamável direto
+      expect(sql, fn.qualified).toContain(`REVOKE ALL ON FUNCTION ${fn.qualified} FROM PUBLIC;`);
+      const grantees = [...sql.matchAll(new RegExp(`^GRANT ALL ON FUNCTION ${fn.qualified.replace(/[.()$*+?[\]^{}|\\]/gu, '\\$&')} TO (\\w+);$`, 'gmu'))]
+        .map((match) => match[1]);
+      for (const grantee of grantees) expect(['dz23_app', 'dz23_scheduler'], fn.qualified).toContain(grantee);
+    }
+    // Funções da linha de base sem search_path: só gatilhos SECURITY INVOKER, e a C4 fixa o
+    // search_path de cada um (ALTER FUNCTION ... SET search_path).
+    const withoutPath = functions.filter((fn) => !/\n {4}SET search_path TO /u.test(fn.body)).map((fn) => functionName(fn.qualified)).sort();
+    for (const name of withoutPath) expect(c4, name).toContain(`ALTER FUNCTION ${name}() SET search_path TO 'pg_catalog', 'public';`);
+    expect(withoutPath).toEqual([
+      'public.enforce_business_unit_company_scope',
+      'public.enforce_developer_api_key_audit_scope_match',
+      'public.enforce_evolution_tenant_company_scope',
+      'public.enforce_external_identity_scope_match',
+      'public.enforce_fiscal_audit_scope',
+      'public.enforce_integration_audit_connection_scope',
+      'public.enforce_integration_tenant_company_scope',
+    ]);
+    for (const fn of functions.filter((f) => withoutPath.includes(functionName(f.qualified)))) {
+      expect(fn.body).toMatch(/RETURNS trigger/u);
+      expect(fn.body).not.toMatch(/SECURITY DEFINER/u);
+    }
+
+    // Funções novas da C4: search_path fixo; sem PUBLIC e, quando concedidas, só para a aplicação.
+    const c4Functions = [...c4.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION ([\w.]+\([^)]*\)) RETURNS[\s\S]*?\n {4}AS \$/gmu)];
+    expect(c4Functions.map((match) => match[1]!.replace(/\(.*$/u, '')).sort()).toEqual([
+      'dz23_api.list_platform_evolution_instances', 'dz23_api.platform_ai_memory_audit_modules',
+      'dz23_api.platform_ai_memory_audit_recent', 'dz23_api.platform_ai_memory_audit_summary',
+      'dz23_api.purge_expired_integration_oauth_states', 'dz23_private.reject_audit_mutation',
+      'public.cleanup_operational_test_user',
+    ]);
+    for (const match of c4Functions) {
+      expect(match[0], match[1]).toMatch(/\n {4}SET search_path TO 'pg_catalog'\n/u);
+      expect(c4, match[1]).toContain(`REVOKE ALL ON FUNCTION ${match[1]} FROM PUBLIC;`);
+      const grantees = [...c4.matchAll(new RegExp(`^GRANT ALL ON FUNCTION ${match[1]!.replace(/[.()$*+?[\]^{}|\\]/gu, '\\$&')} TO (\\w+);$`, 'gmu'))].map((grant) => grant[1]);
+      for (const grantee of grantees) expect(grantee, match[1]).toBe('dz23_app');
+    }
+    // Reforço da C2: o gatilho SECURITY DEFINER da trilha de atividade não é chamável por PUBLIC.
+    expect(c4).toContain('REVOKE ALL ON FUNCTION public.record_workspace_activity() FROM PUBLIC;');
+  });
+
+  it('F0-20: nenhum papel de execução tem privilégio direto em dz23_api.users', () => {
+    expect(tableGrants.filter((grant) => /^(dz23_api|public)\.users$/u.test(grant.table))).toEqual([]);
+    expect(sql).not.toMatch(/^GRANT [^\n]* ON TABLE (dz23_api|public)\.users TO /mu);
+    expect(policiesOn('dz23_api.users')).toEqual([]);
+    const block = sql.slice(sql.indexOf('DO $users_boundary$'), sql.indexOf('$users_boundary$;'));
+    expect(block).toContain('REVOKE ALL PRIVILEGES ON TABLE dz23_api.users FROM PUBLIC');
+    expect(block).toContain("REVOKE ALL PRIVILEGES ON TABLE dz23_api.users FROM %I");
+    expect(block).toContain("REVOKE MAINTAIN ON TABLE dz23_api.users FROM %I");
+    expect(block).toMatch(/REVOKE SELECT \(%1\$s\), INSERT \(%1\$s\), UPDATE \(%1\$s\), REFERENCES \(%1\$s\) ON TABLE dz23_api\.users FROM PUBLIC/u);
+    expect(block).toMatch(/REVOKE SELECT \(%1\$s\), INSERT \(%1\$s\), UPDATE \(%1\$s\), REFERENCES \(%1\$s\) ON TABLE dz23_api\.users FROM %2\$I/u);
+    expect(block).toContain("'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'");
+    expect(block).toContain("has_any_column_privilege(role_name, 'dz23_api.users', 'SELECT, INSERT, UPDATE, REFERENCES')");
+    expect(block).toContain('DZ23_USERS_DIRECT_PRIVILEGE_REMAINS');
+    for (const role of runtimeRoles) expect(block).toContain(`'${role}'`);
+    // F0-C4: has_*_privilege não enxerga privilégio obtido por SET ROLE numa filiação INHERIT
+    // FALSE; por isso a C4 exige filiação zero dos papéis de execução e falha fechado.
+    const membership = c4.slice(c4.indexOf('DO $runtime_membership$'), c4.indexOf('$runtime_membership$;'));
+    expect(membership).toContain('pg_catalog.pg_auth_members');
+    expect(membership).toContain('DZ23_RUNTIME_ROLE_MEMBERSHIP_FORBIDDEN');
+    for (const role of runtimeRoles) expect(membership).toContain(`'${role}'`);
+  });
+
+  it('mantém o fluxo de conta: RPCs de identidade, outbox do worker e cadastro de credencial', () => {
+    for (const fn of ['lookup_user_by_email(p_email text)', 'lookup_user_by_id(p_user_id text)']) {
+      expect(sql).toContain(`GRANT ALL ON FUNCTION public.${fn} TO dz23_app;`);
+      expect(sql).toContain(`GRANT ALL ON FUNCTION public.${fn} TO dz23_scheduler;`);
+    }
+    for (const fn of ['create_pending_user', 'activate_pending_user', 'update_active_user_profile']) {
+      expect(sql).toMatch(new RegExp(`^GRANT ALL ON FUNCTION public\\.${fn}\\([^)]*\\) TO dz23_app;$`, 'mu'));
+      expect(sql).not.toMatch(new RegExp(`^GRANT ALL ON FUNCTION public\\.${fn}\\([^)]*\\) TO dz23_scheduler;$`, 'mu'));
+    }
+    expect(sql).toContain('CREATE TABLE dz23_api.auth_password_reset_request_outbox (');
+    expect(sql).toContain('GRANT INSERT ON TABLE dz23_api.auth_password_reset_request_outbox TO dz23_app;');
+    expect(sql).toContain('GRANT USAGE ON SCHEMA dz23_api TO dz23_scheduler;');
+    const registration = policiesOn('public.user_credentials').find((policy) => policy.includes('user_credentials_registration_insert'));
+    expect(registration).toBeDefined();
+    expect(registration).toMatch(/FOR INSERT TO dz23_migrator WITH CHECK/u);
+    expect(registration).toContain("(users.status = 'pending'::text)");
+    expect(sql).toContain('DZ23_ACCOUNT_FLOW_OUTBOX_GRANTS_REQUIRED');
+    expect(sql).toContain('DZ23_ACCOUNT_FLOW_REGISTRATION_POLICY_REQUIRED');
+    // Inventário da plataforma: só por função, nunca SELECT amplo.
+    expect(sql).toContain('REVOKE ALL ON FUNCTION dz23_api.list_platform_tenant_inventory() FROM PUBLIC;');
+    expect(sql).toContain('GRANT ALL ON FUNCTION dz23_api.list_platform_tenant_inventory() TO dz23_app;');
+  });
+
+  it('aceita no banco exatamente os valores do domínio', () => {
+    const check = (name: string) => {
+      const line = sql.split('\n').find((candidate) => candidate.includes(`CONSTRAINT ${name} CHECK`));
+      expect(line, name).toBeDefined();
+      return [...line!.matchAll(/'([a-z0-9_.-]+)'::text/gu)].map((match) => match[1]!);
+    };
+    expect(check('operational_onboarding_business_type_check').sort()).toEqual([...businessTypeIds].sort());
+    expect(check('document_audit_events_action_check')).toEqual(expect.arrayContaining([
+      'document.upload_reserved', 'document.upload_url_issued', 'document.created', 'document.deleted',
+      'document.share_created', 'document.share_accessed', 'document.share_revoked',
+    ]));
+    expect(check('fiscal_audit_events_operation_check')).toEqual(expect.arrayContaining([
+      'issue', 'consult', 'cancel', 'certificate_upload', 'import_received', 'download_artifact',
+    ]));
+    expect(check('integration_connection_audit_events_operation_check')).toContain('sync_tracking');
+    // A trilha de atividade dos registros vem só do gatilho do banco.
+    expect(sql).toContain('CREATE TRIGGER trg_workspace_activity AFTER INSERT OR DELETE OR UPDATE ON public.workspace_records FOR EACH ROW EXECUTE FUNCTION public.record_workspace_activity();');
+  });
+
+  it('preserva os contratos estruturais que os testes das migrações antigas conferiam', () => {
+    const required: Record<string, string[]> = {
+      // application-role-rls-grants: privilégio mínimo e auditoria imutável
+      grants: [
+        'GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.workspace_records TO dz23_app;',
+        'GRANT SELECT ON TABLE public.workspace_activity_events TO dz23_app;',
+        'GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.tenant_assets TO dz23_app;',
+        'GRANT SELECT,INSERT ON TABLE public.tenant_asset_audit_events TO dz23_app;',
+        'GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.tenant_branding TO dz23_app;',
+        'GRANT SELECT,INSERT ON TABLE public.tenant_branding_audit_events TO dz23_app;',
+        // operational-onboarding-runtime-privileges: sem DELETE no cadastro do checkout
+        'GRANT SELECT,INSERT,UPDATE ON TABLE public.billing_onboarding_requests TO dz23_app;',
+        // provider-webhook-evidence: a API só escreve, o verificador só lê
+        'GRANT INSERT ON TABLE public.provider_webhook_evidence TO dz23_app;',
+        'GRANT SELECT ON TABLE public.provider_webhook_evidence TO dz23_rotation_verifier;',
+        // rotation-attestation e sofia-forget: append-only
+        'GRANT SELECT,INSERT ON TABLE public.secret_rotation_attestations TO dz23_app;',
+        'GRANT SELECT,INSERT ON TABLE public.sofia_forget_audit_events TO dz23_app;',
+      ],
+      // business-units, inventory, inbox-outbound-media: chaves compostas pelo escopo
+      scope: [
+        'FOREIGN KEY (tenant_id, company_id, business_unit_id)',
+        'EXECUTE FUNCTION public.enforce_business_unit_company_scope()',
+        'FOREIGN KEY (tenant_id, company_id, media_asset_id)',
+        'CREATE TABLE public.inventory_stock_balances (',
+        'inventory_stock_movements_unit_values_consistent',
+      ],
+      // deployment-plan-persistence: ciclo de vida e idempotência
+      deployment: ['CREATE TABLE public.deployment_plans (', 'UNIQUE (tenant_id, company_id, plan_id)', "'APPLYING'::text", "input_hash ~ '^[0-9a-f]{64}$'"],
+      // inbox-foundation, omnichannel*: deduplicação, versão e lease do outbox
+      inbox: [
+        'UNIQUE (tenant_id, company_id, channel, provider_conversation_id)',
+        'UNIQUE (tenant_id, company_id, conversation_id, provider_message_id)',
+        'UNIQUE (tenant_id, company_id, channel, provider_event_id)',
+        'version bigint DEFAULT 1 NOT NULL',
+        'CREATE UNIQUE INDEX idx_inbox_delivery_status_correlation',
+        'lease_token uuid',
+        'dz23_private.enforce_inbox_message_media_asset()',
+      ],
+      // niche-onboarding: recibo do onboarding e auditoria append-only
+      onboarding: ['activated_modules jsonb', 'unavailable_modules jsonb', 'niche_package jsonb', 'BEFORE DELETE OR UPDATE ON public.operational_onboarding_audit_events'],
+      // rotation-attestation, provider-webhook-evidence: evidência imutável
+      evidence: ['BEFORE DELETE OR UPDATE ON public.secret_rotation_attestations', 'provider webhook evidence is append only'],
+      // database-rls-workspace, user-credentials-scope, federated-identity-scope, cleanup-*
+      policies: [
+        'CREATE POLICY workspace_records_tenant_scope ON public.workspace_records',
+        'CREATE POLICY workspace_activity_events_tenant_read ON public.workspace_activity_events',
+        'CREATE POLICY workspace_activity_events_migrator_write ON public.workspace_activity_events',
+        "current_setting('dz23.credential_user_id'::text, true)",
+        "current_setting('dz23.federated_subject'::text, true)",
+        'CREATE POLICY user_credentials_migrator ON public.user_credentials TO dz23_migrator USING (true) WITH CHECK (true);',
+      ],
+      // scheduler-lease
+      scheduler: ['CREATE TABLE public.scheduler_leases ('],
+    };
+    for (const [group, needles] of Object.entries(required)) {
+      for (const needle of needles) expect(sql, `${group}: ${needle}`).toContain(needle);
+    }
+    // A política de limpeza E2E nunca vale para PUBLIC nem para a tabela de usuários (RPC-only).
+    const cleanup = policies.filter((policy) => policy.name === 'operational_e2e_cleanup');
+    expect(cleanup.length).toBeGreaterThan(5);
+    for (const policy of cleanup) {
+      expect(policy.text).toMatch(/ TO dz23_migrator /u);
+      expect(policy.table).not.toBe('dz23_api.users');
+    }
+    // Federação de identidade: a política usa o sujeito federado da transação (acima); as tabelas
+    // external_* ganharam RLS por inquilino na C4.
+    // Limpeza de fixture de teste desativa, não apaga.
+    for (const fn of functions.filter((f) => /^dz23_api\.cleanup_operational_test_fixture/u.test(f.qualified))) {
+      expect(fn.body, fn.qualified).not.toMatch(/DELETE\s+FROM|TRUNCATE/iu);
+    }
+    // Inventário da plataforma não expõe contato nem credencial.
+    const inventory = functions.find((f) => f.qualified === 'dz23_api.list_platform_tenant_inventory()');
+    expect(inventory?.body).toBeDefined();
+    expect(inventory!.body.slice(inventory!.body.indexOf('AS $'))).not.toMatch(/email|phone|credential|password|membership/iu);
+    // Resolvedores de login só listam vínculos ativos DO PRÓPRIO usuário (e, para empresas, do inquilino pedido).
+    for (const name of ['public.list_login_tenants', 'public.list_login_companies']) {
+      const fn = functions.find((f) => functionName(f.qualified) === name);
+      expect(fn?.body, name).toMatch(/status = 'active'/u);
+      expect(fn?.body, name).toMatch(/WHERE membership\.user_id = p_user_id\n/u);
+      expect(fn?.body, name).toMatch(/LANGUAGE sql STABLE SECURITY DEFINER\n {4}SET search_path TO 'pg_catalog'\n/u);
+    }
+    expect(functions.find((f) => functionName(f.qualified) === 'public.list_login_tenants')?.qualified).toBe('public.list_login_tenants(p_user_id text)');
+    expect(functions.find((f) => functionName(f.qualified) === 'public.list_login_companies')?.qualified).toBe('public.list_login_companies(p_user_id text, p_tenant_id text)');
+    expect(functions.find((f) => functionName(f.qualified) === 'public.list_login_companies')?.body).toContain('AND membership.tenant_id = p_tenant_id');
+    // Limpeza do usuário E2E (C4) com as mesmas guardas da versão _scoped.
+    const cleanupUser = c4.slice(c4.indexOf('CREATE OR REPLACE FUNCTION public.cleanup_operational_test_user'), c4.indexOf('$_$;'));
+    expect(cleanupUser).toContain('FOR UPDATE;');
+    expect(cleanupUser).toContain("RAISE EXCEPTION 'operational E2E user required'");
+    expect(cleanupUser).toContain("RAISE EXCEPTION 'operational E2E user has non-fixture memberships'");
+    expect(cleanupUser).toContain("tenant.slug !~ '^e2e-[a-z0-9]+(?:-[a-z0-9]+)*$'");
+    expect(cleanupUser).toContain("company.slug !~ '^e2e-[a-z0-9]+(?:-[a-z0-9]+)*$'");
+    expect(cleanupUser).not.toMatch(/DELETE\s+FROM|TRUNCATE/iu);
+  });
+
+  it('não cita nenhum padrão proibido pelo guarda de escopo', async () => {
+    const config = await import(pathToFileURL(fileURLToPath(new URL('../../scripts/product-scope.config.mjs', import.meta.url))).href) as {
+      FORBIDDEN_PATTERNS: Array<{ id: string; regex: RegExp }>;
+    };
+    const hits = sql.split('\n').flatMap((line, index) => config.FORBIDDEN_PATTERNS
+      .filter((pattern) => pattern.regex.test(line))
+      .map((pattern) => `${index + 1} [${pattern.id}]`));
+    expect(hits).toEqual([]);
+  });
+
+  // F0-B8: o esquema conferido inclui as migrações para a frente (não só a linha de base e a C4).
+  it('o esquema lido inclui todas as migrações para a frente, em ordem', () => {
+    let cursor = schema.indexOf(c4);
+    expect(cursor).toBeGreaterThan(0);
+    for (const file of FORWARD_MIGRATIONS) {
+      const text = readFileSync(new URL(file, scriptsDir), 'utf8').replace(/\r\n/gu, '\n');
+      const at = schema.indexOf(text, cursor);
+      expect(at, file).toBeGreaterThan(cursor);
+      cursor = at;
+    }
+  });
+});

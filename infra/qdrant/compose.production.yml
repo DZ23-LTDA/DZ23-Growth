@@ -1,0 +1,55 @@
+services:
+  qdrant:
+    image: qdrant/qdrant@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c
+    container_name: qdrant-dz23
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      RUN_MODE: production
+      TZ: Etc/UTC
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - qdrant_dz23_data:/qdrant/storage
+      - /opt/dz23/qdrant/production.yaml:/qdrant/config/production.yaml:ro
+      - /opt/dz23/qdrant/snapshots:/qdrant/snapshots
+      - /opt/dz23/qdrant/.qdrant-initialized:/qdrant/.qdrant-initialized
+    networks:
+      coolify:
+        aliases:
+          - qdrant-dz23
+      automation:
+        aliases:
+          - qdrant-dz23
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/bash
+        - -lc
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          grep -q '200 OK' <&3
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    labels:
+      com.dz23.component: qdrant
+      com.dz23.security.auth: api-key
+
+volumes:
+  qdrant_dz23_data:
+    external: true
+
+networks:
+  coolify:
+    external: true
+    name: coolify
+  automation:
+    external: true
+    name: kpt4c1io67qkd3d3oaf6jdh5

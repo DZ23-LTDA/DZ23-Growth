@@ -1,0 +1,18 @@
+[Unit]
+Description=Backup DZ23 dos servicos stateful nao gerenciados pelo Coolify
+Documentation=file:/data/platform/migrations/20260909T143832Z-prep150/reports/BACKUP_DR_READINESS.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/dz23/unmanaged-backup.env
+ExecStart=/data/platform/shared/backup-jobs/dz23-backup-nao-gerenciados.sh
+User=root
+# Limites conservadores: componente novo da missao, nao afeta containers existentes
+CPUQuota=50%
+MemoryMax=768M
+TasksMax=128
+IOSchedulingClass=idle
+Nice=10
+TimeoutStartSec=3600

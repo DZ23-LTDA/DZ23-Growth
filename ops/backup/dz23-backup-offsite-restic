@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+umask 077
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+backup_root="${DZ23_BACKUP_ROOT:-/home/ubuntu/dz23-backups}"
+stateful_root="${DZ23_STATEFUL_BACKUP_ROOT:-/home/ubuntu/dz23-stateful-backups}"
+lock_file="${DZ23_OFFSITE_LOCK_FILE:-/run/lock/dz23-backup-offsite.lock}"
+producer_lock_file="${DZ23_BACKUP_LOCK_FILE:-/run/lock/dz23-postgres-backup.lock}"
+stateful_lock_file="${DZ23_STATEFUL_BACKUP_LOCK_FILE:-/run/lock/dz23-stateful-backup.lock}"
+cache_dir="${RESTIC_CACHE_DIR:-/var/cache/dz23-restic}"
+credentials_dir="${DZ23_CREDENTIALS_DIRECTORY:-${CREDENTIALS_DIRECTORY:-}}"
+restic_binary="${DZ23_RESTIC_BINARY:-/usr/bin/restic}"
+max_backup_age_hours="${DZ23_OFFSITE_MAX_AGE_HOURS:-26}"
+dry_run=false
+if (( $# > 1 )); then
+  echo 'Expected no argument, --help or --dry-run.' >&2
+  exit 2
+fi
+case "${1:-}" in
+  '') ;;
+  --help)
+    printf 'Usage: dz23-backup-offsite-restic [--dry-run]\n--dry-run validates local inputs and credentials-file safety without contacting Restic.\n'
+    exit 0
+    ;;
+  --dry-run) dry_run=true ;;
+  *) echo 'Unknown argument; no offsite request made.' >&2; exit 2 ;;
+esac
+
+for command in sha256sum find sort awk sed stat readlink dirname basename flock gzip install tail python3 id wc; do
+  command -v "$command" >/dev/null 2>&1 || {
+    echo "Required command is unavailable: $command" >&2
+    exit 2
+  }
+done
+
+[[ -n "$credentials_dir" && -d "$credentials_dir" && ! -L "$credentials_dir" ]] || { echo "A systemd credentials directory is required." >&2; exit 2; }
+
+assert_root_only_file() {
+  local path="$1"
+  local label="$2"
+  [[ -f "$path" && ! -L "$path" ]] || { echo "$label must be a regular non-symlink file." >&2; exit 2; }
+  local uid mode links
+  read -r uid mode links < <(stat -Lc '%u %a %h' -- "$path")
+  [[ "$uid" == 0 && "$links" == 1 ]] || { echo "$label must be root-owned with one hard link." >&2; exit 2; }
+  (( (8#$mode & 077) == 0 )) || { echo "$label must not be accessible by group or other users." >&2; exit 2; }
+  local parent
+  parent="$(dirname "$(readlink -f -- "$path")")"
+  while [[ "$parent" != / ]]; do
+    read -r uid mode < <(stat -Lc '%u %a' -- "$parent")
+    [[ "$uid" == 0 ]] || { echo "$label has a parent directory not owned by root." >&2; exit 2; }
+    (( (8#$mode & 022) == 0 )) || { echo "$label has a group/other-writable parent directory." >&2; exit 2; }
+    parent="$(dirname "$parent")"
+  done
+}
+
+[[ -f "$restic_binary" && ! -L "$restic_binary" && -x "$restic_binary" ]] || { echo "A trusted Restic binary is required." >&2; exit 2; }
+read -r restic_uid restic_mode < <(stat -Lc '%u %a' -- "$restic_binary")
+[[ "$restic_uid" == 0 ]] && (( (8#$restic_mode & 022) == 0 )) || { echo "The Restic binary must be root-owned and not writable by group/others." >&2; exit 2; }
+
+for credential in restic_password repository repository_sha256 aws_access_key_id aws_secret_access_key; do
+  assert_root_only_file "$credentials_dir/$credential" "credential:$credential"
+done
+
+RESTIC_PASSWORD_FILE="$credentials_dir/restic_password"
+RESTIC_REPOSITORY="$(<"$credentials_dir/repository")"
+DZ23_OFFSITE_EXPECTED_REPOSITORY_SHA256="$(<"$credentials_dir/repository_sha256")"
+AWS_ACCESS_KEY_ID="$(<"$credentials_dir/aws_access_key_id")"
+AWS_SECRET_ACCESS_KEY="$(<"$credentials_dir/aws_secret_access_key")"
+export RESTIC_PASSWORD_FILE RESTIC_REPOSITORY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+
+if [[ "$RESTIC_REPOSITORY" != s3:https://* || "$RESTIC_REPOSITORY" == *'@'* || "$RESTIC_REPOSITORY" == *'?'* || "$RESTIC_REPOSITORY" == *'#'* ]]; then
+  echo "RESTIC_REPOSITORY must be a credential-free HTTPS S3 endpoint." >&2
+  exit 2
+fi
+repository_sha="$(printf %s "$RESTIC_REPOSITORY" | sha256sum | awk '{print $1}')"
+if [[ ! "$DZ23_OFFSITE_EXPECTED_REPOSITORY_SHA256" =~ ^[0-9a-f]{64}$ || "$repository_sha" != "$DZ23_OFFSITE_EXPECTED_REPOSITORY_SHA256" ]]; then
+  echo "RESTIC_REPOSITORY does not match the reviewed independent destination." >&2
+  exit 2
+fi
+
+[[ -d "$cache_dir" && ! -L "$cache_dir" ]] || { echo "RESTIC_CACHE_DIR is unavailable." >&2; exit 2; }
+read -r cache_uid cache_mode < <(stat -Lc '%u %a' -- "$cache_dir")
+[[ "$cache_uid" == 0 ]] && (( (8#$cache_mode & 077) == 0 )) || { echo "RESTIC_CACHE_DIR must be root-only." >&2; exit 2; }
+
+install -d -m 0755 "$(dirname "$lock_file")"
+exec 8>"$producer_lock_file"
+if ! flock -s -n 8; then
+  echo "The local backup producer is active." >&2
+  exit 3
+fi
+exec 7>"$stateful_lock_file"
+if ! flock -s -n 7; then
+  echo "The stateful backup producer is active." >&2
+  exit 3
+fi
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "Another DZ23 offsite backup is already running." >&2
+  exit 3
+fi
+
+latest="$(find "$backup_root" -mindepth 1 -maxdepth 1 -type d -name '20??????T??????Z' -printf '%T@ %p\n' | sort -nr | awk 'NR == 1 { sub(/^[^ ]+ /, ""); print; exit }')"
+if [[ -z "$latest" || "$latest" != "$backup_root"/20??????T??????Z || ! -d "$latest" ]]; then
+  echo "No safe timestamped backup directory was found." >&2
+  exit 4
+fi
+stateful_latest="$(find "$stateful_root" -mindepth 1 -maxdepth 1 -type d -name '20??????T??????Z' -printf '%T@ %p\n' | sort -nr | awk 'NR == 1 { sub(/^[^ ]+ /, ""); print; exit }')"
+if [[ -z "$stateful_latest" || "$stateful_latest" != "$stateful_root"/20??????T??????Z || ! -d "$stateful_latest" || -L "$stateful_latest" ]]; then
+  echo "No safe timestamped stateful backup directory was found." >&2
+  exit 4
+fi
+
+validate_backup_manifest() {
+  local directory="$1" format_line format manifest_text artifact artifact_uid artifact_mode artifact_links
+  local -a expected_manifest manifest_names directory_names expected_names
+  [[ -d "$directory" && ! -L "$directory" ]] || return 4
+  [[ -f "$directory/README.txt" && ! -L "$directory/README.txt" && -f "$directory/SHA256SUMS" && ! -L "$directory/SHA256SUMS" ]] || return 4
+  format_line="$(sed -n '/^backup_format=/p' "$directory/README.txt")"
+  # Only backup format 4 is accepted: earlier formats carried the database of an automation
+  # engine that is no longer part of the product, and no real set needs carrying over (DEC-33).
+  case "$format_line" in
+    backup_format=4) format=4 ;;
+    *) echo "Unknown, missing, duplicated or retired backup format (only backup_format=4 is accepted)." >&2; return 4 ;;
+  esac
+  expected_manifest=(README.txt coolify-postgres.dump.gz dz23-database-security.json dz23-postgres.dump.gz dz23-required-roles.sql dz23-role-security.json dz23-schema-security.dump.gz evolution-postgres.dump.gz)
+  manifest_text="$(awk '{ if (NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || $2 ~ /^-/ || $2 ~ /\// || $2 == "." || $2 == "..") exit 9; print $2 }' "$directory/SHA256SUMS")" || {
+    echo "SHA256SUMS contains an unsafe entry." >&2; return 4;
+  }
+  mapfile -t manifest_names <<< "$manifest_text"
+  [[ "${#manifest_names[@]}" -eq "${#expected_manifest[@]}" ]] || { echo "Incorrect manifest entry count." >&2; return 4; }
+  mapfile -t manifest_names < <(printf '%s\n' "${manifest_names[@]}" | sort -u)
+  mapfile -t expected_manifest < <(printf '%s\n' "${expected_manifest[@]}" | sort)
+  if [[ "${#manifest_names[@]}" -ne "${#expected_manifest[@]}" || "$(printf '%s\n' "${manifest_names[@]}")" != "$(printf '%s\n' "${expected_manifest[@]}")" ]]; then
+    echo "SHA256SUMS must bind exactly the 8 artifacts required by backup format 4." >&2; return 4
+  fi
+  for artifact in "${expected_manifest[@]}" SHA256SUMS; do
+    [[ -f "$directory/$artifact" && ! -L "$directory/$artifact" ]] || { echo "Required artifact missing or unsafe: $artifact" >&2; return 4; }
+    read -r artifact_uid artifact_mode artifact_links < <(stat -Lc '%u %a %h' -- "$directory/$artifact")
+    [[ "$artifact_uid" == "$(id -u)" && "$artifact_links" == 1 ]] && (( (8#$artifact_mode & 077) == 0 )) || { echo "Backup artifact permissions are unsafe." >&2; return 4; }
+  done
+  mapfile -t directory_names < <(find "$directory" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+  mapfile -t expected_names < <(printf '%s\n' "${expected_manifest[@]}" SHA256SUMS | sort)
+  [[ "$(printf '%s\n' "${directory_names[@]}")" == "$(printf '%s\n' "${expected_names[@]}")" ]] || { echo "Backup directory contains unbound artifacts." >&2; return 4; }
+  (cd "$directory" && sha256sum -c SHA256SUMS >/dev/null) || return 4
+  for artifact in "${expected_manifest[@]}"; do
+    if [[ "$artifact" == *.gz ]]; then gzip -t "$directory/$artifact" || return 4; fi
+  done
+  python3 - "$directory/dz23-role-security.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+assert set(metadata) == {'format', 'roles', 'memberships', 'role_settings_included'}
+assert metadata['format'] == 1 and metadata['role_settings_included'] is False
+assert isinstance(metadata['roles'], list) and metadata['roles']
+assert isinstance(metadata['memberships'], list)
+role_keys = {'rolname','rolcanlogin','rolsuper','rolinherit','rolcreaterole','rolcreatedb','rolreplication','rolbypassrls','rolconnlimit','rolvaliduntil','has_role_settings'}
+membership_keys = {'role','member','admin_option','inherit_option','set_option'}
+assert all(set(role) == role_keys for role in metadata['roles'])
+assert all(set(member) == membership_keys for member in metadata['memberships'])
+PY
+  [[ "$?" == 0 ]] || return 4
+  python3 - "$directory/dz23-database-security.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as source:
+    metadata = json.load(source)
+assert set(metadata) == {'format', 'database_owner', 'acl'}
+assert metadata['format'] == 1 and metadata['database_owner'] == 'dz23_migrator'
+assert isinstance(metadata['acl'], list) and metadata['acl']
+keys = {'grantor', 'grantee', 'privilege_type', 'is_grantable'}
+allowed_roles = {'PUBLIC', 'dz23_app', 'dz23_migrator', 'dz23_scheduler', 'dz23_rotation_verifier'}
+allowed_privileges = {'CONNECT', 'CREATE', 'TEMPORARY'}
+assert all(set(entry) == keys for entry in metadata['acl'])
+assert all(entry['grantor'] == 'dz23_migrator' for entry in metadata['acl'])
+assert all(entry['grantee'] in allowed_roles for entry in metadata['acl'])
+assert all(entry['privilege_type'] in allowed_privileges for entry in metadata['acl'])
+assert all(entry['is_grantable'] is False for entry in metadata['acl'])
+assert any(entry['grantee'] == 'dz23_migrator' and entry['privilege_type'] == 'CREATE'
+           for entry in metadata['acl'])
+PY
+  [[ "$?" == 0 ]] || return 4
+  printf '%s\n' "$format"
+}
+
+validate_backup_manifest "$latest" >/dev/null || exit 4
+
+validate_stateful_manifest() {
+  local directory="$1" field value
+  local minio_storage_objects minio_validation_objects qdrant_collections coolify_config_files
+  [[ -f "$directory/README.txt" && ! -L "$directory/README.txt" ]] || return 4
+  [[ -f "$directory/SHA256SUMS" && ! -L "$directory/SHA256SUMS" ]] || return 4
+  [[ -f "$directory/PAYLOAD_SHA256SUMS" && ! -L "$directory/PAYLOAD_SHA256SUMS" ]] || return 4
+  [[ -d "$directory/minio" && -d "$directory/qdrant" && -d "$directory/redis" ]] || return 4
+  [[ -f "$directory/coolify-config.tar.gz" ]] || return 4
+  if [[ -n "$(find "$directory" \( -type l -o -type f -links +1 \) -print -quit)" ]]; then
+    echo "Stateful backup contains a symlink or hard-linked file." >&2
+    return 4
+  fi
+  local artifact artifact_uid artifact_mode artifact_links
+  while IFS= read -r -d '' artifact; do
+    read -r artifact_uid artifact_mode artifact_links < <(stat -Lc '%u %a %h' -- "$artifact")
+    [[ "$artifact_uid" == 0 && "$artifact_links" == 1 ]] &&
+      (( (8#$artifact_mode & 077) == 0 )) || {
+      echo "Stateful backup artifact permissions are unsafe." >&2
+      return 4
+    }
+  done < <(find "$directory" -type f -print0)
+  for field in minio_storage_objects minio_validation_objects qdrant_collections coolify_config_files; do
+    value="$(sed -n "s/^${field}=//p" "$directory/README.txt")"
+    [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid stateful count: $field" >&2; return 4; }
+    printf -v "$field" '%s' "$value"
+  done
+  (( coolify_config_files > 0 )) || return 4
+  # Count equality alone permits an omitted payload plus a duplicate valid row.
+  # Match unique, safe relative names to the actual file inventory before -c.
+  python3 - "$directory" <<'PY' || return 4
+from pathlib import Path, PurePosixPath
+import re, sys
+root = Path(sys.argv[1])
+def manifest_names(path):
+    names = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        match = re.fullmatch(r'[0-9a-f]{64} [ *](.+)', line)
+        if not match:
+            raise SystemExit('Stateful manifest contains an invalid entry.')
+        name = match[1]
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or '..' in relative.parts or relative.as_posix() != name or '\\' in name:
+            raise SystemExit('Stateful manifest contains an unsafe path.')
+        names.append(name)
+    if len(names) != len(set(names)):
+        raise SystemExit('Stateful manifest contains duplicate entries.')
+    return set(names)
+expected_root = {'README.txt', 'SHA256SUMS', 'PAYLOAD_SHA256SUMS', 'minio', 'qdrant', 'redis',
+                 'coolify-config.tar.gz'}
+if {p.name for p in root.iterdir()} != expected_root:
+    raise SystemExit('Stateful directory contains unbound entries.')
+if manifest_names(root/'SHA256SUMS') != {'README.txt', 'PAYLOAD_SHA256SUMS'}:
+    raise SystemExit('Stateful outer manifest coverage is incomplete.')
+expected_payload = {'coolify-config.tar.gz'}
+for name in ('minio', 'qdrant', 'redis'):
+    expected_payload.update(p.relative_to(root).as_posix() for p in (root/name).rglob('*') if p.is_file())
+if manifest_names(root/'PAYLOAD_SHA256SUMS') != expected_payload:
+    raise SystemExit('Stateful payload manifest coverage is incomplete.')
+PY
+  (
+    cd "$directory"
+    sha256sum -c SHA256SUMS >/dev/null
+    sha256sum -c PAYLOAD_SHA256SUMS >/dev/null
+    gzip -t coolify-config.tar.gz
+  ) || return 4
+  local manifest_count file_count minio_file_count qdrant_file_count redis_file_count
+  manifest_count="$(wc -l < "$directory/PAYLOAD_SHA256SUMS")"
+  file_count="$(find "$directory/minio" "$directory/qdrant" "$directory/redis" -type f | wc -l)"
+  minio_file_count="$(find "$directory/minio" -type f | wc -l)"
+  qdrant_file_count="$(find "$directory/qdrant" -type f | wc -l)"
+  redis_file_count="$(find "$directory/redis" -type f | wc -l)"
+  [[ "$minio_file_count" -eq "$((minio_storage_objects + minio_validation_objects))" &&
+     "$qdrant_file_count" -eq "$qdrant_collections" && "$redis_file_count" -eq 3 ]] || {
+    echo "Stateful payload counts do not match README." >&2
+    return 4
+  }
+  [[ "$manifest_count" -eq "$((file_count + 1))" ]] || {
+    echo "Stateful payload manifest does not cover the expected file count." >&2
+    return 4
+  }
+}
+
+validate_stateful_manifest "$stateful_latest" || exit 4
+
+build_sha="$(sed -n 's/^build_sha=//p' "$latest/README.txt")"
+migration_count="$(sed -n 's/^migration_count=//p' "$latest/README.txt")"
+if ! [[ "$build_sha" =~ ^[0-9a-f]{40}$ && "$migration_count" =~ ^[1-9][0-9]{0,5}$ ]]; then
+  echo "Backup metadata is not bound to a valid release and schema." >&2
+  exit 4
+fi
+
+backup_id="$(basename "$latest")"
+stateful_id="$(basename "$stateful_latest")"
+if [[ "${backup_id:0:8}" != "${stateful_id:0:8}" || ! "$stateful_id" > "$backup_id" ]]; then
+  echo "PostgreSQL and stateful sets are not an ordered same-day pair." >&2
+  exit 4
+fi
+# A matching historical pair must never count as a current scheduled upload.
+# Check the immutable timestamp names, not mutable directory modification times.
+# Do this before any remote repository request, including credential validation.
+python3 - "$backup_id" "$stateful_id" "$max_backup_age_hours" <<'PY'
+import datetime, re, sys
+limit = sys.argv[3]
+if not re.fullmatch(r'[1-9][0-9]{0,2}', limit) or int(limit) > 168:
+    raise SystemExit('Invalid offsite backup age limit (1..168 hours).')
+now = datetime.datetime.now(datetime.timezone.utc)
+for value in sys.argv[1:3]:
+    try:
+        created = datetime.datetime.strptime(value, '%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise SystemExit('Invalid backup timestamp.')
+    age = (now - created).total_seconds()
+    if age < 0 or age > int(limit) * 3600:
+        raise SystemExit('Backup pair is stale or future-dated; no offsite request made.')
+PY
+
+if [[ "$dry_run" == true ]]; then
+  printf 'DZ23_OFFSITE_PREFLIGHT=PASS\nBACKUP_DIR=%s\nSTATEFUL_BACKUP_DIR=%s\n' "$backup_id" "$stateful_id"
+  exit 0
+fi
+
+# Initialization is intentionally separate. This fails closed unless the
+# encrypted remote repository has already been provisioned and reviewed.
+"$restic_binary" cat config >/dev/null
+existing="$("$restic_binary" snapshots --json --tag "backup-$backup_id")"
+if [[ "${existing//[[:space:]]/}" != '[]' ]]; then
+  echo "A snapshot tag collision requires manual content verification." >&2
+  exit 6
+fi
+
+backup_json="$("$restic_binary" backup "$latest" "$stateful_latest" \
+  --host dz23-production \
+  --tag dz23-postgres \
+  --tag dz23-stateful \
+  --tag "backup-$backup_id" \
+  --tag "stateful-$stateful_id" \
+  --tag "build-$build_sha" \
+  --tag "migrations-$migration_count" \
+  --exclude-caches \
+  --no-scan \
+  --json)"
+snapshot_id="$(printf '%s\n' "$backup_json" | sed -n 's/.*"snapshot_id":"\([0-9a-f]\{64\}\)".*/\1/p' | tail -1)"
+[[ "$snapshot_id" =~ ^[0-9a-f]{64}$ ]] || { echo "Restic did not confirm the uploaded snapshot." >&2; exit 6; }
+
+(
+  cd "$latest"
+  sha256sum -c SHA256SUMS >/dev/null
+)
+"$restic_binary" check --read-data-subset=5% >/dev/null
+
+printf 'DZ23_OFFSITE_BACKUP=PASS\nBACKUP_DIR=%s\nBUILD_SHA=%s\nMIGRATION_COUNT=%s\nSNAPSHOT_ID=%s\n' \
+  "$backup_id" "$build_sha" "$migration_count" "$snapshot_id"
+printf 'STATEFUL_BACKUP_DIR=%s\n' "$stateful_id"

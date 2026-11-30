@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto';
+
+import { sql } from 'drizzle-orm';
+import { SignJWT } from 'jose';
+import { Pool } from 'pg';
+import { expect, it } from 'vitest';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+import { buildTestApp } from './helpers/app.js';
+import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
+
+import type { JwtClaimsPayload } from '../api/src/security/index.js';
+
+const databaseUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
+const migrationDatabaseUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+const jwtSecret = 'placeholder-jwt-secret-at-least-32-chars';
+
+// F0-B7: ids novos a cada execução. Com ids fixos a segunda rodada no mesmo banco batia em
+// linhas da primeira (workspace_records/estoque que a limpeza não alcança) e falhava.
+const scopeA = { tenantId: randomUUID(), companyId: randomUUID(), userId: randomUUID() };
+const scopeB = { tenantId: randomUUID(), companyId: randomUUID(), userId: randomUUID() };
+const employeeA = { tenantId: scopeA.tenantId, companyId: scopeA.companyId, userId: randomUUID() };
+const employeeB = { tenantId: scopeA.tenantId, companyId: scopeA.companyId, userId: randomUUID() };
+
+describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
+  it('persists records in their scope and rejects cross-tenant reads and mutations', async () => {
+    const moduleAccess = new InMemoryWorkspaceModuleAccessService();
+    moduleAccess.enable(scopeA, 'calendar');
+    moduleAccess.enable(scopeA, 'inventory');
+    moduleAccess.enable(scopeB, 'inventory');
+    const context = await buildTestApp({
+      DATABASE_URL: databaseUrl,
+      DATABASE_CONNECTION_TIMEOUT: '5000',
+      DATABASE_STATEMENT_TIMEOUT: '5000',
+    }, { moduleAccess });
+    const fixtures = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
+
+    try {
+      await cleanupIdentityFixtures(fixtures);
+      await seedIdentity(fixtures, scopeA, 'Empresa A');
+      await seedIdentity(fixtures, scopeB, 'Empresa B');
+      await seedEmployee(fixtures, employeeA, 'Colaboradora A');
+      await seedEmployee(fixtures, employeeB, 'Colaborador B');
+      const headersA = { authorization: `Bearer ${await token(scopeA)}` };
+      const headersB = { authorization: `Bearer ${await token(scopeB)}` };
+
+      await context.app.workspaceRecords.create({
+        ...scopeA,
+        resource: 'modules',
+        actorId: scopeA.userId,
+        data: { recordType: 'module_state', moduleId: 'calendar', enabled: true },
+      });
+      const createA = await context.app.inject({
+        method: 'POST',
+        url: '/api/products',
+        headers: headersA,
+        payload: { name: 'Produto privado A', price: 100, stock: 5, active: true },
+      });
+      const createB = await context.app.inject({
+        method: 'POST',
+        url: '/api/products',
+        headers: headersB,
+        payload: { name: 'Produto privado B', price: 200, stock: 7, active: true },
+      });
+      expect(createA.statusCode, createA.body).toBe(200);
+      expect(createB.statusCode, createB.body).toBe(200);
+
+      const recordA = createA.json().data as { id: string };
+      const recordB = createB.json().data as { id: string };
+      const [listA, listB, crossRead, crossUpdate, crossDelete, forgedScope] = await Promise.all([
+        context.app.inject({ method: 'GET', url: '/api/products', headers: headersA }),
+        context.app.inject({ method: 'GET', url: '/api/products', headers: headersB }),
+        context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersB }),
+        context.app.inject({ method: 'PATCH', url: `/api/products/${recordA.id}`, headers: headersB, payload: { name: 'Ataque B' } }),
+        context.app.inject({ method: 'DELETE', url: `/api/products/${recordA.id}`, headers: headersB }),
+        context.app.inject({ method: 'GET', url: `/api/products?companyId=${scopeB.companyId}`, headers: headersA }),
+      ]);
+
+      expect(listA.statusCode, listA.body).toBe(200);
+      expect(listB.statusCode, listB.body).toBe(200);
+      expect(listA.json().data.items).toEqual([expect.objectContaining({ name: 'Produto privado A' })]);
+      expect(listB.json().data.items).toEqual([expect.objectContaining({ name: 'Produto privado B' })]);
+      expect(crossRead.statusCode).toBe(404);
+      expect(crossUpdate.statusCode).toBe(404);
+      expect(crossDelete.statusCode).toBe(404);
+      expect(forgedScope.statusCode).toBe(403);
+      const manualMovementPayload = { productId: recordA.id, type: 'entrada', quantity: 2, reason: 'Reposição controlada' };
+      const [manualMovement, repeatedManualMovement] = await Promise.all([
+        context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'inventory-entry-a-0001' }, payload: manualMovementPayload }),
+        context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'inventory-entry-a-0001' }, payload: manualMovementPayload }),
+      ]);
+      expect(manualMovement.statusCode, manualMovement.body).toBe(200);
+      expect(repeatedManualMovement.statusCode, repeatedManualMovement.body).toBe(200);
+      expect(repeatedManualMovement.json().data.id).toBe(manualMovement.json().data.id);
+      const crossInventory = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'inventory-cross-b-0001' }, payload: manualMovementPayload });
+      expect(crossInventory.statusCode).toBe(404);
+      const productAfterEntry = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
+      expect(productAfterEntry.json().data.stock).toBe(7);
+
+      const operator = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/operators', headers: headersA, payload: { name: 'Supervisora A', pin: '4826', role: 'supervisor' } });
+      expect(operator.statusCode, operator.body).toBe(200);
+      expectNoPinDisclosure(operator.json(), '4826');
+      const [validPin, invalidPin] = await Promise.all([
+        context.app.inject({ method: 'POST', url: '/api/pos/advanced/operators/verify', headers: headersA, payload: { pin: '4826' } }),
+        context.app.inject({ method: 'POST', url: '/api/pos/advanced/operators/verify', headers: headersA, payload: { pin: '0000' } }),
+      ]);
+      expect(validPin.json().data).toMatchObject({ valid: true, operator: { name: 'Supervisora A', role: 'supervisor' } });
+      expect(invalidPin.json().data).toEqual({ valid: false });
+
+      const suspendedPayload = { operator: 'Supervisora A', items: [{ productId: recordA.id, name: 'Produto privado A', quantity: 1, unitPrice: 100 }], discount: 0, idempotencyKey: 'suspended-a-0001' };
+      const [suspended, repeatedSuspended] = await Promise.all([
+        context.app.inject({ method: 'POST', url: '/api/pos/advanced/suspended', headers: headersA, payload: suspendedPayload }),
+        context.app.inject({ method: 'POST', url: '/api/pos/advanced/suspended', headers: headersA, payload: suspendedPayload }),
+      ]);
+      expect(suspended.statusCode, suspended.body).toBe(200);
+      expect(repeatedSuspended.statusCode, repeatedSuspended.body).toBe(200);
+      expect(repeatedSuspended.json().data.id).toBe(suspended.json().data.id);
+      const crossResume = await context.app.inject({ method: 'POST', url: `/api/pos/advanced/suspended/${suspended.json().data.id}/resume`, headers: headersB });
+      expect(crossResume.statusCode).toBe(404);
+
+      const quote = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/quotes', headers: headersA, payload: { validUntil: '2026-08-10', items: suspendedPayload.items, discount: 0, total: 100, idempotencyKey: 'quote-a-00000001' } });
+      expect(quote.statusCode, quote.body).toBe(200);
+      const converted = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersA, payload: { status: 'convertido' } });
+      expect(converted.json().data.status).toBe('convertido');
+      const opened = await context.app.inject({ method: 'POST', url: '/api/pos/registers/open', headers: headersA, payload: { operator: 'Supervisora A', initialAmount: 0 } });
+      expect(opened.statusCode, opened.body).toBe(200);
+      const sale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-000000001' }, payload: { items: suspendedPayload.items, payments: [{ method: 'pix', amount: 100 }], discount: 0, subtotal: 100, total: 100, vendor: 'Vendedora A' } });
+      expect(sale.statusCode, sale.body).toBe(200);
+      const productAfterSale = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
+      expect(productAfterSale.json().data.stock).toBe(6);
+      const insufficientSale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-insufficient-001' }, payload: { items: [{ ...suspendedPayload.items[0], quantity: 10 }], payments: [{ method: 'pix', amount: 1000 }], discount: 0, subtotal: 1000, total: 1000, vendor: 'Vendedora A' } });
+      expect(insufficientSale.statusCode, insufficientSale.body).toBe(409);
+      expect(insufficientSale.json().error.code).toBe('POS_INSUFFICIENT_STOCK');
+      const productAfterRejectedSale = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
+      expect(productAfterRejectedSale.json().data.stock).toBe(6);
+      const cancellableSale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-cancel-000001' }, payload: { items: suspendedPayload.items, payments: [{ method: 'fiado', amount: 100 }], discount: 0, subtotal: 100, total: 100, vendor: 'Vendedora A' } });
+      expect(cancellableSale.statusCode, cancellableSale.body).toBe(200);
+      const [cancelledSale, repeatedCancellation] = await Promise.all([
+        context.app.inject({ method: 'POST', url: `/api/pos/sales/${cancellableSale.json().data.id}/cancel`, headers: headersA, payload: { reason: 'Teste de estorno', operator: 'Supervisora A' } }),
+        context.app.inject({ method: 'POST', url: `/api/pos/sales/${cancellableSale.json().data.id}/cancel`, headers: headersA, payload: { reason: 'Teste de estorno', operator: 'Supervisora A' } }),
+      ]);
+      expect(cancelledSale.statusCode, cancelledSale.body).toBe(200);
+      expect(repeatedCancellation.statusCode, repeatedCancellation.body).toBe(200);
+      expect(cancelledSale.json().data.status).toBe('cancelada');
+      expect(repeatedCancellation.json().data.status).toBe('cancelada');
+      const productAfterCancellation = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
+      expect(productAfterCancellation.json().data.stock).toBe(6);
+      const rule = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commission-rules', headers: headersA, payload: { vendor: 'Vendedora A', percent: 5, scope: 'geral' } });
+      expect(rule.statusCode, rule.body).toBe(200);
+      const commission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, idempotencyKey: 'sale-commission-0001' } });
+      expect(commission.json().data).toMatchObject({ vendor: 'Vendedora A', base: 100, percent: 5, amount: 5, paid: false });
+      const manipulatedCommission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, amount: 9999, percent: 99, idempotencyKey: 'sale-commission-attack' } });
+      expect(manipulatedCommission.statusCode).toBe(400);
+      const returned = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/returns', headers: headersA, payload: { saleId: sale.json().data.id, operator: 'Supervisora A', refundMethod: 'pix', reason: 'defeito', idempotencyKey: 'sale-return-000001' } });
+      expect(returned.json().data).toMatchObject({ saleId: sale.json().data.id, refundAmount: 100, items: suspendedPayload.items });
+      const secondReturn = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/returns', headers: headersA, payload: { saleId: sale.json().data.id, operator: 'Supervisora A', refundMethod: 'pix', reason: 'outro', idempotencyKey: 'sale-return-000002' } });
+      expect(secondReturn.statusCode).toBe(409);
+      const manipulatedReturn = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/returns', headers: headersA, payload: { saleId: sale.json().data.id, operator: 'Supervisora A', refundMethod: 'pix', refundAmount: 9999, items: [], reason: 'outro', idempotencyKey: 'sale-return-attack' } });
+      expect(manipulatedReturn.statusCode).toBe(400);
+      const snapshotA = await context.app.inject({ method: 'GET', url: '/api/pos/advanced', headers: headersA });
+      const snapshotB = await context.app.inject({ method: 'GET', url: '/api/pos/advanced', headers: headersB });
+      expectNoPinDisclosure(snapshotA.json(), '4826');
+      expect(snapshotA.json().data).toMatchObject({ operators: [expect.objectContaining({ name: 'Supervisora A' })], suspended: [expect.objectContaining({ id: suspended.json().data.id })] });
+      expect(snapshotB.json().data).toMatchObject({ operators: [], suspended: [], quotes: [] });
+
+      const productA = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT tenant_id, company_id, data->>'name' AS name, (data->>'stock')::numeric AS stock
+        FROM workspace_records
+        WHERE resource = 'products'
+      `));
+      const productB = await context.database.withTenantScope(scopeB, async (db) => db.execute(sql`
+        SELECT tenant_id, company_id, data->>'name' AS name, (data->>'stock')::numeric AS stock
+        FROM workspace_records
+        WHERE resource = 'products'
+      `));
+      expect(productA.rows).toEqual([
+        expect.objectContaining({ tenant_id: scopeA.tenantId, company_id: scopeA.companyId, name: 'Produto privado A', stock: '6' }),
+      ]);
+      expect(productB.rows).toEqual([
+        expect.objectContaining({ tenant_id: scopeB.tenantId, company_id: scopeB.companyId, name: 'Produto privado B', stock: '7' }),
+      ]);
+      const ledger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT tenant_id, company_id, product_id::text, movement_type, quantity::text, previous_stock::text, resulting_stock::text
+        FROM inventory_stock_movements
+        WHERE sale_id = ${sale.json().data.id}::uuid
+      `));
+      expect(ledger.rows).toEqual([
+        expect.objectContaining({
+          tenant_id: scopeA.tenantId,
+          company_id: scopeA.companyId,
+          product_id: recordA.id,
+          movement_type: 'pos_sale',
+          quantity: '-1.000',
+          previous_stock: '7.000',
+          resulting_stock: '6.000',
+        }),
+      ]);
+      const cancellationLedger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT movement_type, count(*)::int AS count
+        FROM inventory_stock_movements
+        WHERE sale_id = ${cancellableSale.json().data.id}::uuid
+        GROUP BY movement_type
+        ORDER BY movement_type
+      `));
+      expect(cancellationLedger.rows).toEqual([
+        { movement_type: 'pos_reversal', count: 1 },
+        { movement_type: 'pos_sale', count: 1 },
+      ]);
+      const financeLedger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT sale_id::text, movement_type, payment_method, amount::text, status
+        FROM pos_finance_ledger_entries
+        WHERE sale_id IN (${sale.json().data.id}::uuid, ${cancellableSale.json().data.id}::uuid)
+        ORDER BY sale_id, movement_type
+      `));
+      expect(financeLedger.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sale_id: sale.json().data.id, movement_type: 'pos_sale', payment_method: 'pix', amount: '100.00', status: 'paid' }),
+        expect.objectContaining({ sale_id: cancellableSale.json().data.id, movement_type: 'pos_sale', payment_method: 'fiado', amount: '100.00', status: 'reversed' }),
+        expect.objectContaining({ sale_id: cancellableSale.json().data.id, movement_type: 'pos_reversal', payment_method: 'fiado', amount: '-100.00', status: 'reversed' }),
+      ]));
+      const financeRecords = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT data->>'saleId' AS sale_id, data->>'status' AS status, data->>'origin' AS origin
+        FROM workspace_records
+        WHERE tenant_id = ${scopeA.tenantId} AND company_id = ${scopeA.companyId}
+          AND resource = 'finance' AND data->>'saleId' IN (${sale.json().data.id}, ${cancellableSale.json().data.id})
+        ORDER BY data->>'saleId'
+      `));
+      expect(financeRecords.rows).toEqual(expect.arrayContaining([
+        { sale_id: sale.json().data.id, status: 'paga', origin: 'pdv' },
+        { sale_id: cancellableSale.json().data.id, status: 'cancelada', origin: 'pdv' },
+      ]));
+      const outbox = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
+        SELECT integration, status, count(*)::int AS count
+        FROM pos_sale_integration_outbox
+        GROUP BY integration, status
+        ORDER BY integration
+      `));
+      expect(outbox.rows.every((row) => row.status === 'processed')).toBe(true);
+      const inventoryA = await context.app.inject({ method: 'GET', url: `/api/inventory/movements?productId=${recordA.id}`, headers: headersA });
+      const inventoryB = await context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: headersB });
+      expect(inventoryA.statusCode, inventoryA.body).toBe(200);
+      expect(inventoryA.json().data).toHaveLength(5);
+      expect(inventoryB.json().data).toEqual([
+        expect.objectContaining({ productId: recordB.id, type: 'entrada', quantity: 7 }),
+      ]);
+    } finally {
+      await context.close();
+      await cleanupIdentityFixtures(fixtures);
+      await fixtures.end();
+    }
+  }, 180_000);
+});
+
+function expectNoPinDisclosure(value: unknown, rawPin: string): void {
+  const visit = (current: unknown): void => {
+    if (typeof current === 'string') {
+      expect(current).not.toBe(rawPin);
+      return;
+    }
+    if (Array.isArray(current)) {
+      current.forEach(visit);
+      return;
+    }
+    if (!current || typeof current !== 'object') return;
+    for (const [key, nested] of Object.entries(current)) {
+      expect(key).not.toMatch(/^pin(?:Hash)?$/iu);
+      visit(nested);
+    }
+  };
+  visit(value);
+}
+
+async function seedIdentity(
+  database: Pool,
+  scope: typeof scopeA,
+  companyName: string,
+): Promise<void> {
+  await database.query('INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, $3, \'active\')', [scope.tenantId, `tenant-${scope.tenantId}`, companyName]);
+  await database.query('INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, \'active\')', [scope.userId, `${scope.userId}@example.com`, companyName]);
+  await database.query('INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, $4, \'active\')', [scope.companyId, scope.tenantId, `company-${scope.companyId}`, companyName]);
+  await database.query('INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, \'manager\', \'active\')', [crypto.randomUUID(), scope.tenantId, scope.userId]);
+  await database.query('INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, \'manager\', \'active\')', [crypto.randomUUID(), scope.tenantId, scope.companyId, scope.userId]);
+}
+
+async function seedEmployee(
+  database: Pool,
+  scope: typeof employeeA,
+  name: string,
+): Promise<void> {
+  await database.query('INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, \'active\')', [scope.userId, `${scope.userId}@example.com`, name]);
+  await database.query('INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, \'operator\', \'active\')', [crypto.randomUUID(), scope.tenantId, scope.userId]);
+  await database.query('INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, \'operator\', \'active\')', [crypto.randomUUID(), scope.tenantId, scope.companyId, scope.userId]);
+}
+
+async function cleanupIdentityFixtures(database: Pool): Promise<void> {
+  const tenantIds = [scopeA.tenantId, scopeB.tenantId];
+  const userIds = [scopeA.userId, scopeB.userId, employeeA.userId, employeeB.userId];
+  await database.query('DELETE FROM company_memberships WHERE tenant_id = ANY($1::text[]) OR user_id = ANY($2::text[])', [tenantIds, userIds]);
+  await database.query('DELETE FROM tenant_memberships WHERE tenant_id = ANY($1::text[]) OR user_id = ANY($2::text[])', [tenantIds, userIds]);
+  await database.query('DELETE FROM companies WHERE tenant_id = ANY($1::text[])', [tenantIds]);
+  await database.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [userIds]);
+  await database.query('DELETE FROM tenants WHERE id::text = ANY($1::text[])', [tenantIds]);
+}
+
+async function token(scope: typeof scopeA | typeof employeeA, role = 'manager'): Promise<string> {
+  const now = Math.floor(Date.now() / 1_000);
+  return new SignJWT({
+    tenantId: scope.tenantId,
+    role,
+    allowedRoles: [role],
+    allowedCompanyIds: [{ tenantId: scope.tenantId, companyId: scope.companyId }],
+  } satisfies JwtClaimsPayload)
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer('dz23-auth-test')
+    .setAudience('dz23-api-test')
+    .setSubject(scope.userId)
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3_600)
+    .sign(new TextEncoder().encode(jwtSecret));
+}

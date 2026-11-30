@@ -1,0 +1,396 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
+import { AgentExecutionError } from './agent-execution.errors.js';
+import { approvalClassFor } from './agent-tool.types.js';
+
+import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
+import type { AgentExecutionRepository } from './agent-execution.types.js';
+import type { AgentToolRegistry } from './agent-tool.registry.js';
+import type {
+  AgentToolAuditEvent,
+  AgentToolLimits,
+  AgentToolOperation,
+  AgentToolOperationStatus,
+  AgentToolRepository,
+  AgentToolScope,
+} from './agent-tool.types.js';
+
+const approvalTtlMs = 30 * 60 * 1_000;
+const defaultTenantLimits: AgentToolLimits = { tenantId: '', companyId: '', executionsPerHour: 100, costUnitsPerHour: 100, concurrentTools: 5 };
+const defaultAgentLimits: AgentToolLimits = { ...defaultTenantLimits, executionsPerHour: 30, costUnitsPerHour: 30, concurrentTools: 2 };
+
+export type RequestAgentToolInput = AgentToolScope & {
+  agentId: string; toolName: string; payload: unknown; actorId: string; requestId: string; idempotencyKey: string;
+};
+
+/** Log mínimo usado pelo serviço; só recebe campos não sensíveis (ids e códigos). */
+export type AgentToolLogger = { warn(fields: Record<string, unknown>, message: string): void };
+const silentLogger: AgentToolLogger = { warn: () => undefined };
+
+export class AgentToolService {
+  private readonly crypto: IntegrationCredentialCrypto;
+  private readonly running = new Map<string, AbortController>();
+
+  constructor(
+    private readonly repository: AgentToolRepository,
+    private readonly agents: AgentExecutionRepository,
+    private readonly registry: AgentToolRegistry,
+    encryptionSecret: string,
+    private readonly now: () => Date = () => new Date(),
+    private readonly logger: AgentToolLogger = silentLogger,
+  ) {
+    this.crypto = new IntegrationCredentialCrypto({ secret: encryptionSecret, keyId: 'agent-tool-payload-v1' });
+  }
+
+  listRegistry() { return this.registry.list(); }
+  requiredPermission(toolName: string): string { return this.registry.get(toolName).requiredPermission; }
+  async limits(scope: AgentToolScope, agentId: string) { return this.repository.getLimits(scope, agentId); }
+
+  async listForAgent(scope: AgentToolScope, agentId: string) {
+    return Promise.all(this.registry.list().map(async (definition) => ({ ...definition, enabled: Boolean((await this.repository.findGrant(scope, agentId, definition.name))?.enabled) })));
+  }
+
+  async request(input: RequestAgentToolInput): Promise<AgentToolOperation> {
+    this.validateIdempotencyKey(input.idempotencyKey);
+    const existing = await this.repository.findByIdempotencyKey(input, input.idempotencyKey);
+    if (existing) return this.publicOperation(existing);
+    const definition = this.registry.get(input.toolName);
+    const payload = definition.inputSchema.parse(input.payload);
+    const contentHash = digest(canonical(payload));
+    try {
+      await this.assertEnabled(input);
+      await this.assertCapacity(input);
+    } catch (error) {
+      const code = error instanceof AgentExecutionError ? error.code : 'AGENT_TOOL_DENIED';
+      await this.repository.recordAudit(audit(input, undefined, 'tool.denied', 'rejected', contentHash, code));
+      throw error;
+    }
+    const now = this.now();
+    const approvalClass = approvalClassFor(definition);
+    const operationId = randomUUID();
+    const operation: AgentToolOperation = {
+      tenantId: input.tenantId,
+      companyId: input.companyId,
+      agentId: input.agentId,
+      toolName: input.toolName,
+      requestId: input.requestId,
+      idempotencyKey: input.idempotencyKey,
+      id: operationId,
+      requestedBy: input.actorId,
+      approvalClass,
+      status: approvalClass === 'human_required' ? 'pending_approval' : 'approved',
+      explanation: definition.explain(payload),
+      payloadHash: contentHash,
+      payloadEnvelope: this.encryptPayload({ ...input, id: operationId }, payload),
+      costUnits: 1,
+      createdAt: now,
+      ...(approvalClass === 'human_required' ? { expiresAt: new Date(now.getTime() + approvalTtlMs) } : {}),
+    };
+    const persisted = await this.repository.createOperation(operation, audit(input, operation.id, 'tool.requested', 'success', operation.payloadHash));
+    if (persisted.id !== operation.id || persisted.status !== operation.status) return this.publicOperation(persisted);
+    if (approvalClass === 'human_required') return this.publicOperation(operation);
+    return this.run(operation, input.actorId, input.requestId, 'approved');
+  }
+
+  async approve(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+    const operation = await this.requiredOperation(scope, operationId);
+    if (operation.status === 'completed') return this.publicOperation(operation);
+    if (operation.status !== 'pending_approval') throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
+    if (!operation.expiresAt || operation.expiresAt <= this.now()) {
+      const expired = { ...operation, status: 'expired' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
+      // F0-D8e: expirar também é condicional; se outra instância mudou o estado, ela venceu.
+      if (!await this.repository.updateOperation(expired, audit({ ...scope, agentId: operation.agentId, actorId, requestId }, operation.id, 'tool.expired', 'rejected', operation.payloadHash, expired.errorCode), 'pending_approval')) {
+        throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
+      }
+      throw conflict(expired.errorCode, 'A aprovação expirou; solicite a ação novamente.');
+    }
+    await this.assertEnabled(operation);
+    await this.assertCapacity(operation);
+    const approved = { ...operation, status: 'approved' as const, approvedBy: actorId, approvedAt: this.now() };
+    // F0-D8d: aprovação condicional. Duas aprovações simultâneas da mesma operação (duplo clique,
+    // duas abas) executavam o efeito externo duas vezes; agora só a primeira passa.
+    if (!await this.repository.updateOperation(approved, audit({ ...scope, agentId: operation.agentId, actorId, requestId }, operation.id, 'tool.approved', 'success', operation.payloadHash), 'pending_approval')) {
+      throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
+    }
+    return this.run(approved, actorId, requestId, 'approved');
+  }
+
+  async cancel(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+    const operation = await this.requiredOperation(scope, operationId);
+    if (!['pending_approval', 'approved', 'running', 'failed'].includes(operation.status)) return this.publicOperation(operation);
+    const cancelled = { ...operation, status: 'cancelled' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_CANCELLED' };
+    // F0-D8e: cancelar só vale a partir do estado lido. Um cancelamento atrasado não sobrescreve
+    // um completed gravado por outra instância; um segundo cancelamento devolve o estado atual.
+    if (!await this.repository.updateOperation(cancelled, audit({ ...scope, agentId: operation.agentId, actorId, requestId }, operation.id, 'tool.cancelled', 'success', operation.payloadHash), operation.status)) {
+      const current = await this.requiredOperation(scope, operationId);
+      if (current.status === 'cancelled') return this.publicOperation(current);
+      throw stateChanged(current.status);
+    }
+    // F0-D8f: só aborta a execução local depois de o cancelamento vencer a gravação condicional;
+    // se perdesse, a ferramenta seria interrompida sem que o estado gravado fosse cancelled.
+    for (const [key, controller] of this.running) {
+      if (key.endsWith(`:${operation.id}`)) controller.abort('cancelled');
+    }
+    return this.publicOperation(cancelled);
+  }
+
+  async resume(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+    const operation = await this.requiredOperation(scope, operationId);
+    if (operation.status !== 'failed') throw conflict('AGENT_TOOL_NOT_RESUMABLE', 'Somente uma execução com falha pode ser retomada.');
+    const definition = this.registry.get(operation.toolName);
+    if (approvalClassFor(definition) !== 'direct') {
+      throw conflict('AGENT_TOOL_NOT_RESUMABLE', 'Ações externas ou irreversíveis com resultado incerto não podem ser retomadas. Solicite uma nova ação e uma nova aprovação.');
+    }
+    await this.assertEnabled(operation);
+    await this.assertCapacity(operation);
+    const { errorCode: _errorCode, completedAt: _completedAt, ...resumable } = operation;
+    return this.run({ ...resumable, status: 'approved' }, actorId, requestId, 'failed');
+  }
+
+  async list(scope: AgentToolScope, status?: AgentToolOperationStatus): Promise<AgentToolOperation[]> {
+    const operations = await this.repository.listOperations(scope);
+    const current = this.now();
+    const normalized = await Promise.all(operations.map(async (operation) => {
+      if (operation.status !== 'pending_approval' || !operation.expiresAt || operation.expiresAt > current) return operation;
+      const expired = { ...operation, status: 'expired' as const, completedAt: current, errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
+      if (await this.repository.updateOperation(expired, audit({ ...operation, actorId: 'system', requestId: `approval-expiry:${operation.id}` }, operation.id, 'tool.expired', 'rejected', operation.payloadHash, expired.errorCode, current), 'pending_approval')) return expired;
+      // Outra instância aprovou/cancelou no meio: mostra o estado real, não o expirado.
+      return await this.repository.findOperation(operation, operation.id) ?? operation;
+    }));
+    return normalized.filter((operation) => !status || operation.status === status).map((operation) => this.publicOperation(operation));
+  }
+
+  async setGrant(input: AgentToolScope & { agentId: string; toolName: string; enabled: boolean; actorId: string; requestId: string }): Promise<void> {
+    this.registry.get(input.toolName);
+    const agent = await this.agents.findAgent(input, input.agentId);
+    if (!agent) throw new AgentExecutionError('AGENT_NOT_FOUND', 'Agent was not found in this company.', 404);
+    const now = this.now();
+    await this.repository.saveGrant({ ...input, id: randomUUID(), grantedBy: input.actorId, grantedAt: now, ...(!input.enabled ? { revokedBy: input.actorId, revokedAt: now } : {}) }, audit(input, undefined, input.enabled ? 'tool.enabled' : 'tool.disabled', 'success'));
+  }
+
+  async setLimits(input: AgentToolLimits & { actorId: string; requestId: string }): Promise<void> {
+    await this.repository.saveLimits(input, audit({ ...input, agentId: input.agentId ?? '', actorId: input.actorId, requestId: input.requestId }, undefined, 'limits.updated', 'success'));
+  }
+
+  async setKillSwitch(input: AgentToolScope & { disabled: boolean; reason: string; actorId: string; requestId: string }): Promise<void> {
+    const state = { ...input, changedBy: input.actorId, changedAt: this.now() };
+    await this.repository.saveKillSwitch(state, audit({ ...input, agentId: '', actorId: input.actorId, requestId: input.requestId }, undefined, input.disabled ? 'kill_switch.enabled' : 'kill_switch.disabled', 'success'));
+    if (input.disabled) {
+      for (const [key, controller] of this.running) {
+        if (key.startsWith(`${input.tenantId}:${input.companyId}:`)) controller.abort('kill-switch');
+      }
+    }
+  }
+
+  /** `persistedStatus`: estado gravado agora; a passagem para `running` só acontece a partir dele. */
+  private async run(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus): Promise<AgentToolOperation> {
+    await this.assertEnabled(operation);
+    const definition = this.registry.get(operation.toolName);
+    if (approvalClassFor(definition) === 'human_required' && !operation.approvedBy) {
+      throw new AgentExecutionError('AGENT_TOOL_APPROVAL_REQUIRED', 'A ação exige aprovação humana.', 409);
+    }
+    const payload = definition.inputSchema.parse(this.decryptPayload(operation));
+    const controller = new AbortController();
+    const runningKey = `${operation.tenantId}:${operation.companyId}:${operation.id}`;
+    this.running.set(runningKey, controller);
+    let pollingKillSwitch = false;
+    // Every 250ms, not every 100ms: this is a safety poll, not a hot path, and
+    // it ran ten times a second against the database for the whole duration of
+    // every tool call.
+    const killSwitchPoll = setInterval(() => {
+      if (pollingKillSwitch || controller.signal.aborted) return;
+      pollingKillSwitch = true;
+      // F0-D8e: o cancelamento pode ter sido gravado por OUTRA instância (o AbortController
+      // local só existe aqui); o poll também observa o estado da operação.
+      // F0-D8f: allSettled — a falha de uma leitura não esconde a outra (antes, um erro ao ler o
+      // kill switch descartava também o cancelamento gravado por outra instância). Nenhuma das
+      // duas pode virar unhandledRejection: o handler do processo derrubaria a API inteira.
+      void Promise.allSettled([this.repository.getKillSwitch(operation), this.repository.findOperation(operation, operation.id)])
+        .then(([state, current]) => {
+          if (state.status === 'rejected') this.logPollFailure(operation, 'killSwitch', state.reason);
+          if (current.status === 'rejected') this.logPollFailure(operation, 'operation', current.reason);
+          if (state.status === 'fulfilled' && state.value?.disabled) controller.abort('kill-switch');
+          else if (current.status === 'fulfilled' && current.value?.status === 'cancelled') controller.abort('cancelled');
+        })
+        // F0-B7: um erro no próprio tratamento acima (não nas leituras) também vai para o log;
+        // sem este catch ele viraria unhandledRejection e derrubaria a API.
+        .catch((error: unknown) => this.logPollFailure(operation, 'poll', error))
+        .finally(() => { pollingKillSwitch = false; });
+    }, 250);
+    killSwitchPoll.unref();
+    const { errorCode: _errorCode, ...operationWithoutError } = operation;
+    const running: AgentToolOperation = { ...operationWithoutError, status: 'running', startedAt: this.now() };
+    // F0-D8d: começar é condicional; quem perder a corrida não executa o efeito.
+    if (!await this.repository.updateOperation(running, audit({ ...operation, actorId, requestId }, operation.id, 'tool.started', 'success', operation.payloadHash), persistedStatus)) {
+      clearInterval(killSwitchPoll);
+      this.running.delete(runningKey);
+      throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação já foi iniciada por outra chamada.');
+    }
+    try {
+      const rawOutput = await definition.execute({ ...operation, actorId, requestId, executionId: operation.id, signal: controller.signal }, payload);
+      // A partir daqui o efeito da ferramenta já ocorreu; este é o hash do resultado.
+      const parsed = definition.outputSchema.safeParse(rawOutput);
+      const effectHash = effectDigest(parsed.success ? parsed.data : rawOutput);
+      // F0-B7: em todo caminho em que o efeito ocorreu mas o resultado não será registrado
+      // (cancelamento, kill switch — juntos ou sozinhos — ou resultado fora do contrato), fica o
+      // evento tool.effect_after_cancel com o hash, para a auditoria não concluir que nada ocorreu.
+      if (!parsed.success) {
+        await this.recordEffectAfterCancel(operation, actorId, requestId, effectHash);
+        throw parsed.error;
+      }
+      const output = parsed.data;
+      if (controller.signal.aborted && controller.signal.reason === 'cancelled') {
+        await this.recordEffectAfterCancel(operation, actorId, requestId, effectHash);
+        throw new AgentExecutionError('AGENT_TOOL_CANCELLED', 'A ação foi cancelada durante a execução; o resultado não foi registrado.', 409);
+      }
+      if (controller.signal.aborted || (await this.repository.getKillSwitch(operation))?.disabled) {
+        await this.recordEffectAfterCancel(operation, actorId, requestId, effectHash);
+        throw new AgentExecutionError('AGENT_TOOL_KILL_SWITCH_ACTIVE', 'A execução foi interrompida pelo kill switch.', 409);
+      }
+      const completed = { ...running, status: 'completed' as const, outputHash: effectHash, outputEnvelope: this.encryptPayload(operation, output), completedAt: this.now() };
+      // F0-D8e: completed só a partir de running. Se outra instância cancelou no meio, o
+      // cancelamento vence e quem executou recebe 409 com o estado atual.
+      if (!await this.repository.updateOperation(completed, audit({ ...operation, actorId, requestId }, operation.id, 'tool.completed', 'success', completed.outputHash), 'running')) {
+        const winner = await this.winnerError(operation);
+        // F0-D8f: o estado final continua cancelled, mas o efeito externo já aconteceu; fica
+        // registrado (hash do resultado) para quem auditar não concluir que nada foi enviado.
+        if (winner.code === 'AGENT_TOOL_CANCELLED') await this.recordEffectAfterCancel(operation, actorId, requestId, effectHash);
+        throw new LostTransition(winner);
+      }
+      return this.publicOperation(completed);
+    } catch (error) {
+      if (error instanceof LostTransition) throw error.winner;
+      const code = error instanceof AgentExecutionError
+        ? error.code
+        : controller.signal.aborted
+          ? controller.signal.reason === 'kill-switch' ? 'AGENT_TOOL_KILL_SWITCH_ACTIVE' : 'AGENT_TOOL_CANCELLED'
+          : 'AGENT_TOOL_EXECUTION_FAILED';
+      const cancelled = code === 'AGENT_TOOL_CANCELLED';
+      const failed = { ...running, status: cancelled ? 'cancelled' as const : 'failed' as const, errorCode: code, completedAt: this.now() };
+      // F0-D8e: failed/cancelled também só a partir de running; o estado gravado por outra
+      // instância (ex.: cancelled) vence e define a resposta.
+      if (!await this.repository.updateOperation(failed, audit({ ...operation, actorId, requestId }, operation.id, cancelled ? 'tool.cancelled' : 'tool.failed', cancelled ? 'success' : 'failed', operation.payloadHash, code, this.now()), 'running')) {
+        throw await this.winnerError(operation);
+      }
+      if (cancelled && !(error instanceof AgentExecutionError)) throw new AgentExecutionError(code, 'A ação foi cancelada durante a execução.', 409);
+      throw error instanceof AgentExecutionError ? error : new AgentExecutionError(code, 'A ferramenta não concluiu a execução.', 502);
+    } finally {
+      clearInterval(killSwitchPoll);
+      this.running.delete(runningKey);
+    }
+  }
+
+  /**
+   * F0-D8f: evento de auditoria "efeito ocorrido após cancelamento". Não muda o estado (que segue
+   * cancelled); só grava o hash do resultado. Falha ao gravar vai para o log e não troca o erro
+   * devolvido a quem executou.
+   */
+  private async recordEffectAfterCancel(operation: AgentToolOperation, actorId: string, requestId: string, outputHash: string): Promise<void> {
+    try {
+      await this.repository.recordAudit(audit({ ...operation, actorId, requestId }, operation.id, 'tool.effect_after_cancel', 'success', outputHash, 'AGENT_TOOL_EFFECT_AFTER_CANCEL', this.now()));
+    } catch (error) {
+      this.logger.warn({ operationId: operation.id, toolName: operation.toolName, outputHash, errorName: errorName(error) }, 'agent tool: falha ao auditar efeito ocorrido após cancelamento');
+    }
+  }
+
+  private logPollFailure(operation: AgentToolOperation, read: 'killSwitch' | 'operation' | 'poll', reason: unknown): void {
+    this.logger.warn({ operationId: operation.id, toolName: operation.toolName, read, errorName: errorName(reason) }, 'agent tool: poll de cancelamento/kill switch não conseguiu ler o estado');
+  }
+
+  /** Erro 409 para quem perdeu a transição final, com o estado que venceu. */
+  private async winnerError(operation: AgentToolOperation): Promise<AgentExecutionError> {
+    const current = await this.repository.findOperation(operation, operation.id);
+    return current?.status === 'cancelled'
+      ? new AgentExecutionError('AGENT_TOOL_CANCELLED', 'A ação foi cancelada durante a execução; o resultado não foi registrado.', 409)
+      : stateChanged(current?.status);
+  }
+
+  private async assertEnabled(input: AgentToolScope & { agentId: string; toolName?: string }): Promise<void> {
+    if ((await this.repository.getKillSwitch(input))?.disabled) throw new AgentExecutionError('AGENT_TOOL_KILL_SWITCH_ACTIVE', 'As ferramentas desta empresa estão desligadas.', 409);
+    if (input.toolName) {
+      const grant = await this.repository.findGrant(input, input.agentId, input.toolName);
+      if (!grant?.enabled) throw new AgentExecutionError('AGENT_TOOL_NOT_ENABLED', 'A ferramenta não está habilitada para este agente.', 403);
+    }
+  }
+
+  private async assertCapacity(input: AgentToolScope & { agentId: string }): Promise<void> {
+    const configured = await this.repository.getLimits(input, input.agentId);
+    const tenant = configured.tenant ?? { ...defaultTenantLimits, ...input };
+    const agent = configured.agent ?? { ...defaultAgentLimits, ...input, agentId: input.agentId };
+    const usage = await this.repository.usageSince(input, input.agentId, new Date(this.now().getTime() - 3_600_000));
+    if (usage.tenantExecutions >= tenant.executionsPerHour || usage.tenantCost >= tenant.costUnitsPerHour || usage.runningTenant >= tenant.concurrentTools
+      || usage.agentExecutions >= agent.executionsPerHour || usage.agentCost >= agent.costUnitsPerHour || usage.runningAgent >= agent.concurrentTools) {
+      throw new AgentExecutionError('AGENT_TOOL_LIMIT_EXCEEDED', 'O limite operacional da ferramenta foi atingido.', 429);
+    }
+  }
+
+  private async requiredOperation(scope: AgentToolScope, id: string): Promise<AgentToolOperation> {
+    const operation = await this.repository.findOperation(scope, id);
+    if (!operation) throw new AgentExecutionError('AGENT_TOOL_OPERATION_NOT_FOUND', 'Execução não encontrada nesta empresa.', 404);
+    return operation;
+  }
+
+  private encryptPayload(scope: AgentToolScope & { id?: string }, value: unknown): EncryptedCredentialEnvelope {
+    return this.crypto.encrypt(canonical(value), { ...scope, providerId: 'agent-tools', connectionId: `agent-tool:${scope.id ?? 'new'}` });
+  }
+
+  private decryptPayload(operation: AgentToolOperation): unknown {
+    return JSON.parse(this.crypto.decrypt(operation.payloadEnvelope as EncryptedCredentialEnvelope, { tenantId: operation.tenantId, companyId: operation.companyId, providerId: 'agent-tools', connectionId: `agent-tool:${operation.id}` }));
+  }
+
+  private publicOperation(operation: AgentToolOperation): AgentToolOperation {
+    const { outputEnvelope: _outputEnvelope, ...safe } = operation;
+    const definition = this.registry.get(operation.toolName);
+    return {
+      ...safe,
+      toolTitle: definition.title,
+      riskLevel: definition.riskLevel ?? (definition.externalEffect ? 'high' : definition.reversible ? 'low' : 'medium'),
+      impact: definition.impact ?? definition.description,
+      reversible: definition.reversible,
+      externalEffect: definition.externalEffect,
+      payloadEnvelope: {},
+      ...(operation.outputEnvelope ? { outputEnvelope: {} } : {}),
+    };
+  }
+
+  private validateIdempotencyKey(value: string): void {
+    if (!/^[A-Za-z0-9:_-]{8,128}$/u.test(value)) throw new AgentExecutionError('AGENT_TOOL_IDEMPOTENCY_KEY_INVALID', 'A chave de idempotência é inválida.', 400);
+  }
+}
+
+function audit(input: AgentToolScope & { agentId: string; actorId: string; requestId: string }, operationId: string | undefined, action: string, outcome: AgentToolAuditEvent['outcome'], contentHash?: string, errorCode?: string, occurredAt = new Date()): AgentToolAuditEvent {
+  return { id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, ...(operationId ? { operationId } : {}), ...(input.agentId ? { agentId: input.agentId } : {}), actorId: input.actorId, requestId: input.requestId, action, outcome, ...(contentHash ? { contentHash } : {}), ...(errorCode ? { errorCode } : {}), occurredAt };
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+/** Só o nome da classe do erro: a mensagem pode carregar dados de conexão ou do provedor. */
+function errorName(error: unknown): string { return error instanceof Error ? error.name : typeof error; }
+function digest(value: string): string { return createHash('sha256').update(value).digest('hex'); }
+
+/** F0-B7: hash do resultado da ferramenta, inclusive fora do contrato (sem lançar). */
+function effectDigest(value: unknown): string {
+  try {
+    return digest(canonical(value));
+  } catch {
+    return digest(String(value));
+  }
+}
+function conflict(code: string, message: string): AgentExecutionError { return new AgentExecutionError(code, message, 409); }
+function stateChanged(status: string | undefined): AgentExecutionError {
+  return conflict('AGENT_TOOL_STATE_CHANGED', `A ação mudou de estado em outra sessão (${status ?? 'desconhecido'}); atualize a tela.`);
+}
+/** Marca interna: a transição final já foi perdida; o catch de run não deve regravar o estado. */
+class LostTransition extends Error {
+  constructor(readonly winner: AgentExecutionError) { super(winner.message); }
+}

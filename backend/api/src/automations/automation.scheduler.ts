@@ -1,0 +1,160 @@
+import type { AutomationScope, AutomationEventResult } from './automation.types.js';
+import type { AutomationService } from './automation.service.js';
+import type { WorkspaceRecordData, WorkspaceRecordListResult, WorkspaceRecordResource } from '../workspace-records/index.js';
+import type { SchedulerLeaseCoordinator, SchedulerLeaseExecution } from '../scheduling/index.js';
+
+type SchedulerRecords = {
+  listAutomationScopes(): Promise<AutomationScope[]>;
+  list(input: AutomationScope & { resource: WorkspaceRecordResource; page: number; pageSize: number }): Promise<WorkspaceRecordListResult>;
+};
+
+type SchedulerLogger = {
+  error(context: Record<string, unknown>, message: string): void;
+};
+
+export type AutomationSchedulerSummary = {
+  scopes: number;
+  candidates: number;
+  successfulRuns: number;
+  failedRuns: number;
+  duplicates: number;
+};
+
+const eventResources = {
+  'lead.follow_up_due': 'deals',
+  'receivable.overdue': 'finance',
+  'appointment.confirmation_due': 'calendar',
+  'contract.renewal_due': 'contracts',
+} as const satisfies Record<string, WorkspaceRecordResource>;
+
+export class AutomationScheduler {
+  private timer: NodeJS.Timeout | undefined;
+  private bootstrapTimer: NodeJS.Timeout | undefined;
+  private running = false;
+
+  constructor(
+    private readonly records: SchedulerRecords,
+    private readonly automation: AutomationService,
+    private readonly logger: SchedulerLogger,
+    private readonly intervalMs = 15 * 60_000,
+    private readonly leases?: SchedulerLeaseCoordinator,
+  ) {}
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.safeRun(), this.intervalMs);
+    this.timer.unref();
+    this.bootstrapTimer = setTimeout(() => void this.safeRun(), 10_000);
+    this.bootstrapTimer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    if (this.bootstrapTimer) clearTimeout(this.bootstrapTimer);
+    this.timer = undefined;
+    this.bootstrapTimer = undefined;
+  }
+
+  async runOnce(now = new Date(), lease?: SchedulerLeaseExecution): Promise<AutomationSchedulerSummary> {
+    const scopes = await this.records.listAutomationScopes();
+    const summary: AutomationSchedulerSummary = { scopes: scopes.length, candidates: 0, successfulRuns: 0, failedRuns: 0, duplicates: 0 };
+    for (const scope of scopes) {
+      await lease?.checkpoint();
+      const rules = (await this.automation.listRules(scope)).filter((rule) => rule.status === 'active' && rule.trigger.type === 'schedule' && rule.executor.kind === 'native_backend');
+      const events = [...new Set(rules.map((rule) => rule.trigger.event))];
+      for (const event of events) {
+        const resource = eventResources[event as keyof typeof eventResources];
+        if (!resource) continue;
+        const records = await this.listAll(scope, resource);
+        const candidates = records.filter((record) => scheduledCandidate(event, record, now));
+        summary.candidates += candidates.length;
+        for (const candidate of candidates) {
+          await lease?.checkpoint();
+          const entityId = stringValue(candidate.id);
+          if (!entityId) continue;
+          const result = await this.automation.executeEvent(scope, {
+            event,
+            idempotencyKey: `scheduler:${event}:${entityId}:${dateWindow(now)}`,
+            payload: { entityId },
+            actorId: 'automation-scheduler',
+          });
+          mergeResult(summary, result);
+        }
+      }
+    }
+    return summary;
+  }
+
+  async runScheduledOnce(now = new Date()): Promise<AutomationSchedulerSummary | undefined> {
+    if (!this.leases) throw new Error('AUTOMATION_SCHEDULER_LEASE_REQUIRED');
+    const result = await this.leases.run('automation-scheduler', async (lease) => this.runOnce(now, lease));
+    return result.acquired ? result.value : undefined;
+  }
+
+  private async listAll(scope: AutomationScope, resource: WorkspaceRecordResource): Promise<WorkspaceRecordData[]> {
+    const items: WorkspaceRecordData[] = [];
+    for (let page = 1; page <= 100; page += 1) {
+      const result = await this.records.list({ ...scope, resource, page, pageSize: 100 });
+      items.push(...result.items);
+      if (items.length >= result.total || result.items.length === 0) break;
+    }
+    return items;
+  }
+
+  private async safeRun(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await this.runScheduledOnce();
+    } catch (error) {
+      this.logger.error({ err: error }, 'automation scheduler sweep failed');
+    } finally {
+      this.running = false;
+    }
+  }
+}
+
+export function scheduledCandidate(event: string, record: WorkspaceRecordData, now: Date): boolean {
+  if (event === 'lead.follow_up_due') {
+    const stage = [record.columnId, record.columnTitle, record.stage, record.status].filter((value): value is string => typeof value === 'string').join(' ');
+    if (/(won|ganh|lost|perdid)/iu.test(stage)) return false;
+    const lastInteraction = dateValue(record.lastInteraction ?? record.updatedAt ?? record.createdAt);
+    return Boolean(lastInteraction && lastInteraction.getTime() <= now.getTime() - 48 * 60 * 60_000);
+  }
+  if (event === 'receivable.overdue') {
+    if (record.direction === 'pagar' || /paga|cancelada/iu.test(stringValue(record.status) ?? '')) return false;
+    const dueAt = dateValue(record.dueAt);
+    return Boolean(dueAt && dueAt.getTime() < now.getTime());
+  }
+  if (event === 'appointment.confirmation_due') {
+    if (stringValue(record.status) !== 'agendado') return false;
+    const startAt = dateValue(record.startAt);
+    return Boolean(startAt && startAt.getTime() >= now.getTime() && startAt.getTime() <= now.getTime() + 24 * 60 * 60_000);
+  }
+  if (event === 'contract.renewal_due') {
+    if (!/assinado|enviado/iu.test(stringValue(record.status) ?? '')) return false;
+    const endAt = dateValue(record.endDate);
+    return Boolean(endAt && endAt.getTime() >= now.getTime() && endAt.getTime() <= now.getTime() + 30 * 24 * 60 * 60_000);
+  }
+  return false;
+}
+
+function mergeResult(summary: AutomationSchedulerSummary, result: AutomationEventResult): void {
+  if (result.duplicate) summary.duplicates += 1;
+  summary.successfulRuns += result.successfulRuns;
+  summary.failedRuns += result.failedRuns;
+}
+
+function dateWindow(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+function dateValue(value: unknown): Date | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}

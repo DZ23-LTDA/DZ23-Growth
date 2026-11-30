@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  IntegrationProviderRegistry,
+  integrationProviderIds,
+} from "../api/src/integration-connections/index.js";
+
+// Escopo da v1 (F0-B5, D4/D10/D22): o registro de integrações tem exatamente
+// estes provedores. Qualquer provedor novo exige decisão de produto antes.
+const V1_INTEGRATION_PROVIDERS = [
+  "meta_whatsapp",
+  "evolution",
+  "focus_nfe",
+  "stripe",
+  "resend",
+  "smtp",
+  "google_workspace",
+  "deepseek",
+  "ollama_cloud",
+] as const;
+
+describe("escopo do registro de integrações (v1)", () => {
+  it("o registro tem exatamente os provedores da v1", () => {
+    const registry = new IntegrationProviderRegistry();
+    const ids = registry.list().map((item) => item.id);
+    expect([...ids].sort()).toEqual([...V1_INTEGRATION_PROVIDERS].sort());
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("a lista de ids aceitos pela API é a mesma do registro", () => {
+    expect([...integrationProviderIds].sort()).toEqual([...V1_INTEGRATION_PROVIDERS].sort());
+  });
+
+  it.each([
+    "telegram", "elevenlabs", "deepgram", "openai_speech", "slack", "notion", "hubspot",
+    "pipedrive", "shopify", "twilio", "woocommerce", "anthropic", "gemini", "groq", "openai",
+    "openrouter", "mistral", "xai", "cohere", "perplexity", "ollama", "hotmart", "kiwify",
+    "vtex", "monetizze", "serasa_experian", "imei_info", "api_placas",
+  ])("recusa o provedor removido %s", (providerId) => {
+    const registry = new IntegrationProviderRegistry();
+    expect(() => registry.get(providerId as never)).toThrowError(
+      expect.objectContaining({ code: "INTEGRATION_PROVIDER_UNSUPPORTED" }),
+    );
+  });
+});

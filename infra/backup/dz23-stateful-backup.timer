@@ -1,0 +1,11 @@
+[Unit]
+Description=Run DZ23 MinIO and Qdrant backup daily
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 America/Sao_Paulo
+Persistent=true
+RandomizedDelaySec=10m
+Unit=dz23-stateful-backup.service
+
+[Install]
+WantedBy=timers.target

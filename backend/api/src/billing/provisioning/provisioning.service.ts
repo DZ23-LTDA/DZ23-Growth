@@ -1,0 +1,567 @@
+import { createHash, randomBytes } from 'node:crypto';
+
+import { DefaultPasswordHashPolicy } from '../../auth/index.js';
+import { TRIAL_DAYS } from '../../../../shared/src/plan-matrix.js';
+import { BillingSubscriptionStripeIdConflictError } from '../repositories/billing.repository.js';
+import { initialSubscriptionStatus } from '../subscription-marker.js';
+
+import type { CredentialsService, PasswordHashPolicy, PasswordVerifier } from '../../auth/index.js';
+import type { BillingRepository } from '../repositories/index.js';
+import type { BillingSubscription, SubscriptionStatus } from '../billing.types.js';
+import type {
+  BillingOnboardingRecord,
+  BillingProvisioningRepository,
+  CompleteOnboardingInput,
+  CompleteOnboardingResult,
+  CompleteProfileOnboardingResult,
+  ProvisioningEmailSender,
+  ProvisioningRecordRef,
+  ProvisionTenantSubscriptionInput,
+  ProvisionTenantSubscriptionResult,
+  ProfileOnboardingStatus,
+  PublicCheckoutInput,
+  PublicCheckoutSessionInput,
+} from './provisioning.types.js';
+
+export type BillingProvisioningServiceOptions = {
+  repository: BillingProvisioningRepository;
+  billingRepository: BillingRepository;
+  credentials: CredentialsService;
+  passwordVerifier: PasswordVerifier;
+  emailSender: ProvisioningEmailSender;
+  appPublicUrl: string;
+  passwordPolicy?: PasswordHashPolicy;
+};
+
+export class BillingProvisioningService {
+  private readonly passwordPolicy: PasswordHashPolicy;
+
+  constructor(private readonly options: BillingProvisioningServiceOptions) {
+    this.passwordPolicy = options.passwordPolicy ?? new DefaultPasswordHashPolicy();
+  }
+
+  preparePublicCheckout(input: PublicCheckoutInput): PublicCheckoutSessionInput {
+    const ownerEmail = normalizeEmail(input.ownerEmail);
+    const ownerName = normalizeName(input.ownerName, 'Responsável');
+    const companyName = normalizeName(input.companyName, 'Workspace DZ23');
+    const checkoutSlug = createPublicCheckoutSlug(slugify(companyName));
+
+    return {
+      ...input,
+      ownerEmail,
+      ownerName,
+      companyName,
+      tenantSlug: checkoutSlug,
+      companySlug: checkoutSlug,
+      ...(input.phone ? { phone: input.phone.trim() } : {}),
+    };
+  }
+
+  async ensurePublicCheckoutAllowed(input: PublicCheckoutInput): Promise<void> {
+    await this.ensureOwnerEmailCanStartSelfServe(input.ownerEmail);
+  }
+
+  async provisionFromCheckout(input: ProvisionTenantSubscriptionInput): Promise<ProvisionTenantSubscriptionResult> {
+    return this.provisionSelfServeSubscription({
+      ...input,
+      source: input.source ?? 'stripe_checkout',
+    });
+  }
+
+  private async ensureOwnerEmailCanStartSelfServe(ownerEmailInput: string): Promise<void> {
+    const ownerEmail = normalizeEmail(ownerEmailInput);
+    const existingOnboarding = await this.options.repository.getOpenOnboardingByOwnerEmail(ownerEmail);
+    if (existingOnboarding) {
+      throw new BillingProvisioningError(
+        'BILLING_ONBOARDING_EMAIL_PENDING',
+        'Billing onboarding email already has a pending self-service onboarding.',
+        409,
+      );
+    }
+    const existingUser = await this.options.repository.findUserByEmail(ownerEmail);
+    if (!existingUser) {
+      return;
+    }
+
+    if (existingUser.status === 'pending') {
+      throw new BillingProvisioningError(
+        'BILLING_ONBOARDING_EMAIL_PENDING',
+        'Billing onboarding email already has a pending self-service onboarding.',
+        409,
+      );
+    }
+
+    throw new BillingProvisioningError(
+      'BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED',
+      'Billing onboarding email is already registered.',
+      409,
+    );
+  }
+
+  private async assertOwnerEmailCanProvision(
+    input: SelfServeProvisioningInput,
+    repository: BillingProvisioningRepository,
+    existing: BillingOnboardingRecord | undefined,
+  ): Promise<ProvisioningRecordRef | undefined> {
+    const ownerOnboarding = await repository.getOpenOnboardingByOwnerEmail(input.ownerEmail);
+    if (ownerOnboarding && ownerOnboarding.checkoutSessionId !== input.checkoutSessionId) {
+      throw new BillingProvisioningError(
+        'BILLING_ONBOARDING_EMAIL_PENDING',
+        'Billing onboarding email already has a pending self-service onboarding.',
+        409,
+      );
+    }
+
+    const existingUser = await repository.findUserByEmail(input.ownerEmail);
+    if (!existingUser) {
+      return undefined;
+    }
+
+    if (existingUser.status !== 'pending') {
+      throw new BillingProvisioningError(
+        'BILLING_ONBOARDING_EMAIL_ALREADY_REGISTERED',
+        'Billing onboarding email is already registered.',
+        409,
+      );
+    }
+
+    if (!existing && !ownerOnboarding) {
+      throw new BillingProvisioningError(
+        'BILLING_ONBOARDING_EMAIL_PENDING',
+        'Billing onboarding email already has a pending self-service onboarding.',
+        409,
+      );
+    }
+
+    return existingUser;
+  }
+
+  /**
+   * F0-D6h (auditoria da D6g): o id Stripe já é de uma assinatura de outra empresa → 409 ANTES
+   * de criar qualquer coisa (onboarding, tenant, empresa, usuário, customer). A gravação dos
+   * billing_customers não está na transação do provisionamento; lançar só lá adiante deixava
+   * órfãos. A checagem sob a trava do id Stripe (writeSubscription) continua para a corrida.
+   * Reentrega do mesmo checkout (a assinatura já é da empresa destes slugs) segue normal.
+   */
+  private async assertStripeSubscriptionNotTaken(
+    input: SelfServeProvisioningInput,
+    repository: BillingProvisioningRepository,
+  ): Promise<void> {
+    if (!input.stripeSubscriptionId) return;
+    const taken = await this.options.billingRepository.getSubscriptionByStripeId(input.stripeSubscriptionId);
+    if (!taken) return;
+    const tenant = await repository.findTenantBySlug(input.tenantSlug);
+    const company = tenant ? await repository.findCompanyBySlug(tenant.id, input.companySlug) : undefined;
+    if (!tenant || !company || taken.tenantId !== tenant.id || taken.companyId !== company.id) {
+      throw new BillingSubscriptionStripeIdConflictError();
+    }
+  }
+
+  private async provisionSelfServeSubscription(input: SelfServeProvisioningInput): Promise<ProvisionTenantSubscriptionResult> {
+    const normalizedInput = normalizeProvisioningInput(input);
+    return this.options.repository.withProvisioningLock({
+      ownerEmail: normalizedInput.ownerEmail,
+      checkoutSessionId: normalizedInput.checkoutSessionId,
+    }, (repository) => this.provisionSelfServeSubscriptionLocked(normalizedInput, repository));
+  }
+
+  private async provisionSelfServeSubscriptionLocked(
+    input: SelfServeProvisioningInput,
+    repository: BillingProvisioningRepository,
+  ): Promise<ProvisionTenantSubscriptionResult> {
+    const existing = await repository.getOnboardingByCheckoutSession(input.checkoutSessionId);
+    if (existing?.tenantId && existing.companyId && existing.userId && existing.workspaceId) {
+      return {
+        tenantId: existing.tenantId,
+        companyId: existing.companyId,
+        userId: existing.userId,
+        workspaceId: existing.workspaceId,
+        status: existing.status,
+        emailStatus: emailStatus(existing.emailStatus),
+      };
+    }
+
+    await this.assertStripeSubscriptionNotTaken(input, repository);
+    const existingUser = await this.assertOwnerEmailCanProvision(input, repository, existing);
+    const reservationNow = new Date().toISOString();
+    const reservation = existing ?? await repository.saveOnboardingRequest({
+      id: crypto.randomUUID(),
+      checkoutSessionId: input.checkoutSessionId,
+      ...(input.stripeCustomerId ? { stripeCustomerId: input.stripeCustomerId } : {}),
+      ...(input.stripeSubscriptionId ? { stripeSubscriptionId: input.stripeSubscriptionId } : {}),
+      ownerEmail: input.ownerEmail,
+      ownerName: input.ownerName,
+      companyName: input.companyName,
+      tenantSlug: input.tenantSlug,
+      companySlug: input.companySlug,
+      planCode: input.planCode,
+      interval: input.interval,
+      status: 'pending',
+      metadata: consentMetadata(input),
+      createdAt: reservationNow,
+      updatedAt: reservationNow,
+    });
+
+    const tenant = await repository.findTenantBySlug(input.tenantSlug)
+      ?? await repository.createTenant({ slug: input.tenantSlug, name: input.companyName });
+    const company = await repository.findCompanyBySlug(tenant.id, input.companySlug)
+      ?? await repository.createCompany({ tenantId: tenant.id, slug: input.companySlug, name: input.companyName });
+    const user = existingUser
+      ?? await repository.createPendingUser({ email: input.ownerEmail, name: input.ownerName });
+
+    await repository.ensureTenantMembership({ tenantId: tenant.id, userId: user.id, role: 'tenant_owner' });
+    await repository.ensureCompanyMembership({
+      tenantId: tenant.id,
+      companyId: company.id,
+      userId: user.id,
+      role: 'company_owner',
+    });
+    const workspace = await repository.ensureWorkspace({
+      tenantId: tenant.id,
+      companyId: company.id,
+      slug: input.companySlug,
+      name: input.companyName,
+    });
+
+    const plan = await this.options.billingRepository.getPlanByCode(input.planCode);
+    if (!plan) {
+      throw new BillingProvisioningError('BILLING_PLAN_NOT_FOUND', 'Billing plan is not available.');
+    }
+
+    const customer = await this.options.billingRepository.saveCustomer({
+      id: crypto.randomUUID(),
+      tenantId: tenant.id,
+      companyId: company.id,
+      ...(input.stripeCustomerId ? { stripeCustomerId: input.stripeCustomerId } : {}),
+      email: input.ownerEmail,
+      name: input.ownerName,
+      status: 'active',
+      metadata: {},
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    // D19: o checkout público sempre abre o teste grátis (trial_period_days na
+    // Stripe). F0-D6c: status, fim do teste e período vêm da assinatura na
+    // Stripe; sem ela, nasce 'trialing' com TRIAL_DAYS e o webhook corrige.
+    // F0-D6d (Codex D6c): se a Stripe informou um status, ele vale como veio —
+    // cancelada, incompleta, em atraso ou não paga não vira teste grátis local.
+    // O prazo local de TRIAL_DAYS só entra quando a leitura falhou (sem status)
+    // ou quando a Stripe diz 'trialing' sem trial_end.
+    const subscriptionCreatedAt = new Date();
+    const stripe = input.stripeSubscription ?? {};
+    const billing = this.options.billingRepository;
+    // F0-D6f (MÉDIO, Codex/Qwen da D6e): a gravação da assinatura fica sob a trava do id
+    // Stripe — a mesma do webhook. Dentro dela: se a assinatura já existe (reentrega), fica a
+    // existente; se o deleted chegou antes (marcador), ela nasce encerrada, não em teste.
+    const writeSubscription = async (): Promise<BillingSubscription> => {
+      const existingSubscription = input.stripeSubscriptionId
+        ? await billing.getSubscriptionByStripeId(input.stripeSubscriptionId)
+        : undefined;
+      if (existingSubscription && existingSubscription.tenantId === tenant.id && existingSubscription.companyId === company.id) {
+        return existingSubscription;
+      }
+      // F0-D6g: o id Stripe já é de uma assinatura de outra empresa: erro próprio (409), não 503
+      // (a gravação bateria no índice único e a Stripe reenviaria por 3 dias à toa).
+      if (existingSubscription) throw new BillingSubscriptionStripeIdConflictError();
+      const marker = input.stripeSubscriptionId
+        ? await billing.getSubscriptionTombstone(input.stripeSubscriptionId)
+        : undefined;
+      // F0-D6f: encerrado antes (marcador) vence. F0-D6g: status que restringe o acesso no
+      // marcador vale se for mais recente que a leitura da Stripe (no empate, o mais restritivo).
+      const subscriptionStatus: SubscriptionStatus = initialSubscriptionStatus({
+        marker,
+        snapshotStatus: stripe.status,
+        snapshotReadAt: input.stripeSubscriptionReadAt,
+        fallback: 'trialing',
+      });
+      const trialEndsAt = stripe.trialEndsAt
+        ?? (subscriptionStatus === 'trialing' ? new Date(subscriptionCreatedAt.getTime() + TRIAL_DAYS * DAY_MS).toISOString() : undefined);
+      return billing.saveSubscription({
+        id: crypto.randomUUID(),
+        tenantId: tenant.id,
+        companyId: company.id,
+        billingCustomerId: customer.id,
+        planId: plan.id,
+        ...(input.stripeSubscriptionId ? { stripeSubscriptionId: input.stripeSubscriptionId } : {}),
+        status: subscriptionStatus,
+        interval: input.interval,
+        ...(trialEndsAt ? { trialEndsAt } : {}),
+        ...(stripe.currentPeriodStart ? { currentPeriodStart: stripe.currentPeriodStart } : {}),
+        ...(stripe.currentPeriodEnd ? { currentPeriodEnd: stripe.currentPeriodEnd } : {}),
+        ...(subscriptionStatus === 'canceled' ? { canceledAt: subscriptionCreatedAt.toISOString() } : {}),
+        // F0-D6g: evento mais antigo que o marcador não muda mais a assinatura.
+        ...(marker?.stripeEventCreatedAt ? { lastStripeEventAt: marker.stripeEventCreatedAt } : {}),
+        cancelAtPeriodEnd: false,
+        createdAt: subscriptionCreatedAt.toISOString(),
+        updatedAt: subscriptionCreatedAt.toISOString(),
+      });
+    };
+    const subscription = input.stripeSubscriptionId
+      ? await billing.withSubscriptionLock({ stripeSubscriptionId: input.stripeSubscriptionId }, writeSubscription)
+      : await writeSubscription();
+    // Auditoria DeepSeek (D6c O6): teste mais longo que o do plano (extensão no
+    // painel da Stripe) é aceito, mas fica registrado.
+    if (stripe.trialEndsAt && trialLongerThanPlan(stripe.trialEndsAt, subscriptionCreatedAt)) {
+      await this.options.billingRepository.recordBillingEvent({
+        id: crypto.randomUUID(),
+        tenantId: tenant.id,
+        companyId: company.id,
+        eventType: 'trial_longer_than_plan',
+        status: 'recorded',
+        reasonCode: 'STRIPE_TRIAL_LONGER_THAN_PLAN',
+        metadata: { trialEndsAt: stripe.trialEndsAt, trialDays: TRIAL_DAYS, ...(input.stripeSubscriptionId ? { stripeSubscriptionId: input.stripeSubscriptionId } : {}) },
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const setup = createSetupToken();
+    const setupUrl = `${this.options.appPublicUrl.replace(/\/$/u, '')}/onboarding/first-login?token=${encodeURIComponent(setup.token)}`;
+    const delivery = await this.options.emailSender.sendFirstAccess({
+      to: input.ownerEmail,
+      name: input.ownerName,
+      companyName: input.companyName,
+      setupUrl,
+    });
+    const now = new Date().toISOString();
+    // A failed send used to land on 'provisioned', which reads as success at a
+    // glance. The reason was never lost — email_status already recorded
+    // 'failed' — but the lifecycle status has to say it too, or a query for
+    // stuck onboardings does not surface a customer who paid and cannot log in.
+    const status = delivery.status === 'sent'
+      ? 'email_sent'
+      : delivery.status === 'skipped'
+        ? 'email_skipped'
+        : 'email_failed';
+
+    await repository.saveOnboardingRequest({
+      id: reservation.id,
+      checkoutSessionId: input.checkoutSessionId,
+      ...(input.stripeCustomerId ? { stripeCustomerId: input.stripeCustomerId } : {}),
+      ...(input.stripeSubscriptionId ? { stripeSubscriptionId: input.stripeSubscriptionId } : {}),
+      ownerEmail: input.ownerEmail,
+      ownerName: input.ownerName,
+      companyName: input.companyName,
+      tenantSlug: input.tenantSlug,
+      companySlug: input.companySlug,
+      planCode: input.planCode,
+      interval: input.interval,
+      status,
+      tenantId: tenant.id,
+      companyId: company.id,
+      userId: user.id,
+      workspaceId: workspace.id,
+      setupTokenHash: setup.hash,
+      setupTokenExpiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+      emailStatus: delivery.status,
+      ...(delivery.reasonCode ? { errorCode: delivery.reasonCode } : {}),
+      metadata: {
+        billingCustomerId: customer.id,
+        subscriptionId: subscription.id,
+        ...consentMetadata(input),
+      },
+      createdAt: reservation.createdAt,
+      updatedAt: now,
+    });
+
+    await this.options.billingRepository.recordBillingEvent({
+      id: crypto.randomUUID(),
+      tenantId: tenant.id,
+      companyId: company.id,
+      eventType: 'tenant_subscription_provisioned',
+      status: 'processed',
+      metadata: {
+        planCode: input.planCode,
+        interval: input.interval,
+        checkoutSessionId: input.checkoutSessionId,
+        ...consentMetadata(input),
+      },
+      createdAt: now,
+    });
+
+    return {
+      tenantId: tenant.id,
+      companyId: company.id,
+      userId: user.id,
+      workspaceId: workspace.id,
+      status,
+      emailStatus: delivery.status,
+    };
+  }
+
+  async completeOnboarding(input: CompleteOnboardingInput): Promise<CompleteOnboardingResult> {
+    const tokenHash = hashSetupToken(input.token);
+    const record = await this.options.repository.getOnboardingBySetupTokenHash(tokenHash);
+    if (!record?.userId || !record.tenantId || !record.companyId) {
+      throw new BillingProvisioningError('ONBOARDING_TOKEN_INVALID', 'Onboarding token is invalid.', 400);
+    }
+    if (record.setupTokenConsumedAt) {
+      throw new BillingProvisioningError('ONBOARDING_TOKEN_CONSUMED', 'Onboarding token was already used.', 400);
+    }
+    if (!record.setupTokenExpiresAt || new Date(record.setupTokenExpiresAt).getTime() < Date.now()) {
+      throw new BillingProvisioningError('ONBOARDING_TOKEN_EXPIRED', 'Onboarding token expired.', 400);
+    }
+
+    const policy = this.passwordPolicy.validate({
+      password: input.password,
+      email: record.ownerEmail,
+      userName: record.ownerName,
+    });
+    if (!policy.allowed) {
+      throw new BillingProvisioningError('ONBOARDING_PASSWORD_INVALID', policy.message, 400);
+    }
+    const passwordHash = await this.options.passwordVerifier.hashPassword(input.password);
+    await this.options.credentials.savePasswordHash({
+      userId: record.userId,
+      passwordHash,
+      passwordAlgorithm: 'argon2id',
+      passwordVersion: 1,
+      status: 'active',
+    });
+    await this.options.repository.activateUser(record.userId);
+    await this.options.repository.markOnboardingCompleted({
+      id: record.id,
+      tenantId: record.tenantId,
+      companyId: record.companyId,
+      consumedAt: new Date(),
+    });
+    await this.options.billingRepository.recordBillingEvent({
+      id: crypto.randomUUID(),
+      tenantId: record.tenantId,
+      companyId: record.companyId,
+      eventType: 'onboarding_completed',
+      status: 'processed',
+      metadata: { checkoutSessionId: record.checkoutSessionId },
+      createdAt: new Date().toISOString(),
+    });
+
+    return {
+      completed: true,
+      loginUrl: `${this.options.appPublicUrl.replace(/\/$/u, '')}/auth/login`,
+    };
+  }
+
+  async getProfileOnboardingStatus(input: {
+    tenantId: string;
+    companyId: string;
+  }): Promise<ProfileOnboardingStatus> {
+    const record = await this.options.repository.getLatestOnboardingByCompany(input);
+    if (!record) {
+      return { onboardingRequired: false, nextRoute: null, completedAt: null };
+    }
+    const completedAt = record.profileOnboardingCompletedAt ?? null;
+    return {
+      onboardingRequired: completedAt === null,
+      nextRoute: completedAt === null ? '/onboarding' : null,
+      completedAt,
+    };
+  }
+
+  async completeProfileOnboarding(input: {
+    tenantId: string;
+    companyId: string;
+    actorId: string;
+  }): Promise<CompleteProfileOnboardingResult> {
+    const record = await this.options.repository.getLatestOnboardingByCompany(input);
+    if (!record) {
+      throw new BillingProvisioningError(
+        'PROFILE_ONBOARDING_NOT_FOUND',
+        'Profile onboarding is not available for this company.',
+        404,
+      );
+    }
+    const completed = record.profileOnboardingCompletedAt
+      ? record
+      : await this.options.repository.markProfileOnboardingCompleted({
+          id: record.id,
+          tenantId: input.tenantId,
+          companyId: input.companyId,
+          actorId: input.actorId,
+          completedAt: new Date(),
+        });
+    return {
+      completed: true,
+      onboardingRequired: false,
+      nextRoute: null,
+      completedAt: completed.profileOnboardingCompletedAt ?? new Date().toISOString(),
+    };
+  }
+}
+
+type SelfServeProvisioningInput = Omit<ProvisionTenantSubscriptionInput, 'source'> & {
+  source: 'stripe_checkout';
+};
+
+function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function normalizeName(value: string, fallback: string): string {
+  return value.trim().replace(/\s+/gu, ' ') || fallback;
+}
+
+function normalizeProvisioningInput(input: SelfServeProvisioningInput): SelfServeProvisioningInput {
+  const normalized = {
+    ...input,
+    ownerEmail: normalizeEmail(input.ownerEmail),
+    ownerName: normalizeName(input.ownerName, 'Responsável'),
+    companyName: normalizeName(input.companyName, 'Workspace DZ23'),
+    tenantSlug: input.tenantSlug.trim(),
+    companySlug: input.companySlug.trim(),
+  };
+  return input.phone ? { ...normalized, phone: input.phone.trim() } : normalized;
+}
+
+function consentMetadata(input: SelfServeProvisioningInput): Record<string, string> {
+  return {
+    source: input.source,
+    termsAcceptedAt: input.termsAcceptedAt,
+    termsVersion: input.termsVersion,
+    privacyAcceptedAt: input.privacyAcceptedAt,
+    privacyVersion: input.privacyVersion,
+    ...(input.consentReceivedAt ? { consentReceivedAt: input.consentReceivedAt } : {}),
+  };
+}
+
+function slugify(value: string): string {
+  const base = value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-|-$/gu, '')
+    .slice(0, 48);
+  return base || `dz23-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+function createPublicCheckoutSlug(base: string): string {
+  const suffix = randomBytes(4).toString('hex');
+  const readableBase = base.replace(/-$/u, '').slice(0, 39).replace(/-$/u, '') || 'dz23';
+  return `${readableBase}-${suffix}`;
+}
+
+function createSetupToken(): { token: string; hash: string } {
+  const token = randomBytes(32).toString('base64url');
+  return { token, hash: hashSetupToken(token) };
+}
+
+function hashSetupToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function emailStatus(value: string | undefined): 'sent' | 'skipped' | 'failed' {
+  return value === 'sent' || value === 'skipped' || value === 'failed' ? value : 'skipped';
+}
+
+export class BillingProvisioningError extends Error {
+  constructor(readonly code: string, message: string, readonly statusCode = 500) {
+    super(message);
+    this.name = 'BillingProvisioningError';
+  }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Fim do teste além de TRIAL_DAYS (com 1 dia de folga para fuso e atraso do webhook). */
+export function trialLongerThanPlan(trialEndsAt: string, from: Date): boolean {
+  return new Date(trialEndsAt).getTime() - from.getTime() > (TRIAL_DAYS + 1) * DAY_MS;
+}

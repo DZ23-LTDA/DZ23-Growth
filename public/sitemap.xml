@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Só páginas que existem e são indexáveis.
+
+  /termos passou a existir de verdade: o texto vivia num diálogo da tela de
+  login, sem endereço próprio, enquanto o checkout pedia que o cliente o
+  aceitasse. Antes esta URL era anunciada aqui sem nenhuma rota atendê-la.
+
+  /pricing e /precos não entram porque redirecionam para a âncora /#precos:
+  os preços são uma seção da página inicial, não uma página própria.
+-->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://www.dz23.com.br/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://www.dz23.com.br/termos</loc>
+    <changefreq>yearly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://www.dz23.com.br/privacidade</loc>
+    <changefreq>yearly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://www.dz23.com.br/excluir-conta</loc>
+    <changefreq>yearly</changefreq>
+    <priority>0.3</priority>
+  </url>
+</urlset>

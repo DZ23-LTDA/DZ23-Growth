@@ -1,0 +1,11 @@
+[Unit]
+Description=Create a bounded DZ23 recovery unit daily
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 America/Sao_Paulo
+RandomizedDelaySec=10m
+Persistent=true
+Unit=dz23-coordinated-backup.service
+
+[Install]
+WantedBy=timers.target

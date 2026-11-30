@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/ai/sofia/channels/sofia-channel.normalizer.ts",
+      "primaryLocationLineHash": "ca161b82f63a15a5:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "SHA-256 is used as a deterministic payload deduplication digest; the input is not a password or authentication secret."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/auth/sessions/sessions.service.ts",
+      "primaryLocationLineHash": "3dd649de9c3fe1a1:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "SHA-256 indexes a server-generated high-entropy refresh token; user passwords are separately protected with Argon2id."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/security/rotation-verifier/rotation-verifier.runtime.ts",
+      "primaryLocationLineHash": "204de55c68c8f49a:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "SHA-256 creates a tamper-evident digest of an allowlisted verification receipt; provider credentials are neither stored nor recoverable from the receipt."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/security/rotation-verifier/rotation-verifier.runtime.ts",
+      "primaryLocationLineHash": "ef7f1c284a3891fe:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "HMAC-SHA256 pseudonymizes provider account identifiers for rotation evidence; it is not used to store or verify a user password."
+    },
+    {
+      "ruleId": "js/weak-cryptographic-algorithm",
+      "uri": "backend/api/src/ai/memory/qdrant/qdrant-http-client.adapter.ts",
+      "primaryLocationLineHash": "6b76927d04a982f5:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "broken or weak cryptographic algorithm",
+      "rationale": "SHA-1 is required by UUID v5 and only derives a stable Qdrant point identifier; changing the algorithm would orphan persisted points and it protects no secret or integrity boundary."
+    },
+    {
+      "ruleId": "js/user-controlled-bypass",
+      "uri": "backend/api/src/plugins/auth.ts",
+      "primaryLocationLineHash": "627fcf14a3f8755f:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "guards a sensitive",
+      "rationale": "The hook intentionally performs optional identity enrichment; protected handlers independently enforce requireAuthentication and requirePermission, with anonymous 401 contract tests."
+    }
+  ]
+}

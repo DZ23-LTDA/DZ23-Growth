@@ -1,0 +1,11 @@
+[Unit]
+Description=Run DZ23 PostgreSQL backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 America/Sao_Paulo
+Persistent=true
+RandomizedDelaySec=10m
+Unit=dz23-postgres-backup.service
+
+[Install]
+WantedBy=timers.target

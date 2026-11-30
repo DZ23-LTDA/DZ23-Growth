@@ -1,0 +1,199 @@
+import { z } from 'zod';
+
+import { createLlmProvider } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
+import { successResponse } from '../core/responses.js';
+import { DashboardInsightService, DashboardService } from '../dashboard/index.js';
+import { requireAuthentication, requirePermission } from '../security/index.js';
+import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+
+import { effectiveMembershipRole } from '../membership/context/effective-role.js';
+import type { ConfigService } from '../config/config.service.js';
+import type { FastifyInstance } from 'fastify';
+import type { MembershipContext, MembershipRole } from '../membership/index.js';
+import type { DashboardAccess, DashboardResource } from '../dashboard/index.js';
+import type { ActorRole } from '../security/index.js';
+
+const insightQuerySchema = z.object({
+  companyId: z.string().trim().min(1).optional(),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
+  timezone: z.string().trim().min(1).max(80).default('UTC'),
+}).strict();
+
+const querySchema = z.object({
+  companyId: z.string().trim().min(1).optional(),
+  from: z.string().datetime({ offset: true }).optional(),
+  to: z.string().datetime({ offset: true }).optional(),
+  timezone: z.string().trim().min(1).max(80).default('UTC'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+}).strict();
+
+export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService): Promise<void> {
+  const dashboard = new DashboardService(app.workspaceRecords, () => new Date(), (event) => {
+    app.log.warn({ event: 'dashboard.dataset_unavailable', ...event }, 'Dashboard dataset could not be loaded');
+  });
+  app.get('/api/dashboard/summary', {
+    config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
+    schema: dashboardOpenApi,
+  }, async (request) => {
+    const actor = requireAuthentication(request);
+    const query = querySchema.parse(request.query);
+    const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
+    requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
+    assertTimezone(query.timezone);
+    const to = query.to ? new Date(query.to) : new Date();
+    const from = query.from ? new Date(query.from) : new Date(to.getTime() - 180 * 86_400_000);
+    if (from > to || to.getTime() - from.getTime() > 366 * 86_400_000) {
+      throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
+    }
+    return successResponse(await dashboard.summary(
+      { ...scope, from, to, timezone: query.timezone, page: query.page, pageSize: query.pageSize, requestId: request.id },
+      dashboardAccessForMembership(request.membershipContext, actor.role),
+    ), request.id);
+  });
+
+  const insights = new DashboardInsightService(
+    createLlmProvider(app),
+    undefined,
+    undefined,
+    // A rejected attempt costs the owner about five seconds of blank card. It
+    // used to leave no trace at all, so the only symptom in production was a
+    // slow panel with no explanation anywhere.
+    ({ attempt, reason }) => app.log.warn({ attempt, reason }, 'dashboard insight attempt rejected'),
+  );
+  app.get('/api/dashboard/insight', {
+    config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 20), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
+    schema: dashboardInsightOpenApi,
+  }, async (request) => {
+    const actor = requireAuthentication(request);
+    const query = insightQuerySchema.parse(request.query);
+    const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
+    requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
+    assertTimezone(query.timezone);
+    const to = query.to ? new Date(query.to) : new Date();
+    const from = query.from ? new Date(query.from) : new Date(to.getTime() - 180 * 86_400_000);
+    if (from > to || to.getTime() - from.getTime() > 366 * 86_400_000) {
+      throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
+    }
+    // The insight only rephrases what this actor was already allowed to read.
+    const summary = await dashboard.summary(
+      { ...scope, from, to, timezone: query.timezone, page: 1, pageSize: 25, requestId: request.id },
+      dashboardAccessForMembership(request.membershipContext, actor.role),
+    );
+    const insight = await insights.generate(summary, { tenantId: scope.tenantId, companyId: scope.companyId });
+    if (insight.status === 'unavailable') {
+      app.log.info({ event: 'dashboard.insight_unavailable', reasonCode: insight.reasonCode, tenantId: scope.tenantId }, 'Sofia dashboard insight was not produced');
+    }
+    return successResponse(insight, request.id);
+  });
+}
+
+const allDashboardResources = new Set<DashboardResource>(['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules']);
+const dashboardResourcesByRole: Partial<Record<MembershipRole, readonly DashboardResource[]>> = {
+  manager: ['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules'],
+  operator: ['contacts', 'deals', 'tasks', 'automations', 'whatsapp', 'modules'],
+  accountant: ['finance', 'tasks', 'automations'],
+  lawyer: ['contacts', 'tasks'],
+  viewer: ['tasks'],
+};
+
+export function dashboardAccessForMembership(membership: MembershipContext | undefined, actorRole?: ActorRole): DashboardAccess {
+  if (!membership) return new Set();
+  const membershipRole = effectiveMembershipRole(membership.tenantRole, membership.companyRole);
+  const effectiveActorRole = actorRole ?? membershipRoleToActorRole(membershipRole);
+  if (['platform_owner', 'system', 'tenant_owner', 'tenant_admin', 'manager'].includes(effectiveActorRole)) {
+    return new Set(allDashboardResources);
+  }
+  if (effectiveActorRole === 'viewer') return new Set(dashboardResourcesByRole.viewer);
+  if (membershipRole === 'accountant' || membershipRole === 'lawyer') {
+    return new Set(dashboardResourcesByRole[membershipRole]);
+  }
+  return new Set(dashboardResourcesByRole.operator);
+}
+
+function membershipRoleToActorRole(role: MembershipRole): ActorRole {
+  if (role === 'company_owner' || role === 'company_admin') return 'manager';
+  if (role === 'accountant' || role === 'lawyer') return 'operator';
+  return role;
+}
+
+function assertTimezone(timezone: string): void {
+  try {
+    new Intl.DateTimeFormat('pt-BR', { timeZone: timezone }).format();
+  } catch {
+    throw Object.assign(new Error('Fuso horário IANA inválido.'), { statusCode: 400, code: 'DASHBOARD_TIMEZONE_INVALID' });
+  }
+}
+
+const errorResponse = { type: 'object', additionalProperties: true };
+const resourceSchema = { type: 'string', enum: ['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules'] };
+const metricSchema = { type: 'object', required: ['key', 'value', 'previousValue', 'changePercent', 'trend', 'unit', 'status', 'source', 'sourceUpdatedAt'], properties: { key: { type: 'string', enum: ['contacts_created', 'open_deals', 'revenue_received', 'receivables_open', 'tasks_open', 'automations_configured'] }, value: { type: ['number', 'null'] }, previousValue: { type: ['number', 'null'] }, changePercent: { type: ['number', 'null'] }, trend: { type: 'string', enum: ['up', 'down', 'flat'] }, unit: { type: 'string', enum: ['count', 'BRL'] }, status: { type: 'string', enum: ['available', 'unavailable'] }, source: resourceSchema, sourceUpdatedAt: { type: ['string', 'null'], format: 'date-time' } }, additionalProperties: false };
+const attentionSchema = { type: 'object', required: ['id', 'kind', 'severity', 'title', 'description', 'dueAt', 'responsible', 'impact', 'impactAmount', 'actionLabel', 'actionHref', 'source', 'sourceId'], properties: { id: { type: 'string' }, kind: { type: 'string', enum: ['overdue_task', 'overdue_receivable', 'failed_automation'] }, severity: { type: 'string', enum: ['critical', 'high', 'medium'] }, title: { type: 'string' }, description: { type: 'string' }, dueAt: { type: ['string', 'null'], format: 'date-time' }, responsible: { type: ['string', 'null'] }, impact: { type: 'string' }, impactAmount: { type: ['number', 'null'] }, actionLabel: { type: 'string' }, actionHref: { type: 'string' }, source: { type: 'string', enum: ['tasks', 'finance', 'automations'] }, sourceId: { type: 'string' } }, additionalProperties: false };
+const availabilitySchema = { type: 'string', enum: ['available', 'unavailable'] };
+// `basis` diz se a etapa conta o movimento do período ou o que está parado nela
+// agora. O serviço sempre calculou o campo, mas o esquema não o declarava e,
+// com additionalProperties: false, o Fastify o removia da resposta — o painel
+// então exibia etapas de fluxo e de estoque lado a lado sem dizer qual era qual.
+const journeyStageSchema = { type: 'object', required: ['key', 'count', 'value', 'conversionFromPrevious', 'basis', 'status', 'source', 'href'], properties: { key: { type: 'string', enum: ['contacts', 'conversations', 'opportunities', 'proposals', 'sales', 'receipts'] }, count: { type: ['number', 'null'] }, value: { type: ['number', 'null'] }, conversionFromPrevious: { type: ['number', 'null'] }, basis: { type: 'string', enum: ['period', 'current'] }, status: availabilitySchema, source: resourceSchema, href: { type: 'string' } }, additionalProperties: false };
+const financeOverviewSchema = { type: 'object', required: ['status', 'received', 'receivableForecast', 'receivableOverdue', 'payablesOpen', 'expensesPaid', 'netCashFlow', 'projectedNetFlow'], properties: { status: availabilitySchema, received: { type: ['number', 'null'] }, receivableForecast: { type: ['number', 'null'] }, receivableOverdue: { type: ['number', 'null'] }, payablesOpen: { type: ['number', 'null'] }, expensesPaid: { type: ['number', 'null'] }, netCashFlow: { type: ['number', 'null'] }, projectedNetFlow: { type: ['number', 'null'] } }, additionalProperties: false };
+const servicePrioritySchema = { type: 'object', required: ['id', 'customer', 'channel', 'priority', 'assignee', 'slaDueAt', 'reason'], properties: { id: { type: 'string' }, customer: { type: 'string' }, channel: { type: 'string' }, priority: { type: 'string' }, assignee: { type: ['string', 'null'] }, slaDueAt: { type: ['string', 'null'], format: 'date-time' }, reason: { type: 'string', enum: ['sla_breached', 'awaiting_team', 'unassigned'] } }, additionalProperties: false };
+const serviceOverviewSchema = { type: 'object', required: ['status', 'awaitingTeamResponse', 'inProgress', 'unassigned', 'aboveSla', 'firstResponseAverageMinutes', 'volumeByChannel', 'priorities'], properties: { status: availabilitySchema, awaitingTeamResponse: { type: ['number', 'null'] }, inProgress: { type: ['number', 'null'] }, unassigned: { type: ['number', 'null'] }, aboveSla: { type: ['number', 'null'] }, firstResponseAverageMinutes: { type: ['number', 'null'] }, volumeByChannel: { type: 'array', items: { type: 'object', required: ['channel', 'count'], properties: { channel: { type: 'string' }, count: { type: 'number' } }, additionalProperties: false } }, priorities: { type: 'array', items: servicePrioritySchema } }, additionalProperties: false };
+const operationOverviewSchema = { type: 'object', required: ['tasks', 'enabledOptionalModules'], properties: { tasks: { type: 'object', required: ['status', 'dueToday', 'overdue', 'open'], properties: { status: availabilitySchema, dueToday: { type: ['number', 'null'] }, overdue: { type: ['number', 'null'] }, open: { type: ['number', 'null'] } }, additionalProperties: false }, enabledOptionalModules: { type: 'array', items: { type: 'string' } } }, additionalProperties: false };
+const dashboardOpenApi = {
+  tags: ['Dashboard'], summary: 'Retorna o resumo operacional agregado da empresa', security: [{ bearerAuth: [] }],
+  querystring: { type: 'object', properties: { companyId: { type: 'string', minLength: 1 }, from: { type: 'string', format: 'date-time' }, to: { type: 'string', format: 'date-time' }, timezone: { type: 'string', default: 'UTC', maxLength: 80 }, page: { type: 'integer', minimum: 1, default: 1 }, pageSize: { type: 'integer', minimum: 1, maximum: 100, default: 25 } }, additionalProperties: false },
+  response: { 200: { type: 'object', required: ['success', 'data', 'error', 'meta', 'requestId', 'timestamp'], properties: { success: { const: true }, data: { type: 'object', required: ['contractVersion', 'availability', 'period', 'definitions', 'datasets', 'metrics', 'revenue', 'attention', 'commercialJourney', 'financeOverview', 'serviceOverview', 'operationOverview', 'recentActivity', 'generatedAt'], properties: { contractVersion: { type: 'string', const: '2026-08-15' }, availability: { type: 'string', enum: ['available', 'partial', 'unavailable'] }, period: { type: 'object', required: ['from', 'to', 'timezone'], properties: { from: { type: 'string', format: 'date-time' }, to: { type: 'string', format: 'date-time' }, timezone: { type: 'string' } }, additionalProperties: false }, definitions: { type: 'object', additionalProperties: { type: 'string' } }, datasets: { type: 'array', items: { type: 'object', required: ['resource', 'status', 'recordCount'], properties: { resource: resourceSchema, status: availabilitySchema, recordCount: { type: 'integer', minimum: 0 }, reasonCode: { type: 'string', enum: ['DASHBOARD_DATASET_UNAVAILABLE', 'PERMISSION_DENIED'] } }, additionalProperties: false, description: 'Unavailable datasets use PERMISSION_DENIED when the actor lacks the dataset capability; their records are never loaded.' } }, metrics: { type: 'array', items: metricSchema }, revenue: { type: 'array', items: { type: 'object', required: ['period', 'revenue', 'expenses'], properties: { period: { type: 'string', pattern: '^\\d{4}-\\d{2}$' }, revenue: { type: 'number' }, expenses: { type: 'number' } }, additionalProperties: false } }, attention: { type: 'object', required: ['items', 'total'], properties: { items: { type: 'array', items: attentionSchema }, total: { type: 'integer', minimum: 0 } }, additionalProperties: false }, commercialJourney: { type: 'array', items: journeyStageSchema }, financeOverview: financeOverviewSchema, serviceOverview: serviceOverviewSchema, operationOverview: operationOverviewSchema, recentActivity: { type: 'object', required: ['items', 'total', 'page', 'pageSize', 'hasNextPage'], properties: { items: { type: 'array', items: { type: 'object', required: ['id', 'resource', 'title', 'occurredAt'], properties: { id: { type: 'string' }, resource: resourceSchema, title: { type: 'string' }, status: { type: 'string' }, occurredAt: { type: 'string', format: 'date-time' } }, additionalProperties: false } }, total: { type: 'integer', minimum: 0 }, page: { type: 'integer', minimum: 1 }, pageSize: { type: 'integer', minimum: 1 }, hasNextPage: { type: 'boolean' } }, additionalProperties: false }, generatedAt: { type: 'string', format: 'date-time' } }, additionalProperties: false }, error: { type: 'null' }, meta: { type: 'object' }, requestId: { type: 'string' }, timestamp: { type: 'string', format: 'date-time' } }, additionalProperties: false }, 400: errorResponse, 401: errorResponse, 403: errorResponse },
+};
+const insightActionSchema = { type: 'object', required: ['label', 'href'], properties: { label: { type: 'string' }, href: { type: 'string' } }, additionalProperties: false };
+const dashboardInsightOpenApi = {
+  tags: ['Dashboard'],
+  summary: 'Retorna o resumo executivo da Sofia sobre o painel, ancorado apenas em dados autorizados',
+  security: [{ bearerAuth: [] }],
+  querystring: { type: 'object', properties: { companyId: { type: 'string', minLength: 1 }, from: { type: 'string', format: 'date-time' }, to: { type: 'string', format: 'date-time' }, timezone: { type: 'string', default: 'UTC', maxLength: 80 } }, additionalProperties: false },
+  response: {
+    200: {
+      type: 'object',
+      required: ['success', 'data', 'error', 'meta', 'requestId', 'timestamp'],
+      properties: {
+        success: { const: true },
+        data: {
+          type: 'object',
+          required: ['contractVersion', 'status', 'headline', 'highlights', 'risks', 'suggestedActions', 'basedOn', 'provider', 'model', 'generatedAt'],
+          properties: {
+            contractVersion: { type: 'string', const: '2026-08-22' },
+            status: { type: 'string', enum: ['available', 'unavailable'] },
+            reasonCode: { type: 'string', enum: ['SOFIA_LLM_UNAVAILABLE', 'SOFIA_OUTPUT_INVALID', 'SOFIA_OUTPUT_UNGROUNDED', 'DASHBOARD_DATA_UNAVAILABLE'], description: 'Presente somente quando status é unavailable. Nenhum texto é inventado para preencher a lacuna.' },
+            headline: { type: ['string', 'null'] },
+            highlights: { type: 'array', items: { type: 'string' } },
+            risks: { type: 'array', items: { type: 'string' } },
+            suggestedActions: { type: 'array', items: insightActionSchema },
+            basedOn: {
+              type: 'object',
+              required: ['metrics', 'unavailableDatasets', 'period', 'summaryGeneratedAt'],
+              properties: {
+                metrics: { type: 'array', items: { type: 'string', enum: ['contacts_created', 'open_deals', 'revenue_received', 'receivables_open', 'tasks_open', 'automations_configured'] } },
+                unavailableDatasets: { type: 'array', items: resourceSchema },
+                period: { type: 'object', required: ['from', 'to', 'timezone'], properties: { from: { type: 'string', format: 'date-time' }, to: { type: 'string', format: 'date-time' }, timezone: { type: 'string' } }, additionalProperties: false },
+                summaryGeneratedAt: { type: 'string', format: 'date-time' },
+              },
+              additionalProperties: false,
+            },
+            provider: { type: ['string', 'null'] },
+            model: { type: ['string', 'null'] },
+            generatedAt: { type: 'string', format: 'date-time' },
+          },
+          additionalProperties: false,
+        },
+        error: { type: 'null' },
+        meta: { type: 'object' },
+        requestId: { type: 'string' },
+        timestamp: { type: 'string', format: 'date-time' },
+      },
+      additionalProperties: false,
+    },
+    400: errorResponse,
+    401: errorResponse,
+    403: errorResponse,
+  },
+};
