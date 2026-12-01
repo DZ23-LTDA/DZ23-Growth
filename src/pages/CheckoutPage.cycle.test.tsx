@@ -53,17 +53,19 @@ describe("CheckoutPage: ciclo do link", () => {
     listPlansMock.mockResolvedValue(plans());
   });
 
-  it("cycle=annual mostra cobrança anual e o total anual do Business", async () => {
+  it("cycle=annual mostra cobrança anual, o total anual do Avançado e o equivalente mensal (DEC-67)", async () => {
     renderCheckout("/checkout?plan=business&cycle=annual");
-    expect(await screen.findByText(/R\$\s*1\.381,80/u)).toBeInTheDocument();
+    expect(await screen.findByText(/R\$\s*3\.358,80/u)).toBeInTheDocument();
+    expect(screen.getByText(/equivale a R\$\s*279,90\/mês/u)).toBeInTheDocument();
+    expect(screen.getByText(/economia de R\$\s*1\.440 por ano/u)).toBeInTheDocument();
     expect(screen.getAllByText(/anual/u).length).toBeGreaterThan(0);
     expect(screen.queryByText(/mensal/u)).not.toBeInTheDocument();
   });
 
   it.each([
-    ["semestral", /R\$\s*838,95/u, /semestral/u],
-    ["6m", /R\$\s*838,95/u, /semestral/u],
-    ["anual", /R\$\s*1\.381,80/u, /anual/u],
+    ["semestral", /R\$\s*2\.039,40/u, /semestral/u],
+    ["6m", /R\$\s*2\.039,40/u, /semestral/u],
+    ["anual", /R\$\s*3\.358,80/u, /anual/u],
   ])("cycle=%s é reconhecido", async (ciclo, preco, rotulo) => {
     renderCheckout(`/checkout?plan=business&cycle=${ciclo}`);
     expect(await screen.findByText(preco)).toBeInTheDocument();
@@ -74,8 +76,13 @@ describe("CheckoutPage: ciclo do link", () => {
     renderCheckout(`/checkout?plan=business&cycle=${ciclo}`);
     expect(await screen.findByRole("heading", { name: "Ciclo inválido" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /planos/i })).toHaveAttribute("href", "/#precos");
-    expect(screen.queryByText(/R\$\s*164,50/u)).not.toBeInTheDocument();
+    expect(screen.queryByText(/R\$\s*399,90/u)).not.toBeInTheDocument();
     expect(repoMock.createPublicSession).not.toHaveBeenCalled();
+  });
+
+  it("cycle=semestral mostra o equivalente mensal do Avançado (DEC-67)", async () => {
+    renderCheckout("/checkout?plan=business&cycle=semestral");
+    expect(await screen.findByText(/equivale a R\$\s*339,90\/mês/u)).toBeInTheDocument();
   });
 
   it("sem o parâmetro cycle também não assume mensal", async () => {

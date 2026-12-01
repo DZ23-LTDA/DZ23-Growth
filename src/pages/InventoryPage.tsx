@@ -20,6 +20,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { EmptyState } from "@/components/common/EmptyState";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
 import {
   Dialog,
   DialogContent,
@@ -123,7 +125,8 @@ export function InventoryMovementMobileList({ movements, productName }: {
 
 export function InventoryPage() {
   usePageTitle("Estoque");
-  const { data: products = [], isLoading: loadingProducts } = useProducts();
+  const productsQuery = useProducts();
+  const { data: products = [], isLoading: loadingProducts } = productsQuery;
   const { data: movements = [], isLoading: loadingMovs } = useInventoryMovements();
   const lowStockQuery = useLowStock();
   const metaQuery = useInventoryMeta();
@@ -212,13 +215,19 @@ export function InventoryPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Estoque</h1>
-        <p className="text-sm text-muted-foreground">
-          Controle entradas, saídas e ajustes do seu catálogo.
-        </p>
-      </div>
+      <PageHeader title="Estoque" description="Controle entradas, saídas e ajustes do seu catálogo." />
 
+      {/* F1-B7: o estoque é dos produtos do catálogo — sem produto, não há o que movimentar. */}
+      <ScreenBody
+        query={productsQuery}
+        loadingTitle="Carregando o estoque…"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        empty={{
+          title: "Nenhum produto no estoque",
+          description: "O estoque é dos produtos do catálogo. Cadastre o primeiro produto para controlar entradas e saídas.",
+          action: { label: "Ir para Produtos", to: "/dashboard/produtos" },
+        }}
+      >
       {inventoryMetaBlocked && (
         <Alert className="border-amber-200 bg-amber-50 text-amber-900">
           <AlertTriangle className="h-4 w-4" />
@@ -462,6 +471,7 @@ export function InventoryPage() {
           )}
         </CardContent>
       </Card>
+      </ScreenBody>
 
       <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
         <DialogContent>

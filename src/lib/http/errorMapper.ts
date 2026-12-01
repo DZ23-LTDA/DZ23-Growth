@@ -6,7 +6,7 @@
  *   catch (err) { toastFromApiError(err); }
  *
  * Mount `<GlobalApiErrorBridge />` once (AppShell) to hook toasts and
- * navigation to the shared 401/403/5xx boundaries.
+ * navigation to the shared 401/5xx boundaries (403 never covers the screen).
  */
 
 import { toast } from "sonner";

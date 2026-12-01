@@ -1,0 +1,72 @@
+/**
+ * Vocabulário do controle de acesso fino, compartilhado entre o servidor e o navegador.
+ *
+ * O servidor é quem decide o acesso; o navegador só usa estes nomes para saber qual
+ * recurso cada tela exige e esconder o que o servidor já nega.
+ *
+ * F1-A1 criou os recursos, as ações e os dois tipos; a F1-C1 completou com concessão,
+ * escopos, acesso efetivo e as chaves dos perfis prontos. O conteúdo de cada perfil pronto
+ * (a matriz de permissões) fica só no servidor, em backend/api/src/access-control/presets.ts.
+ */
+export const ACCESS_RESOURCES = [
+  "customers",
+  "products",
+  "sales",
+  "purchases",
+  "inventory",
+  "pos",
+  "finance_receivables",
+  "finance_payables",
+  "bank_accounts",
+  "fiscal",
+  "reports",
+  "inbox",
+  "tasks",
+  "calendar",
+  "documents",
+  "contracts",
+  "sofia",
+  "settings",
+  "users",
+  "audit",
+] as const;
+
+export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as const;
+
+export type AccessResource = (typeof ACCESS_RESOURCES)[number];
+export type AccessAction = (typeof ACCESS_ACTIONS)[number];
+
+/** Ações que um perfil tem num recurso; `ownOnly` limita aos registros do próprio usuário. */
+export interface AccessGrant {
+  resource: AccessResource;
+  actions: AccessAction[];
+  ownOnly: boolean;
+}
+
+/** Contas bancárias e centros de custo que o perfil enxerga; `"all"` quando não há restrição. */
+export interface AccessScopes {
+  bankAccountIds: string[] | "all";
+  costCenterIds: string[] | "all";
+}
+
+/** Acesso efetivo do usuário na empresa atual, calculado pelo servidor. */
+export interface EffectiveAccess {
+  profileId: string;
+  profileName: string;
+  isOwner: boolean;
+  grants: AccessGrant[];
+  scopes: AccessScopes;
+}
+
+export const PRESET_PROFILE_KEYS = [
+  "dono",
+  "administrador",
+  "financeiro",
+  "vendedor",
+  "comprador",
+  "atendente",
+  "contador",
+  "somente_leitura",
+] as const;
+
+export type PresetProfileKey = (typeof PRESET_PROFILE_KEYS)[number];

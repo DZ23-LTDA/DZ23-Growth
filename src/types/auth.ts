@@ -34,72 +34,16 @@ export const APP_ROLE_LABELS: Record<AppRole, string> = {
 };
 
 /**
- * Permissão "dot.notation". Os itens do menu e guards podem exigir
- * permissões específicas. Default por papel está em ROLE_PERMISSIONS.
+ * Permissões da plataforma DZ23 (Admin Master), dadas só à operação da plataforma. O acesso
+ * dentro de uma empresa não passa por aqui: vem do servidor como `EffectiveAccess` e é lido
+ * com `useAccess()` (F1-C5).
  */
-export type Permission =
-  | "dashboard.view"
-  | "crm.view"
-  | "contacts.view"
-  | "calendar.view"
-  | "tasks.view"
-  | "inbox.view"
-  | "whatsapp.view"
-  | "products.view"
-  | "inventory.view"
-  | "pos.view"
-  | "purchases.view"
-  | "finance.view"
-  | "fiscal.view"
-  | "financial_docs.view"
-  | "documents.view"
-  | "contracts.view"
-  | "knowledge_base.view"
-  | "sofia.view"
-  | "agents.view"
-  | "automations.view"
-  | "reports.view"
-  | "integrations.view"
-  | "developers.view"
-  | "settings.view"
-  | "platform.admin"
-  | "platform.read";
+export const PLATFORM_PERMISSIONS = ["platform.admin", "platform.read"] as const;
+export type PlatformPermission = (typeof PLATFORM_PERMISSIONS)[number];
 
-const VIEW_ALL: Permission[] = [
-  "dashboard.view","crm.view","contacts.view","calendar.view","tasks.view","inbox.view","whatsapp.view",
-  "products.view","inventory.view","pos.view",
-  "purchases.view","finance.view","fiscal.view","financial_docs.view",
-  "documents.view","contracts.view","knowledge_base.view","sofia.view",
-  "agents.view","automations.view","reports.view",
-  "integrations.view","developers.view","settings.view",
-];
-
-export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
-  platform_owner: [...VIEW_ALL, "platform.admin", "platform.read"],
-  super_admin: [...VIEW_ALL, "platform.admin"],
-  admin: VIEW_ALL,
-  manager: [
-    "dashboard.view","crm.view","contacts.view","calendar.view","tasks.view","inbox.view","whatsapp.view",
-    "products.view","inventory.view","reports.view","sofia.view","settings.view",
-    "documents.view","contracts.view",
-  ],
-  operator: [
-    "dashboard.view","inbox.view","whatsapp.view","tasks.view","calendar.view","contacts.view","sofia.view",
-  ],
-  financial: [
-    "dashboard.view","finance.view","fiscal.view","financial_docs.view","reports.view",
-    "documents.view","contracts.view","contacts.view","sofia.view",
-  ],
-  sales: [
-    "dashboard.view","crm.view","contacts.view","whatsapp.view","tasks.view","calendar.view",
-    "products.view","sofia.view","inbox.view",
-  ],
-  technician: [
-    "dashboard.view","inventory.view","calendar.view","tasks.view","inbox.view",
-    "contacts.view","sofia.view",
-  ],
-  employee: ["dashboard.view","tasks.view","calendar.view","sofia.view"],
-};
+export function isPlatformPermission(value: unknown): value is PlatformPermission {
+  return typeof value === "string" && (PLATFORM_PERMISSIONS as readonly string[]).includes(value);
+}
 
 export interface User {
   id: string;
@@ -107,8 +51,11 @@ export interface User {
   email: string;
   avatarUrl?: string;
   role: AppRole;
-  /** Permissões finais — geralmente derivadas do papel, mas podem ser sobrescritas. */
-  permissions: Permission[];
+  /**
+   * Só permissões da plataforma DZ23 (Admin Master). O acesso dentro da empresa vem do servidor
+   * como acesso efetivo e é lido com `useAccess()` (F1-C5): não há matriz por papel no navegador.
+   */
+  permissions: PlatformPermission[];
   /** True para usuários da operação da plataforma DZ23. */
   isPlatformAdmin?: boolean;
   status?: string;
@@ -123,8 +70,4 @@ export interface Session {
   expiresAt: string;
   accessToken?: string;
   sessionId?: string | null;
-}
-
-export function permissionsForRole(role: AppRole): Permission[] {
-  return ROLE_PERMISSIONS[role] ?? [];
 }

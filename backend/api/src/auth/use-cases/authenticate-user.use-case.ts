@@ -5,7 +5,7 @@ import { DefaultLoginPolicy } from '../policies/index.js';
 
 import { effectiveMembershipRole } from '../../membership/context/effective-role.js';
 import type { MembershipService } from '../../membership/index.js';
-import type { MembershipRole } from '../../membership/index.js';
+import { membershipRoleToActorRole } from '../../security/rbac/membership-actor-role.js';
 import type { ActorRole } from '../../security/rbac/index.js';
 import type { UsersService } from '../../users/index.js';
 import type { CredentialsService } from '../credentials/index.js';
@@ -22,6 +22,8 @@ import type {
   LoginInput,
   LoginResult,
   LoginScopeInput,
+  PendingLoginSession,
+  SecondFactorGate,
 } from '../login/index.js';
 import type { AnalyticsService } from '../../analytics/index.js';
 
@@ -38,6 +40,12 @@ export type AuthenticateUserUseCaseDependencies = {
   policy?: DefaultLoginPolicy;
   recentFailureWindowMs?: number;
   analytics?: AnalyticsService;
+  /**
+   * F1-E3: com 2FA ligado, o login para aqui sem sessão e pede o código. F1-FIX1: obrigatória —
+   * um novo ponto de login não pode esquecê-la (sem 2FA no ambiente, passe uma porta que responde
+   * `false` de propósito).
+   */
+  secondFactor: SecondFactorGate;
 };
 
 export type AuthenticateUserExecutionContext = {
@@ -49,6 +57,10 @@ export class AuthenticateUserUseCase {
   private readonly recentFailureWindowMs: number;
 
   constructor(private readonly dependencies: AuthenticateUserUseCaseDependencies) {
+    // F1-FIX1: também em tempo de execução (chamada vinda de JS ou com cast), falha fechada.
+    if (!dependencies.secondFactor || typeof dependencies.secondFactor.isRequired !== 'function') {
+      throw new Error('AUTH_SECOND_FACTOR_GATE_REQUIRED');
+    }
     this.policy = dependencies.policy ?? new DefaultLoginPolicy();
     this.recentFailureWindowMs = dependencies.recentFailureWindowMs ?? 15 * 60 * 1000;
   }
@@ -177,25 +189,52 @@ export class AuthenticateUserUseCase {
       return failure('LOGIN_MEMBERSHIP_NOT_FOUND', 'Membership was not found.');
     }
 
-    await this.dependencies.attempts.markSuccess({ email });
+    // F1-FIX3: mapa único de papel; papel de vínculo desconhecido não entra (falha fechada).
     const tokenRole = membershipRoleToActorRole(effectiveMembershipRole(membership.context.tenantRole, membership.context.companyRole));
+    if (!tokenRole) {
+      await this.record(email, scope, 'failed', 'LOGIN_MEMBERSHIP_NOT_FOUND', true);
+      return failure('LOGIN_MEMBERSHIP_NOT_FOUND', 'Membership was not found.');
+    }
+    await this.dependencies.attempts.markSuccess({ email });
     const tokenAllowedRoles = uniqueActorRoles([
       tokenRole,
-      ...membership.context.roles.map(membershipRoleToActorRole),
+      ...membership.context.roles.map(membershipRoleToActorRole).filter((role): role is ActorRole => role !== undefined),
     ]);
+    const pendingSession: PendingLoginSession = {
+      userId: userValidation.context.userId,
+      tenantId: membership.context.tenantId,
+      companyIds: [...membership.context.allowedCompanyIds],
+      allowedBusinessUnitIds: [...(membership.context.allowedBusinessUnitIds ?? [])],
+      role: tokenRole,
+      allowedRoles: tokenAllowedRoles,
+      metadata: executionContext.sessionMetadata ?? {},
+    };
+    const loginUser = {
+      userId: userValidation.context.userId,
+      name: userValidation.context.profile.displayName ?? userValidation.context.userId,
+      status: userValidation.context.status,
+    };
+    const loginMembership = {
+      tenantId: membership.context.tenantId,
+      companyIds: [...membership.context.allowedCompanyIds],
+      allowedBusinessUnitIds: [...(membership.context.allowedBusinessUnitIds ?? [])],
+      effectiveRole: effectiveMembershipRole(membership.context.tenantRole, membership.context.companyRole),
+    };
+
+    // F1-E3: com 2FA ligado, nenhuma sessão nasce aqui. Falha ao consultar derruba o login
+    // (lança); nunca vira login sem o segundo fator.
+    if (await this.dependencies.secondFactor.isRequired(userValidation.context.userId)) {
+      return {
+        success: true,
+        user: loginUser,
+        membership: loginMembership,
+        session: { issued: false, reason: 'SECOND_FACTOR_REQUIRED' },
+        pendingSession,
+      };
+    }
 
     const session = this.dependencies.sessionRepository && this.dependencies.tokenIssuer
-      ? await this.issueSession({
-          userId: userValidation.context.userId,
-          tenantId: membership.context.tenantId,
-          companyIds: membership.context.allowedCompanyIds,
-          allowedBusinessUnitIds: membership.context.allowedBusinessUnitIds ?? [],
-          role: tokenRole,
-          allowedRoles: tokenAllowedRoles,
-          ...(executionContext.sessionMetadata
-            ? { metadata: executionContext.sessionMetadata }
-            : {}),
-        })
+      ? await this.issueSession(pendingSession)
       : {
           issued: false as const,
           reason: 'TOKENS_NOT_IMPLEMENTED' as const,
@@ -218,17 +257,8 @@ export class AuthenticateUserUseCase {
 
     return {
       success: true,
-      user: {
-        userId: userValidation.context.userId,
-        name: userValidation.context.profile.displayName ?? userValidation.context.userId,
-        status: userValidation.context.status,
-      },
-      membership: {
-        tenantId: membership.context.tenantId,
-        companyIds: [...membership.context.allowedCompanyIds],
-        allowedBusinessUnitIds: [...(membership.context.allowedBusinessUnitIds ?? [])],
-        effectiveRole: effectiveMembershipRole(membership.context.tenantRole, membership.context.companyRole),
-      },
+      user: loginUser,
+      membership: loginMembership,
       session,
     };
   }
@@ -250,15 +280,7 @@ export class AuthenticateUserUseCase {
     });
   }
 
-  private async issueSession(input: {
-    userId: string;
-    tenantId: string;
-    companyIds: string[];
-    allowedBusinessUnitIds: string[];
-    role: ActorRole;
-    allowedRoles: ActorRole[];
-    metadata?: AuthSessionMetadata;
-  }): Promise<Exclude<LoginResult, { success: false }>['session']> {
+  private async issueSession(input: PendingLoginSession): Promise<Exclude<LoginResult, { success: false }>['session']> {
     if (!this.dependencies.sessionRepository || !this.dependencies.tokenIssuer) {
       return {
         issued: false,
@@ -266,39 +288,57 @@ export class AuthenticateUserUseCase {
       };
     }
 
-    const policy = this.dependencies.sessionPolicy ?? new SessionPolicy();
-    const now = new Date();
-    const session = await this.dependencies.sessionRepository.createSession({
-      userId: input.userId,
-      tenantId: input.tenantId,
-      companyIds: input.companyIds,
-      allowedBusinessUnitIds: input.allowedBusinessUnitIds,
-      role: input.role,
-      metadata: input.metadata ?? {},
-      expiresAt: policy.refreshTokenExpiresAt(now).toISOString(),
-    });
-    const tokenResult = await this.dependencies.tokenIssuer.issueTokenPair({
-      session,
-      allowedRoles: input.allowedRoles,
-      issuedAt: now,
-    });
-
-    if (!tokenResult.success) {
-      return {
-        issued: false,
-        reason: 'TOKENS_NOT_IMPLEMENTED',
-      };
-    }
-
-    await this.dependencies.sessionRepository.markRefreshRotated({
-      sessionId: session.id,
-      refreshTokenHash: hashSessionToken(tokenResult.tokens.refreshToken),
-      refreshTokenVersion: session.refreshTokenVersion + 1,
-      rotatedAt: now.toISOString(),
-    });
-
-    return tokenResult.tokens;
+    return issueLoginSession({
+      sessionRepository: this.dependencies.sessionRepository,
+      tokenIssuer: this.dependencies.tokenIssuer,
+      ...(this.dependencies.sessionPolicy ? { sessionPolicy: this.dependencies.sessionPolicy } : {}),
+    }, input);
   }
+}
+
+/**
+ * Cria a sessão do login e o par de tokens (o hash do refresh fica gravado na sessão).
+ * F1-E3: também usado depois do segundo fator, com `authenticationMethods` (ex.: pwd + otp).
+ */
+export async function issueLoginSession(
+  dependencies: { sessionRepository: SessionRepository; tokenIssuer: TokenIssuer; sessionPolicy?: SessionPolicy },
+  input: PendingLoginSession & { authenticationMethods?: string[] },
+): Promise<Exclude<LoginResult, { success: false }>['session']> {
+  const policy = dependencies.sessionPolicy ?? new SessionPolicy();
+  const now = new Date();
+  const session = await dependencies.sessionRepository.createSession({
+    userId: input.userId,
+    tenantId: input.tenantId,
+    companyIds: input.companyIds,
+    allowedBusinessUnitIds: input.allowedBusinessUnitIds,
+    role: input.role,
+    metadata: input.metadata ?? {},
+    expiresAt: policy.refreshTokenExpiresAt(now).toISOString(),
+  });
+  const tokenResult = await dependencies.tokenIssuer.issueTokenPair({
+    session,
+    allowedRoles: input.allowedRoles,
+    issuedAt: now,
+    ...(input.authenticationMethods?.length
+      ? { authenticationMethods: input.authenticationMethods, authenticatedAt: now }
+      : {}),
+  });
+
+  if (!tokenResult.success) {
+    return {
+      issued: false,
+      reason: 'TOKENS_NOT_IMPLEMENTED',
+    };
+  }
+
+  await dependencies.sessionRepository.markRefreshRotated({
+    sessionId: session.id,
+    refreshTokenHash: hashSessionToken(tokenResult.tokens.refreshToken),
+    refreshTokenVersion: session.refreshTokenVersion + 1,
+    rotatedAt: now.toISOString(),
+  });
+
+  return tokenResult.tokens;
 }
 
 function loginScope(input: LoginScopeInput): LoginScopeInput {
@@ -306,26 +346,6 @@ function loginScope(input: LoginScopeInput): LoginScopeInput {
     ...(input.tenantSlug ? { tenantSlug: input.tenantSlug } : {}),
     ...(input.companySlug ? { companySlug: input.companySlug } : {}),
   };
-}
-
-function membershipRoleToActorRole(role: MembershipRole): ActorRole {
-  if (role === 'company_owner' || role === 'company_admin') {
-    return 'manager';
-  }
-
-  if (role === 'lawyer' || role === 'accountant') {
-    return 'operator';
-  }
-
-  if (role === 'platform_owner') {
-    return 'platform_owner';
-  }
-
-  if (role === 'system') {
-    return 'system';
-  }
-
-  return role;
 }
 
 function uniqueActorRoles(roles: ActorRole[]): ActorRole[] {

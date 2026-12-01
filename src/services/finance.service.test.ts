@@ -111,3 +111,18 @@ describe("financeService", () => {
 });
 
 function json(body: unknown) { return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }); }
+
+describe("withCostCenterId (F1-C3)", () => {
+  it("grava o id do centro de custo escolhido pelo nome, para o servidor aplicar o escopo do perfil", async () => {
+    const { withCostCenterId } = await import("./finance.service");
+    const entries = [{ id: "cc-1", name: "Loja" }, { id: "cc-2", name: "Fábrica" }];
+    expect(withCostCenterId({ description: "x", costCenter: "Fábrica" }, entries)).toEqual({ description: "x", costCenter: "Fábrica", costCenterId: "cc-2" });
+  });
+
+  it("sem centro de custo, ou nome que não existe no catálogo, não envia id (o servidor nunca recebe id inventado)", async () => {
+    const { withCostCenterId } = await import("./finance.service");
+    const entries = [{ id: "cc-1", name: "Loja" }];
+    expect(withCostCenterId({ description: "x", costCenter: undefined, costCenterId: "velho" }, entries)).toEqual({ description: "x", costCenter: undefined, costCenterId: undefined });
+    expect(withCostCenterId({ costCenter: "Sumiu" }, entries)).toEqual({ costCenter: "Sumiu", costCenterId: undefined });
+  });
+});

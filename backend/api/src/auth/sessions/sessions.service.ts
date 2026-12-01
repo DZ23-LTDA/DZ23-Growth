@@ -14,6 +14,9 @@ import type {
   SessionCleanupResult,
   SessionRepository,
   SessionValidationResult,
+  SwitchSessionInput,
+  SwitchSessionIssuer,
+  SwitchSessionResult,
   UpdateSessionMetadataInput,
 } from './session.types.js';
 import {
@@ -26,20 +29,39 @@ import type {
   SessionRepositoryFactory,
 } from './session.factory.js';
 
+/** F1-FIX7 item 6: onde vai o erro da auditoria gravada depois do COMMIT. */
+export type SessionsServiceLogger = {
+  error: (bindings: Record<string, unknown>, message: string) => void;
+};
+
+/**
+ * Sem logger injetado: uma linha JSON no stderr, só com a ação, o código e o tipo do erro (sem a
+ * mensagem crua, que pode trazer SQL ou parâmetros).
+ */
+const stderrLogger: SessionsServiceLogger = {
+  error: (bindings, message) => {
+    process.stderr.write(`${JSON.stringify({ level: 50, time: Date.now(), msg: message, ...bindings })}
+`);
+  },
+};
+
 export class SessionsService implements SessionRepository {
   private resolvedRepository?: SessionRepository;
 
   constructor(
     private readonly source: SessionRepository | SessionRepositoryFactory,
     private readonly audit?: AuthSessionAuditRepository,
+    private readonly logger: SessionsServiceLogger = stderrLogger,
   ) {}
 
-  async createSession(input: CreateSessionInput): Promise<AuthSession> {
+  /** `options.reasonCode` só vai para a auditoria (ex.: SESSION_COMPANY_SWITCH, F1-E1). */
+  async createSession(input: CreateSessionInput, options: { reasonCode?: string } = {}): Promise<AuthSession> {
     const session = await (await this.repository()).createSession(input);
     await this.recordAudit({
       action: 'session_created',
       status: 'success',
       session,
+      ...(options.reasonCode ? { reasonCode: options.reasonCode } : {}),
     });
 
     return session;
@@ -57,17 +79,62 @@ export class SessionsService implements SessionRepository {
     return (await this.repository()).getPreviousRefreshTokenHash(sessionId);
   }
 
-  async revokeSession(input: RevokeSessionInput): Promise<AuthSession | undefined> {
+  async revokeSession(input: RevokeSessionInput, options: { reasonCode?: string } = {}): Promise<AuthSession | undefined> {
     const session = await (await this.repository()).revokeSession(input);
+    // F1-FIX1: revogação condicional que não achou a sessão ativa com o refresh esperado.
+    const reasonCode = session
+      ? options.reasonCode
+      : input.expectedRefreshTokenHash !== undefined ? 'SESSION_REVOKE_CONFLICT' : 'SESSION_NOT_FOUND';
     await this.recordAudit({
       action: 'session_revoked',
       status: session ? 'success' : 'failed',
       ...(session ? { session } : {}),
       sessionId: input.sessionId,
-      ...(!session ? { reasonCode: 'SESSION_NOT_FOUND' } : {}),
+      ...(reasonCode ? { reasonCode } : {}),
     });
 
     return session;
+  }
+
+  /**
+   * F1-FIX3 item 5: revoga a atual e cria a nova numa transação só (no repositório). A auditoria é
+   * gravada depois da confirmação, com o mesmo formato da troca da E1 (saída na origem, entrada no
+   * destino); revogação condicional perdida vira SESSION_REVOKE_CONFLICT.
+   */
+  async switchSession<T>(
+    input: SwitchSessionInput,
+    issue: SwitchSessionIssuer<T>,
+    options: { reasonCode?: string } = {},
+  ): Promise<SwitchSessionResult<T> | undefined> {
+    const result = await (await this.repository()).switchSession(input, issue);
+    if (!result) {
+      await this.recordAudit({
+        action: 'session_revoked',
+        status: 'failed',
+        sessionId: input.revoke.sessionId,
+        reasonCode: 'SESSION_REVOKE_CONFLICT',
+      });
+      return undefined;
+    }
+    const reason = options.reasonCode ? { reasonCode: options.reasonCode } : {};
+    // F1-FIX7 item 6: a troca já foi confirmada (e a trilha `session.company.switch` gravada dentro
+    // da transação). Falha na auditoria da sessão vai para o log; o cliente recebe os tokens novos.
+    await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session: result.revoked, ...reason });
+    await this.recordAuditAfterCommit({ action: 'session_created', status: 'success', session: result.session, ...reason });
+    return result;
+  }
+
+  private async recordAuditAfterCommit(input: Parameters<SessionsService['recordAudit']>[0]): Promise<void> {
+    try {
+      await this.recordAudit(input);
+    } catch (error) {
+      this.logger.error({
+        action: input.action,
+        sessionId: input.session?.id ?? input.sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
+        ...(error && typeof error === 'object' && 'code' in error ? { errorCode: String((error as { code: unknown }).code) } : {}),
+      }, 'auditoria da sessão falhou depois da troca confirmada');
+    }
   }
 
   async updateSessionMetadata(input: UpdateSessionMetadataInput): Promise<AuthSession | undefined> {

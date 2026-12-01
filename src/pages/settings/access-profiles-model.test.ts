@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+
+import { ACCESS_RESOURCES } from "../../../backend/shared/src/access-control";
+import { ApiError } from "@/lib/http/ApiError";
+
+import {
+  RESOURCE_LABELS,
+  draftFromProfile,
+  duplicateDraft,
+  emptyDraft,
+  explainAccessProfileError,
+  previewVisibleScreens,
+  toggleAction,
+  toggleOwnOnly,
+  toInput,
+} from "./access-profiles-model";
+
+function serverError(httpStatus: number, serverCode: string, message = "mensagem do servidor"): ApiError {
+  return new ApiError({ code: httpStatus === 403 ? "forbidden" : "conflict", httpStatus, message, details: { serverCode } });
+}
+
+describe("rótulos", () => {
+  it("todo recurso do servidor tem nome em português", () => {
+    for (const resource of ACCESS_RESOURCES) {
+      expect(RESOURCE_LABELS[resource], resource).toMatch(/\S/u);
+    }
+  });
+});
+
+describe("matriz do perfil", () => {
+  it("marcar criar marca ver junto (não existe criar sem ver)", () => {
+    const draft = toggleAction(emptyDraft(), "customers", "create", true);
+    expect(toInput(draft).grants).toEqual([{ resource: "customers", actions: ["view", "create"], ownOnly: false }]);
+  });
+
+  it("desmarcar ver tira todas as ações do recurso", () => {
+    let draft = toggleAction(emptyDraft(), "sales", "edit", true);
+    draft = toggleAction(draft, "sales", "view", false);
+    expect(toInput(draft).grants).toEqual([]);
+  });
+
+  it("'só os próprios registros' vai junto do recurso", () => {
+    let draft = toggleAction(emptyDraft(), "sales", "view", true);
+    draft = toggleOwnOnly(draft, "sales", true);
+    expect(toInput(draft).grants).toEqual([{ resource: "sales", actions: ["view"], ownOnly: true }]);
+  });
+
+  it("ações saem na ordem do servidor e o nome sem espaços nas pontas", () => {
+    let draft = { ...emptyDraft(), name: "  Caixa da loja  " };
+    draft = toggleAction(draft, "pos", "delete", true);
+    draft = toggleAction(draft, "pos", "create", true);
+    expect(toInput(draft)).toEqual({
+      name: "Caixa da loja",
+      grants: [{ resource: "pos", actions: ["view", "create", "delete"], ownOnly: false }],
+      scopes: { bankAccountIds: "all", costCenterIds: "all" },
+    });
+  });
+
+  it("duplicar copia as concessões e os escopos com outro nome, sem o id", () => {
+    const base = draftFromProfile({
+      id: "p1", name: "Vendedor", presetKey: "vendedor", isSystem: true,
+      grants: [{ resource: "sales", actions: ["view", "edit"], ownOnly: true }],
+      scopes: { bankAccountIds: ["ba1"], costCenterIds: "all" },
+    });
+    const copy = duplicateDraft(base);
+    expect(copy.id).toBeNull();
+    expect(copy.name).toBe("Cópia de Vendedor");
+    expect(toInput(copy).grants).toEqual([{ resource: "sales", actions: ["view", "edit"], ownOnly: true }]);
+    expect(toInput(copy).scopes).toEqual({ bankAccountIds: ["ba1"], costCenterIds: "all" });
+  });
+});
+
+describe("prévia 'O que esta pessoa vê'", () => {
+  it("lista as telas do menu que o perfil abre, com o Início sempre", () => {
+    let draft = toggleAction(emptyDraft(), "pos", "view", true);
+    draft = toggleAction(draft, "customers", "view", true);
+    const preview = previewVisibleScreens(draft);
+    expect(preview.screens).toEqual(expect.arrayContaining(["Início", "Caixa", "Clientes"]));
+    expect(preview.screens).not.toContain("Financeiro");
+  });
+
+  it("avisa quando vê só os próprios registros e quando há escopo de conta ou centro de custo", () => {
+    let draft = toggleAction(emptyDraft(), "sales", "view", true);
+    draft = toggleOwnOnly(draft, "sales", true);
+    draft = { ...draft, scopes: { bankAccountIds: ["ba1"], costCenterIds: "all" } };
+    const preview = previewVisibleScreens(draft, { bankAccounts: { ba1: "Conta Itaú" } });
+    expect(preview.notes).toContain("Em Vendas, só os registros que a própria pessoa criou.");
+    expect(preview.notes).toContain("No financeiro, só as contas bancárias: Conta Itaú.");
+  });
+});
+
+describe("erros: motivo e o que fazer", () => {
+  it.each([
+    [409, "PROFILE_NAME_TAKEN", /já existe um perfil com este nome/i, /outro nome/i],
+    [409, "PROFILE_SYSTEM_IMMUTABLE", /perfil pronto não muda/i, /duplicar perfil/i],
+    [409, "PROFILE_IN_USE", /em uso/i, /troque o perfil/i],
+    [409, "LAST_OWNER", /^A empresa precisa de pelo menos um dono\.$/u, /dê o perfil dono a outra pessoa/i],
+    [409, "MEMBER_PROFILE_FROM_TENANT_ROLE", /papel dela no grupo de empresas/i, /equipe/i],
+    [403, "ACCESS_OWNER_REQUIRED", /só um dono/i, /peça a um dono/i],
+  ])("%s %s", (status, code, reason, next) => {
+    const explained = explainAccessProfileError(serverError(status, code));
+    expect(explained.reason).toMatch(reason);
+    expect(explained.next).toMatch(next);
+  });
+
+  it("erro desconhecido ou de rede ainda diz o que fazer", () => {
+    const explained = explainAccessProfileError(new ApiError({ code: "network", message: "offline" }));
+    expect(explained.reason).toMatch(/não foi possível/i);
+    expect(explained.next).toMatch(/tente de novo/i);
+  });
+});

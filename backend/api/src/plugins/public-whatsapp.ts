@@ -11,6 +11,8 @@ import {
   handleGetWhatsAppChannelPreference,
   handleSetWhatsAppChannelPreference,
 } from '../routes/whatsapp/index.js';
+import { requireAccess } from '../access-control/require-access.js';
+import { requireAuthentication } from '../security/index.js';
 import { EvolutionInstanceClient } from '../whatsapp/evolution-instance.client.js';
 import { DrizzleEvolutionTenantInstanceRepository } from '../whatsapp/evolution-tenant-instance.repository.js';
 import { EvolutionTenantInstanceService } from '../whatsapp/evolution-tenant-instance.service.js';
@@ -47,6 +49,11 @@ export async function registerPublicWhatsAppRoutes(app: FastifyInstance, config:
   app.get('/api/whatsapp/status', async (request) => handleWhatsAppRuntimeStatus(request, app));
   app.post('/api/whatsapp/test-message', {
     schema: whatsappOutboundSchema,
+    // F1-FIX13: o perfil de acesso decide antes da validação do corpo pelo esquema (403, não 400).
+    preValidation: async (request) => {
+      requireAuthentication(request);
+      await requireAccess(request, { resource: 'inbox', action: 'create' });
+    },
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 30), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
   }, async (request) => handleSendWhatsAppTestMessage(request, app));
   app.get('/api/whatsapp/channel-preference', async (request) => handleGetWhatsAppChannelPreference(request, app));

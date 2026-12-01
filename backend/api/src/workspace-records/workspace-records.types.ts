@@ -74,7 +74,20 @@ export type WorkspaceRecordListResult = {
   pageSize: number;
 };
 
-export type WorkspaceRecordCreateInput = {
+/*
+ * F1-D3: `afterWrite` roda DENTRO da transação da escrita (depois dela, antes do COMMIT), com a
+ * transação de `withTenantScope`. Se ele lançar erro, a escrita é desfeita. É por onde a trilha de
+ * auditoria grava o evento junto da mudança. Sem banco (memória), roda sem transação e antes de
+ * aplicar a mudança.
+ */
+/**
+ * A transação da escrita (no Postgres, a `DatabaseTransaction` de `withTenantScope`). Opaca aqui de
+ * propósito: este arquivo também é lido pelo frontend (espelho dos recursos) e não pode puxar o
+ * módulo de banco.
+ */
+export type WorkspaceRecordWriteTransaction = object;
+
+type WorkspaceRecordWriteBase = {
   tenantId: string;
   companyId: string;
   resource: WorkspaceRecordResource;
@@ -82,8 +95,14 @@ export type WorkspaceRecordCreateInput = {
   actorId: string;
 };
 
-export type WorkspaceRecordUpdateInput = WorkspaceRecordCreateInput & {
+export type WorkspaceRecordCreateInput = WorkspaceRecordWriteBase & {
+  afterWrite?: (record: WorkspaceRecordData, transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
+};
+
+export type WorkspaceRecordUpdateInput = WorkspaceRecordWriteBase & {
   id: string;
+  /** `previous` é o registro lido (e travado) na mesma transação, antes da escrita. */
+  afterWrite?: (record: WorkspaceRecordData, previous: WorkspaceRecordData, transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
 };
 
 export type WorkspaceRecordDeleteInput = {
@@ -92,6 +111,7 @@ export type WorkspaceRecordDeleteInput = {
   resource: WorkspaceRecordResource;
   id: string;
   actorId: string;
+  afterWrite?: (previous: WorkspaceRecordData, transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
 };
 
 export type WorkspaceRecordBulkUpdateInput = {
@@ -102,6 +122,11 @@ export type WorkspaceRecordBulkUpdateInput = {
   data: WorkspaceRecordData;
   actorId: string;
   businessUnitIds?: string[];
+  /** Os registros afetados, já com a mudança. */
+  afterWrite?: (records: WorkspaceRecordData[], transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
 };
 
-export type WorkspaceRecordBulkDeleteInput = Omit<WorkspaceRecordBulkUpdateInput, 'data'>;
+export type WorkspaceRecordBulkDeleteInput = Omit<WorkspaceRecordBulkUpdateInput, 'data' | 'afterWrite'> & {
+  /** Os registros excluídos, como estavam antes da exclusão. */
+  afterWrite?: (records: WorkspaceRecordData[], transaction?: WorkspaceRecordWriteTransaction) => Promise<void>;
+};

@@ -204,8 +204,15 @@ jobs:
         run: |
           psql -h localhost -U dz23_test -d dz23_test -v ON_ERROR_STOP=1 \
             -f tests/sql/niche-onboarding.integration.sql
+      - name: Prove access profile isolation
+        working-directory: backend
+        env:
+          PGPASSWORD: dz23_test_password
+          PGOPTIONS: -c dz23.app_role=dz23_app -c dz23.scheduler_role=dz23_scheduler
+        run: |
+          psql -h localhost -U dz23_test -d dz23_test -v ON_ERROR_STOP=1             -f tests/sql/access-profiles-rls.integration.sql
       - name: Prove tenant isolation against PostgreSQL
-        run: npm test -- --run tests/tenant-http-database.integration.test.ts tests/inventory-business-unit-database.integration.test.ts tests/rbac-tenant-business-unit-matrix.integration.test.ts tests/operational-onboarding-database.integration.test.ts tests/database-rls-assets.integration.test.ts tests/database-rls-inbox.integration.test.ts tests/database-rls-pos-fiscal.integration.test.ts tests/database-rls-workspace.integration.test.ts tests/database-federated-identity.integration.test.ts tests/rotation-attestation-database.integration.test.ts tests/rls-coverage.integration.test.ts tests/omnichannel-worker-role.integration.test.ts tests/omnichannel-outbound-dispatch.integration.test.ts tests/omnichannel-resend-once.integration.test.ts tests/omnichannel-lease-exhausted-sent.integration.test.ts tests/omnichannel-pause-settle.integration.test.ts tests/plan-limit-usage.integration.test.ts tests/billing-d6e.integration.test.ts tests/billing-d6f.integration.test.ts tests/billing-d6g.integration.test.ts tests/password-reset-outbox-worker.integration.test.ts tests/c4b-rls-reinforcements.integration.test.ts tests/b7-cleanup.integration.test.ts tests/b7-billing.integration.test.ts tests/e1-mobile-tables.integration.test.ts tests/e1b-migration-row-guards.integration.test.ts tests/member-management-dec64.integration.test.ts tests/billing-grace-m2.integration.test.ts tests/membership-tenant-admin-f0g3.integration.test.ts
+        run: npm test -- --run tests/tenant-http-database.integration.test.ts tests/inventory-business-unit-database.integration.test.ts tests/rbac-tenant-business-unit-matrix.integration.test.ts tests/operational-onboarding-database.integration.test.ts tests/database-rls-assets.integration.test.ts tests/database-rls-inbox.integration.test.ts tests/database-rls-pos-fiscal.integration.test.ts tests/database-rls-workspace.integration.test.ts tests/database-federated-identity.integration.test.ts tests/rotation-attestation-database.integration.test.ts tests/rls-coverage.integration.test.ts tests/omnichannel-worker-role.integration.test.ts tests/omnichannel-outbound-dispatch.integration.test.ts tests/omnichannel-resend-once.integration.test.ts tests/omnichannel-lease-exhausted-sent.integration.test.ts tests/omnichannel-pause-settle.integration.test.ts tests/plan-limit-usage.integration.test.ts tests/billing-d6e.integration.test.ts tests/billing-d6f.integration.test.ts tests/billing-d6g.integration.test.ts tests/password-reset-outbox-worker.integration.test.ts tests/c4b-rls-reinforcements.integration.test.ts tests/b7-cleanup.integration.test.ts tests/b7-billing.integration.test.ts tests/e1-mobile-tables.integration.test.ts tests/e1b-migration-row-guards.integration.test.ts tests/member-management-dec64.integration.test.ts tests/billing-grace-m2.integration.test.ts tests/membership-tenant-admin-f0g3.integration.test.ts tests/company-branch.integration.test.ts tests/audit-trail-immutability.integration.test.ts tests/session-switch-company.integration.test.ts tests/totp.integration.test.ts tests/audit-trail-endpoint.integration.test.ts tests/f1fix1-guardas.integration.test.ts tests/f1-provisionamento-presets.integration.test.ts tests/workspace-records-access.integration.test.ts tests/access-profiles-endpoint.integration.test.ts tests/search.integration.test.ts tests/onboarding-missions.integration.test.ts tests/audit-coverage.integration.test.ts tests/demo-data.integration.test.ts tests/member-role-preset.integration.test.ts tests/member-role-preset-provision-fix12.integration.test.ts tests/business-routes-access-fix13.integration.test.ts tests/business-routes-access-fix14.integration.test.ts
         working-directory: backend
         env:
           TENANT_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test
@@ -225,6 +232,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [frontend, backend, postgres-integration]
+    # O smoke bate nos endereços públicos de produção. No repositório público ele só roda
+    # quando a variável de repositório DZ23_PUBLIC_SMOKE_ENABLED for 'true'; sem ela o job
+    # aparece como "skipped" e não reprova o run.
+    if: ${{ vars.DZ23_PUBLIC_SMOKE_ENABLED == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -325,7 +336,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build ${{ matrix.name }} image
-        run: docker build -f "${{ matrix.dockerfile }}" ${{ matrix.build_args }} --tag "${{ matrix.image }}" "${{ matrix.context }}"
+        # `docker build -f` resolve o caminho a partir do diretório atual (raiz do repo), NÃO do
+        # contexto. Por isso o Dockerfile é montado como <contexto>/<dockerfile>: sem isto, as
+        # entradas com contexto `backend` usavam o Dockerfile da raiz (frontend) e falhavam em
+        # `scripts/nginx-api-origin.mjs` e em `--target rotation-verifier` (run 46623055473).
+        run: docker build -f "${{ matrix.context }}/${{ matrix.dockerfile }}" ${{ matrix.build_args }} --tag "${{ matrix.image }}" "${{ matrix.context }}"
       - name: Smoke Admin Master container
         if: matrix.name == 'admin-master'
         env:

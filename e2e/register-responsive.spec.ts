@@ -8,9 +8,9 @@ test('registration plan cards remain inside the viewport', async ({ page }) => {
       body: JSON.stringify({
         success: true,
         data: { plans: [
-          { code: 'starter', name: 'Starter', checkout: { provider: 'stripe', monthly: true, yearly: true } },
-          { code: 'professional', name: 'Professional', checkout: { provider: 'stripe', monthly: true, yearly: true } },
-          { code: 'business', name: 'Business', checkout: { provider: 'stripe', monthly: true, yearly: true } },
+          { code: 'starter', name: 'Essencial', checkout: { provider: 'stripe', monthly: true, yearly: true } },
+          { code: 'professional', name: 'Controle', checkout: { provider: 'stripe', monthly: true, yearly: true } },
+          { code: 'business', name: 'Avançado', checkout: { provider: 'stripe', monthly: true, yearly: true } },
         ] },
         error: null,
         meta: {},
@@ -22,7 +22,7 @@ test('registration plan cards remain inside the viewport', async ({ page }) => {
 
   await page.goto('/auth/register');
   await expect(page.getByRole('heading', { name: 'Criar workspace DZ23' })).toBeVisible();
-  await expect(page.getByRole('link', { name: /starter/i })).toBeVisible();
+  await expect(page.getByRole('link', { name: /essencial/i })).toBeVisible();
 
   const widths = await page.evaluate(() => ({
     viewport: window.innerWidth,

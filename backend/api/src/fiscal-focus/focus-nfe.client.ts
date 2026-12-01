@@ -64,7 +64,7 @@ export class FocusNfeClient implements FiscalExtendedProviderClient {
     const companies = Array.isArray(result) ? result : [];
     const company = companies.find((item) => (
       item && typeof item === 'object'
-      && onlyDigits((item as Record<string, unknown>).cnpj) === input.cnpj
+      && cnpjKey((item as Record<string, unknown>).cnpj) === cnpjKey(input.cnpj)
     )) as Record<string, unknown> | undefined;
     const companyId = company?.id;
     if ((typeof companyId !== 'string' && typeof companyId !== 'number') || !String(companyId)) {
@@ -211,9 +211,10 @@ export class FocusNfeClient implements FiscalExtendedProviderClient {
   }
 }
 
-function onlyDigits(value: unknown): string {
+/** F1-FIX2: tira só a máscara; as letras do CNPJ alfanumérico ficam, em maiúsculas. */
+function cnpjKey(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number'
-    ? String(value).replace(/\D/gu, '')
+    ? String(value).replace(/[^0-9A-Za-z]/gu, '').toUpperCase()
     : '';
 }
 

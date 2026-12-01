@@ -113,6 +113,15 @@ export class InMemoryOperationalOnboardingWriter implements OperationalOnboardin
     const key = `${input.tenantId}:${input.companyId}`;
     const existing = this.completed.get(key);
     if (existing) return existing;
+    // F1-FIX5 item 2.7: como no banco, o evento das configurações vem antes de gravar (tudo ou nada).
+    await input.audit?.([{
+      action: 'company.settings.update',
+      resource: 'company',
+      recordId: input.companyId,
+      scope: { tenantId: input.tenantId, companyId: input.companyId },
+      summary: 'Concluiu o cadastro inicial da empresa',
+      after: { ...input.settings },
+    }]);
 
     const value: OperationalOnboardingResult = {
       completed: true,

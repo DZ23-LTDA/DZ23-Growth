@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
 import { successResponse } from '../core/responses.js';
-import { OperationalIntelligenceService } from '../operational-intelligence/index.js';
+import { OperationalIntelligenceService, operationalVisibilityFor } from '../operational-intelligence/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
 import type { ConfigService } from '../config/config.service.js';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 const scopeQuerySchema = z.object({ companyId: z.string().trim().min(1).optional() }).strict();
 const timelineQuerySchema = scopeQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(250).default(100), resource: z.string().trim().min(1).max(80).optional(), recordId: z.string().trim().min(1).max(160).optional() });
@@ -20,7 +20,7 @@ export async function registerPublicOperationalIntelligenceRoutes(app: FastifyIn
     const { companyId, limit, resource, recordId } = timelineQuerySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
     requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
-    return successResponse(await service.timeline(scope, limit, { ...(resource ? { resource } : {}), ...(recordId ? { recordId } : {}) }), request.id);
+    return successResponse(await service.timeline(scope, limit, { ...(resource ? { resource } : {}), ...(recordId ? { recordId } : {}) }, await visibilityFor(request)), request.id);
   });
 
   app.get('/api/operational-intelligence/next-best-actions', { config: routeConfig }, async (request) => {
@@ -28,6 +28,15 @@ export async function registerPublicOperationalIntelligenceRoutes(app: FastifyIn
     const { companyId } = scopeQuerySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
     requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
-    return successResponse(await service.recommendations(scope), request.id);
+    return successResponse(await service.recommendations(scope, await visibilityFor(request)), request.id);
   });
+}
+
+/**
+ * F1-FIX14: a linha do tempo e as próximas ações juntam vários recursos; sem 403 geral, cada item
+ * passa pelo perfil da empresa da sessão (sem empresa na sessão: 403 ACCESS_CONTEXT_REQUIRED).
+ */
+async function visibilityFor(request: FastifyRequest) {
+  const access = await request.server.access.forRequest(request);
+  return operationalVisibilityFor(request.actor?.id ?? '', access);
 }

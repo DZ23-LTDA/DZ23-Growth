@@ -1,3 +1,4 @@
+import { accessFirst } from '../access-control/require-access.js';
 import { z } from 'zod';
 
 import { successResponse } from '../core/responses.js';
@@ -305,7 +306,8 @@ export async function registerPublicIntegrationOAuthRoutes(
     return successResponse({ providerId, disconnected }, request.id);
   });
 
-  app.get('/api/integrations/google/calendar/events', protectedOptions(calendarListRouteSchema), async (request) => {
+  // F1-FIX14: a agenda do Google da empresa é agenda (calendar.view / calendar.create), antes do esquema.
+  app.get('/api/integrations/google/calendar/events', { ...protectedOptions(calendarListRouteSchema), preValidation: [requireOAuthAuthentication, accessFirst({ resource: 'calendar', action: 'view' })] }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = calendarQuerySchema.parse(request.query);
     const result = await auditedOAuthOperation(
@@ -341,7 +343,7 @@ export async function registerPublicIntegrationOAuthRoutes(
     return successResponse(result, request.id);
   });
 
-  app.post('/api/integrations/google/calendar/events', mutationOptions(config, calendarCreateRouteSchema), async (request) => {
+  app.post('/api/integrations/google/calendar/events', { ...mutationOptions(config, calendarCreateRouteSchema), preValidation: [requireOAuthAuthentication, accessFirst({ resource: 'calendar', action: 'create' })] }, async (request) => {
     const scope = requireIntegrationScope(request, true);
     const body = calendarBodySchema.parse(request.body);
     const item = await auditedOAuthOperation(

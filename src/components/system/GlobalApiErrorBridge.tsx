@@ -1,29 +1,38 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { toastFromApiError } from "@/lib/http/errorMapper";
-import { onGlobalApiError } from "@/lib/http/errorEvents";
+import { onGlobalApiError, type GlobalApiErrorContext } from "@/lib/http/errorEvents";
 import { setOnUnauthorized } from "@/lib/http/authBridge";
 import type { ApiError } from "@/lib/http/ApiError";
 import { SessionExpiredState } from "@/components/common/states/SessionExpiredState";
-import { ForbiddenState } from "@/components/common/states/ForbiddenState";
 import { ServerErrorState } from "@/components/common/states/ServerErrorState";
+
+const READ_METHODS = new Set<GlobalApiErrorContext["method"]>(["GET", "HEAD"]);
 
 /**
  * Mounts once at the app shell:
- *  - toasts every uncaught ApiError
- *  - shows a full-screen boundary for 401/403 hard failures and non-transient 5xx
+ *  - toasts uncaught ApiErrors
+ *  - shows a full-screen boundary for 401 and non-transient 5xx
  *  - redirects to /auth/login on 401 (single-shot, debounced)
+ *
+ * 403 never covers the screen (F1-FIX11). A denied read (GET/HEAD) is usually an
+ * auxiliary query of a profile without that permission (Financeiro, Contador,
+ * Vendedor…): the screen shows its own "sem permissão" state or hides the part,
+ * so the bridge stays silent. A denied write gets a clear toast.
  */
 export function GlobalApiErrorBridge() {
-  const [blockerCode, setBlockerCode] = useState<null | "unauthorized" | "forbidden" | "server">(null);
+  const [blockerCode, setBlockerCode] = useState<null | "unauthorized" | "server">(null);
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
-    const off = onGlobalApiError((err: ApiError) => {
+    const off = onGlobalApiError((err: ApiError, ctx: GlobalApiErrorContext) => {
+      if (err.code === "forbidden") {
+        if (!READ_METHODS.has(ctx.method)) toastFromApiError(err);
+        return;
+      }
       toastFromApiError(err);
       if (err.code === "unauthorized") setBlockerCode("unauthorized");
-      else if (err.code === "forbidden") setBlockerCode("forbidden");
       else if (err.code === "server") setBlockerCode("server");
     });
     setOnUnauthorized(() => {
@@ -47,7 +56,6 @@ export function GlobalApiErrorBridge() {
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-background/95 p-4 backdrop-blur">
       {blockerCode === "unauthorized" && <SessionExpiredState />}
-      {blockerCode === "forbidden" && <ForbiddenState />}
       {blockerCode === "server" && <ServerErrorState />}
     </div>
   );

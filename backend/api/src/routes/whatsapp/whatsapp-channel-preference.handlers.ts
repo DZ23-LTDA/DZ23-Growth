@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { requireAccess } from '../../access-control/require-access.js';
+import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { createTenantContextFromRequest } from '../../composition/tenant/request-tenant-context.composition.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
@@ -32,6 +34,10 @@ export async function handleSetWhatsAppChannelPreference(request: FastifyRequest
   const actor = requireAuthentication(request);
   const scope = resolveScope(request);
   requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' });
+  // F1-FIX13: o canal de saída do WhatsApp é configuração da empresa (`settings.edit`).
+  // Decisão (F1-FIX15 item 6, confirmada): muda para TODOS os envios da empresa, então não é ação
+  // de atendimento (`inbox.*`); a mensagem de teste, que só usa o canal, fica em `inbox.create`.
+  await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { provider } = preferenceBody.parse(request.body);
   const options = await selectableOptions(app, scope);
   const selected = options.find((option) => option.provider === provider);
@@ -39,11 +45,12 @@ export async function handleSetWhatsAppChannelPreference(request: FastifyRequest
     throw new WhatsAppChannelPreferenceError('WHATSAPP_CHANNEL_NOT_CONNECTED', 'The selected WhatsApp channel is not connected.', 409);
   }
   const tenantContext = createTenantContextFromRequest(request);
+  // F1-D3: a troca do canal é uma configuração da empresa (company.settings.update, mesma transação).
   await app.companySettings.update(tenantContext, {
     ...scope,
     patch: { whatsappOutboundProvider: provider },
     actorId: actor.id,
-  });
+  }, auditHook(request, auditSinkOf(app)));
   return successResponse({ provider, options }, request.id);
 }
 

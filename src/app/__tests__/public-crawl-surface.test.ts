@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { PAGINAS_PUBLICAS } from "../../../scripts/lib/public-pages.mjs";
+
 /**
  * A superfície pública tem quatro declarações independentes: o sitemap, a lista
  * de pré-renderização, o `llms.txt` e o roteador. Elas já divergiram duas vezes
@@ -41,11 +43,10 @@ function caminhosDoSitemap(): string[] {
     .filter((rota): rota is string => rota !== null);
 }
 
+// F1-B5: a lista saiu de `scripts/prerender.mjs` para um módulo próprio, lido
+// pelo pré-render e por estes testes — sem expressão regular sobre o código.
 function paginasPreRenderizadas(): Array<{ rota: string; titulo: string; descricao: string }> {
-  const fonte = ler("scripts/prerender.mjs");
-  const bloco = /const PAGINAS = \[([\s\S]*?)\n\];/u.exec(fonte)?.[1] ?? "";
-  return [...bloco.matchAll(/rota:\s*'([^']+)',\s*\n\s*arquivo:[^\n]*\n\s*titulo:\s*'([^']+)',\s*\n\s*descricao:\s*'([^']+)'/gu)]
-    .map((m) => ({ rota: m[1]!, titulo: m[2]!, descricao: m[3]! }));
+  return PAGINAS_PUBLICAS.map(({ rota, titulo, descricao }) => ({ rota, titulo, descricao }));
 }
 
 function rotasPreRenderizadas(): string[] {
@@ -144,7 +145,8 @@ describe("metadados por página", () => {
   });
 
   it("o pré-renderizador reescreve canonical e og:url por página", () => {
-    const fonte = ler("scripts/prerender.mjs");
+    const fonte = ler("scripts/lib/public-pages.mjs");
+    expect(ler("scripts/prerender.mjs")).toContain("comMetadadosProprios(");
     expect(fonte).toContain('rel="canonical" href="${url}"');
     expect(fonte).toContain('property="og:url" content="${url}"');
   });
@@ -163,7 +165,7 @@ describe("metadados por página", () => {
   it("o pré-renderizador falha alto se o metadado não for encontrado", () => {
     // Substituição silenciosa que não casa deixaria o canonical errado no ar
     // sem nenhum sinal — foi assim que o defeito passou despercebido.
-    expect(ler("scripts/prerender.mjs")).toContain("ficaria errado em silêncio");
+    expect(ler("scripts/lib/public-pages.mjs")).toContain("ficaria errado em silêncio");
   });
 });
 
@@ -192,6 +194,19 @@ describe("separação entre o site público e a aplicação", () => {
     expect(nginx).toContain("map $host $arquivo_robots");
     expect(nginx).toMatch(/^\s*app\.dz23\.com\.br\s+\/robots-app\.txt\s*;\s*$/mu);
     expect(nginx).toContain("try_files $arquivo_robots =404");
+  });
+
+  it("toda página pré-renderizada é indexável no nginx (sem X-Robots-Tag noindex)", () => {
+    // F1-B5: /precos virou página pública. Se o mapa do nginx não a listar, o
+    // cabeçalho `noindex` desfaz em produção o canonical que o HTML declara.
+    const nginx = ler("nginx.conf");
+    const mapa = /map "\$host:\$request_uri" \$search_robots_policy \{([\s\S]*?)\n\}/u.exec(nginx)?.[1] ?? "";
+    const liberadas = [...mapa.matchAll(/^\s*~(\S+)\s+""\s*;\s*$/gmu)].map((m) => new RegExp(m[1]!, "u"));
+    expect(liberadas.length).toBeGreaterThan(0);
+    for (const rota of rotasPreRenderizadas()) {
+      const indexavel = liberadas.some((padrao) => padrao.test(`www.dz23.com.br:${rota}`));
+      expect(indexavel, `${rota} recebe noindex do nginx`).toBe(true);
+    }
   });
 
   it("mantem a politica de indexacao no caminho original apos o try_files", () => {

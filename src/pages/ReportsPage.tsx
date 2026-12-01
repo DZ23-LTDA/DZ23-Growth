@@ -12,6 +12,22 @@ import { useInboxStore } from "@/stores/inboxStore";
 import type { Sale } from "@/stores/posStore";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { ScreenState } from "@/components/ds/ScreenState";
+import { allListsEmpty, combineQueries } from "@/components/ds/combineQueries";
+import { useAccess } from "@/features/access/useAccess";
+
+/** Sem nada para resumir: todas as listas vazias (o funil conta pelas oportunidades, não pelas etapas). */
+function noReportData(data: unknown): boolean {
+  if (!Array.isArray(data)) return false;
+  const flattened = data.map((list) =>
+    Array.isArray(list) && list.every((item) => item && typeof item === "object" && Array.isArray((item as { deals?: unknown[] }).deals))
+      ? list.flatMap((column) => (column as { deals: unknown[] }).deals)
+      : list,
+  );
+  return allListsEmpty(flattened);
+}
 import { useFinance, useTasks } from "@/services/hooks";
 import { useInventoryMeta, useInventoryMovements } from "@/services/hooks/useInventory";
 import { usePosSales } from "@/services/hooks/usePos";
@@ -153,21 +169,59 @@ export function ReportsPage() {
   const days = PERIODS.find((p) => p.key === period)?.days ?? null;
   const activeModules = useEffectiveModuleActiveMap();
   const isActive = (moduleId: string) => activeModules[moduleId] === true;
+  const { can } = useAccess();
+  // F1-FIX9: cada fonte só é pedida se o módulo está ligado E o perfil vê o recurso. O servidor
+  // responde 403 para o resto; pedir mesmo assim derrubava a tela inteira para Financeiro/Contador.
+  const canCustomers = isActive("contacts") && can("customers");
+  const canProducts = (isActive("products") || isActive("inventory")) && can("products");
+  const canTasks = isActive("tasks") && can("tasks");
+  const canCrm = isActive("crm") && can("sales");
+  const canFinance = isActive("finance") && (can("finance_receivables") || can("finance_payables"));
+  const canInventory = isActive("inventory") && can("inventory");
+  const canPos = isActive("pos") && can("pos");
+  const canInbox = isActive("whatsapp") && can("inbox");
+  // F1-FIX12: "sem permissão" só quando o perfil não vê nenhuma fonte dos relatórios. Módulo
+  // desligado não é falta de permissão: com acesso e sem fonte ligada a tela mostra o vazio.
+  const seesAnySource = (
+    ["customers", "products", "tasks", "sales", "finance_receivables", "finance_payables", "inventory", "pos", "inbox"] as const
+  ).some((resource) => can(resource));
 
-  const { data: contacts = [] } = useContacts({ enabled: isActive("contacts") });
-  const { data: productsData = [] } = useProducts({ enabled: isActive("products") });
-  const { data: tasksData = [] } = useTasks({ enabled: isActive("tasks") });
-  const { data: pipelineCols = [] } = useDeals({ enabled: isActive("crm") });
-  const { data: invoicesData = [] } = useFinance({ enabled: isActive("finance") });
+  const contactsQuery = useContacts({ enabled: canCustomers });
+  const productsQuery = useProducts({ enabled: canProducts });
+  const tasksQuery = useTasks({ enabled: canTasks });
+  const dealsQuery = useDeals({ enabled: canCrm });
+  const financeQuery = useFinance({ enabled: canFinance });
+  const { data: contacts = [] } = contactsQuery;
+  const { data: productsData = [] } = productsQuery;
+  const { data: tasksData = [] } = tasksQuery;
+  const { data: pipelineCols = [] } = dealsQuery;
+  const { data: invoicesData = [] } = financeQuery;
   const products = productsData as Product[];
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
-  const { data: invMovementsData = [] } = useInventoryMovements(undefined, { enabled: isActive("inventory") });
+  const invMovementsQuery = useInventoryMovements(undefined, { enabled: canInventory });
+  const { data: invMovementsData = [] } = invMovementsQuery;
   const invMovements = invMovementsData as InventoryMovement[];
-  const { data: invMetaData = {} } = useInventoryMeta({ enabled: isActive("inventory") });
+  const { data: invMetaData = {} } = useInventoryMeta({ enabled: canInventory });
   const invMeta = invMetaData as Record<string, InventoryMeta>;
-  const threads = useInboxStore((s) => s.threads);
-  const { data: salesData = [] } = usePosSales({ enabled: isActive("pos") });
+  const inboxThreads = useInboxStore((s) => s.threads);
+  const threads = useMemo(() => (canInbox ? inboxThreads : []), [canInbox, inboxThreads]);
+  const salesQuery = usePosSales({ enabled: canPos });
+  const { data: salesData = [] } = salesQuery;
+  // F1-B7: os relatórios juntam várias fontes; a tela espera todas, mostra erro (ou sem permissão)
+  // se alguma falhar e explica quando ainda não há nenhum dado para resumir. F1-FIX9: só entram
+  // as fontes que o perfil vê; estoque e conversas também contam para o vazio, com a mesma regra.
+  // F1-FIX12: cada fonte entra com o MESMO `enabled` do hook; desligada não segura a tela.
+  const reportQuery = combineQueries([
+    { query: contactsQuery, enabled: canCustomers },
+    { query: productsQuery, enabled: canProducts },
+    { query: tasksQuery, enabled: canTasks },
+    { query: dealsQuery, enabled: canCrm },
+    { query: financeQuery, enabled: canFinance },
+    { query: salesQuery, enabled: canPos },
+    { query: invMovementsQuery, enabled: canInventory },
+  ]);
+  const isReportEmpty = (data: unknown) => noReportData(data) && threads.length === 0;
   const sales = salesData as Sale[];
 
   const consolidated = useMemo(() => {
@@ -213,46 +267,68 @@ export function ReportsPage() {
     };
   }, [invoices, pipelineCols, products, invMeta, tasks, threads, sales, days]);
 
+  // F1-FIX9: indicadores só das fontes que o perfil vê; um "0" de fonte proibida enganaria.
   const kpis: Metric[] = [
-    { label: "Receita (pago)", value: fmt(consolidated.paidRevenue) },
-    { label: "A receber", value: fmt(consolidated.openReceivable) },
-    { label: "Vencido", value: fmt(consolidated.overdueValue) },
-    { label: "Oportunidades", value: int(consolidated.pipelineCount) },
-    { label: "Conversão", value: `${consolidated.conversion.toFixed(1)}%` },
-    { label: "Estoque baixo", value: int(consolidated.lowStockCount) },
-    { label: "Tarefas atrasadas", value: int(consolidated.overdueTasksCount) },
-    { label: "Atend. pendentes", value: int(consolidated.pendingThreadsCount) },
+    ...(canFinance
+      ? [
+          { label: "Receita (pago)", value: fmt(consolidated.paidRevenue) },
+          { label: "A receber", value: fmt(consolidated.openReceivable) },
+          { label: "Vencido", value: fmt(consolidated.overdueValue) },
+        ]
+      : []),
+    ...(canCrm
+      ? [
+          { label: "Oportunidades", value: int(consolidated.pipelineCount) },
+          { label: "Conversão", value: `${consolidated.conversion.toFixed(1)}%` },
+        ]
+      : []),
+    ...(canProducts ? [{ label: "Estoque baixo", value: int(consolidated.lowStockCount) }] : []),
+    ...(canTasks ? [{ label: "Tarefas atrasadas", value: int(consolidated.overdueTasksCount) }] : []),
+    ...(canInbox ? [{ label: "Atend. pendentes", value: int(consolidated.pendingThreadsCount) }] : []),
   ];
 
-  const showFinance = isActive("finance");
-  const showCrm = isActive("crm");
-  const showTasks = isActive("tasks");
-  const showProducts = isActive("products") || isActive("inventory");
-  const showInventory = isActive("inventory");
-  const showInbox = isActive("whatsapp");
-  const showPos = isActive("pos");
+  const showFinance = canFinance;
+  const showCrm = canCrm;
+  const showTasks = canTasks;
+  const showProducts = canProducts;
+  const showInventory = canInventory;
+  const showInbox = canInbox;
+  const showPos = canPos;
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Relatórios</h1>
-          <p className="text-sm text-muted-foreground">
-            Indicadores consolidados dos módulos ativos. Dados reais dos stores Core.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Período</span>
-          <Select value={period} onValueChange={(v) => setPeriod(v as PeriodKey)}>
-            <SelectTrigger className="h-9 w-[190px]"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {PERIODS.map((p) => (
-                <SelectItem key={p.key} value={p.key}>{p.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </header>
+      <PageHeader
+        title="Relatórios"
+        description="Indicadores das vendas, do financeiro, do estoque e do atendimento da empresa."
+        actions={
+          <div className="flex items-center gap-2">
+            <label htmlFor="relatorios-periodo" className="text-xs text-muted-foreground">Período</label>
+            <Select value={period} onValueChange={(v) => setPeriod(v as PeriodKey)}>
+              <SelectTrigger id="relatorios-periodo" className="h-9 w-[190px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {PERIODS.map((p) => (
+                  <SelectItem key={p.key} value={p.key}>{p.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        }
+      />
+
+      {!seesAnySource ? (
+        // F1-FIX12: só vira "sem permissão" quando o perfil não vê nenhuma fonte por acesso.
+        <ScreenState kind="forbidden" />
+      ) : (
+      <ScreenBody
+        query={reportQuery}
+        loadingTitle="Carregando os relatórios…"
+        isEmpty={isReportEmpty}
+        empty={{
+          title: "Ainda não há dados para os relatórios",
+          description: "Os indicadores aparecem quando houver clientes, vendas ou lançamentos cadastrados.",
+          action: { label: "Cadastrar um cliente", to: "/dashboard/contatos?novo=1" },
+        }}
+      >
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
@@ -303,7 +379,7 @@ export function ReportsPage() {
             csv="crm.csv"
             emptyHint="Nenhuma oportunidade cadastrada. Adicione em /crm."
             metrics={[
-              { label: "Contatos", value: int(contacts.length) },
+              ...(canCustomers ? [{ label: "Contatos", value: int(contacts.length) }] : []),
               { label: "Oportunidades", value: int(consolidated.pipelineCount) },
               { label: "Ganhas", value: int(consolidated.wonCount) },
               { label: "Valor total", value: fmt(consolidated.pipelineValue) },
@@ -401,6 +477,8 @@ export function ReportsPage() {
         )}
 
       </div>
+      </ScreenBody>
+      )}
     </div>
   );
 }

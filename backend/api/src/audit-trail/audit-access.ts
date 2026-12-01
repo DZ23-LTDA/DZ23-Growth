@@ -1,0 +1,48 @@
+import { decideAccess } from '../access-control/access-policy.js';
+import { AccessContextError } from '../access-control/access.service.js';
+import { auditContentVisibility } from './audit-visibility.js';
+import type { AccessService } from '../access-control/access.service.js';
+
+import type { FastifyRequest } from 'fastify';
+import type { AuditTrailScope } from './audit-trail.repository.js';
+
+/**
+ * F1-D2/F1-C3: decide `audit.view` (ver e exportar a trilha) no servidor.
+ *
+ * Desde a C3 a regra é a mesma de todo o resto: o acesso efetivo do `AccessService`
+ * (papel ativo de dono/administrador do inquilino, senão o perfil gravado no vínculo, senão o
+ * perfil pronto do papel; desconhecido cai em "somente leitura", que não vê auditoria) passado
+ * ao `decideAccess` com `{ resource: 'audit', action: 'view' }`.
+ */
+export class AuditViewAccess {
+  constructor(private readonly access: Pick<AccessService, 'forRequest'>) {}
+
+  async canView(request: FastifyRequest, scope: AuditTrailScope): Promise<boolean> {
+    const actor = request.actor;
+    const membership = request.membershipContext;
+    if (!request.authenticated || !actor || !membership) return false;
+    // A sessão manda: nunca decide sobre outra empresa que não a da sessão.
+    if (membership.tenantId !== scope.tenantId || membership.companyId !== scope.companyId) return false;
+    try {
+      const effective = await this.access.forRequest(request);
+      return decideAccess(actor.id, effective, { resource: 'audit', action: 'view' }).allowed;
+    } catch (error) {
+      if (error instanceof AccessContextError) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * F1-FIX5: para cada recurso de evento, se o conteúdo (resumo, `changes`, registro) pode sair
+   * para esta pessoa. Erro ao ler o acesso: nada sai (falha fechada).
+   */
+  async contentVisibility(request: FastifyRequest): Promise<(resource: string) => boolean> {
+    const actorId = request.actor?.id ?? '';
+    try {
+      return auditContentVisibility(actorId, await this.access.forRequest(request));
+    } catch (error) {
+      request.log?.warn?.({ event: 'audit_content_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'auditoria sem conteúdo: acesso não lido');
+      return auditContentVisibility(actorId, undefined);
+    }
+  }
+}

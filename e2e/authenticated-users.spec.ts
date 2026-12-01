@@ -1,7 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
-const apiBaseUrl = process.env.VITE_API_URL ?? "https://api.dz23.com.br";
+// F1-FIX10: fala com a API de produção; sem alvo explícito o e2e local pula este arquivo.
+exigeAlvoExplicito();
+
+const apiBaseUrl = urlDaApiDoE2E();
 
 const adminCredentials = {
   email: process.env.E2E_ADMIN_EMAIL ?? "adm@dz23.com.br",
@@ -200,7 +204,7 @@ async function assertEnterpriseLicenseVisible(page: Page) {
   await page.goto("/planos", { waitUntil: "domcontentloaded" });
   await expect(page).toHaveURL(/\/planos/);
   await expect(page.getByRole("main")).toContainText(/licen[çc]a atual|plano atual|recursos habilitados/i);
-  await expect(page.getByRole("main")).toContainText(/enterprise/i);
+  await expect(page.getByRole("main")).toContainText(/performance/i);
 }
 
 async function assertProfessionalCheckout(

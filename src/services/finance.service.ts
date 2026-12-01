@@ -44,6 +44,16 @@ async function removeCatalog(resource: "finance-categories" | "finance-cost-cent
   await api.delete(`/api/${resource}/${encodeURIComponent(id)}`, { retry: false, skipGlobalErrorHandler: true });
 }
 
+/**
+ * F1-C3: o lançamento leva o id do centro de custo escolhido (pelo nome, no catálogo da empresa).
+ * O perfil de acesso com escopo por centro de custo é decidido no servidor por esse id; sem
+ * centro, ou com nome fora do catálogo, nenhum id vai (o servidor nega em vez de adivinhar).
+ */
+export function withCostCenterId<T extends Partial<Invoice>>(input: T, entries: readonly FinanceCatalogEntry[]): T {
+  const entry = input.costCenter ? entries.find((item) => item.name === input.costCenter) : undefined;
+  return { ...input, costCenterId: entry?.id };
+}
+
 export const financeService = {
   ...invoices,
 
@@ -126,6 +136,10 @@ export const financeService = {
     if (runtime.USE_REST_API) { const entry = (await listCatalog("finance-categories")).find((item) => item.name === name); if (!entry) throw new Error("Categoria não encontrada."); await removeCatalog("finance-categories", entry.id); return; }
     finance().removeCategory(name);
   },
+  async listCostCenterEntries(): Promise<FinanceCatalogEntry[]> {
+    if (runtime.USE_REST_API) return listCatalog("finance-cost-centers");
+    return finance().costCenters.map((name) => ({ id: name, name }));
+  },
   async listCostCenters(): Promise<string[]> {
     if (runtime.USE_REST_API) return (await listCatalog("finance-cost-centers")).map((item) => item.name);
     return finance().costCenters;
@@ -149,7 +163,10 @@ export function useFinanceMeta() {
   const categories = useFinanceStore((s) => s.categories);
   const costCenters = useFinanceStore((s) => s.costCenters);
   const categoryQuery = useQuery({ queryKey: ["finance-catalog", companyId, "categories"], queryFn: () => financeService.listCategories(), enabled: runtime.USE_REST_API });
-  const costCenterQuery = useQuery({ queryKey: ["finance-catalog", companyId, "cost-centers"], queryFn: () => financeService.listCostCenters(), enabled: runtime.USE_REST_API });
+  const costCenterQuery = useQuery({ queryKey: ["finance-catalog", companyId, "cost-centers"], queryFn: () => financeService.listCostCenterEntries(), enabled: runtime.USE_REST_API });
+  const costCenterEntries: FinanceCatalogEntry[] = runtime.USE_REST_API
+    ? costCenterQuery.data ?? []
+    : costCenters.map((name) => ({ id: name, name }));
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["finance-catalog", companyId] });
   const addCategoryMutation = useMutation({ mutationFn: financeService.addCategory, onSuccess: refresh });
   const removeCategoryMutation = useMutation({ mutationFn: financeService.removeCategory, onSuccess: refresh });
@@ -157,7 +174,8 @@ export function useFinanceMeta() {
   const removeCostCenterMutation = useMutation({ mutationFn: financeService.removeCostCenter, onSuccess: refresh });
   return {
     categories: runtime.USE_REST_API ? categoryQuery.data ?? [] : categories,
-    costCenters: runtime.USE_REST_API ? costCenterQuery.data ?? [] : costCenters,
+    costCenters: costCenterEntries.map((entry) => entry.name),
+    costCenterEntries,
     catalogStatus: runtime.USE_REST_API ? (categoryQuery.isLoading || costCenterQuery.isLoading ? "loading" as const : categoryQuery.isError || costCenterQuery.isError ? "error" as const : "ready" as const) : "local" as const,
     addCategory: (name: string) => runtime.USE_REST_API ? addCategoryMutation.mutateAsync(name) : financeService.addCategory(name),
     removeCategory: (name: string) => runtime.USE_REST_API ? removeCategoryMutation.mutateAsync(name) : financeService.removeCategory(name),

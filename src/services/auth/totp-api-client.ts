@@ -1,0 +1,112 @@
+import { ApiError, api } from "@/lib/api";
+import type { AuthResponseData } from "./auth-api-client";
+
+/*
+ * F1-E3: verificação em duas etapas (TOTP). O navegador nunca guarda o segredo: a URL otpauth
+ * chega uma vez na configuração e os códigos de recuperação uma vez na confirmação.
+ */
+
+type Envelope<T> = { data: T };
+
+/**
+ * F1-FIX3: `reauthentication` diz como a pessoa se reautentica para LIGAR o 2FA: `password` (digita
+ * a senha atual) ou `recent_login` (conta só com Google: vale o login feito há menos de 5 minutos).
+ */
+export type TotpReauthentication = "password" | "recent_login";
+export type TotpStatus = {
+  enabled: boolean;
+  pendingSetup: boolean;
+  recoveryCodesRemaining: number;
+  reauthentication?: TotpReauthentication;
+};
+
+export type TotpChallenge = { status: "totp_required"; challengeId: string; expiresAt: string };
+
+/** Senha (ou Google) certa de quem tem 2FA: falta o código do aplicativo. */
+export class TotpRequiredError extends Error {
+  readonly challengeId: string;
+  readonly expiresAt: string;
+
+  constructor(challenge: TotpChallenge) {
+    super("Digite o código do seu aplicativo autenticador.");
+    this.name = "TotpRequiredError";
+    this.challengeId = challenge.challengeId;
+    this.expiresAt = challenge.expiresAt;
+  }
+}
+
+export function isTotpChallenge(value: unknown): value is TotpChallenge {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return record.status === "totp_required" && typeof record.challengeId === "string" && record.challengeId.length > 0;
+}
+
+/** Código do servidor (TOTP_CODE_INVALID, TOTP_CHALLENGE_INVALID, TOTP_LOCKED...) ou `undefined`. */
+export function totpServerCode(err: unknown): string | undefined {
+  const code = ApiError.from(err).details?.serverCode;
+  return typeof code === "string" && code.startsWith("TOTP_") ? code : undefined;
+}
+
+/** Mensagem em pt-BR com a próxima ação para cada falha do 2FA. */
+export function totpErrorMessage(err: unknown): string {
+  // F1-FIX1: ligar/desligar o 2FA pede reautenticação com a senha atual.
+  const serverCode = ApiError.from(err).details?.serverCode;
+  if (serverCode === "AUTH_PASSWORD_CURRENT_INVALID") {
+    return "A senha atual não confere. Digite a senha que você usa para entrar.";
+  }
+  // F1-FIX3: conta só com Google precisa de login recente (menos de 5 minutos) para ligar.
+  if (serverCode === "AUTH_REAUTH_REQUIRED") {
+    return "Para sua segurança, saia e entre de novo com o Google; depois ligue a verificação em até 5 minutos.";
+  }
+  switch (totpServerCode(err)) {
+    case "TOTP_CODE_INVALID":
+      return "Código incorreto. Confira o aplicativo autenticador e digite o código que aparece agora.";
+    case "TOTP_CHALLENGE_INVALID":
+      return "Esta verificação expirou. Entre com sua senha de novo.";
+    case "TOTP_LOCKED":
+      return "Muitas tentativas com código errado. Espere 15 minutos e tente de novo.";
+    case "TOTP_ALREADY_ENABLED":
+      return "A verificação em duas etapas já está ligada.";
+    case "TOTP_NOT_ENABLED":
+      return "A verificação em duas etapas não está ligada.";
+    case "TOTP_SETUP_REQUIRED":
+      return "Comece a configuração de novo para gerar um código.";
+    case "TOTP_UNAVAILABLE":
+      return "A verificação em duas etapas está indisponível agora. Tente de novo em alguns minutos.";
+    default:
+      return "Não foi possível concluir agora. Tente de novo em instantes.";
+  }
+}
+
+/** Segredo em base32 para digitar à mão no aplicativo (quando não dá para ler o QR). */
+export function secretFromOtpauthUrl(otpauthUrl: string): string {
+  try {
+    return new URL(otpauthUrl).searchParams.get("secret") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+const publicOptions = { skipAuth: true, skipTenant: true, skipGlobalErrorHandler: true, retry: false } as const;
+const privateOptions = { skipGlobalErrorHandler: true, retry: false } as const;
+
+export const TotpApiClient = {
+  async status(): Promise<TotpStatus> {
+    return (await api.get<Envelope<TotpStatus>>("/api/auth/totp/status", privateOptions)).data;
+  },
+  /** F1-FIX1: senha atual. F1-FIX3: conta só com Google manda sem senha (vale o login recente). */
+  async setup(currentPassword?: string): Promise<{ otpauthUrl: string }> {
+    const body = currentPassword ? { currentPassword } : {};
+    return (await api.post<Envelope<{ otpauthUrl: string }>>("/api/auth/totp/setup", body, privateOptions)).data;
+  },
+  async confirm(code: string): Promise<{ recoveryCodes: string[] }> {
+    return (await api.post<Envelope<{ recoveryCodes: string[] }>>("/api/auth/totp/confirm", { code }, privateOptions)).data;
+  },
+  /** F1-FIX3: só com um código do aplicativo ou de recuperação (a senha sozinha não desliga). */
+  async disable(code: string): Promise<void> {
+    await api.post<Envelope<{ enabled: false }>>("/api/auth/totp/disable", { code }, privateOptions);
+  },
+  async login(challengeId: string, code: string): Promise<AuthResponseData> {
+    return (await api.post<Envelope<AuthResponseData>>("/api/auth/login/totp", { challengeId, code }, publicOptions)).data;
+  },
+};

@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
 
+import { isBusinessBranch, isBusinessSubtype } from '../../../../shared/src/business-branch.js';
+import { companies } from '../../membership/repositories/index.js';
+import { companyTypeForBranch } from '../services/companies.service.js';
 import { companySettings } from './company-settings.schema.js';
 
-import type { DatabaseService } from '../../database/index.js';
-import type { CompanySettings, CompanySettingsLookup, CompanySettingsUpsertInput } from './company-settings.types.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type {
+  CompanyOnboardingState,
+  CompanySettings,
+  CompanySettingsLookup,
+  CompanySettingsUpsertInput,
+} from './company-settings.types.js';
 import type { CompanySettingsRow } from './company-settings.schema.js';
 
 type ExecuteRows<TRow> = {
@@ -29,16 +37,28 @@ type UpdateBuilder<TRow> = {
   };
 };
 
+type CompaniesTypeUpdateBuilder = {
+  set(value: Record<string, unknown>): {
+    where(condition: unknown): { execute(): Promise<unknown> };
+  };
+};
+
 type CompanySettingsDrizzleClient = {
   select(): {
     from(table: typeof companySettings): SelectFromBuilder<CompanySettingsRow>;
   };
   insert(table: typeof companySettings): InsertBuilder<CompanySettingsRow>;
   update(table: typeof companySettings): UpdateBuilder<CompanySettingsRow>;
+  update(table: typeof companies): CompaniesTypeUpdateBuilder;
 };
 
 export interface CompanySettingsRepositoryContract {
   get(input: CompanySettingsLookup): Promise<CompanySettings | undefined>;
+  /**
+   * Grava as configurações. F1-FIX1: com `patch.businessBranch`, grava também `companies.type`
+   * (o tipo que acompanha o ramo) na MESMA transação: ou as duas escritas ficam, ou nenhuma.
+   * Empresa interna da plataforma não muda de tipo.
+   */
   upsert(input: CompanySettingsUpsertInput): Promise<CompanySettings>;
 }
 
@@ -50,7 +70,26 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
   }
 
   async upsert(input: CompanySettingsUpsertInput): Promise<CompanySettings> {
-    return this.scoped(input, (client) => this.save(client, input));
+    return this.scoped(input, async (client, transaction) => {
+      const before = await this.find(client, input);
+      const saved = await this.save(client, input, before);
+      const branch = input.patch.businessBranch;
+      if (branch !== undefined) {
+        // Mesmo withTenantScope = mesma transação: falha aqui desfaz o ramo gravado acima.
+        await client
+          .update(companies)
+          .set({ type: companyTypeForBranch(branch), updatedAt: new Date() })
+          .where(and(
+            eq(companies.tenantId, input.tenantId),
+            eq(companies.id, input.companyId),
+            or(isNull(companies.type), ne(companies.type, 'internal')),
+          ))
+          .execute();
+      }
+      // F1-D3: auditoria na mesma transação; erro aqui desfaz as configurações e o tipo.
+      await input.afterWrite?.({ ...(before ? { before } : {}), after: saved }, transaction);
+      return saved;
+    });
   }
 
   private async find(client: CompanySettingsDrizzleClient, input: CompanySettingsLookup): Promise<CompanySettings | undefined> {
@@ -67,8 +106,11 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
     return rows[0] ? toCompanySettings(rows[0]) : undefined;
   }
 
-  private async save(client: CompanySettingsDrizzleClient, input: CompanySettingsUpsertInput): Promise<CompanySettings> {
-    const current = await this.find(client, input);
+  private async save(
+    client: CompanySettingsDrizzleClient,
+    input: CompanySettingsUpsertInput,
+    current: CompanySettings | undefined,
+  ): Promise<CompanySettings> {
     const now = new Date();
 
     if (current?.id) {
@@ -109,10 +151,13 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
     return toCompanySettings(requiredRow(rows));
   }
 
-  private scoped<T>(scope: CompanySettingsLookup, handler: (client: CompanySettingsDrizzleClient) => Promise<T>): Promise<T> {
+  private scoped<T>(
+    scope: CompanySettingsLookup,
+    handler: (client: CompanySettingsDrizzleClient, transaction: DatabaseTransaction) => Promise<T>,
+  ): Promise<T> {
     return this.database.withTenantScope(
       { tenantId: scope.tenantId, companyId: scope.companyId },
-      (transaction) => handler(transaction as unknown as CompanySettingsDrizzleClient),
+      (transaction) => handler(transaction as unknown as CompanySettingsDrizzleClient, transaction),
     );
   }
 }
@@ -150,6 +195,13 @@ function toCompanySettings(row: CompanySettingsRow): CompanySettings {
     ...(row.fiscalProvider === 'focus_nfe' ? { fiscalProvider: 'focus_nfe' as const } : {}),
     ...(row.inboxMode ? { inboxMode: row.inboxMode as 'sofia' | 'human' | 'hybrid' } : {}),
     ...(row.serviceSettings ? { serviceSettings: row.serviceSettings } : {}),
+    // Ramo (F1-A4). Valor fora da lista (só possível por escrita direta no banco) é ignorado.
+    ...(isBusinessBranch(row.businessBranch) ? { businessBranch: row.businessBranch } : {}),
+    ...(isBusinessSubtype(row.businessSubtype) ? { businessSubtype: row.businessSubtype } : {}),
+    ...(row.branchSource === 'cnae' || row.branchSource === 'manual' ? { branchSource: row.branchSource } : {}),
+    ...(row.branchConfirmedAt ? { branchConfirmedAt: row.branchConfirmedAt.toISOString() } : {}),
+    cnaeSecondary: Array.isArray(row.cnaeSecondary) ? row.cnaeSecondary.filter((code) => typeof code === 'string') : [],
+    onboardingState: toOnboardingState(row.onboardingState),
     ...(row.createdBy ? { createdBy: row.createdBy } : {}),
     ...(row.updatedBy ? { updatedBy: row.updatedBy } : {}),
     createdAt: row.createdAt.toISOString(),
@@ -186,6 +238,23 @@ function toDatabasePatch(patch: CompanySettingsUpsertInput['patch']) {
     ...(patch.fiscalProvider !== undefined ? { fiscalProvider: patch.fiscalProvider } : {}),
     ...(patch.inboxMode !== undefined ? { inboxMode: patch.inboxMode } : {}),
     ...(patch.serviceSettings !== undefined ? { serviceSettings: patch.serviceSettings } : {}),
+    ...(patch.businessBranch !== undefined ? { businessBranch: patch.businessBranch } : {}),
+    ...(patch.businessSubtype !== undefined ? { businessSubtype: patch.businessSubtype } : {}),
+    ...(patch.branchSource !== undefined ? { branchSource: patch.branchSource } : {}),
+    ...(patch.branchConfirmedAt !== undefined ? { branchConfirmedAt: new Date(patch.branchConfirmedAt) } : {}),
+  };
+}
+
+/** Só os campos conhecidos, com o tipo certo; o resto do jsonb não sai pela API. */
+function toOnboardingState(value: unknown): CompanyOnboardingState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const source = value as Record<string, unknown>;
+  const dismissed = Array.isArray(source.dismissedMissions)
+    ? source.dismissedMissions.filter((item): item is string => typeof item === 'string')
+    : undefined;
+  return {
+    ...(dismissed ? { dismissedMissions: dismissed } : {}),
+    ...(typeof source.demoBatchId === 'string' || source.demoBatchId === null ? { demoBatchId: source.demoBatchId } : {}),
   };
 }
 

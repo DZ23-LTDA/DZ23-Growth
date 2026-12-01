@@ -5,6 +5,8 @@ import {
   normalizeSofiaChannelEvent,
   SofiaChannelGateway,
 } from '../../ai/sofia/index.js';
+import { requireAccess } from '../../access-control/require-access.js';
+import { sofiaChatContextAccess } from '../../ai/sofia/enterprise/sofia-enterprise.actions.js';
 import { PlanLicenseRequiredError, requireValidLicense } from '../../billing/index.js';
 import { successResponse } from '../../core/responses.js';
 import {
@@ -20,6 +22,7 @@ import type {
   SofiaChannelRoute,
 } from '../../ai/sofia/index.js';
 import type { WhatsAppMessageType } from '../../whatsapp/index.js';
+import type { SofiaEnterpriseServiceOverrides } from '../../ai/sofia/enterprise/sofia-enterprise.factory.js';
 
 const pendingEvolutionMessages = new Set<string>();
 const pendingEvolutionMessageTtlMs = 30_000;
@@ -32,6 +35,11 @@ export async function handleAuthenticatedSofiaMessage(
   if (!request.authenticated || !request.membershipContext) {
     throw new SofiaChannelRouteError('SOFIA_AUTH_REQUIRED', 'Authentication is required.', 401);
   }
+  // F1-FIX14: conversar com a Sofia exige ver a Sofia (antes do corpo, da licença e do banco). O
+  // contexto que ela monta (registros e memória) é o de atendimento cruzado com este perfil: nada
+  // que a pessoa não vê entra no prompt nem volta em `context`.
+  const actorAccess = await requireAccess(request, { resource: 'sofia', action: 'view' });
+  const contextAccess = sofiaChatContextAccess(request.actor?.id ?? '', actorAccess);
 
   const body = authenticatedSofiaMessageSchema.parse(request.body);
   // F0-G2 item 2 (DEC-65): o chat web grava no inbox e responde pela Sofia: exige licença
@@ -59,7 +67,7 @@ export async function handleAuthenticatedSofiaMessage(
   event.resolvedRoute = authenticatedRouteForRequest(request, provider, channelKey);
   await ingestSofiaEventIntoCanonicalInbox(app, event, provider);
 
-  return successResponse(await processEvent(app, event), request.id);
+  return successResponse(await processEvent(app, event, {}, { contextAccess: async () => contextAccess }), request.id);
 }
 
 export async function handlePublicApiSofiaMessage(
@@ -418,10 +426,11 @@ async function processEvent(
   app: FastifyInstance,
   event: Parameters<SofiaChannelGateway['process']>[0],
   options: Parameters<SofiaChannelGateway['process']>[1] = {},
+  overrides: SofiaEnterpriseServiceOverrides = {},
 ) {
   return new SofiaChannelGateway(
     app.config,
-    createSofiaEnterpriseService(app),
+    createSofiaEnterpriseService(app, overrides),
     fetch,
     app.integrationConnections,
     app.billing.licenses,

@@ -173,7 +173,7 @@ export function PlansPage() {
           Cresca com o plano certo para cada estagio.
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-muted-foreground">
-          Do time enxuto ao enterprise. Cobranca transparente, sem surpresa. Atualize ou reduza a
+          Do primeiro faturamento à operação de maior porte. Cobranca transparente, sem surpresa. Atualize ou reduza a
           qualquer momento; os dados nunca sao apagados.
         </p>
         <div className="mt-6 flex justify-center">

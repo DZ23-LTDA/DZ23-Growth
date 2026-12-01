@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { FEATURE_MATRIX, PLAN_LIMITS, planSellsFeature } from '../../../../shared/src/plan-matrix.js';
+import { FEATURE_MATRIX, PLAN_DISPLAY_NAMES, PLAN_LIMITS, planSellsFeature } from '../../../../shared/src/plan-matrix.js';
 
 import type { AppEnv } from '../../config/env.js';
 import type { BillingPlan, PlanFeature } from '../billing.types.js';
@@ -8,13 +8,14 @@ import type { BillingPlan, PlanFeature } from '../billing.types.js';
 export function createBillingPlansFromEnv(env: AppEnv): BillingPlan[] {
   const now = new Date().toISOString();
   return [
-    plan('starter', 'Starter', now, {
+    plan('starter', PLAN_DISPLAY_NAMES.starter, now, {
       ...stripeIds(
         env.STRIPE_PRODUCT_STARTER,
         env.STRIPE_PRICE_STARTER_MONTHLY,
         env.STRIPE_PRICE_STARTER_SIX_MONTH,
         env.STRIPE_PRICE_STARTER_YEARLY,
       ),
+      // Nome exibido vem da matriz (DEC-67: Essencial, Controle, Avançado, Performance).
       // whatsappConversations = 1: o Starter é anunciado com WhatsApp
       // Multiatendimento e antes recebia 0, o que desligava o direito
       // whatsapp.evolution — o cliente pagava pelo recurso e o encontrava
@@ -23,7 +24,7 @@ export function createBillingPlansFromEnv(env: AppEnv): BillingPlan[] {
       // não em desligar em silêncio algo que a tabela de preços promete.
       limits: { ...PLAN_LIMITS.starter },
     }),
-    plan('professional', 'Professional', now, {
+    plan('professional', PLAN_DISPLAY_NAMES.professional, now, {
       ...stripeIds(
         env.STRIPE_PRODUCT_PROFESSIONAL,
         env.STRIPE_PRICE_PROFESSIONAL_MONTHLY,
@@ -32,7 +33,7 @@ export function createBillingPlansFromEnv(env: AppEnv): BillingPlan[] {
       ),
       limits: { ...PLAN_LIMITS.professional },
     }),
-    plan('business', 'Business', now, {
+    plan('business', PLAN_DISPLAY_NAMES.business, now, {
       ...stripeIds(
         env.STRIPE_PRODUCT_BUSINESS,
         env.STRIPE_PRICE_BUSINESS_MONTHLY,
@@ -41,7 +42,7 @@ export function createBillingPlansFromEnv(env: AppEnv): BillingPlan[] {
       ),
       limits: { ...PLAN_LIMITS.business },
     }),
-    plan('enterprise', 'Enterprise', now, {
+    plan('enterprise', PLAN_DISPLAY_NAMES.enterprise, now, {
       ...stripeIds(
         env.STRIPE_PRODUCT_ENTERPRISE,
         env.STRIPE_PRICE_ENTERPRISE_MONTHLY,

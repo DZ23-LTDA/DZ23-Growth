@@ -28,3 +28,14 @@ test('rejects incomplete placeholders and a serialized capture marker', () => {
     /marca efêmera/u,
   );
 });
+
+test('F1-B5: names the prerendered pricing page in the failure instead of calling it home', () => {
+  assert.deepEqual(
+    assertDeterministicHomeBillingHtml(`<main>${loadingPlan.repeat(4)}</main>`, '/precos'),
+    { loadingCount: 4, pendingCount: 4, unavailableCount: 0 },
+  );
+  assert.throws(
+    () => assertDeterministicHomeBillingHtml(`${loadingPlan.repeat(4)}<div>Pagamento indisponível</div>`, '/precos'),
+    /^Error: \/precos pré-renderizada contém 1 ocorrência/u,
+  );
+});

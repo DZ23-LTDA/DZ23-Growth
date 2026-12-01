@@ -3,6 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { InboxSettingsDialog } from "./InboxSettingsDialog";
 import { InboxApiClient } from "@/services/inbox-api-client";
 
+const FULL = ["settings:edit", "inbox:view", "inbox:create", "inbox:edit", "inbox:delete"];
+const accessState = vi.hoisted(() => ({ allowed: new Set<string>() }));
+
+vi.mock("@/features/access/useAccess", () => ({
+  useAccess: () => ({
+    can: (resource: string, action = "view") => accessState.allowed.has(`${resource}:${action}`),
+    access: null,
+    status: "ready",
+  }),
+}));
+
 vi.mock("@/services/inbox-api-client", () => ({
   InboxApiClient: {
     listQueues: vi.fn(),
@@ -26,6 +37,7 @@ vi.mock("@/services/inbox-api-client", () => ({
 
 describe("InboxSettingsDialog", () => {
   beforeEach(() => {
+    accessState.allowed = new Set(FULL);
     vi.mocked(InboxApiClient.listQueues).mockResolvedValue([]);
     vi.mocked(InboxApiClient.listTeams).mockResolvedValue([]);
     vi.mocked(InboxApiClient.listLabels).mockResolvedValue([]);
@@ -59,5 +71,52 @@ describe("InboxSettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Configurar atendimento" }));
     expect(await screen.findByText(/Suporte/)).toBeVisible();
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("1 seção"));
+  });
+
+  // F1-FIX15 item 4: fila, equipe, membro, horário e feriado são configuração da empresa
+  // (settings.edit no servidor). Sem ela, a tela não oferece nada disso.
+  it("without settings.edit offers only labels and macros, never queue/team/hours/holiday", async () => {
+    accessState.allowed = new Set(["inbox:view", "inbox:create", "inbox:edit"]);
+    vi.mocked(InboxApiClient.listMembers).mockClear();
+    vi.mocked(InboxApiClient.listHolidays).mockClear();
+    vi.mocked(InboxApiClient.listQueues).mockResolvedValue([
+      { id: "queue-1", name: "Suporte", routingMode: "manual", maxConcurrentPerAgent: 10, timezone: "UTC", active: true },
+    ]);
+    vi.mocked(InboxApiClient.listLabels).mockResolvedValue([{ id: "label-1", name: "VIP", color: "#112233", active: true }] as never);
+    render(<InboxSettingsDialog />);
+    expect(screen.queryByRole("button", { name: "Configurar atendimento" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Etiquetas e macros" }));
+    expect(await screen.findByRole("heading", { name: "Etiquetas" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Macros" })).toBeVisible();
+    for (const name of ["Fila", "Equipe", "Membro", "Feriado", "Horário 09–18", "Editar capacidade", "Remover fila"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    for (const heading of ["Filas", "Equipes", "Membros / disponibilidade", "Feriados"]) {
+      expect(screen.queryByRole("heading", { name: heading })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText(/Suporte/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Capacidade")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Etiqueta" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Macro" })).toBeVisible();
+    // Sem inbox.delete, nada de remover etiqueta.
+    expect(screen.queryByRole("button", { name: "Remover VIP" })).not.toBeInTheDocument();
+    expect(InboxApiClient.listMembers).not.toHaveBeenCalled();
+    expect(InboxApiClient.listHolidays).not.toHaveBeenCalled();
+  });
+
+  it("with settings.edit offers the company structure (queues, teams, hours, holidays)", async () => {
+    accessState.allowed = new Set(["settings:edit", "inbox:view"]);
+    vi.mocked(InboxApiClient.listQueues).mockResolvedValue([
+      { id: "queue-1", name: "Suporte", routingMode: "manual", maxConcurrentPerAgent: 10, timezone: "UTC", active: true },
+    ]);
+    render(<InboxSettingsDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Configurar atendimento" }));
+    expect(await screen.findByRole("heading", { name: "Filas" })).toBeVisible();
+    for (const name of ["Fila", "Equipe", "Feriado", "Horário 09–18", "Remover fila"]) {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+    }
+    // Sem inbox.create, não cria etiqueta nem macro.
+    expect(screen.queryByRole("button", { name: "Etiqueta" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Macro" })).not.toBeInTheDocument();
   });
 });

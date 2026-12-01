@@ -1,11 +1,20 @@
-import {
-  fetchWithTimeout,
-  getCachedPublicApiResult,
-  setCachedPublicApiResult,
-} from "@/lib/publicApiCache";
+import { api } from "@/lib/api";
+import { getCachedPublicApiResult, setCachedPublicApiResult } from "@/lib/publicApiCache";
 import type { HolidayInfo } from "@/types/publicApis";
 
-const TTL_MIN = 60 * 24 * 365;
+/**
+ * Feriados nacionais (F1-FIX6 item 1). O navegador não fala mais com a BrasilAPI (isso expunha o
+ * IP do cliente a um provedor externo): chama `GET /api/lookups/holidays/:year` no backend, que
+ * consulta o provedor com prazo, limite de tamanho e cache por ano. Falha aqui nunca trava a
+ * agenda: ela segue sem os feriados.
+ */
+const TTL_MIN = 60 * 24;
+const UNAVAILABLE = "Não foi possível carregar os feriados agora.";
+
+interface ApiEnvelope<T> {
+  success?: boolean;
+  data?: T;
+}
 
 export async function listHolidays(year: number): Promise<HolidayInfo[]> {
   const safeYear = Number.isFinite(year) ? Math.trunc(year) : new Date().getFullYear();
@@ -13,10 +22,18 @@ export async function listHolidays(year: number): Promise<HolidayInfo[]> {
   const cached = getCachedPublicApiResult<HolidayInfo[]>(cacheKey);
   if (cached) return cached;
 
-  const res = await fetchWithTimeout(`https://brasilapi.com.br/api/feriados/v1/${safeYear}`);
-  if (!res || !res.ok) throw new Error("Não foi possível carregar feriados.");
-  const data = (await res.json().catch(() => null)) as HolidayInfo[] | null;
-  if (!data) throw new Error("Resposta inválida da API de feriados.");
+  let response: ApiEnvelope<HolidayInfo[]>;
+  try {
+    response = await api.get<ApiEnvelope<HolidayInfo[]>>(`/api/lookups/holidays/${safeYear}`, {
+      retry: false,
+      // Sem feriados a agenda continua: a falha não abre a tela de erro global.
+      skipGlobalErrorHandler: true,
+    });
+  } catch {
+    throw new Error(UNAVAILABLE);
+  }
+  const data = response?.data;
+  if (!Array.isArray(data)) throw new Error(UNAVAILABLE);
   setCachedPublicApiResult(cacheKey, data, TTL_MIN);
   return data;
 }

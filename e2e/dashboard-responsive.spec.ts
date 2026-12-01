@@ -1,7 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
-const apiBaseUrl = process.env.VITE_API_URL ?? "https://api.dz23.com.br";
+// F1-FIX10: fala com a API de produção; sem alvo explícito o e2e local pula este arquivo.
+exigeAlvoExplicito();
+
+const apiBaseUrl = urlDaApiDoE2E();
 const email = process.env.E2E_TEST_EMAIL ?? "teste@teste.com.br";
 const password = resolvePassword("E2E_TEST_PASSWORD", "E2E_TEST_PASSWORD_FILE");
 

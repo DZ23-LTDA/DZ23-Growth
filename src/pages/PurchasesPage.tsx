@@ -7,11 +7,13 @@ import { CrudTable, StatusPill } from "@/components/common/CrudTable";
 import { EntityFormDialog, type FieldDef } from "@/components/common/EntityFormDialog";
 import { type PurchaseOrder, type PurchaseStatus, type PurchaseEvent } from "@/stores/purchasesStore";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { useContacts } from "@/services/hooks/useContacts";
 import { useCreateFinanceItem } from "@/services/hooks/useFinance";
 import { useProducts, useUpdateProduct } from "@/services/hooks/useProducts";
 import { usePurchasesHooks } from "@/services/hooks";
 import { useRegisterMovement } from "@/services/hooks/useInventory";
+import { useAccess } from "@/features/access/useAccess";
 
 const STATUSES: PurchaseStatus[] = ["Rascunho", "Enviado", "Recebido", "Cancelado"];
 const tone = (s: PurchaseStatus) => s === "Recebido" ? "green" : s === "Cancelado" ? "red" : s === "Enviado" ? "blue" : "gray";
@@ -20,7 +22,9 @@ const now = () => new Date().toISOString();
 
 export function PurchasesPage() {
   usePageTitle("Compras");
-  const { data: itemsData = [] } = usePurchasesHooks.useList();
+  const listQuery = usePurchasesHooks.useList();
+  const { data: itemsData = [], isLoading } = listQuery;
+  const { can } = useAccess();
   const items = itemsData as PurchaseOrder[];
   const createPurchaseMutation = usePurchasesHooks.useCreate();
   const createPurchase = Object.assign(
@@ -35,8 +39,9 @@ export function PurchasesPage() {
   const removePurchaseMutation = usePurchasesHooks.useRemove();
   const removePurchase = Object.assign((id: string) => removePurchaseMutation.mutate(id), removePurchaseMutation);
 
-  const { data: clients = [] } = useContacts();
-  const { data: products = [] } = useProducts();
+  // F1-FIX9: listas do formulário só para quem as vê (um 403 abria o aviso global "Acesso restrito").
+  const { data: clients = [] } = useContacts({ enabled: can("customers") });
+  const { data: products = [] } = useProducts({ enabled: can("products") });
   const updateProduct = useUpdateProduct();
   const createInvoice = useCreateFinanceItem();
   const registerMovement = useRegisterMovement();
@@ -46,6 +51,15 @@ export function PurchasesPage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<PurchaseOrder | null>(null);
   const [timelineOf, setTimelineOf] = useState<PurchaseOrder | null>(null);
+
+  // F1-G3: a paleta abre o pedido achado (`?registro=`); o menu "Novo" pede o formulário (`?novo=1`).
+  useRecordFromUrl({
+    records: items,
+    ready: !isLoading,
+    onOpen: (order) => { setEditing(order); setOpen(true); },
+    onCreate: () => { setEditing(null); setOpen(true); },
+    createResource: "purchases",
+  });
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -136,6 +150,8 @@ export function PurchasesPage() {
       <CrudTable<PurchaseOrder>
         title="Compras"
         description="Pedidos a fornecedores integrados a Financeiro, Estoque e Contatos."
+        query={listQuery}
+        canCreate={can("purchases", "create")}
         items={filtered}
         search={search}
         onSearchChange={setSearch}
@@ -183,6 +199,7 @@ export function PurchasesPage() {
 
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `compras:editar:${editing.id}` : "compras:novo"}
         title={editing ? "Editar pedido" : "Novo pedido"}
         fields={[
           { name: "number", label: "Número", type: "text", required: true },

@@ -25,6 +25,8 @@ export const companies = pgTable('companies', {
   slug: text('slug').notNull(),
   name: text('name').notNull(),
   status: text('status').notNull(),
+  // F1-A4: acompanha o ramo gravado em company_settings; NULL é lido como services_and_commerce.
+  type: text('type'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [

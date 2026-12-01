@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
+import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
-const apiBaseUrl = process.env.VITE_API_URL ?? "https://api.dz23.com.br";
+const apiBaseUrl = urlDaApiDoE2E();
 const completedAt = "2026-07-25T15:30:00.000Z";
 const emptyCollectionPaths = new Set([
   "/api/modules",
@@ -18,6 +19,9 @@ type ApiState = {
   completionCalls: number;
   checkoutCalls: number;
   unexpectedRequests: string[];
+  cnpjLookups: string[];
+  settingsPatches: Array<Record<string, unknown>>;
+  lookupMode: "found" | "not_found" | "timeout";
 };
 
 const deploymentPlan = {
@@ -119,29 +123,43 @@ test.describe("mandatory first-login onboarding", () => {
     expect(state.unexpectedRequests).toEqual([]);
   });
 
-  test("completion releases the guard and remains idempotent when repeated", async ({ page }, testInfo) => {
+  test("F1-F1: CNPJ com CNAE 4712 sugere Comércio · Minimercado, confirma e conclui de forma idempotente", async ({ page }, testInfo) => {
     const state = newApiState();
     await mockApi(page, state);
     await installAuthenticatedSession(page, true);
 
     await page.goto("/onboarding", { waitUntil: "domcontentloaded" });
     await expect(page.getByText("Configuração obrigatória do primeiro acesso")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sua empresa" })).toBeVisible();
     await expectNoHorizontalOverflow(page);
-    await page.getByRole("button", { name: "Próximo" }).click();
-    await expect(page.getByRole("heading", { name: "Conte como sua empresa trabalha" })).toBeVisible();
-    // F0-E1: os nichos antigos saíram (B2/C1); a v1 tem Serviços, Comércio e Serviços e comércio.
-    await page.getByRole("button", { name: /^Comércio Vende/ }).click();
-    await page.getByRole("button", { name: "Próximo" }).click();
-    await expect(page.getByRole("heading", { name: "Canais e cobrança" })).toBeVisible();
-    await page.getByRole("button", { name: "Próximo" }).click();
-    await expect(page.getByRole("heading", { name: "Como será o atendimento?" })).toBeVisible();
-    await page.getByRole("button", { name: "Próximo" }).click();
-    await expect(page.getByRole("heading", { name: "Revise a configuração" })).toBeVisible();
-    await page.getByRole("button", { name: "Salvar e conectar WhatsApp" }).click();
+    await page.getByLabel("CNPJ", { exact: true }).fill("11.222.333/0001-81");
+    await page.getByRole("button", { name: "Buscar dados pelo CNPJ" }).click();
+    await expect(page.getByLabel("Razão social")).toHaveValue("Mercadinho Bom Preço Ltda");
+    await expect(page.getByText("Regime sugerido: Simples Nacional — confirme com seu contador")).toBeVisible();
+    await attachScreenshot(page, testInfo, "f1-sua-empresa");
+    await page.getByRole("button", { name: "Continuar" }).click();
 
-    await expect(page).toHaveURL(/\/dashboard\/whatsapp$/);
+    await expect(page.getByRole("heading", { name: "Seu ramo" })).toBeVisible();
+    await expect(page.getByRole("region", { name: /Sugestão para a sua empresa/ }))
+      .toContainText("Sugerimos Comércio · Minimercado porque o CNAE principal é 4712-1/00");
+    await expect(page.getByRole("heading", { name: "Como fica para Comércio" })).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await attachScreenshot(page, testInfo, "f1-seu-ramo");
+    await page.getByRole("button", { name: "Confirmar" }).click();
+    await expect(page.getByRole("heading", { name: "Pronto" })).toBeVisible();
+    await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+
+    await expect(page).toHaveURL(/\/dashboard$/);
     await expectNoErrorBoundary(page);
-    await attachScreenshot(page, testInfo, "completed-dashboard");
+    await attachScreenshot(page, testInfo, "f1-inicio");
+    expect(state.cnpjLookups).toEqual(["11222333000181"]);
+    expect(state.settingsPatches).toHaveLength(1);
+    expect(state.settingsPatches[0]).toMatchObject({
+      cnpj: "11.222.333/0001-81",
+      businessBranch: "comercio",
+      businessSubtype: "alimentacao_varejo",
+      branchSource: "cnae",
+    });
     expect(state.completionCalls).toBe(1);
     expect(state.planCalls).toBe(1);
     expect(state.reviewCalls).toBe(1);
@@ -166,8 +184,8 @@ test.describe("mandatory first-login onboarding", () => {
           completedAt,
           onboardingRequired: false,
           nextRoute: null,
-          activationStatus: "channel_pending",
-          activatedModules: ["CRM", "WhatsApp", "Agenda"],
+          activationStatus: "profile_complete",
+          activatedModules: ["CRM", "Produtos"],
         },
       },
     });
@@ -182,6 +200,67 @@ test.describe("mandatory first-login onboarding", () => {
       };
     })).toEqual({ onboardingRequired: false, nextRoute: null });
     expect(state.checkoutCalls).toBe(0);
+    expect(state.unexpectedRequests).toEqual([]);
+  });
+
+  // Risco 4 do plano: CNPJ que a base pública não conhece (alfanumérico novo, recém-aberto) e
+  // provedor fora do ar. O cadastro segue em modo manual, com mensagem clara e ramo escolhido na mão.
+  for (const scenario of [
+    { name: "CNPJ alfanumérico desconhecido (404)", cnpj: "12.ABC.345/01DE-35", lookup: "not_found" as const, message: /Preencha os dados/ },
+    { name: "provedor fora do ar (504)", cnpj: "11.222.333/0001-81", lookup: "timeout" as const, message: /demorou para responder/ },
+  ]) {
+    test(`F1-F1: ${scenario.name} segue no modo manual sem travar`, async ({ page }, testInfo) => {
+      const state = newApiState();
+      state.lookupMode = scenario.lookup;
+      await mockApi(page, state);
+      await installAuthenticatedSession(page, true);
+
+      await page.goto("/onboarding", { waitUntil: "domcontentloaded" });
+      await page.getByLabel("CNPJ", { exact: true }).fill(scenario.cnpj);
+      await page.getByRole("button", { name: "Buscar dados pelo CNPJ" }).click();
+      await expect(page.getByRole("status", { name: "Situação da consulta do CNPJ" })).toContainText(scenario.message);
+      await expect(page.getByLabel("CNPJ", { exact: true })).toBeEditable();
+      await page.getByLabel("Nome da empresa *").fill("Empresa Nova");
+      await page.getByRole("button", { name: "Continuar" }).click();
+
+      await expect(page.getByText(/Não conseguimos sugerir um ramo/)).toBeVisible();
+      await page.getByRole("radio", { name: "Serviços", exact: true }).check();
+      await page.getByRole("radio", { name: "Serviços profissionais" }).check();
+      await expect(page.getByRole("heading", { name: "Como fica para Serviços" })).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      await attachScreenshot(page, testInfo, `f1-manual-${scenario.lookup}`);
+      await page.getByRole("button", { name: "Continuar" }).click();
+      await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+
+      await expect(page).toHaveURL(/\/dashboard$/);
+      expect(state.cnpjLookups).toHaveLength(1);
+      expect(state.settingsPatches[0]).toMatchObject({
+        businessBranch: "servicos",
+        businessSubtype: "servicos_profissionais",
+        branchSource: "manual",
+      });
+      expect(state.completionCalls).toBe(1);
+      expect(state.unexpectedRequests).toEqual([]);
+    });
+  }
+
+  test("F1-F1: sem CNPJ não consulta a base e escolhe o ramo na mão", async ({ page }) => {
+    const state = newApiState();
+    await mockApi(page, state);
+    await installAuthenticatedSession(page, true);
+
+    await page.goto("/onboarding", { waitUntil: "domcontentloaded" });
+    await page.getByLabel("Ainda não tenho CNPJ / sou pessoa física").check();
+    await page.getByLabel("Nome da empresa *").fill("Maria Doces");
+    await page.getByRole("button", { name: "Continuar" }).click();
+    await page.getByRole("radio", { name: "Comércio", exact: true }).check();
+    await page.getByRole("button", { name: "Continuar" }).click();
+    await page.getByRole("button", { name: "Concluir e ir para o Início" }).click();
+
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect(state.cnpjLookups).toEqual([]);
+    expect(state.settingsPatches[0]).toMatchObject({ businessBranch: "comercio", branchSource: "manual" });
+    expect(state.settingsPatches[0]).not.toHaveProperty("cnpj");
     expect(state.unexpectedRequests).toEqual([]);
   });
 });
@@ -213,6 +292,9 @@ function newApiState(): ApiState {
     completionCalls: 0,
     checkoutCalls: 0,
     unexpectedRequests: [],
+    cnpjLookups: [],
+    settingsPatches: [],
+    lookupMode: "found",
   };
 }
 
@@ -265,9 +347,28 @@ async function mockApi(
         completedAt,
         onboardingRequired: false,
         nextRoute: null,
-        activationStatus: "channel_pending",
-        activatedModules: ["CRM", "WhatsApp", "Agenda"],
+        activationStatus: "profile_complete",
+        activatedModules: ["CRM", "Produtos"],
       });
+    }
+    // F1-F1: consulta de CNPJ pelo backend (F1-A3) e ramo gravado nas configurações (F1-A4).
+    const cnpjMatch = /^\/api\/lookups\/cnpj\/([0-9A-Z]{14})$/u.exec(path);
+    if (cnpjMatch && request.method() === "GET") {
+      state.cnpjLookups.push(cnpjMatch[1]);
+      if (state.lookupMode === "not_found") {
+        return jsonError(route, 404, "CNPJ_NOT_FOUND", "Não encontramos este CNPJ na base pública. Preencha os dados.");
+      }
+      if (state.lookupMode === "timeout") {
+        return jsonError(route, 504, "CNPJ_PROVIDER_TIMEOUT", "A base pública de CNPJ demorou para responder. Preencha os dados.");
+      }
+      return json(route, 200, cnpjLookupFixture(cnpjMatch[1]));
+    }
+    if (/^\/api\/companies\/[^/]+\/settings$/u.test(path) && request.method() === "GET") {
+      return json(route, 200, { tenantId: "workspace-e2e", companyId: "company-e2e", ...(state.settingsPatches.at(-1) ?? {}) });
+    }
+    if (/^\/api\/companies\/[^/]+\/settings$/u.test(path) && request.method() === "PATCH") {
+      state.settingsPatches.push(request.postDataJSON() as Record<string, unknown>);
+      return json(route, 200, { tenantId: "workspace-e2e", companyId: "company-e2e", ...(state.settingsPatches.at(-1) ?? {}) });
     }
     if (path === "/api/workspace" && request.method() === "GET") {
       return json(route, 200, { favorites: [], recents: [], preferences: {} });
@@ -297,6 +398,35 @@ async function mockApi(
     state.unexpectedRequests.push(`${request.method()} ${path}`);
     return json(route, 501, { code: "E2E_UNEXPECTED_REQUEST" });
   });
+}
+
+async function jsonError(route: Route, status: number, code: string, message: string) {
+  await route.fulfill({
+    status,
+    contentType: "application/json",
+    body: JSON.stringify({ success: false, data: null, error: { code, message } }),
+  });
+}
+
+function cnpjLookupFixture(cnpj: string) {
+  return {
+    cnpj,
+    legalName: "Mercadinho Bom Preço Ltda",
+    tradeName: "Mercadinho Bom Preço",
+    status: "ATIVA",
+    cnaePrimary: { code: "4712100", description: "Comércio varejista de mercadorias em geral - minimercados" },
+    cnaeSecondary: [],
+    legalNature: "Sociedade Empresária Limitada",
+    taxRegimeHint: "simples",
+    address: { street: "Rua das Flores", number: "100", district: "Centro", city: "São Paulo", cityIbge: "3550308", state: "SP", postalCode: "01001000" },
+    phone: "1133334444",
+    branchSuggestion: {
+      branch: "comercio",
+      subtype: "alimentacao_varejo",
+      confidence: "alta",
+      reason: "CNAE 4712-1/00 — comércio varejista de alimentos",
+    },
+  };
 }
 
 async function json(route: Route, status: number, data: unknown) {

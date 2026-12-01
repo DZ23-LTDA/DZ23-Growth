@@ -13,7 +13,8 @@ export type StructuralTokenPair = {
   accessToken?: never;
   refreshToken?: never;
   issued: false;
-  reason: 'TOKENS_NOT_IMPLEMENTED';
+  /** F1-E3: `SECOND_FACTOR_REQUIRED` — senha certa, sessão só depois do código TOTP. */
+  reason: 'TOKENS_NOT_IMPLEMENTED' | 'SECOND_FACTOR_REQUIRED';
 };
 
 export type TokenClaimsInput = {

@@ -1,0 +1,629 @@
+import { randomUUID } from 'node:crypto';
+
+import Fastify from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { AccessService } from '../api/src/access-control/access.service.js';
+import { filterByAccess, requireAccess } from '../api/src/access-control/require-access.js';
+import { ConfigService } from '../api/src/config/config.service.js';
+import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
+import { registerPublicDashboardRoutes } from '../api/src/plugins/public-dashboard.js';
+import {
+  handleCreateWorkspaceRecord,
+  handleDeleteWorkspaceRecord,
+  handleGetWorkspaceRecord,
+  handleListWorkspaceRecords,
+  handleUpdateWorkspaceRecord,
+} from '../api/src/routes/workspace-records/index.js';
+import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
+import { validEnv } from './helpers/env.js';
+
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AccessGrant, PresetProfileKey } from '../api/src/access-control/access.types.js';
+import type {
+  WorkspaceRecordData,
+  WorkspaceRecordListInput,
+  WorkspaceRecordListResult,
+  WorkspaceRecordResource,
+} from '../api/src/workspace-records/index.js';
+import '../api/src/plugins/auth.js';
+
+/*
+ * F1-C3: permissões finas aplicadas nos registros (handlers de workspace-records), sem banco.
+ * O RBAC grosso (workspace:data:*) continua antes; por cima, o perfil de acesso da empresa:
+ *   - excluir sem `delete` → 403 ACCESS_ACTION_DENIED;
+ *   - lista e total filtrados por conta bancária e centro de custo (risco 2: nem no total);
+ *   - lançamento sem conta diante de perfil com escopo: não aparece e nega, sem 500 (risco 3);
+ *   - PATCH que move o lançamento para fora do escopo → 403 (confere o anterior E o novo);
+ *   - vendedor só vê/edita a própria oportunidade (ownOnly) e o dono do registro novo é ele;
+ *   - catálogo do financeiro: ler com finance_payables, gravar exige settings.edit;
+ *   - membro sem perfil gravado usa o perfil pronto do papel;
+ *   - `?companyId=` de outra empresa do mesmo inquilino → 403 (risco 1, diretriz da dona);
+ *   - Início (dashboard): totais só com os lançamentos que o perfil enxerga (risco 2).
+ * A mesma coisa no Postgres real está em workspace-records-access.integration.test.ts.
+ */
+
+const tenant = 'tenant-c3';
+const companyA = 'company-a';
+const companyB = 'company-b';
+const scopeA = { tenantId: tenant, companyId: companyA };
+
+type TestActor = { id: string; companyRole: string; tenantRole: string };
+
+const actors: Record<string, TestActor> = {
+  dono: { id: 'user-dono', companyRole: 'company_owner', tenantRole: 'tenant_owner' },
+  vendedor: { id: 'user-vendedor', companyRole: 'operator', tenantRole: 'operator' },
+  vendedor2: { id: 'user-vendedor-2', companyRole: 'operator', tenantRole: 'operator' },
+  financeiroBa1: { id: 'user-fin-ba1', companyRole: 'operator', tenantRole: 'operator' },
+  financeiroCc1: { id: 'user-fin-cc1', companyRole: 'operator', tenantRole: 'operator' },
+  semPerfil: { id: 'user-sem-perfil', companyRole: 'operator', tenantRole: 'operator' },
+  configSoEdita: { id: 'user-config-so-edita', companyRole: 'operator', tenantRole: 'operator' },
+};
+
+class MemoryWorkspaceRecords {
+  readonly rows: Array<WorkspaceRecordData & { id: string; resource: WorkspaceRecordResource; companyId: string }> = [];
+  listCalls = 0;
+  listAllCalls = 0;
+
+  seed(resource: WorkspaceRecordResource, data: WorkspaceRecordData, companyId = companyA): string {
+    const id = typeof data.id === 'string' ? data.id : randomUUID();
+    this.rows.push({ ...data, id, resource, tenantId: tenant, companyId });
+    return id;
+  }
+
+  private visible(input: { companyId: string; resource: WorkspaceRecordResource }) {
+    return this.rows.filter((row) => row.companyId === input.companyId && row.resource === input.resource);
+  }
+
+  async list(input: WorkspaceRecordListInput): Promise<WorkspaceRecordListResult> {
+    this.listCalls += 1;
+    const rows = this.visible(input);
+    const offset = (input.page - 1) * input.pageSize;
+    return { items: rows.slice(offset, offset + input.pageSize).map((row) => ({ ...row })), total: rows.length, page: input.page, pageSize: input.pageSize };
+  }
+
+  async listAll(input: { companyId: string; resource: WorkspaceRecordResource }): Promise<WorkspaceRecordData[]> {
+    this.listAllCalls += 1;
+    return this.visible(input).map((row) => ({ ...row }));
+  }
+
+  async get(input: { companyId: string; resource: WorkspaceRecordResource; id: string }): Promise<WorkspaceRecordData | undefined> {
+    const row = this.visible(input).find((item) => item.id === input.id);
+    return row ? { ...row } : undefined;
+  }
+
+  async create(input: { companyId: string; resource: WorkspaceRecordResource; data: WorkspaceRecordData }): Promise<WorkspaceRecordData> {
+    const id = this.seed(input.resource, input.data, input.companyId);
+    return { ...this.rows.find((row) => row.id === id)! };
+  }
+
+  async update(input: { companyId: string; resource: WorkspaceRecordResource; id: string; data: WorkspaceRecordData }): Promise<WorkspaceRecordData | undefined> {
+    const row = this.visible(input).find((item) => item.id === input.id);
+    if (!row) return undefined;
+    Object.assign(row, input.data);
+    return { ...row };
+  }
+
+  async delete(input: { companyId: string; resource: WorkspaceRecordResource; id: string }): Promise<boolean> {
+    const index = this.rows.findIndex((row) => row.companyId === input.companyId && row.resource === input.resource && row.id === input.id);
+    if (index < 0) return false;
+    this.rows.splice(index, 1);
+    return true;
+  }
+}
+
+type Fixture = {
+  app: FastifyInstance;
+  records: MemoryWorkspaceRecords;
+  access: InMemoryAccessRepository;
+  presets: Record<PresetProfileKey, string>;
+};
+
+const config = ConfigService.fromEnv(validEnv());
+const apps: FastifyInstance[] = [];
+afterEach(async () => {
+  while (apps.length) await apps.pop()!.close();
+});
+
+const financeAll: AccessGrant[] = [
+  { resource: 'finance_receivables', actions: ['view', 'create', 'edit', 'delete', 'approve'], ownOnly: false },
+  { resource: 'finance_payables', actions: ['view', 'create', 'edit', 'delete', 'approve'], ownOnly: false },
+  { resource: 'bank_accounts', actions: ['view'], ownOnly: false },
+];
+
+async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown> } = {}): Promise<Fixture> {
+  const records = new MemoryWorkspaceRecords();
+  const access = new InMemoryAccessRepository();
+  const presets = access.seedPresets(scopeA);
+  access.seedPresets({ tenantId: tenant, companyId: companyB });
+  const ba1Profile = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeAll, scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } });
+  const cc1Profile = access.addProfile(scopeA, { name: 'Financeiro do centro 1', grants: financeAll, scopes: { bankAccountIds: 'all', costCenterIds: ['cc1'] } });
+  access.addMember(scopeA, { userId: actors.dono!.id, companyRole: 'company_owner', tenantRole: 'tenant_owner', accessProfileId: presets.dono });
+  access.addMember(scopeA, { userId: actors.vendedor!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
+  access.addMember(scopeA, { userId: actors.vendedor2!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
+  access.addMember(scopeA, { userId: actors.financeiroBa1!.id, companyRole: 'operator', accessProfileId: ba1Profile });
+  access.addMember(scopeA, { userId: actors.financeiroCc1!.id, companyRole: 'operator', accessProfileId: cc1Profile });
+  access.addMember(scopeA, { userId: actors.semPerfil!.id, companyRole: 'operator', accessProfileId: null });
+  const settingsEditOnly = access.addProfile(scopeA, { name: 'Edita configurações sem ver', grants: [{ resource: 'settings', actions: ['edit'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+  access.addMember(scopeA, { userId: actors.configSoEdita!.id, companyRole: 'operator', accessProfileId: settingsEditOnly });
+
+  const app = Fastify();
+  apps.push(app);
+  app.decorateRequest('authenticated', false);
+  app.decorateRequest('actor', undefined);
+  app.decorateRequest('membershipContext', undefined);
+  app.decorateRequest('authContext', undefined);
+  app.decorate('workspaceRecords', records as unknown as FastifyInstance['workspaceRecords']);
+  app.decorate('workspaceModuleAccess', { assertEnabled: options.assertEnabled ?? (async () => undefined), assertStateTransition: async () => undefined } as unknown as FastifyInstance['workspaceModuleAccess']);
+  app.decorate('automation', { executeEvent: async () => undefined } as unknown as FastifyInstance['automation']);
+  app.decorate('billing', { features: { requireFeature: options.requireFeature ?? (async () => ({})) } } as unknown as FastifyInstance['billing']);
+  app.decorate('access', new AccessService(access));
+  app.decorate('config', config);
+  app.addHook('onRequest', async (request) => {
+    const name = request.headers['x-test-actor'];
+    const actor = typeof name === 'string' ? actors[name] : undefined;
+    if (!actor) return;
+    request.authenticated = true;
+    request.actor = { id: actor.id, role: actor.companyRole === 'company_owner' ? 'tenant_owner' : 'operator', tenantId: tenant, companyId: companyA, companyIds: [companyA, companyB] } as FastifyRequest['actor'];
+    request.membershipContext = {
+      actorId: actor.id,
+      tenantId: tenant,
+      companyId: companyA,
+      tenantMembership: { tenantId: tenant, actorId: actor.id, role: actor.tenantRole, status: 'active' },
+      companyMembership: { tenantId: tenant, companyId: companyA, actorId: actor.id, role: actor.companyRole, status: 'active' },
+      tenantRole: actor.tenantRole,
+      companyRole: actor.companyRole,
+      status: 'active',
+      allowedCompanyIds: [companyA, companyB],
+      allowedBusinessUnitIds: [],
+      roles: [actor.tenantRole, actor.companyRole],
+    } as unknown as FastifyRequest['membershipContext'];
+  });
+  await registerErrorHandlerPlugin(app);
+  for (const resource of ['contacts', 'deals', 'finance', 'finance-cost-centers', 'modules'] as const) {
+    app.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, app, resource));
+    app.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, app, resource));
+    app.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, app, resource));
+    app.patch(`/api/${resource}/:id`, async (request) => handleUpdateWorkspaceRecord(request, app, resource));
+    app.delete(`/api/${resource}/:id`, async (request) => handleDeleteWorkspaceRecord(request, app, resource));
+  }
+  await registerPublicDashboardRoutes(app, config);
+  await app.ready();
+  return { app, records, access, presets };
+}
+
+async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) {
+  const response = await app.inject({ method, url, headers: { 'x-test-actor': actor }, ...(payload ? { payload } : {}) });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- corpo JSON livre no teste
+  return { status: response.statusCode, body: response.json() as { data: any; error: { code: string; message: string } | null } };
+}
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+function financeEntry(id: number, bankAccountId: string | undefined, extra: Record<string, unknown> = {}): WorkspaceRecordData {
+  return {
+    id: uuid(id),
+    description: `Lançamento ${id}`,
+    customer: 'Cliente',
+    amount: 100 * id,
+    direction: 'receber',
+    status: 'paga',
+    dueAt: '2026-11-10T12:00:00.000Z',
+    paidAt: '2026-11-10T12:00:00.000Z',
+    ...(bankAccountId ? { bankAccountId } : {}),
+    ...extra,
+  };
+}
+
+describe('F1-C3: ação exigida por operação', () => {
+  it('vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED com mensagem clara e nada apagado', async () => {
+    const { app, records } = await buildFixture();
+    const id = records.seed('contacts', { name: 'Maria' });
+    const response = await call(app, 'vendedor', 'DELETE', `/api/contacts/${id}`);
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    expect(response.body.error?.message).toBe('Você não tem permissão para excluir clientes.');
+    expect(records.rows.some((row) => row.id === id)).toBe(true);
+    // Editar cliente o vendedor pode.
+    expect((await call(app, 'vendedor', 'PATCH', `/api/contacts/${id}`, { name: 'Maria Silva' })).status).toBe(200);
+  });
+
+  it('sem `view` no recurso: lista e detalhe negados (403), não lista vazia', async () => {
+    const { app, records } = await buildFixture();
+    const id = records.seed('finance', financeEntry(1, 'ba1'));
+    const list = await call(app, 'vendedor', 'GET', '/api/finance');
+    expect(list.status).toBe(403);
+    expect(list.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    expect((await call(app, 'vendedor', 'GET', `/api/finance/${id}`)).status).toBe(403);
+  });
+
+  it('dono passa em tudo', async () => {
+    const { app, records } = await buildFixture();
+    const id = records.seed('finance', financeEntry(1, undefined));
+    expect((await call(app, 'dono', 'GET', `/api/finance/${id}`)).status).toBe(200);
+    expect((await call(app, 'dono', 'DELETE', `/api/finance/${id}`)).status).toBe(200);
+  });
+});
+
+describe('F1-C3: lista filtra por conta e centro de custo (risco 2)', () => {
+  it('financeiro restrito a ba1 recebe só os de ba1, e o total conta só esses', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1'));
+    records.seed('finance', financeEntry(2, 'ba2'));
+    records.seed('finance', financeEntry(3, 'ba1', { direction: 'pagar' }));
+    records.seed('finance', financeEntry(4, undefined));
+    const response = await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    expect(response.status).toBe(200);
+    expect(response.body.data.items.map((item: WorkspaceRecordData) => item.id).sort()).toEqual([uuid(1), uuid(3)]);
+    expect(response.body.data.total).toBe(2);
+  });
+
+  it('paginação depois do filtro: página 2 de tamanho 1 traz o segundo visível e o total é 2', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba2'));
+    records.seed('finance', financeEntry(2, 'ba1'));
+    records.seed('finance', financeEntry(3, 'ba2'));
+    records.seed('finance', financeEntry(4, 'ba1'));
+    const page2 = await call(app, 'financeiroBa1', 'GET', '/api/finance?page=2&pageSize=1');
+    expect(page2.status).toBe(200);
+    expect(page2.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(4)]);
+    expect(page2.body.data.total).toBe(2);
+    expect(page2.body.data.page).toBe(2);
+  });
+
+  it('financeiro restrito ao centro cc1 vê só os de cc1', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1', { costCenterId: 'cc1' }));
+    records.seed('finance', financeEntry(2, 'ba1', { costCenterId: 'cc2' }));
+    records.seed('finance', financeEntry(3, 'ba1'));
+    const response = await call(app, 'financeiroCc1', 'GET', '/api/finance');
+    expect(response.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(1)]);
+    expect(response.body.data.total).toBe(1);
+  });
+
+  it('perfil sem restrição usa a paginação do banco (sem carregar tudo)', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1'));
+    await call(app, 'dono', 'GET', '/api/finance');
+    expect(records.listCalls).toBe(1);
+    expect(records.listAllCalls).toBe(0);
+  });
+});
+
+describe('F1-C3: registro sem escopo diante de perfil com escopo (risco 3)', () => {
+  it('lançamento antigo sem bankAccountId: some da lista e o detalhe nega com 403, nunca 500', async () => {
+    const { app, records } = await buildFixture();
+    const legacy = records.seed('finance', financeEntry(9, undefined));
+    const list = await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    expect(list.status).toBe(200);
+    expect(list.body.data.items).toEqual([]);
+    expect(list.body.data.total).toBe(0);
+    const detail = await call(app, 'financeiroBa1', 'GET', `/api/finance/${legacy}`);
+    expect(detail.status).toBe(403);
+    expect(detail.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    expect(JSON.stringify(detail.body)).not.toContain('Lançamento 9');
+    expect((await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${legacy}`, { description: 'x' })).status).toBe(403);
+    expect((await call(app, 'financeiroBa1', 'DELETE', `/api/finance/${legacy}`)).status).toBe(403);
+  });
+});
+
+describe('F1-C3: criar e editar não saem do escopo', () => {
+  it('PATCH que muda bankAccountId de ba1 para ba2 → 403 e o registro não muda', async () => {
+    const { app, records } = await buildFixture();
+    const id = records.seed('finance', financeEntry(1, 'ba1'));
+    const moved = await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${id}`, { bankAccountId: 'ba2' });
+    expect(moved.status).toBe(403);
+    expect(moved.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    expect(records.rows.find((row) => row.id === id)?.bankAccountId).toBe('ba1');
+    expect((await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${id}`, { description: 'Ajustado' })).status).toBe(200);
+  });
+
+  it('PATCH que troca a direção para "pagar" confere o recurso novo (finance_payables)', async () => {
+    const { app, records, access } = await buildFixture();
+    const onlyReceivables = access.addProfile(scopeA, { name: 'Só a receber', grants: [{ resource: 'finance_receivables', actions: ['view', 'edit'], ownOnly: false }] });
+    access.members.find((member) => member.userId === actors.semPerfil!.id)!.accessProfileId = onlyReceivables;
+    const id = records.seed('finance', financeEntry(1, 'ba1'));
+    const response = await call(app, 'semPerfil', 'PATCH', `/api/finance/${id}`, { direction: 'pagar' });
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+  });
+
+  it('POST de lançamento em ba2 → 403; em ba1 → 200', async () => {
+    const { app } = await buildFixture();
+    const base = { description: 'Venda', customer: 'Cliente', amount: 50, direction: 'receber', status: 'aberta', dueAt: '2026-12-10T12:00:00.000Z' };
+    const denied = await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base, bankAccountId: 'ba2' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    expect((await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base })).status).toBe(403);
+    expect((await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base, bankAccountId: 'ba1' })).status).toBe(200);
+  });
+});
+
+describe('F1-C3: vendedor só com as próprias vendas (ownOnly)', () => {
+  it('lista só as oportunidades dele; o dono do registro novo é sempre quem criou', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('deals', { id: uuid(1), title: 'Minha', ownerId: actors.vendedor!.id });
+    records.seed('deals', { id: uuid(2), title: 'Do colega', ownerId: actors.vendedor2!.id });
+    records.seed('deals', { id: uuid(3), title: 'Antiga sem dono' });
+    const list = await call(app, 'vendedor', 'GET', '/api/deals');
+    expect(list.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(1)]);
+    expect(list.body.data.total).toBe(1);
+
+    const created = await call(app, 'vendedor', 'POST', '/api/deals', { title: 'Nova', ownerId: actors.vendedor2!.id });
+    expect(created.status).toBe(200);
+    expect(created.body.data.ownerId).toBe(actors.vendedor!.id);
+  });
+
+  it('editar a do colega → 403 ACCESS_OWN_ONLY; a própria → 200; passar a própria para o colega → 403', async () => {
+    const { app, records } = await buildFixture();
+    const mine = records.seed('deals', { title: 'Minha', ownerId: actors.vendedor!.id });
+    const other = records.seed('deals', { title: 'Do colega', ownerId: actors.vendedor2!.id });
+    const denied = await call(app, 'vendedor', 'PATCH', `/api/deals/${other}`, { title: 'Roubada' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect((await call(app, 'vendedor', 'GET', `/api/deals/${other}`)).status).toBe(403);
+    expect((await call(app, 'vendedor', 'PATCH', `/api/deals/${mine}`, { title: 'Minha editada' })).status).toBe(200);
+    expect((await call(app, 'vendedor', 'PATCH', `/api/deals/${mine}`, { ownerId: actors.vendedor2!.id })).status).toBe(403);
+  });
+});
+
+describe('F1-C3: catálogo do financeiro e membro sem perfil', () => {
+  it('centro de custo: financeiro lê (finance_payables.view) mas não grava sem settings.edit', async () => {
+    const { app } = await buildFixture();
+    expect((await call(app, 'financeiroBa1', 'GET', '/api/finance-cost-centers')).status).toBe(200);
+    const denied = await call(app, 'financeiroBa1', 'POST', '/api/finance-cost-centers', { name: 'Loja' });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    expect((await call(app, 'dono', 'POST', '/api/finance-cost-centers', { name: 'Loja' })).status).toBe(200);
+  });
+
+  it('membro sem access_profile_id usa o perfil pronto do papel (operator → atendente)', async () => {
+    const { app, records } = await buildFixture();
+    const contact = records.seed('contacts', { name: 'Ana' });
+    records.seed('finance', financeEntry(1, 'ba1'));
+    expect((await call(app, 'semPerfil', 'GET', `/api/contacts/${contact}`)).status).toBe(200);
+    expect((await call(app, 'semPerfil', 'GET', '/api/finance')).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'DELETE', `/api/contacts/${contact}`)).status).toBe(403);
+  });
+});
+
+describe('F1-FIX11: quais módulos a empresa ligou é leitura de todo membro ativo', () => {
+  function seedModules(records: MemoryWorkspaceRecords) {
+    const calendar = records.seed('modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: { segredo: 'x' } });
+    const inventory = records.seed('modules', { recordType: 'module_state', moduleId: 'inventory', enabled: true, settings: {} });
+    records.seed('modules', { recordType: 'workspace_layout', layout: { pinned: ['finance'] } });
+    return { calendar, inventory };
+  }
+
+  it('perfis sem configurações (vendedor, financeiro, atendente) leem só o estado de cada módulo', async () => {
+    const { app, records } = await buildFixture();
+    const ids = seedModules(records);
+    for (const actor of ['vendedor', 'financeiroBa1', 'semPerfil']) {
+      const response = await call(app, actor, 'GET', '/api/modules');
+      expect(response.status, actor).toBe(200);
+      expect(response.body.data.total, actor).toBe(2);
+      expect(response.body.data.items, actor).toEqual([
+        { id: ids.calendar, recordType: 'module_state', moduleId: 'calendar', enabled: false },
+        { id: ids.inventory, recordType: 'module_state', moduleId: 'inventory', enabled: true },
+      ]);
+    }
+  });
+
+  it('quem vê configurações recebe os registros completos (com settings e layout)', async () => {
+    const { app, records } = await buildFixture();
+    seedModules(records);
+    const response = await call(app, 'dono', 'GET', '/api/modules');
+    expect(response.status).toBe(200);
+    expect(response.body.data.total).toBe(3);
+    expect(response.body.data.items[0].settings).toEqual({ segredo: 'x' });
+  });
+
+  it('quem pode editar configurações sem ter "ver" recebe os registros completos (não perde settings ao gravar)', async () => {
+    const { app, records } = await buildFixture();
+    seedModules(records);
+    const response = await call(app, 'configSoEdita', 'GET', '/api/modules');
+    expect(response.status).toBe(200);
+    expect(response.body.data.total).toBe(3);
+    expect(response.body.data.items[0].settings).toEqual({ segredo: 'x' });
+  });
+
+  it('gravar módulo continua exigindo settings: vendedor recebe 403 no POST e no PATCH, e nada muda', async () => {
+    const { app, records } = await buildFixture();
+    const ids = seedModules(records);
+    const created = await call(app, 'vendedor', 'POST', '/api/modules', { recordType: 'module_state', moduleId: 'purchases', enabled: true, settings: {} });
+    expect(created.status).toBe(403);
+    expect(created.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    const updated = await call(app, 'vendedor', 'PATCH', `/api/modules/${ids.calendar}`, { enabled: true });
+    expect(updated.status).toBe(403);
+    expect(records.rows.find((row) => row.id === ids.calendar)?.enabled).toBe(false);
+    expect(records.rows.filter((row) => row.resource === 'modules')).toHaveLength(3);
+  });
+
+  it('o detalhe de um registro de módulo (com configurações) continua só para quem vê configurações', async () => {
+    const { app, records } = await buildFixture();
+    const ids = seedModules(records);
+    expect((await call(app, 'vendedor', 'GET', `/api/modules/${ids.calendar}`)).status).toBe(403);
+    expect((await call(app, 'dono', 'GET', `/api/modules/${ids.calendar}`)).status).toBe(200);
+  });
+});
+
+describe('F1-FIX12: sem permissão é sempre 403, antes de validar estado ou chamar a cobrança', () => {
+  function seedModules(records: MemoryWorkspaceRecords) {
+    return records.seed('modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: {} });
+  }
+
+  it('POST /api/modules de quem não tem settings: 403 com corpo inválido, transição inválida ou módulo pago, sem chamar a cobrança', async () => {
+    const requireFeature = vi.fn(async () => { throw Object.assign(new Error('Plano sem o recurso'), { statusCode: 402, code: 'BILLING_FEATURE_REQUIRED' }); });
+    const assertEnabled = vi.fn(async () => undefined);
+    const { app, records } = await buildFixture({ requireFeature, assertEnabled });
+    seedModules(records);
+    const payloads = [
+      { recordType: 'module_state', moduleId: 'purchases', enabled: 'sim' },
+      { recordType: 'module_state', moduleId: 'calendar', enabled: true },
+      { recordType: 'module_state', moduleId: 'nao-existe', enabled: true },
+      { recordType: 'module_state', moduleId: 'purchases', enabled: true, settings: {} },
+    ];
+    for (const payload of payloads) {
+      for (const actor of ['vendedor', 'financeiroBa1', 'semPerfil']) {
+        const response = await call(app, actor, 'POST', '/api/modules', payload);
+        expect(response.status, `${actor} ${JSON.stringify(payload)}`).toBe(403);
+        expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+      }
+    }
+    expect(requireFeature).not.toHaveBeenCalled();
+    expect(assertEnabled).not.toHaveBeenCalled();
+    expect(records.rows.filter((row) => row.resource === 'modules')).toHaveLength(1);
+  });
+
+  it('PATCH e DELETE /api/modules de quem não tem settings: 403 com id inexistente, troca de módulo ou corpo inválido, sem cobrança', async () => {
+    const requireFeature = vi.fn(async () => ({}));
+    const { app, records } = await buildFixture({ requireFeature });
+    const id = seedModules(records);
+    const attempts: Array<[string, Record<string, unknown>]> = [
+      [uuid(999), { enabled: true }],
+      [id, { moduleId: 'purchases', enabled: true }],
+      [id, { enabled: 'sim' }],
+      [id, { enabled: true }],
+    ];
+    for (const [target, payload] of attempts) {
+      const response = await call(app, 'vendedor', 'PATCH', `/api/modules/${target}`, payload);
+      expect(response.status, JSON.stringify(payload)).toBe(403);
+    }
+    expect(requireFeature).not.toHaveBeenCalled();
+    expect(records.rows.find((row) => row.id === id)?.enabled).toBe(false);
+    expect((await call(app, 'vendedor', 'DELETE', `/api/modules/${uuid(999)}`)).status).toBe(403);
+  });
+
+  it('quem tem settings continua recebendo a validação de estado (422) e o 404', async () => {
+    const { app, records } = await buildFixture();
+    seedModules(records);
+    expect((await call(app, 'dono', 'POST', '/api/modules', { recordType: 'module_state', moduleId: 'purchases', enabled: 'sim' })).status).toBe(422);
+    expect((await call(app, 'dono', 'PATCH', `/api/modules/${uuid(999)}`, { enabled: true })).status).toBe(404);
+  });
+
+  it('financeiro: a direção vem do corpo, sem consultar o registro; quem não vê a direção recebe 403', async () => {
+    const { app, access, records } = await buildFixture();
+    const onlyReceivables = access.addProfile(scopeA, {
+      name: 'Só contas a receber',
+      grants: [{ resource: 'finance_receivables', actions: ['view', 'create', 'edit', 'delete'], ownOnly: false }],
+      scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+    });
+    actors.soReceber = { id: 'user-so-receber', companyRole: 'operator', tenantRole: 'operator' };
+    access.addMember(scopeA, { userId: actors.soReceber.id, companyRole: 'operator', accessProfileId: onlyReceivables });
+    try {
+      // Vendedor não tem financeiro: 403 mesmo com corpo inválido e id inexistente.
+      expect((await call(app, 'vendedor', 'POST', '/api/finance', { amount: 'abc' })).status).toBe(403);
+      expect((await call(app, 'vendedor', 'PATCH', `/api/finance/${uuid(999)}`, { amount: 'abc' })).status).toBe(403);
+      // Só a receber: lançamento a pagar é 403 antes de validar o corpo ou procurar o registro.
+      expect((await call(app, 'soReceber', 'POST', '/api/finance', { direction: 'pagar', amount: 'abc' })).status).toBe(403);
+      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${uuid(999)}`, { direction: 'pagar' })).status).toBe(403);
+      // Sem direção no corpo da edição: tem ação numa das direções, então o registro decide (404 aqui).
+      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${uuid(999)}`, { description: 'x' })).status).toBe(404);
+      // E o registro a pagar continua negado pela conferência completa.
+      const payable = records.seed('finance', financeEntry(7, 'ba1', { direction: 'pagar' }));
+      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${payable}`, { description: 'x' })).status).toBe(403);
+    } finally {
+      delete actors.soReceber;
+    }
+  });
+});
+
+describe('F1-C3: empresa do pedido é a da sessão (risco 1)', () => {
+  it('?companyId= de outra empresa do mesmo inquilino → 403, mesmo com vínculo nela', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('contacts', { name: 'Cliente da B' }, companyB);
+    const response = await call(app, 'dono', 'GET', `/api/contacts?companyId=${companyB}`);
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('WORKSPACE_RECORD_COMPANY_DENIED');
+    expect(JSON.stringify(response.body)).not.toContain('Cliente da B');
+    expect((await call(app, 'dono', 'GET', `/api/contacts?companyId=${companyA}`)).status).toBe(200);
+  });
+});
+
+describe('F1-C3: Início não soma o que o perfil não vê (risco 2)', () => {
+  it('financeiro restrito a ba1: recebido no período soma só os lançamentos de ba1', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1')); // 100
+    records.seed('finance', financeEntry(2, 'ba2')); // 200
+    records.seed('finance', financeEntry(5, undefined)); // 500
+    const url = '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z';
+    const restricted = await call(app, 'financeiroBa1', 'GET', url);
+    expect(restricted.status).toBe(200);
+    expect(restricted.body.data.financeOverview.received).toBe(100);
+    const finance = restricted.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'finance');
+    expect(finance.recordCount).toBe(1);
+    const owner = await call(app, 'dono', 'GET', url);
+    expect(owner.body.data.financeOverview.received).toBe(800);
+  });
+
+  it('perfil sem view no financeiro: dataset de finanças sai como PERMISSION_DENIED', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1'));
+    const response = await call(app, 'semPerfil', 'GET', '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z');
+    const finance = response.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'finance');
+    expect(finance.status).toBe('unavailable');
+    expect(finance.reasonCode).toBe('PERMISSION_DENIED');
+    expect(finance.recordCount).toBe(0);
+  });
+
+  it('F1-FIX12 item 8: card de módulos do Início para quem não tem configurações usa o estado dos módulos (sem configurações)', async () => {
+    const { app, records } = await buildFixture();
+    records.seed('modules', { recordType: 'module_state', moduleId: 'calendar', enabled: true, settings: { segredo: 'x' } });
+    records.seed('modules', { recordType: 'module_state', moduleId: 'inventory', enabled: false, settings: {} });
+    records.seed('modules', { recordType: 'workspace_layout', layout: { pinned: ['finance'] } });
+    for (const actor of ['vendedor', 'financeiroBa1', 'semPerfil']) {
+      const response = await call(app, actor, 'GET', '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z');
+      expect(response.status, actor).toBe(200);
+      const modules = response.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'modules');
+      expect(modules.status, actor).toBe('available');
+      expect(modules.reasonCode, actor).toBeUndefined();
+      expect(modules.recordCount, actor).toBe(2);
+      expect(response.body.data.operationOverview.enabledOptionalModules, actor).toEqual(['calendar']);
+      expect(JSON.stringify(response.body), actor).not.toContain('segredo');
+    }
+    // Quem vê configurações continua com os registros completos (o layout também conta).
+    const owner = await call(app, 'dono', 'GET', '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z');
+    expect(owner.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'modules').recordCount).toBe(3);
+  });
+});
+
+describe('F1-C3: AccessService, requireAccess e filterByAccess', () => {
+  it('acesso efetivo é lido uma vez por requisição (cache por requisição)', async () => {
+    const { app, records, access } = await buildFixture();
+    records.seed('finance', financeEntry(1, 'ba1'));
+    records.seed('finance', financeEntry(2, 'ba1'));
+    access.calls.length = 0;
+    await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    expect(access.calls.filter((entry) => entry.startsWith('findMemberProfile'))).toHaveLength(1);
+  });
+
+  it('requireAccess sem contexto de empresa nega (403) e filterByAccess sem view devolve vazio', async () => {
+    const access = new InMemoryAccessRepository();
+    const service = new AccessService(access);
+    const request = { authenticated: true, actor: { id: 'x' }, membershipContext: undefined, server: { access: service } } as unknown as FastifyRequest;
+    await expect(requireAccess(request, { resource: 'customers', action: 'view' })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(filterByAccess(request, 'contacts', [{ id: 'a' }])).resolves.toEqual([]);
+  });
+});
+
+describe('F1-FIX5 item 2.5: filterByAccess registra o erro antes de falhar fechado', () => {
+  it('erro ao ler o acesso: loga (sem dado do registro) e devolve lista vazia', async () => {
+    const logged: unknown[][] = [];
+    const failure = Object.assign(new Error('banco fora do ar'), { code: 'ECONNREFUSED' });
+    const request = {
+      id: 'req-fix5',
+      authenticated: true,
+      actor: { id: 'user-x' },
+      membershipContext: { tenantId: 't', companyId: 'c' },
+      server: { access: { forRequest: async () => { throw failure; } } },
+      log: { error: (...args: unknown[]) => { logged.push(args); }, warn: () => undefined },
+    } as unknown as FastifyRequest;
+    const records = [{ id: 'rec-1', name: 'Maria Sigilosa', email: 'maria@exemplo.test' }];
+
+    await expect(filterByAccess(request, 'contacts', records)).resolves.toEqual([]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]![0]).toMatchObject({ event: 'access_filter_failed', resource: 'contacts', recordCount: 1, errorName: 'Error', errorCode: 'ECONNREFUSED' });
+    const text = JSON.stringify(logged);
+    for (const secret of ['rec-1', 'Maria Sigilosa', 'maria@exemplo.test']) expect(text).not.toContain(secret);
+  });
+});

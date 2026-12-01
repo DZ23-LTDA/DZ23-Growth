@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AppRole, Permission, Session, User } from "@/types/auth";
-import { permissionsForRole } from "@/types/auth";
+import type { AppRole, Session, User } from "@/types/auth";
+import { isPlatformPermission } from "@/types/auth";
 import { runtime } from "@/config/runtime";
 import { ApiError } from "@/lib/api";
 import { AuthContext, type AuthContextValue } from "./auth-context";
 import {
   AuthApiClient,
   assertApiModeConfigured,
+  type AuthResponseData,
   type DeviceSession,
+  type TokenPairResponse,
 } from "@/services/auth/auth-api-client";
 import {
   normalizeAuthSession,
@@ -15,9 +17,50 @@ import {
   type NormalizedAuthSession,
 } from "@/services/auth/auth-mappers";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
+import { TotpApiClient } from "@/services/auth/totp-api-client";
 import { useAuthStore, type AuthSessionInput } from "@/stores/authStore";
 
 const LEGACY_STORAGE_KEY = "sofia_session_v1";
+
+/**
+ * F1-I4 (A07): refresh e `/api/auth/me` da sessão salva. Começam no primeiro render do
+ * `AuthProvider`, sem esperar a árvore inteira montar até o efeito rodar, e o `/me` sai assim
+ * que o refresh responde, antes de qualquer render causado pelo token novo. O efeito de bootstrap
+ * consome estes pedidos (um por sessão salva) e os descarta no fim.
+ */
+interface SessionBootstrapRequest {
+  sessionId: string;
+  tokens: Promise<TokenPairResponse>;
+  me: Promise<AuthResponseData>;
+}
+
+let sessionBootstrapRequest: SessionBootstrapRequest | null = null;
+
+function startSessionBootstrap(sessionId: string): SessionBootstrapRequest {
+  if (sessionBootstrapRequest?.sessionId === sessionId) return sessionBootstrapRequest;
+  let tokens: Promise<TokenPairResponse>;
+  try {
+    assertApiModeConfigured();
+    tokens = AuthApiClient.refresh({ sessionId });
+  } catch (error) {
+    tokens = Promise.reject(error);
+  }
+  const me = tokens.then((pair) => {
+    // Um login manual trocou a sessão enquanto o refresh rodava: o `/me` da antiga não sai.
+    if (useAuthStore.getState().sessionId !== sessionId) throw new Error("AUTH_OPERATION_SUPERSEDED");
+    return AuthApiClient.me(pair.accessToken);
+  });
+  // Quem consome é o efeito; se ele for cancelado, a falha não pode virar rejeição sem dono.
+  tokens.catch(() => undefined);
+  me.catch(() => undefined);
+  sessionBootstrapRequest = { sessionId, tokens, me };
+  return sessionBootstrapRequest;
+}
+
+function finishSessionBootstrap(request: SessionBootstrapRequest): void {
+  if (sessionBootstrapRequest === request) sessionBootstrapRequest = null;
+}
+
 const AUTH_STORAGE_KEY = "dz23.auth";
 
 type BootstrapAuthState = AuthSessionInput & {
@@ -28,17 +71,12 @@ type BootstrapAuthState = AuthSessionInput & {
 function createDevelopmentUser(): User {
   // Em desenvolvimento local sem backend abrimos o painel para validação visual.
   const role: AppRole = "super_admin";
-  const perms = [
-    ...permissionsForRole(role),
-    "platform.admin",
-    "platform.read",
-  ] as User["permissions"];
   return {
     id: "dev-user",
     name: "Usuário Dev",
     email: "dev@dz23.local",
     role,
-    permissions: [...new Set(perms)],
+    permissions: ["platform.admin", "platform.read"],
     isPlatformAdmin: true,
     backendRole: "platform_owner",
   };
@@ -65,6 +103,8 @@ function persistNormalizedSession(normalized: NormalizedAuthSession): void {
     memberships: normalized.memberships,
     permissions: normalized.permissions,
     effectiveRole: normalized.effectiveRole,
+    access: normalized.access,
+    accessCompanyId: normalized.accessCompanyId,
     onboardingRequired: normalized.onboardingRequired,
     nextRoute: normalized.nextRoute,
   });
@@ -100,7 +140,7 @@ function loadDevelopmentUser(): User | null {
         email: parsed.email ?? fallback.email,
         avatarUrl: parsed.avatarUrl,
         role,
-        permissions: parsed.permissions ?? permissionsForRole(role),
+        permissions: (parsed.permissions ?? []).filter(isPlatformPermission),
         isPlatformAdmin: parsed.isPlatformAdmin ?? fallback.isPlatformAdmin,
       };
     }
@@ -138,6 +178,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return null;
   });
   const [loading, setLoading] = useState(runtime.USE_REST_API && hasPersistedApiSession);
+  // Uma vez por montagem: os pedidos da sessão salva saem já no primeiro render.
+  useState(() => {
+    if (runtime.USE_REST_API && persisted.sessionId) startSessionBootstrap(persisted.sessionId);
+    return null;
+  });
 
   useEffect(() => {
     if (runtime.USE_REST_API) return;
@@ -159,13 +204,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const bootstrapSessionId = persistedSessionId;
     const bootstrapOperation = authOperationRef.current;
 
+    const request = startSessionBootstrap(bootstrapSessionId);
+
     async function bootstrap() {
       try {
-        assertApiModeConfigured();
-        const tokens = await AuthApiClient.refresh({ sessionId: bootstrapSessionId });
+        const tokens = await request.tokens;
         if (cancelled || bootstrapOperation !== authOperationRef.current) return;
+        // O `/me` já saiu junto do refresh; gravar o token só depois não atrasa o pedido.
         useAuthStore.getState().setTokens(tokens);
-        const normalized = normalizeMePayload(await AuthApiClient.me(tokens.accessToken));
+        const normalized = normalizeMePayload(await request.me);
         if (cancelled || bootstrapOperation !== authOperationRef.current) return;
         const latest = useAuthStore.getState();
         const hydrated: NormalizedAuthSession = {
@@ -190,6 +237,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       } finally {
+        finishSessionBootstrap(request);
         if (!cancelled && bootstrapOperation === authOperationRef.current) setLoading(false);
       }
     }
@@ -197,6 +245,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void bootstrap();
     return () => {
       cancelled = true;
+      // Pedido de uma montagem que saiu não serve para a próxima (token de outra hora).
+      finishSessionBootstrap(request);
     };
   }, [persisted.sessionId]);
 
@@ -224,16 +274,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const isPlatformOwner =
           /@dz23\.com\.br$/.test(normalizedEmail) && normalizedEmail.startsWith("adm");
         const role: AppRole = isPlatformOwner ? "super_admin" : "employee";
-        const basePerms = permissionsForRole(role);
-        const perms = isPlatformOwner
-          ? ([...basePerms, "platform.admin", "platform.read"] as User["permissions"])
-          : (basePerms as User["permissions"]);
         const next: User = {
           id: `user_${Date.now()}`,
           name: email.split("@")[0] || "Usuário",
           email,
           role,
-          permissions: [...new Set(perms)],
+          permissions: isPlatformOwner ? ["platform.admin", "platform.read"] : [],
           isPlatformAdmin: isPlatformOwner,
           backendRole: isPlatformOwner ? "platform_owner" : "member",
         };
@@ -307,6 +353,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // F1-E3: segundo passo do login de quem tem verificação em duas etapas.
+  const signInWithTotp = useCallback(async (challengeId: string, code: string) => {
+    const operation = beginInteractiveAuthOperation();
+    try {
+      if (!runtime.USE_REST_API) throw new Error("A verificação em duas etapas exige o backend real.");
+      assertApiModeConfigured();
+      const authPayload = await TotpApiClient.login(challengeId, code);
+      if (operation !== authOperationRef.current) return currentUserAfterSupersededOperation();
+      const normalized = normalizeAuthSession(authPayload);
+      persistNormalizedSession(normalized);
+      setUser(normalized.user);
+      setSession(buildSession(normalized));
+      return normalized.user;
+    } finally {
+      finishInteractiveAuthOperation(operation);
+    }
+  }, []);
+
   const signUp = useCallback(async (input: { name: string; email: string; password: string }) => {
     if (runtime.USE_REST_API) {
       throw new Error(
@@ -320,7 +384,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       name: input.name,
       email: input.email,
       role,
-      permissions: permissionsForRole(role),
+      permissions: [],
     };
     setUser(next);
     return next;
@@ -330,7 +394,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!runtime.USE_REST_API) return session?.accessToken ?? null;
     if (interactiveAuthOperationRef.current !== null) return null;
     const operation = ++authOperationRef.current;
-    const currentSessionId = session?.sessionId ?? useAuthStore.getState().sessionId ?? null;
+    // F1-E2: a troca de empresa reemite a sessão e grava o id novo no authStore; o id guardado
+    // aqui no contexto passa a ser o da sessão revogada. O authStore vem primeiro.
+    const currentSessionId = useAuthStore.getState().sessionId ?? session?.sessionId ?? null;
     if (!currentSessionId) return null;
     let next;
     try {
@@ -367,7 +433,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const operation = beginInteractiveAuthOperation();
     try {
       if (runtime.USE_REST_API) {
-        const currentSessionId = session?.sessionId ?? null;
+        // F1-E2: mesma regra da renovação — sair encerra a sessão em uso, que pode ser a reemitida.
+        const currentSessionId = useAuthStore.getState().sessionId ?? session?.sessionId ?? null;
         if (currentSessionId) {
           await AuthApiClient.logout({ sessionId: currentSessionId }).catch(() => undefined);
         }
@@ -409,17 +476,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return (await AuthApiClient.revokeOtherSessions()).revokedCount;
   }, []);
 
-  const setRole = useCallback((role: AppRole, permissionsOverride?: Permission[]) => {
+  // "Ver como" (só desenvolvimento): troca o papel exibido. O acesso na empresa continua vindo do
+  // servidor (F1-C5); no modo mock, a pessoa é dona da empresa de exemplo.
+  const setRole = useCallback((role: AppRole) => {
     if (runtime.USE_REST_API && !import.meta.env.DEV) return;
-    setUser((current) =>
-      current
-        ? {
-            ...current,
-            role,
-            permissions: permissionsOverride ?? permissionsForRole(role),
-          }
-        : current,
-    );
+    setUser((current) => (current ? { ...current, role } : current));
   }, []);
 
   const value = useMemo<AuthContextValue>(
@@ -431,6 +492,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signInWithPasskey,
       signInWithGoogleCredential,
+      signInWithTotp,
       signUp,
       signOut,
       refreshSession,
@@ -447,6 +509,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signInWithPasskey,
       signInWithGoogleCredential,
+      signInWithTotp,
       signUp,
       signOut,
       refreshSession,

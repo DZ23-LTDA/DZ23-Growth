@@ -8,7 +8,6 @@ import {
   MessageCircle,
   
   Shield,
-  ShieldCheck,
   FileLock2,
   SlidersHorizontal,
   Smartphone,
@@ -28,6 +27,7 @@ import {
 import { SessionsSection } from "@/components/settings/SessionsSection";
 import { PasskeysSection } from "@/components/settings/PasskeysSection";
 import { SecurityActivitySection } from "@/components/settings/SecurityActivitySection";
+import { SecurityTotpCard } from "@/pages/settings/SecurityTotpCard";
 import { PrivacySection } from "@/components/settings/PrivacySection";
 import { PwaSection } from "@/components/settings/PwaSection";
 import { PushSection } from "@/components/settings/PushSection";
@@ -35,7 +35,10 @@ import { ApiKeysSection } from "@/components/settings/ApiKeysSection";
 import { WebhooksSection } from "@/components/settings/WebhooksSection";
 import { BillingSection } from "@/components/settings/BillingSection";
 import { toast } from "sonner";
-import { SectionHeader } from "@/components/common/SectionHeader";
+import { useQuery } from "@tanstack/react-query";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { ScreenState } from "@/components/ds/ScreenState";
 import { SettingsSection } from "@/components/common/SettingsSection";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -70,15 +73,10 @@ import { AuthApiClient } from "@/services/auth/auth-api-client";
 import { useCompanyStore, type CompanyInfo } from "@/stores/companyStore";
 import { useAuthStore } from "@/stores/authStore";
 import { useTeamStore, type TeamMember, type TeamRole } from "@/stores/teamStore";
-import {
-  useRolesStore,
-  PERMISSIONS,
-  PERMISSION_LABELS,
-  type Permission,
-} from "@/stores/rolesStore";
 import { usePreferencesStore } from "@/stores/preferencesStore";
-import { Link, useSearchParams } from "react-router";
-import { PermissionGuard } from "@/components/auth/PermissionGuard";
+import { ShortcutsPreference } from "@/features/new-record/ShortcutsPreference";
+import { Link, Navigate, useSearchParams } from "react-router";
+import { useAccess } from "@/features/access/useAccess";
 import { useWhatsappStore } from "@/stores/whatsappStore";
 import { WhatsAppRuntimeApiClient, type WhatsAppRuntimeStatus } from "@/services/whatsapp-runtime-api-client";
 import {
@@ -87,6 +85,7 @@ import {
   type CompanySettingsPatch,
 } from "@/services/company-settings.service";
 import {
+  INVITABLE_TEAM_ROLES,
   TeamApiClient,
   toBackendMembershipRole,
   toBackendMembershipStatus,
@@ -102,25 +101,31 @@ import {
 } from "@/stores/serviceSettingsStore";
 import { cn } from "@/lib/utils";
 import { useCnpjLookup } from "@/services/hooks/useCnpjLookup";
+import { canLookupCnpj, sanitizeCnpjInput } from "@/lib/cnpj-input";
+import { normalizeCnpj } from "../../backend/shared/src/cnpj";
 import { BrandingApiClient } from "@/services/branding.service";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { roleLabel } from "@/lib/role-label";
-import { normalizeSettingsSection } from "./settings/settings-navigation";
+import { ACCESS_PROFILES_PATH, normalizeSettingsSection, visibleSettingsPageLinks } from "./settings/settings-navigation";
 
+/*
+ * F1-FIX4 item 3: `personal` marca as seções de cada pessoa (abertas a todo membro autenticado;
+ * o servidor decide por usuário: perfil, senha, 2FA, sessões, passkeys, alertas do dispositivo).
+ * As demais são da EMPRESA e exigem settings.view (o mesmo que o servidor pede para ver configurações).
+ */
 const SECTIONS = [
-  { id: "perfil", label: "Minha conta", icon: User },
+  { id: "perfil", label: "Minha conta", icon: User, personal: true },
   { id: "empresa", label: "Dados da empresa", icon: Building2 },
   { id: "equipe", label: "Equipe", icon: Users },
-  { id: "papeis", label: "Papéis e permissões", icon: ShieldCheck },
-  { id: "preferencias", label: "Preferências", icon: SlidersHorizontal },
-  { id: "notificacoes", label: "Notificações", icon: Bell },
+  { id: "preferencias", label: "Preferências", icon: SlidersHorizontal, personal: true },
+  { id: "notificacoes", label: "Notificações", icon: Bell, personal: true },
   { id: "atendimento", label: "Atendimento", icon: Wand2 },
   { id: "whatsapp", label: "WhatsApp", icon: MessageCircle },
   { id: "billing", label: "Plano e cobrança", icon: CreditCard },
-  { id: "seguranca", label: "Segurança", icon: Shield },
+  { id: "seguranca", label: "Segurança", icon: Shield, personal: true },
   { id: "privacidade", label: "Privacidade e LGPD", icon: FileLock2 },
   
-  { id: "pwa", label: "App instalável (PWA)", icon: Smartphone },
+  { id: "pwa", label: "App instalável (PWA)", icon: Smartphone, personal: true },
   { id: "api-keys", label: "Chaves de integração", icon: KeyRound },
 ] as const;
 
@@ -132,8 +137,9 @@ const RELATED_SETTINGS = [
 ] as const;
 
 const SETTINGS_GROUPS = [
-  { label: "Conta e empresa", sections: ["perfil", "empresa", "equipe", "papeis"] },
-  { label: "Atendimento e canais", sections: ["atendimento", "whatsapp", "notificacoes"] },
+  { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa"] },
+  { label: "Conta e empresa", sections: ["empresa", "equipe"] },
+  { label: "Atendimento e canais", sections: ["atendimento", "whatsapp"] },
   { label: "Sofia e automações", links: [
     { label: "Configurar Sofia", to: "/dashboard/sofia", icon: Bot },
   ] },
@@ -144,13 +150,25 @@ const SETTINGS_GROUPS = [
     { label: "Integrador", to: "/dashboard/configuracoes/integracoes", icon: Plug },
     { label: "API para desenvolvedores", to: "/dashboard/desenvolvedores", icon: Code2 },
   ] },
-  { label: "Segurança e privacidade", sections: ["seguranca", "privacidade"] },
-  { label: "Plano e sistema", sections: ["billing", "preferencias", "pwa"] },
+  { label: "Segurança e privacidade", sections: ["privacidade"] },
+  { label: "Plano e sistema", sections: ["billing"] },
 ] as const;
 
 export type SectionId = (typeof SECTIONS)[number]["id"];
 
 const VALID_SECTION_IDS = new Set<string>(SECTIONS.map((s) => s.id));
+const PERSONAL_SECTION_IDS = new Set<string>(SECTIONS.filter((s) => "personal" in s && s.personal).map((s) => s.id));
+
+/** Seção pessoal (todo membro) ou da empresa (settings.view). */
+function isPersonalSettingsSection(section: string): boolean {
+  return PERSONAL_SECTION_IDS.has(section);
+}
+
+/** settings.view: o mesmo acesso que o servidor exige para as configurações da empresa. */
+function useCanSeeCompanySettings(): boolean {
+  const { can } = useAccess();
+  return can("settings", "view");
+}
 const DEFAULT_SECTION: SectionId = "perfil";
 
 function normalizeSection(value: unknown): SectionId {
@@ -159,13 +177,20 @@ function normalizeSection(value: unknown): SectionId {
 
 export function SettingsSectionNavigation({ active, onChange }: { active: SectionId; onChange: (section: SectionId) => void }) {
   const sectionById = new Map(SECTIONS.map((section) => [section.id, section]));
+  // F1-C5: páginas próprias (ex.: "Usuários e perfis"), só para quem o servidor deixa abrir.
+  const { can } = useAccess();
+  const pageLinks = visibleSettingsPageLinks(can);
+  // F1-FIX4 item 3: sem settings.view, só as seções pessoais (e as páginas que o acesso abrir).
+  const canCompany = can("settings", "view");
+  const visibleSections = SECTIONS.filter((section) => canCompany || isPersonalSettingsSection(section.id));
+  const relatedLinks = canCompany ? RELATED_SETTINGS : [];
   return (
     <aside className="lg:sticky lg:top-4 lg:self-start" aria-label="Central de configurações">
       <div className="md:hidden">
         <Label htmlFor="settings-section">O que você quer configurar?</Label>
         <Select value={active} onValueChange={(value) => onChange(value as SectionId)}>
           <SelectTrigger id="settings-section" className="mt-2 w-full" aria-label="Escolher seção de configurações"><SelectValue /></SelectTrigger>
-          <SelectContent>{SECTIONS.map((section) => <SelectItem key={section.id} value={section.id}>{section.label}</SelectItem>)}</SelectContent>
+          <SelectContent>{visibleSections.map((section) => <SelectItem key={section.id} value={section.id}>{section.label}</SelectItem>)}</SelectContent>
         </Select>
         {/*
           The shared Button is whitespace-nowrap. In a two-column grid at 390px a
@@ -173,14 +198,19 @@ export function SettingsSectionNavigation({ active, onChange }: { active: Sectio
           past its own border. Wrapping here rather than in the shared component,
           which every other button depends on staying on one line.
         */}
-        <div className="mt-3 grid grid-cols-2 gap-2">{RELATED_SETTINGS.map((item) => { const Icon = item.icon; return <Button key={item.to} asChild size="sm" variant="outline" className="h-auto min-h-[36px] whitespace-normal py-2 text-left"><Link to={item.to}><Icon className="mr-2 h-4 w-4 shrink-0" /><span className="min-w-0 break-words">{item.label}</span></Link></Button>; })}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2">{[...pageLinks, ...relatedLinks].map((item) => { const Icon = item.icon; return <Button key={item.to} asChild size="sm" variant="outline" className="h-auto min-h-[36px] whitespace-normal py-2 text-left"><Link to={item.to}><Icon className="mr-2 h-4 w-4 shrink-0" /><span className="min-w-0 break-words">{item.label}</span></Link></Button>; })}</div>
       </div>
       <nav className="hidden max-h-[calc(100vh-8rem)] space-y-4 overflow-y-auto rounded-xl border bg-card p-3 shadow-sm md:block">
         <div className="px-2 pb-1"><p className="font-semibold">Central de configurações</p><p className="mt-1 text-xs text-muted-foreground">Escolha o assunto que deseja configurar.</p></div>
-        {SETTINGS_GROUPS.map((group) => <section key={group.label} aria-label={group.label}>
+        {SETTINGS_GROUPS.map((group) => {
+          const groupSections = ('sections' in group ? group.sections ?? [] : []).filter((sectionId) => canCompany || isPersonalSettingsSection(sectionId));
+          const groupLinks = canCompany && 'links' in group ? group.links ?? [] : [];
+          const groupPageLinks = pageLinks.filter((item) => item.group === group.label);
+          if (groupSections.length + groupLinks.length + groupPageLinks.length === 0) return null;
+          return <section key={group.label} aria-label={group.label}>
           <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{group.label}</p>
           <div className="space-y-0.5">
-            {'sections' in group && group.sections?.map((sectionId) => {
+            {groupSections.map((sectionId) => {
               const section = sectionById.get(sectionId as SectionId); if (!section) return null;
               const Icon = section.icon; const isActive = section.id === active;
               return <button key={section.id} type="button" onClick={() => onChange(section.id)} className={cn(
@@ -188,9 +218,11 @@ export function SettingsSectionNavigation({ active, onChange }: { active: Sectio
                 isActive ? "bg-primary text-primary-foreground font-medium" : "text-muted-foreground hover:bg-secondary hover:text-foreground",
               )} aria-current={isActive ? "page" : undefined}><Icon className="h-4 w-4 shrink-0" /><span>{section.label}</span></button>;
             })}
-            {'links' in group && group.links?.map((item) => { const Icon = item.icon; return <Link key={item.to} to={item.to} className="flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Icon className="h-4 w-4 shrink-0" />{item.label}</Link>; })}
+            {groupPageLinks.map((item) => { const Icon = item.icon; return <Link key={item.to} to={item.to} className="flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Icon className="h-4 w-4 shrink-0" />{item.label}</Link>; })}
+            {groupLinks.map((item) => { const Icon = item.icon; return <Link key={item.to} to={item.to} className="flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><Icon className="h-4 w-4 shrink-0" />{item.label}</Link>; })}
           </div>
-        </section>)}
+        </section>;
+        })}
       </nav>
     </aside>
   );
@@ -199,16 +231,25 @@ export function SettingsSectionNavigation({ active, onChange }: { active: Sectio
 export function SettingsPage() {
   usePageTitle("Configurações");
   const [searchParams, setSearchParams] = useSearchParams();
-  const active = normalizeSection(searchParams.get("section"));
+  const requestedSection = searchParams.get("section");
+  const active = normalizeSection(requestedSection);
   const setActive = (value: SectionId | string) => {
     const next = normalizeSection(value);
     setSearchParams(next === DEFAULT_SECTION ? {} : { section: next }, { replace: true });
   };
 
+  // F1-FIX4 item 3: seção da empresa sem settings.view não abre (nem pelo endereço). Falha fechada
+  // enquanto o acesso não chegou.
+  const { status: accessStatus } = useAccess();
+  const canCompany = useCanSeeCompanySettings();
+  const blocked = !isPersonalSettingsSection(active) && !canCompany;
+
+  // F1-C5: a antiga seção "Papéis e permissões" virou a página "Usuários e perfis".
+  if (requestedSection === "papeis") return <Navigate to={ACCESS_PROFILES_PATH} replace />;
+
   return (
     <div className="space-y-6">
-      <SectionHeader
-        eyebrow="Administração"
+      <PageHeader
         title="Configurações"
         description="Encontre por assunto os dados da sua conta, empresa, canais, segurança, integrações e cobrança."
       />
@@ -217,10 +258,17 @@ export function SettingsPage() {
         <SettingsSectionNavigation active={active} onChange={setActive} />
 
         <div className="w-full space-y-5">
+          {blocked && (accessStatus === "loading"
+            ? <ScreenState kind="loading" title="Conferindo o seu acesso…" />
+            : <ScreenState
+                kind="forbidden"
+                description="Esta parte das configurações é da empresa. Peça a quem administra a empresa para liberar em Configurações › Usuários e perfis."
+                action={{ label: "Ir para Minha conta", to: "/dashboard/configuracoes" }}
+              />)}
+          {!blocked && <>
           {active === "perfil" && <PerfilSection />}
           {active === "empresa" && <EmpresaSection />}
           {active === "equipe" && <EquipeSection />}
-          {active === "papeis" && <PapeisSection />}
           {active === "preferencias" && <PreferenciasSection />}
           {active === "notificacoes" && <NotificacoesSection />}
           {active === "atendimento" && <AtendimentoSection />}
@@ -231,6 +279,7 @@ export function SettingsPage() {
           
           {active === "pwa" && <PwaSection />}
           {active === "api-keys" && <ApiKeysSection />}
+          </>}
         </div>
       </div>
     </div>
@@ -272,14 +321,25 @@ function PerfilSection() {
   const [pwdOpen, setPwdOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // F1-B7: o perfil vem do servidor por uma consulta, e é ela que decide o estado da seção
+  // (carregando, erro com "Tentar de novo", sem permissão). Sem servidor (modo local), o perfil é o
+  // guardado neste aparelho.
+  const profileQuery = useQuery({
+    queryKey: ["profile", authUser?.id ?? "local"],
+    queryFn: async (): Promise<Pick<UserProfile, "name" | "email" | "phone" | "language" | "timezone"> & { avatarDataUrl?: string | null }> =>
+      backendRequired ? ProfileApiClient.get() : localProfile,
+    retry: false,
+  });
+  const remote = profileQuery.data;
+
   useEffect(() => {
-    if (backendRequired && backendProfile) {
-      setForm(backendProfile);
-      ProfileApiClient.get()
-        .then((remote) => setForm({ name: remote.name, email: remote.email, phone: remote.phone, role: effectiveRole ?? authUser?.role ?? "", avatarDataUrl: remote.avatarDataUrl ?? undefined, language: remote.language, timezone: remote.timezone }))
-        .catch(() => toast.error("Não foi possível carregar o perfil."));
-    }
-  }, [authUser?.role, backendRequired, backendProfile, effectiveRole]);
+    if (backendRequired && backendProfile) setForm(backendProfile);
+  }, [backendRequired, backendProfile]);
+
+  useEffect(() => {
+    if (!backendRequired || !remote) return;
+    setForm({ name: remote.name, email: remote.email, phone: remote.phone, role: effectiveRole ?? authUser?.role ?? "", avatarDataUrl: remote.avatarDataUrl ?? undefined, language: remote.language, timezone: remote.timezone });
+  }, [authUser?.role, backendRequired, effectiveRole, remote]);
 
   const onFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -312,6 +372,18 @@ function PerfilSection() {
 
   return (
     <SettingsSection title="Minha conta" description={backendRequired ? "Dados pessoais da conta autenticada." : "Seus dados pessoais e preferências de acesso."}>
+      <ScreenBody
+        query={profileQuery}
+        loadingTitle="Carregando o seu perfil…"
+        errorTitle="Não foi possível carregar o seu perfil"
+        isEmpty={(data) => !(data as { name?: string } | undefined)?.name?.trim()}
+        keepContentWhenEmpty
+        empty={{
+          title: "Complete o seu perfil",
+          description: "Informe o seu nome para a equipe saber quem fez cada alteração.",
+          action: { label: "Preencher meu nome", onClick: () => document.getElementById("perfil-nome")?.focus() },
+        }}
+      >
       <div className="flex items-center gap-4">
         <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-secondary text-lg font-semibold text-muted-foreground">
           {form.avatarDataUrl ? (
@@ -339,7 +411,7 @@ function PerfilSection() {
 
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="Nome">
-          <Input disabled={saving} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <Input id="perfil-nome" disabled={saving} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </Field>
         <Field label="E-mail">
           <Input disabled={backendRequired} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
@@ -400,6 +472,7 @@ function PerfilSection() {
           <Button disabled={saving} onClick={() => void save()}>{saving ? "Salvando..." : "Salvar alterações"}</Button>
         </div>
       </div>
+      </ScreenBody>
 
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
     </SettingsSection>
@@ -634,8 +707,8 @@ function EmpresaSection() {
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="CNPJ">
           <div className="flex gap-2">
-            <Input inputMode="numeric" value={form.cnpj} disabled={saving || cnpjLookup.isPending} onChange={(e) => setForm({ ...form, cnpj: e.target.value.replace(/\D/g, "").slice(0, 14) })} />
-            <Button type="button" variant="outline" disabled={form.cnpj.replace(/\D/g, "").length !== 14 || cnpjLookup.isPending} onClick={() => cnpjLookup.mutate(form.cnpj)}><SearchCheck className="mr-2 h-4 w-4" />{cnpjLookup.isPending ? "Consultando" : "Buscar dados"}</Button>
+            <Input value={form.cnpj} autoCapitalize="characters" placeholder="00.000.000/0000-00" disabled={saving || cnpjLookup.isPending} onChange={(e) => setForm({ ...form, cnpj: sanitizeCnpjInput(e.target.value) })} />
+            <Button type="button" variant="outline" disabled={!canLookupCnpj(form.cnpj) || cnpjLookup.isPending} onClick={() => cnpjLookup.mutate(normalizeCnpj(form.cnpj) ?? form.cnpj)}><SearchCheck className="mr-2 h-4 w-4" />{cnpjLookup.isPending ? "Consultando" : "Buscar dados"}</Button>
           </div>
         </Field>
         {(
@@ -849,9 +922,10 @@ function EquipeSection() {
 
   const apiMode = runtime.USE_REST_API;
   const visibleMembers = apiMode ? apiMembers : members;
+  // F1-FIX4 item 5: Vendedor e Financeiro com papel próprio no servidor.
   const ROLES: TeamRole[] = apiMode
-    ? ["Administrador", "Gerente", "Atendente", "Advogado", "Contador", "Visualizador"]
-    : ["Dono", "Administrador", "Gerente", "Atendente", "Financeiro", "Advogado", "Contador", "Visualizador"];
+    ? [...INVITABLE_TEAM_ROLES]
+    : ["Dono", ...INVITABLE_TEAM_ROLES];
 
   useEffect(() => {
     if (!apiMode) return;
@@ -1090,56 +1164,6 @@ function EquipeSection() {
 }
 
 
-/* ---------------- Papéis ---------------- */
-
-function PapeisSection() {
-  if (runtime.USE_REST_API) {
-    return <PapeisLocalSection readOnly />;
-  }
-
-  return <PapeisLocalSection />;
-}
-
-function PapeisLocalSection({ readOnly = false }: { readOnly?: boolean }) {
-  const { matrix, toggle, reset } = useRolesStore();
-  const roles = Object.keys(matrix) as TeamRole[];
-  return (
-    <SettingsSection
-      title="Papéis e permissões"
-      description={readOnly ? "Consulte a matriz protegida pelo backend. Para mudar o acesso de uma pessoa, altere o papel dela na seção Equipe." : "Defina o que cada papel pode acessar."}
-      action={readOnly ? <Button asChild variant="outline"><Link to="/dashboard/configuracoes?section=equipe">Gerenciar equipe</Link></Button> : <Button variant="ghost" onClick={() => { reset(); toast.message("Permissões restauradas"); }}>Restaurar padrão</Button>}
-    >
-      <div className="overflow-x-auto rounded-md border border-border">
-        <table className="w-full text-sm">
-          <thead className="bg-secondary/60 text-xs uppercase text-muted-foreground">
-            <tr>
-              <th className="px-3 py-2 text-left">Permissão</th>
-              {roles.map((r) => <th key={r} className="px-3 py-2 text-center">{r}</th>)}
-            </tr>
-          </thead>
-          <tbody>
-            {PERMISSIONS.map((p: Permission) => (
-              <tr key={p} className="border-t border-border">
-                <td className="px-3 py-2">{PERMISSION_LABELS[p]}</td>
-                {roles.map((r) => (
-                  <td key={r} className="px-3 py-2 text-center">
-                    <Checkbox
-                      checked={matrix[r]?.includes(p) ?? false}
-                      disabled={readOnly}
-                      onCheckedChange={() => { toggle(r, p); }}
-                    />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="text-xs text-muted-foreground">{readOnly ? "A matriz é aplicada pelo controle de acesso do servidor e não pode ser reduzida pelo navegador." : "As alterações são salvas automaticamente."}</p>
-    </SettingsSection>
-  );
-}
-
 /* ---------------- Preferências ---------------- */
 
 function PreferenciasSection() {
@@ -1171,7 +1195,7 @@ function PreferenciasSection() {
           <Select value={prefs.homePage} onValueChange={(v) => prefs.update({ homePage: v as typeof prefs.homePage })}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="/dashboard">Dashboard</SelectItem>
+              <SelectItem value="/dashboard">Início</SelectItem>
               <SelectItem value="/crm">CRM</SelectItem>
               <SelectItem value="/whatsapp">WhatsApp</SelectItem>
               <SelectItem value="/finance">Financeiro</SelectItem>
@@ -1189,7 +1213,7 @@ function PreferenciasSection() {
           </Select>
         </Field>
       </div>
-      <ToggleRow label="Exibir atalhos de teclado" checked={prefs.showShortcuts} onChange={(v) => prefs.update({ showShortcuts: v })} />
+      <ShortcutsPreference />
       <div className="flex justify-end gap-2 border-t border-border pt-4">
         <Button variant="ghost" onClick={() => { prefs.reset(); toast.message("Preferências locais restauradas"); }}>Restaurar</Button>
         <Button onClick={() => toast.success("Preferências locais salvas neste dispositivo")}>Salvar</Button>
@@ -1201,6 +1225,9 @@ function PreferenciasSection() {
 /* ---------------- Notificações ---------------- */
 
 function NotificacoesSection() {
+  // F1-FIX4 item 3: alertas deste dispositivo são da pessoa; avisos para outros sistemas
+  // (webhooks) são da empresa e pedem settings.view.
+  const canCompany = useCanSeeCompanySettings();
   return (
     <div className="space-y-5">
       <SettingsSection
@@ -1212,14 +1239,14 @@ function NotificacoesSection() {
             <div className="flex items-center gap-2 font-medium"><BellRing className="h-4 w-4" /> Alertas neste dispositivo</div>
             <p className="mt-1 text-sm text-muted-foreground">Notificações push vinculadas ao navegador ou celular atual.</p>
           </div>
-          <div className="rounded-lg border border-border p-4">
+          {canCompany && <div className="rounded-lg border border-border p-4">
             <div className="flex items-center gap-2 font-medium"><Webhook className="h-4 w-4" /> Avisos para outros sistemas</div>
             <p className="mt-1 text-sm text-muted-foreground">Webhooks assinados, com histórico de entrega e tentativa novamente.</p>
-          </div>
+          </div>}
         </div>
       </SettingsSection>
       <PushSection />
-      <WebhooksSection />
+      {canCompany && <WebhooksSection />}
     </div>
   );
 }
@@ -1623,7 +1650,7 @@ function SegurancaSection() {
     { at: "Ontem 18:40", what: "Permissões alteradas em Equipe" },
     { at: "Sex 14:22", what: "Tentativa de login falhou" },
   ];
-  if (backendRequired) return <div className="space-y-5"><PasskeysSection /><SessionsSection /><SecurityActivitySection /></div>;
+  if (backendRequired) return <div className="space-y-5"><SecurityTotpCard /><PasskeysSection /><SessionsSection /><SecurityActivitySection /></div>;
   return (
     <SettingsSection title="Segurança" description="Senha, sessões ativas e autenticação.">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-4">

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,10 +22,14 @@ import { useDocumentsHooks } from "@/services/hooks";
 import { useEntityCrud } from "@/services/hooks/useEntityCrud";
 import type { SofiaDocument } from "@/types/entities";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { runtime } from "@/config/runtime";
 import { DocumentsApiClient, type StoredDocumentDto } from "@/services/documents-api.service";
 import { useTenant } from "@/hooks/useTenant";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { useAccess } from "@/features/access/useAccess";
 
 const fields: FieldDef[] = [
   { name: "name", label: "Nome", type: "text", required: true },
@@ -43,8 +47,10 @@ export function DocumentsPage() {
   return runtime.USE_REST_API ? <ApiDocumentsPage /> : <LocalDocumentsPage />;
 }
 
-export function StoredDocumentMobileList({ documents, onOpen, onDelete, deleting = false }: {
+export function StoredDocumentMobileList({ documents, onOpen, onDelete, deleting = false, highlightedId = null }: {
   documents: StoredDocumentDto[];
+  /** Documento achado na busca (F1-G3): destacado também no celular. */
+  highlightedId?: string | null;
   onOpen: (id: string) => void;
   onDelete?: (document: StoredDocumentDto) => void;
   deleting?: boolean;
@@ -52,7 +58,12 @@ export function StoredDocumentMobileList({ documents, onOpen, onDelete, deleting
   return (
     <div className="space-y-3 md:hidden" data-testid="documents-mobile-list">
       {documents.map((document) => (
-        <article key={document.id} className="rounded-lg border bg-card p-4">
+        <article
+          key={document.id}
+          data-document-id={document.id}
+          aria-current={highlightedId === document.id ? "true" : undefined}
+          className={highlightedId === document.id ? "rounded-lg border border-primary bg-primary/10 p-4" : "rounded-lg border bg-card p-4"}
+        >
           <p className="break-words font-medium">{document.filename}</p>
           <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
             <div><dt className="text-muted-foreground">Formato</dt><dd>{document.mimeType}</dd></div>
@@ -69,6 +80,9 @@ function ApiDocumentsPage() {
   usePageTitle("Documentos");
   const companyId = useTenant().tenant.company.id;
   const queryClient = useQueryClient();
+  const { can } = useAccess();
+  const canUpload = can("documents", "create");
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [documentToDelete, setDocumentToDelete] = useState<StoredDocumentDto | null>(null);
   const documents = useQuery({ queryKey: ["documents", companyId], queryFn: () => DocumentsApiClient.list(companyId) });
   const upload = useMutation({
@@ -98,9 +112,24 @@ function ApiDocumentsPage() {
   }
   const items = documents.data ?? [];
   const confirmDelete = (document: StoredDocumentDto) => setDocumentToDelete(document);
+  // F1-G3: a paleta leva ao documento achado (`?registro=`): a linha fica destacada. Abrir o
+  // arquivo continua sendo um clique da pessoa (abrir aba sozinho seria bloqueado pelo navegador).
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  useRecordFromUrl({
+    records: items,
+    ready: !documents.isLoading,
+    onOpen: (document) => setHighlightedId(document.id),
+  });
+  useEffect(() => {
+    if (!highlightedId) return;
+    // Uma cópia na tabela (tela larga) e outra na lista (celular): rola até a que está visível.
+    const targets = window.document.querySelectorAll<HTMLElement>(`[data-document-id="${CSS.escape(highlightedId)}"]`);
+    [...targets].find((element) => element.getClientRects().length > 0)?.scrollIntoView?.({ block: "center" });
+  }, [highlightedId]);
 
   return (
     <div className="space-y-4">
+      <PageHeader title="Documentos" description="Arquivos da empresa guardados com segurança." />
       <Alert>
         <AlertTitle>Seus documentos estão protegidos</AlertTitle>
         <AlertDescription>Somente pessoas autorizadas desta empresa podem enviar e abrir os arquivos.</AlertDescription>
@@ -108,33 +137,33 @@ function ApiDocumentsPage() {
       <Card>
         <CardHeader className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle className="text-base">Documentos</CardTitle>
-          <div className="space-y-1 sm:max-w-xs">
-            <Input aria-label="Escolher documento PDF" type="file" accept="application/pdf" disabled={upload.isPending} onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) upload.mutate(file);
-            }} />
-            <p className="text-xs text-muted-foreground">Selecione um arquivo PDF para enviar.</p>
-          </div>
+          {canUpload ? (
+            <div className="space-y-1 sm:max-w-xs">
+              <Input ref={fileInputRef} aria-label="Escolher documento PDF" type="file" accept="application/pdf" disabled={upload.isPending} onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) upload.mutate(file);
+              }} />
+              <p className="text-xs text-muted-foreground">Selecione um arquivo PDF para enviar.</p>
+            </div>
+          ) : null}
         </CardHeader>
         <CardContent>
-          {documents.isLoading ? (
-            <div className="py-8 text-center text-sm text-muted-foreground">Carregando documentos…</div>
-          ) : documents.isError ? (
-            <div className="rounded-md border border-destructive/40 p-6 text-center text-sm">
-              <p>Não foi possível carregar os documentos.</p>
-              <Button className="mt-3" size="sm" variant="outline" onClick={() => documents.refetch()}>Tentar novamente</Button>
-            </div>
-          ) : items.length === 0 ? (
-            <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">Nenhum documento enviado. Use o campo acima para adicionar o primeiro PDF.</div>
-          ) : (
-            <>
+          <ScreenBody
+            query={documents}
+            loadingTitle="Carregando documentos…"
+            isEmpty={(data) => Array.isArray(data) && data.length === 0}
+            empty={{
+              title: "Nenhum documento enviado",
+              description: canUpload ? "Envie o primeiro PDF da empresa." : "Quando alguém enviar um PDF, ele aparece aqui.",
+              action: canUpload ? { label: "Escolher PDF", onClick: () => fileInputRef.current?.click() } : undefined,
+            }}
+          >
               <div className="hidden md:block" data-testid="documents-desktop-table">
-                <Table><TableHeader><TableRow><TableHead>Arquivo</TableHead><TableHead>Formato</TableHead><TableHead>Tamanho</TableHead><TableHead className="text-right">Ações</TableHead></TableRow></TableHeader><TableBody>{items.map((document) => <TableRow key={document.id}><TableCell className="font-medium">{document.filename}</TableCell><TableCell>{document.mimeType}</TableCell><TableCell>{Math.ceil(document.sizeBytes / 1024)} KB</TableCell><TableCell className="text-right"><div className="inline-flex gap-2"><Button size="sm" variant="outline" onClick={() => download(document.id)}>Abrir</Button><Button size="sm" variant="destructive" disabled={remove.isPending} onClick={() => confirmDelete(document)}><Trash2 className="mr-1 h-4 w-4" />Excluir</Button></div></TableCell></TableRow>)}</TableBody></Table>
+                <Table><TableHeader><TableRow><TableHead>Arquivo</TableHead><TableHead>Formato</TableHead><TableHead>Tamanho</TableHead><TableHead className="text-right">Ações</TableHead></TableRow></TableHeader><TableBody>{items.map((document) => <TableRow key={document.id} data-document-id={document.id} aria-current={highlightedId === document.id ? "true" : undefined} className={highlightedId === document.id ? "bg-primary/10" : undefined}><TableCell className="font-medium">{document.filename}</TableCell><TableCell>{document.mimeType}</TableCell><TableCell>{Math.ceil(document.sizeBytes / 1024)} KB</TableCell><TableCell className="text-right"><div className="inline-flex gap-2"><Button size="sm" variant="outline" onClick={() => download(document.id)}>Abrir</Button><Button size="sm" variant="destructive" disabled={remove.isPending} onClick={() => confirmDelete(document)}><Trash2 className="mr-1 h-4 w-4" />Excluir</Button></div></TableCell></TableRow>)}</TableBody></Table>
               </div>
-              <StoredDocumentMobileList documents={items} onOpen={download} onDelete={confirmDelete} deleting={remove.isPending} />
-            </>
-          )}
+              <StoredDocumentMobileList documents={items} onOpen={download} onDelete={confirmDelete} deleting={remove.isPending} highlightedId={highlightedId} />
+          </ScreenBody>
         </CardContent>
       </Card>
       <AlertDialog open={Boolean(documentToDelete)} onOpenChange={(open) => { if (!open && !remove.isPending) setDocumentToDelete(null); }}>
@@ -168,11 +197,22 @@ function ApiDocumentsPage() {
 
 function LocalDocumentsPage() {
   usePageTitle("Documentos");
-  const { items, create, update, remove } = useEntityCrud<SofiaDocument>(useDocumentsHooks);
+  const { items, isLoading, create, update, remove } = useEntityCrud<SofiaDocument>(useDocumentsHooks);
+  const listQuery = useDocumentsHooks.useList();
+  const { can } = useAccess();
 
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<SofiaDocument | null>(null);
+
+  // F1-G3: a paleta abre a referência achada (`?registro=`); `?novo=1` abre o cadastro.
+  useRecordFromUrl({
+    records: items,
+    ready: !isLoading,
+    onOpen: (document) => { setEditing(document); setOpen(true); },
+    onCreate: () => { setEditing(null); setOpen(true); },
+    createResource: "documents",
+  });
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -209,6 +249,8 @@ function LocalDocumentsPage() {
 
         <CrudTable<SofiaDocument>
           title="Documentos"
+          query={listQuery}
+          canCreate={can("documents", "create")}
           description="Catálogo de referências de documentos. Upload, download e compartilhamento real ficam bloqueados até o storage documental estar ativo."
           items={filtered}
           search={search}
@@ -242,6 +284,7 @@ function LocalDocumentsPage() {
       </div>
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `documentos:editar:${editing.id}` : "documentos:novo"}
         title={editing ? "Editar referência de documento" : "Nova referência de documento"}
         fields={fields}
         initial={editing ? { ...editing, tags: editing.tags.join(", ") } : { status: "Ativo", sizeKb: 0 }}

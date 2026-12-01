@@ -130,6 +130,11 @@ export interface SubscriptionPlan {
   flags: Partial<Record<FeatureFlag, boolean>>;
   /** Faixa de colaboradores recomendada — usado pelo configurador. */
   recommendedSeats: { min: number; max: number };
+  /**
+   * Faixa de faturamento anual sugerida (DEC-67), lida da matriz. Só orienta a
+   * escolha: o dono declara o faturamento e nenhum uso é bloqueado por ela.
+   */
+  revenueBand?: string;
   cta: string;
   popular?: boolean;
 }

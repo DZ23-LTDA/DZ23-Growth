@@ -19,7 +19,7 @@
  *      node dist/scripts/seed-empresas-teste.js
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -178,9 +178,22 @@ export async function shutdownInOrder(steps: Array<() => Promise<unknown>>): Pro
   }
 }
 
-function readCredentialFile(path: string): CredentialFile {
+/**
+ * Lê o arquivo de credenciais direto, sem existsSync antes: "checar e depois abrir" deixa uma
+ * janela em que o arquivo pode mudar (CodeQL js/file-system-race). Ausente (ENOENT) devolve null;
+ * qualquer outro erro de leitura ou de formato vira SEED_EMPRESAS_CREDENCIAIS_INVALID.
+ */
+function readCredentialFile(path: string): CredentialFile | null {
+  let raw: string;
   try {
-    const parsed = credentialFileSchema.safeParse(JSON.parse(readFileSync(path, 'utf8')));
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return null;
+    // Erro de E/S (EACCES, EISDIR...) só carrega código e caminho, nunca o conteúdo do arquivo.
+    throw new Error('SEED_EMPRESAS_CREDENCIAIS_INVALID', { cause: error });
+  }
+  try {
+    const parsed = credentialFileSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) throw new Error('shape');
     return parsed.data;
   } catch {
@@ -195,8 +208,9 @@ export function loadOrCreateCredentialFile(path: string, companies: SeedCompanyS
 } {
   let file: CredentialFile;
   let created = false;
-  if (existsSync(path)) {
-    file = readCredentialFile(path);
+  const stored = readCredentialFile(path);
+  if (stored) {
+    file = stored;
   } else {
     file = {
       observacao: 'Usuários de teste da v1 (F0-C3). Gerado por backend/scripts/seed-empresas-teste.ts. NÃO versionar.',
@@ -220,7 +234,9 @@ export function loadOrCreateCredentialFile(path: string, companies: SeedCompanyS
     }
   }
   if (changed) {
-    writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    // Arquivo novo: flag 'wx' falha se outro processo o criou entre a leitura e a escrita,
+    // em vez de sobrescrever senhas já geradas.
+    writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: created ? 'wx' : 'w' });
   }
   return { file, created };
 }

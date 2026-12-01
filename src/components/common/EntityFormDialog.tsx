@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
 
 export type FieldType = "text" | "number" | "date" | "month" | "datetime-local" | "textarea" | "select";
 
@@ -28,6 +30,13 @@ interface Props {
   onSubmit: (values: Record<string, unknown>) => void | Promise<void>;
   footerExtras?: ReactNode;
   children?: ReactNode;
+  /**
+   * Chave do rascunho (F1-H1). Para edição, inclua o id do registro. Sem ela, usa o título e o
+   * `id` de `initial`.
+   */
+  formKey?: string;
+  /** Campos que nunca vão para o rascunho, além da lista global (senha, token, cartão...). */
+  sensitiveFields?: string[];
 }
 
 function pickFormValues(fields: FieldDef[], source?: object): Record<string, unknown> {
@@ -35,23 +44,28 @@ function pickFormValues(fields: FieldDef[], source?: object): Record<string, unk
   return Object.fromEntries(fields.filter((field) => Object.hasOwn(record, field.name)).map((field) => [field.name, record[field.name]]));
 }
 
-export function EntityFormDialog({ open, onOpenChange, title, fields, initial, onSubmit, footerExtras, children }: Props) {
-  const [values, setValues] = useState<Record<string, unknown>>(() => pickFormValues(fields, initial));
+function defaultFormKey(title: string, initial?: object): string {
+  const id = (initial as { id?: unknown } | undefined)?.id;
+  return `entidade:${title}:${typeof id === "string" || typeof id === "number" ? String(id) : "novo"}`;
+}
+
+export function EntityFormDialog({ open, onOpenChange, title, fields, initial, onSubmit, footerExtras, children, formKey, sensitiveFields }: Props) {
   const [submitting, setSubmitting] = useState(false);
-  const wasOpen = useRef(false);
-  const fieldsRef = useRef(fields);
   const formId = useId();
-  fieldsRef.current = fields;
+  const initialValues = useMemo(() => pickFormValues(fields, initial), [fields, initial]);
+  const draft = useDraftForm<Record<string, unknown>>({
+    formKey: formKey ?? defaultFormKey(title, initial),
+    initial: initialValues,
+    sensitiveFields,
+    active: open,
+  });
+  const { values, setValues } = draft;
 
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      setValues(pickFormValues(fieldsRef.current, initial));
-    }
-    wasOpen.current = open;
-  }, [initial, open]);
-
+  // Esc, clique fora, X e "Cancelar" passam pelo mesmo caminho: só pergunta se houve mudança.
+  const close = () => draft.requestClose(() => onOpenChange(false));
   const handleOpen = (o: boolean) => {
-    onOpenChange(o);
+    if (o) onOpenChange(true);
+    else close();
   };
 
   const set = (k: string, v: unknown) => setValues((s) => ({ ...s, [k]: v }));
@@ -67,6 +81,7 @@ export function EntityFormDialog({ open, onOpenChange, title, fields, initial, o
     setSubmitting(true);
     try {
       await onSubmit(values);
+      draft.clearOnSave();
       onOpenChange(false);
     } catch (error) {
       if (error instanceof Error) toast.error(error.message);
@@ -79,6 +94,7 @@ export function EntityFormDialog({ open, onOpenChange, title, fields, initial, o
     <Dialog open={open} onOpenChange={handleOpen}>
       <DialogContent className="max-w-xl">
         <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <div className="grid grid-cols-2 gap-3">
           {fields.map((f) => (
             <div key={f.name} className={f.span === 2 ? "col-span-2" : "col-span-1"}>
@@ -108,9 +124,10 @@ export function EntityFormDialog({ open, onOpenChange, title, fields, initial, o
         {children}
         <DialogFooter>
           {footerExtras}
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>Cancelar</Button>
+          <Button variant="outline" onClick={close} disabled={submitting}>Cancelar</Button>
           <Button onClick={() => void submit()} disabled={submitting}>{submitting ? "Salvando..." : "Salvar"}</Button>
         </DialogFooter>
+        <DraftFormGuard form={draft} />
       </DialogContent>
     </Dialog>
   );

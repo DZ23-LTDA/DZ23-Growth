@@ -1,60 +1,55 @@
 import { describe, expect, it } from "vitest";
 import { BACKEND_CONTRACT_PENDING_NAV_IDS, NAVIGATION } from "@/config/navigation";
 import { getVisibleNavigationItems, isBackendContractPendingNavigationId, isItemVisible } from "@/lib/navigation";
-import { permissionsForRole, type User } from "@/types/auth";
+import { menuEntries } from "@/app/modules/registry";
+import type { User } from "@/types/auth";
 
 const adminUser: User = {
   id: "user_admin",
   name: "Admin",
   email: "admin@example.com",
   role: "admin",
-  permissions: permissionsForRole("admin"),
+  permissions: [],
 };
 
 const superAdminUser: User = {
   ...adminUser,
   id: "user_super_admin",
   role: "super_admin",
-  permissions: permissionsForRole("super_admin"),
+  permissions: ["platform.admin"],
 };
 
-const activeModules = {
-  "api-dev": true,
-  agents: true,
-  contracts: true,
-  documents: true,
-  "financial-docs": true,
-  fiscal: true,
-  "knowledge-base": true,
-} satisfies Record<string, boolean>;
+/** Operador com permissão de ver todos os módulos do app de empresa. */
+const operatorUser: User = {
+  id: "user_operator",
+  name: "Operador",
+  email: "operador@example.com",
+  role: "employee",
+  permissions: [],
+};
+
+/** F1-C5: quem decide é o acesso efetivo do servidor (`useAccess().can`), não o papel. */
+const canEverything = () => true;
 
 describe("navigation production visibility", () => {
   it("hides backend-pending modules in API mode", () => {
-    const ids = getVisibleNavigationItems({
-      user: adminUser,
-      activeModules,
-      apiMode: "api",
-    }).map((item) => item.id);
+    const ids = getVisibleNavigationItems({ user: adminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
 
     for (const pendingId of BACKEND_CONTRACT_PENDING_NAV_IDS) {
       expect(ids).not.toContain(pendingId);
     }
 
-    expect(ids).toContain("contracts");
+    expect(ids).toContain("contratos");
+    expect(ids).toContain("configuracoes");
     expect(ids).not.toContain("plans");
     expect(ids).not.toContain("marketplace");
     expect(ids).not.toContain("developers");
     expect(ids).not.toContain("whatsapp-providers");
-    expect(ids).toContain("settings");
     expect(ids).not.toContain("integrations");
   });
 
   it("keeps backend-pending modules available in mock mode for development", () => {
-    const ids = getVisibleNavigationItems({
-      user: adminUser,
-      activeModules,
-      apiMode: "mock",
-    }).map((item) => item.id);
+    const ids = getVisibleNavigationItems({ user: adminUser, apiMode: "mock", can: canEverything }).map((item) => item.id);
 
     for (const pendingId of BACKEND_CONTRACT_PENDING_NAV_IDS) {
       expect(ids).toContain(pendingId);
@@ -70,21 +65,66 @@ describe("navigation production visibility", () => {
     expect(isBackendContractPendingNavigationId("plans", "api")).toBe(false);
   });
 
-  it("does not expose an uninstalled workspace module to a platform administrator", () => {
-    const ids = getVisibleNavigationItems({
-      user: superAdminUser,
-      activeModules: { ...activeModules, fiscal: false },
-      apiMode: "api",
-    }).map((item) => item.id);
+  it("derives the company menu from the module registry, in registry order", () => {
+    const companyItems = NAVIGATION.filter((item) => !item.superAdminOnly);
+    expect(companyItems.map((item) => item.id)).toEqual(menuEntries().map((entry) => entry.id));
+    expect(companyItems.map((item) => item.path)).toEqual(menuEntries().map((entry) => entry.path));
+  });
 
-    expect(ids).not.toContain("fiscal");
+  it("no item depends on an installed module (D18)", () => {
+    for (const item of NAVIGATION) {
+      expect(item).not.toHaveProperty("requiredModule");
+    }
+  });
+
+  it("gives the admin and an operator with view on everything the same menu ids", () => {
+    const adminIds = getVisibleNavigationItems({ user: adminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
+    const operatorIds = getVisibleNavigationItems({ user: operatorUser, apiMode: "api", can: canEverything }).map((item) => item.id);
+
+    expect(operatorIds).toEqual(adminIds);
+    expect(adminIds).toEqual(menuEntries().map((entry) => entry.id));
+  });
+
+  it("hides a module only when the permission to view it is missing", () => {
+    // F1-FIX7 item 8: o Financeiro abre com receber OU pagar; some só sem os dois.
+    const withoutFinance = (resource: string) => resource !== "finance_receivables" && resource !== "finance_payables";
+    const ids = getVisibleNavigationItems({ user: operatorUser, apiMode: "api", can: withoutFinance }).map((item) => item.id);
+
+    expect(ids).not.toContain("financeiro");
+    expect(ids).toContain("inicio");
+  });
+
+  // F1-FIX4 item 3: Configurações também é de todo membro (seções pessoais); as da empresa pedem
+  // settings.view dentro da tela.
+  it("without a known access, shows only the screens of every member (fails closed)", () => {
+    const ids = getVisibleNavigationItems({ user: adminUser, apiMode: "api" }).map((item) => item.id);
+    expect(ids).toEqual(["inicio", "configuracoes"]);
+  });
+
+  it("the platform administrator does not bypass the company access (the server decides)", () => {
+    const ids = getVisibleNavigationItems({ user: superAdminUser, apiMode: "api", can: () => false }).map((item) => item.id);
     expect(ids).toContain("admin-tenants");
+    expect(ids).not.toContain("financeiro");
+  });
+
+  it("keeps the platform area for the platform administrator only", () => {
+    const superIds = getVisibleNavigationItems({ user: superAdminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
+    const adminIds = getVisibleNavigationItems({ user: adminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
+
+    expect(superIds).toContain("admin-tenants");
+    expect(superIds).toContain("notas");
+    expect(adminIds).not.toContain("admin-tenants");
+  });
+
+  it("publishes every path once (the admin-health/admin-monitoring duplicate of A11 is gone)", () => {
+    const paths = NAVIGATION.map((item) => item.path);
+    expect(new Set(paths).size).toBe(paths.length);
   });
 
   it.each(["unknown", "free"] as const)("fails closed for a %s plan when an item requires Starter", (plan) => {
     const item = { ...NAVIGATION[0], planRequired: "starter" as const };
 
-    expect(isItemVisible(item, { user: adminUser, activeModules, plan })).toBe(false);
+    expect(isItemVisible(item, { user: adminUser, plan, can: canEverything })).toBe(false);
   });
 
   it("does not label the Admin Master integrations route as marketplace", () => {
@@ -110,23 +150,23 @@ describe("navigation production visibility", () => {
   it("publishes only canonical dashboard paths for authenticated navigation", () => {
     expect(NAVIGATION.every((item) => item.path === "/dashboard" || item.path.startsWith("/dashboard/"))).toBe(true);
     expect(NAVIGATION).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "contacts", path: "/dashboard/contatos" }),
-      expect.objectContaining({ id: "tasks", path: "/dashboard/tarefas" }),
-      expect.objectContaining({ id: "calendar", path: "/dashboard/agenda" }),
-      expect.objectContaining({ id: "inbox", path: "/dashboard/mensagens" }),
-      expect.objectContaining({ id: "contracts", path: "/dashboard/contratos" }),
+      expect.objectContaining({ id: "clientes", path: "/dashboard/contatos" }),
+      expect.objectContaining({ id: "tarefas", path: "/dashboard/tarefas" }),
+      expect.objectContaining({ id: "agenda", path: "/dashboard/agenda" }),
+      expect.objectContaining({ id: "atendimento", path: "/dashboard/mensagens" }),
+      expect.objectContaining({ id: "contratos", path: "/dashboard/contratos" }),
     ]));
   });
 
-  it("uses the simplified business menu labels", () => {
+  it("uses the simplified business menu labels and sections", () => {
     expect(NAVIGATION).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "dashboard", label: "Início", group: "main" }),
-      expect.objectContaining({ id: "inbox", label: "Atendimento", group: "main", counter: "whatsapp" }),
-      expect.objectContaining({ id: "whatsapp", showInSidebar: false }),
-      expect.objectContaining({ id: "contacts", label: "Contatos", group: "sales" }),
-      expect.objectContaining({ id: "crm", label: "CRM", group: "sales" }),
-      expect.objectContaining({ id: "integrations", label: "Integrador", group: "platform" }),
-      expect.objectContaining({ id: "monitoring", label: "Status e logs", group: "platform" }),
+      expect.objectContaining({ id: "inicio", label: "Início", group: "trabalho" }),
+      expect.objectContaining({ id: "atendimento", label: "Atendimento", group: "trabalho", counter: "whatsapp" }),
+      expect.objectContaining({ id: "tarefas", label: "Tarefas", group: "trabalho", counter: "tasks" }),
+      expect.objectContaining({ id: "clientes", label: "Clientes", group: "vender" }),
+      expect.objectContaining({ id: "vendas", label: "Vendas", group: "vender" }),
+      expect.objectContaining({ id: "financeiro", label: "Financeiro", group: "financas" }),
+      expect.objectContaining({ id: "configuracoes", label: "Configurações", group: "sistema" }),
     ]));
   });
 });

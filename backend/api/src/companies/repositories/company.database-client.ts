@@ -76,6 +76,7 @@ export class DrizzleCompanyPersistenceClient implements CompanyPersistenceClient
     companyId: string;
     name?: string;
     slug?: string;
+    type?: string;
   }): Promise<CompanyPersistenceRow | undefined> {
     const rows = await this.database.withTenantScope({
       tenantId: input.tenantId,
@@ -86,6 +87,7 @@ export class DrizzleCompanyPersistenceClient implements CompanyPersistenceClient
         .set({
           ...(input.name ? { name: input.name } : {}),
           ...(input.slug ? { slug: input.slug } : {}),
+          ...(input.type ? { type: input.type } : {}),
           updatedAt: new Date(),
         })
         .where(and(eq(companies.tenantId, input.tenantId), eq(companies.id, input.companyId)))
@@ -104,6 +106,7 @@ function companyFromRow(row: CompanyRow): CompanyPersistenceRow {
     slug: row.slug,
     name: row.name,
     status: row.status,
+    ...(row.type ? { type: row.type } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

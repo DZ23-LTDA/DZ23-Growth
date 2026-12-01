@@ -36,6 +36,7 @@ export interface CompanyPersistenceClient {
     companyId: string;
     name?: string;
     slug?: string;
+    type?: string;
   }): Promise<CompanyPersistenceRow | undefined>;
 }
 
@@ -116,6 +117,7 @@ export class DrizzleCompanyRepository implements CompanyRepository {
         companyId: current.id,
         ...(input.name ? { name: input.name } : {}),
         ...(input.slug ? { slug: input.slug } : {}),
+        ...(input.type ? { type: input.type } : {}),
       });
 
       return row ? toCompany(row) : undefined;

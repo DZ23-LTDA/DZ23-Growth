@@ -10,6 +10,8 @@ export {
   applyRoutePolicy,
   createDefaultRoutePolicyRegistry,
   futureProtectedRouteContracts,
+  matchRequestRoutePolicy,
+  matchedRoutePath,
   systemRoutePolicies,
 } from './routes/index.js';
 export {

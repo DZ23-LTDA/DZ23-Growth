@@ -1,5 +1,6 @@
 import type { MembershipContext } from '../../membership/index.js';
 import type { UserContext } from '../../users/index.js';
+import type { AuthSessionMetadata } from '../sessions/session.types.js';
 import type { StructuralTokenPair, TokenPair } from '../tokens/index.js';
 
 export type LoginInput = {
@@ -62,6 +63,11 @@ export type LoginResult =
         effectiveRole: string;
       };
       session: StructuralTokenPair | TokenPair;
+      /**
+       * F1-E3: presente quando `session.reason === 'SECOND_FACTOR_REQUIRED'`. É o que falta para
+       * emitir a sessão depois do segundo fator (`issueLoginSession`).
+       */
+      pendingSession?: PendingLoginSession;
     }
   | {
       success: false;
@@ -74,6 +80,21 @@ export type LoginResult =
        */
       selectableTenants?: SelectableTenant[];
     };
+
+export type PendingLoginSession = {
+  userId: string;
+  tenantId: string;
+  companyIds: string[];
+  allowedBusinessUnitIds: string[];
+  role: string;
+  allowedRoles: string[];
+  metadata: AuthSessionMetadata;
+};
+
+/** F1-E3: decide se o login precisa do segundo fator antes de emitir a sessão. */
+export type SecondFactorGate = {
+  isRequired(userId: string): Promise<boolean>;
+};
 
 export type SelectableTenant = {
   id: string;

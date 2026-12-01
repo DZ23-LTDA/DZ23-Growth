@@ -160,8 +160,9 @@ function datasetState(result: ResourceResult): DashboardDatasetState {
     : { resource: result.resource, status: 'unavailable', recordCount: 0, reasonCode: result.reasonCode ?? 'DASHBOARD_DATASET_UNAVAILABLE' };
 }
 
+/** Registro de demonstração (F1-F3, `__demo: true`) nunca entra em métrica, total ou atividade do Início. */
 function isDashboardRecord(value: WorkspaceRecordData): value is DashboardRecord {
-  return typeof value.id === 'string' && value.id.length > 0;
+  return typeof value.id === 'string' && value.id.length > 0 && value.__demo !== true;
 }
 
 function string(record: DashboardRecord, ...keys: string[]): string {

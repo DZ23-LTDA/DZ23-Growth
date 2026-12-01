@@ -1,0 +1,190 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AccessResource } from "../../backend/shared/src/access-control";
+import { ApiError } from "@/lib/http/ApiError";
+
+/**
+ * Relatórios por perfil, com o QueryClient REAL do TanStack e os hooks reais de dados (só o acesso
+ * à rede é trocado por funções falsas que respondem 403 para o recurso que o perfil não vê, como o
+ * servidor).
+ * - F1-FIX9: a tela não pede o que o perfil não vê nem vira "sem permissão" inteira por causa disso.
+ * - F1-FIX12 (auditoria DeepSeek do FIX9, ALTO): consulta desligada (`enabled:false`) com
+ *   `placeholderData` fica `success`+`isPlaceholderData`; a tela ficava em "Carregando…" para
+ *   sempre. Os casos abaixo esperam a tela PRONTA para Financeiro, Contador e dono com estoque
+ *   desligado.
+ * - F1-FIX12 item 1: "sem permissão" só quando o perfil não vê nenhuma fonte por acesso; módulo
+ *   desligado mostra o estado vazio.
+ */
+let allowed: AccessResource[] = [];
+let threads: Array<Record<string, unknown>> = [];
+const ALL_MODULES = { contacts: true, products: true, tasks: true, crm: true, finance: true, inventory: true, pos: true, whatsapp: true };
+let modules: Record<string, boolean> = ALL_MODULES;
+
+const requested: Record<string, number> = {};
+function source(name: string, resource: AccessResource | AccessResource[], data: () => unknown) {
+  return vi.fn(async () => {
+    requested[name] = (requested[name] ?? 0) + 1;
+    const resources = Array.isArray(resource) ? resource : [resource];
+    if (!resources.some((item) => allowed.includes(item))) {
+      throw new ApiError({ code: "forbidden", httpStatus: 403, message: "Sem permissão" });
+    }
+    return data();
+  });
+}
+
+const invoice = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, status: "aberta", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() + 86_400_000).toISOString() };
+const deal = { id: "d1", title: "Mercado Bom", company: "Mercado Bom", contact: "Ana", value: 900, stage: "Novo", stageId: "new" };
+const task = { id: "t1", title: "Ligar para cliente", owner: "Ana", priority: "Alta", status: "Pendente" };
+const product = { id: "p1", name: "Farinha", sku: "F1", price: 10, stock: 2, active: true };
+
+vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
+vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+vi.mock("@/features/modules/workspaceModulesApi", () => ({ useEffectiveModuleActiveMap: () => modules }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess({ allow: allowed }) };
+});
+vi.mock("@/stores/inboxStore", () => ({ useInboxStore: (selector: (state: { threads: unknown[] }) => unknown) => selector({ threads }) }));
+vi.mock("@/services/contacts.service", () => ({ contactsService: { list: source("contacts", "customers", () => []) } }));
+vi.mock("@/services/products.service", () => ({ productsService: { list: source("products", "products", () => [product]) } }));
+vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => [task]) } }));
+vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) } }));
+vi.mock("@/services/inventory.service", () => ({
+  inventoryService: {
+    getMovements: source("inventory", "inventory", () => []),
+    getMeta: source("inventoryMeta", "inventory", () => ({})),
+  },
+}));
+vi.mock("@/services/pos.service", () => ({ posService: { getSales: source("pos", "pos", () => []) } }));
+vi.mock("@/services/pipeline.service", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/services/pipeline.service")>();
+  return { ...original, pipelineService: { ...original.pipelineService, listDeals: source("deals", "sales", () => [deal]) } };
+});
+
+import { ReportsPage } from "./ReportsPage";
+
+const FINANCEIRO: AccessResource[] = ["finance_receivables", "finance_payables", "bank_accounts", "customers", "purchases", "fiscal", "reports", "audit", "documents"];
+const CONTADOR: AccessResource[] = ["finance_receivables", "finance_payables", "bank_accounts", "fiscal", "reports", "audit", "customers", "purchases"];
+const VENDEDOR: AccessResource[] = ["customers", "products", "sales", "inbox", "tasks", "calendar"];
+const DONO: AccessResource[] = [...FINANCEIRO, ...VENDEDOR, "inventory", "pos", "settings"];
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter><ReportsPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+/** A tela saiu do "Carregando…" (pronta, vazia, erro ou sem permissão). */
+async function settled() {
+  await waitFor(() => expect(screen.queryByText("Carregando os relatórios…")).not.toBeInTheDocument());
+}
+
+describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
+  beforeEach(() => {
+    for (const key of Object.keys(requested)) delete requested[key];
+    threads = [];
+    modules = ALL_MODULES;
+  });
+
+  it.each([
+    ["Financeiro", FINANCEIRO],
+    ["Contador", CONTADOR],
+  ])("%s abre Relatórios PRONTO com a seção do financeiro, sem pedir o que o perfil não vê", async (_name, profile) => {
+    allowed = profile;
+    renderPage();
+    await settled();
+
+    expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
+    expect(await screen.findByText("Financeiro")).toBeInTheDocument();
+    expect(screen.getAllByText("Padaria Sol").length).toBeGreaterThan(0);
+    expect(screen.getByText("A receber")).toBeInTheDocument();
+    expect(screen.queryByText("CRM")).not.toBeInTheDocument();
+    expect(screen.queryByText("Tarefas atrasadas")).not.toBeInTheDocument();
+    for (const name of ["products", "tasks", "deals", "pos", "inventory", "inventoryMeta"]) {
+      expect(requested[name] ?? 0, name).toBe(0);
+    }
+    expect(requested.finance).toBeGreaterThan(0);
+  });
+
+  it("vendedor vê as seções dele, pronto, e não pede o financeiro", async () => {
+    allowed = VENDEDOR;
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("CRM")).toBeInTheDocument();
+    expect(screen.getByText("Tarefas")).toBeInTheDocument();
+    expect(screen.getByText("Atendimentos (Inbox)")).toBeInTheDocument();
+    expect(screen.queryByText("Financeiro")).not.toBeInTheDocument();
+    expect(requested.finance ?? 0).toBe(0);
+    expect(requested.pos ?? 0).toBe(0);
+  });
+
+  it("dono com o módulo de estoque desligado: tela pronta, sem pedir estoque", async () => {
+    allowed = DONO;
+    modules = { ...ALL_MODULES, inventory: false };
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Financeiro")).toBeInTheDocument();
+    expect(screen.queryByText("Movimentações de estoque")).not.toBeInTheDocument();
+    expect(requested.inventory ?? 0).toBe(0);
+    expect(requested.inventoryMeta ?? 0).toBe(0);
+  });
+
+  it("sem nenhuma seção visível por acesso, a tela inteira fica sem permissão e nada é pedido", async () => {
+    allowed = ["calendar", "documents"];
+    renderPage();
+
+    expect(await screen.findByText("Sem permissão para ver esta tela")).toBeInTheDocument();
+    expect(Object.values(requested).reduce((sum, value) => sum + value, 0)).toBe(0);
+  });
+
+  it("dono com só o módulo Clientes ligado vê o estado vazio, não 'sem permissão' (F1-FIX12 item 1)", async () => {
+    allowed = DONO;
+    modules = { contacts: true };
+    renderPage();
+    await settled();
+
+    expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
+    expect(await screen.findByText("Ainda não há dados para os relatórios")).toBeInTheDocument();
+    for (const name of ["products", "tasks", "deals", "finance", "pos", "inventory"]) {
+      expect(requested[name] ?? 0, name).toBe(0);
+    }
+  });
+
+  it("perfil com acesso a seções mas nenhum módulo delas ligado vê o estado vazio (F1-FIX12 item 1)", async () => {
+    allowed = VENDEDOR;
+    modules = {};
+    renderPage();
+    await settled();
+
+    expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
+    expect(await screen.findByText("Ainda não há dados para os relatórios")).toBeInTheDocument();
+  });
+
+  it("estado vazio conta as conversas de quem vê o atendimento", async () => {
+    allowed = ["inbox"];
+    threads = [{ id: "th1", customer: "Joana", channel: "WhatsApp", priority: "Alta", status: "Aberta", slaDueAt: new Date().toISOString() }];
+    renderPage();
+    await settled();
+
+    expect(screen.queryByText("Ainda não há dados para os relatórios")).not.toBeInTheDocument();
+    expect(await screen.findByText("Atendimentos (Inbox)")).toBeInTheDocument();
+  });
+
+  it("conversas não contam para quem não vê o atendimento", async () => {
+    allowed = ["inventory"];
+    threads = [{ id: "th1", customer: "Joana", channel: "WhatsApp", priority: "Alta", status: "Aberta", slaDueAt: new Date().toISOString() }];
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Ainda não há dados para os relatórios")).toBeInTheDocument();
+    expect(requested.inventory).toBeGreaterThan(0);
+  });
+});

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const MARKETING_PATHS = new Set(["/", "/privacidade", "/termos", "/excluir-conta"]);
+const MARKETING_PATHS = new Set(["/", "/precos", "/privacidade", "/termos", "/excluir-conta"]);
 
 // Dynamic routes stay tied to their router template, while the production
 // auditor navigates to deterministic values which cannot create data, send a
@@ -13,11 +13,19 @@ const SAFE_DYNAMIC_ROUTE_FIXTURES = new Map([
   ],
 ]);
 
+const MODULE_REGISTRY_PATH = "src/app/modules/registry.ts";
+
 export function readRouterRouteInventory(routerPath = "src/app/router.tsx") {
   return deriveRouterRouteInventory(readFileSync(routerPath, "utf8"));
 }
 
-export function deriveRouterRouteInventory(source) {
+/**
+ * F1-A1: as rotas do app de empresa passam a nascer do registro único de módulos
+ * (`buildModuleRoutes(MODULE_REGISTRY)`), então os caminhos canônicos delas moram em
+ * `src/app/modules/registry.ts`, não no texto do router. Quando o router chama o
+ * gerador, o inventário lê também o registro.
+ */
+export function deriveRouterRouteInventory(source, registrySource) {
   const routerStart = source.indexOf("export const router = createBrowserRouter([");
   if (routerStart < 0) throw new Error("Unable to find the browser router declaration");
   const routerSource = source.slice(routerStart);
@@ -37,6 +45,12 @@ export function deriveRouterRouteInventory(source) {
   }
   for (const match of routerSource.matchAll(/guard\(\s*"(?<path>[^"]+)"/gu)) {
     addRoute(routes, match.groups.path, "authenticated", "guard");
+  }
+  if (/buildModuleRoutes\(/u.test(routerSource)) {
+    const registry = registrySource ?? readFileSync(MODULE_REGISTRY_PATH, "utf8");
+    for (const match of registry.matchAll(/\bpath:\s*"(?<path>\/dashboard[^"]*)"/gu)) {
+      addRoute(routes, match.groups.path, "authenticated", "moduleRegistry");
+    }
   }
 
   const adminBlock = extractAdminBlock(routerSource);

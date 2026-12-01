@@ -13,7 +13,9 @@
 
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import type { AppRole, Permission, User } from "@/types/auth";
+import type { EffectiveAccess } from "../../backend/shared/src/access-control";
+import { clearDrafts } from "@/features/drafts/draft-storage";
+import { isPlatformPermission, type AppRole, type PlatformPermission, type User } from "@/types/auth";
 import type { Company, Membership, Tenant } from "@/types/tenant";
 
 export interface AuthSessionInput {
@@ -25,8 +27,16 @@ export interface AuthSessionInput {
   tenant: Tenant | null;
   companies: Company[];
   memberships?: Membership[];
-  permissions: Permission[];
+  /** Só permissões da plataforma DZ23 (Admin Master). O acesso na empresa é `access`. */
+  permissions: PlatformPermission[];
   effectiveRole: AppRole | null;
+  /**
+   * F1-C5: acesso efetivo na empresa da sessão, como o servidor calculou no `/api/auth/me`.
+   * Nenhuma matriz de permissão vive no navegador: isto é só o resultado para quem está logado.
+   */
+  access?: EffectiveAccess | null;
+  /** Empresa a que `access` pertence: acesso de outra empresa nunca vale para a atual. */
+  accessCompanyId?: string | null;
   onboardingRequired: boolean;
   nextRoute: string | null;
 }
@@ -38,7 +48,7 @@ interface AuthState extends AuthSessionInput {
 
   setSession: (patch: Partial<AuthSessionInput>) => void;
   setTokens: (tokens: { accessToken: string | null; sessionId?: string | null; expiresAt?: string | null }) => void;
-  setPermissions: (perms: Permission[], role?: AppRole | null) => void;
+  setPermissions: (perms: PlatformPermission[], role?: AppRole | null) => void;
   setOnboardingState: (input: { onboardingRequired: boolean; nextRoute?: string | null }) => void;
   setSelectedCompany: (companyId: string | null) => void;
   markReady: () => void;
@@ -47,8 +57,15 @@ interface AuthState extends AuthSessionInput {
   /** Selectors — kept as methods so consumers avoid re-render churn. */
   isAuthenticated: () => boolean;
   isExpired: () => boolean;
-  hasPermission: (perm: Permission) => boolean;
-  hasAnyPermission: (perms: Permission[]) => boolean;
+  hasPermission: (perm: PlatformPermission) => boolean;
+  hasAnyPermission: (perms: PlatformPermission[]) => boolean;
+}
+
+/** Sessão salva por versões antigas: do usuário, só ficam as permissões da plataforma. */
+function onlyPlatformPermissionsOfUser(user: unknown): unknown {
+  if (!user || typeof user !== "object") return user;
+  const permissions = (user as { permissions?: unknown }).permissions;
+  return { ...user, permissions: Array.isArray(permissions) ? permissions.filter(isPlatformPermission) : [] };
 }
 
 const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: null } = {
@@ -61,6 +78,8 @@ const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: nul
   memberships: [],
   permissions: [],
   effectiveRole: null,
+  access: null,
+  accessCompanyId: null,
   onboardingRequired: false,
   nextRoute: null,
   selectedTenantId: null,
@@ -113,6 +132,9 @@ export const useAuthStore = create<AuthState>()(
       markReady: () => set({ ready: true }),
       clear: () => {
         set({ ...EMPTY, ready: true });
+        // F1-FIX3 item 11: logout, sessão expirada ou revogada passam por aqui; rascunhos de
+        // formulário não ficam no navegador depois que a sessão sai.
+        clearDrafts();
       },
 
       isAuthenticated: () => !!get().accessToken && !get().isExpired(),
@@ -131,14 +153,23 @@ export const useAuthStore = create<AuthState>()(
     {
       name: "dz23.auth",
       storage: createJSONStorage(() => localStorage),
-      version: 2,
+      // v3 (F1-C5): `permissions` guarda só as da plataforma; o acesso na empresa é `access`,
+      // que só vale depois de o `/me` confirmar (o salvo por versões antigas é descartado).
+      version: 3,
       migrate: (persisted) => {
         if (!persisted || typeof persisted !== "object") return persisted as AuthState;
         const legacy = persisted as Record<string, unknown>;
         const { accessToken: _accessToken, refreshToken: _refreshToken, ...safe } = legacy;
         void _accessToken;
         void _refreshToken;
-        return { ...safe, accessToken: null } as unknown as AuthState;
+        return {
+          ...safe,
+          user: onlyPlatformPermissionsOfUser(safe.user),
+          permissions: Array.isArray(safe.permissions) ? safe.permissions.filter(isPlatformPermission) : [],
+          access: null,
+          accessCompanyId: null,
+          accessToken: null,
+        } as unknown as AuthState;
       },
       partialize: (s) => ({
         sessionId: s.sessionId,
@@ -149,6 +180,8 @@ export const useAuthStore = create<AuthState>()(
         memberships: s.memberships,
         permissions: s.permissions,
         effectiveRole: s.effectiveRole,
+        access: s.access,
+        accessCompanyId: s.accessCompanyId,
         onboardingRequired: s.onboardingRequired,
         nextRoute: s.nextRoute,
         selectedTenantId: s.selectedTenantId,

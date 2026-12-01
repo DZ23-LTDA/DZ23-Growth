@@ -1,0 +1,101 @@
+/**
+ * Consulta e tipos da busca por registros (F1-G1). Funções puras: não leem banco nem requisição.
+ *
+ * A normalização de verdade (lower + unaccent) é feita pelo banco, com a mesma função que monta a
+ * coluna search_text (dz23_private.search_normalize). Aqui só se valida o tamanho, escapam-se os
+ * curingas do LIKE e se calcula a forma compacta de documento e telefone.
+ */
+export const SEARCH_TYPES = [
+  'customer',
+  'product',
+  'sale',
+  'finance',
+  'purchase',
+  'contract',
+  'document',
+  'task',
+  'fiscal_document',
+  'conversation',
+] as const;
+
+export type SearchType = (typeof SEARCH_TYPES)[number];
+
+export const SEARCH_QUERY_MIN_LENGTH = 2;
+export const SEARCH_QUERY_MAX_LENGTH = 80;
+
+export type SearchQueryErrorCode =
+  | 'SEARCH_QUERY_TOO_SHORT'
+  | 'SEARCH_QUERY_TOO_LONG'
+  | 'SEARCH_QUERY_INVALID'
+  | 'SEARCH_TYPE_INVALID';
+
+export class SearchQueryError extends Error {
+  readonly statusCode = 400;
+
+  constructor(readonly code: SearchQueryErrorCode, message: string) {
+    super(message);
+    this.name = 'SearchQueryError';
+  }
+}
+
+export type ParsedSearchQuery = {
+  /** Termo aparado, com espaços repetidos reduzidos a um (ainda sem escapar o LIKE). */
+  term: string;
+  /** Só letras e dígitos, quando o termo parece documento ou telefone com máscara; senão null. */
+  compact: string | null;
+};
+
+export function parseSearchQuery(raw: unknown): ParsedSearchQuery {
+  if (raw === undefined || raw === null) {
+    throw new SearchQueryError('SEARCH_QUERY_TOO_SHORT', `Digite pelo menos ${SEARCH_QUERY_MIN_LENGTH} letras ou números para buscar.`);
+  }
+  if (typeof raw !== 'string') {
+    throw new SearchQueryError('SEARCH_QUERY_INVALID', 'Envie um único termo de busca.');
+  }
+  const term = raw.trim().replace(/\s+/gu, ' ');
+  const length = [...term].length;
+  if (length < SEARCH_QUERY_MIN_LENGTH) {
+    throw new SearchQueryError('SEARCH_QUERY_TOO_SHORT', `Digite pelo menos ${SEARCH_QUERY_MIN_LENGTH} letras ou números para buscar.`);
+  }
+  if (length > SEARCH_QUERY_MAX_LENGTH) {
+    throw new SearchQueryError('SEARCH_QUERY_TOO_LONG', `Use no máximo ${SEARCH_QUERY_MAX_LENGTH} caracteres na busca.`);
+  }
+  return { term, compact: compactSearchTerm(term) };
+}
+
+/** Caracteres de máscara de CNPJ, CPF e telefone (além de letras e dígitos ASCII). */
+const DOCUMENT_LIKE = /^[0-9A-Za-z\s.\-/()+]+$/u;
+
+/**
+ * Forma compacta de documento ou telefone digitado com máscara: "12.345.678/0001-90" vira
+ * "12345678000190" (CNPJ alfanumérico incluso). Sem dígito, com acento ou outro símbolo, ou sem
+ * nada a tirar, devolve null (a busca normal já cobre).
+ */
+export function compactSearchTerm(term: string): string | null {
+  if (!/\d/u.test(term) || !DOCUMENT_LIKE.test(term)) return null;
+  const lower = term.toLowerCase();
+  const compact = lower.replace(/[^0-9a-z]/gu, '');
+  if (compact.length < SEARCH_QUERY_MIN_LENGTH || compact === lower) return null;
+  return compact;
+}
+
+/** Escapa `\`, `%` e `_` para o LIKE tratar o termo como texto literal (escape padrão: barra). */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/gu, '\\$&');
+}
+
+const KNOWN_TYPES: ReadonlySet<string> = new Set(SEARCH_TYPES);
+
+/** `types=customer,product`; ausente ou vazio quer dizer todos. Tipo desconhecido é 400. */
+export function parseSearchTypes(raw: unknown): SearchType[] {
+  if (raw === undefined || raw === null || raw === '') return [...SEARCH_TYPES];
+  if (typeof raw !== 'string') {
+    throw new SearchQueryError('SEARCH_TYPE_INVALID', 'Envie os tipos separados por vírgula, numa só lista.');
+  }
+  const requested = [...new Set(raw.split(',').map((type) => type.trim()).filter((type) => type.length > 0))];
+  const unknown = requested.filter((type) => !KNOWN_TYPES.has(type));
+  if (unknown.length > 0) {
+    throw new SearchQueryError('SEARCH_TYPE_INVALID', `Tipo de busca desconhecido: ${unknown.slice(0, 3).join(', ').slice(0, 120)}.`);
+  }
+  return requested.length > 0 ? (requested as SearchType[]) : [...SEARCH_TYPES];
+}

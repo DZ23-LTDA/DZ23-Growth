@@ -13,7 +13,13 @@ import {
   verifyGoogleIdToken,
   GoogleIdentityError,
   AuthAttemptsUnavailableError,
+  CompanySwitchConflictError,
+  CompanySwitchIssueError,
+  reissueSessionForCompany,
+  resolveCompanySwitchTarget,
+  issueLoginSession,
 } from '../../auth/index.js';
+import { TotpError, totpServiceFor } from '../../auth/totp/index.js';
 import { randomUUID } from 'node:crypto';
 import {
   eq,
@@ -23,10 +29,14 @@ import { successResponse } from '../../core/responses.js';
 import { assertAllowedAuthOrigin, requireAuthentication } from '../../security/index.js';
 import { createTenantContext } from '../../tenant/index.js';
 import { createJwtAuthConfig } from '../../security/index.js';
-import { COMPANY_ROLE_PERMISSIONS } from '../../security/rbac/index.js';
+import { COMPANY_ROLE_PERMISSIONS, membershipRoleToActorRole } from '../../security/rbac/index.js';
 import { PublicAuthError, authTemporarilyUnavailableError } from './public-auth.errors.js';
 import {
   publicAuthLoginSchema,
+  publicAuthLoginTotpSchema,
+  publicAuthTotpCodeSchema,
+  publicAuthTotpDisableSchema,
+  publicAuthTotpSetupSchema,
   publicGoogleAuthSchema,
   publicAuthLogoutSchema,
   publicAuthOtpRequestSchema,
@@ -38,6 +48,7 @@ import {
   publicAuthRefreshSchema,
   publicAuthSessionParamsSchema,
   publicAuthSessionRenameSchema,
+  publicAuthSessionCompanySchema,
   publicClaimAcceptSchema,
   publicClaimTokenParamsSchema,
   publicTeamInvitationAcceptSchema,
@@ -45,9 +56,24 @@ import {
 } from './public-auth.schemas.js';
 
 import { effectiveMembershipRole } from '../../membership/context/effective-role.js';
+import { rolesFromMembership } from '../../access-control/access.service.js';
+import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
-import type { AuthProvider, AuthSession, AuthSessionAuditAction, LoginResult, TokenPair } from '../../auth/index.js';
+import type {
+  AuthProvider,
+  AuthSession,
+  AuthSessionAuditAction,
+  CompanySwitchPorts,
+  LoginResult,
+  SecondFactorGate,
+  TokenPair,
+} from '../../auth/index.js';
+import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
+import type { AuditActorKind } from '../../audit-trail/index.js';
+import type { DatabaseTransaction } from '../../database/index.js';
+import type { MembershipContext } from '../../membership/index.js';
+import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { PublicAuthErrorCode } from './public-auth.errors.js';
 import type { Permission } from '../../security/index.js';
 
@@ -70,6 +96,13 @@ export type PublicAuthLoginResult = {
   effectiveRole: string;
   onboardingRequired: boolean;
   nextRoute: '/onboarding' | null;
+};
+
+/** F1-E3: senha (ou Google) certa de quem tem TOTP: nenhuma sessão, só o desafio. */
+export type PublicAuthTotpRequiredResult = {
+  status: 'totp_required';
+  challengeId: string;
+  expiresAt: string;
 };
 
 export type PublicAuthRefreshResult = {
@@ -101,9 +134,10 @@ export async function handlePublicGoogleAuth(
   request: FastifyRequest,
   app: FastifyInstance,
   reply: FastifyReply,
-): Promise<SuccessResponse<PublicAuthLoginResult>> {
+): Promise<SuccessResponse<PublicAuthLoginResult | PublicAuthTotpRequiredResult>> {
   assertAllowedAuthOrigin(request, app.config);
   const authenticated = await authenticateGoogleCredential(request, app);
+  if ('totpRequired' in authenticated) return successResponse(authenticated.totpRequired, request.id);
   setAuthRefreshCookie(reply, app.config, authenticated.session.refreshToken);
   return successResponse(
     toPublicLoginResult(authenticated.result, authenticated.session, authenticated.onboarding),
@@ -118,7 +152,7 @@ async function authenticateGoogleCredential(
   result: Extract<LoginResult, { success: true }>;
   session: TokenPair;
   onboarding: { onboardingRequired: boolean; nextRoute: '/onboarding' | null };
-}> {
+} | { totpRequired: PublicAuthTotpRequiredResult }> {
   const { credential } = publicGoogleAuthSchema.parse(request.body);
   const clientId = googleAuthClientId(app);
   if (!clientId) throw new PublicAuthError('GOOGLE_AUTH_NOT_CONFIGURED', 'Entrar com Google não está configurado.');
@@ -192,6 +226,7 @@ async function authenticateGoogleCredential(
     sessionRepository: app.sessions,
     tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
     authProvider: createPublicLoginAuthProvider(app),
+    secondFactor: totpSecondFactorGate(app),
   }), { email: identity.email, password: 'google-federated-login-validation' }, {
     sessionMetadata: sessionMetadataFromRequest({
       ip: request.ip,
@@ -199,7 +234,10 @@ async function authenticateGoogleCredential(
     }),
   });
   if (!result.success) throw publicLoginError(result);
+  const totpRequired = await startTotpChallengeIfRequired(app, result, 'google');
+  if (totpRequired) return { totpRequired };
   if (!result.session.issued) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'google'));
   const onboarding = await resolveProfileOnboarding(app, {
     tenantId: result.membership.tenantId,
     companyIds: result.membership.companyIds,
@@ -222,12 +260,14 @@ export type PublicAuthMeResult = {
   tenant: {
     tenantId: string;
   };
-  companies: Array<{
-    companyId: string;
-    name?: string;
-    slug?: string;
-    createdAt?: string;
-  }>;
+  /** F1-E1: empresas com vínculo ativo em TODOS os inquilinos do usuário (seletor de empresa). */
+  companies: PublicAuthCompanySummary[];
+  /** F1-E1: empresa em que a sessão atual está (a que o servidor usa por padrão). */
+  activeCompanyId: string | null;
+  /** F1-C4: empresa da sessão com o ramo (company_settings, F1-A4); null sem empresa na sessão. */
+  company: { companyId: string; businessBranch: string | null } | null;
+  /** F1-C4: acesso efetivo na empresa da sessão, o mesmo que o servidor aplica; null sem empresa. */
+  access: EffectiveAccess | null;
   memberships: {
     tenantRole: string;
     companyRole?: string;
@@ -239,6 +279,28 @@ export type PublicAuthMeResult = {
   currentSession: PublicAuthSessionSummary;
   onboardingRequired: boolean;
   nextRoute: '/onboarding' | null;
+};
+
+export type PublicAuthCompanySummary = {
+  id: string;
+  /** Mesmo valor de `id`; mantido para quem já lia `companyId` no /me. */
+  companyId: string;
+  tenantId: string;
+  name?: string;
+  slug?: string;
+  createdAt?: string;
+  status?: string;
+  /** Ramo da empresa (company_settings, F1-A4); null quando ainda não foi definido. */
+  businessBranch: string | null;
+  role: string;
+  /** Nome do perfil de acesso do usuário nesta empresa (F1-C4); null se não deu para ler. */
+  profileName: string | null;
+};
+
+export type PublicAuthSessionCompanyResult = PublicAuthMeResult & {
+  accessToken: string;
+  expiresAt: string;
+  sessionId: string;
 };
 
 export type PublicAuthSessionSummary = {
@@ -592,7 +654,7 @@ export async function handlePublicAuthLogin(
   request: FastifyRequest,
   app: FastifyInstance,
   reply: FastifyReply,
-): Promise<SuccessResponse<PublicAuthLoginResult>> {
+): Promise<SuccessResponse<PublicAuthLoginResult | PublicAuthTotpRequiredResult>> {
   assertAllowedAuthOrigin(request, app.config);
   const body = publicAuthLoginSchema.parse(request.body);
   const useCase = new AuthenticateUserUseCase({
@@ -605,6 +667,7 @@ export async function handlePublicAuthLogin(
     sessionRepository: app.sessions,
     tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
     authProvider: createPublicLoginAuthProvider(app),
+    secondFactor: totpSecondFactorGate(app),
   });
   const result = await executeLogin(useCase,
     {
@@ -627,9 +690,15 @@ export async function handlePublicAuthLogin(
     throw publicLoginError(result);
   }
 
+  // F1-E3: quem tem TOTP recebe só o desafio; nenhum cookie, nenhum token.
+  const totpRequired = await startTotpChallengeIfRequired(app, result, 'password');
+  if (totpRequired) return successResponse(totpRequired, request.id);
+
   if (!result.session.issued) {
     throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
   }
+  // F1-D3: sem o auth.login na trilha, a sessão é revogada e o login falha (antes do cookie).
+  await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'password'));
 
   const onboarding = await resolveProfileOnboarding(app, {
     tenantId: result.membership.tenantId,
@@ -638,6 +707,279 @@ export async function handlePublicAuthLogin(
   });
   setAuthRefreshCookie(reply, app.config, result.session.refreshToken);
   return successResponse(toPublicLoginResult(result, result.session, onboarding), request.id);
+}
+
+/**
+ * F1-E3: `POST /api/auth/login/totp`. Confere o código (do aplicativo ou de recuperação) contra o
+ * desafio criado no login e só então emite a sessão, com o mesmo cookie do login e `amr` com o
+ * segundo fator. 5 erros matam o desafio; o código de recuperação usado sai da lista.
+ */
+export async function handlePublicAuthLoginTotp(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  reply: FastifyReply,
+): Promise<SuccessResponse<PublicAuthLoginResult>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const body = publicAuthLoginTotpSchema.parse(request.body);
+  let completed;
+  try {
+    completed = await totpServiceFor(app).completeChallenge(body.challengeId, body.code, loginTotpAudit(request, app));
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+  const context = completed.context;
+
+  // O usuário pode ter sido desativado nos minutos entre a senha e o código.
+  const user = await app.users.getUserById(context.user.userId);
+  if (!user || user.status !== 'active') {
+    throw new PublicAuthError('LOGIN_USER_INACTIVE', 'A conta não está ativa.');
+  }
+
+  const session = await issueLoginSession({
+    sessionRepository: app.sessions,
+    tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
+  }, {
+    userId: context.user.userId,
+    tenantId: context.tenantId,
+    companyIds: context.companyIds,
+    allowedBusinessUnitIds: context.allowedBusinessUnitIds,
+    role: context.role,
+    allowedRoles: context.allowedRoles,
+    metadata: context.metadata,
+    authenticationMethods: [context.method === 'google' ? 'fed' : 'pwd', 'otp'],
+  });
+  if (!session.issued) {
+    throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  }
+
+  const result: Extract<LoginResult, { success: true }> = {
+    success: true,
+    user: context.user,
+    membership: {
+      tenantId: context.tenantId,
+      companyIds: context.companyIds,
+      allowedBusinessUnitIds: context.allowedBusinessUnitIds,
+      effectiveRole: context.effectiveRole,
+    },
+    session,
+  };
+  await auditLoginOrRevoke(request, app, {
+    ...loginAuditInput(result, session.sessionId, context.method),
+    secondFactor: completed.method,
+  });
+  const onboarding = await resolveProfileOnboarding(app, {
+    tenantId: context.tenantId,
+    companyIds: context.companyIds,
+    effectiveRole: context.effectiveRole,
+  });
+  request.log.info(
+    { event: 'auth_totp_login_completed', userId: context.user.userId, method: completed.method },
+    'login concluído com o segundo fator',
+  );
+  setAuthRefreshCookie(reply, app.config, session.refreshToken);
+  return successResponse(toPublicLoginResult(result, session, onboarding), request.id);
+}
+
+/**
+ * F1-FIX3 item 4: como a pessoa se reautentica para LIGAR o 2FA. `password`: conta com senha digita
+ * a senha atual. `recent_login`: conta sem senha (só Google) vale o login feito há menos de
+ * {@link TOTP_RECENT_LOGIN_MAX_AGE_MS} (a sessão é a do login; a troca de empresa herda o início).
+ */
+export type TotpReauthentication = 'password' | 'recent_login';
+export const TOTP_RECENT_LOGIN_MAX_AGE_MS = 5 * 60 * 1000;
+
+/** F1-E3: `GET /api/auth/totp/status`. */
+export async function handlePublicAuthTotpStatus(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<TotpStatus & { reauthentication: TotpReauthentication }>> {
+  const actor = requireAuthentication(request);
+  const reauthentication = await totpReauthenticationFor(app, actor.id);
+  try {
+    return successResponse({ ...(await totpServiceFor(app).status(actor.id)), reauthentication }, request.id);
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+}
+
+/** F1-E3: `POST /api/auth/totp/setup` → `{ otpauthUrl }` (o segredo fica cifrado, pendente). */
+export async function handlePublicAuthTotpSetup(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ otpauthUrl: string }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  const body = publicAuthTotpSetupSchema.parse(request.body ?? {});
+  await assertTotpSetupReauthentication(request, app, actor.id, body.currentPassword);
+  const user = await app.users.getUserById(actor.id);
+  try {
+    const result = await totpServiceFor(app).beginSetup(actor.id, user?.email ?? actor.id);
+    request.log.info({ event: 'auth_totp_setup_started', userId: actor.id }, 'configuração do 2FA iniciada');
+    return successResponse(result, request.id);
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+}
+
+/** F1-E3: `POST /api/auth/totp/confirm { code }` → 10 códigos de recuperação, mostrados uma vez. */
+export async function handlePublicAuthTotpConfirm(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ enabled: true; recoveryCodes: string[] }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  const body = publicAuthTotpCodeSchema.parse(request.body);
+  try {
+    // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga.
+    const { recoveryCodes } = await totpServiceFor(app).confirmSetup(actor.id, body.code, {
+      enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
+    });
+    request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
+    return successResponse({ enabled: true, recoveryCodes }, request.id);
+  } catch (error) {
+    if (error instanceof TotpError && error.code === 'TOTP_CODE_INVALID') {
+      request.log.warn({ event: 'auth_totp_confirm_rejected', userId: actor.id }, 'código do 2FA recusado');
+    }
+    throw publicTotpError(error);
+  }
+}
+
+/**
+ * F1-E3: `POST /api/auth/totp/disable { code }` (código do aplicativo ou de recuperação).
+ * F1-FIX3 item 3: só o código desliga; a senha sozinha não (corpo com `currentPassword` → 400).
+ */
+export async function handlePublicAuthTotpDisable(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ enabled: false }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const actor = requireAuthentication(request);
+  const body = publicAuthTotpDisableSchema.parse(request.body ?? {});
+  try {
+    // F1-D3: auth.totp.disable na mesma transação que desliga (e recovery_used se o código for de recuperação).
+    await totpServiceFor(app).disable(actor.id, body.code, {
+      disabled: totpAuditWriter(request, app, 'auth.totp.disable', 'Desligou a verificação em duas etapas'),
+      recoveryUsed: async (transaction) => totpAuditWriter(request, app, 'auth.totp.recovery_used', 'Usou um código de recuperação da verificação em duas etapas')(transaction),
+    });
+    request.log.info({ event: 'auth_totp_disabled', userId: actor.id }, '2FA desligado');
+    return successResponse({ enabled: false }, request.id);
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+}
+
+/** A conta tem senha? Sem credencial = só Google. Falha ao ler: 503 (nunca libera sem senha). */
+async function totpReauthenticationFor(app: FastifyInstance, userId: string): Promise<TotpReauthentication> {
+  try {
+    return (await app.credentials.getByUserId(userId)) ? 'password' : 'recent_login';
+  } catch {
+    throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
+  }
+}
+
+/**
+ * F1-FIX1 + F1-FIX3 item 4: reautenticação para LIGAR o 2FA. Conta com senha: a senha atual (sem
+ * ela ou errada, AUTH_PASSWORD_CURRENT_INVALID). Conta sem senha: a sessão desta requisição tem de
+ * ser ativa, do próprio usuário e nascida de um login há menos de 5 minutos; senão
+ * AUTH_REAUTH_REQUIRED (403), e a pessoa entra de novo com o Google.
+ */
+async function assertTotpSetupReauthentication(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  userId: string,
+  currentPassword: string | undefined,
+): Promise<void> {
+  if (await totpReauthenticationFor(app, userId) === 'password') {
+    await assertCurrentPassword(app, userId, currentPassword ?? '');
+    return;
+  }
+  const sessionId = request.authContext?.sessionId;
+  const session = sessionId ? await app.sessions.getSessionById(sessionId) : undefined;
+  const startedAt = session ? Date.parse(session.createdAt) : Number.NaN;
+  const now = Date.now();
+  if (!session || session.status !== 'active' || session.userId !== userId
+    || !Number.isFinite(startedAt) || startedAt > now || now - startedAt > TOTP_RECENT_LOGIN_MAX_AGE_MS) {
+    throw new PublicAuthError(
+      'AUTH_REAUTH_REQUIRED',
+      'Para sua segurança, saia e entre de novo com o Google; depois ligue a verificação em até 5 minutos.',
+    );
+  }
+}
+
+/** F1-FIX1: reautenticação das rotas do 2FA (mesma conferência da troca de senha). */
+async function assertCurrentPassword(app: FastifyInstance, userId: string, password: string): Promise<void> {
+  const verification = await app.credentials.verifyPassword({
+    userId,
+    password,
+    passwordVerifier: new Argon2PasswordVerifier(),
+  });
+  if (!verification.valid) {
+    if (verification.code === 'CREDENTIALS_UNAVAILABLE') {
+      throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
+    }
+    throw new PublicAuthError('AUTH_PASSWORD_CURRENT_INVALID', 'A senha atual não confere.');
+  }
+}
+
+function totpSecondFactorGate(app: FastifyInstance): SecondFactorGate {
+  return {
+    async isRequired(userId) {
+      try {
+        return await totpServiceFor(app).isEnabled(userId);
+      } catch (error) {
+        // Sem como saber se há 2FA: o login para (503), nunca segue sem o segundo fator.
+        if (error instanceof TotpError) throw authTemporarilyUnavailableError();
+        throw error;
+      }
+    },
+  };
+}
+
+async function startTotpChallengeIfRequired(
+  app: FastifyInstance,
+  result: Extract<LoginResult, { success: true }>,
+  method: TotpLoginContext['method'],
+): Promise<PublicAuthTotpRequiredResult | null> {
+  if (result.session.issued || result.session.reason !== 'SECOND_FACTOR_REQUIRED') return null;
+  const pending = result.pendingSession;
+  if (!pending) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  try {
+    const challenge = await totpServiceFor(app).startChallenge(pending.userId, {
+      method,
+      user: result.user,
+      tenantId: pending.tenantId,
+      companyIds: pending.companyIds,
+      allowedBusinessUnitIds: pending.allowedBusinessUnitIds,
+      role: pending.role,
+      allowedRoles: pending.allowedRoles,
+      effectiveRole: result.membership.effectiveRole,
+      metadata: pending.metadata,
+    });
+    return { status: 'totp_required', ...challenge };
+  } catch (error) {
+    throw publicTotpError(error);
+  }
+}
+
+/** Mensagens já escritas para o usuário; nenhum código, segredo ou desafio vai junto. */
+function publicTotpError(error: unknown): unknown {
+  if (!(error instanceof TotpError)) return error;
+  if (error.code === 'TOTP_UNAVAILABLE') {
+    return new PublicAuthError('TOTP_UNAVAILABLE', error.message, 503, {}, {
+      expose: true,
+      responseHeaders: { 'Retry-After': '30' },
+    });
+  }
+  if (error.code === 'TOTP_LOCKED') {
+    const retryAfter = Number(error.details.retryAfterSeconds ?? 900);
+    return new PublicAuthError('TOTP_LOCKED', error.message, 429, { retryAfterSeconds: retryAfter }, {
+      responseHeaders: { 'Retry-After': String(retryAfter) },
+    });
+  }
+  if (error.code === 'TOTP_CODE_INVALID' && typeof error.details.remainingAttempts === 'number') {
+    return new PublicAuthError(error.code, error.message, undefined, { remainingAttempts: error.details.remainingAttempts });
+  }
+  return new PublicAuthError(error.code, error.message);
 }
 
 export async function handlePublicAuthRefresh(
@@ -729,14 +1071,16 @@ export async function handlePublicAuthLogout(
     );
   }
 
+  const wasActive = session.status !== 'revoked';
   if (body.revokeAllDevices) {
     await app.sessions.revokeAllUserSessions({
       userId: session.userId,
       reasonCode: 'PUBLIC_LOGOUT_ALL_DEVICES',
     });
-  } else if (session.status !== 'revoked') {
+  } else if (wasActive) {
     await app.sessions.revokeSession({ sessionId: body.sessionId });
   }
+  if (wasActive || body.revokeAllDevices) await auditLogout(request, app, session, body.revokeAllDevices);
 
   return successResponse(
     {
@@ -769,20 +1113,412 @@ export async function handlePublicAuthMe(
     );
   }
 
-  const effectiveRole = effectiveMembershipRole(membershipContext.tenantRole, membershipContext.companyRole);
-  const companyContext = createTenantContext({
-    identity: { tenantId: membershipContext.tenantId },
+  return successResponse(
+    await buildPublicAuthMeResult(app, { userContext, membershipContext, session, currentSessionId: authContext.sessionId }),
+    request.id,
+  );
+}
+
+/**
+ * F1-E1: `POST /api/auth/session/company`. Troca a empresa da sessão NO SERVIDOR: valida o vínculo
+ * ativo do usuário com a empresa (empresa e inquilino, em qualquer inquilino dele), emite um par
+ * novo no escopo dela (mesmo cookie de refresh do login), revoga a sessão atual (o token antigo
+ * passa a receber 401) e devolve o corpo do `/api/auth/me` já no escopo novo.
+ *
+ * Exige o cookie de refresh da própria sessão, como o logout: só o token de acesso (curto) não
+ * basta para ganhar uma sessão nova com refresh. A sessão nova herda o prazo absoluto da atual.
+ */
+export async function handlePublicAuthSessionCompany(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  reply: FastifyReply,
+): Promise<SuccessResponse<PublicAuthSessionCompanyResult>> {
+  assertAllowedAuthOrigin(request, app.config);
+  requireAuthentication(request);
+  const body = publicAuthSessionCompanySchema.parse(request.body);
+  const actor = request.actor;
+  const authContext = request.authContext;
+  const userContext = request.userContext;
+  if (!actor || !authContext?.sessionId || !userContext || !request.membershipContext) {
+    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  }
+
+  const current = await app.sessions.getSessionById(authContext.sessionId);
+  if (!current || current.userId !== actor.id || current.status !== 'active') {
+    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  }
+  const refreshToken = readAuthRefreshCookie(request, app.config);
+  const currentRefreshHash = await app.sessions.getRefreshTokenHash(current.id);
+  if (!refreshToken || !currentRefreshHash || hashSessionToken(refreshToken) !== currentRefreshHash) {
+    throw new PublicAuthError(
+      'AUTH_SESSION_COOKIE_MISMATCH',
+      'Sua sessão precisa ser renovada. Entre novamente para trocar de empresa.',
+    );
+  }
+
+  const target = await resolveCompanySwitchTarget(companySwitchPorts(app, current.tenantId), {
+    userId: actor.id,
+    companyId: body.companyId,
+  });
+  if (!target.ok) {
+    throw target.code === 'COMPANY_SUSPENDED'
+      ? new PublicAuthError(
+        'COMPANY_SUSPENDED',
+        'Esta empresa está suspensa. Fale com o administrador dela ou escolha outra empresa.',
+      )
+      : new PublicAuthError(
+        'COMPANY_NOT_ALLOWED',
+        'Você não tem acesso ativo a esta empresa. Peça acesso ao administrador dela ou escolha outra empresa.',
+      );
+  }
+
+  const switchAudit = companySwitchAudit(request, app, {
+    actorId: actor.id,
+    from: { tenantId: current.tenantId, companyId: request.membershipContext.companyId ?? null },
+    target,
+  });
+  let reissued;
+  try {
+    reissued = await reissueSessionForCompany(
+      {
+        sessions: app.sessions,
+        tokenIssuer: new JwtTokenIssuer(createJwtAuthConfig(app.config)),
+        // F1-D3: session.company.switch na empresa de DESTINO, na mesma transação da troca.
+        ...(switchAudit ? { onSwitched: switchAudit } : {}),
+      },
+      { current, currentRefreshTokenHash: currentRefreshHash, target },
+    );
+  } catch (error) {
+    if (error instanceof AuditWriteError) {
+      request.log.error({ event: 'audit_trail_write_failed', action: 'session.company.switch', userId: actor.id }, 'troca de empresa desfeita: a trilha de auditoria não gravou');
+      throw authTemporarilyUnavailableError();
+    }
+    if (error instanceof CompanySwitchConflictError) {
+      throw new PublicAuthError(
+        'AUTH_SESSION_COOKIE_MISMATCH',
+        'Sua sessão precisa ser renovada. Entre novamente para trocar de empresa.',
+      );
+    }
+    if (error instanceof CompanySwitchIssueError) {
+      throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Não foi possível trocar de empresa agora. Tente de novo.');
+    }
+    throw error;
+  }
+
+  setAuthRefreshCookie(reply, app.config, reissued.tokens.refreshToken);
+  const me = await buildPublicAuthMeResult(app, {
+    userContext,
+    membershipContext: target.membership,
+    session: reissued.session,
+    currentSessionId: reissued.session.id,
+  });
+
+  return successResponse({
+    ...me,
+    accessToken: reissued.tokens.accessToken,
+    expiresAt: new Date(Date.now() + reissued.tokens.expiresIn * 1000).toISOString(),
+    sessionId: reissued.session.id,
+  }, request.id);
+}
+
+/*
+ * F1-D3: trilha de auditoria da sessão e do 2FA.
+ *   - auth.login: falha fechada. A sessão já foi criada (o caso de uso do login cria e emite); se o
+ *     evento não grava, a sessão é revogada e o login devolve 503, antes de qualquer cookie.
+ *   - auth.logout: sair NUNCA é bloqueado (manter viva uma sessão que a pessoa pediu para encerrar
+ *     é pior). Se o evento não grava, o motivo vai para o log (`audit_trail_write_failed`).
+ *   - session.company.switch e auth.totp.*: na MESMA transação da mudança (troca de sessão;
+ *     escrita do 2FA). Sem o evento, a mudança é desfeita.
+ * Login de quem não tem empresa (nada a registrar na trilha de empresa) só vai para o log.
+ */
+type LoginAuditInput = {
+  sessionId: string;
+  userId: string;
+  tenantId: string;
+  companyIds: readonly string[];
+  effectiveRole: string;
+  method: 'password' | 'google' | 'passkey';
+  secondFactor?: 'totp' | 'recovery_code';
+};
+
+const LOGIN_METHOD_LABELS: Readonly<Record<LoginAuditInput['method'], string>> = {
+  password: 'com senha',
+  google: 'com o Google',
+  passkey: 'com chave de acesso',
+};
+
+function actorKindForRoles(roles: readonly (string | undefined)[]): AuditActorKind {
+  return roles.includes('accountant') ? 'contador' : 'user';
+}
+
+function loginAuditInput(
+  result: Extract<LoginResult, { success: true }>,
+  sessionId: string,
+  method: LoginAuditInput['method'],
+): LoginAuditInput {
+  return {
+    sessionId,
+    userId: result.user.userId,
+    tenantId: result.membership.tenantId,
+    companyIds: result.membership.companyIds,
+    effectiveRole: result.membership.effectiveRole,
+    method,
+  };
+}
+
+export async function auditLoginOrRevoke(request: FastifyRequest, app: FastifyInstance, input: LoginAuditInput): Promise<void> {
+  const sink = auditSinkOf(app);
+  if (!sink) return;
+  const companyId = input.companyIds[0];
+  if (!companyId) {
+    request.log.warn({ event: 'audit_trail_skipped', action: 'auth.login', reason: 'login_without_company', userId: input.userId }, 'login sem empresa: nada a registrar na trilha da empresa');
+    return;
+  }
+  try {
+    await sink.record(request, {
+      action: 'auth.login',
+      resource: 'session',
+      recordId: input.sessionId,
+      scope: { tenantId: input.tenantId, companyId },
+      actorId: input.userId,
+      actorKind: actorKindForRoles([input.effectiveRole]),
+      summary: `Entrou no sistema ${LOGIN_METHOD_LABELS[input.method]}${input.secondFactor ? ' e a verificação em duas etapas' : ''}`,
+      after: { method: input.method, ...(input.secondFactor ? { secondFactor: input.secondFactor } : {}) },
+    });
+  } catch (error) {
+    request.log.error({ event: 'audit_trail_write_failed', action: 'auth.login', userId: input.userId, error }, 'login recusado: a trilha de auditoria não gravou');
+    await app.sessions.revokeSession({ sessionId: input.sessionId }, { reasonCode: 'AUDIT_TRAIL_UNAVAILABLE' }).catch(() => undefined);
+    throw authTemporarilyUnavailableError();
+  }
+}
+
+async function auditLogout(request: FastifyRequest, app: FastifyInstance, session: AuthSession, allDevices: boolean): Promise<void> {
+  const sink = auditSinkOf(app);
+  const companyId = session.companyIds[0];
+  if (!sink || !companyId) return;
+  try {
+    await sink.record(request, {
+      action: 'auth.logout',
+      resource: 'session',
+      recordId: session.id,
+      scope: { tenantId: session.tenantId, companyId },
+      actorId: session.userId,
+      actorKind: actorKindForRoles([session.role]),
+      summary: allDevices ? 'Saiu do sistema em todos os aparelhos' : 'Saiu do sistema',
+    });
+  } catch (error) {
+    request.log.error({ event: 'audit_trail_write_failed', action: 'auth.logout', reason: 'logout_not_blocked', userId: session.userId, error }, 'logout concluído sem o registro na trilha de auditoria');
+  }
+}
+
+function companySwitchAudit(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  input: {
+    actorId: string;
+    from: { tenantId: string; companyId: string | null };
+    target: { tenantId: string; companyId: string; membership: MembershipContext };
+  },
+) {
+  const sink = auditSinkOf(app);
+  if (!sink) return undefined;
+  return async (session: AuthSession, transaction?: DatabaseTransaction): Promise<void> => {
+    await recordAuditMaybeInForeignTransaction(sink, request, {
+      action: 'session.company.switch',
+      resource: 'session',
+      recordId: session.id,
+      scope: { tenantId: input.target.tenantId, companyId: input.target.companyId },
+      actorId: input.actorId,
+      actorKind: actorKindForRoles([input.target.membership.companyRole, input.target.membership.tenantRole]),
+      summary: 'Entrou nesta empresa pela troca de empresa',
+      before: { tenantId: input.from.tenantId, companyId: input.from.companyId },
+      after: { tenantId: input.target.tenantId, companyId: input.target.companyId },
+    }, transaction);
+  };
+}
+
+/** Evento do 2FA no escopo da sessão (a empresa em que a pessoa está). Sem empresa: só o log. */
+function totpAuditWriter(request: FastifyRequest, app: FastifyInstance, action: string, summary: string) {
+  return async (transaction?: DatabaseTransaction): Promise<void> => {
+    const sink = auditSinkOf(app);
+    const actorId = request.actor?.id;
+    const tenantId = request.membershipContext?.tenantId;
+    const companyId = request.membershipContext?.companyId;
+    if (!sink || !actorId) return;
+    if (!tenantId || !companyId) {
+      request.log.warn({ event: 'audit_trail_skipped', action, reason: 'session_without_company', userId: actorId }, 'sessão sem empresa: nada a registrar na trilha da empresa');
+      return;
+    }
+    await recordAuditMaybeInForeignTransaction(sink, request, {
+      action,
+      resource: 'user',
+      recordId: actorId,
+      scope: { tenantId, companyId },
+      summary,
+    }, transaction);
+  };
+}
+
+/** Código de recuperação no login: na empresa do login (contexto do desafio), na transação que o consome. */
+function loginTotpAudit(request: FastifyRequest, app: FastifyInstance): TotpAudit {
+  return {
+    recoveryUsed: async (transaction, context) => {
+      const sink = auditSinkOf(app);
+      const companyId = context?.companyIds[0];
+      if (!sink || !context || !companyId) return;
+      await recordAuditMaybeInForeignTransaction(sink, request, {
+        action: 'auth.totp.recovery_used',
+        resource: 'user',
+        recordId: context.user.userId,
+        scope: { tenantId: context.tenantId, companyId },
+        actorId: context.user.userId,
+        actorKind: actorKindForRoles([context.effectiveRole]),
+        summary: 'Entrou com um código de recuperação da verificação em duas etapas',
+      }, transaction);
+    },
+  };
+}
+
+function companySwitchPorts(app: FastifyInstance, currentTenantId: string): CompanySwitchPorts {
+  return {
+    async listUserTenantIds(userId) {
+      return (await listUserTenants(app, userId, { tenantId: currentTenantId })).map((tenant) => tenant.tenantId);
+    },
+    async resolveMembership(input) {
+      return app.membership.resolveMembership(createTenantContext({
+        identity: { tenantId: input.tenantId, actorId: input.actorId, companyId: input.companyId },
+        scope: 'company',
+        source: 'system_operation',
+        systemOperation: true,
+        policy: { allowSystemOperation: true, allowedCompanyIds: [input.companyId] },
+      }), input);
+    },
+    async getCompany(tenantId, companyId) {
+      return app.companies.getCompanyById(tenantSystemContext(tenantId), companyId);
+    },
+  };
+}
+
+function tenantSystemContext(tenantId: string) {
+  return createTenantContext({
+    identity: { tenantId },
     scope: 'tenant',
     source: 'system_operation',
     systemOperation: true,
     policy: { allowSystemOperation: true },
   });
-  const companies = await Promise.all(membershipContext.allowedCompanyIds.map(async (companyId) => {
-    const company = await app.companies.getCompanyById(companyContext, companyId);
-    return company
-      ? { companyId: company.id, name: company.name, slug: company.slug, createdAt: company.createdAt }
-      : { companyId };
+}
+
+/**
+ * Inquilinos com vínculo ativo do usuário (list_login_tenants). Sem o banco (testes e
+ * desenvolvimento em memória) fica só o inquilino da sessão atual; em produção a falha sobe
+ * (503), para a troca não responder "sem acesso" quando o problema é o banco.
+ */
+async function listUserTenants(
+  app: FastifyInstance,
+  userId: string,
+  current: { tenantId: string; tenantRole?: string },
+): Promise<Array<{ tenantId: string; tenantRole?: string }>> {
+  try {
+    return (await listLoginTenants(app, userId)).map((row) => ({ tenantId: row.tenantId, tenantRole: row.role }));
+  } catch (error) {
+    if (app.config.get('NODE_ENV') === 'production') {
+      app.log.error({ event: 'auth_user_tenants_unavailable', err: error }, 'could not list the user tenants');
+      throw authTemporarilyUnavailableError();
+    }
+    return [{ tenantId: current.tenantId, ...(current.tenantRole ? { tenantRole: current.tenantRole } : {}) }];
+  }
+}
+
+/** Empresas com vínculo ativo (inquilino e empresa) em todos os inquilinos do usuário. */
+async function listUserCompanies(
+  app: FastifyInstance,
+  userId: string,
+  membershipContext: MembershipContext,
+): Promise<PublicAuthCompanySummary[]> {
+  const tenants = await listUserTenants(app, userId, {
+    tenantId: membershipContext.tenantId,
+    tenantRole: membershipContext.tenantRole,
+  });
+  const perTenant = await Promise.all(tenants.map(async (tenant) => {
+    const context = tenantSystemContext(tenant.tenantId);
+    const tenantRole = tenant.tenantId === membershipContext.tenantId
+      ? membershipContext.tenantRole
+      : tenant.tenantRole ?? 'viewer';
+    const memberships = (await app.membership.listCompanies(context, { actorId: userId, tenantId: tenant.tenantId }))
+      .filter((membership) => membership.status === 'active' && membership.tenantId === tenant.tenantId);
+    return Promise.all(memberships.map(async (membership): Promise<PublicAuthCompanySummary> => {
+      const company = await app.companies.getCompanyById(context, membership.companyId);
+      const known = company && company.tenantId === tenant.tenantId ? company : undefined;
+      const scope = { tenantId: tenant.tenantId, companyId: membership.companyId };
+      const isSessionCompany = tenant.tenantId === membershipContext.tenantId && membership.companyId === membershipContext.companyId;
+      const [businessBranch, access] = await Promise.all([
+        readBusinessBranch(app, scope),
+        readEffectiveAccess(app, scope, userId, isSessionCompany
+          ? rolesFromMembership(membershipContext)
+          : { activeTenantRole: tenantRole, companyRole: membership.role }),
+      ]);
+      return {
+        id: membership.companyId,
+        companyId: membership.companyId,
+        tenantId: tenant.tenantId,
+        ...(known ? { name: known.name, slug: known.slug, createdAt: known.createdAt, status: known.status } : {}),
+        businessBranch,
+        role: effectiveMembershipRole(tenantRole, membership.role),
+        profileName: access?.profileName ?? null,
+      };
+    }));
   }));
+  return perTenant.flat().sort((left, right) => (left.name ?? left.id).localeCompare(right.name ?? right.id, 'pt-BR'));
+}
+
+/** F1-C4: ramo da empresa em company_settings; sem configuração ou sem leitura, null. */
+async function readBusinessBranch(app: FastifyInstance, scope: { tenantId: string; companyId: string }): Promise<string | null> {
+  try {
+    const settings = await app.companySettings.get(tenantSystemContext(scope.tenantId), scope);
+    return settings.businessBranch ?? null;
+  } catch (error) {
+    app.log.warn({ event: 'auth_me_business_branch_unavailable', err: error, companyId: scope.companyId }, 'could not read the company branch');
+    return null;
+  }
+}
+
+/** F1-C4: acesso efetivo (AccessService). Falha de leitura vira null no seletor; o servidor continua negando. */
+async function readEffectiveAccess(
+  app: FastifyInstance,
+  scope: { tenantId: string; companyId: string },
+  userId: string,
+  roles: { activeTenantRole: string | null; companyRole: string | null },
+): Promise<EffectiveAccess | null> {
+  if (!app.hasDecorator('access')) return null;
+  try {
+    return await app.access.effectiveFor(scope.tenantId, scope.companyId, userId, roles);
+  } catch (error) {
+    app.log.warn({ event: 'auth_me_access_unavailable', err: error, companyId: scope.companyId }, 'could not read the effective access');
+    return null;
+  }
+}
+
+async function buildPublicAuthMeResult(
+  app: FastifyInstance,
+  input: {
+    userContext: NonNullable<FastifyRequest['userContext']>;
+    membershipContext: MembershipContext;
+    session: AuthSession;
+    currentSessionId: string;
+  },
+): Promise<PublicAuthMeResult> {
+  const { userContext, membershipContext, session } = input;
+  const effectiveRole = effectiveMembershipRole(membershipContext.tenantRole, membershipContext.companyRole);
+  const companies = await listUserCompanies(app, userContext.userId, membershipContext);
+  const sessionCompanyId = membershipContext.companyId;
+  const sessionScope = sessionCompanyId ? { tenantId: membershipContext.tenantId, companyId: sessionCompanyId } : undefined;
+  const [access, businessBranch] = sessionScope
+    ? await Promise.all([
+      readEffectiveAccess(app, sessionScope, userContext.userId, rolesFromMembership(membershipContext)),
+      readBusinessBranch(app, sessionScope),
+    ])
+    : [null, null];
   const onboarding = await resolveProfileOnboarding(app, {
     tenantId: membershipContext.tenantId,
     companyIds: membershipContext.companyId
@@ -794,30 +1530,30 @@ export async function handlePublicAuthMe(
     ),
   });
 
-  return successResponse(
-    {
-      user: {
-        userId: userContext.userId,
-        name: userContext.profile.displayName ?? userContext.userId,
-        status: userContext.status,
-      },
-      tenant: {
-        tenantId: membershipContext.tenantId,
-      },
-      companies,
-      memberships: {
-        tenantRole: membershipContext.tenantRole,
-        ...(membershipContext.companyRole ? { companyRole: membershipContext.companyRole } : {}),
-        status: membershipContext.status,
-        roles: [...membershipContext.roles],
-      },
-      permissions: permissionsForRole(effectiveRole),
-      effectiveRole,
-      currentSession: toPublicSessionSummary(session, authContext.sessionId),
-      ...onboarding,
+  return {
+    user: {
+      userId: userContext.userId,
+      name: userContext.profile.displayName ?? userContext.userId,
+      status: userContext.status,
     },
-    request.id,
-  );
+    tenant: {
+      tenantId: membershipContext.tenantId,
+    },
+    companies,
+    activeCompanyId: membershipContext.companyId ?? null,
+    company: sessionCompanyId ? { companyId: sessionCompanyId, businessBranch } : null,
+    access,
+    memberships: {
+      tenantRole: membershipContext.tenantRole,
+      ...(membershipContext.companyRole ? { companyRole: membershipContext.companyRole } : {}),
+      status: membershipContext.status,
+      roles: [...membershipContext.roles],
+    },
+    permissions: permissionsForRole(effectiveRole),
+    effectiveRole,
+    currentSession: toPublicSessionSummary(session, input.currentSessionId),
+    ...onboarding,
+  };
 }
 
 export async function handlePublicAuthSessions(
@@ -1332,16 +2068,10 @@ export function permissionsForRole(role: string): Permission[] {
   // Read from the evaluator's own table, not restated here. The two lists had
   // drifted: an operator was told it held five read-only permissions while the
   // evaluator accepted eight, write and upload among them.
-  if (role === 'manager' || role === 'company_owner' || role === 'company_admin') {
-    return [...COMPANY_ROLE_PERMISSIONS.manager];
-  }
-
-  if (role === 'operator' || role === 'accountant' || role === 'lawyer') {
-    return [...COMPANY_ROLE_PERMISSIONS.operator];
-  }
-
-  if (role === 'viewer') {
-    return [...COMPANY_ROLE_PERMISSIONS.viewer];
+  // F1-FIX3: papéis de empresa pelo mapa único (vendedor e financeiro valem como operador).
+  const actorRole = membershipRoleToActorRole(role);
+  if (actorRole === 'manager' || actorRole === 'operator' || actorRole === 'viewer') {
+    return [...COMPANY_ROLE_PERMISSIONS[actorRole]];
   }
 
   return [];

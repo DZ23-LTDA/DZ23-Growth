@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { Pool } from 'pg';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import { buildTestApp } from './helpers/app.js';
@@ -81,6 +81,16 @@ describeWithDatabase('minimum RBAC, tenant and Business Unit HTTP matrix', () =>
       DATABASE_STATEMENT_TIMEOUT: '5000',
     }, { moduleAccess });
     const fixtures = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
+    // F1-C3: esta matriz prova RBAC grosso, inquilino e unidade. O perfil de acesso fino (que por
+    // padrão deixaria atendente/contador sem estoque ou agenda) fica aberto nos três recursos lidos
+    // aqui; a matriz dos perfis prontos é testada em workspace-records-access*.test.ts.
+    vi.spyOn(context.app.access.repository, 'findMemberProfile').mockResolvedValue({
+      id: 'perfil-matriz-rbac', name: 'Matriz RBAC', presetKey: null, isSystem: false,
+      // F1-FIX13: o atendimento (`/api/inbox/channels/health`) também decide pelo perfil; fica aberto aqui.
+      // F1-FIX14: o catálogo de ferramentas dos agentes (`/api/agent-tools/registry`) exige sofia.view.
+      grants: (['tasks', 'calendar', 'inventory', 'inbox', 'sofia'] as const).map((resource) => ({ resource, actions: ['view', 'create', 'edit', 'delete'], ownOnly: false })),
+      scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+    });
 
     try {
       await cleanupFixtures(fixtures);

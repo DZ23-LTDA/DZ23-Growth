@@ -1,0 +1,270 @@
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+
+import { TenantContext } from "@/contexts/tenant-context";
+import { useAuthStore } from "@/stores/authStore";
+
+import {
+  DRAFTS_CLEARED_EVENT,
+  loadDraft,
+  removeDraft,
+  saveDraft,
+  type DraftScope,
+} from "./draft-storage";
+
+export const DRAFT_AUTOSAVE_MS = 1000;
+
+export interface UseDraftFormOptions<T> {
+  /** Identifica o formulário dentro da empresa. Para edição, inclua o id do registro (`contratos:editar:<id>`). */
+  formKey: string;
+  /** Valores de partida. Mudança de conteúdo (não de referência) recarrega o formulário. */
+  initial: T;
+  /** Campos deste formulário que nunca vão para o rascunho, além da lista global. */
+  sensitiveFields?: readonly (keyof T & string)[];
+  /** Falso enquanto o diálogo está fechado: nada é gravado e, ao ficar verdadeiro, o formulário recarrega. */
+  active?: boolean;
+}
+
+export interface DraftConfirmation {
+  open: boolean;
+  keepEditing: () => void;
+  discard: () => void;
+}
+
+export interface DraftForm<T> {
+  values: T;
+  setValues: Dispatch<SetStateAction<T>>;
+  /** Há mudança de fato em relação ao inicial ("" conta como não preenchido). */
+  isDirty: boolean;
+  /** O formulário abriu com um rascunho recuperado. */
+  hasRestoredDraft: boolean;
+  /** Volta ao inicial e apaga o rascunho. */
+  discardDraft: () => void;
+  /** Chame depois de salvar com sucesso: apaga o rascunho e marca o formulário como limpo. */
+  clearOnSave: () => void;
+  /** Fecha direto se não houver mudança; se houver, abre o "Descartar edições?". */
+  requestClose: (onClose: () => void, onCancel?: () => void) => void;
+  /** Estado do "Descartar edições?" — renderizado por `DraftFormGuard`. */
+  confirmation: DraftConfirmation;
+  /** Ativo (diálogo aberto / tela montada). Usado pelo bloqueio de troca de rota. */
+  active: boolean;
+}
+
+function normalize(value: unknown): unknown {
+  if (value === "" || value === null || value === undefined) return undefined;
+  if (Array.isArray(value)) return value.map(normalize);
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const item = normalize((value as Record<string, unknown>)[key]);
+      if (item !== undefined) out[key] = item;
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Assinatura estável para comparação profunda (chaves ordenadas, vazio = ausente). */
+export function draftSignature(value: unknown): string {
+  return JSON.stringify(normalize(value)) ?? "";
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Escopo do rascunho: empresa e workspace ativos e o usuário. `null` = não grava nada. */
+export function useDraftScope(): DraftScope | null {
+  const ctx = useContext(TenantContext);
+  const authUserId = useAuthStore((state) => state.user?.id ?? null);
+  const tenantId = ctx?.tenant.workspace.id ?? "";
+  const companyId = ctx?.tenant.company.id ?? "";
+  const userId = ctx?.tenant.membership.userId || authUserId || "";
+  return useMemo(
+    () => (tenantId && companyId && userId ? { tenantId, companyId, userId } : null),
+    [tenantId, companyId, userId],
+  );
+}
+
+function matchesScope(filter: Partial<DraftScope>, scope: DraftScope): boolean {
+  return (["tenantId", "companyId", "userId"] as const).every((field) => filter[field] === undefined || filter[field] === scope[field]);
+}
+
+interface InternalState<T> {
+  sourceKey: string;
+  values: T;
+  baselineSignature: string;
+  restored: boolean;
+}
+
+interface PendingClose {
+  onClose: () => void;
+  onCancel?: () => void;
+}
+
+/**
+ * Padrão único de rascunho e descarte dos formulários (F1-H1).
+ * Rascunho salvo 1 s depois da última mudança, na chave da empresa/usuário (ver `draft-storage`).
+ */
+export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = true }: UseDraftFormOptions<T>): DraftForm<T> {
+  const scope = useDraftScope();
+  const initialSignature = draftSignature(initial);
+  const [clearTick, setClearTick] = useState(0);
+  const scopeSignature = scope ? `${scope.tenantId}|${scope.companyId}|${scope.userId}` : "sem-escopo";
+  const sourceKey = active
+    ? `on|${scopeSignature}|${formKey}|${initialSignature}|${clearTick}`
+    : `off|${formKey}|${initialSignature}`;
+
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+  const sensitive = useMemo(() => (sensitiveFields ?? []) as readonly string[], [sensitiveFields]);
+
+  const build = (): InternalState<T> => {
+    const base = initialRef.current;
+    if (active && scope) {
+      const draft = loadDraft<Partial<T>>(scope, formKey);
+      if (draft && isPlainObject(base)) {
+        const values = { ...base, ...draft.values } as T;
+        if (draftSignature(values) !== initialSignature) {
+          return { sourceKey, values, baselineSignature: initialSignature, restored: true };
+        }
+      }
+    }
+    return { sourceKey, values: base, baselineSignature: initialSignature, restored: false };
+  };
+
+  const [state, setState] = useState<InternalState<T>>(build);
+  let current = state;
+  if (state.sourceKey !== sourceKey) {
+    // Troca de empresa, de formulário, de inicial ou reabertura: recarrega na mesma renderização,
+    // para nenhum efeito ver os valores antigos com a chave nova.
+    current = build();
+    setState(current);
+  }
+
+  const values = current.values;
+  const isDirty = draftSignature(values) !== current.baselineSignature;
+  const canPersist = active && scope !== null;
+
+  // Rascunho pendente (ainda não gravado), para gravar ao desmontar ou fechar a aba.
+  const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[] } | null>(null);
+
+  useEffect(() => {
+    if (!canPersist || !scope) {
+      pendingRef.current = null;
+      return;
+    }
+    if (!isDirty) {
+      pendingRef.current = null;
+      removeDraft(scope, formKey);
+      return;
+    }
+    const payload = { scope, formKey, values, sensitive };
+    pendingRef.current = payload;
+    const timer = window.setTimeout(() => {
+      saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive);
+      if (pendingRef.current === payload) pendingRef.current = null;
+    }, DRAFT_AUTOSAVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [canPersist, scope, formKey, values, isDirty, sensitive]);
+
+  useEffect(() => () => {
+    const pending = pendingRef.current;
+    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive);
+  }, []);
+
+  // `clearDrafts()` (troca de empresa, logout) zera os formulários abertos do escopo apagado.
+  useEffect(() => {
+    if (!scope) return;
+    const onCleared = (event: Event) => {
+      const filter = ((event as CustomEvent<Partial<DraftScope>>).detail ?? {}) as Partial<DraftScope>;
+      if (!matchesScope(filter, scope)) return;
+      pendingRef.current = null;
+      setClearTick((tick) => tick + 1);
+    };
+    window.addEventListener(DRAFTS_CLEARED_EVENT, onCleared);
+    return () => window.removeEventListener(DRAFTS_CLEARED_EVENT, onCleared);
+  }, [scope]);
+
+  useEffect(() => {
+    if (!active || !isDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const pending = pendingRef.current;
+      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive);
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [active, isDirty]);
+
+  const setValues = useCallback<Dispatch<SetStateAction<T>>>((action) => {
+    setState((prev) => ({
+      ...prev,
+      values: typeof action === "function" ? (action as (value: T) => T)(prev.values) : action,
+    }));
+  }, []);
+
+  const discardDraft = useCallback(() => {
+    pendingRef.current = null;
+    if (scope) removeDraft(scope, formKey);
+    setState((prev) => ({ ...prev, values: initialRef.current, baselineSignature: draftSignature(initialRef.current), restored: false }));
+  }, [scope, formKey]);
+
+  const clearOnSave = useCallback(() => {
+    pendingRef.current = null;
+    if (scope) removeDraft(scope, formKey);
+    setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false }));
+  }, [scope, formKey]);
+
+  const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
+
+  const requestClose = useCallback((onClose: () => void, onCancel?: () => void) => {
+    if (!isDirty) {
+      onClose();
+      return;
+    }
+    setPendingClose({ onClose, onCancel });
+  }, [isDirty]);
+
+  const confirmation = useMemo<DraftConfirmation>(() => ({
+    open: pendingClose !== null,
+    keepEditing: () => {
+      pendingClose?.onCancel?.();
+      setPendingClose(null);
+    },
+    discard: () => {
+      const close = pendingClose?.onClose;
+      setPendingClose(null);
+      discardDraft();
+      close?.();
+    },
+  }), [pendingClose, discardDraft]);
+
+  return {
+    values,
+    setValues,
+    isDirty,
+    hasRestoredDraft: current.restored,
+    discardDraft,
+    clearOnSave,
+    requestClose,
+    confirmation,
+    active,
+  };
+}
+
+/**
+ * Setter de um pedaço do rascunho, para formulários com mais de um estado
+ * (ex.: `form` e `skillFields`) guardados num `useDraftForm` só.
+ */
+export function draftFieldSetter<T, K extends keyof T>(
+  setValues: Dispatch<SetStateAction<T>>,
+  key: K,
+): Dispatch<SetStateAction<T[K]>> {
+  return (action) =>
+    setValues((prev) => ({
+      ...prev,
+      [key]: typeof action === "function" ? (action as (value: T[K]) => T[K])(prev[key]) : action,
+    }));
+}

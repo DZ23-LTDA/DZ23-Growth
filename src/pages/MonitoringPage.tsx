@@ -27,6 +27,7 @@ import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { toast } from "sonner";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useAccess } from "@/features/access/useAccess";
 import { useCreateObservabilityIntegration, useIncidents, useObservabilityIntegrations, useObservabilityMetrics, useRemoveObservabilityIntegration, useResolveIncident, useToggleObservabilityIntegration } from "@/services/hooks/useObservability";
 import { useSofiaObservability } from "@/services/hooks/useObservability";
 import { SofiaObservabilityPanel } from "@/components/monitoring/SofiaObservabilityPanel";
@@ -42,6 +43,11 @@ const STATUS_META: Record<ServiceStatus, { label: string; cls: string; icon: typ
 
 export function MonitoringPage() {
   usePageTitle("Monitoramento");
+  // F1-FIX17 item 4: conectar, ligar/desligar e excluir integração e resolver incidente são
+  // configuração (o servidor exige settings.edit). Sem a ação, "Validar e conectar", "Excluir" e
+  // "Resolver" não aparecem; o interruptor continua visível (mostra o estado) e fica desativado.
+  const { can } = useAccess();
+  const canConfigure = can("settings", "edit");
 
   const localServices = useMonitoringStore((s) => s.services);
   const localQueues = useMonitoringStore((s) => s.queues);
@@ -178,7 +184,7 @@ export function MonitoringPage() {
         </TabsList>
 
         <TabsContent value="integrations" className="space-y-4">
-          <Card>
+          {canConfigure && <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
                 <Plug className="h-4 w-4" /> Conectar provedor de observabilidade
@@ -237,7 +243,7 @@ export function MonitoringPage() {
                 <Button onClick={handleAdd} disabled={createIntegration.isPending}>{createIntegration.isPending ? "Validando..." : "Validar e conectar"}</Button>
               </div>
             </CardContent>
-          </Card>
+          </Card>}
 
           {integrations.length === 0 ? (
             <EmptyState
@@ -264,10 +270,10 @@ export function MonitoringPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-3">
-                        <Switch checked={i.enabled} onCheckedChange={(enabled) => backendRequired ? toggleIntegrationMutation.mutate({ id: i.id, enabled }, { onError: () => toast.error("Não foi possível alterar a integração.") }) : toggleIntegration(i.id)} disabled={toggleIntegrationMutation.isPending} />
-                        <Button size="icon" variant="ghost" aria-label="Excluir" onClick={() => backendRequired ? removeIntegrationMutation.mutate(i.id, { onSuccess: () => toast.success("Integração removida."), onError: () => toast.error("Não foi possível remover a integração.") }) : removeIntegration(i.id)} disabled={removeIntegrationMutation.isPending}>
+                        <Switch checked={i.enabled} onCheckedChange={(enabled) => backendRequired ? toggleIntegrationMutation.mutate({ id: i.id, enabled }, { onError: () => toast.error("Não foi possível alterar a integração.") }) : toggleIntegration(i.id)} disabled={!canConfigure || toggleIntegrationMutation.isPending} aria-label={`${i.enabled ? "Desativar" : "Ativar"} integração ${i.label}`} />
+                        {canConfigure && <Button size="icon" variant="ghost" aria-label="Excluir" onClick={() => backendRequired ? removeIntegrationMutation.mutate(i.id, { onSuccess: () => toast.success("Integração removida."), onError: () => toast.error("Não foi possível remover a integração.") }) : removeIntegration(i.id)} disabled={removeIntegrationMutation.isPending}>
                           <Trash2 className="h-4 w-4" />
-                        </Button>
+                        </Button>}
                       </div>
                     </CardContent>
                   </Card>
@@ -415,7 +421,7 @@ export function MonitoringPage() {
                     Aberto {formatDistanceToNow(new Date(i.openedAt), { addSuffix: true, locale: ptBR })}
                   </p>
                 </div>
-                {!i.resolvedAt && (
+                {!i.resolvedAt && canConfigure && (
                   <Button size="sm" variant="outline" onClick={() => resolveIncident.mutate(i.id, {
                     onSuccess: () => toast.success("Incidente resolvido"),
                     onError: () => toast.error("Não foi possível resolver o incidente."),

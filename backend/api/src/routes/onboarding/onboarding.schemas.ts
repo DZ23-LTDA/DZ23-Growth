@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { businessTypeIds } from '../../operational-onboarding/index.js';
+import { cnpjFieldSchema } from '../../companies/settings/company-settings.validation.js';
 
 export const completeBillingOnboardingSchema = z.object({
   token: z.string().trim().min(32).max(512),
@@ -27,7 +28,8 @@ export const completeOperationalOnboardingSchema = z.object({
   companyName: z.string().trim().min(2).max(160),
   businessType: z.enum(businessTypeIds).default('servicos_e_comercio'),
   settings: z.object({
-    cnpj: z.string().trim().max(32).optional(),
+    // F1-FIX1: mesma regra de CNPJ do cadastro da empresa (numérico ou alfanumérico, com DV).
+    cnpj: z.literal('').or(cnpjFieldSchema).optional(),
     segment: z.string().trim().max(120).optional(),
     phone: z.string().trim().max(40).optional(),
     website: z.string().trim().url().max(500).optional(),

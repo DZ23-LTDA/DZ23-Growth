@@ -5,7 +5,19 @@
  * feature flags e configurador. Nada de valores hardcoded fora daqui.
  */
 
-import { PLAN_LIMITS, PLAN_PRICES_CENTS, TRIAL_DAYS, UNLIMITED, plansForModule, type PlanCode } from "@matrix";
+import {
+  PLAN_DISPLAY_NAMES,
+  PLAN_LIMITS,
+  PLAN_PRICES_CENTS,
+  PLAN_REVENUE_BANDS,
+  TRIAL_DAYS,
+  UNLIMITED,
+  plansForModule,
+  type PlanCode,
+} from "@matrix";
+
+/** Recomendação por faturamento anual declarado (DEC-67). Só sugere; não bloqueia. */
+export { recommendPlanByAnnualRevenue } from "@matrix";
 
 import type {
   FeatureFlag,
@@ -106,7 +118,7 @@ const plural = (value: number, um: string, varios: string) => `${pt(value)} ${va
 function highlightsFromLimits(code: PlanCode): string[] {
   const l = PLAN_LIMITS[code];
   return [
-    `${pt(l.users)} usuários`,
+    plural(l.users, "usuário", "usuários"),
     plural(l.companies, "empresa", "empresas"),
     plural(l.whatsappNumbers, "número de WhatsApp", "números de WhatsApp"),
     l.fiscalDocumentsPerMonth === UNLIMITED
@@ -128,7 +140,8 @@ const TRIAL_TAGLINE = `Use tudo por ${TRIAL_DAYS} dias grátis, sem cartão.`;
 export const PLANS_CATALOG: SubscriptionPlan[] = [
   {
     id: "starter",
-    name: "Starter",
+    name: PLAN_DISPLAY_NAMES.starter,
+    revenueBand: PLAN_REVENUE_BANDS.starter.label,
     emoji: "⭐",
     tagline: `${TRIAL_TAGLINE} Para quem está começando.`,
     price: priceFromMatrix("starter"),
@@ -141,7 +154,8 @@ export const PLANS_CATALOG: SubscriptionPlan[] = [
   },
   {
     id: "professional",
-    name: "Professional",
+    name: PLAN_DISPLAY_NAMES.professional,
+    revenueBand: PLAN_REVENUE_BANDS.professional.label,
     emoji: "🚀",
     tagline: `${TRIAL_TAGLINE} Para times em crescimento.`,
     price: priceFromMatrix("professional"),
@@ -150,12 +164,13 @@ export const PLANS_CATALOG: SubscriptionPlan[] = [
     limits: limitsFromMatrix("professional"),
     flags: { ...ALL_FLAGS },
     recommendedSeats: { min: PLAN_LIMITS.starter.users + 1, max: PLAN_LIMITS.professional.users },
-    cta: "Assinar Professional",
+    cta: `Assinar ${PLAN_DISPLAY_NAMES.professional}`,
     popular: true,
   },
   {
     id: "business",
-    name: "Business",
+    name: PLAN_DISPLAY_NAMES.business,
+    revenueBand: PLAN_REVENUE_BANDS.business.label,
     emoji: "🏢",
     tagline: `${TRIAL_TAGLINE} Para mais de uma empresa e mais volume.`,
     price: priceFromMatrix("business"),
@@ -164,11 +179,12 @@ export const PLANS_CATALOG: SubscriptionPlan[] = [
     limits: limitsFromMatrix("business"),
     flags: { ...ALL_FLAGS },
     recommendedSeats: { min: PLAN_LIMITS.professional.users + 1, max: PLAN_LIMITS.business.users },
-    cta: "Assinar Business",
+    cta: `Assinar ${PLAN_DISPLAY_NAMES.business}`,
   },
   {
     id: "enterprise",
-    name: "Enterprise",
+    name: PLAN_DISPLAY_NAMES.enterprise,
+    revenueBand: PLAN_REVENUE_BANDS.enterprise.label,
     emoji: "🏛",
     tagline: `${TRIAL_TAGLINE} Volume alto e suporte prioritário.`,
     price: priceFromMatrix("enterprise"),
@@ -177,7 +193,7 @@ export const PLANS_CATALOG: SubscriptionPlan[] = [
     limits: limitsFromMatrix("enterprise"),
     flags: { ...ALL_FLAGS, "sofia.corporate": true },
     recommendedSeats: { min: PLAN_LIMITS.business.users + 1, max: PLAN_LIMITS.enterprise.users },
-    cta: "Assinar Enterprise",
+    cta: `Assinar ${PLAN_DISPLAY_NAMES.enterprise}`,
   },
 ];
 

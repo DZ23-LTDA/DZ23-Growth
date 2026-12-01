@@ -1,0 +1,327 @@
+import { randomUUID } from 'node:crypto';
+
+import Fastify from 'fastify';
+import { Client } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+import { DatabaseAccessRepository } from '../api/src/access-control/access.repository.js';
+import { AccessService } from '../api/src/access-control/access.service.js';
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
+import { registerSearchRoutes } from '../api/src/plugins/search.js';
+import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
+import { requestScopedSearchAccess } from '../api/src/search/search.service.js';
+import {
+  handleCreateWorkspaceRecord,
+  handleDeleteWorkspaceRecord,
+  handleGetWorkspaceRecord,
+  handleListWorkspaceRecords,
+  handleUpdateWorkspaceRecord,
+} from '../api/src/routes/workspace-records/index.js';
+import { WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
+import { validEnv } from './helpers/env.js';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import '../api/src/plugins/auth.js';
+import '../api/src/plugins/access-profiles.js';
+
+/*
+ * F1-C3 no Postgres real (banco descartável dz23_f1_c3), empresas A e B sintéticas no mesmo
+ * inquilino (o seed da F0 vive no banco principal, que esta tarefa não toca). Perfis lidos do
+ * banco (access_profiles/grants/scopes + company_memberships.access_profile_id), registros pelo
+ * WorkspaceRecordsRepository de verdade:
+ *   - vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED;
+ *   - financeiro restrito a ba1 lista só ba1, com total certo (risco 2) e sem o lançamento sem
+ *     conta (risco 3, 403 no detalhe, nunca 500);
+ *   - PATCH ba1 → ba2 → 403;
+ *   - perfil da B não vale na A; ?companyId=B na sessão da A → 403 (risco 1);
+ *   - busca da G1 (GET /api/search) com o AccessService real: respeita escopo de conta, empresa e
+ *     view (quem não vê o financeiro não acha lançamento; nada da B aparece).
+ * F1-FIX3 item 1: vendedor e financeiro com os papéis de empresa REAIS ('sales'/'financial'). Antes o
+ * RBAC grosso (primeira barreira) não os reconhecia e negava tudo; agora viram operador e o perfil
+ * gravado decide o resto.
+ */
+const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
+const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
+const users = { dono: randomUUID(), vendedor: randomUUID(), financeiro: randomUUID(), financeiroB: randomUUID() };
+type UserKey = keyof typeof users;
+const memberships: Record<UserKey, { companyId: string; role: string }> = {
+  dono: { companyId: companyA, role: 'company_owner' },
+  vendedor: { companyId: companyA, role: 'sales' },
+  financeiro: { companyId: companyA, role: 'financial' },
+  financeiroB: { companyId: companyB, role: 'financial' },
+};
+const records = {
+  contact: randomUUID(), ba1: randomUUID(), ba2: randomUUID(), legacy: randomUUID(), contactB: randomUUID(), financeB: randomUUID(),
+  moduleCalendar: randomUUID(), moduleLayout: randomUUID(), moduleB: randomUUID(),
+};
+
+// F1-FIX12 item 7: chamadas à cobrança feitas pelos handlers (prova de que quem não tem acesso não chega nela).
+const billingCalls: unknown[][] = [];
+
+describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', () => {
+  const admin = new Client({ connectionString: migrationUrl });
+  const app = new Client({ connectionString: appUrl });
+  let database: DatabaseService;
+  let server: FastifyInstance;
+
+  beforeAll(async () => {
+    await admin.connect();
+    await app.connect();
+    database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' })));
+    await cleanup();
+    await seed();
+    server = await buildServer();
+  });
+
+  afterAll(async () => {
+    await server?.close();
+    await cleanup().catch(() => undefined);
+    await database?.shutdown().catch(() => undefined);
+    await app.end();
+    await admin.end();
+  });
+
+  async function cleanup(): Promise<void> {
+    await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM companies WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM tenants WHERE id::text = $1', [tenantId]);
+    await admin.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [Object.values(users)]);
+  }
+
+  async function asApp<T>(companyId: string, work: () => Promise<T>): Promise<T> {
+    await app.query('BEGIN');
+    try {
+      await app.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      const result = await work();
+      await app.query('COMMIT');
+      return result;
+    } catch (error) {
+      await app.query('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async function seed(): Promise<void> {
+    await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino C3', 'active')", [tenantId, `c3-${tenantId}`]);
+    for (const [companyId, name] of [[companyA, 'Empresa A'], [companyB, 'Empresa B']] as const) {
+      await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, $4, 'active')", [companyId, tenantId, `c3-${companyId}`, name]);
+      await asApp(companyId, () => app.query('SELECT dz23_private.provision_company_access_presets($1, $2)', [tenantId, companyId]));
+    }
+    // Perfil próprio da A: financeiro só da conta ba1.
+    const restricted = await asApp(companyA, async () => {
+      const { rows } = await app.query<{ id: string }>("INSERT INTO access_profiles (tenant_id, company_id, name) VALUES ($1, $2, 'Financeiro da conta 1') RETURNING id::text", [tenantId, companyA]);
+      const id = rows[0]!.id;
+      for (const resource of ['finance_receivables', 'finance_payables']) {
+        await app.query("INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions) VALUES ($1, $2, $3, $4, ARRAY['view','create','edit','delete'])", [id, tenantId, companyA, resource]);
+      }
+      await app.query("INSERT INTO access_profile_scopes (profile_id, tenant_id, company_id, scope_type, scope_id) VALUES ($1, $2, $3, 'bank_account', 'ba1')", [id, tenantId, companyA]);
+      return id;
+    });
+    const preset = async (companyId: string, key: string) => (await admin.query<{ id: string }>(
+      'SELECT id::text FROM access_profiles WHERE tenant_id = $1 AND company_id = $2 AND is_system AND preset_key = $3', [tenantId, companyId, key],
+    )).rows[0]!.id;
+    const assigned: Record<UserKey, string> = {
+      dono: await preset(companyA, 'dono'),
+      vendedor: await preset(companyA, 'vendedor'),
+      financeiro: restricted,
+      financeiroB: await preset(companyB, 'financeiro'),
+    };
+    for (const key of Object.keys(users) as UserKey[]) {
+      const { companyId, role } = memberships[key];
+      await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, 'active')", [users[key], `${users[key]}@example.com`, `C3 ${key}`]);
+      await admin.query("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'operator', 'active')", [randomUUID(), tenantId, users[key]]);
+      await admin.query(
+        "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, $5, 'active', $6)",
+        [randomUUID(), tenantId, companyId, users[key], role, assigned[key]],
+      );
+    }
+    const finance = (bankAccountId: string | null, amount: number) => ({
+      description: `Lançamento ${amount}`, customer: 'Cliente', amount, direction: 'receber', status: 'aberta', dueAt: '2026-12-10T12:00:00.000Z',
+      ...(bankAccountId ? { bankAccountId } : {}),
+    });
+    const insert = async (id: string, companyId: string, resource: string, data: Record<string, unknown>) => admin.query(
+      'INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)',
+      [id, tenantId, companyId, resource, JSON.stringify(data), users.dono],
+    );
+    await insert(records.contact, companyA, 'contacts', { name: 'Cliente A' });
+    await insert(records.ba1, companyA, 'finance', finance('ba1', 100));
+    await insert(records.ba2, companyA, 'finance', finance('ba2', 200));
+    await insert(records.legacy, companyA, 'finance', finance(null, 300));
+    await insert(records.contactB, companyB, 'contacts', { name: 'Cliente B' });
+    await insert(records.financeB, companyB, 'finance', finance('ba1', 999));
+    // F1-FIX11: estado de módulo (com configurações) e layout na A; estado de módulo na B.
+    await insert(records.moduleCalendar, companyA, 'modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: { segredo: 'x' } });
+    await insert(records.moduleLayout, companyA, 'modules', { recordType: 'workspace_layout', layout: { pinned: ['finance'] } });
+    await insert(records.moduleB, companyB, 'modules', { recordType: 'module_state', moduleId: 'inventory', enabled: false, settings: {} });
+  }
+
+  async function buildServer(): Promise<FastifyInstance> {
+    const instance = Fastify();
+    instance.decorateRequest('authenticated', false);
+    instance.decorateRequest('actor', undefined);
+    instance.decorateRequest('membershipContext', undefined);
+    instance.decorateRequest('authContext', undefined);
+    instance.decorate('workspaceRecords', new WorkspaceRecordsRepository(database));
+    instance.decorate('workspaceModuleAccess', { assertEnabled: async () => undefined } as unknown as FastifyInstance['workspaceModuleAccess']);
+    instance.decorate('automation', { executeEvent: async () => undefined } as unknown as FastifyInstance['automation']);
+    instance.decorate('billing', { features: { requireFeature: async (...args: unknown[]) => { billingCalls.push(args); return {}; } } } as unknown as FastifyInstance['billing']);
+    instance.decorate('access', new AccessService(new DatabaseAccessRepository(database)));
+    instance.addHook('onRequest', async (request) => {
+      const key = request.headers['x-test-actor'] as UserKey | undefined;
+      if (!key || !(key in users)) return;
+      const { companyId, role } = memberships[key];
+      const actorId = users[key];
+      request.authenticated = true;
+      request.actor = { id: actorId, role: 'operator', tenantId, companyId, companyIds: [companyA, companyB] } as FastifyRequest['actor'];
+      request.membershipContext = {
+        actorId, tenantId, companyId,
+        tenantMembership: { tenantId, actorId, role: 'operator', status: 'active' },
+        companyMembership: { tenantId, companyId, actorId, role, status: 'active' },
+        tenantRole: 'operator', companyRole: role, status: 'active',
+        allowedCompanyIds: [companyA, companyB], allowedBusinessUnitIds: [], roles: ['operator', role],
+      } as unknown as FastifyRequest['membershipContext'];
+    });
+    await registerErrorHandlerPlugin(instance);
+    for (const resource of ['contacts', 'finance', 'modules'] as const) {
+      instance.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, instance, resource));
+      instance.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, instance, resource));
+      instance.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, instance, resource));
+      instance.patch(`/api/${resource}/:id`, async (request) => handleUpdateWorkspaceRecord(request, instance, resource));
+      instance.delete(`/api/${resource}/:id`, async (request) => handleDeleteWorkspaceRecord(request, instance, resource));
+    }
+    // Junção da G1 como no app.ts: busca ligada ao AccessService da requisição.
+    await registerSearchRoutes(instance, { repository: new PostgresSearchRepository(database), access: requestScopedSearchAccess(instance.access) });
+    await instance.ready();
+    return instance;
+  }
+
+  async function call(actor: UserKey, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) {
+    const response = await server.inject({ method, url, headers: { 'x-test-actor': actor }, ...(payload ? { payload } : {}) });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- corpo JSON livre no teste
+    return { status: response.statusCode, body: response.json() as { data: any; error: { code: string } | null } };
+  }
+
+  it('busca (G1) com o AccessService real: escopo de conta, empresa da sessão e view', async () => {
+    const search = async (actor: UserKey, url: string) => {
+      const response = await server.inject({ method: 'GET', url, headers: { 'x-test-actor': actor } });
+      return { status: response.statusCode, ids: response.statusCode === 200 ? (response.json() as { data: { results: Array<{ id: string }> } }).data.results.map((item) => item.id) : [] };
+    };
+    const financeiro = await search('financeiro', '/api/search?q=Lan%C3%A7amento&types=finance');
+    expect(financeiro.status).toBe(200);
+    expect(financeiro.ids).toEqual([records.ba1]);
+    const dono = await search('dono', '/api/search?q=Lan%C3%A7amento&types=finance');
+    expect(dono.ids.sort()).toEqual([records.ba1, records.ba2, records.legacy].sort());
+    expect(dono.ids).not.toContain(records.financeB);
+    expect((await search('vendedor', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([]);
+    expect((await search('dono', `/api/search?q=Cliente&companyId=${companyB}`)).status).toBe(403);
+    expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([records.financeB]);
+  });
+
+  it('vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED e o cliente continua lá', async () => {
+    const response = await call('vendedor', 'DELETE', `/api/contacts/${records.contact}`);
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    const { rows } = await admin.query('SELECT deleted_at FROM workspace_records WHERE id = $1', [records.contact]);
+    expect(rows).toEqual([{ deleted_at: null }]);
+  });
+
+  it('financeiro restrito a ba1 lista só ba1, com total 1 (risco 2), sem o lançamento sem conta (risco 3)', async () => {
+    const response = await call('financeiro', 'GET', '/api/finance');
+    expect(response.status).toBe(200);
+    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.ba1]);
+    expect(response.body.data.total).toBe(1);
+    const legacy = await call('financeiro', 'GET', `/api/finance/${records.legacy}`);
+    expect(legacy.status).toBe(403);
+    expect(legacy.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+  });
+
+  it('PATCH que move de ba1 para ba2 → 403 e nada muda no banco', async () => {
+    const response = await call('financeiro', 'PATCH', `/api/finance/${records.ba1}`, { bankAccountId: 'ba2' });
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    const { rows } = await admin.query<{ bank: string }>("SELECT data->>'bankAccountId' AS bank FROM workspace_records WHERE id = $1", [records.ba1]);
+    expect(rows).toEqual([{ bank: 'ba1' }]);
+  });
+
+  it('dono da A vê os três lançamentos da A e nenhum da B', async () => {
+    const response = await call('dono', 'GET', '/api/finance');
+    expect(response.body.data.items.map((item: { id: string }) => item.id).sort()).toEqual([records.ba1, records.ba2, records.legacy].sort());
+    expect(response.body.data.total).toBe(3);
+  });
+
+  it('?companyId= da B na sessão da A → 403 (risco 1), sem dado da B', async () => {
+    const response = await call('dono', 'GET', `/api/contacts?companyId=${companyB}`);
+    expect(response.status).toBe(403);
+    expect(response.body.error?.code).toBe('WORKSPACE_RECORD_COMPANY_DENIED');
+    expect(JSON.stringify(response.body)).not.toContain('Cliente B');
+  });
+
+  it('F1-FIX11: vendedor e financeiro (sem configurações) leem só o estado dos módulos da A; gravar segue negado', async () => {
+    for (const actor of ['vendedor', 'financeiro'] as const) {
+      const response = await call(actor, 'GET', '/api/modules');
+      expect(response.status, actor).toBe(200);
+      expect(response.body.data.items, actor).toEqual([{ id: records.moduleCalendar, recordType: 'module_state', moduleId: 'calendar', enabled: false }]);
+      expect(response.body.data.total, actor).toBe(1);
+    }
+    const denied = await call('vendedor', 'PATCH', `/api/modules/${records.moduleCalendar}`, { enabled: true });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    const stored = await admin.query<{ data: { enabled: boolean } }>('SELECT data FROM workspace_records WHERE id = $1', [records.moduleCalendar]);
+    expect(stored.rows[0]!.data.enabled).toBe(false);
+    expect((await call('vendedor', 'GET', `/api/modules/${records.moduleCalendar}`)).status).toBe(403);
+    // O dono vê os registros completos da A (estado com configurações e layout), nada da B.
+    const owner = await call('dono', 'GET', '/api/modules');
+    expect(owner.status).toBe(200);
+    expect(owner.body.data.items.map((item: { id: string }) => item.id).sort()).toEqual([records.moduleCalendar, records.moduleLayout].sort());
+  });
+
+  it('F1-FIX12: sem configurações, gravar módulo é 403 antes da transição (409/422) e da cobrança, no banco real', async () => {
+    billingCalls.length = 0;
+    const attempts: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
+      // Já existe estado do calendário na A: a transição real responderia 409.
+      ['POST', '/api/modules', { recordType: 'module_state', moduleId: 'calendar', enabled: true }],
+      // Módulo fora do catálogo: 422.
+      ['POST', '/api/modules', { recordType: 'module_state', moduleId: 'nao-existe', enabled: true }],
+      // Módulo pago: chamaria a cobrança.
+      ['POST', '/api/modules', { recordType: 'module_state', moduleId: 'purchases', enabled: true }],
+      // Trocar o módulo de um registro: 409.
+      ['PATCH', `/api/modules/${records.moduleCalendar}`, { moduleId: 'purchases', enabled: true }],
+      // Registro que não existe: 404 para quem pode; 403 para quem não pode.
+      ['PATCH', '/api/modules/00000000-0000-4000-8000-000000000999', { enabled: true }],
+      ['DELETE', '/api/modules/00000000-0000-4000-8000-000000000999', undefined],
+    ];
+    for (const actor of ['vendedor', 'financeiro'] as const) {
+      for (const [method, url, payload] of attempts) {
+        const response = await call(actor, method, url, payload);
+        expect(response.status, `${actor} ${method} ${url} ${JSON.stringify(payload)}`).toBe(403);
+        expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+      }
+    }
+    expect(billingCalls).toEqual([]);
+    const stored = await admin.query<{ total: string }>("SELECT count(*) AS total FROM workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'modules'", [tenantId, companyA]);
+    expect(Number(stored.rows[0]!.total)).toBe(2);
+    // O dono continua recebendo a resposta do estado (409 do módulo repetido).
+    expect((await call('dono', 'POST', '/api/modules', { recordType: 'module_state', moduleId: 'calendar', enabled: true })).status).toBe(409);
+  });
+
+  it('o perfil vem da empresa da sessão: o financeiro da B vê só a B, com o perfil pronto da B', async () => {
+    const response = await call('financeiroB', 'GET', '/api/finance');
+    expect(response.status).toBe(200);
+    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.financeB]);
+    const access = await new AccessService(new DatabaseAccessRepository(database)).effectiveFor(tenantId, companyA, users.financeiroB, { activeTenantRole: null, companyRole: 'accountant' });
+    // Sem vínculo na A, o perfil gravado na B não vale: cai no preset do papel (contador), lido da A.
+    const presetA = (await admin.query<{ id: string }>("SELECT id::text FROM access_profiles WHERE company_id = $1 AND preset_key = 'contador'", [companyA])).rows[0]!.id;
+    expect(access.profileId).toBe(presetA);
+  });
+});

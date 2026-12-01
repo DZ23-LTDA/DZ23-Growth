@@ -3,6 +3,8 @@ const PUBLIC_CANONICALS = new Map<string, string>([
   ["/termos", "https://www.dz23.com.br/termos"],
   ["/privacidade", "https://www.dz23.com.br/privacidade"],
   ["/excluir-conta", "https://www.dz23.com.br/excluir-conta"],
+  // F1-B5: preços são página própria e canônica; `/#precos` é só a âncora da landing.
+  ["/precos", "https://www.dz23.com.br/precos"],
 ]);
 const PUBLIC_HOSTS = new Set(["www.dz23.com.br", "dz23.com.br"]);
 const PRERENDER_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);

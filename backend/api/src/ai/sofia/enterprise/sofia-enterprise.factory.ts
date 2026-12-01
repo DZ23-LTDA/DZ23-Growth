@@ -21,7 +21,9 @@ import {
   OpenAiCompatibleSofiaLlmProvider,
 } from './sofia-llm.provider.js';
 import { TenantAwareSofiaLlmProvider } from './tenant-sofia-llm.provider.js';
-import { SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
+import { auditSinkOf } from '../../../audit-trail/audit-writer.js';
+import { SOFIA_CONTEXT_ACCESS, SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
+import type { SofiaContextAccessPort } from './sofia-enterprise.actions.js';
 import { SofiaEnterpriseService } from './sofia-enterprise.service.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -30,7 +32,14 @@ import type { SofiaLlmProvider } from './sofia-enterprise.types.js';
 // D22: a Sofia usa DeepSeek (principal) e Ollama Cloud (alternativa).
 type ConfiguredLlmProvider = 'deepseek' | 'ollama' | 'disabled';
 
-export function createSofiaEnterpriseService(app: FastifyInstance): SofiaEnterpriseService | undefined {
+/**
+ * F1-FIX14: `contextAccess` troca o acesso do contexto (registros e memória). O chat autenticado
+ * passa o acesso de atendimento cruzado com o perfil de quem pergunta; os canais (WhatsApp, API)
+ * usam o acesso fixo de atendimento.
+ */
+export type SofiaEnterpriseServiceOverrides = { contextAccess?: SofiaContextAccessPort };
+
+export function createSofiaEnterpriseService(app: FastifyInstance, overrides: SofiaEnterpriseServiceOverrides = {}): SofiaEnterpriseService | undefined {
   if (!app.config.get('SOFIA_ENTERPRISE_ENABLED')) {
     return undefined;
   }
@@ -71,7 +80,8 @@ export function createSofiaEnterpriseService(app: FastifyInstance): SofiaEnterpr
       ]),
       new SofiaStorageMediaStore(app.storage),
     ),
-    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log) : undefined,
+    // F1-FIX3 item 7: o contexto da Sofia só lê o que o acesso fixo de atendimento permite.
+    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, overrides.contextAccess ?? (async () => SOFIA_CONTEXT_ACCESS), () => auditSinkOf(app)) : undefined,
     {
       ...(app.hasDecorator('billing')
         ? {

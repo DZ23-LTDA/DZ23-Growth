@@ -1,6 +1,6 @@
 export const SOFIA_ROUTE_CONTEXT: Record<string, { title: string; hint: string; suggestions: string[] }> = {
   "/dashboard": {
-    title: "Dashboard",
+    title: "Início",
     hint: "Posso resumir os indicadores e apontar gargalos do dia.",
     suggestions: ["Resumir indicadores", "O que merece atenção hoje?", "Criar plano de ação"],
   },

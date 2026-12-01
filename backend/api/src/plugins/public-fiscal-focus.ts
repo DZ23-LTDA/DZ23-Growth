@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { normalizeCnpj } from '../../../shared/src/cnpj.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
 import {
@@ -15,6 +17,7 @@ import {
 import { createTenantContext } from '../tenant/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
 
+import type { AccessTarget } from '../access-control/access-policy.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FiscalIssueQuota } from '../fiscal-focus/index.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -27,18 +30,23 @@ const idempotencyKeySchema = z.string().trim().min(16).max(128).regex(/^[A-Za-z0
 const documentParamsSchema = z.object({ id: uuidSchema });
 const artifactParamsSchema = z.object({ id: uuidSchema, kind: z.enum(['danfe', 'xml']) });
 const digitsSchema = (length: number) => z.string().regex(new RegExp(`^\\d{${length}}$`));
+// F1-FIX2: CNPJ já normalizado (14 posições, letras do CNPJ alfanumérico em maiúsculas e DV válido).
+const cnpjSchema = z.string().refine(
+  (value) => normalizeCnpj(value) === value,
+  'Informe um CNPJ válido, só com números e letras (sem máscara).',
+);
 const nfsePayloadSchema = z.object({
   data_emissao: z.string().datetime({ offset: true }),
   natureza_operacao: z.union([z.string().trim().min(1).max(8), z.number().int().nonnegative()]),
   optante_simples_nacional: z.boolean(),
   prestador: z.object({
-    cnpj: digitsSchema(14),
+    cnpj: cnpjSchema,
     inscricao_municipal: z.string().trim().min(1).max(32),
     codigo_municipio: z.number().int().min(1_000_000).max(9_999_999),
   }).passthrough(),
   tomador: z.object({
     cpf: digitsSchema(11).optional(),
-    cnpj: digitsSchema(14).optional(),
+    cnpj: cnpjSchema.optional(),
     razao_social: z.string().trim().min(1).max(200),
     endereco: z.object({
       logradouro: z.string().trim().min(1).max(255),
@@ -76,14 +84,15 @@ const ctePayloadSchema = z.object({
 });
 const mdfePayloadSchema = z.object({
   data_emissao: z.string().datetime({ offset: true }),
-  cnpj_emitente: digitsSchema(14),
+  cnpj_emitente: cnpjSchema,
   veiculo_tracao: z.object({}).passthrough().refine((value) => Object.keys(value).length > 0, 'Informe o veículo de tração.'),
 }).passthrough().superRefine((value, context) => {
   if (!hasTransportModal(value)) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: 'Informe o modal de transporte do MDF-e.' });
   }
 });
-const issueBodySchema = z.object({
+/** Corpo de `POST /api/fiscal/documents`; exportado para os testes de validação (F1-FIX2). */
+export const fiscalIssueBodySchema = z.object({
   type: z.enum(fiscalDocumentTypes),
   reference: referenceSchema,
   payload: z.record(z.string(), z.unknown()),
@@ -135,6 +144,14 @@ const receivedInvoiceImportSchema = z.object({
 });
 
 /**
+ * CNPJ da empresa no formato que a Focus NFe recebe (F1-FIX2): sem máscara, em maiúsculas e
+ * com as letras do CNPJ alfanumérico preservadas. Devolve `null` se o CNPJ não é válido.
+ */
+export function fiscalCompanyCnpj(value: string | null | undefined): string | null {
+  return typeof value === 'string' ? normalizeCnpj(value) : null;
+}
+
+/**
  * Cota de notas fiscais do plano (D18). F0-D6d (Codex D6c): sem a cobrança
  * registrada antes, a emissão não pode seguir sem contar — falha fechada na
  * montagem da API, com erro claro, em vez de pular a cota em silêncio.
@@ -178,13 +195,13 @@ export async function registerPublicFiscalFocusRoutes(
     },
   };
 
-  app.get('/api/fiscal/readiness', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/readiness', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     return successResponse(await service.readiness({ ...scope, requestId: request.id }), request.id);
   });
 
   app.post('/api/fiscal/certificate', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'settings', action: 'edit' }),
     config: mutationConfig,
     bodyLimit: 7_500_000,
   }, async (request) => {
@@ -204,8 +221,8 @@ export async function registerPublicFiscalFocusRoutes(
         allowedCompanyIds: [scope.companyId],
       },
     }), scope);
-    const cnpj = settings.cnpj?.replace(/\D/gu, '');
-    if (!cnpj || !digitsSchema(14).safeParse(cnpj).success) {
+    const cnpj = fiscalCompanyCnpj(settings.cnpj);
+    if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
         'Complete the company CNPJ before connecting its digital certificate.',
@@ -227,7 +244,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/imports/received-nfe', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -247,8 +264,8 @@ export async function registerPublicFiscalFocusRoutes(
         allowedCompanyIds: [scope.companyId],
       },
     }), scope);
-    const cnpj = settings.cnpj?.replace(/\D/gu, '');
-    if (!cnpj || !digitsSchema(14).safeParse(cnpj).success) {
+    const cnpj = fiscalCompanyCnpj(settings.cnpj);
+    if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
         'Complete the company CNPJ before importing a received invoice.',
@@ -270,7 +287,7 @@ export async function registerPublicFiscalFocusRoutes(
     ), request.id);
   });
 
-  app.get('/api/fiscal/documents', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/documents', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = listQuerySchema.parse(request.query);
     return successResponse(
@@ -279,9 +296,9 @@ export async function registerPublicFiscalFocusRoutes(
     );
   });
 
-  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess), config: mutationConfig }, async (request) => {
+  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }), config: mutationConfig }, async (request) => {
     const scope = requireIntegrationScope(request, true);
-    const body = issueBodySchema.parse(request.body);
+    const body = fiscalIssueBodySchema.parse(request.body);
     const idempotencyKey = body.idempotencyKey ?? idempotencyKeyFromHeader(request);
     return successResponse(await service.issue({ ...scope, requestId: request.id }, {
       type: body.type,
@@ -291,19 +308,19 @@ export async function registerPublicFiscalFocusRoutes(
     }), request.id);
   });
 
-  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess), config: mutationConfig }, async (request) => {
+  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async (request) => {
     const scope = requireIntegrationScope(request, true);
     const body = reconcileBodySchema.parse(request.body ?? {});
     return successResponse(await service.reconcileInvoices({ ...scope, requestId: request.id }, body.limit), request.id);
   });
 
-  app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const { id } = documentParamsSchema.parse(request.params);
     return successResponse(await service.get({ ...scope, requestId: request.id }, id), request.id);
   });
 
-  app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess), async (request, reply) => {
+  app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request, reply) => {
     const scope = requireIntegrationScope(request, false);
     const { id, kind } = artifactParamsSchema.parse(request.params);
     const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind);
@@ -315,7 +332,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/documents/:id/refresh', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -324,7 +341,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/documents/:id/cancel', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'delete' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -390,8 +407,21 @@ const protectedSchema = {
   security: [{ bearerAuth: [] }],
 };
 
-function protectedRoute(moduleAccess: WorkspaceModuleAccess) {
-  return { schema: protectedSchema, preHandler: async (request: FastifyRequest) => moduleAccess.assertEnabled(requireIntegrationScope(request, false), 'fiscal') };
+/**
+ * F1-FIX13: o perfil de acesso decide ANTES do módulo, do corpo e da Focus NFe (403
+ * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; consultar
+ * e conciliar `fiscal.edit`; cancelar `fiscal.delete`; o certificado digital é configuração da
+ * empresa (`settings.edit`). As gravações continuam exigindo também dono/administrador.
+ */
+function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: AccessTarget) {
+  return {
+    schema: protectedSchema,
+    preHandler: async (request: FastifyRequest) => {
+      const scope = requireIntegrationScope(request, false);
+      await requireAccess(request, target);
+      await moduleAccess.assertEnabled(scope, 'fiscal');
+    },
+  };
 }
 
 function registerFiscalRoutePolicies(app: FastifyInstance): void {

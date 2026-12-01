@@ -27,6 +27,16 @@ describe('observability incident routes', () => {
   afterEach(() => vi.unstubAllGlobals());
   it('requires authentication and write permission', async () => {
     const context = await buildTestApp();
+    // F1-FIX9 item 7: o app de teste não tem banco. A leitura da Sofia consulta o banco por
+    // `withTenantScope`; um banco falso que devolve listas vazias deixa a resposta ser a de uma
+    // empresa sem dados (200), em vez de um 500 que "não 403" aceitava.
+    const emptyQuery: unknown = new Proxy(() => undefined, {
+      get: (_target, property) => (property === 'then' ? (resolve: (rows: unknown[]) => void) => resolve([]) : () => emptyQuery),
+      apply: () => emptyQuery,
+    });
+    const withTenantScope = vi.spyOn(context.app.database, 'withTenantScope').mockImplementation(
+      async (_scope, work) => (work as (db: unknown) => Promise<unknown>)(emptyQuery),
+    );
     const anonymous = await context.app.inject({ method: 'GET', url: '/api/observability/incidents' });
     const anonymousSofia = await context.app.inject({ method: 'GET', url: '/api/observability/sofia' });
     const anonymousEvaluation = await context.app.inject({ method: 'POST', url: '/api/observability/sofia/evaluations', payload: { messageId: 'message-1', score: 1 } });
@@ -34,6 +44,8 @@ describe('observability incident routes', () => {
     const denied = await context.app.inject({ method: 'POST', url: '/api/observability/incidents', headers: { authorization: `Bearer ${viewer}` }, payload: { service: 'api', severity: 'critical', message: 'down', source: 'manual' } });
     const deniedSofia = await context.app.inject({ method: 'GET', url: '/api/observability/sofia', headers: { authorization: `Bearer ${viewer}` } });
     const deniedEvaluation = await context.app.inject({ method: 'POST', url: '/api/observability/sofia/evaluations', headers: { authorization: `Bearer ${viewer}` }, payload: { messageId: 'message-1', score: 1 } });
+    const owner = await token();
+    const incidentsAfter = await context.app.inject({ method: 'GET', url: '/api/observability/incidents', headers: { authorization: `Bearer ${owner}` } });
     await context.close();
 
     expect(anonymous.statusCode).toBe(401);
@@ -49,7 +61,11 @@ describe('observability incident routes', () => {
     // passa a tê-la desde 2026-08-23 — antes o avaliador RBAC não tinha ramo
     // para `viewer` e negava tudo. Afirmar 403 aqui misturava leitura com
     // escrita; o que importa é que a permissão deixou de ser o bloqueio.
-    expect(deniedSofia.statusCode).not.toBe(403);
+    expect(deniedSofia.statusCode, deniedSofia.body).toBe(200);
+    expect(withTenantScope).toHaveBeenCalled();
+    // Negado não grava: o incidente recusado não aparece para o dono.
+    expect(incidentsAfter.statusCode).toBe(200);
+    expect(incidentsAfter.json().data).toEqual([]);
   });
 
   it('opens, lists, resolves and keeps the canonical envelope', async () => {

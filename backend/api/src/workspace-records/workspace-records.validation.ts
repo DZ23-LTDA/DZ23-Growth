@@ -21,6 +21,11 @@ export function parseWorkspaceRecordResource(value: string): WorkspaceRecordReso
 
 export function resolveWorkspaceRecordScope(membershipContext: MembershipContext | undefined, requestedCompanyId?: string): WorkspaceRecordScope {
   if (!membershipContext) throw new WorkspaceRecordValidationError('WORKSPACE_RECORD_MEMBERSHIP_REQUIRED', 'Workspace membership context is required.', 401);
+  // F1-C3 (risco 1): o escopo de dados é a empresa ATIVA da sessão. Outra empresa, mesmo do mesmo
+  // inquilino e com vínculo, só pela troca de sessão (POST /api/auth/session/company, F1-E1).
+  if (membershipContext.companyId && requestedCompanyId !== undefined && requestedCompanyId !== membershipContext.companyId) {
+    throw new WorkspaceRecordValidationError('WORKSPACE_RECORD_COMPANY_DENIED', 'Esta empresa não é a da sua sessão. Troque de empresa para ver os dados dela.', 403);
+  }
   const companyId = requestedCompanyId ?? membershipContext.companyId ?? membershipContext.allowedCompanyIds[0];
   if (!companyId) throw new WorkspaceRecordValidationError('WORKSPACE_RECORD_COMPANY_REQUIRED', 'Workspace company context is required.');
   if (!membershipContext.allowedCompanyIds.includes(companyId)) throw new WorkspaceRecordValidationError('WORKSPACE_RECORD_COMPANY_DENIED', 'Workspace company is not available for this user.', 403);

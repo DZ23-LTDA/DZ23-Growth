@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { companies, companyMemberships, tenantMemberships } from '../../membership/index.js';
 import { billingOnboardingRequests, workspaces } from './provisioning.schema.js';
+import { assignMemberPresetProfile, provisionCompanyAccessPresets } from '../../access-control/access.repository.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { DatabaseClient } from '../../database/connection/client.js';
@@ -64,16 +65,21 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
 
   async createCompany(input: { tenantId: string; slug: string; name: string }): Promise<ProvisioningRecordRef> {
     const companyId = crypto.randomUUID();
-    const [row] = await this.withTenantScope(input.tenantId, companyId, async (client) => client
-      .insert(companies)
-      .values({
-        id: companyId,
-        tenantId: input.tenantId,
-        slug: input.slug,
-        name: input.name,
-        status: 'active',
-      })
-      .returning());
+    // F1-C3: a empresa nasce com os 8 perfis prontos, na mesma transação e no mesmo escopo.
+    const [row] = await this.withTenantScope(input.tenantId, companyId, async (client) => {
+      const inserted = await client
+        .insert(companies)
+        .values({
+          id: companyId,
+          tenantId: input.tenantId,
+          slug: input.slug,
+          name: input.name,
+          status: 'active',
+        })
+        .returning();
+      await provisionCompanyAccessPresets(client, { tenantId: input.tenantId, companyId });
+      return inserted;
+    });
     return companyRef(required(row, 'COMPANY_CREATE_FAILED'));
   }
 
@@ -162,6 +168,7 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
           eq(companyMemberships.companyId, input.companyId),
           eq(companyMemberships.userId, input.userId),
         ));
+        await assignMemberPresetProfile(client, { ...input, tenantRole: input.role, companyRole: input.role });
         return;
       }
       await client.insert(companyMemberships).values({
@@ -172,6 +179,8 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
         role: input.role,
         status: 'active',
       });
+      // F1-C3: o vínculo novo aponta para o perfil pronto do papel.
+      await assignMemberPresetProfile(client, { ...input, tenantRole: input.role, companyRole: input.role });
     });
   }
 

@@ -1,0 +1,118 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { BRANCH_PROFILES } from "./branch-profiles";
+import { MODULE_REGISTRY, menuEntries } from "./registry";
+import {
+  NEW_RECORD_IDS,
+  NEW_RECORD_TYPES,
+  RESERVED_SHORTCUTS,
+  availableNewRecordTypes,
+  newRecordHref,
+  newRecordTypeByKey,
+} from "./shortcuts";
+import { isAvailable } from "./types";
+
+const OPEN_EVENT = "dz23:new-record-open";
+
+describe("NEW_RECORD_TYPES (F1-G3)", () => {
+  it("tem um tipo por id, na ordem de NEW_RECORD_IDS", () => {
+    expect(NEW_RECORD_TYPES.map((type) => type.id)).toEqual([...NEW_RECORD_IDS]);
+  });
+
+  it("todo atalho é N + uma letra minúscula, sem repetição", () => {
+    const seconds = NEW_RECORD_TYPES.map((type) => {
+      expect(type.keys[0]).toBe("n");
+      expect(type.keys[1]).toMatch(/^[a-z]$/u);
+      return type.keys[1];
+    });
+    expect(new Set(seconds).size).toBe(seconds.length);
+  });
+
+  it("segue a tabela do plano", () => {
+    const table = Object.fromEntries(NEW_RECORD_TYPES.map((type) => [type.id, type.keys.join(" ")]));
+    expect(table).toEqual({
+      cliente: "n c", fornecedor: "n f", produto: "n p", servico: "n s", tarefa: "n a", compromisso: "n e",
+      oportunidade: "n l", receita: "n r", despesa: "n d", compra: "n m", contrato: "n k", venda: "n v",
+      orcamento: "n o", transferencia: "n t", nota: "n n",
+    });
+  });
+
+  it("nenhum atalho usa combinação reservada do navegador nem Alt / Ctrl+Alt (AltGr no ABNT2)", () => {
+    expect(RESERVED_SHORTCUTS).toEqual(["ctrl+t", "ctrl+w", "ctrl+n", "ctrl+l", "alt+d", "alt+f", "alt+e"]);
+    for (const type of NEW_RECORD_TYPES) {
+      const combo = type.keys.join("+");
+      expect(RESERVED_SHORTCUTS).not.toContain(combo);
+      expect(combo).not.toMatch(/ctrl|alt|meta|shift/u);
+    }
+  });
+
+  it("todo tipo disponível na F1 abre um formulário existente: tela do registro com ?novo=1", () => {
+    const visible = new Map(menuEntries().map((entry) => [entry.id, entry]));
+    const available = NEW_RECORD_TYPES.filter((type) => isAvailable(type.availableFrom));
+    expect(available.map((type) => type.id)).toEqual([
+      "cliente", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa", "compra", "contrato",
+    ]);
+    for (const type of available) {
+      const entry = visible.get(type.moduleId);
+      expect(entry, type.id).toBeDefined();
+      const href = newRecordHref(type.id);
+      expect(href.startsWith(`${entry!.path}?`), href).toBe(true);
+      expect(new URL(href, "http://x").searchParams.get("novo")).toBe("1");
+    }
+  });
+
+  it("variantes do mesmo formulário: serviço, receita e despesa dizem qual abrir", () => {
+    expect(newRecordHref("produto")).toBe("/dashboard/produtos?novo=1");
+    expect(newRecordHref("servico")).toBe("/dashboard/produtos?novo=1&tipo=servico");
+    expect(newRecordHref("receita")).toBe("/dashboard/financeiro?novo=1&tipo=receber");
+    expect(newRecordHref("despesa")).toBe("/dashboard/financeiro?novo=1&tipo=pagar");
+  });
+
+  it("venda, orçamento, transferência, nota e fornecedor ainda não aparecem (sem formulário nesta fase)", () => {
+    for (const id of ["venda", "orcamento", "transferencia", "nota", "fornecedor"] as const) {
+      const type = NEW_RECORD_TYPES.find((item) => item.id === id)!;
+      expect(isAvailable(type.availableFrom), id).toBe(false);
+    }
+    const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true).map((type) => type.id);
+    expect(listed).not.toContain("venda");
+    expect(listed).not.toContain("nota");
+    expect(listed).not.toContain("fornecedor");
+  });
+
+  it("todo tipo pede a ação create de um recurso que existe", () => {
+    for (const type of NEW_RECORD_TYPES) {
+      expect(type.access.action).toBe("create");
+      expect(MODULE_REGISTRY.some((entry) => entry.id === type.moduleId), type.id).toBe(true);
+    }
+    expect(NEW_RECORD_TYPES.find((type) => type.id === "produto")!.access.resource).toBe("products");
+    expect(NEW_RECORD_TYPES.find((type) => type.id === "despesa")!.access.resource).toBe("finance_payables");
+  });
+
+  it("availableNewRecordTypes segue a ordem do ramo e tira o que a pessoa não pode criar", () => {
+    const servicos = availableNewRecordTypes(BRANCH_PROFILES.servicos.newRecordOrder, () => true).map((type) => type.id);
+    expect(servicos.slice(0, 3)).toEqual(["compromisso", "cliente", "servico"]);
+
+    const semProduto = availableNewRecordTypes(
+      BRANCH_PROFILES.nao_definido.newRecordOrder,
+      (resource, action) => !(resource === "products" && action === "create"),
+    ).map((type) => type.id);
+    expect(semProduto).not.toContain("produto");
+    expect(semProduto).not.toContain("servico");
+    expect(semProduto).toContain("cliente");
+  });
+
+  it("newRecordTypeByKey acha o tipo pela segunda letra", () => {
+    expect(newRecordTypeByKey("c")?.id).toBe("cliente");
+    expect(newRecordTypeByKey("C")?.id).toBe("cliente");
+    expect(newRecordTypeByKey("z")).toBeUndefined();
+  });
+
+  it("open() pede a abertura do formulário pelo evento único", () => {
+    const listener = vi.fn();
+    document.addEventListener(OPEN_EVENT, listener);
+    NEW_RECORD_TYPES.find((type) => type.id === "tarefa")!.open();
+    document.removeEventListener(OPEN_EVENT, listener);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect((listener.mock.calls[0]![0] as CustomEvent).detail).toEqual({ id: "tarefa" });
+  });
+});

@@ -5,6 +5,8 @@
 @source "./components/billing/BillingCycleToggle.tsx";
 @source "./components/common/AppErrorBoundary.tsx";
 @source "./components/marketing/SofiaSalesAssistant.tsx";
+@source "./components/marketing/PricingSection.tsx";
+@source "./components/marketing/PublicSkipLink.tsx";
 
 @source "./components/sofia/SofiaMascot.tsx";
 @source "./app/MarketingRoot.tsx";

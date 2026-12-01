@@ -114,4 +114,14 @@ describe('Qwen c — prompt comercial da Sofia lê preço da matriz e segue a D1
     expect(MARKETING_SOFIA_PROMPT).toMatch(/todas as funções/u);
     expect(read('api/src/plugins/public-sofia.ts')).not.toMatch(/R\$ 79,90|R\$ 407,49|R\$ 671,16/u);
   });
+
+  it('DEC-67: fala os nomes exibidos (Essencial…Performance) e a faixa de faturamento só como recomendação', () => {
+    expect(MARKETING_SOFIA_PROMPT).toMatch(/o Essencial custa/u);
+    expect(MARKETING_SOFIA_PROMPT).toMatch(/Performance tem suporte prioritário/u);
+    expect(MARKETING_SOFIA_PROMPT).not.toMatch(/\b(Starter|Professional|Business|Enterprise)\b/u);
+    for (const nome of ['Essencial', 'Controle', 'Avançado', 'Performance']) expect(MARKETING_SOFIA_PROMPT).toContain(nome);
+    expect(MARKETING_SOFIA_PROMPT).toContain('até R$ 81 mil/ano');
+    expect(MARKETING_SOFIA_PROMPT).toContain('acima de R$ 1,5 mi/ano');
+    expect(MARKETING_SOFIA_PROMPT).toMatch(/faturamento[^.]*recomenda[^.]*não limita|não bloqueia/u);
+  });
 });

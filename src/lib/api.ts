@@ -11,8 +11,9 @@
  *   - Controlled retry ONLY for safe/idempotent methods on transient errors
  *   - Never retries POST/PUT/PATCH/DELETE unless caller opts in via
  *     `idempotencyKey` (also injected as `Idempotency-Key` header)
- *   - Global 401 -> SessionExpiredState / 403 -> ForbiddenState /
- *     5xx -> ServerErrorState via events (see errorEvents.ts)
+ *   - Global 401 -> SessionExpiredState / 5xx -> ServerErrorState via events
+ *     (see errorEvents.ts); 403 on reads is left to each screen, 403 on writes
+ *     becomes a toast
  *
  * Services import `api` / `apiRequest` from this file. UI never imports
  * this module directly.
@@ -376,7 +377,7 @@ export async function apiRequest<T = unknown>(
         attempt += 1;
         continue;
       }
-      handleGlobalError(apiErr, options);
+      handleGlobalError(apiErr, options, method);
       throw apiErr;
     }
 
@@ -408,15 +409,15 @@ export async function apiRequest<T = unknown>(
     // ---- Terminal HTTP error -------------------------------------------
     const errorBody = await parseBody(res).catch(() => undefined);
     const apiErr = new ApiError(normalizeServerError(res, errorBody, requestId));
-    handleGlobalError(apiErr, options);
+    handleGlobalError(apiErr, options, method);
     throw apiErr;
   }
 }
 
-function handleGlobalError(err: ApiError, opts: RequestOptions): void {
+function handleGlobalError(err: ApiError, opts: RequestOptions, method: HttpMethod): void {
   if (opts.skipGlobalErrorHandler) return;
   if (err.code === "unauthorized") notifyUnauthorized();
-  emitGlobalError(err);
+  emitGlobalError(err, { method });
 }
 
 // ---------------------------------------------------------------------------

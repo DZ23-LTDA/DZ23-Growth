@@ -19,6 +19,7 @@ import {
   UsersService,
 } from '../api/src/users/index.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type {
   AuthProvider,
@@ -168,6 +169,7 @@ async function loginUseCase(credentials: CredentialsService, passwordVerifier = 
   }));
 
   return new AuthenticateUserUseCase({
+    secondFactor: noSecondFactor,
     users,
     membership,
     attempts: new InMemoryAuthAttemptRepository(),

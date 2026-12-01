@@ -4,7 +4,7 @@ import { selectLicenseSubscription } from '../licenses/subscription-selection.js
 
 import { createBillingPlanFeatures } from '../plans/billing-plan.catalog.js';
 import { markerReplaces } from '../subscription-marker.js';
-import { PLAN_LIMITS } from '../../../../shared/src/plan-matrix.js';
+import { PLAN_DISPLAY_NAMES, PLAN_LIMITS } from '../../../../shared/src/plan-matrix.js';
 
 import type {
   BillingCustomer,
@@ -456,10 +456,10 @@ function defaultPlans(): BillingPlan[] {
   const createdAt = nowIso();
   // Os limites vêm da matriz comercial (D18); antes eram escritos à mão aqui.
   return [
-    plan('starter', 'Starter', createdAt, { ...PLAN_LIMITS.starter }),
-    plan('professional', 'Professional', createdAt, { ...PLAN_LIMITS.professional }),
-    plan('business', 'Business', createdAt, { ...PLAN_LIMITS.business }),
-    plan('enterprise', 'Enterprise', createdAt, { ...PLAN_LIMITS.enterprise }),
+    plan('starter', PLAN_DISPLAY_NAMES.starter, createdAt, { ...PLAN_LIMITS.starter }),
+    plan('professional', PLAN_DISPLAY_NAMES.professional, createdAt, { ...PLAN_LIMITS.professional }),
+    plan('business', PLAN_DISPLAY_NAMES.business, createdAt, { ...PLAN_LIMITS.business }),
+    plan('enterprise', PLAN_DISPLAY_NAMES.enterprise, createdAt, { ...PLAN_LIMITS.enterprise }),
   ];
 }
 

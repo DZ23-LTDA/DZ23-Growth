@@ -1,0 +1,167 @@
+/**
+ * Armazenamento de rascunhos de formulário (F1-H1).
+ *
+ * - Chave: `dz23:draft:<tenantId>:<companyId>:<userId>:<formKey>`. O escopo faz parte da chave,
+ *   então um rascunho criado na empresa A nunca é lido na empresa B (risco 1 do plano).
+ * - Vale 7 dias; vencido é apagado na leitura.
+ * - Campos da lista `NEVER_SAVED_FIELD_PATTERNS` (senha, token, cartão, segredo, certificado...)
+ *   nunca chegam ao storage, em qualquer nível do objeto.
+ * - `clearDrafts()` é a função pública para a troca de empresa e o logout limparem rascunhos.
+ */
+
+export interface DraftScope {
+  tenantId: string;
+  companyId: string;
+  userId: string;
+}
+
+export interface StoredDraft<T = unknown> {
+  version: 1;
+  savedAt: number;
+  values: T;
+}
+
+export const DRAFT_KEY_PREFIX = "dz23:draft:";
+export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Nomes de campo que nunca são salvos em rascunho. Vale para o nome do campo em qualquer nível
+ * (objetos aninhados e listas). Prefere excluir demais a vazar: um campo parecido com cartão
+ * também fica de fora.
+ */
+export const NEVER_SAVED_FIELD_PATTERNS: readonly RegExp[] = [
+  /senha/i,
+  /pass(word|wd)?$/i,
+  /password/i,
+  /token/i,
+  /segredo/i,
+  /secret/i,
+  /certificad/i,
+  /certificate/i,
+  /cart[aã]o/i,
+  /card/i,
+  /cvv/i,
+  /cvc/i,
+  /c[oó]digo_?de_?seguran[cç]a/i,
+  /codigoSeguranca/i,
+  /security_?code/i,
+  /^pin$/i,
+  /api_?key/i,
+  /chave_?(privada|secreta|api)/i,
+  /private_?key/i,
+  /^otp$/i,
+  /totp/i,
+  /recovery_?code/i,
+];
+
+export function isNeverSavedField(name: string): boolean {
+  return NEVER_SAVED_FIELD_PATTERNS.some((pattern) => pattern.test(name));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** Copia `values` sem os campos proibidos e sem os `extra` declarados pelo formulário. */
+export function stripNeverSavedFields<T>(values: T, extra: readonly string[] = []): T {
+  const extraSet = new Set(extra);
+  const walk = (value: unknown, topLevel: boolean): unknown => {
+    if (Array.isArray(value)) return value.map((item) => walk(item, false));
+    if (!isPlainObject(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (isNeverSavedField(key)) continue;
+      if (topLevel && extraSet.has(key)) continue;
+      out[key] = walk(item, false);
+    }
+    return out;
+  };
+  return walk(values, true) as T;
+}
+
+function storage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildDraftKey(scope: DraftScope, formKey: string): string {
+  const part = (value: string) => encodeURIComponent(value);
+  return `${DRAFT_KEY_PREFIX}${part(scope.tenantId)}:${part(scope.companyId)}:${part(scope.userId)}:${formKey}`;
+}
+
+export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = []): void {
+  const store = storage();
+  if (!store) return;
+  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), values: stripNeverSavedFields(values, sensitiveFields) };
+  try {
+    store.setItem(buildDraftKey(scope, formKey), JSON.stringify(payload));
+  } catch {
+    // Storage cheio ou bloqueado: o rascunho é conveniência, o formulário segue funcionando.
+  }
+}
+
+export function loadDraft<T = unknown>(scope: DraftScope, formKey: string): StoredDraft<T> | null {
+  const store = storage();
+  if (!store) return null;
+  const key = buildDraftKey(scope, formKey);
+  let raw: string | null;
+  try {
+    raw = store.getItem(key);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredDraft<T>>;
+    if (parsed.version !== 1 || typeof parsed.savedAt !== "number" || !isPlainObject(parsed.values)) {
+      store.removeItem(key);
+      return null;
+    }
+    if (Date.now() - parsed.savedAt > DRAFT_TTL_MS) {
+      store.removeItem(key);
+      return null;
+    }
+    return parsed as StoredDraft<T>;
+  } catch {
+    store.removeItem(key);
+    return null;
+  }
+}
+
+export function removeDraft(scope: DraftScope, formKey: string): void {
+  try {
+    storage()?.removeItem(buildDraftKey(scope, formKey));
+  } catch {
+    // ignorado: nada a remover
+  }
+}
+
+/**
+ * Apaga rascunhos. Sem filtro, apaga todos (logout). Com filtro, só os que batem com cada campo
+ * informado (ex.: `{ companyId }` da empresa que está sendo deixada). Devolve quantos apagou.
+ * Também avisa os formulários montados (evento `dz23:drafts-cleared`) para voltarem ao estado inicial.
+ */
+export function clearDrafts(filter: Partial<DraftScope> = {}): number {
+  const store = storage();
+  if (!store) return 0;
+  const enc = (value: string | undefined) => (value === undefined ? undefined : encodeURIComponent(value));
+  const wanted = [enc(filter.tenantId), enc(filter.companyId), enc(filter.userId)];
+  const toRemove: string[] = [];
+  for (let index = 0; index < store.length; index += 1) {
+    const key = store.key(index);
+    if (!key?.startsWith(DRAFT_KEY_PREFIX)) continue;
+    const parts = key.slice(DRAFT_KEY_PREFIX.length).split(":");
+    const matches = wanted.every((value, position) => value === undefined || parts[position] === value);
+    if (matches) toRemove.push(key);
+  }
+  for (const key of toRemove) store.removeItem(key);
+  if (toRemove.length > 0 && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DRAFTS_CLEARED_EVENT, { detail: filter }));
+  }
+  return toRemove.length;
+}
+
+export const DRAFTS_CLEARED_EVENT = "dz23:drafts-cleared";

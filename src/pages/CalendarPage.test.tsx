@@ -21,7 +21,13 @@ vi.mock("@/services/hooks/useContacts", () => ({ useContacts: () => ({ data: [{ 
 vi.mock("@/services/hooks/useProducts", () => ({ useProducts: () => ({ data: [] }) }));
 vi.mock("@/services/hooks/usePipeline", () => ({ useDeals: () => ({ data: [{ id: "new", deals: [] }] }), useCreateDeal: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/services/hooks/useHolidays", () => ({ useHolidays: () => ({ data: [] }) }));
-vi.mock("@/services/hooks", () => ({ useCalendarHooks: {}, useCreateTask: () => ({ mutate: vi.fn() }) }));
+// F1-B7: o botão "Novo agendamento" só aparece para quem pode criar na agenda.
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess() };
+});
+// F1-B7: a lista da agenda (a mesma consulta do useEntityCrud) decide o estado da tela.
+vi.mock("@/services/hooks", () => ({ useCalendarHooks: { useList: () => ({ data: calendarItems, isSuccess: true }) }, useCreateTask: () => ({ mutate: vi.fn() }) }));
 
 import { toLocalDateTimeInput } from "@/lib/date-fields";
 import { CalendarPage } from "./CalendarPage";

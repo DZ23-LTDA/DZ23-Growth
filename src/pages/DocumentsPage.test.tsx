@@ -8,6 +8,11 @@ import { TenantContext } from "@/contexts/tenant-context";
 import { DocumentsPage } from "./DocumentsPage";
 import type { Tenant } from "@/types/tenant";
 
+// F1-B7: enviar documento só aparece para quem pode criar documentos.
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess() };
+});
 vi.mock("@/lib/api", () => ({
   api: {
     get: vi.fn().mockResolvedValue({

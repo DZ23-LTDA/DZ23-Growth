@@ -10,6 +10,7 @@
  */
 
 import { z } from "zod";
+import { ACCESS_ACTIONS, ACCESS_RESOURCES } from "../../../backend/shared/src/access-control";
 import { logWarn } from "@/lib/logger";
 
 // ---------------------------------------------------------------------------
@@ -59,6 +60,8 @@ export const CompanySchema = z.object({
     logoUrl: z.string().url().optional(),
   }),
   createdAt: IsoDateSchema.nullable(),
+  /** F1-E2: ramo da empresa vindo do `/me` (null enquanto não definido). */
+  businessBranch: z.string().nullable().optional(),
 });
 export type CompanyContract = z.infer<typeof CompanySchema>;
 
@@ -88,6 +91,27 @@ export const TenantSchema = z.object({
 export type TenantContract = z.infer<typeof TenantSchema>;
 
 // ---------------------------------------------------------------------------
+// Acesso efetivo (F1-C5) — o resultado que o servidor calcula; nunca uma matriz
+// ---------------------------------------------------------------------------
+
+const AccessScopeListSchema = z.union([z.literal("all"), z.array(z.string().min(1))]);
+
+export const EffectiveAccessSchema = z.object({
+  profileId: z.string().min(1),
+  profileName: z.string().min(1),
+  isOwner: z.boolean(),
+  grants: z.array(z.object({
+    resource: z.enum(ACCESS_RESOURCES),
+    actions: z.array(z.enum(ACCESS_ACTIONS)),
+    ownOnly: z.boolean(),
+  })),
+  scopes: z.object({
+    bankAccountIds: AccessScopeListSchema,
+    costCenterIds: AccessScopeListSchema,
+  }),
+});
+
+// ---------------------------------------------------------------------------
 // `me` payload — used by useMe() to hydrate the authStore
 // ---------------------------------------------------------------------------
 
@@ -98,6 +122,10 @@ export const MePayloadSchema = z.object({
   memberships: z.array(MembershipSchema).default([]),
   permissions: z.array(PermissionSchema).default([]),
   effectiveRole: AppRoleSchema.nullable().optional(),
+  /** F1-C5: acesso efetivo na empresa da sessão; null quando o servidor não conseguiu ler. */
+  access: EffectiveAccessSchema.nullable().default(null),
+  /** Empresa a que `access` pertence. */
+  accessCompanyId: z.string().nullable().default(null),
   accessToken: z.string().nullable().optional(),
   refreshToken: z.string().nullable().optional(),
   expiresAt: z.string().nullable().optional(),

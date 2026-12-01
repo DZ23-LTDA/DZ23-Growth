@@ -1,3 +1,4 @@
+export * from './company-switch.js';
 export * from './in-memory-session.repository.js';
 export * from './session.database-client.js';
 export * from './session.factory.js';

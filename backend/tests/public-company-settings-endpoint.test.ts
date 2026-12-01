@@ -10,13 +10,13 @@ const issuer = 'dz23-auth-test';
 const audience = 'dz23-api-test';
 const now = Math.floor(Date.now() / 1000);
 
-async function token(payload: Partial<JwtClaimsPayload> = {}, subject = 'platform_owner-1'): Promise<string> {
+async function token(payload: Partial<JwtClaimsPayload> = {}, subject = 'manager-1'): Promise<string> {
   return new SignJWT({
     tenantId: 'tenant_1',
-    role: 'platform_owner',
-    allowedRoles: ['platform_owner'],
+    // F1-FIX14: gravar dados da empresa exige settings.edit; o gerente tem o perfil de administrador.
+    role: 'manager',
+    allowedRoles: ['manager'],
     allowedCompanyIds: [{ companyId: 'company-1', tenantId: 'tenant_1' }],
-    isPlatformActor: true,
     ...payload,
   })
     .setProtectedHeader({ alg: 'HS256' })
@@ -58,7 +58,7 @@ describe('Public company settings endpoint', () => {
       url: '/api/companies/company-1/settings',
       headers: { authorization: `Bearer ${signed}` },
       payload: {
-        cnpj: '12.345.678/0001-90',
+        cnpj: '11.222.333/0001-81',
         legalName: 'DZ23 Tecnologia Ltda',
         tradeName: 'DZ23',
         stateRegistration: '123456789',
@@ -94,7 +94,7 @@ describe('Public company settings endpoint', () => {
     expect(read.statusCode).toBe(200);
     expect(read.json()).toMatchObject({
       data: {
-        cnpj: '12.345.678/0001-90',
+        cnpj: '11.222.333/0001-81',
         legalName: 'DZ23 Tecnologia Ltda',
         tradeName: 'DZ23',
         taxRegime: 'simples_nacional',

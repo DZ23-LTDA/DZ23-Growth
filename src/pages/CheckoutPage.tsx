@@ -14,7 +14,8 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
 import { getCheckoutRepository } from "@/services/billing/CheckoutRepository";
 import { BillingApiClient, type BillingPlanDto } from "@/services/billing/billing-api-client";
-import { normalizeBillingCycle, TRIAL_DAYS } from "@matrix";
+import { normalizeBillingCycle, PLAN_DISPLAY_NAMES, TRIAL_DAYS } from "@matrix";
+import { formatBrlCents, monthlyEquivalentCents } from "@/pages/landing-pricing";
 import type { BillingCycle, SubscriptionPlanId } from "@/types/subscription";
 import type { CheckoutStatus } from "@/types/checkout";
 
@@ -62,6 +63,25 @@ function cyclePrice(backendPlan: BillingPlanDto | undefined, cycle: BillingCycle
   return cents !== undefined
     ? (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
     : "preço indisponível no momento";
+}
+
+/**
+ * DEC-67: no semestral e no anual, o equivalente mensal e (no anual) a economia
+ * sobre 12 mensalidades — sempre sobre os valores que a API publicou (A01).
+ */
+function CycleEquivalent({ backendPlan, cycle }: { backendPlan: BillingPlanDto | undefined; cycle: BillingCycle }) {
+  if (cycle === "monthly") return null;
+  const total = publishedCents(backendPlan, cycle);
+  if (total === undefined) return null;
+  const monthly = publishedCents(backendPlan, "monthly");
+  const annualSavings = cycle === "yearly" && monthly !== undefined ? monthly * 12 - total : 0;
+  const equivalent = (monthlyEquivalentCents(total, cycle) / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  return (
+    <p className="mt-1 text-center text-sm text-muted-foreground">
+      {`equivale a ${equivalent}/mês`}
+      {annualSavings > 0 ? ` · economia de ${formatBrlCents(annualSavings)} por ano` : null}
+    </p>
+  );
 }
 
 export function CheckoutPage() {
@@ -207,6 +227,7 @@ export function CheckoutPage() {
             <p className="mt-2 text-center text-sm text-muted-foreground">
               {plan.name} - {cyclePrice(backendPlan, cycle)} por ciclo {cycleLabel(cycle)}
             </p>
+            <CycleEquivalent backendPlan={backendPlan} cycle={cycle} />
             <div className="mt-8 rounded-lg border border-border bg-card p-5">
               <p className="font-medium">Empresa selecionada</p>
               <p className="mt-1 text-sm text-muted-foreground">{tenant.company.name || "Empresa atual"}</p>
@@ -236,6 +257,7 @@ export function CheckoutPage() {
           <p className="mt-2 text-center text-sm text-muted-foreground">
             {`Sem cartão para começar. Depois do teste, o plano custa ${cyclePrice(backendPlan, cycle)} por ciclo ${cycleLabel(cycle)}, se você decidir assinar.`}
           </p>
+          <CycleEquivalent backendPlan={backendPlan} cycle={cycle} />
           <form
             noValidate
             className="mt-8 space-y-4"
@@ -389,18 +411,18 @@ export function CheckoutPage() {
         <>
           <AlertTriangle className="h-10 w-10 text-amber-500" />
           <h1 className="mt-6 text-2xl font-bold">
-            {planId === "enterprise" ? "Vamos preparar seu plano Enterprise" : "Plano indisponível"}
+            {planId === "enterprise" ? `Vamos preparar seu plano ${PLAN_DISPLAY_NAMES.enterprise}` : "Plano indisponível"}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {planId === "enterprise"
-              ? "O Enterprise exige dimensionamento de usuários, integrações, implantação e SLA antes da contratação."
+              ? `O ${PLAN_DISPLAY_NAMES.enterprise} exige dimensionamento de usuários, integrações, implantação e SLA antes da contratação.`
               : "Este plano ainda não está disponível para ativação automática."}
           </p>
           {planId === "enterprise" ? (
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <Button asChild>
                 <a
-                  href={buildWhatsappLink("Olá, quero uma demonstração e uma proposta do plano Enterprise do DZ23.")}
+                  href={buildWhatsappLink(`Olá, quero uma demonstração e uma proposta do plano ${PLAN_DISPLAY_NAMES.enterprise} do DZ23.`)}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -408,7 +430,7 @@ export function CheckoutPage() {
                 </a>
               </Button>
               <Button asChild variant="outline">
-                <a href={buildMailtoGeneral("Proposta Enterprise DZ23")}>Solicitar por e-mail</a>
+                <a href={buildMailtoGeneral(`Proposta ${PLAN_DISPLAY_NAMES.enterprise} DZ23`)}>Solicitar por e-mail</a>
               </Button>
               <Button asChild variant="ghost">
                 <Link to="/#precos">Comparar planos</Link>

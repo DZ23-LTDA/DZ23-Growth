@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Check, Mail, MessageCircle, Plus, Trash2, XCircle, TrendingUp, TrendingDown, Wallet, AlertTriangle, Search, Eye } from "lucide-react";
 import { toast } from "sonner";
-import { SectionHeader } from "@/components/common/SectionHeader";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { useAccess } from "@/features/access/useAccess";
 import { EmptyState } from "@/components/common/EmptyState";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Button } from "@/components/ui/button";
@@ -21,6 +23,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -40,9 +43,12 @@ import {
   useSendCharge,
 } from "@/services/hooks/useFinance";
 import type { Invoice, InvoiceDirection, InvoiceStatus } from "@/services/finance.service";
-import { useFinanceMeta } from "@/services/finance.service";
+import { useFinanceMeta, withCostCenterId } from "@/services/finance.service";
 import { InvoiceDetailsDrawer } from "@/components/finance/InvoiceDetailsDrawer";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { formatFinanceDueDate } from "@/lib/date-fields";
 
 const STATUS_LABEL: Record<InvoiceStatus, string> = {
@@ -66,7 +72,11 @@ const dirOf = (i: Invoice): InvoiceDirection => i.direction ?? "receber";
 
 export function FinancePage() {
   usePageTitle("Financeiro");
-  const { data: invoices = [], isLoading } = useFinance();
+  const financeQuery = useFinance();
+  const { data: invoices = [], isLoading } = financeQuery;
+  const { can } = useAccess();
+  const canCreateReceivable = can("finance_receivables", "create");
+  const canCreatePayable = can("finance_payables", "create");
   const createM = useCreateFinanceItem();
   const updateM = useUpdateFinanceItem();
   const removeM = useDeleteFinanceItem();
@@ -76,6 +86,7 @@ export function FinancePage() {
   const {
     categories,
     costCenters,
+    costCenterEntries,
     catalogStatus,
     addCategory,
     removeCategory,
@@ -94,6 +105,16 @@ export function FinancePage() {
   const [creating, setCreating] = useState<InvoiceDirection | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Invoice | null>(null);
+
+  // F1-G3: a paleta abre o lançamento achado (`?registro=`); o menu "Novo" pede Nova receita
+  // (`?novo=1&tipo=receber`) ou Nova despesa (`?novo=1&tipo=pagar`).
+  useRecordFromUrl({
+    records: invoices,
+    ready: !isLoading,
+    onOpen: setDetail,
+    onCreate: (variant) => { setEditing(null); setCreating(variant === "pagar" ? "pagar" : "receber"); },
+    createResource: (variant) => (variant === "pagar" ? "finance_payables" : "finance_receivables"),
+  });
 
   const applyFilters = (list: Invoice[], direction?: InvoiceDirection) => {
     const q = search.trim().toLowerCase();
@@ -167,22 +188,40 @@ export function FinancePage() {
 
   return (
     <div className="space-y-6">
-      <SectionHeader
-        eyebrow="Financeiro"
+      <PageHeader
         title="Financeiro"
         description="Contas a receber, a pagar, fluxo de caixa e integração com CRM, contratos e tarefas."
-        action={
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setCreating("pagar")}>
-              <Plus className="h-4 w-4" /> Conta a pagar
-            </Button>
-            <Button onClick={() => setCreating("receber")}>
-              <Plus className="h-4 w-4" /> Conta a receber
-            </Button>
-          </div>
-        }
+        actions={canCreatePayable || canCreateReceivable ? (
+          <>
+            {canCreatePayable ? (
+              <Button variant="outline" onClick={() => setCreating("pagar")}>
+                <Plus className="h-4 w-4" /> Conta a pagar
+              </Button>
+            ) : null}
+            {canCreateReceivable ? (
+              <Button onClick={() => setCreating("receber")}>
+                <Plus className="h-4 w-4" /> Conta a receber
+              </Button>
+            ) : null}
+          </>
+        ) : undefined}
       />
 
+      <ScreenBody
+        query={financeQuery}
+        loadingTitle="Carregando lançamentos…"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        keepContentWhenEmpty
+        empty={{
+          title: "Nenhum lançamento ainda",
+          description: "Lance a primeira conta a receber ou a pagar para ver o fluxo de caixa.",
+          action: canCreateReceivable
+            ? { label: "Lançar conta a receber", onClick: () => setCreating("receber") }
+            : canCreatePayable
+              ? { label: "Lançar conta a pagar", onClick: () => setCreating("pagar") }
+              : undefined,
+        }}
+      >
       <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
         <TabsList className="grid w-full grid-cols-5 md:w-auto">
           <TabsTrigger value="dashboard">Visão geral</TabsTrigger>
@@ -195,7 +234,7 @@ export function FinancePage() {
         {/* DASHBOARD */}
         <TabsContent value="dashboard" className="space-y-4 pt-4">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi label="Recebido" value={kpis.received} icon={<TrendingUp className="h-4 w-4 text-emerald-600" />} tone="positive" />
+            <Kpi label="Recebido" value={kpis.received} icon={<TrendingUp className="h-4 w-4 text-success" />} tone="positive" />
             <Kpi label="A receber (aberto)" value={kpis.openReceivable} icon={<Wallet className="h-4 w-4" />} />
             <Kpi label="Vencido a receber" value={kpis.overdueReceivable} icon={<AlertTriangle className="h-4 w-4 text-destructive" />} tone="negative" />
             <Kpi label="Previsto (30d)" value={kpis.forecast30} icon={<Wallet className="h-4 w-4" />} />
@@ -290,9 +329,9 @@ export function FinancePage() {
               {cashflow.map((b) => (
                 <div key={b.label} className="grid grid-cols-4 gap-3 items-center text-sm">
                   <span className="text-muted-foreground">{b.label}</span>
-                  <span className="text-emerald-600">+{brl(b.entrada)}</span>
+                  <span className="text-success">+{brl(b.entrada)}</span>
                   <span className="text-destructive">−{brl(b.saida)}</span>
-                  <span className={b.entrada - b.saida >= 0 ? "text-emerald-600" : "text-destructive"}>
+                  <span className={b.entrada - b.saida >= 0 ? "text-success" : "text-destructive"}>
                     = {brl(b.entrada - b.saida)}
                   </span>
                 </div>
@@ -334,6 +373,7 @@ export function FinancePage() {
           </div>
         </TabsContent>
       </Tabs>
+      </ScreenBody>
 
       <InvoiceDialog
         open={!!creating || !!editing}
@@ -342,7 +382,8 @@ export function FinancePage() {
         initial={editing}
         categories={categories}
         costCenters={costCenters}
-        onSubmit={(data) => {
+        onSubmit={(raw) => {
+          const data = withCostCenterId(raw, costCenterEntries);
           if (editing) {
             updateM.mutate({ id: editing.id, patch: data }, { onSuccess: () => toast.success("Lançamento atualizado") });
           } else {
@@ -371,7 +412,7 @@ function sameMonth(a: Date, b: Date) {
 }
 
 function Kpi({ label, value, icon, tone = "neutral" }: { label: string; value: number; icon: React.ReactNode; tone?: "positive" | "negative" | "neutral" }) {
-  const color = tone === "positive" ? "text-emerald-600" : tone === "negative" ? "text-destructive" : "text-foreground";
+  const color = tone === "positive" ? "text-success" : tone === "negative" ? "text-destructive" : "text-foreground";
   return (
     <Card>
       <CardContent className="p-4">
@@ -633,7 +674,7 @@ function InvoiceDialog({
   costCenters: string[];
   onSubmit: (data: Partial<Invoice>) => void;
 }) {
-  const [form, setForm] = useState({
+  const initialForm = useMemo(() => ({
     customer: initial?.customer ?? "",
     description: initial?.description ?? "",
     amount: initial?.amount ?? 0,
@@ -641,77 +682,83 @@ function InvoiceDialog({
     status: (initial?.status ?? "aberta") as InvoiceStatus,
     category: initial?.category ?? "",
     costCenter: initial?.costCenter ?? "",
+  }), [initial]);
+  // F1-G3: o formulário aberto pelo menu "Novo" (Nova receita / Nova despesa) usa o rascunho
+  // único da F1-H1: salvo por empresa e usuário, e "Descartar edições?" só com mudança real.
+  const draft = useDraftForm({
+    formKey: initial ? `financeiro:editar:${initial.id}` : `financeiro:novo:${direction}`,
+    initial: initialForm,
+    active: open,
   });
+  const { values: form, setValues: setForm } = draft;
+  const close = () => draft.requestClose(() => onOpenChange(false));
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(v) => {
-        onOpenChange(v);
-        if (v) setForm({
-          customer: initial?.customer ?? "",
-          description: initial?.description ?? "",
-          amount: initial?.amount ?? 0,
-          dueAt: initial?.dueAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
-          status: (initial?.status ?? "aberta") as InvoiceStatus,
-          category: initial?.category ?? "",
-          costCenter: initial?.costCenter ?? "",
-        });
-      }}
-    >
+    <Dialog open={open} onOpenChange={(v) => (v ? onOpenChange(true) : close())}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
             {initial ? "Editar lançamento" : direction === "pagar" ? "Nova conta a pagar" : "Nova conta a receber"}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            {direction === "pagar" ? "Registre uma conta que a empresa vai pagar." : "Registre um valor que a empresa vai receber."}
+          </DialogDescription>
         </DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <div className="space-y-3">
           <Field label={direction === "pagar" ? "Fornecedor" : "Cliente"}>
-            <Input value={form.customer} onChange={(e) => setForm({ ...form, customer: e.target.value })} />
+            {(id) => <Input id={id} value={form.customer} onChange={(e) => setForm({ ...form, customer: e.target.value })} />}
           </Field>
           <Field label="Descrição">
-            <Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            {(id) => <Input id={id} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />}
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Valor (R$)">
-              <Input type="number" min={0} step={0.01} value={form.amount} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} />
+              {(id) => <Input id={id} type="number" min={0} step={0.01} value={form.amount} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} />}
             </Field>
             <Field label="Vencimento">
-              <Input type="date" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />
+              {(id) => <Input id={id} type="date" value={form.dueAt} onChange={(e) => setForm({ ...form, dueAt: e.target.value })} />}
             </Field>
             <Field label="Categoria">
-              <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v })}>
-                <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
-                <SelectContent>
-                  {categories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {(id) => (
+                <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v })}>
+                  <SelectTrigger id={id}><SelectValue placeholder="Selecionar" /></SelectTrigger>
+                  <SelectContent>
+                    {categories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
             <Field label="Centro de custo">
-              <Select value={form.costCenter} onValueChange={(v) => setForm({ ...form, costCenter: v })}>
-                <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
-                <SelectContent>
-                  {costCenters.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              {(id) => (
+                <Select value={form.costCenter} onValueChange={(v) => setForm({ ...form, costCenter: v })}>
+                  <SelectTrigger id={id}><SelectValue placeholder="Selecionar" /></SelectTrigger>
+                  <SelectContent>
+                    {costCenters.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
           </div>
           <Field label="Status">
-            <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as InvoiceStatus })}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {(Object.keys(STATUS_LABEL) as InvoiceStatus[]).map((s) => (
-                  <SelectItem key={s} value={s}>{STATUS_LABEL[s]}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {(id) => (
+              <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as InvoiceStatus })}>
+                <SelectTrigger id={id}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(STATUS_LABEL) as InvoiceStatus[]).map((s) => (
+                    <SelectItem key={s} value={s}>{STATUS_LABEL[s]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </Field>
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancelar</Button>
+          <Button variant="ghost" onClick={close}>Cancelar</Button>
           <Button
             onClick={() => {
               if (!form.customer.trim()) return toast.error("Informe o nome");
               if (form.amount <= 0) return toast.error("Valor deve ser maior que zero");
+              draft.clearOnSave();
               onSubmit({
                 ...form,
                 direction,
@@ -725,15 +772,17 @@ function InvoiceDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+      <DraftFormGuard form={draft} />
     </Dialog>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, children }: { label: string; children: (id: string) => React.ReactNode }) {
+  const id = useId();
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      {children}
+      <Label htmlFor={id} className="text-xs text-muted-foreground">{label}</Label>
+      {children(id)}
     </div>
   );
 }

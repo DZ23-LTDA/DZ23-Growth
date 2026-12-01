@@ -13,6 +13,7 @@ vi.mock("@/lib/tenantStorage", () => ({
   },
 }));
 
+import { ApiError } from "@/lib/http/ApiError";
 import { useAuthStore } from "@/stores/authStore";
 import { useInboxStore } from "@/stores/inboxStore";
 
@@ -20,7 +21,7 @@ describe("inbox store loading", () => {
   beforeEach(() => {
     listThreads.mockReset();
     useAuthStore.setState({ sessionId: "session-1", selectedTenantId: "tenant-1", selectedCompanyId: "company-1" });
-    useInboxStore.setState({ threads: [], activeId: null, loading: false, error: null, partialError: null });
+    useInboxStore.setState({ threads: [], activeId: null, loading: false, error: null, partialError: null, forbidden: false });
   });
 
   it("coalesces an initial load and a polling load for the same company", async () => {
@@ -52,5 +53,24 @@ describe("inbox store loading", () => {
     resolveFirst?.([]);
     resolveSecond?.([]);
     await Promise.all([first, second]);
+  });
+
+  // F1-FIX15 item 5: depois de um 403, uma falha que não é 403 (rede, 500) não pode deixar a tela
+  // dizendo "sem permissão": `forbidden` volta a falso e aparece o erro de carga.
+  it("clears forbidden when a later load fails for another reason", async () => {
+    listThreads.mockRejectedValueOnce(new ApiError({ code: "forbidden", message: "Sem permissão.", httpStatus: 403 }));
+    await useInboxStore.getState().loadThreads();
+    expect(useInboxStore.getState().forbidden).toBe(true);
+
+    listThreads.mockRejectedValueOnce(new ApiError({ code: "server", message: "Falhou.", httpStatus: 500 }));
+    await useInboxStore.getState().loadThreads();
+    expect(useInboxStore.getState().forbidden).toBe(false);
+    expect(useInboxStore.getState().error).toBe("Não foi possível carregar conversas reais agora.");
+
+    listThreads.mockRejectedValueOnce(new ApiError({ code: "forbidden", message: "Sem permissão.", httpStatus: 403 }));
+    await useInboxStore.getState().loadThreads();
+    listThreads.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await useInboxStore.getState().loadThreads({ silent: true });
+    expect(useInboxStore.getState().forbidden).toBe(false);
   });
 });

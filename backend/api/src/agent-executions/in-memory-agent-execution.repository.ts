@@ -10,6 +10,7 @@ import type {
   AgentToolKillSwitch,
   AgentToolLimits,
   AgentToolOperation,
+  AgentToolOperationListQuery,
   AgentToolOperationStatus,
   AgentToolRepository,
 } from './agent-tool.types.js';
@@ -75,8 +76,13 @@ export class InMemoryAgentToolRepository implements AgentToolRepository {
     this.operations[index] = { ...operation }; this.audits.push({ ...audit });
     return true;
   }
-  async listOperations(scope: AgentExecutionScope, status?: AgentToolOperationStatus): Promise<AgentToolOperation[]> {
-    return this.operations.filter((item) => sameScope(item, scope) && (!status || item.status === status)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  async listOperations(scope: AgentExecutionScope, query: AgentToolOperationListQuery): Promise<AgentToolOperation[]> {
+    const { status, requestedBy, after, limit } = query;
+    return this.operations
+      .filter((item) => sameScope(item, scope) && (!status || item.status === status) && (!requestedBy || item.requestedBy === requestedBy))
+      .filter((item) => !after || item.createdAt.getTime() < after.createdAt.getTime() || (item.createdAt.getTime() === after.createdAt.getTime() && item.id < after.id))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .slice(0, limit);
   }
   async usageSince(scope: AgentExecutionScope, agentId: string, since: Date) {
     const tenant = this.operations.filter((item) => sameScope(item, scope) && item.createdAt >= since);

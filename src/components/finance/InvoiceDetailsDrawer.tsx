@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Link2, ListChecks, StickyNote, History, Info, FileText, Handshake, User } from "lucide-react";
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
+import { Link2, ListChecks, StickyNote, History, Info, FileText, Handshake, ScrollText, User } from "lucide-react";
+import { RecordHistory } from "@/components/ds/RecordHistory";
+import { SidePanel } from "@/components/ds/SidePanel";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,6 +19,7 @@ import { useContracts, useCreateTask, useDeals } from "@/services/hooks";
 import { useUpdateFinanceItem } from "@/services/hooks/useFinance";
 import { useFinanceMeta } from "@/services/finance.service";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
+import { useAccess } from "@/features/access/useAccess";
 
 const brl = (n: number) => n.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
@@ -38,10 +40,14 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
   const activeModules = useEffectiveModuleActiveMap();
   const updateInvoice = useUpdateFinanceItem();
   const { categories, costCenters } = useFinanceMeta();
-  const { data: clients = [] } = useContacts();
-  const { data: contractsData = [] } = useContracts({ enabled: activeModules.contracts === true });
+  // F1-FIX9: as listas de vínculo só para quem as vê. O painel fica montado na tela do Financeiro;
+  // um 403 delas (Financeiro e Contador não veem contratos nem vendas) abria o aviso global
+  // "Acesso restrito" por cima da tela.
+  const { can } = useAccess();
+  const { data: clients = [] } = useContacts({ enabled: can("customers") });
+  const { data: contractsData = [] } = useContracts({ enabled: activeModules.contracts === true && can("contracts") });
   const contracts = contractsData as Contract[];
-  const { data: dealsData = [] } = useDeals();
+  const { data: dealsData = [] } = useDeals({ enabled: can("sales") });
   const deals = dealsData as PipelineDeal[];
   const createTask = useCreateTask();
 
@@ -114,26 +120,26 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
   };
 
   return (
-    <Sheet open={!!invoice} onOpenChange={(v) => !v && onClose()}>
-      <SheetContent className="w-full sm:max-w-2xl overflow-y-auto">
-        <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
-            {invoice.description}
-            <Badge variant={invoice.direction === "pagar" ? "destructive" : "secondary"}>
-              {invoice.direction === "pagar" ? "A pagar" : "A receber"}
-            </Badge>
-          </SheetTitle>
-          <SheetDescription>
+    // F1-B7 (pendência da D4): painel lateral do design system, com a aba "Histórico" vinda da
+    // trilha de auditoria (quem alterou o quê e quando). A "Linha do tempo" continua sendo a do
+    // próprio lançamento (cobranças, vínculos, tarefas).
+    <SidePanel open={!!invoice} onOpenChange={(v) => !v && onClose()} title={invoice.description}>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <Badge variant={invoice.direction === "pagar" ? "destructive" : "secondary"}>
+            {invoice.direction === "pagar" ? "A pagar" : "A receber"}
+          </Badge>
+          <span>
             {invoice.customer} · {brl(invoice.amount)} · vence {new Date(invoice.dueAt).toLocaleDateString("pt-BR")}
-          </SheetDescription>
-        </SheetHeader>
+          </span>
+        </div>
 
         <Tabs defaultValue="details" className="mt-4">
-          <TabsList className="grid w-full grid-cols-4">
+          <TabsList className="flex h-auto w-full flex-wrap justify-start">
             <TabsTrigger value="details"><Info className="h-4 w-4" /> Detalhes</TabsTrigger>
             <TabsTrigger value="links"><Link2 className="h-4 w-4" /> Vínculos</TabsTrigger>
             <TabsTrigger value="actions"><ListChecks className="h-4 w-4" /> Ações</TabsTrigger>
-            <TabsTrigger value="timeline"><History className="h-4 w-4" /> Timeline</TabsTrigger>
+            <TabsTrigger value="timeline"><History className="h-4 w-4" /> Linha do tempo</TabsTrigger>
+            <TabsTrigger value="historico"><ScrollText className="h-4 w-4" /> Histórico</TabsTrigger>
           </TabsList>
 
           <TabsContent value="details" className="space-y-3 pt-4">
@@ -271,9 +277,12 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
               </ol>
             )}
           </TabsContent>
+
+          <TabsContent value="historico" className="pt-4">
+            <RecordHistory resource="finance" recordId={invoice.id} />
+          </TabsContent>
         </Tabs>
-      </SheetContent>
-    </Sheet>
+    </SidePanel>
   );
 }
 

@@ -3,19 +3,26 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.cwd();
-const productionUrl = cleanUrl(process.env.PWA_PRODUCTION_URL ?? "https://app.dz23.com.br");
+// Só confere o site publicado quando alguém pede explicitamente: o smoke roda
+// localmente e não pode tocar a rede de produção por padrão.
+const productionUrl = process.env.PWA_PRODUCTION_URL ? cleanUrl(process.env.PWA_PRODUCTION_URL) : null;
 const timeoutMs = Number(process.env.PWA_TIMEOUT_MS ?? 20_000);
 
 const checks = [];
 
 checks.push(validateManifestFile(join(root, "public", "manifest.webmanifest")));
 checks.push(validateIndexFile(join(root, "index.html")));
-checks.push(validateVitePwaConfig(join(root, "vite.config.ts")));
+checks.push(validateVitePwaConfig(join(root, "vite.config.ts"), join(root, "src", "pwa", "sw-cache-policy.ts")));
+checks.push(validateOfflinePage(join(root, "public", "offline.html")));
 checks.push(validatePushWorker(join(root, "public", "push-sw.js")));
-checks.push(validateDistWorker(join(root, "dist", "sw.js")));
-checks.push(await validatePublicAsset(`${productionUrl}/manifest.webmanifest`, "public manifest"));
-checks.push(await validatePublicAsset(`${productionUrl}/sw.js`, "public app service worker", { expectedNoCache: true }));
-checks.push(await validatePublicAsset(`${productionUrl}/push-sw.js`, "public push service worker"));
+checks.push(validateDistWorker(join(root, "dist", "sw.js"), join(root, "dist", "offline.html")));
+if (productionUrl) {
+  checks.push(await validatePublicAsset(`${productionUrl}/manifest.webmanifest`, "public manifest"));
+  checks.push(await validatePublicAsset(`${productionUrl}/sw.js`, "public app service worker", { expectedNoCache: true }));
+  checks.push(await validatePublicAsset(`${productionUrl}/push-sw.js`, "public push service worker"));
+} else {
+  checks.push(ok("public site", "skipped: set PWA_PRODUCTION_URL to check a published site"));
+}
 
 let failed = 0;
 for (const check of checks) {
@@ -59,8 +66,20 @@ function validateManifestFile(path) {
     }
   }
 
-  if (manifest.start_url !== "/") return fail("manifest file", "start_url must stay at /");
+  if (manifest.name !== "DZ23 — gestão da sua empresa") return fail("manifest file", "name must be the ERP name");
+  if (manifest.short_name !== "DZ23") return fail("manifest file", "short_name must be DZ23");
+  if (typeof manifest.description !== "string" || !/gest[ãa]o/iu.test(manifest.description)) {
+    return fail("manifest file", "description must describe the management (ERP) product");
+  }
+  if (/growth command center/iu.test(JSON.stringify(manifest))) {
+    return fail("manifest file", "old Growth Command Center branding is still present");
+  }
+  if (manifest.id !== "/") return fail("manifest file", "id must be /");
+  if (manifest.start_url !== "/dashboard?origem=pwa") {
+    return fail("manifest file", "start_url must be /dashboard?origem=pwa");
+  }
   if (manifest.scope !== "/") return fail("manifest file", "scope must stay at /");
+  if ("orientation" in manifest) return fail("manifest file", "orientation must not be locked (tablet in landscape)");
   if (manifest.display !== "standalone") return fail("manifest file", "display must be standalone");
   if (manifest.lang !== "pt-BR") return fail("manifest file", "lang must be pt-BR");
   if (!Array.isArray(manifest.icons) || manifest.icons.length === 0) {
@@ -90,9 +109,25 @@ function validateManifestFile(path) {
     iconChecks.push({ width, purpose: icon.purpose ?? "any" });
   }
 
-  if (!iconChecks.some((icon) => icon.width >= 512)) return fail("manifest file", "needs at least one 512px+ icon");
-  if (!iconChecks.some((icon) => icon.purpose.includes("maskable"))) {
-    return fail("manifest file", "needs at least one maskable icon");
+  const purposes = iconChecks.map((icon) => icon.purpose.trim().split(/\s+/u).join(" "));
+  if (purposes.some((purpose) => purpose.includes("maskable") && purpose !== "maskable")) {
+    return fail("manifest file", "maskable icon must be separate from the any icon");
+  }
+  const hasIcon = (width, purpose) => iconChecks.some((icon, index) => icon.width === width && purposes[index] === purpose);
+  if (!hasIcon(192, "any")) return fail("manifest file", "needs a 192px icon with purpose any");
+  if (!hasIcon(512, "any")) return fail("manifest file", "needs a 512px icon with purpose any");
+  if (!hasIcon(512, "maskable")) return fail("manifest file", "needs a separate 512px maskable icon");
+
+  const expectedShortcuts = [
+    ["Nova venda no caixa", "/dashboard/caixa"],
+    ["Contas a receber", "/dashboard/financeiro"],
+    ["Atendimento", "/dashboard/mensagens"],
+  ];
+  if (!Array.isArray(manifest.shortcuts)) return fail("manifest file", "shortcuts are required");
+  for (const [name, url] of expectedShortcuts) {
+    const shortcut = manifest.shortcuts.find((item) => item?.name === name);
+    if (!shortcut) return fail("manifest file", `missing shortcut ${name}`);
+    if (shortcut.url !== url) return fail("manifest file", `shortcut ${name} must open ${url}`);
   }
 
   return ok("manifest file");
@@ -118,24 +153,32 @@ function validateIndexFile(path) {
   return ok("index html");
 }
 
-function validateVitePwaConfig(path) {
+function validateVitePwaConfig(path, policyPath) {
   if (!existsSync(path)) return fail("vite pwa config", "vite.config.ts is missing");
+  if (!existsSync(policyPath)) return fail("vite pwa config", "src/pwa/sw-cache-policy.ts is missing");
   const config = readFileSync(path, "utf8");
+  const policy = readFileSync(policyPath, "utf8");
   const requiredSnippets = [
     'filename: "sw.js"',
     "manifest: false",
     "navigateFallback: null",
     "cleanupOutdatedCaches: true",
-    "CacheFirst",
-    "dz23-static",
+    "runtimeCaching: SW_RUNTIME_CACHING",
   ];
 
   for (const snippet of requiredSnippets) {
     if (!config.includes(snippet)) return fail("vite pwa config", `missing ${snippet}`);
   }
 
+  for (const snippet of ["CacheFirst", "dz23-static", "NetworkOnly", "precacheFallback", "/offline.html"]) {
+    if (!policy.includes(snippet)) return fail("vite pwa config", `cache policy missing ${snippet}`);
+  }
+
   if (/urlPattern:[\s\S]*\/api\//u.test(config)) {
     return fail("vite pwa config", "runtime caching must not target /api");
+  }
+  if (/StaleWhileRevalidate|NetworkFirst/u.test(`${config}\n${policy}`)) {
+    return fail("vite pwa config", "the service worker must not keep network responses (only static shell)");
   }
 
   return ok("vite pwa config");
@@ -156,9 +199,25 @@ function validatePushWorker(path) {
   return ok("push service worker");
 }
 
-function validateDistWorker(path) {
+function validateOfflinePage(path) {
+  if (!existsSync(path)) return fail("offline page", "public/offline.html is missing");
+  const html = readFileSync(path, "utf8");
+  for (const snippet of ['<html lang="pt-BR"', "Você está sem internet", "Tentar de novo"]) {
+    if (!html.includes(snippet)) return fail("offline page", `missing ${snippet}`);
+  }
+  if (/<(?:script|link|img)\b[^>]*\b(?:src|href)=["'](?:https?:)?\/\//iu.test(html)) {
+    return fail("offline page", "offline page must not load anything from the network");
+  }
+  return ok("offline page");
+}
+
+function validateDistWorker(path, offlinePath) {
   if (!existsSync(path)) return ok("dist app service worker", "not built in this workspace yet");
   const worker = readFileSync(path, "utf8");
+  if (!existsSync(offlinePath)) return fail("dist app service worker", "dist/offline.html is missing");
+  if (!worker.includes('"offline.html"') && !worker.includes('"/offline.html"')) {
+    return fail("dist app service worker", "offline.html must be precached for app navigations");
+  }
   if (worker.includes("/api/") || worker.includes("/auth/")) {
     return fail("dist app service worker", "generated service worker must not precache API/Auth routes");
   }

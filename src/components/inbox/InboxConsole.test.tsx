@@ -17,6 +17,15 @@ const state = vi.hoisted(() => ({
 }));
 
 const authState = vi.hoisted(() => ({ loading: false, isAuthenticated: true }));
+const accessState = vi.hoisted(() => ({ allowed: new Set<string>(["inbox:view", "inbox:create"]) }));
+
+vi.mock("@/features/access/useAccess", () => ({
+  useAccess: () => ({
+    can: (resource: string, action = "view") => accessState.allowed.has(`${resource}:${action}`),
+    access: null,
+    status: "ready",
+  }),
+}));
 
 vi.mock("@/stores/inboxStore", () => ({
   useInboxStore: (selector: (value: typeof state.store) => unknown) => selector(state.store),
@@ -58,6 +67,41 @@ describe("InboxConsole", () => {
     state.store.setActive.mockReset();
     authState.loading = false;
     authState.isAuthenticated = true;
+    accessState.allowed = new Set(["inbox:view", "inbox:create"]);
+  });
+
+  // F1-FIX6 item 10: o botão de criar só aparece para quem pode criar conversas (o servidor decide).
+  it("hides 'Nova conversa' when the profile cannot create in the inbox", () => {
+    accessState.allowed = new Set(["inbox:view"]);
+    render(<MemoryRouter><InboxConsole /></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: "Nova conversa" })).not.toBeInTheDocument();
+
+    state.store.threads = [{ id: "thread-1" }];
+    state.store.activeId = "thread-1";
+    render(<MemoryRouter><InboxConsole /></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: "Nova conversa" })).not.toBeInTheDocument();
+  });
+
+  // F1-FIX15 item 4: a administração do atendimento só aparece para quem pode configurar a empresa
+  // (settings.edit) ou manter etiquetas e macros (inbox.create); nunca para quem só lê.
+  it("hides the inbox administration from who can neither configure nor create", () => {
+    state.store.threads = [{ id: "thread-1" }];
+    state.store.activeId = "thread-1";
+    accessState.allowed = new Set(["inbox:view"]);
+    const { unmount } = render(<MemoryRouter><InboxConsole /></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: "Configurar atendimento" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Etiquetas e macros" })).not.toBeInTheDocument();
+    unmount();
+
+    accessState.allowed = new Set(["inbox:view", "inbox:create"]);
+    const second = render(<MemoryRouter><InboxConsole /></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: "Configurar atendimento" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Etiquetas e macros" })).toBeVisible();
+    second.unmount();
+
+    accessState.allowed = new Set(["inbox:view", "settings:edit"]);
+    render(<MemoryRouter><InboxConsole /></MemoryRouter>);
+    expect(screen.getByRole("button", { name: "Configurar atendimento" })).toBeVisible();
   });
 
   it("waits for the persisted session refresh before loading conversations", async () => {

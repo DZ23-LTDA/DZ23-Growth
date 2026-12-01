@@ -44,6 +44,13 @@ const FORWARD_MIGRATIONS = [
   '20261128290000_f0g_plataforma_e_catalogo.sql', // F0-G (B1/B3): f0g-plataforma-catalogo-migration.test.ts
   '20261128300000_f0g2_catalogo_somente_leitura.sql', // F0-G2: f0g2-catalogo-privilegios-migration.test.ts
   '20261128310000_f0g3_catalogo_privilegio_coluna.sql', // F0-G3: f0g3-catalogo-colunas-migration.test.ts
+  '20261201100000_company_branch.sql', // F1-A4: company-branch.test.ts
+  '20261201110000_access_profiles.sql', // F1-C1: access-profiles-migration.test.ts
+  '20261201120000_audit_trail.sql', // F1-D1: audit-trail-migration.test.ts
+  '20261201130000_user_totp.sql', // F1-E3: user-totp-migration.test.ts
+  '20261201140000_workspace_search.sql', // F1-G1: search.test.ts
+  '20261201150000_f1fix1_guardas.sql', // F1-FIX1: f1fix1-guardas-migration.test.ts
+  '20261201160000_f1_provisionamento_presets.sql', // F1-C3: f1-provisionamento-presets-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

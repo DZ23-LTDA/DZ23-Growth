@@ -6,7 +6,9 @@ import { companies } from '../membership/repositories/membership.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { operationalOnboardingAuditEvents } from './operational-onboarding.schema.js';
 import { OperationalOnboardingError, operationalNichePackageView, requestedOperationalModuleIds } from './operational-onboarding.types.js';
-import type { DatabaseService } from '../database/index.js';
+import { companySettingsAuditEvent } from '../companies/settings/company-settings.service.js';
+import type { CompanySettings } from '../companies/settings/company-settings.types.js';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { OperationalOnboardingInput, OperationalOnboardingResult, OperationalOnboardingWriteInput } from './operational-onboarding.types.js';
 import { resolveBusinessNichePackage } from './business-niche-packages.js';
 
@@ -33,6 +35,8 @@ export class OperationalOnboardingRepository {
       const now = this.now(); await tx.update(companies).set({ name: input.companyName, updatedAt: now }).where(and(eq(companies.id, input.companyId), eq(companies.tenantId, input.tenantId)));
       const currentSettings = await tx.select().from(companySettings).where(and(eq(companySettings.tenantId, input.tenantId), eq(companySettings.companyId, input.companyId), isNull(companySettings.deletedAt))).limit(1);
       const settingsValues = { ...input.settings, updatedBy: input.actorId, updatedAt: now };
+      // F1-FIX5 item 2.7: evento das configurações da empresa na mesma transação (padrão da D3).
+      const settingsEvent = companySettingsAuditEvent(input, currentSettings[0] as unknown as CompanySettings | undefined, { ...(currentSettings[0] ?? {}), ...settingsValues } as unknown as CompanySettings);
       if (currentSettings[0]) await tx.update(companySettings).set(settingsValues).where(and(eq(companySettings.id, currentSettings[0].id), eq(companySettings.tenantId, input.tenantId), eq(companySettings.companyId, input.companyId))); else await tx.insert(companySettings).values({ id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, ...settingsValues, createdBy: input.actorId, createdAt: now });
       const layoutRows = await tx.select().from(workspaceRecords).where(and(eq(workspaceRecords.tenantId, input.tenantId), eq(workspaceRecords.companyId, input.companyId), eq(workspaceRecords.resource, 'modules'), isNull(workspaceRecords.deletedAt))).orderBy(desc(workspaceRecords.updatedAt));
       const activatedModules = input.entitledModuleIds ?? requestedOperationalModuleIds(input.requestedModules, input.businessType);
@@ -62,6 +66,7 @@ export class OperationalOnboardingRepository {
       const layoutData = { recordType: 'workspace_layout', layout: { favorites: [...new Set([...currentFavorites, ...activatedModules])], recents: Array.isArray(currentLayout.recents) ? currentLayout.recents : [], preferences: { ...preferences, initialOnboarding } } };
       if (layoutRecord) await tx.update(workspaceRecords).set({ data: layoutData, updatedBy: input.actorId, updatedAt: now }).where(and(eq(workspaceRecords.id, layoutRecord.id), eq(workspaceRecords.tenantId, input.tenantId), eq(workspaceRecords.companyId, input.companyId))); else await tx.insert(workspaceRecords).values({ id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, resource: 'modules', data: layoutData, createdBy: input.actorId, updatedBy: input.actorId, createdAt: now, updatedAt: now });
       await tx.update(billingOnboardingRequests).set({ profileOnboardingCompletedAt: now, profileOnboardingCompletedBy: input.actorId, updatedAt: now }).where(and(eq(billingOnboardingRequests.id, onboarding.id), eq(billingOnboardingRequests.tenantId, input.tenantId), eq(billingOnboardingRequests.companyId, input.companyId), isNull(billingOnboardingRequests.profileOnboardingCompletedAt)));
+      if (settingsEvent && input.audit) await input.audit([{ ...settingsEvent, summary: `Concluiu o cadastro inicial da empresa: ${settingsEvent.summary}` }], tx as unknown as DatabaseTransaction);
       await tx.insert(operationalOnboardingAuditEvents).values({ id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, onboardingRequestId: onboarding.id, actorId: input.actorId, action: 'onboarding.completed', activationStatus, businessType: input.businessType, activatedModules, unavailableModules, nichePackage, requestId: input.requestId, occurredAt: now });
       return result(input, now, activatedModules, unavailableModules);
     });

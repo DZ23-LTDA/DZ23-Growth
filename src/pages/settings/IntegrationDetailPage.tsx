@@ -7,7 +7,6 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { SectionHeader } from "@/components/common/SectionHeader";
-import { IntegrationStatusBadge } from "@/components/integrations/IntegrationStatusBadge";
 import { ConnectOAuthButton } from "@/components/integrations/ConnectOAuthButton";
 import { DisconnectIntegrationDialog } from "@/components/integrations/DisconnectIntegrationDialog";
 import { ReconnectButton } from "@/components/integrations/ReconnectButton";
@@ -26,7 +25,15 @@ import { SelfServiceIntegrationPanel } from "@/components/integrations/SelfServi
 import { OAuthConnectionPanel } from "@/components/integrations/OAuthConnectionPanel";
 import { OAuthOperationsPanel } from "@/components/integrations/OAuthOperationsPanel";
 import { isOAuthProvider, useOAuthConnection } from "@/services/integration-oauth.service";
-import { resolveIntegrationDetailStatus } from "./integration-status";
+import {
+  INTEGRATION_STATE_DESCRIPTIONS,
+  integrationState,
+  localSnapshot,
+  oauthSnapshot,
+  resolveIntegrationDetailStatus,
+  selfServiceSnapshot,
+} from "./integration-status";
+import { IntegrationStateBadge, IntegrationStateFacts } from "./IntegrationsIndexPage";
 import {
   isSelfServiceProvider,
   useIntegrationConnectionState,
@@ -71,6 +78,14 @@ export function IntegrationDetailPage() {
     oauthStatus: oauthConnection?.status,
     legacyStatus: conn?.status,
   });
+  // F1-B6: o estado exibido vem só do que o servidor confirmou; o armazenamento
+  // local do navegador nunca faz uma integração aparecer como conectada.
+  const snapshot = selfService
+    ? managedConnection ? selfServiceSnapshot(managedConnection) : undefined
+    : oauthSelfService
+      ? oauthConnection ? oauthSnapshot(oauthConnection) : undefined
+      : localSnapshot(conn);
+  const state = integrationState(snapshot);
   const availability = resolveIntegrationAvailability(provider);
   const isCatalog = availability === "catalog";
   const isManaged = availability === "managed";
@@ -109,7 +124,7 @@ export function IntegrationDetailPage() {
           ) : isManaged ? (
             <Badge variant="secondary">Gerenciada pelo DZ23</Badge>
           ) : (
-            <IntegrationStatusBadge status={status} />
+            <IntegrationStateBadge state={state} />
           )
         }
       />
@@ -285,19 +300,29 @@ export function IntegrationDetailPage() {
           <Card className="sofia-surface">
             <CardContent className="space-y-3 p-5 text-sm">
               <h3 className="font-semibold">Status</h3>
-              {isCatalog || isManaged || selfService ? (
+              {isCatalog || isManaged ? (
                 <p className="text-muted-foreground">
-                  {isCatalog
-                    ? provider.availabilityNote
-                      ?? "Conector visível para consulta, ainda sem vínculo de conta disponível."
-                    : selfService
-                    ? "Conecte, teste, atualize ou revogue a credencial diretamente nesta tela."
-                    : provider.availabilityNote
+                  {provider.availabilityNote
                     ?? (isManaged
                       ? "Serviço gerenciado pelo DZ23 conforme o plano contratado."
                       : "Conector visível para consulta, ainda sem vínculo de conta disponível.")}
                 </p>
-              ) : oauthSelfService ? (
+              ) : lookupUnavailable ? (
+                <p className="text-muted-foreground">
+                  O servidor não confirmou o estado desta integração. Nada foi alterado; consulte novamente em instantes.
+                </p>
+              ) : (
+                <>
+                  <p className="text-xs text-muted-foreground">{INTEGRATION_STATE_DESCRIPTIONS[state]}</p>
+                  <IntegrationStateFacts
+                    state={state}
+                    snapshot={snapshot}
+                    scope={provider.scope}
+                    connectedBy={!selfService && !oauthSelfService ? conn?.connectedBy : undefined}
+                  />
+                </>
+              )}
+              {isCatalog || isManaged || selfService || lookupUnavailable ? null : oauthSelfService ? (
                 <dl className="space-y-2 text-muted-foreground">
                   <div className="flex justify-between gap-3"><dt>Conta</dt><dd className="text-foreground">{oauthConnection?.accountLabel ?? "Conta autorizada"}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(oauthConnection?.connectedAt)}</dd></div>
@@ -308,7 +333,6 @@ export function IntegrationDetailPage() {
               ) : (
                 <dl className="space-y-2 text-muted-foreground">
                   <div className="flex justify-between gap-3"><dt>Conta</dt><dd className="text-foreground">{conn?.accountLabel ?? "—"}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Conectado por</dt><dd className="text-foreground">{conn?.connectedBy ?? "—"}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(conn?.connectedAt)}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Última sincronização</dt><dd className="text-foreground">{formatDate(conn?.lastSyncAt)}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Expira em</dt><dd className="text-foreground">{formatDate(conn?.expiresAt)}</dd></div>

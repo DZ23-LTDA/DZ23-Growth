@@ -6,7 +6,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Field as DsField } from "@/components/ds/Field";
+
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { buildFocusServicePayload } from "@/services/fiscal.service";
@@ -66,7 +67,7 @@ export function NfseIssueCard({ ready, providerName, company, clients }: Props) 
         <Field label="Simples Nacional"><Select value={form.simpleNational} onValueChange={(value) => set("simpleNational", value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="true">Sim</SelectItem><SelectItem value="false">Não</SelectItem></SelectContent></Select></Field>
         <Field label="Regime especial"><Select value={form.specialTaxRegime} onValueChange={(value) => set("specialTaxRegime", value)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{[["1","Microempresa municipal"],["2","Estimativa"],["3","Sociedade de profissionais"],["4","Cooperativa"],["5","MEI"],["6","ME/EPP Simples"]].map(([value,label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></Field>
       </FieldGrid>
-      <div><Label>Tomador cadastrado (opcional para preencher dados básicos)</Label><Select value={form.customerId} onValueChange={selectCustomer}><SelectTrigger><SelectValue placeholder="Selecionar cliente" /></SelectTrigger><SelectContent>{clients.map((client) => <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>)}</SelectContent></Select></div>
+      <DsField label="Tomador cadastrado (opcional para preencher dados básicos)"><Select value={form.customerId} onValueChange={selectCustomer}><SelectTrigger><SelectValue placeholder="Selecionar cliente" /></SelectTrigger><SelectContent>{clients.map((client) => <SelectItem key={client.id} value={client.id}>{client.name}</SelectItem>)}</SelectContent></Select></DsField>
       <FieldGrid>
         <Field label="Nome/Razão social"><Input value={form.customerName} onChange={(event) => set("customerName", event.target.value)} /></Field>
         <Field label="CPF/CNPJ"><Input value={form.customerDocument} onChange={(event) => set("customerDocument", event.target.value)} /></Field>
@@ -97,5 +98,5 @@ export function NfseIssueCard({ ready, providerName, company, clients }: Props) 
 }
 
 function FieldGrid({ children }: { children: React.ReactNode }) { return <div className="grid gap-3 md:grid-cols-2">{children}</div>; }
-function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="space-y-1.5"><Label>{label}</Label>{children}</div>; }
+function Field({ label, children }: { label: string; children: React.ReactNode }) { return <DsField label={label}>{children}</DsField>; }
 function providerDefaults(company?: CompanySettingsDto) { return { ...initial, municipalRegistration: company?.municipalRegistration ?? "", providerMunicipalityCode: company?.municipalityCode ?? "", cnae: company?.cnae?.replace(/\D/gu, "") ?? "" }; }

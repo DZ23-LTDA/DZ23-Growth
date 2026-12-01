@@ -1,245 +1,224 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { Plus } from "lucide-react";
+
+import { useShellMenu } from "@/components/layout/useShellMenu";
+import { DemoBadge } from "@/components/ds/DemoBadge";
 import {
-  CalendarClock,
-  KanbanSquare,
-  ListChecks,
-  Package,
-  Plus,
-  Settings,
-  Users,
-} from "lucide-react";
-import {
-  CommandDialog,
-  CommandEmpty,
+  Command,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
   CommandSeparator,
-  CommandShortcut,
 } from "@/components/ui/command";
-import { useAuth } from "@/hooks/useAuth";
-import { useTenant } from "@/hooks/useTenant";
-import { MODULES } from "@/stores/modulesStore";
-import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
-import { useTasks } from "@/services/hooks";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useDeals } from "@/services/hooks/usePipeline";
-import { useProducts } from "@/services/hooks/useProducts";
-import { getVisibleNavigationGroups } from "@/lib/navigation";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { runtime } from "@/config/runtime";
+import {
+  OPEN_COMMAND_PALETTE_EVENT,
+  isCommandPaletteShortcut,
+} from "@/features/search/command-palette-events";
+import { useNewRecordCan } from "@/features/new-record/useNewRecordAccess";
+import { useRecordSearch, type RecordSearchState } from "@/features/search/useRecordSearch";
+import { useTenant } from "@/hooks/useTenant";
+import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/services/search.service";
 
-interface SearchTask {
-  id: string;
-  title: string;
-  owner: string;
-}
+import { buildCreateItems, buildGoToItems, searchTypeLabel } from "./command-palette-model";
 
 /**
- * Command Palette global (⌘K / Ctrl+K).
- * Reutiliza stores existentes (Contatos, Produtos, Tarefas, Pipeline) e a
- * navegação já filtrada por papel/módulo. Sem placeholders: cada item leva
- * a uma rota real ou dispara uma ação existente.
+ * Paleta única do app de empresa (F1-G2): Ctrl+K / Cmd+K ou o campo do topo.
+ *
+ * Três seções:
+ * - **Registros**: busca no servidor (`GET /api/search`), que já filtra por empresa e permissão;
+ *   espera 200 ms e cancela a busca anterior.
+ * - **Criar**: ações "Novo" com formulário funcionando e módulo visível para a pessoa.
+ * - **Ir para**: telas do menu que a pessoa pode ver.
+ *
+ * Todo o estado mora aqui dentro. Ao trocar de empresa a paleta fecha e esquece termo e
+ * resultados; uma resposta atrasada da empresa anterior é descartada (risco 1).
  */
 export function CommandPalette() {
+  const navigate = useNavigate();
+  const { tenant } = useTenant();
+  const companyId = tenant?.company?.id ?? "";
+  const menu = useShellMenu();
+  const canCreate = useNewRecordCan();
+
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const navigate = useNavigate();
-  const { user } = useAuth();
-  const { tenant } = useTenant();
-  const active = useEffectiveModuleActiveMap();
-
-  const { data: contacts = [] } = useContacts();
-  const { data: products = [] } = useProducts();
-  const { data: tasksData = [] } = useTasks();
-  const tasks = tasksData as SearchTask[];
-  const { data: columns = [] } = useDeals();
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setOpen((o) => !o);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
-
-  const activeModules = useMemo(() => {
-    const map: Record<string, boolean> = {};
-    MODULES.forEach((m) => {
-      map[m.id] = active[m.id] ?? m.isCore ?? false;
-    });
-    return map;
-  }, [active]);
-
-  const groups = useMemo(
-    () =>
-      getVisibleNavigationGroups({
-        user,
-        activeModules,
-        plan: tenant.company.plan,
-        apiMode: runtime.API_MODE,
-      }),
-    [user, activeModules, tenant.company.plan],
-  );
-
-  const run = (fn: () => void) => {
+  const [owner, setOwner] = useState(companyId);
+  /** Quem tinha o foco antes de abrir (campo do topo, botão "Novo", um campo da tela). */
+  const returnFocusTo = useRef<HTMLElement | null>(null);
+  // Troca de empresa: fecha e esquece tudo já nesta renderização (sem esperar um efeito), para
+  // não existir nem um quadro com o termo ou o resultado da empresa anterior.
+  if (owner !== companyId) {
+    setOwner(companyId);
     setOpen(false);
     setQ("");
-    // Deixa o dialog fechar antes de navegar para evitar flash de foco.
-    setTimeout(fn, 0);
+  }
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isCommandPaletteShortcut(event)) return;
+      event.preventDefault();
+      setOpen((value) => !value);
+    };
+    const onOpen = () => setOpen(true);
+    document.addEventListener("keydown", onKey);
+    document.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpen);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpen);
+    };
+  }, []);
+
+  const search = useRecordSearch(q, companyId, open && runtime.USE_REST_API);
+
+  const visible = useMemo(() => menu.ordered.map((item) => item.entry), [menu.ordered]);
+  const createItems = useMemo(() => buildCreateItems(visible, q, canCreate), [visible, q, canCreate]);
+  const goToItems = useMemo(() => buildGoToItems(visible, q), [visible, q]);
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setQ("");
   };
 
-  const term = q.trim().toLowerCase();
+  const go = (href: string) => {
+    setOpen(false);
+    setQ("");
+    navigate(href);
+  };
 
-  const contactMatches = term
-    ? contacts
-        .filter(
-          (c) =>
-            c.name.toLowerCase().includes(term) ||
-            c.email?.toLowerCase().includes(term) ||
-            c.company?.toLowerCase().includes(term),
-        )
-        .slice(0, 6)
-    : [];
-  const productMatches = term
-    ? products
-        .filter(
-          (p) => p.name.toLowerCase().includes(term) || p.sku.toLowerCase().includes(term),
-        )
-        .slice(0, 6)
-    : [];
-  const taskMatches = term
-    ? tasks.filter((t) => t.title.toLowerCase().includes(term)).slice(0, 6)
-    : [];
-  const dealMatches = term
-    ? columns
-        .flatMap((col) =>
-          col.deals
-            .filter(
-              (d) =>
-                d.company.toLowerCase().includes(term) ||
-                d.contact.toLowerCase().includes(term),
-            )
-            .map((d) => ({ ...d, stage: col.title })),
-        )
-        .slice(0, 6)
-    : [];
+  const status = statusMessage(q.trim(), search);
+  const showRecords = search.results.length > 0;
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen}>
-      <CommandInput
-        placeholder="Buscar ou executar ação... (Cmd/Ctrl + K)"
-        value={q}
-        onValueChange={setQ}
-      />
-      <CommandList>
-        <CommandEmpty>Nada encontrado.</CommandEmpty>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="gap-0 overflow-hidden p-0"
+        onOpenAutoFocus={() => {
+          // Ainda é o elemento de antes: o foco só entra na paleta depois deste evento.
+          returnFocusTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        }}
+        onCloseAutoFocus={(event) => {
+          // Sem `DialogTrigger`, o Radix mandaria o foco para o corpo da página: devolve ao gatilho.
+          const target = returnFocusTo.current;
+          returnFocusTo.current = null;
+          if (target?.isConnected) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}
+      >
+        <DialogTitle className="sr-only">Buscar no DZ23</DialogTitle>
+        <DialogDescription className="sr-only">
+          Busque clientes, produtos e outros registros, crie um cadastro ou vá para uma tela. Esc fecha.
+        </DialogDescription>
+        <Command
+          shouldFilter={false}
+          label="Buscar no DZ23"
+          className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-2.5"
+        >
+          <CommandInput
+            aria-label="Buscar registros, ações e telas"
+            placeholder="Busque clientes, produtos, vendas… ou digite uma ação"
+            value={q}
+            onValueChange={setQ}
+            maxLength={SEARCH_QUERY_MAX_LENGTH}
+          />
+          <p
+            role="status"
+            aria-live="polite"
+            className={status ? "border-b px-3 py-2 text-sm text-muted-foreground" : "sr-only"}
+          >
+            {status}
+          </p>
+          <CommandList className="max-h-[min(24rem,60dvh)]">
+            {showRecords && (
+              <CommandGroup heading="Registros">
+                {search.results.map((result) => {
+                  const kind = searchTypeLabel(result.type);
+                  const Icon = kind.icon;
+                  return (
+                    <CommandItem
+                      key={`registro:${result.type}:${result.id}`}
+                      value={`registro:${result.type}:${result.id}`}
+                      onSelect={() => go(result.href)}
+                    >
+                      <Icon aria-hidden="true" />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate font-medium">{result.title}</span>
+                        {result.subtitle ? (
+                          <span className="truncate text-xs text-muted-foreground">{result.subtitle}</span>
+                        ) : null}
+                      </span>
+                      <span className="ml-auto flex shrink-0 items-center gap-2">
+                        {result.isDemo ? <DemoBadge /> : null}
+                        <span className="text-xs text-muted-foreground">{kind.label}</span>
+                      </span>
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            )}
 
-        <CommandGroup heading="Ações rápidas">
-          <CommandItem onSelect={() => run(() => navigate("/dashboard/vendas"))}>
-            <Plus /> Nova oportunidade
-            <CommandShortcut>CRM</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => run(() => navigate("/dashboard/contatos"))}>
-            <Plus /> Novo contato
-            <CommandShortcut>Contatos</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => run(() => navigate("/dashboard/tarefas"))}>
-            <Plus /> Nova tarefa
-            <CommandShortcut>Tarefas</CommandShortcut>
-          </CommandItem>
-          <CommandItem onSelect={() => run(() => navigate("/dashboard/agenda"))}>
-            <CalendarClock /> Abrir agenda
-          </CommandItem>
-          <CommandItem onSelect={() => run(() => navigate("/dashboard/configuracoes"))}>
-            <Settings /> Configurações
-          </CommandItem>
-        </CommandGroup>
+            {createItems.length > 0 && (
+              <>
+                {showRecords && <CommandSeparator />}
+                <CommandGroup heading="Criar">
+                  {createItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <CommandItem key={`criar:${item.id}`} value={`criar:${item.id}`} onSelect={() => go(item.href)}>
+                        <Plus aria-hidden="true" />
+                        <span>{item.label}</span>
+                        <Icon aria-hidden="true" className="ml-auto text-muted-foreground" />
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              </>
+            )}
 
-        {contactMatches.length > 0 && (
-          <>
-            <CommandSeparator />
-            <CommandGroup heading="Contatos">
-              {contactMatches.map((c) => (
-                <CommandItem key={`c-${c.id}`} onSelect={() => run(() => navigate("/dashboard/contatos"))}>
-                  <Users />
-                  <span>{c.name}</span>
-                  {c.company && <CommandShortcut>{c.company}</CommandShortcut>}
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </>
-        )}
-
-        {dealMatches.length > 0 && (
-          <>
-            <CommandSeparator />
-            <CommandGroup heading="Oportunidades">
-              {dealMatches.map((d) => (
-                <CommandItem key={`d-${d.id}`} onSelect={() => run(() => navigate("/dashboard/vendas"))}>
-                  <KanbanSquare />
-                  <span>{d.company}</span>
-                  <CommandShortcut>{d.stage}</CommandShortcut>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </>
-        )}
-
-        {productMatches.length > 0 && (
-          <>
-            <CommandSeparator />
-            <CommandGroup heading="Produtos">
-              {productMatches.map((p) => (
-                <CommandItem key={`p-${p.id}`} onSelect={() => run(() => navigate("/dashboard/produtos"))}>
-                  <Package />
-                  <span>{p.name}</span>
-                  <CommandShortcut>{p.sku}</CommandShortcut>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </>
-        )}
-
-        {taskMatches.length > 0 && (
-          <>
-            <CommandSeparator />
-            <CommandGroup heading="Tarefas">
-              {taskMatches.map((t) => (
-                <CommandItem key={`t-${t.id}`} onSelect={() => run(() => navigate("/dashboard/tarefas"))}>
-                  <ListChecks />
-                  <span>{t.title}</span>
-                  <CommandShortcut>{t.owner}</CommandShortcut>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </>
-        )}
-
-        <CommandSeparator />
-        {groups.map((g) => (
-          <CommandGroup key={g.id} heading={g.label}>
-            {g.items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <CommandItem
-                  key={item.id}
-                  onSelect={() => run(() => navigate(item.path))}
-                  value={`${g.label} ${item.label} ${item.path}`}
-                >
-                  {Icon ? <Icon /> : <Settings />}
-                  <span>{item.label}</span>
-                  <CommandShortcut>{item.path}</CommandShortcut>
-                </CommandItem>
-              );
-            })}
-          </CommandGroup>
-        ))}
-      </CommandList>
-    </CommandDialog>
+            {goToItems.length > 0 && (
+              <>
+                {(showRecords || createItems.length > 0) && <CommandSeparator />}
+                <CommandGroup heading="Ir para">
+                  {goToItems.map((entry) => {
+                    const Icon = entry.icon;
+                    return (
+                      <CommandItem key={`tela:${entry.id}`} value={`tela:${entry.id}`} onSelect={() => go(entry.path)}>
+                        <Icon aria-hidden="true" />
+                        <span>{entry.label}</span>
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              </>
+            )}
+          </CommandList>
+        </Command>
+      </DialogContent>
+    </Dialog>
   );
+}
+
+/** Uma frase sobre a busca de registros; vazia quando não há nada a dizer. */
+function statusMessage(term: string, search: RecordSearchState): string {
+  if (!term) return "";
+  if (term.length < SEARCH_QUERY_MIN_LENGTH) {
+    return `Digite pelo menos ${SEARCH_QUERY_MIN_LENGTH} letras para buscar registros.`;
+  }
+  if (!runtime.USE_REST_API) {
+    return "A busca de registros precisa do servidor ligado. Telas e ações continuam aqui embaixo.";
+  }
+  if (search.status === "error") return search.error ?? "";
+  if (search.status === "loading") return search.results.length > 0 ? "" : "Buscando registros…";
+  if (search.status === "done" && search.results.length === 0) {
+    return `Nenhum registro encontrado para “${search.term}”. Só aparecem registros que você tem permissão para ver.`;
+  }
+  if (search.status === "done") {
+    return search.results.length === 1 ? "1 registro encontrado." : `${search.results.length} registros encontrados.`;
+  }
+  return "";
 }

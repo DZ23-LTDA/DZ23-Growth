@@ -7,6 +7,7 @@
 ## Páginas públicas
 
 - [Página inicial](https://www.dz23.com.br/): visão geral, recursos, segmentos e planos.
+- [Planos e preços](https://www.dz23.com.br/precos): planos, limites e ciclos de cobrança, com 14 dias grátis sem cartão.
 - [Dúvidas frequentes](https://www.dz23.com.br/#duvidas): respostas curtas sobre instalação, teste grátis, isolamento de dados e aprovação de ações da IA. Também publicadas como FAQPage em JSON-LD na página inicial.
 - [Termos de uso](https://www.dz23.com.br/termos): condições de uso da plataforma.
 - [Política de privacidade](https://www.dz23.com.br/privacidade): privacidade, segurança e LGPD.

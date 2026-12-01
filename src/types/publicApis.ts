@@ -1,5 +1,7 @@
 // DZ23 — Public APIs (no key, free) types
 
+import type { BranchSuggestion } from "../../backend/shared/src/business-branch";
+
 export type PublicApiCategory =
   | "address"
   | "company"
@@ -43,66 +45,29 @@ export interface CnpjLookupResult {
   codigoMunicipioIbge?: string;
   uf?: string;
   cep?: string;
-  provider: "brasilapi" | "cache";
+  /** F1-A3: CNAE com código (7 dígitos), como o backend devolve. */
+  cnaePrimary?: CnpjCnae;
+  cnaeSecondary?: CnpjCnae[];
+  legalNature?: string;
+  /** Indício de regime pela base pública; `null` quando ela não informa. */
+  taxRegimeHint?: CnpjTaxRegimeHint;
+  /** Ramo sugerido pelo CNAE (tabela compartilhada em `backend/shared`); `null` = escolha manual. */
+  branchSuggestion?: BranchSuggestion | null;
+  /** `dz23`: consulta feita pelo backend do DZ23 (o navegador não fala mais com a base pública). */
+  provider: "dz23";
 }
 
-export interface BankInfo {
-  ispb: string;
-  name: string;
-  code: number | null;
-  fullName: string;
+export interface CnpjCnae {
+  code: string;
+  description: string;
 }
+
+export type CnpjTaxRegimeHint = "mei" | "simples" | "nao_optante" | null;
 
 export interface HolidayInfo {
   date: string;
   name: string;
   type: string;
-}
-
-export interface RateInfo {
-  code: number;
-  name: string;
-  value: number;
-  date: string;
-  unit?: string;
-}
-
-export interface DddInfo {
-  ddd: string;
-  state: string;
-  cities: string[];
-}
-
-export interface IbgeState {
-  id: number;
-  sigla: string;
-  nome: string;
-}
-
-export interface IbgeCity {
-  id: number;
-  nome: string;
-  uf: string;
-}
-
-export interface CurrencyRate {
-  code: string; // USD, EUR, etc
-  name: string;
-  bid: number;
-  ask: number;
-  date: string;
-  provider: "awesomeapi";
-}
-
-export interface WeatherResult {
-  city: string;
-  latitude: number;
-  longitude: number;
-  temperatureC: number;
-  windKmh: number;
-  weatherCode: number;
-  summary: string;
-  provider: "open-meteo" | "cache";
 }
 
 export interface BarcodeLookupResult {
@@ -141,23 +106,4 @@ export interface PublicApiHistoryItem {
   status: "ok" | "error" | "cache" | "mock";
   provider?: string;
   timestamp: string;
-}
-
-export type PublicApiId =
-  | "viacep"
-  | "brasilapi"
-  | "opencep"
-  | "bcb"
-  | "ibge"
-  | "awesomeapi"
-  | "open-meteo";
-
-export interface PublicApiStatus {
-  id: PublicApiId;
-  label: string;
-  description: string;
-  ok: boolean | null;
-  lastCheckedAt?: string;
-  latencyMs?: number;
-  error?: string;
 }

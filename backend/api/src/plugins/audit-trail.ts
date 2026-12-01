@@ -1,0 +1,118 @@
+import {
+  AuditTrailService,
+  AuditViewAccess,
+  DrizzleAuditTrailQueryRepository,
+  SelectingAuditTrailRepository,
+} from '../audit-trail/index.js';
+import {
+  handleExportAuditTrail,
+  handleListAuditTrail,
+  handleRecordHistory,
+  userDisplayNameResolver,
+} from '../routes/audit-trail/audit-trail.handlers.js';
+import { authorizeWorkspaceRecordHistory } from '../routes/workspace-records/workspace-records.handlers.js';
+
+import type { FastifyInstance } from 'fastify';
+import type {
+  AuditTrailQueryRepository,
+  AuditTrailRepository,
+} from '../audit-trail/index.js';
+import type { AccessService } from '../access-control/access.service.js';
+import type { ConfigService } from '../config/config.service.js';
+import type { AuditActorNameResolver, AuditTrailRouteDependencies } from '../routes/audit-trail/audit-trail.handlers.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /** F1-D2: trilha de auditoria única. Quem grava evento (D3 em diante) usa `app.auditTrail.record`. */
+    auditTrail: AuditTrailService;
+  }
+}
+
+export type AuditTrailPluginDependencies = {
+  auditTrail?: AuditTrailService;
+  repository?: AuditTrailRepository;
+  queryRepository?: AuditTrailQueryRepository;
+  /** F1-C3: acesso efetivo (padrão: app.access, registrado por registerAccessControl). */
+  accessService?: AccessService;
+  now?: () => Date;
+  /** F1-D3: padrão = nome de exibição do usuário (`app.users`). */
+  actorNames?: AuditActorNameResolver;
+  /** F1-D3: padrão = mesmas barreiras do detalhe do registro (workspace-records). */
+  authorizeRecord?: AuditTrailRouteDependencies['authorizeRecord'];
+};
+
+/**
+ * AuditTrailService com o sal do hash de IP (HMAC-SHA-256, F1-D1). Em produção, sem
+ * AUDIT_IP_SALT (>= 32 caracteres) o serviço recusa subir (AUDIT_IP_SALT_REQUIRED) e o app não sobe.
+ */
+export function createAuditTrailService(config: Pick<ConfigService, 'env'>, repository: AuditTrailRepository): AuditTrailService {
+  return new AuditTrailService({ repository, ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
+}
+
+/**
+ * F1-D2: registra o AuditTrailService (`app.auditTrail`) e as rotas de consulta e exportação.
+ * Junção: `app.ts` chama `registerAuditTrailRoutes(app, config)` depois do plugin de banco e da
+ * política de rotas.
+ */
+export async function registerAuditTrailRoutes(
+  app: FastifyInstance,
+  config: ConfigService,
+  dependencies: AuditTrailPluginDependencies = {},
+): Promise<void> {
+  const repository = dependencies.repository ?? new SelectingAuditTrailRepository(config, app.database);
+  const auditTrail = dependencies.auditTrail ?? createAuditTrailService(config, repository);
+  app.decorate('auditTrail', auditTrail);
+
+  const routeDependencies: AuditTrailRouteDependencies = {
+    auditTrail,
+    queryRepository: dependencies.queryRepository ?? (repository instanceof SelectingAuditTrailRepository
+      ? repository
+      : new DrizzleAuditTrailQueryRepository(app.database)),
+    access: new AuditViewAccess(dependencies.accessService ?? app.access),
+    now: dependencies.now ?? (() => new Date()),
+    recordRepository: repository,
+    authorizeRecord: dependencies.authorizeRecord
+      ?? (async (request, resource, recordId) => authorizeWorkspaceRecordHistory(request, app, resource, recordId)),
+    // Lido na hora do pedido: `app.users` pode ser registrado depois deste plugin.
+    actorNames: dependencies.actorNames
+      ?? (async (actorIds) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(actorIds)),
+  };
+
+  app.get('/api/audit', {
+    schema: {
+      tags: ['Audit'],
+      summary: 'Consulta a trilha de auditoria da empresa (exige audit.view)',
+      security: [{ bearerAuth: [] }],
+    },
+  }, async (request) => handleListAuditTrail(request, routeDependencies));
+
+  app.get('/api/audit/records/:resource/:recordId', {
+    schema: {
+      tags: ['Audit'],
+      summary: 'Histórico de um registro (exige poder ver o próprio registro)',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['resource', 'recordId'],
+        properties: {
+          resource: { type: 'string', minLength: 1, maxLength: 80 },
+          recordId: { type: 'string', minLength: 1, maxLength: 200 },
+        },
+      },
+    },
+  }, async (request) => handleRecordHistory(request, routeDependencies));
+
+  app.get('/api/audit/export.csv', {
+    schema: {
+      tags: ['Audit'],
+      summary: 'Exporta a trilha de auditoria em CSV, no máximo 366 dias por arquivo (exige audit.view)',
+      security: [{ bearerAuth: [] }],
+    },
+    config: {
+      rateLimit: {
+        max: Math.min(config.get('RATE_LIMIT_MAX'), 10),
+        timeWindow: config.get('RATE_LIMIT_WINDOW'),
+      },
+    },
+  }, async (request, reply) => handleExportAuditTrail(request, reply, routeDependencies));
+}

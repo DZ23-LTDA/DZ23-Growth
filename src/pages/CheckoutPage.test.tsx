@@ -87,7 +87,7 @@ describe("CheckoutPage public checkout", () => {
     listPlansMock.mockResolvedValue([{
       id: "plan_starter", code: "starter", name: "Starter", status: "active",
       checkout: { provider: "stripe", monthly: true, yearly: true, providers: [{ provider: "stripe", monthly: true, yearly: true }] },
-      prices: { monthly: 7990, sixMonth: 40749, yearly: 67116 },
+      prices: { monthly: 14990, sixMonth: 76740, yearly: 125880 },
       limits: {}, permissions: [], createdAt: "2026-08-14T00:00:00.000Z", updatedAt: "2026-08-14T00:00:00.000Z",
     }]);
     vi.mocked(repoMock.createPublicSession).mockResolvedValue({
@@ -98,7 +98,7 @@ describe("CheckoutPage public checkout", () => {
 
     expect(
       await screen.findByText(
-        "Sem cartão para começar. Depois do teste, o plano custa R$ 79,90 por ciclo mensal, se você decidir assinar.",
+        "Sem cartão para começar. Depois do teste, o plano custa R$ 149,90 por ciclo mensal, se você decidir assinar.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Telefone (opcional)")).toBeInTheDocument();
@@ -132,7 +132,7 @@ describe("CheckoutPage public checkout", () => {
             { provider: "stripe", monthly: true, yearly: true },
           ],
         },
-        prices: { monthly: 10990, sixMonth: 56049, yearly: 92316 },
+        prices: { monthly: 24990, sixMonth: 127440, yearly: 209880 },
         limits: {},
         permissions: [],
         createdAt: "2026-07-13T00:00:00.000Z",
@@ -181,7 +181,7 @@ describe("CheckoutPage public checkout", () => {
             { provider: "stripe", monthly: true, yearly: true },
           ],
         },
-        prices: { monthly: 10990, sixMonth: 56049, yearly: 92316 },
+        prices: { monthly: 24990, sixMonth: 127440, yearly: 209880 },
         limits: {},
         permissions: [],
         createdAt: "2026-07-13T00:00:00.000Z",
@@ -221,7 +221,7 @@ describe("CheckoutPage public checkout", () => {
     listPlansMock.mockResolvedValue([{
       id: "plan_starter", code: "starter", name: "Starter", status: "active",
       checkout: { provider: "stripe", monthly: true, yearly: true, providers: [{ provider: "stripe", monthly: true, yearly: true }] },
-      prices: { monthly: 10990, sixMonth: 56049, yearly: 92316 },
+      prices: { monthly: 24990, sixMonth: 127440, yearly: 209880 },
       limits: {}, permissions: [], createdAt: "2026-08-14T00:00:00.000Z", updatedAt: "2026-08-14T00:00:00.000Z",
     }]);
 
@@ -241,7 +241,7 @@ describe("CheckoutPage public checkout", () => {
         name: "Professional",
         status: "active",
         checkout: { provider: "stripe", monthly: true, yearly: true },
-        prices: { monthly: 10990, sixMonth: 56049, yearly: 92316 },
+        prices: { monthly: 24990, sixMonth: 127440, yearly: 209880 },
         limits: {},
         permissions: [],
         createdAt: "2026-07-13T00:00:00.000Z",
@@ -269,7 +269,7 @@ describe("CheckoutPage public checkout", () => {
         name: "Enterprise",
         status: "active",
         checkout: { provider: "stripe", monthly: false, yearly: false },
-        prices: { monthly: 10990, sixMonth: 56049, yearly: 92316 },
+        prices: { monthly: 24990, sixMonth: 127440, yearly: 209880 },
         limits: {},
         permissions: [],
         createdAt: "2026-07-13T00:00:00.000Z",
@@ -279,7 +279,7 @@ describe("CheckoutPage public checkout", () => {
 
     renderCheckout("/checkout?plan=enterprise&cycle=monthly");
 
-    expect(await screen.findByText("Vamos preparar seu plano Enterprise")).toBeInTheDocument();
+    expect(await screen.findByText("Vamos preparar seu plano Performance")).toBeInTheDocument();
     expect(screen.getByText(/dimensionamento de usuários, integrações, implantação e SLA/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Falar com especialista" })).toHaveAttribute(
       "href",

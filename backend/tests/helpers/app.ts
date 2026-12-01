@@ -1,4 +1,6 @@
 import { buildApp } from '../../api/src/app.js';
+import { InMemoryAuditTrailStore } from '../../api/src/audit-trail/index.js';
+import type { AuditTrailQueryRepository, AuditTrailRepository } from '../../api/src/audit-trail/index.js';
 import type { AgentExecutionService, AgentToolService } from '../../api/src/agent-executions/index.js';
 import {
   AiMemoryAuditRepositoryFactory,
@@ -40,6 +42,7 @@ import {
   OperationalOnboardingService,
 } from '../../api/src/operational-onboarding/index.js';
 import { RedisService } from '../../api/src/redis/index.js';
+import { createTenantContext } from '../../api/src/tenant/index.js';
 import {
   DisconnectedObjectStorageClient,
   DisconnectedSignedUrlService,
@@ -86,6 +89,8 @@ export type BuildTestAppOptions = {
   agentExecutions?: AgentExecutionService;
   agentTools?: AgentToolService;
   moduleAccess?: WorkspaceModuleAccess;
+  /** F1-D3: trilha de auditoria (padrão: em memória, devolvida em `auditTrail`). */
+  auditTrailRepository?: AuditTrailRepository & AuditTrailQueryRepository;
 };
 
 const defaultMembershipFallbackData: InMemoryMembershipRepositoryData = {
@@ -146,8 +151,15 @@ const defaultUsersFallbackData: InMemoryUserRepositoryData = {
   })),
 };
 
+/**
+ * F1-FIX1 item 16: sal FICTÍCIO (>= 32 caracteres) do hash de IP da trilha de auditoria. Em produção
+ * o plugin da D2 recusa subir sem ele (AUDIT_IP_SALT_REQUIRED); os testes que montam o app com
+ * NODE_ENV=production precisam dele. Para provar a recusa, passe `AUDIT_IP_SALT: undefined`.
+ */
+export const TEST_AUDIT_IP_SALT = 'sal-de-teste-ficticio-da-trilha-de-auditoria-0001';
+
 export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: BuildTestAppOptions = {}) {
-  const config = ConfigService.fromEnv(validEnv(overrides));
+  const config = ConfigService.fromEnv(validEnv({ AUDIT_IP_SALT: TEST_AUDIT_IP_SALT, ...overrides }));
   const database = new DatabaseService(config);
   const redis = new RedisService(config);
   const storage = options.storageService ?? new StorageService(config, new DisconnectedObjectStorageClient(), new DisconnectedSignedUrlService());
@@ -185,9 +197,21 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   const companies = new CompaniesService(new CompanyRepositoryFactory(config, database, {
     fallbackData: options.companiesFallbackData ?? defaultCompaniesFallbackData,
   }), new CompanyPolicy(), membership);
-  const companySettings = new CompanySettingsService(new InMemoryCompanySettingsRepository(), companies);
+  // F1-FIX1: o tipo da empresa acompanha o ramo dentro do mesmo upsert (no Drizzle, mesma transação).
+  const companySettings = new CompanySettingsService(new InMemoryCompanySettingsRepository({}, {
+    syncCompanyType: async ({ tenantId, companyId, branch }) => {
+      await companies.syncCompanyTypeWithBranch(createTenantContext({
+        identity: { tenantId },
+        scope: 'tenant',
+        source: 'system_operation',
+        systemOperation: true,
+        policy: { allowSystemOperation: true },
+      }), companyId, branch);
+    },
+  }), companies);
   const operationalOnboardingWriter = options.operationalOnboardingWriter ?? new InMemoryOperationalOnboardingWriter();
   const operationalOnboarding = new OperationalOnboardingService(operationalOnboardingWriter);
+  const auditTrail = options.auditTrailRepository ?? new InMemoryAuditTrailStore();
   const app = await buildApp(
     config,
     database,
@@ -218,6 +242,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.agentExecutions,
     options.agentTools,
     options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
+    undefined,
+    auditTrail,
   );
 
   return {
@@ -243,6 +269,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     companySettings,
     operationalOnboarding,
     operationalOnboardingWriter,
+    auditTrail,
     async close() {
       await sofiaForgetIdempotency.shutdown();
       await sofiaForgetAudit.shutdown();

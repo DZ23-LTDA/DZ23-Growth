@@ -14,6 +14,20 @@ import { createSofiaEnterpriseService } from '../api/src/ai/sofia/index.js';
 import { validEnv } from './helpers/env.js';
 
 /**
+ * Compara o host exato da URL, não uma substring: `includes('graph.facebook.com')` aceitaria
+ * `https://graph.facebook.com.evil.example/` (CodeQL js/incomplete-url-substring-sanitization).
+ */
+function isGraphApiUrl(input: unknown): boolean {
+  const raw = input instanceof Request ? input.url : String(input);
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && url.hostname === 'graph.facebook.com';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * F0-G2 (DEC-65): o caminho nativo só envia com rota de empresa e licença válida. Estes testes
  * de transporte usam uma decisão da Sofia com rota licenciada.
  */
@@ -192,7 +206,7 @@ describe('Meta WhatsApp Cloud API', () => {
 
   it('fails closed when Meta rejects without any fallback', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
-      if (String(url).includes('graph.facebook.com')) {
+      if (isGraphApiUrl(url)) {
         return new Response(JSON.stringify({ error: { message: 'provider unavailable' } }), { status: 503 });
       }
 
@@ -211,12 +225,12 @@ describe('Meta WhatsApp Cloud API', () => {
       provider: 'native',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain('graph.facebook.com');
+    expect(isGraphApiUrl(fetchMock.mock.calls[0]?.[0])).toBe(true);
   });
 
   it('fails closed when Meta transport fails without any fallback', async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
-      if (String(url).includes('graph.facebook.com')) {
+      if (isGraphApiUrl(url)) {
         throw new Error('provider timeout');
       }
 
@@ -235,7 +249,7 @@ describe('Meta WhatsApp Cloud API', () => {
       provider: 'native',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain('graph.facebook.com');
+    expect(isGraphApiUrl(fetchMock.mock.calls[0]?.[0])).toBe(true);
   });
 
   it('logs a sanitized error when the native pipeline throws (F0-B6)', async () => {

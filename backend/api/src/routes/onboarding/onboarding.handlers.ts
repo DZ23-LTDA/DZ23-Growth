@@ -1,4 +1,5 @@
 import { successResponse } from '../../core/responses.js';
+import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import {
   isProfileOnboardingResponsibleRole,
@@ -132,7 +133,8 @@ export async function handleCompleteOperationalOnboarding(
   }
 
   const input = operationalInput(request, body, actor.id, membership.tenantId, companyId, effectiveMembershipRole(membership.tenantRole, membership.companyRole));
-  return successResponse(await app.operationalOnboarding.complete(input), request.id);
+  // F1-FIX5 item 2.7: company_settings gravado pelo onboarding entra na trilha, na mesma transação.
+  return successResponse(await app.operationalOnboarding.complete({ ...input, audit: auditHook(request, auditSinkOf(app)) }), request.id);
 }
 
 export async function handleCreateOperationalDeploymentPlan(request: FastifyRequest, app: FastifyInstance) {

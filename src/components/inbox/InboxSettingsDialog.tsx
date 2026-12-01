@@ -33,6 +33,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useAccess } from "@/features/access/useAccess";
 
 type State = {
   queues: InboxQueueConfig[];
@@ -53,7 +54,17 @@ const empty: State = {
   audit: [],
 };
 
+/**
+ * F1-FIX15 item 4: a tela segue o que o servidor decide. Fila, equipe, membro, horário e feriado são
+ * configuração da empresa (`settings.edit`); etiquetas e macros são ferramentas do atendimento
+ * (`inbox.create` para criar, `inbox.delete` para remover). Sem `settings.edit` a estrutura nem é
+ * carregada nem oferecida.
+ */
 export function InboxSettingsDialog() {
+  const { can } = useAccess();
+  const canConfigure = can("settings", "edit"),
+    canCreateTools = can("inbox", "create"),
+    canDeleteTools = can("inbox", "delete");
   const [open, setOpen] = useState(false),
     [data, setData] = useState<State>(empty),
     [queueId, setQueueId] = useState("");
@@ -69,9 +80,10 @@ export function InboxSettingsDialog() {
       setLoading(!refresh);
       setError(null);
       setPartial(null);
+      const none = <T,>(): Promise<T[]> => Promise.resolve([]);
       const base = await Promise.allSettled([
-        InboxApiClient.listQueues(),
-        InboxApiClient.listTeams(),
+        canConfigure ? InboxApiClient.listQueues() : none<InboxQueueConfig>(),
+        canConfigure ? InboxApiClient.listTeams() : none<InboxTeamConfig>(),
         InboxApiClient.listLabels(),
         InboxApiClient.listMacros(),
         InboxApiClient.listAudit(),
@@ -81,7 +93,7 @@ export function InboxSettingsDialog() {
           ? (base[0].value.find((q) => q.id === queueId)?.id ?? base[0].value[0]?.id ?? "")
           : queueId;
       if (selected !== queueId) setQueueId(selected);
-      const scoped = selected
+      const scoped = selected && canConfigure
         ? await Promise.allSettled([
             InboxApiClient.listMembers(selected),
             InboxApiClient.listHolidays(selected),
@@ -106,7 +118,7 @@ export function InboxSettingsDialog() {
         );
       setLoading(false);
     },
-    [queueId],
+    [queueId, canConfigure],
   );
   useEffect(() => {
     if (open) void load();
@@ -132,15 +144,16 @@ export function InboxSettingsDialog() {
       <DialogTrigger asChild>
         <Button variant="outline">
           <Settings2 className="mr-2 h-4 w-4" />
-          Configurar atendimento
+          {canConfigure ? "Configurar atendimento" : "Etiquetas e macros"}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[92dvh] max-w-5xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Administração do atendimento</DialogTitle>
+          <DialogTitle>{canConfigure ? "Administração do atendimento" : "Etiquetas e macros"}</DialogTitle>
           <DialogDescription>
-            Filas, equipes, capacidade, disponibilidade, horários, feriados, etiquetas, macros e
-            auditoria.
+            {canConfigure
+              ? "Filas, equipes, capacidade, disponibilidade, horários, feriados, etiquetas, macros e auditoria."
+              : "Etiquetas e macros do atendimento e auditoria. Filas, equipes, horários e feriados são configurados por quem administra a empresa."}
           </DialogDescription>
         </DialogHeader>
         {loading ? (
@@ -161,10 +174,12 @@ export function InboxSettingsDialog() {
                 {partial}
               </p>
             )}
+            {(canConfigure || canCreateTools) && (
             <fieldset disabled={saving} className="grid gap-3 rounded-lg border p-4 sm:grid-cols-3">
               <legend className="px-1 font-medium">Criar e editar</legend>
               <Field id="admin-name" label="Nome ou título" value={name} set={setName} />
               <Field id="admin-detail" label="Texto, data ou cor" value={detail} set={setDetail} />
+              {canConfigure && (
               <div>
                 <Label htmlFor="admin-capacity">Capacidade</Label>
                 <Input
@@ -176,7 +191,10 @@ export function InboxSettingsDialog() {
                   onChange={(e) => setCapacity(Number(e.target.value))}
                 />
               </div>
+              )}
               <div className="flex flex-wrap gap-2 sm:col-span-3">
+                {canConfigure && (
+                <>
                 <Button
                   onClick={() =>
                     void mutate(() =>
@@ -215,6 +233,10 @@ export function InboxSettingsDialog() {
                 >
                   Membro
                 </Button>
+                </>
+                )}
+                {canCreateTools && (
+                <>
                 <Button
                   variant="secondary"
                   onClick={() =>
@@ -233,6 +255,9 @@ export function InboxSettingsDialog() {
                 >
                   Macro
                 </Button>
+                </>
+                )}
+                {canConfigure && (
                 <Button
                   disabled={!queueId}
                   variant="secondary"
@@ -244,9 +269,13 @@ export function InboxSettingsDialog() {
                 >
                   Feriado
                 </Button>
+                )}
               </div>
             </fieldset>
+            )}
             <div className="grid gap-4 lg:grid-cols-2">
+              {canConfigure && (
+              <>
               <section className="rounded-lg border p-4">
                 <h3 className="font-medium">Filas</h3>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -327,10 +356,13 @@ export function InboxSettingsDialog() {
                 }))}
                 mutate={mutate}
               />
+              </>
+              )}
               <Resources
                 title="Etiquetas"
                 rows={data.labels.map((x) => ({ id: x.id, text: x.name, kind: "labels" as Kind }))}
                 mutate={mutate}
+                canRemove={canDeleteTools}
               />
               <Resources
                 title="Macros"
@@ -340,6 +372,7 @@ export function InboxSettingsDialog() {
                   kind: "macros" as Kind,
                 }))}
                 mutate={mutate}
+                canRemove={canDeleteTools}
               />
             </div>
             <section className="rounded-lg border p-4">
@@ -388,10 +421,12 @@ function Resources({
   title,
   rows,
   mutate,
+  canRemove = true,
 }: {
   title: string;
   rows: Array<{ id: string; text: string; kind: Kind }>;
   mutate: (fn: () => Promise<unknown>) => Promise<void>;
+  canRemove?: boolean;
 }) {
   return (
     <section className="rounded-lg border p-4">
@@ -401,10 +436,12 @@ function Resources({
           {rows.map((x) => (
             <li key={x.id} className="flex items-center justify-between gap-2 text-sm">
               <span className="truncate">{x.text}</span>
-              <Confirm
-                label={`Remover ${x.text}`}
-                run={() => mutate(() => InboxApiClient.remove(x.kind, x.id))}
-              />
+              {canRemove && (
+                <Confirm
+                  label={`Remover ${x.text}`}
+                  run={() => mutate(() => InboxApiClient.remove(x.kind, x.id))}
+                />
+              )}
             </li>
           ))}
         </ul>

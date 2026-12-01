@@ -28,6 +28,10 @@ import type { Invoice } from "@/stores/financeStore";
 import { useInventoryMeta } from "@/services/hooks/useInventory";
 import type { Product, Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useAccess } from "@/features/access/useAccess";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { allListsEmpty, combineQueries } from "@/components/ds/combineQueries";
 import { observabilityService } from "@/services/observability.service";
 
 type SuggestionKind = "lead-without-task" | "low-stock" | "overdue-invoice" | "unconfirmed-appointment" | "stale-client";
@@ -62,17 +66,42 @@ export function SofiaAiPage() {
     staleTime: 30_000,
     retry: false,
   });
-  const { data: contacts = [] } = useContacts();
-  const { data: productsData = [] } = useProducts();
-  const { data: tasksData = [] } = useTasks();
-  const { data: invoicesData = [] } = useFinance();
+  // F1-FIX9: só pede a fonte que o perfil vê; o servidor daria 403 e a tela inteira cairia.
+  const { can } = useAccess();
+  const canCustomers = can("customers");
+  const canProducts = can("products");
+  const canTasks = can("tasks");
+  const canFinance = can("finance_receivables") || can("finance_payables");
+  const canCalendar = can("calendar");
+  // F1-FIX12 item C: "Criar tarefa" só para quem pode criar tarefa (o servidor negaria com 403).
+  const canCreateTask = can("tasks", "create");
+  const contactsQuery = useContacts({ enabled: canCustomers });
+  const productsQuery = useProducts({ enabled: canProducts });
+  const tasksQuery = useTasks({ enabled: canTasks });
+  const financeQuery = useFinance({ enabled: canFinance });
+  const { data: contacts = [] } = contactsQuery;
+  const { data: productsData = [] } = productsQuery;
+  const { data: tasksData = [] } = tasksQuery;
+  const { data: invoicesData = [] } = financeQuery;
   const createTask = useCreateTask();
   const products = productsData as Product[];
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
-  const { data: appointmentsData = [] } = useCalendar();
+  const calendarQuery = useCalendar({ enabled: canCalendar });
+  const { data: appointmentsData = [] } = calendarQuery;
+  // F1-B7: a Sofia lê a empresa inteira para sugerir; a tela espera as fontes e explica quando
+  // ainda não há nada da empresa para ela olhar (os cartões de configuração continuam na tela).
+  // F1-FIX12: cada fonte entra com o MESMO `enabled` do hook; desligada não segura a tela.
+  const sofiaQuery = combineQueries([
+    { query: brainQuery, enabled: true },
+    { query: contactsQuery, enabled: canCustomers },
+    { query: productsQuery, enabled: canProducts },
+    { query: tasksQuery, enabled: canTasks },
+    { query: financeQuery, enabled: canFinance },
+    { query: calendarQuery, enabled: canCalendar },
+  ]);
   const appointments = appointmentsData as Appointment[];
-  const { data: meta = {} } = useInventoryMeta();
+  const { data: meta = {} } = useInventoryMeta({ enabled: can("inventory") });
   const ignored = useIgnored((s) => s.ids);
   const ignore = useIgnored((s) => s.add);
 
@@ -131,6 +160,7 @@ export function SofiaAiPage() {
   const filtered = tab === "all" ? suggestions : suggestions.filter((s) => s.kind === tab);
 
   const handleCreateTask = (s: Suggestion) => {
+    if (!canCreateTask) return;
     createTask.mutate(
       {
         title:
@@ -173,22 +203,28 @@ export function SofiaAiPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="rounded-xl bg-primary/10 p-2.5 text-primary">
-            <Bot className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Assistente de IA — Sofia</h1>
-            <p className="text-sm text-muted-foreground">
-              Central da inteligência, voz, canais, automações e sugestões da sua operação.
-            </p>
-          </div>
-        </div>
-        <Badge variant="outline" className="rounded-full">
-          {brainQuery.data?.runtime.brain.name ?? "Cerebrosofia"} · {brainQuery.data?.runtime.capabilities.find((item) => item.id === "llm")?.status === "operational" ? "operacional" : "verificando"}
-        </Badge>
-      </div>
+      <PageHeader
+        title="Assistente de IA — Sofia"
+        description="Central da inteligência, voz, canais, automações e sugestões da sua operação."
+        actions={
+          <Badge variant="outline" className="gap-1 rounded-full">
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            {brainQuery.data?.runtime?.brain?.name ?? "Cerebrosofia"} · {brainQuery.data?.runtime?.capabilities?.find((item) => item.id === "llm")?.status === "operational" ? "operacional" : "verificando"}
+          </Badge>
+        }
+      />
+
+      <ScreenBody
+        query={sofiaQuery}
+        loadingTitle="Carregando a Sofia…"
+        isEmpty={allListsEmpty}
+        keepContentWhenEmpty
+        empty={{
+          title: "A Sofia ainda não tem dados da empresa",
+          description: "Quando houver clientes, tarefas, lançamentos ou agendamentos, as sugestões aparecem aqui.",
+          action: { label: "Cadastrar um cliente", to: "/dashboard/contatos?novo=1" },
+        }}
+      >
 
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
@@ -201,7 +237,7 @@ export function SofiaAiPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             {(["llm", "rag", "stt", "tts", "vision", "document"] as const).map((id) => {
-              const capability = brainQuery.data?.runtime.capabilities.find((item) => item.id === id);
+              const capability = brainQuery.data?.runtime?.capabilities?.find((item) => item.id === id);
               const operational = capability?.status === "operational" || capability?.status === "configured";
               return <Badge key={id} variant={operational ? "default" : "secondary"}>{id.toUpperCase()} · {operational ? "ativo" : "indisponível"}</Badge>;
             })}
@@ -287,9 +323,11 @@ export function SofiaAiPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  <Button size="sm" variant="ghost" onClick={() => handleCreateTask(s)}>
-                    <CheckSquare className="mr-1 h-3.5 w-3.5" /> Criar tarefa
-                  </Button>
+                  {canCreateTask && (
+                    <Button size="sm" variant="ghost" onClick={() => handleCreateTask(s)}>
+                      <CheckSquare className="mr-1 h-3.5 w-3.5" /> Criar tarefa
+                    </Button>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => handleWhatsApp(s)}>
                     <MessageCircle className="mr-1 h-3.5 w-3.5" /> WhatsApp
                   </Button>
@@ -314,6 +352,7 @@ export function SofiaAiPage() {
           ))}
         </div>
       )}
+      </ScreenBody>
     </div>
   );
 }

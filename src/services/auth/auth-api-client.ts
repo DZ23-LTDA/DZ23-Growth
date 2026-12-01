@@ -1,5 +1,6 @@
 import { api, ApiError } from "@/lib/api";
 import { runtime } from "@/config/runtime";
+import { TotpRequiredError, isTotpChallenge } from "./totp-api-client";
 
 export interface ApiEnvelope<T> {
   success?: boolean;
@@ -132,6 +133,15 @@ function unwrapEnvelope<T>(raw: unknown): T {
   return raw as T;
 }
 
+/**
+ * F1-E3: quem tem verificação em duas etapas recebe só o desafio (sem sessão). Vira
+ * `TotpRequiredError`, que a tela de login trata pedindo o código.
+ */
+function requireSession(data: unknown): AuthResponseData {
+  if (isTotpChallenge(data)) throw new TotpRequiredError(data);
+  return data as AuthResponseData;
+}
+
 export const AuthApiClient = {
   async login(input: LoginRequest): Promise<AuthResponseData> {
     const raw = await api.post<unknown>("/api/auth/login", input, {
@@ -140,7 +150,7 @@ export const AuthApiClient = {
       skipGlobalErrorHandler: true,
       retry: false,
     });
-    return unwrapEnvelope<AuthResponseData>(raw);
+    return requireSession(unwrapEnvelope<unknown>(raw));
   },
 
   async googleConfig(): Promise<GoogleAuthConfig> {
@@ -160,7 +170,7 @@ export const AuthApiClient = {
       skipGlobalErrorHandler: true,
       retry: false,
     });
-    return unwrapEnvelope<AuthResponseData>(raw);
+    return requireSession(unwrapEnvelope<unknown>(raw));
   },
 
   async refresh(input: RefreshRequest): Promise<TokenPairResponse> {

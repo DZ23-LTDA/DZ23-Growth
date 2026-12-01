@@ -55,21 +55,3 @@ export function listPublicApiCache(): PublicApiCacheItem[] {
 export function removePublicApiCacheItem(key: string): boolean {
   return entries.delete(PREFIX + key);
 }
-
-/** Fetch with timeout — returns null on timeout/abort. */
-export async function fetchWithTimeout(
-  url: string,
-  init: RequestInit = {},
-  timeoutMs = 6000,
-): Promise<Response | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    return res;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}

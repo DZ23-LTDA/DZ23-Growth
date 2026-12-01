@@ -1,10 +1,11 @@
+import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
 import { createSofiaMemoryEngine } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
 import { successResponse } from '../core/responses.js';
-import { applyRoutePolicy, requireAuthentication, requirePermission } from '../security/index.js';
+import { applyRoutePolicy, matchRequestRoutePolicy, matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { z } from 'zod';
 import {
   assignableCompanyMembershipRoles,
@@ -32,6 +33,8 @@ import {
   handleSaveWorkspaceRecents,
   handleUpdateWorkspaceRecord,
 } from '../routes/workspace-records/index.js';
+
+import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -176,9 +179,10 @@ export function unitScopedRouteOptions(app: FastifyInstance, method: string, pat
   return {
     ...(config ? { config: rateLimitConfig(config) } : {}),
     preHandler: async (request: FastifyRequest) => {
-      const match = app.routePolicyRegistry.match(request.method, request.url);
+      // F1-FIX8 item 1: política pela rota que casou, não pelo `request.url` cru.
+      const match = matchRequestRoutePolicy(app.routePolicyRegistry, request);
       if (!match.matched || match.policy?.path !== path || (request.method !== 'HEAD' && request.method !== method)) {
-        throw new Error(`Unit-scoped Route Policy registration mismatch for ${request.method} ${request.url}.`);
+        throw new Error(`Unit-scoped Route Policy registration mismatch for ${request.method} ${matchedRoutePath(request) ?? request.url}.`);
       }
       applyRoutePolicy(request, match.policy, match.params);
     },
@@ -211,6 +215,10 @@ const knowledgeArticleQuerySchema = z.object({ companyId: z.string().min(1).opti
 
 async function handleTrainKnowledgeArticle(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request);
+  // F1-FIX14: treinar a Sofia com um artigo é editar a base de conhecimento (`sofia.edit`, o recurso
+  // da base no mapa da C2): decidido antes do módulo, do registro e da memória; depois, de novo com
+  // o artigo (dono do registro).
+  await requireWorkspaceActionFirst(request, 'knowledge', 'edit');
   const { id } = knowledgeArticleParamsSchema.parse(request.params);
   const { companyId } = knowledgeArticleQuerySchema.parse(request.query);
   const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
@@ -222,6 +230,7 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
   if (!article) {
     throw knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
   }
+  await requireWorkspaceAccess(request, 'knowledge', 'edit', article);
 
   const title = requiredKnowledgeText(article.title, 'título', 240);
   const content = requiredKnowledgeText(article.content, 'conteúdo', 100_000);
@@ -393,7 +402,10 @@ async function handleGetCompany(request: FastifyRequest, app: FastifyInstance) {
 
 async function handleUpdateCompany(request: FastifyRequest, app: FastifyInstance) {
   requireAuthentication(request);
+  // F1-FIX14: mudar o cadastro da empresa é configuração (`settings.edit`), antes do corpo.
+  await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId = '' } = request.params as { id?: string };
+  assertSessionCompanyTarget(request, companyId);
   const tenantContext = createTenantContextFromRequest(request);
   const patch = companyProfilePatchSchema.parse(request.body);
 
@@ -417,6 +429,18 @@ async function handleUpdateCompany(request: FastifyRequest, app: FastifyInstance
   }
 
   return successResponse(toFrontendCompany(updated), request.id);
+}
+
+/**
+ * F1-FIX17 item 1: o perfil que decide (`requireAccess`) é o da empresa da SESSÃO; então só se
+ * grava na empresa da sessão. Outra empresa, mesmo com vínculo (e mesmo que apareça em
+ * `allowedCompanyIds`), só pela troca de sessão (POST /api/auth/session/company, F1-E1).
+ */
+function assertSessionCompanyTarget(request: FastifyRequest, companyId: string): void {
+  const sessionCompanyId = request.membershipContext?.companyId;
+  if (!sessionCompanyId || companyId !== sessionCompanyId) {
+    throw new CompanyRouteError('COMPANY_NOT_SESSION', 'Esta empresa não é a da sua sessão. Troque de empresa para alterá-la.', 403);
+  }
 }
 
 class CompanyRouteError extends Error {
@@ -466,7 +490,10 @@ async function handleGetCompanySettings(request: FastifyRequest, app: FastifyIns
 
 async function handleUpdateCompanySettings(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request);
+  // F1-FIX14: configurações da empresa (regime, filial…) exigem `settings.edit`, antes do corpo.
+  await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId } = companySettingsParamsSchema.parse(request.params);
+  assertSessionCompanyTarget(request, companyId);
   const tenantContext = createTenantContextFromRequest(request);
   const patch = normalizeCompanySettingsPatch(request.body);
 
@@ -480,12 +507,13 @@ async function handleUpdateCompanySettings(request: FastifyRequest, app: Fastify
     throw new CompanyRouteError('COMPANY_ACCESS_DENIED', 'Company is not available for this user.', 403);
   }
 
+  // F1-D3: company.settings.update / company.branch.change na mesma transação da gravação.
   return successResponse(await app.companySettings.update(tenantContext, {
     tenantId: tenantContext.identity.tenantId,
     companyId,
     patch,
     actorId: actor.id,
-  }), request.id);
+  }, auditHook(request, auditSinkOf(app))), request.id);
 }
 
 async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
@@ -837,6 +865,8 @@ function toFrontendRole(role: MembershipRole) {
   }
   if (role === 'manager') return 'manager';
   if (role === 'operator') return 'operator';
+  if (role === 'sales') return 'sales';
+  if (role === 'financial') return 'financial';
 
   return 'employee';
 }

@@ -14,7 +14,11 @@
  *   - o React assume a página (pré-renderização sem hidratação é uma foto);
  *   - zero erro de console;
  *   - nenhum resíduo da origem de captura no HTML;
- *   - a página de erro continua sendo uma página de erro.
+ *   - a página de erro continua sendo uma página de erro;
+ *   - F1-FIX10: sem BASE_URL, nenhum pedido sai da máquina. O `dist/` aponta para a API de
+ *     produção; a barreira (scripts/lib/barreira-rede.mjs) responde GET /api/billing/plans dentro
+ *     do navegador com o contrato real do backend e corta qualquer outro host fora do loopback —
+ *     e corte vira falha, porque é a página pedindo algo de fora.
  */
 import { spawnSync } from 'node:child_process';
 import { devNull } from 'node:os';
@@ -24,6 +28,8 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { docker } from './lib/docker-local.mjs';
 import { alvoDeVerificacao, esperarResposta } from './lib/alvo-verificacao.mjs';
+import { ARGS_SEM_REDE_EXTERNA, abrirContexto } from './lib/barreira-rede.mjs';
+import { respostaDosPlanos, simulacaoDosPlanos } from './lib/contrato-planos.mjs';
 
 const RAIZ = resolve(import.meta.dirname, '..');
 const DIST = join(RAIZ, 'dist');
@@ -34,7 +40,7 @@ const IMAGEM = 'nginxinc/nginx-unprivileged:1.30.4-alpine3.24';
 const alvo = alvoDeVerificacao(process.env, { porta: PORTA });
 const BASE = alvo.base;
 
-const PAGINAS_PUBLICAS = ['/', '/termos', '/privacidade', '/excluir-conta'];
+const PAGINAS_PUBLICAS = ['/', '/precos', '/termos', '/privacidade', '/excluir-conta'];
 
 /**
  * Este servidor tem dezenas de redes Docker. Subir ou derrubar um contêiner
@@ -53,6 +59,9 @@ if (!existsSync(join(DIST, 'index.html'))) {
 }
 
 
+// FIX10b: o contrato dos planos é lido ANTES de subir o contêiner — se a leitura falhar, nada fica de pé.
+const simulacoes = alvo.externo ? [] : [simulacaoDosPlanos(await respostaDosPlanos())];
+
 if (!alvo.externo) docker(['rm', '-f', CONTAINER]);
 if (!alvo.externo) docker(['run', '-d', '--name', CONTAINER, '-p', `${PORTA}:8080`,
   '-v', `${join(RAIZ, 'nginx.conf')}:/etc/nginx/conf.d/default.conf:ro`,
@@ -60,6 +69,22 @@ if (!alvo.externo) docker(['run', '-d', '--name', CONTAINER, '-p', `${PORTA}:808
 
 const falhas = [];
 let navegador;
+/** Uma por contexto aberto com alvo local: o que cada página tentou alcançar fora da máquina. */
+const barreiras = [];
+
+/** Página num contexto próprio; com alvo local, atrás da barreira. Fechar a página fecha o contexto. */
+async function novaPagina() {
+  const { contexto, barreira } = await abrirContexto(
+    navegador,
+    alvo,
+    { locale: 'pt-BR', ignoreHTTPSErrors: alvo.ignorarTls },
+    { simulacoes },
+  );
+  if (barreira) barreiras.push(barreira);
+  const pagina = await contexto.newPage();
+  pagina.on('close', () => { contexto.close().catch(() => undefined); });
+  return pagina;
+}
 
 try {
   const hostDoSite = new URL(BASE).hostname;
@@ -67,7 +92,8 @@ try {
     throw new Error(alvo.externo ? `o alvo ${BASE} não respondeu` : 'o nginx não respondeu na porta de teste');
   }
 
-  navegador = await chromium.launch({ args: alvo.argsNavegador });
+  // Alvo local: o Chromium também não resolve nenhum nome fora do loopback (segunda camada).
+  navegador = await chromium.launch({ args: [...alvo.argsNavegador, ...(alvo.externo ? [] : ARGS_SEM_REDE_EXTERNA)] });
 
   for (const rota of PAGINAS_PUBLICAS) {
     let pagina;
@@ -77,7 +103,7 @@ try {
 
     for (let tentativa = 1; tentativa <= TENTATIVAS; tentativa += 1) {
       await pagina?.close();
-      pagina = await navegador.newPage({ locale: 'pt-BR', ignoreHTTPSErrors: alvo.ignorarTls });
+      pagina = await novaPagina();
       erros = [];
       pagina.on('console', (msg) => { if (msg.type() === 'error') erros.push(msg.text().slice(0, 160)); });
       pagina.on('pageerror', (erro) => erros.push(`exceção: ${String(erro).slice(0, 160)}`));
@@ -146,7 +172,7 @@ try {
   }
 
   // A página de erro: só o próprio 404 pode aparecer no console.
-  const paginaErro = await navegador.newPage({ locale: 'pt-BR', ignoreHTTPSErrors: alvo.ignorarTls });
+  const paginaErro = await novaPagina();
   const errosDaPaginaDeErro = [];
   paginaErro.on('console', (msg) => { if (msg.type() === 'error') errosDaPaginaDeErro.push(msg.text()); });
   const respostaDoErro = await paginaErro.goto(`${BASE}${ROTA_INEXISTENTE}`, { waitUntil: 'networkidle', timeout: 45_000 });
@@ -159,6 +185,15 @@ try {
 } finally {
   await navegador?.close();
   if (!alvo.externo) docker(['rm', '-f', CONTAINER]);
+}
+
+// Sem alvo explícito, pedido para fora do loopback é defeito: em produção ele iria a um host que o
+// portão local não pode consultar. A barreira cortou (nada saiu), e o verificador reprova.
+const cortados = [...new Set(barreiras.flatMap((barreira) => barreira.cortados))];
+for (const pedido of cortados) falhas.push(`pedido para fora da máquina (cortado pela barreira) — ${pedido}`);
+if (!alvo.externo) {
+  const simulados = barreiras.reduce((total, barreira) => total + barreira.simulados.length, 0);
+  console.log(`Barreira de rede: ${simulados} pedido(s) à API respondidos no navegador com o contrato real, ${cortados.length} cortado(s), nenhum enviado para fora da máquina.`);
 }
 
 if (falhas.length > 0) {

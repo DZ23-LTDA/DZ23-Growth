@@ -1,3 +1,4 @@
+import { accessFirst, requireAccess } from '../access-control/require-access.js';
 import { z } from 'zod';
 import { and, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -63,6 +64,8 @@ export async function registerPublicObservabilityRoutes(
   const integrationService = new ObservabilityIntegrationService(repository, config.get('JWT_SECRET'));
   const metricsService = new ObservabilityMetricsService(repository);
   const rateLimit = { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 60), timeWindow: config.get('RATE_LIMIT_WINDOW') } };
+  // F1-FIX14: abrir/resolver incidente e mexer em destino de monitoramento é configuração (settings.edit).
+  const SETTINGS_EDIT = { resource: 'settings', action: 'edit' } as const;
 
   app.get('/api/observability/incidents', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
@@ -71,6 +74,7 @@ export async function registerPublicObservabilityRoutes(
 
   app.post('/api/observability/incidents', { config: rateLimit }, async (request) => {
     const actor = requireAuthentication(request);
+    await requireAccess(request, SETTINGS_EDIT);
     const scope = resolveScope(request, 'workspace:data:write');
     const body = openSchema.parse(request.body);
     const incident = await service.openIncident({ scope, actorId: actor.id, requestId: request.id, ...body });
@@ -79,6 +83,7 @@ export async function registerPublicObservabilityRoutes(
 
   app.post('/api/observability/incidents/:id/resolve', { config: rateLimit }, async (request) => {
     const actor = requireAuthentication(request);
+    await requireAccess(request, SETTINGS_EDIT);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = paramsSchema.parse(request.params);
     const incident = await service.resolveIncident({ scope, incidentId: id, actorId: actor.id, requestId: request.id });
@@ -92,6 +97,7 @@ export async function registerPublicObservabilityRoutes(
 
   app.post('/api/observability/integrations', { config: rateLimit }, async (request) => {
     const actor = requireAuthentication(request);
+    await requireAccess(request, SETTINGS_EDIT);
     const scope = resolveScope(request, 'workspace:data:write');
     const body = integrationSchema.parse(request.body);
     const integration = await integrationService.create({
@@ -103,6 +109,7 @@ export async function registerPublicObservabilityRoutes(
 
   app.patch('/api/observability/integrations/:id', { config: rateLimit }, async (request) => {
     const actor = requireAuthentication(request);
+    await requireAccess(request, SETTINGS_EDIT);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = paramsSchema.parse(request.params);
     const { enabled } = integrationToggleSchema.parse(request.body);
@@ -112,6 +119,7 @@ export async function registerPublicObservabilityRoutes(
 
   app.delete('/api/observability/integrations/:id', { config: rateLimit }, async (request) => {
     const actor = requireAuthentication(request);
+    await requireAccess(request, SETTINGS_EDIT);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = paramsSchema.parse(request.params);
     await integrationService.remove({ scope, id, actorId: actor.id, requestId: request.id });
@@ -263,7 +271,8 @@ export async function registerPublicObservabilityRoutes(
     }, request.id);
   });
 
-  app.post('/api/observability/sofia/evaluations', { config: rateLimit, schema: sofiaEvaluationRouteSchema }, async (request) => {
+  // F1-FIX14: avaliar a resposta da Sofia numa conversa exige ver o atendimento (antes do esquema).
+  app.post('/api/observability/sofia/evaluations', { config: rateLimit, schema: sofiaEvaluationRouteSchema, preValidation: accessFirst({ resource: 'inbox', action: 'view' }) }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const body = sofiaEvaluationSchema.parse(request.body);

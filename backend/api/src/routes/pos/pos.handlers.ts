@@ -1,3 +1,4 @@
+import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
@@ -12,6 +13,7 @@ import {
   posIdParamsSchema,
 } from './pos.schemas.js';
 import { createCommissionForSale } from './pos-advanced.handlers.js';
+import { requirePosModule } from './pos-module.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
@@ -22,11 +24,20 @@ import type {
   PosFinalizeSaleInput,
 } from '../../pos/index.js';
 
+/*
+ * F1-FIX13: abrir/fechar/reabrir caixa, vender, cancelar, sangria/suprimento e o caixa atual
+ * decidem pelo perfil de acesso (`pos`) logo depois do RBAC, antes do corpo e do banco.
+ * F1-FIX16: logo depois do perfil, o módulo PDV ligado na empresa e a licença com o PDV
+ * (requirePosModule), como no estoque e nas notas fiscais: autenticação → perfil → módulo/licença
+ * → corpo/banco.
+ */
 export async function handleGetCurrentRegister(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashRegister | null>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
+  await requirePosModule(app, scope);
   return successResponse(await app.pos.getCurrentRegister(scope), request.id);
 }
 
@@ -36,6 +47,8 @@ export async function handleOpenRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
+  await requirePosModule(app, scope);
   const body = openRegisterBodySchema.parse(request.body);
   const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
 
@@ -53,6 +66,8 @@ export async function handleCloseRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
   const body = closeRegisterBodySchema.parse(request.body);
 
@@ -70,6 +85,8 @@ export async function handleReopenRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
 
   return successResponse(await app.pos.reopenRegister(scope, {
@@ -83,7 +100,9 @@ export async function handleListSales(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosSale[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
-  await app.workspaceModuleAccess.assertEnabled(scope, 'pos');
+  await requirePosModule(app, scope);
+  // F1-FIX3 item 7 (risco 2): sem ver o PDV inteiro, nenhuma venda (falha fechada).
+  if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listSales(scope), request.id);
 }
 
@@ -93,6 +112,8 @@ export async function handleFinalizeSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
+  await requirePosModule(app, scope);
   const idempotencyKey = readIdempotencyKey(request);
   const body = finalizeSaleBodySchema.parse(request.body);
   const { businessUnitId: requestedBusinessUnitId, ...saleBody } = body;
@@ -118,7 +139,7 @@ export async function handleFinalizeSale(
   }
 
   try {
-    await createCommissionForSale(app, scope, sale, actor.id, `sale:${sale.id}`);
+    await createCommissionForSale(request, app, scope, sale, actor.id, `sale:${sale.id}`);
   } catch (error) {
     app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'automatic POS commission failed after sale commit');
   }
@@ -132,6 +153,8 @@ export async function handleCancelSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
   const body = cancelSaleBodySchema.parse(request.body);
 
@@ -148,6 +171,8 @@ export async function handleListCashMovements(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashMovement[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requirePosModule(app, scope);
+  if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listCashMovements(scope), request.id);
 }
 
@@ -157,6 +182,8 @@ export async function handleCreateCashMovement(
 ): Promise<SuccessResponse<PosCashMovement>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
+  await requirePosModule(app, scope);
   const body = cashMovementBodySchema.parse(request.body);
   const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
 
@@ -175,6 +202,8 @@ export async function handleGetIntegrationOutboxStatus(
   app: FastifyInstance,
 ) {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
+  await requirePosModule(app, scope);
   return successResponse(await app.pos.getIntegrationOutboxStatus(scope), request.id);
 }
 

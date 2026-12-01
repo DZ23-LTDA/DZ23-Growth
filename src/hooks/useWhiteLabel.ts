@@ -12,7 +12,7 @@ interface WhiteLabelState {
 
 export const useWhiteLabel = create<WhiteLabelState>((set) => ({
   brandName: getPublicEnv().appName,
-  workspace: "Growth Command Center",
+  workspace: "Gestão da sua empresa",
   accent: "Teal premium",
   setBrandName: (brandName) => set({ brandName }),
   setWorkspace: (workspace) => set({ workspace }),

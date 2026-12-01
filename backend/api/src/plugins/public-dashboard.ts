@@ -5,10 +5,14 @@ import { successResponse } from '../core/responses.js';
 import { DashboardInsightService, DashboardService } from '../dashboard/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+import { filterByAccess, workspaceListAccess } from '../access-control/require-access.js';
+import { projectModuleStates } from '../workspace-records/module-state-projection.js';
+import { dashboardResources } from '../dashboard/dashboard.types.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
+import { membershipRoleToActorRole } from '../security/rbac/membership-actor-role.js';
 import type { ConfigService } from '../config/config.service.js';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { MembershipContext, MembershipRole } from '../membership/index.js';
 import type { DashboardAccess, DashboardResource } from '../dashboard/index.js';
 import type { ActorRole } from '../security/index.js';
@@ -30,14 +34,26 @@ const querySchema = z.object({
 }).strict();
 
 export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService): Promise<void> {
-  const dashboard = new DashboardService(app.workspaceRecords, () => new Date(), (event) => {
+  const onDatasetError = (event: Record<string, unknown>) => {
     app.log.warn({ event: 'dashboard.dataset_unavailable', ...event }, 'Dashboard dataset could not be loaded');
-  });
+  };
+  // F1-C3 (risco 2): o Início só soma e conta o que o perfil de acesso enxerga. Cada requisição
+  // lê os registros já filtrados (ownOnly, conta bancária, centro de custo) e o conjunto de
+  // datasets vem do perfil (sem view → PERMISSION_DENIED, nunca zero falso).
+  // F1-FIX12 item 8: o card de módulos usa a mesma projeção de `GET /api/modules` (F1-FIX11): quem
+  // não vê configurações recebe só o estado de cada módulo, nunca PERMISSION_DENIED.
+  const dashboardFor = (request: FastifyRequest) => new DashboardService({
+    listAll: async (input) => {
+      const records = await app.workspaceRecords.listAll(input);
+      if (input.resource === 'modules' && (await workspaceListAccess(request, 'modules')).mode === 'denied') return projectModuleStates(records);
+      return filterByAccess(request, input.resource, records);
+    },
+  }, () => new Date(), onDatasetError);
   app.get('/api/dashboard/summary', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
     schema: dashboardOpenApi,
   }, async (request) => {
-    const actor = requireAuthentication(request);
+    requireAuthentication(request);
     const query = querySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
     requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
@@ -47,9 +63,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     if (from > to || to.getTime() - from.getTime() > 366 * 86_400_000) {
       throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
     }
-    return successResponse(await dashboard.summary(
+    return successResponse(await dashboardFor(request).summary(
       { ...scope, from, to, timezone: query.timezone, page: query.page, pageSize: query.pageSize, requestId: request.id },
-      dashboardAccessForMembership(request.membershipContext, actor.role),
+      await dashboardAccessForProfile(request),
     ), request.id);
   });
 
@@ -66,7 +82,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 20), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
     schema: dashboardInsightOpenApi,
   }, async (request) => {
-    const actor = requireAuthentication(request);
+    requireAuthentication(request);
     const query = insightQuerySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
     requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
@@ -77,9 +93,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
       throw Object.assign(new Error('Período inválido. Use no máximo 366 dias.'), { statusCode: 400, code: 'DASHBOARD_PERIOD_INVALID' });
     }
     // The insight only rephrases what this actor was already allowed to read.
-    const summary = await dashboard.summary(
+    const summary = await dashboardFor(request).summary(
       { ...scope, from, to, timezone: query.timezone, page: 1, pageSize: 25, requestId: request.id },
-      dashboardAccessForMembership(request.membershipContext, actor.role),
+      await dashboardAccessForProfile(request),
     );
     const insight = await insights.generate(summary, { tenantId: scope.tenantId, companyId: scope.companyId });
     if (insight.status === 'unavailable') {
@@ -87,6 +103,15 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     }
     return successResponse(insight, request.id);
   });
+}
+
+/** F1-C3: datasets que o perfil de acesso da empresa deixa ver (o mesmo critério das listas). */
+export async function dashboardAccessForProfile(request: FastifyRequest): Promise<DashboardAccess> {
+  // F1-FIX12 item 8: o estado dos módulos é de todo membro ativo (projeção no `listAll` acima).
+  const visible = await Promise.all(dashboardResources.map(async (resource) => (
+    resource !== 'modules' && (await workspaceListAccess(request, resource)).mode === 'denied' ? undefined : resource
+  )));
+  return new Set(visible.filter((resource): resource is DashboardResource => resource !== undefined));
 }
 
 const allDashboardResources = new Set<DashboardResource>(['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules']);
@@ -101,7 +126,9 @@ const dashboardResourcesByRole: Partial<Record<MembershipRole, readonly Dashboar
 export function dashboardAccessForMembership(membership: MembershipContext | undefined, actorRole?: ActorRole): DashboardAccess {
   if (!membership) return new Set();
   const membershipRole = effectiveMembershipRole(membership.tenantRole, membership.companyRole);
+  // F1-FIX3: mapa único; papel de vínculo desconhecido não vê nada no painel.
   const effectiveActorRole = actorRole ?? membershipRoleToActorRole(membershipRole);
+  if (!effectiveActorRole) return new Set();
   if (['platform_owner', 'system', 'tenant_owner', 'tenant_admin', 'manager'].includes(effectiveActorRole)) {
     return new Set(allDashboardResources);
   }
@@ -112,11 +139,6 @@ export function dashboardAccessForMembership(membership: MembershipContext | und
   return new Set(dashboardResourcesByRole.operator);
 }
 
-function membershipRoleToActorRole(role: MembershipRole): ActorRole {
-  if (role === 'company_owner' || role === 'company_admin') return 'manager';
-  if (role === 'accountant' || role === 'lawyer') return 'operator';
-  return role;
-}
 
 function assertTimezone(timezone: string): void {
   try {

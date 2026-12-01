@@ -1,0 +1,119 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AccessAction, AccessResource } from "../../backend/shared/src/access-control";
+import { ApiError } from "@/lib/http/ApiError";
+
+/**
+ * A Sofia lê várias fontes da empresa. Teste com o QueryClient REAL do TanStack e os hooks reais de
+ * dados (só a rede é falsa e responde 403 para o recurso que o perfil não vê, como o servidor).
+ * - F1-FIX9: fonte que o perfil não vê não é pedida.
+ * - F1-FIX12 (auditoria DeepSeek do FIX9, ALTO): consulta desligada com `placeholderData` deixava a
+ *   tela em "Carregando a Sofia…" para sempre (Vendedor sem financeiro, Financeiro sem tarefas).
+ * - F1-FIX12 item C: "Criar tarefa" só aparece para quem pode criar tarefa.
+ */
+let allowed: AccessResource[] = [];
+let deniedActions: Array<readonly [AccessResource, AccessAction]> = [];
+const requested: Record<string, number> = {};
+
+function source(name: string, resource: AccessResource | AccessResource[], data: () => unknown) {
+  return vi.fn(async () => {
+    requested[name] = (requested[name] ?? 0) + 1;
+    const resources = Array.isArray(resource) ? resource : [resource];
+    if (!resources.some((item) => allowed.includes(item))) {
+      throw new ApiError({ code: "forbidden", httpStatus: 403, message: "Sem permissão" });
+    }
+    return data();
+  });
+}
+
+const overdue = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, status: "vencida", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() - 86_400_000).toISOString() };
+
+vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
+vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+vi.mock("@/services/observability.service", () => ({ observabilityService: { sofiaSnapshot: vi.fn().mockResolvedValue({ runtime: {} }) } }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess({ allow: allowed, denyActions: deniedActions }) };
+});
+vi.mock("@/services/contacts.service", () => ({
+  contactsService: { list: source("contacts", "customers", () => [{ id: "c1", name: "Lead Novo", status: "Lead" }]) },
+}));
+vi.mock("@/services/products.service", () => ({ productsService: { list: source("products", "products", () => []) } }));
+vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => []), create: vi.fn(async (data: unknown) => data) } }));
+vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [overdue]) } }));
+vi.mock("@/services/calendar.service", () => ({ calendarService: { list: source("calendar", "calendar", () => []) } }));
+vi.mock("@/services/inventory.service", () => ({
+  inventoryService: { getMeta: source("inventoryMeta", "inventory", () => ({})), getMovements: source("inventory", "inventory", () => []) },
+}));
+
+import { SofiaAiPage } from "./SofiaAiPage";
+
+const VENDEDOR: AccessResource[] = ["sofia", "customers", "products", "sales", "inbox", "tasks", "calendar"];
+const FINANCEIRO: AccessResource[] = ["sofia", "finance_receivables", "finance_payables", "bank_accounts", "customers", "purchases", "fiscal", "reports", "audit", "documents"];
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter><SofiaAiPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function settled() {
+  await waitFor(() => expect(screen.queryByText("Carregando a Sofia…")).not.toBeInTheDocument());
+}
+
+describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
+  beforeEach(() => {
+    for (const key of Object.keys(requested)) delete requested[key];
+    deniedActions = [];
+    localStorage.clear();
+  });
+
+  it("perfil que vê só clientes usa a Sofia (pronta) sem pedir o resto", async () => {
+    allowed = ["sofia", "customers"];
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Sugestões da Sofia")).toBeInTheDocument();
+    expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
+    for (const name of ["products", "tasks", "finance", "calendar", "inventoryMeta"]) {
+      expect(requested[name] ?? 0, name).toBe(0);
+    }
+    expect(requested.contacts).toBeGreaterThan(0);
+  });
+
+  it("Vendedor (sem financeiro): a Sofia fica pronta e sugere contatar o lead", async () => {
+    allowed = VENDEDOR;
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Lead Novo")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Criar tarefa/u })).toBeInTheDocument();
+    expect(requested.finance ?? 0).toBe(0);
+  });
+
+  it("Financeiro (sem tarefas, agenda e produtos): a Sofia fica pronta com a fatura vencida, sem 'Criar tarefa'", async () => {
+    allowed = FINANCEIRO;
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Padaria Sol")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Criar tarefa/u })).not.toBeInTheDocument();
+    for (const name of ["tasks", "calendar", "products"]) expect(requested[name] ?? 0, name).toBe(0);
+  });
+
+  it("vê tarefas mas não pode criar: 'Criar tarefa' some (F1-FIX12 item C)", async () => {
+    allowed = VENDEDOR;
+    deniedActions = [["tasks", "create"]];
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Lead Novo")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Criar tarefa/u })).not.toBeInTheDocument();
+  });
+});

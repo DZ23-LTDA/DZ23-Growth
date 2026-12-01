@@ -1,5 +1,7 @@
-import type { AppRole, Permission, User } from "@/types/auth";
-import { APP_ROLES, permissionsForRole } from "@/types/auth";
+import type { EffectiveAccess } from "../../../backend/shared/src/access-control";
+import { EffectiveAccessSchema } from "@/lib/contracts";
+import type { AppRole, PlatformPermission, User } from "@/types/auth";
+import { APP_ROLES, isPlatformPermission } from "@/types/auth";
 import type { Company, Membership, MembershipRole, PlanTier, Tenant } from "@/types/tenant";
 
 type UnknownRecord = Record<string, unknown>;
@@ -12,8 +14,13 @@ export interface NormalizedAuthSession {
   tenant: Tenant | null;
   companies: Company[];
   memberships: Membership[];
-  permissions: Permission[];
+  /** Só permissões da plataforma DZ23; o acesso na empresa é `access`. */
+  permissions: PlatformPermission[];
   effectiveRole: AppRole;
+  /** F1-C5: acesso efetivo na empresa da sessão, calculado pelo servidor. */
+  access: EffectiveAccess | null;
+  /** Empresa a que `access` pertence (a da sessão). */
+  accessCompanyId: string | null;
   onboardingRequired: boolean;
   nextRoute: string | null;
 }
@@ -49,27 +56,21 @@ function normalizeRole(raw: unknown): AppRole {
   return "employee";
 }
 
-function normalizePermission(raw: string): Permission | null {
-  const normalized = raw.replaceAll(":", ".");
-  const aliases: Record<string, Permission> = {
-    "platform.admin": "platform.admin",
-    "platform.read": "platform.read",
-    "ai.memory.read": "sofia.view",
-    "ai.memory.index": "sofia.view",
-    "sofia.memory.read": "sofia.view",
-    "sofia.memory.index": "sofia.view",
-    "company.read": "settings.view",
-    "user.read.self": "settings.view",
-  };
-  if (aliases[normalized]) return aliases[normalized];
-  if (normalized.endsWith(".read")) return "dashboard.view";
-  return null;
+/**
+ * Do `permissions` do servidor, o navegador só guarda as permissões da plataforma (Admin Master).
+ * O acesso dentro da empresa vem pronto em `access` (F1-C5): nada de completar por papel aqui.
+ */
+function normalizePlatformPermissions(raw: unknown): PlatformPermission[] {
+  const found = asStringArray(raw)
+    .map((item) => item.replaceAll(":", "."))
+    .filter(isPlatformPermission);
+  return [...new Set(found)];
 }
 
-function normalizePermissions(raw: unknown, role: AppRole): Permission[] {
-  const fromBackend = asStringArray(raw).map(normalizePermission).filter((item): item is Permission => !!item);
-  const merged = new Set<Permission>([...permissionsForRole(role), ...fromBackend]);
-  return [...merged];
+/** Acesso efetivo do `/me`; formato inesperado vira null (falha fechada, nunca permissão inventada). */
+function normalizeEffectiveAccess(raw: unknown): EffectiveAccess | null {
+  const parsed = EffectiveAccessSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 function normalizePlan(raw: unknown): PlanTier {
@@ -93,6 +94,7 @@ function buildCompany(raw: UnknownRecord, index: number): Company {
       accent: "#2563eb",
     },
     createdAt: asString(raw.createdAt) || null,
+    businessBranch: asString(raw.businessBranch, "") || null,
   };
 }
 
@@ -141,18 +143,25 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
     ? (root.companies as unknown[]).map(asRecord)
     : asStringArray(root.companyIds).map((companyId) => ({ companyId }));
   const companies = (companyRows.length ? companyRows : [{ companyId: "dz23", name: "DZ23", slug: "dz23" }]).map(buildCompany);
-  const activeCompany = companies[0];
+  // F1-E2: o servidor diz em qual empresa a sessão está (`activeCompanyId`); a lista vem ordenada
+  // por nome, então "a primeira" pode ser outra empresa — e o app voltaria a mostrar a anterior.
+  const activeCompanyId = asString(root.activeCompanyId, "");
+  const activeCompany = companies.find((company) => company.id === activeCompanyId) ?? companies[0];
   const membershipRows = Array.isArray(root.memberships)
     ? (root.memberships as unknown[]).map(asRecord)
     : companies.map((company) => ({ companyId: company.id }));
   const memberships = membershipRows.map((item, index) =>
     buildMembership(item, userId, asString(item.companyId ?? companies[index]?.id, activeCompany.id), role, index),
   );
-  const activeMembership = memberships[0] ?? buildMembership({}, userId, activeCompany.id, role, 0);
-  const basePermissions = normalizePermissions(root.permissions ?? userData.permissions, role);
+  const activeMembership =
+    memberships.find((membership) => membership.companyId === activeCompany.id) ??
+    memberships[0] ??
+    buildMembership({}, userId, activeCompany.id, role, 0);
+  const basePermissions = normalizePlatformPermissions(root.permissions ?? userData.permissions);
   const permissions = isPlatformOwner
-    ? [...new Set<Permission>([...basePermissions, "platform.admin", "platform.read"])]
+    ? [...new Set<PlatformPermission>([...basePermissions, "platform.admin", "platform.read"])]
     : basePermissions;
+  const access = normalizeEffectiveAccess(root.access);
   const tenant = buildTenant(activeCompany, activeMembership);
 
   return {
@@ -177,6 +186,8 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
     memberships,
     permissions,
     effectiveRole: isPlatformOwner ? "platform_owner" : role,
+    access,
+    accessCompanyId: access ? activeCompany.id : null,
     onboardingRequired: root.onboardingRequired === true,
     nextRoute: normalizeNextRoute(root.nextRoute),
   };

@@ -28,8 +28,10 @@ const capabilityBoundExceptions = new Map<string, { count: number; reason: strin
     reason: 'The globally unique, hashed, single-use invitation token is the capability.',
   }],
   ['auth/sessions/session.database-client.ts|authSessions', {
-    count: 3,
-    reason: 'Session UUID mutations are preceded by authenticated ownership or refresh-token validation.',
+    // F1-FIX3 item 5: +2 (UPDATE condicional da sessão atual e gravação do refresh da nova, dentro
+    // da mesma transação da troca de empresa; a inserção reusa insertSessionRows).
+    count: 5,
+    reason: 'Session UUID mutations are preceded by authenticated ownership or refresh-token validation; the company switch revokes the current session only with its active status and refresh hash, in one transaction.',
   }],
   ['billing/provisioning/provisioning.repository.ts|billingOnboardingRequests', {
     count: 1,

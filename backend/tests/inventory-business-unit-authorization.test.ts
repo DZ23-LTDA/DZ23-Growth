@@ -55,7 +55,8 @@ describe('inventory Business Unit authorization', () => {
     expect(listA.json().data.items[0]).toMatchObject({ name: 'Produto canônico', stock: 7 });
     expect(readA.json().data).toMatchObject({ name: 'Produto canônico', stock: 7 });
     expect(listB.json().data.items[0]).toMatchObject({ name: 'Produto canônico', stock: 2 });
-    expect(JSON.stringify([listA.json(), readA.json(), listB.json()])).not.toContain('999');
+    // Só os dados: o requestId/timestamp são aleatórios e podem conter "999" por acaso (F1-J3).
+    expect(JSON.stringify([listA.json().data, readA.json().data, listB.json().data])).not.toContain('999');
     expect(balances).toHaveBeenCalledTimes(3);
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Children, cloneElement, isValidElement, useId, useMemo, useRef, type ReactElement } from "react";
 import { rejeitarCampo, limparInvalido } from "@/lib/focus-invalid-field";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,8 @@ import { useCreateContact, useUpdateContact } from "@/services/hooks/useContacts
 import { CnpjLookupField } from "@/components/forms/CnpjLookupField";
 import { sanitizeCnpj } from "@/services/public-apis/cnpj.service";
 import type { Client, ClientStatus } from "@/types/sofia";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { draftFieldSetter, useDraftForm } from "@/features/drafts/useDraftForm";
 
 interface Props {
   open: boolean;
@@ -42,30 +44,30 @@ const empty = {
 
 export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props) {
   const createContact = useCreateContact();
+  const statusId = useId();
   const updateContact = useUpdateContact();
-  const [form, setForm] = useState(empty);
-  const [skillFields, setSkillFields] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (client) {
-      setForm({
-        name: client.name,
-        phone: client.phone ?? "",
-        email: client.email ?? "",
-        company: client.company ?? "",
-        document: client.document ?? "",
-        city: client.city ?? "",
-        status: client.status,
-        tags: client.tags.join(", "),
-        notes: client.notes ?? "",
-        marketingConsent: client.marketingConsent === true && client.marketingOptOut !== true,
-      });
-      setSkillFields(client.skillFields ?? {});
-    } else {
-      setForm({ ...empty, ...(prefill ?? {}) });
-      setSkillFields({});
-    }
-  }, [client, open, prefill]);
+  const initialState = useMemo(() => (client
+    ? {
+        form: {
+          name: client.name,
+          phone: client.phone ?? "",
+          email: client.email ?? "",
+          company: client.company ?? "",
+          document: client.document ?? "",
+          city: client.city ?? "",
+          status: client.status,
+          tags: client.tags.join(", "),
+          notes: client.notes ?? "",
+          marketingConsent: client.marketingConsent === true && client.marketingOptOut !== true,
+        },
+        skillFields: (client.skillFields ?? {}) as Record<string, string>,
+      }
+    : { form: { ...empty, ...(prefill ?? {}) }, skillFields: {} as Record<string, string> }), [client, prefill]);
+  const draft = useDraftForm({ formKey: client ? `clientes:editar:${client.id}` : "clientes:novo", initial: initialState, active: open });
+  const { form, skillFields } = draft.values;
+  const setForm = draftFieldSetter(draft.setValues, "form");
+  const setSkillFields = draftFieldSetter(draft.setValues, "skillFields");
+  const close = () => draft.requestClose(() => onOpenChange(false));
 
   const nomeRef = useRef<HTMLInputElement>(null);
   const telefoneRef = useRef<HTMLInputElement>(null);
@@ -105,6 +107,7 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
         {
           onSuccess: () => {
             toast.success("Cliente atualizado");
+            draft.clearOnSave();
             onOpenChange(false);
           },
           onError: () => toast.error("Nao foi possivel atualizar o cliente"),
@@ -115,6 +118,7 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
     createContact.mutate(data, {
       onSuccess: () => {
         toast.success("Cliente cadastrado com sucesso");
+        draft.clearOnSave();
         onOpenChange(false);
       },
       onError: () => toast.error("Nao foi possivel cadastrar o cliente"),
@@ -122,12 +126,13 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{client ? "Editar cliente" : "Novo cliente"}</DialogTitle>
           <DialogDescription>Preencha os dados do cliente. Nome e contato são obrigatórios.</DialogDescription>
         </DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
           <Field label="Nome *" className="sm:col-span-2">
             <Input
@@ -182,9 +187,9 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
           <Field label="Cidade">
             <Input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} />
           </Field>
-          <Field label="Status">
+          <Field label="Status" controlId={statusId}>
             <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v as ClientStatus })}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger id={statusId}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="Lead">Lead</SelectItem>
                 <SelectItem value="Ativo">Ativo</SelectItem>
@@ -237,20 +242,40 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
             </div>
           </div>
           <DialogFooter className="sm:col-span-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+            <Button type="button" variant="outline" onClick={close}>Cancelar</Button>
             <Button type="submit">{client ? "Salvar alterações" : "Cadastrar cliente"}</Button>
           </DialogFooter>
         </form>
+        <DraftFormGuard form={draft} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+/**
+ * Rótulo ligado ao campo (F1-J2): o primeiro filho recebe o `id` do rótulo, para o leitor de tela
+ * dizer "Nome, caixa de texto" e não só "caixa de texto". Quem já traz `id` (o gatilho do Select
+ * do Status) mantém o seu e passa o mesmo para `controlId`.
+ * F1-FIX9: filho direto que já traz `id` também mantém o seu, e o rótulo aponta para ele.
+ */
+function Field({ label, children, className, controlId }: { label: string; children: React.ReactNode; className?: string; controlId?: string }) {
+  const generatedId = useId();
+  const firstChild = Children.toArray(children).find(isValidElement) as ReactElement<{ id?: string }> | undefined;
+  const id = controlId ?? firstChild?.props.id ?? generatedId;
+  let linked = false;
+  const content = Children.map(children, (child) => {
+    if (controlId || linked || !isValidElement(child)) return child;
+    linked = true;
+    const element = child as ReactElement<{ id?: string }>;
+    return cloneElement(element, { id: element.props.id ?? id });
+  });
   return (
     <div className={`space-y-1.5 ${className ?? ""}`}>
-      <Label className="text-xs">{label}</Label>
-      {children}
+      <Label htmlFor={id} className="text-xs">{label}</Label>
+      {content}
     </div>
   );
 }
+
+/** Exportado só para teste (F1-FIX9). */
+export { Field as ClientDialogField };

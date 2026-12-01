@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,8 @@ import { useCreateTask, useUpdateTask } from "@/services/hooks";
 import { useDeals } from "@/services/hooks/usePipeline";
 import type { Task, TaskPriority, TaskStatus } from "@/types/sofia";
 import { rejeitarCampo, limparInvalido } from "@/lib/focus-invalid-field";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
 
 interface Props {
   open: boolean;
@@ -33,11 +35,8 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
   const deals = useMemo(() => columns.flatMap((c) => c.deals), [columns]);
   const createTask = useCreateTask();
   const updateTask = useUpdateTask();
-  const [form, setForm] = useState(empty);
-
-  useEffect(() => {
-    if (task) {
-      setForm({
+  const initialForm = useMemo(() => (task
+    ? {
         title: task.title,
         description: task.description ?? "",
         clientId: task.clientId ?? "none",
@@ -46,13 +45,11 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         dueAt: task.dueAt ? task.dueAt.slice(0, 16) : "",
         priority: task.priority,
         status: task.status,
-      });
-    } else setForm({
-      ...empty,
-      clientId: defaultClientId ?? "none",
-      dealId: defaultDealId ?? "none",
-    });
-  }, [task, open, defaultClientId, defaultDealId]);
+      }
+    : { ...empty, clientId: defaultClientId ?? "none", dealId: defaultDealId ?? "none" }), [task, defaultClientId, defaultDealId]);
+  const draft = useDraftForm({ formKey: task ? `tarefas:editar:${task.id}` : "tarefas:novo", initial: initialForm, active: open });
+  const { values: form, setValues: setForm } = draft;
+  const close = () => draft.requestClose(() => onOpenChange(false));
 
   const tituloRef = useRef<HTMLInputElement>(null);
 
@@ -78,6 +75,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         {
           onSuccess: () => {
             toast.success("Tarefa atualizada");
+            draft.clearOnSave();
             onOpenChange(false);
           },
           onError: () => toast.error("Nao foi possivel atualizar a tarefa"),
@@ -88,6 +86,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
     createTask.mutate(data, {
       onSuccess: () => {
         toast.success("Tarefa criada com sucesso");
+        draft.clearOnSave();
         onOpenChange(false);
       },
       onError: () => toast.error("Nao foi possivel criar a tarefa"),
@@ -95,12 +94,13 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{task ? "Editar tarefa" : "Nova tarefa"}</DialogTitle>
           <DialogDescription>Acompanhe atividades vinculadas a clientes e oportunidades.</DialogDescription>
         </DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
           <Field label="Título *" className="sm:col-span-2">
             <Input
@@ -157,10 +157,11 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
             <Textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
           </Field>
           <DialogFooter className="sm:col-span-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+            <Button type="button" variant="outline" onClick={close}>Cancelar</Button>
             <Button type="submit">{task ? "Salvar alterações" : "Criar tarefa"}</Button>
           </DialogFooter>
         </form>
+        <DraftFormGuard form={draft} />
       </DialogContent>
     </Dialog>
   );

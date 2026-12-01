@@ -11,6 +11,11 @@ vi.mock("@/services/agent-execution.service", () => ({
     operationAction: vi.fn(),
   },
 }));
+// F1-B7: "Preparar nova ação" só aparece para quem pode criar ações da Sofia.
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess() };
+});
 vi.mock("@/services/hooks", () => ({ useAgents: () => ({ data: [{ id: "22222222-2222-4222-8222-222222222222", name: "Sofia Vendas", active: true }], isLoading: false }) }));
 vi.mock("@/components/agents/AgentOperationsDialog", () => ({ AgentOperationsDialog: ({ agent }: { agent: { name: string } | null }) => agent ? <div>Preparando com {agent.name}</div> : null }));
 

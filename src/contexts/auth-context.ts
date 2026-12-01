@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { AppRole, Permission, Session, User } from "@/types/auth";
+import type { AppRole, Session, User } from "@/types/auth";
 import type { DeviceSession } from "@/services/auth/auth-api-client";
 
 export interface AuthContextValue {
@@ -10,6 +10,8 @@ export interface AuthContextValue {
   signIn: (email: string, password: string, tenantSlug?: string) => Promise<User>;
   signInWithPasskey: (email: string) => Promise<User>;
   signInWithGoogleCredential: (credential: string) => Promise<User>;
+  /** F1-E3: conclui o login de quem tem 2FA (desafio do login + código do aplicativo ou de recuperação). */
+  signInWithTotp: (challengeId: string, code: string) => Promise<User>;
   signUp: (input: { name: string; email: string; password: string; company?: string }) => Promise<User>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<string | null>;
@@ -18,7 +20,7 @@ export interface AuthContextValue {
   revokeSession: (sessionId: string) => Promise<void>;
   revokeOtherSessions: () => Promise<number>;
   /** Apenas para super_admin / dev: troca o papel exibido sem deslogar. */
-  setRole: (role: AppRole, permissionsOverride?: Permission[]) => void;
+  setRole: (role: AppRole) => void;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

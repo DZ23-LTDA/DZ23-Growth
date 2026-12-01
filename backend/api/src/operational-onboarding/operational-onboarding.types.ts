@@ -1,3 +1,4 @@
+import type { AuditHook } from '../audit-trail/audit-writer.js';
 export type OperationalOnboardingScope = {
   tenantId: string;
   companyId: string;
@@ -7,6 +8,11 @@ export type OperationalOnboardingInput = OperationalOnboardingScope & {
   actorId: string;
   actorRole?: string;
   requestId: string;
+  /**
+   * F1-FIX5 item 2.7: grava na trilha a mudança das configurações da empresa, DENTRO da transação
+   * do onboarding (se lançar, nada do onboarding fica gravado).
+   */
+  audit?: AuditHook;
   companyName: string;
   businessType: BusinessTypeId;
   settings: {

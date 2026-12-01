@@ -5,8 +5,20 @@ import { defineConfig, loadEnv } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 import { DEFAULT_ADMIN_MASTER_HOST } from "./src/config/admin-host";
+import { SW_RUNTIME_CACHING } from "./src/pwa/sw-cache-policy";
 
 const isAdminMasterBuild = process.env.VITE_APP_SHELL === "admin-master";
+
+/**
+ * F1-I4 (A08): o pdf-lib só carrega ao gerar o PDF de um documento financeiro, mas chegava num
+ * pedaço só de ~171 KB gzip (acima do orçamento de 160 KB por chunk). As dependências dele
+ * (pako, métricas das fontes padrão, upng) viram chunks próprios: baixam em paralelo e ficam em
+ * cache separadas quando o pdf-lib muda de versão. Nada disso entra na carga inicial.
+ */
+const PDF_CHUNK_GROUPS = [
+  { name: "pdf-compressao", test: /node_modules[\\/]pako[\\/]/u },
+  { name: "pdf-fontes", test: /node_modules[\\/]@pdf-lib[\\/](standard-fonts|upng)[\\/]/u },
+];
 
 /** Mesmo host que `isAdminMasterHost` (src/config/runtime.ts) lê de `VITE_ADMIN_HOST`. */
 function adminMasterHost(mode: string): string {
@@ -28,9 +40,14 @@ export default defineConfig(({ mode }) => ({
         "assets/logo/favicon-32.png",
         "assets/logo/apple-touch-icon.png",
         "assets/logo/logo-icon-128.webp",
+        "assets/logo/icon-192.png",
+        "assets/logo/icon-512.png",
+        "assets/logo/icon-maskable-512.png",
       ],
       manifest: false,
       workbox: {
+        // Sem fallback global: a tela offline vale só para navegações do app
+        // (regra NetworkOnly + precacheFallback em sw-cache-policy.ts).
         navigateFallback: null,
         // Keep installation lightweight. Route JavaScript is cached on demand
         // by the runtime rule below instead of downloading the whole product
@@ -45,26 +62,9 @@ export default defineConfig(({ mode }) => ({
           "**/assets/ApplicationRoot-*.css",
         ],
         cleanupOutdatedCaches: true,
-        runtimeCaching: [
-          {
-            urlPattern: ({ url, sameOrigin }) =>
-              sameOrigin && url.pathname.startsWith("/assets/sofia/"),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "dz23-sofia",
-              expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 60 },
-            },
-          },
-          {
-            urlPattern: ({ url, sameOrigin }) =>
-              sameOrigin && /\/assets\/.*\.(?:js|css|woff2|png|svg|webp)$/.test(url.pathname),
-            handler: "CacheFirst",
-            options: {
-              cacheName: "dz23-static",
-              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
-            },
-          },
-        ],
+        // Só casca estática e a tela offline. API e dado de empresa nunca
+        // entram em cache: ver src/pwa/sw-cache-policy.ts e o teste dele.
+        runtimeCaching: SW_RUNTIME_CACHING,
       },
     }),
   ],
@@ -88,8 +88,11 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     chunkSizeWarningLimit: 700,
-    ...(isAdminMasterBuild
-      ? { rollupOptions: { input: fileURLToPath(new URL("./admin.html", import.meta.url)) } }
-      : {}),
+    // F1-I4: scripts/bundle-budget.mjs lê dist/.vite/manifest.json para medir a carga inicial.
+    manifest: true,
+    rollupOptions: {
+      ...(isAdminMasterBuild ? { input: fileURLToPath(new URL("./admin.html", import.meta.url)) } : {}),
+      output: { codeSplitting: { groups: PDF_CHUNK_GROUPS } },
+    },
   },
 }));

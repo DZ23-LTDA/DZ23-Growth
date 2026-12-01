@@ -46,7 +46,8 @@ async function token(subject = 'platform_owner-1', role = 'platform_owner') {
 }
 
 /**
- * Empresa só com a dona (ocupa 1 vaga): no Starter (2 usuários) cabe exatamente mais 1.
+ * Empresa só com a dona (ocupa 1 vaga): no Controle (`professional`, 2 usuários desde a DEC-67)
+ * cabe exatamente mais 1. Antes da DEC-67 era o Starter que tinha 2 vagas; o Essencial agora tem 1.
  * Função: o repositório em memória grava nos arrays recebidos, então cada teste tem os seus.
  */
 const soDona = (): InMemoryMembershipRepositoryData => ({
@@ -54,7 +55,7 @@ const soDona = (): InMemoryMembershipRepositoryData => ({
   companyMemberships: [{ actorId: 'platform_owner-1', tenantId: 'tenant_1', companyId: 'company-1', role: 'platform_owner', status: 'active' }],
 });
 
-async function inviteApp(plan: BillingPlanCode = 'starter') {
+async function inviteApp(plan: BillingPlanCode = 'professional') {
   const context = await buildTestApp({}, { billing: cobrancaComPlano(plan, 'tenant_1', 'company-1'), membershipFallbackData: soDona() });
   const auth = { authorization: `Bearer ${await token()}` };
   const invite = (email: string, role: string) => context.app.inject({
@@ -67,11 +68,11 @@ async function inviteApp(plan: BillingPlanCode = 'starter') {
 }
 
 describe('limite de usuários (item 3 e 5)', () => {
-  it('convite: Starter com a dona aceita exatamente mais 1 usuário e recusa o seguinte com 402; o contador continua entrando', async () => {
+  it('convite: Controle com a dona aceita exatamente mais 1 usuário e recusa o seguinte com 402; o contador continua entrando', async () => {
     const { context, invite } = await inviteApp();
     try {
       const statuses: number[] = [];
-      for (let index = 0; index < PLAN_LIMITS.starter.users + 1; index += 1) {
+      for (let index = 0; index < PLAN_LIMITS.professional.users + 1; index += 1) {
         statuses.push((await invite(`operador${index}@example.com`, 'operator')).statusCode);
       }
       expect(statuses).toEqual([200, 402, 402]);
@@ -151,7 +152,7 @@ describe('reconvite e aceite de quem saiu (auditoria DeepSeek D6c O1)', () => {
     systemOperation: true,
   });
 
-  it('Starter com 2 ocupando vaga não passa a 3 reconvidando ex-membro revogado', async () => {
+  it('Controle com 2 ocupando vaga não passa a 3 reconvidando ex-membro revogado', async () => {
     const { context, invite, patch } = await inviteApp();
     try {
       const antigo = (await invite('antigo@example.com', 'operator')).json().data.user.id as string;
@@ -227,7 +228,8 @@ describe('limite com assinatura em teste grátis (auditoria DeepSeek D6c #20)', 
 describe('PlanLimitService.withCountedLimit: trava por empresa', () => {
   it('serializa a contagem + inserção da mesma empresa e não trava outra empresa', async () => {
     const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
-    const planId = plans.find((plan) => plan.code === 'starter')!.id;
+    // Plano de 2 vagas (Controle desde a DEC-67), para 3 tentativas disputarem 2 vagas.
+    const planId = plans.find((plan) => plan.code === 'professional')!.id;
     const now = new Date().toISOString();
     const limits = new PlanLimitService(new InMemoryBillingRepository({
       plans,
@@ -365,7 +367,8 @@ describe('402 por rota (item 5)', () => {
     try {
       return await context.app.inject({
         method: 'POST', url: '/api/assets/upload-requests',
-        headers: { authorization: `Bearer ${await token()}` },
+        // F1-FIX14: logo é configuração (settings.edit); o gerente tem o perfil de administrador.
+        headers: { authorization: `Bearer ${await token('manager-1', 'manager')}` },
         payload: { purpose: 'logo', filename: 'marca.png', mimeType: 'image/png', sizeBytes: 64, sha256: 'a'.repeat(64) },
       });
     } finally { await context.close(); }

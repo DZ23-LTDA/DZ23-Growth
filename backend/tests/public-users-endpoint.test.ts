@@ -7,9 +7,10 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
 // D6b: convite, upload e conexão de WhatsApp gastam cota do plano (D18) — sem
-// assinatura válida a API recusa com 402. Estes contratos rodam com plano Business.
+// assinatura válida a API recusa com 402. Estes contratos rodam com o plano de mais vagas
+// (Performance, chave enterprise: 15 usuários desde a DEC-67), porque o assunto é o convite, não o limite.
 const buildTestApp: typeof buildTestAppBase = (overrides = {}, options = {}) =>
-  buildTestAppBase(overrides, { billing: cobrancaComPlano('business', 'tenant_1', 'company-1'), ...options });
+  buildTestAppBase(overrides, { billing: cobrancaComPlano('enterprise', 'tenant_1', 'company-1'), ...options });
 
 const secret = 'placeholder-jwt-secret-at-least-32-chars';
 const issuer = 'dz23-auth-test';

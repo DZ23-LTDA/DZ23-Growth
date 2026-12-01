@@ -13,6 +13,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { useAccess } from "@/features/access/useAccess";
 import { friendlyMessage } from "@/lib/http/errorMapper";
 import { agentExecutionService, type AgentToolOperation } from "@/services/agent-execution.service";
 import { useAgents } from "@/services/hooks";
@@ -61,6 +64,10 @@ export function SofiaApprovalsPage() {
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [operatingAgent, setOperatingAgent] = useState<Agent | null>(null);
   const agentsQuery = useAgents();
+  const { can } = useAccess();
+  const canPrepare = can("sofia", "create");
+  // F1-FIX14: aprovar, cancelar e retomar exigem sofia.approve no servidor (e o recurso da ferramenta).
+  const canDecide = can("sofia", "approve");
   const activeAgents = useMemo(() => (agentsQuery.data ?? []).filter((agent) => agent.active), [agentsQuery.data]);
   const selectedAgent = activeAgents.find((agent) => agent.id === selectedAgentId) ?? activeAgents[0] ?? null;
 
@@ -93,26 +100,34 @@ export function SofiaApprovalsPage() {
 
   return (
     <div className="space-y-6 p-4 md:p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-6 w-6 text-primary" />
-            <h1 className="text-2xl font-semibold tracking-tight">Central de Aprovações da Sofia</h1>
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground">Revise ações da Sofia antes que elas sejam executadas.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select value={selectedAgent?.id ?? ""} onValueChange={setSelectedAgentId} disabled={agentsQuery.isLoading || activeAgents.length === 0}>
+      <PageHeader
+        title="Aprovações da Sofia"
+        description={<><Sparkles className="mr-1 inline h-4 w-4 text-primary" aria-hidden="true" />Revise ações da Sofia antes que elas sejam executadas.</>}
+        actions={<>
+          {canPrepare ? <><Select value={selectedAgent?.id ?? ""} onValueChange={setSelectedAgentId} disabled={agentsQuery.isLoading || activeAgents.length === 0}>
             <SelectTrigger className="w-full sm:w-56" aria-label="Agente que preparará a ação"><SelectValue placeholder={agentsQuery.isLoading ? "Carregando agentes" : "Selecione um agente"} /></SelectTrigger>
             <SelectContent>{activeAgents.map((agent) => <SelectItem key={agent.id} value={agent.id}>{agent.name}</SelectItem>)}</SelectContent>
           </Select>
-          <Button disabled={!selectedAgent} onClick={() => selectedAgent && setOperatingAgent(selectedAgent)}><Plus className="mr-2 h-4 w-4" />Preparar nova ação</Button>
+          <Button disabled={!selectedAgent} onClick={() => selectedAgent && setOperatingAgent(selectedAgent)}><Plus className="mr-2 h-4 w-4" />Preparar nova ação</Button></> : null}
           <Button variant="outline" disabled={operationsQuery.isFetching} onClick={() => void operationsQuery.refetch()}>
             <RefreshCw className={`mr-2 h-4 w-4 ${operationsQuery.isFetching ? "animate-spin" : ""}`} />Atualizar
           </Button>
-        </div>
-      </header>
+        </>}
+      />
 
+      <ScreenBody
+        query={operationsQuery}
+        loadingTitle="Carregando as aprovações…"
+        errorTitle="Não foi possível carregar as aprovações"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        empty={{
+          title: "Nenhuma ação da Sofia para revisar",
+          description: "Quando a Sofia preparar uma ação com impacto relevante, ela espera a sua aprovação aqui.",
+          action: canPrepare && selectedAgent
+            ? { label: "Preparar nova ação", onClick: () => setOperatingAgent(selectedAgent) }
+            : { label: "Abrir a Sofia", to: "/dashboard/sofia" },
+        }}
+      >
       <Alert>
         <ShieldCheck className="h-4 w-4" />
         <AlertTitle>Controle humano obrigatório</AlertTitle>
@@ -143,15 +158,14 @@ export function SofiaApprovalsPage() {
         </Select>
       </div>
 
-      {operationsQuery.isError ? (
-        <Alert variant="destructive"><AlertCircle className="h-4 w-4" /><AlertTitle>Não foi possível carregar as aprovações</AlertTitle><AlertDescription>{friendlyMessage(operationsQuery.error)}</AlertDescription></Alert>
-      ) : filtered.length === 0 ? (
+      {filtered.length === 0 ? (
         <EmptyState icon={ShieldCheck} title={filter === "pending" ? "Nenhuma aprovação pendente" : "Nenhuma operação neste filtro"} description="As ações solicitadas pela Sofia aparecerão aqui com contexto e trilha de auditoria." />
       ) : (
         <section className="grid gap-4 xl:grid-cols-2">
-          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} onAction={(action) => setDecision({ operation, action })} />)}
+          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} canDecide={canDecide} onAction={(action) => setDecision({ operation, action })} />)}
         </section>
       )}
+      </ScreenBody>
 
       <ConfirmDialog
         open={Boolean(decision)}
@@ -173,7 +187,7 @@ function MetricCard({ title, value, hint }: { title: string; value: number; hint
   return <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">{title}</p><p className="mt-1 text-2xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></CardContent></Card>;
 }
 
-function OperationCard({ operation, busy, onAction }: { operation: AgentToolOperation; busy: boolean; onAction(action: OperationAction): void }) {
+function OperationCard({ operation, busy, canDecide, onAction }: { operation: AgentToolOperation; busy: boolean; canDecide: boolean; onAction(action: OperationAction): void }) {
   const Icon = statusIcon[operation.status];
   const expiresAt = operation.expiresAt ? new Date(operation.expiresAt) : null;
   const expiresSoon = expiresAt ? expiresAt.getTime() - Date.now() < 5 * 60_000 : false;
@@ -198,9 +212,9 @@ function OperationCard({ operation, busy, onAction }: { operation: AgentToolOper
           {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">Diagnóstico</dt><dd className="font-mono text-destructive">{operation.errorCode}</dd></div>}
         </dl>
         <div className="flex flex-wrap justify-end gap-2">
-          {operation.status === "pending_approval" && <Button disabled={busy} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}
-          {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button variant="outline" disabled={busy} onClick={() => onAction("cancel")}><Ban className="mr-2 h-4 w-4" />Cancelar</Button>}
-          {operation.status === "failed" && operation.approvalClass === "direct" && <Button variant="outline" disabled={busy} onClick={() => onAction("resume")}><RotateCcw className="mr-2 h-4 w-4" />Retomar</Button>}
+          {operation.status === "pending_approval" && <Button disabled={busy || !canDecide} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}
+          {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button variant="outline" disabled={busy || !canDecide} onClick={() => onAction("cancel")}><Ban className="mr-2 h-4 w-4" />Cancelar</Button>}
+          {operation.status === "failed" && operation.approvalClass === "direct" && <Button variant="outline" disabled={busy || !canDecide} onClick={() => onAction("resume")}><RotateCcw className="mr-2 h-4 w-4" />Retomar</Button>}
         </div>
       </CardContent>
     </Card>

@@ -1,5 +1,18 @@
 import { api } from "@/lib/api";
 
+import type { BusinessBranch, BusinessSubtype } from "../../backend/shared/src/business-branch";
+
+export type { BusinessBranch, BusinessSubtype } from "../../backend/shared/src/business-branch";
+
+/** Origem do ramo: sugerido pelo CNAE ou escolhido na mão (F1-A4). */
+export type BranchSource = "cnae" | "manual";
+
+/** Estado do primeiro uso guardado na empresa (F1-A4; a F2 grava as missões dispensadas). */
+export interface CompanyOnboardingState {
+  dismissedMissions?: string[];
+  demoBatchId?: string | null;
+}
+
 export interface CompanySettingsDto {
   id?: string;
   tenantId: string;
@@ -31,6 +44,13 @@ export interface CompanySettingsDto {
   fiscalProvider?: "focus_nfe";
   inboxMode?: "sofia" | "human" | "hybrid";
   serviceSettings?: Record<string, unknown>;
+  businessBranch?: BusinessBranch;
+  businessSubtype?: BusinessSubtype;
+  branchSource?: BranchSource;
+  /** Preenchido pelo servidor sempre que o ramo é gravado. */
+  branchConfirmedAt?: string;
+  cnaeSecondary?: string[];
+  onboardingState?: CompanyOnboardingState;
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -90,7 +110,13 @@ export type CompanySettingsPatch = Partial<
     | "inboxMode"
     | "serviceSettings"
   >
->;
+> & {
+  businessBranch?: BusinessBranch;
+  /** null limpa o subtipo. Subtipo de outro ramo volta 400 BRANCH_SUBTYPE_MISMATCH. */
+  businessSubtype?: BusinessSubtype | null;
+  /** Só junto com businessBranch. */
+  branchSource?: BranchSource;
+};
 
 interface ApiEnvelope<T> {
   success?: boolean;

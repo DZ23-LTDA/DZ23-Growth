@@ -13,7 +13,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { TaskFormDialog } from "@/components/forms/TaskFormDialog";
 import { useTasks, useUpdateTask, useDeleteTask, useTaskBulkActions } from "@/services/hooks";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import type { Task } from "@/types/sofia";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { useAccess } from "@/features/access/useAccess";
 import {
   getTaskDetailLines,
   getTaskDisplayMeta,
@@ -24,7 +28,10 @@ import {
 
 export function TasksPage() {
   usePageTitle("Tarefas");
-  const { data: tasks = [], isLoading } = useTasks() as { data: Task[]; isLoading: boolean };
+  const tasksQuery = useTasks();
+  const { data: tasks = [], isLoading } = tasksQuery as unknown as { data: Task[]; isLoading: boolean };
+  const { can } = useAccess();
+  const canCreate = can("tasks", "create");
   const updateTask = useUpdateTask();
   const deleteTask = useDeleteTask();
   const taskBulk = useTaskBulkActions();
@@ -39,6 +46,15 @@ export function TasksPage() {
   const [confirmDelete, setConfirmDelete] = useState<Task | "bulk" | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  // F1-G3: a paleta abre a tarefa achada (`?registro=`) e o menu "Novo" pede o formulário (`?novo=1`).
+  useRecordFromUrl({
+    records: tasks,
+    ready: !isLoading,
+    onOpen: (task) => { setEditing(task); setFormOpen(true); },
+    onCreate: () => { setEditing(null); setFormOpen(true); },
+    createResource: "tasks",
+  });
 
   const owners = useMemo(() => Array.from(new Set(tasks.map((t) => getTaskDisplayMeta(t).ownerLabel))).sort(), [tasks]);
   const filtered = useMemo(
@@ -81,16 +97,26 @@ export function TasksPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Tarefas</h1>
-          <p className="text-sm text-muted-foreground">Acompanhe atividades e follow-ups.</p>
-        </div>
-        <Button onClick={() => { setEditing(null); setFormOpen(true); }} className="gap-2">
-          <Plus className="h-4 w-4" /> Nova tarefa
-        </Button>
-      </header>
+      <PageHeader
+        title="Tarefas"
+        description="Acompanhe atividades e follow-ups."
+        actions={canCreate ? (
+          <Button onClick={() => { setEditing(null); setFormOpen(true); }} className="gap-2">
+            <Plus className="h-4 w-4" /> Nova tarefa
+          </Button>
+        ) : undefined}
+      />
 
+      <ScreenBody
+        query={tasksQuery}
+        loadingTitle="Carregando tarefas…"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        empty={{
+          title: "Nenhuma tarefa ainda",
+          description: "Crie a primeira tarefa para acompanhar atividades e follow-ups.",
+          action: canCreate ? { label: "Nova tarefa", onClick: () => { setEditing(null); setFormOpen(true); } } : undefined,
+        }}
+      >
       <div className="sofia-surface p-4">
         <div className="mb-4 flex flex-wrap gap-2">
           <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as "all" | TaskStatusBucket)}>
@@ -159,9 +185,11 @@ export function TasksPage() {
               <p className="font-medium">Nenhuma tarefa encontrada</p>
               <p className="text-sm text-muted-foreground">Crie sua primeira tarefa ou ajuste os filtros.</p>
             </div>
-            <Button onClick={() => { setEditing(null); setFormOpen(true); }} className="gap-2">
-              <Plus className="h-4 w-4" /> Nova tarefa
-            </Button>
+            {canCreate ? (
+              <Button onClick={() => { setEditing(null); setFormOpen(true); }} className="gap-2">
+                <Plus className="h-4 w-4" /> Nova tarefa
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="divide-y">
@@ -213,6 +241,7 @@ export function TasksPage() {
           </div>
         )}
       </div>
+      </ScreenBody>
 
       <TaskFormDialog open={formOpen} onOpenChange={setFormOpen} task={editing} />
 

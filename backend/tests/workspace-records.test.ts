@@ -49,12 +49,22 @@ describe('Workspace Records', () => {
   });
 
   it('resolves tenant/company scope from membership instead of trusting body data', () => {
-    const scope = resolveWorkspaceRecordScope(membershipContext(), 'company_2');
+    expect(resolveWorkspaceRecordScope(membershipContext())).toEqual({ tenantId: 'tenant_1', companyId: 'company_1' });
+    expect(resolveWorkspaceRecordScope(membershipContext(), 'company_1')).toEqual({ tenantId: 'tenant_1', companyId: 'company_1' });
+    // Sessão sem empresa ativa (só inquilino): a empresa pedida precisa estar entre as do vínculo.
+    const { companyId: _active, ...tenantOnly } = membershipContext();
+    expect(resolveWorkspaceRecordScope(tenantOnly, 'company_2')).toEqual({ tenantId: 'tenant_1', companyId: 'company_2' });
+  });
 
-    expect(scope).toEqual({
-      tenantId: 'tenant_1',
-      companyId: 'company_2',
-    });
+  it('F1-C3 (risco 1): ?companyId= de outra empresa do mesmo inquilino, diferente da sessão, é 403', () => {
+    let error: unknown;
+    try {
+      resolveWorkspaceRecordScope(membershipContext(), 'company_2');
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(WorkspaceRecordValidationError);
+    expect(error).toMatchObject({ code: 'WORKSPACE_RECORD_COMPANY_DENIED', statusCode: 403 });
   });
 
   it('blocks company access outside authenticated membership', () => {

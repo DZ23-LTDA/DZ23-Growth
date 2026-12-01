@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,11 +9,34 @@ import type { DashboardSummaryDto } from "@/services/dashboard.service";
 const state = vi.hoisted(() => ({
   result: null as unknown,
   error: null as Error | null,
+  // F1-C5: a tela pergunta ao acesso efetivo do servidor; por padrão esta pessoa só tem Tarefas.
+  allow: ["tasks"] as string[],
+  branch: "nao_definido" as string,
+  missions: { missions: [], done: 0, total: 0 } as unknown,
 }));
 
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { name: "Ana Souza", permissions: ["dashboard.view", "tasks.view"] } }),
+  useAuth: () => ({ user: { name: "Ana Souza", permissions: [] } }),
+}));
+vi.mock("@/features/access/useAccess", async (importOriginal) => {
+  const { fakeAccess } = await import("@/test/access");
+  return {
+    ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
+    useAccess: () => fakeAccess({ allow: state.allow as never }),
+  };
+});
+// F1-F4: o ramo vem das configurações da empresa; aqui o teste escolhe.
+vi.mock("@/features/branch/useBranchProfile", async () => {
+  const { resolveBranchProfile } = await import("@/app/modules/branch-profiles");
+  return { useBranchProfile: () => resolveBranchProfile(state.branch) };
+});
+// O painel de missões tem os próprios testes (F2/F3); aqui só importa onde ele fica.
+vi.mock("@/features/missions/MissionsPanel", () => ({
+  MissionsPanel: () => <section aria-label="Primeiros passos (painel)" />,
+}));
+vi.mock("@/features/missions/useMissions", () => ({
+  useMissions: () => ({ data: state.missions, isPending: false, isError: false }),
 }));
 vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({
@@ -87,17 +110,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
   beforeEach(() => {
     state.error = null;
     state.result = summary();
+    state.allow = ["tasks"];
+    state.branch = "nao_definido";
+    state.missions = { missions: [], done: 0, total: 0 };
     localStorage.clear();
   });
 
-  it("renders canonical metrics and a shared period without duplicate cards", async () => {
+  it("greets the owner and keeps a shared period", async () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: /Ana/ })).toBeInTheDocument();
     expect(screen.getByText("Empresa A · veja o que mudou e escolha a próxima ação.")).toBeInTheDocument();
-    expect(await screen.findAllByText("Receita recebida")).toHaveLength(1);
-    expect(screen.getByText("R$ 2.500,00")).toBeInTheDocument();
-    expect(screen.getByText("+25% vs. período anterior")).toBeInTheDocument();
     expect(screen.getByLabelText("Selecionar período global")).toBeInTheDocument();
   });
 
@@ -110,23 +133,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     expect(screen.queryByText("R$ 0,00")).not.toBeInTheDocument();
   });
 
-  it("says which clock each number is on, so the panel stops contradicting itself", async () => {
+  it("says which clock each card is on, so the panel stops contradicting itself", async () => {
+    // "Vendas" counts movement inside the period; "A receber" counts the situation right now.
+    state.allow = ["sales", "finance_receivables"];
+    state.branch = "comercio";
     renderPage();
 
-    // "Receita recebida" counts movement inside the period; "Contas a receber"
-    // counts the situation right now. The page used to announce the period over
-    // both, which is how a current stock of 0 open deals could sit beside a
-    // journey reporting one opportunity and look like a bug.
-    await screen.findAllByText("Receita recebida", { exact: false });
-    const rotulos = Array.from(document.querySelectorAll("p")).map((node) => node.textContent?.replace(/\s+/gu, " ").trim() ?? "");
-
-    // The fixture carries one metric of each basis on purpose: revenue is period
-    // flow, open deals is current stock. Both render, and each says which.
-    expect(rotulos).toContain("Receita recebida · no período");
-    expect(rotulos).toContain("Oportunidades abertas · agora");
-    // The old subtitle claimed the period governed the whole page.
-    expect(rotulos.join(" | ")).not.toContain("para toda a página");
-  }, 60_000);
+    const cards = await screen.findByRole("region", { name: "Visão geral" });
+    expect(within(cards).getByRole("heading", { name: "Vendas · no período" })).toBeInTheDocument();
+    expect(within(cards).getByRole("heading", { name: "A receber · agora" })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("para toda a página");
+  });
 
   it("names lack of permission as such, instead of calling it a passing fault", async () => {
     const value = summary("partial");
@@ -186,5 +203,103 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
 
     expect(await screen.findByText(/dados de atendimento não estão disponíveis/i)).toHaveTextContent("Nenhum valor foi substituído por zero");
     expect(screen.queryByText("0")).not.toBeInTheDocument();
+  });
+
+  describe("Início por ramo (F1-F4)", () => {
+    it("serviços mostra agenda_hoje antes de caixa_hoje", async () => {
+      state.allow = ["tasks", "finance_receivables", "finance_payables", "inbox", "sales"];
+      state.branch = "servicos";
+      renderPage();
+
+      const cards = await screen.findByRole("region", { name: "Visão geral" });
+      const titles = within(cards).getAllByRole("heading", { level: 3 }).map((node) => node.textContent);
+      const agenda = titles.findIndex((title) => title?.startsWith("Para fazer hoje"));
+      const caixa = titles.findIndex((title) => title?.startsWith("Caixa"));
+      expect(agenda).toBeGreaterThanOrEqual(0);
+      expect(caixa).toBeGreaterThan(agenda);
+    });
+
+    it("vendedor sem finance_* não vê a_receber nem a_pagar", async () => {
+      state.allow = ["sales", "customers", "tasks", "calendar", "inbox"];
+      state.branch = "comercio";
+      renderPage();
+
+      const cards = await screen.findByRole("region", { name: "Visão geral" });
+      expect(within(cards).getByRole("heading", { name: /^Vendas/ })).toBeInTheDocument();
+      expect(within(cards).queryByRole("heading", { name: /^A receber/ })).not.toBeInTheDocument();
+      expect(within(cards).queryByRole("heading", { name: /^A pagar/ })).not.toBeInTheDocument();
+      expect(within(cards).queryByRole("heading", { name: /^Caixa/ })).not.toBeInTheDocument();
+    });
+
+    it("falha do agregado mostra indisponível, não R$ 0,00", async () => {
+      state.allow = ["finance_receivables", "finance_payables"];
+      state.branch = "comercio";
+      state.error = new Error("network unavailable");
+      renderPage();
+
+      const cards = await screen.findByRole("region", { name: "Visão geral" });
+      const aPagar = (await within(cards).findByRole("heading", { name: /^A pagar/ })).closest("article")!;
+      expect(await within(aPagar).findByText("Valor indisponível")).toBeInTheDocument();
+      expect(within(aPagar).getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+      expect(cards).not.toHaveTextContent("R$ 0,00");
+    });
+
+    it("sem lançamentos mostra zero de verdade", async () => {
+      state.allow = ["finance_payables"];
+      state.branch = "comercio";
+      const value = summary();
+      value.financeOverview = { ...value.financeOverview, status: "available", payablesOpen: 0 };
+      state.result = value;
+      renderPage();
+
+      const cards = await screen.findByRole("region", { name: "Visão geral" });
+      const aPagar = (await within(cards).findByRole("heading", { name: /^A pagar/ })).closest("article")!;
+      expect(await within(aPagar).findByText("R$ 0,00")).toBeInTheDocument();
+      expect(within(aPagar).getByText("Nenhum lançamento no período")).toBeInTheDocument();
+    });
+
+    it("cada cartão mostra a fonte do número", async () => {
+      state.allow = ["finance_payables"];
+      state.branch = "comercio";
+      renderPage();
+
+      const cards = await screen.findByRole("region", { name: "Visão geral" });
+      const aPagar = (await within(cards).findByRole("heading", { name: /^A pagar/ })).closest("article")!;
+      expect(within(aPagar).getByText(/^Fonte:/)).toBeInTheDocument();
+    });
+
+    it("ordem: missões, cartões do ramo e depois o próximo passo", async () => {
+      state.allow = ["tasks", "customers"];
+      state.missions = {
+        missions: [{ id: "empresa", status: "feita" }, { id: "primeiro_cliente", status: "a_fazer" }],
+        done: 1,
+        total: 2,
+      };
+      renderPage();
+
+      const missions = await screen.findByRole("region", { name: "Primeiros passos (painel)" });
+      const cards = screen.getByRole("region", { name: "Visão geral" });
+      const next = screen.getByRole("region", { name: "Próximo passo" });
+      expect(missions.compareDocumentPosition(cards) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(cards.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(next).getByRole("link", { name: "Cadastrar cliente" })).toHaveAttribute("href", "/dashboard/contatos?novo=1");
+    });
+
+    it("sem missão a fazer, o próximo passo é a ação mais comum do ramo que a pessoa pode criar", async () => {
+      state.allow = ["calendar", "customers"];
+      state.branch = "servicos";
+      renderPage();
+
+      const next = await screen.findByRole("region", { name: "Próximo passo" });
+      expect(within(next).getByRole("link", { name: "Novo compromisso" })).toHaveAttribute("href", "/dashboard/agenda?novo=1");
+    });
+  });
+
+  // F1-FIX6 item 6: o título da aba é "Início", não "Dashboard".
+  it("título da página é Início", async () => {
+    const { usePageTitle } = await import("@/hooks/usePageTitle");
+    renderPage();
+    expect(usePageTitle).toHaveBeenCalledWith("Início");
+    expect(usePageTitle).not.toHaveBeenCalledWith("Dashboard");
   });
 });

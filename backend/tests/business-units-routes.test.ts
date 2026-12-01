@@ -45,7 +45,8 @@ describe('business units core routes', () => {
         payload: { companyId: 'company-1', code: 'FILIAL', name: 'Filial' },
       });
       expect(viewer.statusCode).toBe(403);
-      expect(viewer.json().error.code).toBe('AUTH_PERMISSION_DENIED');
+      // F1-FIX14: criar unidade decide pelo perfil (settings.edit) antes do RBAC.
+      expect(viewer.json().error.code).toBe('ACCESS_ACTION_DENIED');
     } finally { await context.close(); }
   });
 

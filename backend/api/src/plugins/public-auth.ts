@@ -11,6 +11,7 @@ import {
   handlePublicAuthOtherSessionsRevoke,
   handlePublicAuthSessions,
   handlePublicAuthSecurityEvents,
+  handlePublicAuthSessionCompany,
   handlePublicClaimAccept,
   handlePublicClaimPreview,
   handlePublicTeamInvitationAccept,
@@ -175,6 +176,19 @@ export async function registerPublicAuthRoutes(
   );
 
   app.get('/api/auth/me', async (request) => handlePublicAuthMe(request, app));
+  // F1-E1: troca de empresa no servidor (reemite a sessão no escopo da empresa escolhida).
+  app.post(
+    '/api/auth/session/company',
+    {
+      config: {
+        rateLimit: {
+          max: Math.min(config.get('RATE_LIMIT_MAX'), 20),
+          timeWindow: config.get('RATE_LIMIT_WINDOW'),
+        },
+      },
+    },
+    async (request, reply) => handlePublicAuthSessionCompany(request, app, reply),
+  );
   app.get('/api/auth/sessions', async (request) => handlePublicAuthSessions(request, app));
   app.get('/api/auth/security-events', async (request) => handlePublicAuthSecurityEvents(request, app));
   app.post('/api/auth/sessions/revoke-others', async (request) =>

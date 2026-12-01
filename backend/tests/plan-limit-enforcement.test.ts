@@ -61,7 +61,7 @@ async function expectLimitError(promise: Promise<unknown>, text: RegExp) {
 
 describe('limites contáveis (usuários, empresas, números de WhatsApp)', () => {
   it.each([
-    ['users', PLAN_LIMITS.starter.users, /até 2 usuários/u],
+    ['users', PLAN_LIMITS.starter.users, /até 1 usuário \(o contador/u],
     ['companies', PLAN_LIMITS.starter.companies, /até 1 empresa/u],
     ['whatsappNumbers', PLAN_LIMITS.starter.whatsappNumbers, /até 1 número de WhatsApp/u],
   ] as const)('%s: no limite passa, acima recusa', async (key, limit, text) => {
@@ -70,10 +70,10 @@ describe('limites contáveis (usuários, empresas, números de WhatsApp)', () =>
     await expectLimitError(limits.assertCanAdd({ ...starter, key, current: limit }), text);
   });
 
-  it('Enterprise tem usuários contados (50) e não recusa antes disso', async () => {
+  it('Enterprise (Performance) tem usuários contados (15, DEC-67) e não recusa antes disso', async () => {
     const limits = service();
-    await expect(limits.assertCanAdd({ ...enterprise, key: 'users', current: 49 })).resolves.toBeUndefined();
-    await expectLimitError(limits.assertCanAdd({ ...enterprise, key: 'users', current: 50 }), /até 50 usuários/u);
+    await expect(limits.assertCanAdd({ ...enterprise, key: 'users', current: 14 })).resolves.toBeUndefined();
+    await expectLimitError(limits.assertCanAdd({ ...enterprise, key: 'users', current: 15 }), /até 15 usuários/u);
   });
 
   it('o contador não conta no limite de usuários (countUsersTowardLimit)', async () => {
@@ -170,10 +170,10 @@ describe('limite aplicado no ponto de entrada (rota de convite)', () => {
         if (response.statusCode === 402) refused = response;
         else { expect(response.statusCode).toBe(200); accepted += 1; }
       }
-      expect(refused, 'o Starter precisa recusar antes do 6º usuário').toBeDefined();
+      expect(refused, `o Starter precisa recusar ao passar de ${PLAN_LIMITS.starter.users} usuário(s) (o ${PLAN_LIMITS.starter.users + 1}º convite)`).toBeDefined();
       expect(accepted).toBeLessThanOrEqual(PLAN_LIMITS.starter.users);
       expect(refused!.json()).toMatchObject({ code: 'PLAN_LIMIT_REACHED' });
-      expect(JSON.stringify(refused!.json())).toMatch(/até 2 usuários/u);
+      expect(JSON.stringify(refused!.json())).toMatch(/até 1 usuário \(o contador/u);
 
       const accountant = await invite('contador@example.com', 'accountant');
       expect(accountant.statusCode).toBe(200);

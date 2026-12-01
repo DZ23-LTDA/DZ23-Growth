@@ -1,9 +1,11 @@
 import * as React from "react";
 
+import { useFieldControlId } from "@/components/ds/field-context";
 import { cn } from "@/lib/utils";
 
 const Textarea = React.forwardRef<HTMLTextAreaElement, React.ComponentProps<"textarea">>(
-  ({ className, ...props }, ref) => {
+  ({ className, id, ...props }, ref) => {
+    const fieldId = useFieldControlId();
     return (
       <textarea
         className={cn(
@@ -11,6 +13,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, React.ComponentProps<"tex
           className,
         )}
         ref={ref}
+        id={id ?? fieldId}
         {...props}
       />
     );

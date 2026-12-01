@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   CalendarPlus,
   ExternalLink,
@@ -20,6 +19,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
 import type { OAuthProviderId } from "@/services/integration-oauth.service";
 import {
   oauthOperationsProviderFor,
@@ -42,6 +43,8 @@ export function OAuthOperationsPanel({ providerId, connected }: Props) {
   return <CalendarWorkspace provider={provider} name="Google Agenda" />;
 }
 
+const EMPTY_EVENT = { title: "", startAt: "", endAt: "", location: "", description: "" };
+
 function CalendarWorkspace({
   provider,
   name,
@@ -53,13 +56,8 @@ function CalendarWorkspace({
 }) {
   const events = useOAuthCalendarEvents(provider, true);
   const createEvent = useCreateOAuthCalendarEvent(provider);
-  const [form, setForm] = useState({
-    title: "",
-    startAt: "",
-    endAt: "",
-    location: "",
-    description: "",
-  });
+  const draft = useDraftForm({ formKey: `agenda:${provider}:novo-compromisso`, initial: EMPTY_EVENT });
+  const { values: form, setValues: setForm } = draft;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -76,7 +74,8 @@ function CalendarWorkspace({
         ...(form.location.trim() ? { location: form.location.trim() } : {}),
         ...(form.description.trim() ? { description: form.description.trim() } : {}),
       });
-      setForm({ title: "", startAt: "", endAt: "", location: "", description: "" });
+      // Criado: volta ao formulário vazio e apaga o rascunho.
+      draft.discardDraft();
       toast.success(`Compromisso criado no ${name}.`);
     } catch {
       toast.error(`Não foi possível criar o compromisso no ${name}.`);
@@ -90,6 +89,8 @@ function CalendarWorkspace({
       description="Consulte os próximos compromissos e marque um novo horário."
       icon={<CalendarPlus className="h-5 w-5" />}
     >
+      <DraftRestoredNotice form={draft} />
+      <DraftFormGuard form={draft} />
       <form className="grid gap-4 md:grid-cols-2" onSubmit={(event) => void submit(event)}>
         <Field id={`${provider}-event-title`} label="Título do compromisso" required value={form.title} onChange={(title) => setForm((current) => ({ ...current, title }))} />
         <Field id={`${provider}-event-location`} label="Local (opcional)" value={form.location} onChange={(location) => setForm((current) => ({ ...current, location }))} />

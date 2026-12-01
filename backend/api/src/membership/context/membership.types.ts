@@ -8,6 +8,9 @@ export type MembershipRole =
   | 'viewer'
   | 'lawyer'
   | 'accountant'
+  // F1-FIX3: papéis de empresa com perfil pronto na C1 (COMPANY_ROLE_PRESETS): vendedor e financeiro.
+  | 'sales'
+  | 'financial'
   | 'system'
   | 'platform_owner';
 
@@ -89,6 +92,8 @@ export const membershipRoles = [
   'viewer',
   'lawyer',
   'accountant',
+  'sales',
+  'financial',
   'system',
   'platform_owner',
 ] as const satisfies readonly MembershipRole[];
@@ -100,6 +105,10 @@ export const assignableCompanyMembershipRoles = [
   'viewer',
   'lawyer',
   'accountant',
+  // F1-FIX4 item 5: Vendedor e Financeiro entram no convite e na troca de papel (mesma hierarquia
+  // de canAssignRole). Sem perfil gravado, o acesso fino é o preset do papel (vendedor/financeiro).
+  'sales',
+  'financial',
 ] as const satisfies readonly MembershipRole[];
 
 export const companyMembershipRoles = [

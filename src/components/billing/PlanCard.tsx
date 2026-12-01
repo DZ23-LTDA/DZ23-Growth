@@ -16,6 +16,17 @@ interface Props {
   onSelect?: (planId: SubscriptionPlan["id"]) => void;
 }
 
+/** Economia em reais; valor inteiro sai sem ",00" ("R$ 1.440"). */
+function formatSavings(value: number): string {
+  const whole = Math.round(value * 100) % 100 === 0;
+  return value.toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
 function formatBRL(value: number | null, checkoutState: CheckoutAvailability): string {
   if (value === null) return checkoutState === "available" ? "Checkout online" : "Preço não definido";
   if (value === 0) return "R$ 0";
@@ -47,6 +58,12 @@ export function PlanCard({
     : cycle === "sixMonth" && plan.price.monthly !== null && plan.price.sixMonthTotal !== null
       ? plan.price.monthly * 6 - plan.price.sixMonthTotal
       : 0;
+  // DEC-67: equivalente mensal do semestral e do anual, e a economia anual.
+  const monthlyEquivalent = cycle === "yearly"
+    ? plan.price.yearlyMonthly
+    : cycle === "sixMonth"
+      ? plan.price.sixMonthMonthly
+      : null;
   const checkoutAvailable = checkoutState === "available";
   const isStarterPlan = plan.id === "starter";
   const canActivatePlan = checkoutAvailable;
@@ -94,6 +111,11 @@ export function PlanCard({
       <div className="mb-4">
         <div className="text-3xl">{plan.emoji}</div>
         <h3 className="mt-2 text-xl font-bold">{plan.name}</h3>
+        {plan.revenueBand ? (
+          <p data-plan-revenue-band className="mt-1 text-xs font-medium text-muted-foreground">
+            Faturamento {plan.revenueBand}
+          </p>
+        ) : null}
         <p className="mt-1 min-h-[40px] text-sm text-muted-foreground">{plan.tagline}</p>
       </div>
 
@@ -104,10 +126,21 @@ export function PlanCard({
             <span className="text-sm text-muted-foreground">{periodLabel}</span>
           )}
         </div>
-        {savings > 0 && (
+        {monthlyEquivalent !== null && monthlyEquivalent > 0 && (
+          <p className="mt-1 text-sm font-medium text-foreground/80">
+            equivale a {formatBRL(monthlyEquivalent, checkoutState)}/mês
+          </p>
+        )}
+        {cycle === "sixMonth" && savings > 0 && (
           <p className="mt-1 text-xs text-muted-foreground">
-            {cycle === "yearly" ? "cobrança anual" : "cobrança semestral"} · economize{" "}
+            cobrança semestral · economize{" "}
             <span className="font-semibold text-emerald-600">{formatBRL(savings, checkoutState)}</span>
+          </p>
+        )}
+        {cycle === "yearly" && savings > 0 && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            cobrança anual ·{" "}
+            <span className="font-semibold text-emerald-600">economia de {formatSavings(savings)} por ano</span>
           </p>
         )}
         {isStarterPlan && (

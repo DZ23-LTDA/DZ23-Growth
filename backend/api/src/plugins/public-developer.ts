@@ -1,10 +1,12 @@
+import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
+import { auditedRecordWritesFor } from '../audit-trail/workspace-record-audit.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { successResponse } from '../core/responses.js';
 import { deliverDeveloperWebhook } from '../developer/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
-import { requireAuthentication, requirePermission } from '../security/index.js';
+import { matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -136,7 +138,9 @@ export async function registerPublicDeveloperRoutes(
    * nasça protegida em vez de depender de alguém lembrar.
    */
   app.addHook('preHandler', async (request) => {
-    if (!request.url.startsWith('/api/developer/')) return;
+    // F1-FIX8 item 1: decide pela rota que casou. `request.url` é cru: `/api/%64eveloper/api-keys`
+    // casava a rota e pulava esta guarda (o vendedor criava chave de API).
+    if (!(matchedRoutePath(request) ?? '').startsWith('/api/developer/')) return;
     const scope = resolveWorkspaceRecordScope(
       request.membershipContext,
       listQuerySchema.parse(request.query).companyId,
@@ -147,6 +151,13 @@ export async function registerPublicDeveloperRoutes(
       featureKey: 'api.public',
       requestId: request.id,
     });
+    // F1-FIX7 item 5: chave de API, webhook, entrega e log são configuração da empresa. Toda
+    // mutação exige settings.edit (dono e administrador); `workspace:data:write` sozinho deixava
+    // vendedor, financeiro e contador criarem um webhook para fora e lerem registros por ele.
+    // Fica no hook, antes do corpo ser lido, para que uma rota nova nasça protegida.
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') {
+      await requireAccess(request, { resource: 'settings', action: 'edit' });
+    }
   });
 
   const credentialCrypto = new IntegrationCredentialCrypto({
@@ -154,8 +165,11 @@ export async function registerPublicDeveloperRoutes(
     keyId: 'developer-webhook-v1',
   });
 
+  // F1-FIX3 item 7 (risco 2): chaves, webhooks e entregas são configuração da empresa
+  // (registros `modules` → recurso `settings`). Quem não vê as configurações recebe lista vazia.
   app.get('/api/developer/api-keys', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
+    if (!(await canViewAllOf(request, 'settings'))) return successResponse([], request.id);
     return successResponse((await app.developerApiKeys.list(scope)).map(serializeApiKey), request.id);
   });
 
@@ -237,13 +251,13 @@ export async function registerPublicDeveloperRoutes(
 
   app.get('/api/developer/webhooks', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
-    const items = await listRecords(app, scope, webhookRecordType);
+    const items = await filterByAccess(request, resource, await listRecords(app, scope, webhookRecordType));
     return successResponse(items.map(sanitizeWebhook), request.id);
   });
 
   app.get('/api/developer/logs', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
-    const deliveries = await listRecords(app, scope, deliveryRecordType);
+    const deliveries = await filterByAccess(request, resource, await listRecords(app, scope, deliveryRecordType));
     return successResponse(deliveries.map((record) => ({
       id: record.id,
       type: 'webhook',
@@ -267,12 +281,12 @@ export async function registerPublicDeveloperRoutes(
       if (deliveries.length === 0) break;
       for (const delivery of deliveries) {
         const id = requiredString(delivery.id, 'Delivery identifier is unavailable.');
-        if (await app.workspaceRecords.delete({ ...scope, resource, id, actorId: actor.id })) deleted += 1;
+        if (await auditedRecordWritesFor(request, app).delete({ ...scope, resource, id, actorId: actor.id })) deleted += 1;
       }
       if (deliveries.length < 100) break;
       if (batch === 99) throw new DeveloperRouteError('DEVELOPER_LOG_CLEAR_LIMIT', 'Log cleanup exceeded the safe batch limit.', 409);
     }
-    await appendDeveloperAudit(app, { ...scope, actorId: actor.id, requestId: request.id, action: 'logs.cleared', targetId: scope.companyId, outcome: 'success', status: deleted });
+    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'logs.cleared', targetId: scope.companyId, outcome: 'success', status: deleted });
     return successResponse({ deleted }, request.id);
   });
 
@@ -289,7 +303,7 @@ export async function registerPublicDeveloperRoutes(
       connectionId: secretDigest,
     });
     const now = new Date().toISOString();
-    const record = await app.workspaceRecords.create({
+    const record = await auditedRecordWritesFor(request, app).create({
       ...scope,
       resource,
       actorId: actor.id,
@@ -302,7 +316,7 @@ export async function registerPublicDeveloperRoutes(
         createdAt: now,
       },
     });
-    await appendDeveloperAudit(app, {
+    await appendDeveloperAudit(request, app, {
       ...scope,
       actorId: actor.id,
       requestId: request.id,
@@ -324,7 +338,7 @@ export async function registerPublicDeveloperRoutes(
     await assertRecordType(app, scope, id, webhookRecordType);
     const body = updateWebhookSchema.parse(request.body);
     if (body.url) assertAllowedWebhookUrl(body.url, body.environment ?? 'production');
-    const updated = await app.workspaceRecords.update({
+    const updated = await auditedRecordWritesFor(request, app).update({
       ...scope,
       resource,
       id,
@@ -344,7 +358,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const current = await assertRecordType(app, scope, id, webhookRecordType);
-    const updated = await app.workspaceRecords.update({
+    const updated = await auditedRecordWritesFor(request, app).update({
       ...scope,
       resource,
       id,
@@ -364,7 +378,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     await assertRecordType(app, scope, id, webhookRecordType);
-    const deleted = await app.workspaceRecords.delete({
+    const deleted = await auditedRecordWritesFor(request, app).delete({
       ...scope,
       resource,
       id,
@@ -413,20 +427,20 @@ export async function registerPublicDeveloperRoutes(
       environment: current.environment === 'production' ? 'production' : 'sandbox',
       createdAt: now,
     };
-    await app.workspaceRecords.create({
+    await auditedRecordWritesFor(request, app).create({
       ...scope,
       resource,
       actorId: actor.id,
       data: delivery,
     });
-    await app.workspaceRecords.update({
+    await auditedRecordWritesFor(request, app).update({
       ...scope,
       resource,
       id,
       actorId: actor.id,
       data: { lastDeliveryAt: now },
     });
-    await appendDeveloperAudit(app, {
+    await appendDeveloperAudit(request, app, {
       ...scope,
       actorId: actor.id,
       requestId: request.id,
@@ -461,12 +475,12 @@ export async function registerPublicDeveloperRoutes(
         payload, timeoutMs: boundedTimeout(current.timeoutMs), policy: retryPolicy(current.retryPolicy),
       });
       const delivery = { recordType: deliveryRecordType, webhookId: id, event: body.event, ...result, payload, environment: body.environment, createdAt: now };
-      const saved = await app.workspaceRecords.create({ ...scope, resource, actorId: actor.id, data: delivery });
-      await app.workspaceRecords.update({ ...scope, resource, id, actorId: actor.id, data: { lastDeliveryAt: now } });
-      await appendDeveloperAudit(app, { ...scope, actorId: actor.id, requestId: request.id, action: 'webhook.event_dispatched', targetId: id, outcome: result.ok ? 'success' : 'failure', status: result.status });
+      const saved = await auditedRecordWritesFor(request, app).create({ ...scope, resource, actorId: actor.id, data: delivery });
+      await auditedRecordWritesFor(request, app).update({ ...scope, resource, id, actorId: actor.id, data: { lastDeliveryAt: now } });
+      await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'webhook.event_dispatched', targetId: id, outcome: result.ok ? 'success' : 'failure', status: result.status });
       deliveries.push({ ...delivery, id: saved.id });
     }
-    await appendDeveloperAudit(app, { ...scope, actorId: actor.id, requestId: request.id, action: 'event.dispatch_completed', targetId: payload.id, outcome: deliveries.every((item) => item.ok) ? 'success' : 'failure', status: deliveries.length });
+    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'event.dispatch_completed', targetId: payload.id, outcome: deliveries.every((item) => item.ok) ? 'success' : 'failure', status: deliveries.length });
     return successResponse({ eventId: payload.id, matched: candidates.length, deliveries }, request.id);
   });
 }
@@ -593,6 +607,7 @@ function boundedTimeout(value: unknown): number {
 }
 
 async function appendDeveloperAudit(
+  request: FastifyRequest,
   app: FastifyInstance,
   input: {
     tenantId: string;
@@ -605,7 +620,7 @@ async function appendDeveloperAudit(
     status?: number;
   },
 ): Promise<void> {
-  await app.workspaceRecords.create({
+  await auditedRecordWritesFor(request, app).create({
     tenantId: input.tenantId,
     companyId: input.companyId,
     resource,

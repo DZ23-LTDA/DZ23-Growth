@@ -1,12 +1,16 @@
 import { test, expect, type Page, type Request } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { normalizeAuthSession, type NormalizedAuthSession } from "../src/services/auth/auth-mappers";
+// F1-FIX10: só o tipo no topo. O módulo puxa `@/lib/logger`, que lê `import.meta.env.DEV` ao carregar —
+// fora do Vite isso é `undefined` e derrubava o carregamento do arquivo inteiro (e, com ele, o
+// `npm run e2e` todo). Carregado só quando um teste de API real faz login.
+import type { NormalizedAuthSession } from "../src/services/auth/auth-mappers";
 // F0-E1: o prazo do teste grátis vem da matriz comercial (D19: 14 dias), não de um número fixo no teste.
 import { TRIAL_DAYS } from "../backend/shared/src/plan-matrix";
+import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
 const email = process.env.E2E_AUTH_EMAIL;
 const password = resolvePassword("E2E_AUTH_PASSWORD", "E2E_AUTH_PASSWORD_FILE");
-const apiBaseUrl = process.env.VITE_API_URL ?? "https://api.dz23.com.br";
+const apiBaseUrl = urlDaApiDoE2E();
 const hasRealCredentials = !!email && !!password;
 const runPublicSignupSmoke = process.env.E2E_RUN_PUBLIC_SIGNUP === "true";
 const runPrivacyErasureSmoke = process.env.E2E_RUN_PRIVACY_ERASURE === "true";
@@ -102,6 +106,7 @@ async function login(page: Page) {
   await expect
     .poll(async () => (await page.context().cookies(apiBaseUrl)).some((cookie) => cookie.httpOnly))
     .toBe(true);
+  const { normalizeAuthSession } = await import("../src/services/auth/auth-mappers");
   sharedAuthState = normalizeAuthSession(body.data, email) as E2EAuthState;
   await installAuthTokens(page, sharedAuthState);
   await gotoAppRoute(page, "/dashboard");
@@ -454,6 +459,7 @@ async function expectAdminRouteContentOrRestriction(page: Page, marker: RegExp) 
 }
 
 test.describe("DZ23 real API smoke", () => {
+  // F1-FIX10: só a tela de login é local; os demais testes falam com a API real e pulam sem alvo explícito.
   test("login page renders without auto-seeded auth", async ({ page }) => {
     await resetBrowserSession(page);
     await gotoAppRoute(page, "/auth/login");
@@ -462,6 +468,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("public self-service entry points expose safe Starter and paid checkout paths", async ({ page }) => {
+    exigeAlvoExplicito();
     await resetBrowserSession(page);
     await bridgePublicBillingPlansForLocalFrontend(page);
     await gotoAppRoute(page, "/");
@@ -473,23 +480,25 @@ test.describe("DZ23 real API smoke", () => {
       page.getByRole("link", { name: /^assinar plano profissional$/i }),
     ).toHaveAttribute("href", "/checkout?plan=professional&cycle=monthly");
 
+    // F1-B5: /precos é o canônico de preços (página própria); /pricing redireciona para ela.
     await gotoAppRoute(page, "/pricing");
-    await expect(page).toHaveURL(/\/#precos$/);
+    await expect(page).toHaveURL(/\/precos$/);
+    await expect(page.getByRole("heading", { level: 1, name: /planos e pre[çc]os/i })).toBeVisible();
     await expect(page.getByRole("heading", { name: /comece gr[áa]tis\. evolua quando precisar/i })).toBeVisible();
 
     // F0-E1 (D19, D6b): plano com preço publicado tem checkout automático com teste grátis de TRIAL_DAYS dias, sem
     // cartão; o preço vem da API (A01), então o teste não fixa valor.
     // F0-D9 (auditoria Codex da E1): o nome de cada plano volta a ser conferido no título.
-    for (const [plan, nome] of [["starter", "Starter"], ["professional", "Professional"], ["business", "Business"]] as const) {
+    for (const [plan, nome] of [["starter", "Essencial"], ["professional", "Controle"], ["business", "Avançado"]] as const) {
       await gotoAppRoute(page, `/checkout?plan=${plan}&cycle=monthly`);
       await expect(page.getByRole("heading", { name: new RegExp(`^teste o ${nome} com ${TRIAL_DAYS} dias gr[áa]tis$`, "i") })).toBeVisible();
       await expect(page.locator("body")).toContainText(/sem cart[ãa]o para come[çc]ar\. depois do teste, o plano custa .+ por ciclo mensal/i);
       await expect(page.getByRole("button", { name: /come[çc]ar teste gr[áa]tis/i })).toBeVisible();
     }
 
-    // O Enterprise sem preço publicado cai no atendimento comercial, sem botão de pagamento.
+    // O Performance (chave enterprise) sem preço publicado cai no atendimento comercial, sem botão de pagamento.
     await gotoAppRoute(page, "/checkout?plan=enterprise&cycle=monthly");
-    await expect(page.getByRole("heading", { name: /vamos preparar seu plano enterprise/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /vamos preparar seu plano performance/i })).toBeVisible();
     await expect(page.locator("body")).toContainText(/exige dimensionamento de usu[áa]rios, integra[çc][õo]es, implanta[çc][ãa]o e sla/i);
     await expect(page.getByRole("link", { name: /falar com especialista/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /ir para pagamento|come[çc]ar teste gr[áa]tis/i })).toHaveCount(0);
@@ -511,6 +520,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("public Starter trial creates a real checkout without sales contact", async ({ page }) => {
+    exigeAlvoExplicito();
     test.skip(!runPublicSignupSmoke, "Set E2E_RUN_PUBLIC_SIGNUP=true to create a real public Starter checkout session.");
 
     if (!publicSignupEmail || !/^e2e\+[a-z0-9-]+@dz23\.com\.br$/u.test(publicSignupEmail)) {
@@ -545,6 +555,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("authenticated login, API session checks, guarded routes and logout", async ({ page }) => {
+    exigeAlvoExplicito();
     test.skip(!hasRealCredentials, "Set E2E_AUTH_EMAIL and E2E_AUTH_PASSWORD to run real staging auth smoke.");
 
     await login(page);
@@ -589,6 +600,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("privacy settings creates and cancels an erasure request", async ({ page }) => {
+    exigeAlvoExplicito();
     test.skip(!runPrivacyErasureSmoke, "Set E2E_RUN_PRIVACY_ERASURE=true only for a cleanup-safe operational account.");
     test.skip(!hasRealCredentials, "Set E2E_AUTH_EMAIL and E2E_AUTH_PASSWORD to run the privacy erasure smoke.");
 
@@ -609,6 +621,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("real billing license dashboard, checkout redirect and controlled portal state", async ({ page }) => {
+    exigeAlvoExplicito();
     test.skip(!hasRealCredentials, "Set E2E_AUTH_EMAIL and E2E_AUTH_PASSWORD to run real billing smoke.");
 
     await login(page);
@@ -726,6 +739,7 @@ test.describe("DZ23 real API smoke", () => {
   });
 
   test("module activation persists through the backend and gates the route", async ({ page }) => {
+    exigeAlvoExplicito();
     test.skip(!hasRealCredentials, "Set E2E_AUTH_EMAIL and E2E_AUTH_PASSWORD to run real module activation smoke.");
 
     await login(page);

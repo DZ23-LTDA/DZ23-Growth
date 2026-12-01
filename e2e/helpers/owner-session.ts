@@ -1,0 +1,158 @@
+import type { BrowserContext, Page, Route } from "@playwright/test";
+import { ACCESS_ACTIONS, ACCESS_RESOURCES } from "../../backend/shared/src/access-control";
+import type { BusinessBranch } from "../../backend/shared/src/business-branch";
+import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
+
+/**
+ * Sessão simulada do dono da empresa A (F1-I2; mesmo molde do `performance-shell.spec.ts` da I4).
+ *
+ * O app roda do build local (`vite preview`) e toda chamada à API cai no `page.route`: refresh,
+ * `/me` com o acesso efetivo e listas vazias para o resto. Qualquer host que não seja 127.0.0.1 é
+ * cortado — nada sai da máquina.
+ */
+/** Os quatro ramos (F1-J1 passou a usar indústria e misto também). */
+export type OwnerBranch = BusinessBranch;
+
+/**
+ * Tema da página. O `index.html` serve `<html class="dark">` para todo mundo: "escuro" é o app
+ * como ele é entregue hoje. "claro" tira a classe do HTML antes de o app rodar, para conferir os
+ * tokens do tema claro (que existem em `theme.css`, mas nenhuma tela oferece para a pessoa).
+ */
+export type PageTheme = "claro" | "escuro";
+
+export const OWNER_SESSION_ID = "sessao-a11y-a";
+const COMPANY_A = { id: "empresa-a", name: "Empresa A Teste" };
+
+const ownerAccess = {
+  profileId: "preset-dono",
+  profileName: "Dono",
+  isOwner: true,
+  grants: ACCESS_RESOURCES.map((resource) => ({ resource, actions: [...ACCESS_ACTIONS], ownOnly: false })),
+  scopes: { bankAccountIds: "all", costCenterIds: "all" },
+};
+
+function meBody(branch: OwnerBranch) {
+  return {
+    success: true,
+    data: {
+      sessionId: OWNER_SESSION_ID,
+      effectiveRole: "tenant_owner",
+      user: { userId: "dono-a", email: "dono.a@teste.local", name: "Dono A", status: "active" },
+      tenant: { tenantId: "tenant-a" },
+      companies: [{ id: COMPANY_A.id, companyId: COMPANY_A.id, tenantId: "tenant-a", name: COMPANY_A.name, businessBranch: branch, role: "company_owner" }],
+      activeCompanyId: COMPANY_A.id,
+      memberships: { tenantRole: "tenant_owner", companyRole: "company_owner", status: "active", roles: ["tenant_owner"] },
+      permissions: [],
+      access: ownerAccess,
+      onboardingRequired: false,
+      nextRoute: null,
+    },
+  };
+}
+
+/**
+ * Endpoints que devolvem objeto (e não lista): a tela quebra se receber `[]`. Valores de uma
+ * empresa recém-criada: primeira missão feita, caixa fechado, perfil do dono.
+ */
+const OBJECT_FIXTURES: Record<string, (branch: OwnerBranch) => unknown> = {
+  "/api/onboarding/missions": (branch) => {
+    const ids = missionSetFor(branch);
+    const missions = ids.map((id, index) => ({ id, status: index === 0 ? "feita" : "a_fazer" }));
+    return { missions, done: 1, total: missions.length };
+  },
+  "/api/pos/register/current": () => null,
+  "/api/profile": () => ({
+    name: "Dono A",
+    email: "dono.a@teste.local",
+    phone: "",
+    role: "Dono",
+    avatarDataUrl: null,
+    language: "pt-BR",
+    timezone: "America/Sao_Paulo",
+    updatedAt: "2026-12-01T12:00:00.000Z",
+  }),
+};
+
+/** Serviços externos que o ambiente local não tem: respondem 503 e a tela mostra "não verificado". */
+const UNAVAILABLE = new Set(["/api/observability/sofia", "/api/dashboard/summary", "/api/dashboard/insight"]);
+
+/** Responde um pedido à API simulada (exportado na F1-I3 para o `verificar-responsividade.mjs`). */
+export async function answerApi(route: Route, branch: OwnerBranch) {
+  const request = route.request();
+  const url = new URL(request.url());
+  const cors = {
+    "access-control-allow-origin": request.headers().origin ?? "*",
+    "access-control-allow-credentials": "true",
+  };
+  if (request.method() === "OPTIONS") {
+    return route.fulfill({
+      status: 204,
+      headers: {
+        ...cors,
+        "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE",
+        "access-control-allow-headers": request.headers()["access-control-request-headers"] ?? "*",
+      },
+    });
+  }
+  const json = (status: number, body: unknown) =>
+    route.fulfill({ status, contentType: "application/json", headers: cors, body: JSON.stringify(body) });
+  if (url.pathname === "/api/auth/refresh") {
+    return json(200, {
+      success: true,
+      data: { accessToken: "token-a11y", expiresAt: new Date(Date.now() + 3_600_000).toISOString(), sessionId: OWNER_SESSION_ID, onboardingRequired: false, nextRoute: null },
+    });
+  }
+  if (url.pathname === "/api/auth/me") return json(200, meBody(branch));
+  if (UNAVAILABLE.has(url.pathname)) {
+    return json(503, { success: false, error: { code: "SERVICE_UNAVAILABLE", message: "Serviço indisponível no ambiente de teste." } });
+  }
+  const fixture = OBJECT_FIXTURES[url.pathname];
+  if (fixture) return json(200, { success: true, data: fixture(branch) });
+  // Demais telas: lista vazia (estado "vazio" real de uma empresa recém-criada).
+  return json(200, { success: true, data: [] });
+}
+
+/**
+ * Prepara o contexto: barreira de rede, API simulada e sessão salva no `localStorage`.
+ * Devolve a lista de hosts externos que alguma página tentou alcançar (deve ficar vazia).
+ */
+export async function prepareOwnerSession(
+  context: BrowserContext,
+  apiUrl: string,
+  branch: OwnerBranch,
+  theme: PageTheme = "escuro",
+): Promise<string[]> {
+  const external: string[] = [];
+  const apiOrigin = new URL(apiUrl).origin;
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === apiOrigin) return answerApi(route, branch);
+    if (theme === "claro" && url.hostname === "127.0.0.1" && route.request().resourceType() === "document") {
+      const response = await route.fetch();
+      const html = (await response.text()).replace(/(<html\b[^>]*?)\sclass="dark"/u, "$1");
+      return route.fulfill({ response, body: html });
+    }
+    if (url.hostname === "127.0.0.1" || url.protocol === "data:" || url.protocol === "blob:") return route.continue();
+    external.push(url.origin);
+    return route.abort();
+  });
+  const auth = JSON.stringify({ state: { sessionId: OWNER_SESSION_ID, selectedCompanyId: COMPANY_A.id }, version: 3 });
+  await context.addInitScript((value: string) => {
+    localStorage.setItem("dz23.auth", value);
+  }, auth);
+  return external;
+}
+
+/** Abre a rota e espera o shell (ou a tela avulsa) ficar pronto e sem indicador de carregamento. */
+export async function openRoute(page: Page, path: string): Promise<void> {
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  if (path.startsWith("/dashboard")) {
+    await page.locator('body[data-shell-ready="true"]').waitFor({ state: "attached", timeout: 30_000 });
+  }
+  await page.locator("main, [role='main']").first().waitFor({ state: "visible", timeout: 30_000 });
+  await page.waitForLoadState("networkidle").catch(() => undefined);
+  // Telas com esqueleto: espera os indicadores de carregamento saírem (sem falhar se ficarem).
+  await page
+    .waitForFunction(() => document.querySelectorAll('[aria-busy="true"]').length === 0, undefined, { timeout: 10_000 })
+    .catch(() => undefined);
+}

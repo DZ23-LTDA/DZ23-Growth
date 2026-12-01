@@ -12,6 +12,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { knowledgeTrainingService } from "@/services/knowledge-training.service";
 import { CompanySettingsApiClient } from "@/services/company-settings.service";
 import { useTenant } from "@/hooks/useTenant";
+import { useAccess } from "@/features/access/useAccess";
 
 const fields: FieldDef[] = [
   { name: "title", label: "Título", type: "text", required: true, span: 2 },
@@ -25,6 +26,8 @@ const fields: FieldDef[] = [
 ];
 
 export function KnowledgeBasePage() {
+  // F1-FIX14: treinar a Sofia com um artigo exige sofia.edit no servidor.
+  const canTrain = useAccess().can("sofia", "edit");
   usePageTitle("Base de Conhecimento");
   const { tenant } = useTenant();
   const { items, create, update, remove, refresh } = useEntityCrud<KnowledgeArticle>(useKnowledgeHooks);
@@ -92,7 +95,7 @@ export function KnowledgeBasePage() {
         onDelete={(i) => remove(i.id)}
         extraActions={(i) => (
           <>
-            <Button size="sm" variant="ghost" disabled={trainingId !== null} onClick={() => void train(i)}>
+            <Button size="sm" variant="ghost" disabled={trainingId !== null || !canTrain} onClick={() => void train(i)}>
               {trainingId === i.id ? "Treinando…" : "Treinar Sofia"}
             </Button>
             <Button
@@ -115,6 +118,7 @@ export function KnowledgeBasePage() {
       />
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `artigos:editar:${editing.id}` : "artigos:novo"}
         title={editing ? "Editar artigo" : "Novo artigo"}
         fields={fields}
         initial={editing ? { ...editing, tags: editing.tags.join(", "), modules: (editing.modules ?? []).join(", ") } : { status: "Rascunho" }}

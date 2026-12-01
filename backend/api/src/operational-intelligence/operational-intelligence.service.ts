@@ -1,12 +1,18 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { agentToolOperations } from '../agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
-import { documentAuditEvents } from '../documents/document.schema.js';
+import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from '../documents/document.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
+import { decideAccess } from '../access-control/access-policy.js';
+import { workspaceAccessTarget } from '../access-control/require-access.js';
+import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
+
+import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { WorkspaceRecordData, WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
 
 export type OperationalScope = { tenantId: string; companyId: string };
 export type TimelineEvent = {
@@ -31,6 +37,65 @@ export type NextBestAction = {
   requiresApproval: boolean;
 };
 
+/**
+ * F1-FIX14: o que o perfil vê, item a item. A linha do tempo e as próximas ações juntam registros de
+ * vários recursos; não há 403 geral, cada evento (ou registro contado) passa por aqui.
+ */
+export type OperationalVisibility = {
+  /** Registro de workspace (ou o retrato dele no evento): recurso + dados (direção, dono…). */
+  record(resource: string, data: Record<string, unknown>): boolean;
+  /** Vê algum documento (decide se a consulta de eventos de documento roda). */
+  documents: boolean;
+  /**
+   * F1-FIX17 item 3 + F1-FIX18 item 4: evento de documento cujo DONO (quem criou o documento) é
+   * `ownerId` ("só os seus": só os dos próprios documentos). Dono desconhecido: "só os seus" não vê.
+   */
+  documentEvent(ownerId: string | undefined): boolean;
+  /**
+   * F1-FIX17 item 3: o registro de conversa da Sofia não tem dono (nem responsável); só quem vê
+   * TODAS as conversas vê o evento. "Só as suas" não vê nenhum (falha fechada).
+   */
+  conversations: boolean;
+  /** Vê alguma ação da Sofia (decide se elas entram). */
+  sofiaActions: boolean;
+  /** F1-FIX17 item 3: ação da Sofia pedida por `requestedBy` ("só as suas": só as próprias). */
+  sofiaAction(requestedBy: string): boolean;
+  /** Nada visível: nem consulta o banco. */
+  nothing: boolean;
+};
+
+const RECORD_RESOURCES: ReadonlySet<string> = new Set(workspaceRecordResources);
+
+/** Visibilidade pelo mesmo decideAccess das telas. Recurso fora do mapa de acesso: invisível. */
+export function operationalVisibilityFor(actorId: string, access: EffectiveAccess): OperationalVisibility {
+  const can = (resource: Parameters<typeof decideAccess>[2]['resource']) => decideAccess(actorId, access, { resource, action: 'view' }).allowed;
+  const record = (resource: string, data: Record<string, unknown>): boolean => {
+    if (!RECORD_RESOURCES.has(resource)) return false;
+    // O retrato do evento (gatilho record_workspace_activity) não guarda a direção do lançamento:
+    // sem ela, só quem vê as DUAS direções vê o evento (senão "a receber" veria título "a pagar").
+    if (resource === 'finance' && typeof data.direction !== 'string') return can('finance_receivables') && can('finance_payables');
+    try {
+      return decideAccess(actorId, access, workspaceAccessTarget(resource as WorkspaceRecordResource, data as WorkspaceRecordData, 'view')).allowed;
+    } catch {
+      return false;
+    }
+  };
+  const ownedBy = (resource: 'documents' | 'sofia') => (ownerId: string | undefined): boolean =>
+    decideAccess(actorId, access, { resource, action: 'view', record: ownerId ? { ownerId } : {} }).allowed;
+  const seesAll = (resource: 'inbox'): boolean => access?.isOwner === true || (can(resource) && Array.isArray(access?.grants)
+    && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true));
+  const anyView = access?.isOwner === true || (Array.isArray(access?.grants) && access.grants.some((grant) => grant.actions.includes('view')));
+  return {
+    record,
+    documents: can('documents'),
+    documentEvent: ownedBy('documents'),
+    conversations: seesAll('inbox'),
+    sofiaActions: can('sofia'),
+    sofiaAction: ownedBy('sofia'),
+    nothing: !anyView,
+  };
+}
+
 type QueryExecutor<TRow> = { execute(): Promise<TRow[]> };
 type QueryLimit<TRow> = { limit(value: number): QueryExecutor<TRow> };
 type QueryOrder<TRow> = { orderBy(value: unknown): QueryLimit<TRow> };
@@ -40,7 +105,8 @@ type SelectClient = { select(): { from(table: unknown): QueryWhere<Record<string
 export class OperationalIntelligenceService {
   constructor(private readonly database: DatabaseService) {}
 
-  async timeline(scope: OperationalScope, limit = 100, filter: { resource?: string; recordId?: string } = {}): Promise<TimelineEvent[]> {
+  async timeline(scope: OperationalScope, limit: number, filter: { resource?: string; recordId?: string }, visibility: OperationalVisibility): Promise<TimelineEvent[]> {
+    if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
     const recordIdIsUuid = !filter.recordId || isUuid(filter.recordId);
@@ -51,8 +117,10 @@ export class OperationalIntelligenceService {
       ...(filter.recordId ? [eq(workspaceActivityEvents.recordId, filter.recordId)] : []),
     ];
     const includeActivity = recordIdIsUuid;
-    const includeDocuments = (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
-    const includeConversations = !filter.resource || filter.resource === 'conversations';
+    const includeDocuments = visibility.documents && (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
+    // F1-FIX17 item 3: o evento de conversa é identificado pelo id da conversa (nunca o telefone);
+    // filtro que não é UUID (um telefone, por exemplo) não consulta conversas: não vira oráculo.
+    const includeConversations = visibility.conversations && (!filter.resource || filter.resource === 'conversations') && recordIdIsUuid;
     const [activity, operations, documentEvents, conversationEvents] = await Promise.all([
       includeActivity ? client.select().from(workspaceActivityEvents).where(and(...activityConditions)).orderBy(desc(workspaceActivityEvents.occurredAt)).limit(limit).execute() : [],
       client.select().from(agentToolOperations).where(and(
@@ -66,20 +134,23 @@ export class OperationalIntelligenceService {
       includeConversations ? client.select().from(sofiaConversationLog).where(and(
         eq(sofiaConversationLog.tenantId, scope.tenantId), eq(sofiaConversationLog.companyId, scope.companyId),
         isNull(sofiaConversationLog.deletedAt),
-        ...(filter.recordId ? [eq(sofiaConversationLog.contactWaId, filter.recordId)] : []),
+        ...(filter.recordId ? [eq(sofiaConversationLog.id, filter.recordId)] : []),
       )).orderBy(desc(sofiaConversationLog.createdAt)).limit(limit).execute() : [],
     ]);
+    // F1-FIX18 item 4: o evento de documento decide pelo dono do documento, não por quem agiu.
+    const documentOwners = await this.documentOwners(client, scope, documentEvents);
 
     return [
-      ...activity.map(toWorkspaceEvent),
-      ...(filter.resource || filter.recordId ? [] : operations.map(toSofiaEvent)),
-      ...documentEvents.map(toDocumentEvent),
+      ...activity.filter((row) => visibility.record(String(row.resource ?? ''), object(row.snapshot))).map(toWorkspaceEvent),
+      ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.filter((row) => visibility.sofiaAction(String(row.requestedBy ?? ''))).map(toSofiaEvent)),
+      ...documentEvents.filter((row) => visibility.documentEvent(documentOwners.get(documentTargetKey(row)))).map(toDocumentEvent),
       ...conversationEvents.map(toConversationEvent),
     ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
     });
   }
 
-  async recommendations(scope: OperationalScope): Promise<NextBestAction[]> {
+  async recommendations(scope: OperationalScope, visibility: OperationalVisibility): Promise<NextBestAction[]> {
+    if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
     const [records, operations] = await Promise.all([
@@ -92,10 +163,13 @@ export class OperationalIntelligenceService {
         eq(agentToolOperations.companyId, scope.companyId),
       )).orderBy(desc(agentToolOperations.createdAt)).limit(1_000).execute(),
     ]);
-    const activeRecords = records.filter((record) => !record.deletedAt);
+    // F1-FIX14: só conta o que o perfil vê (registro a registro: dono, direção do financeiro…).
+    const activeRecords = records.filter((record) => !record.deletedAt && visibility.record(String(record.resource ?? ''), object(record.data)));
     const now = Date.now();
     const recommendations: NextBestAction[] = [];
-    const pendingApprovals = operations.filter((operation) => operation.status === 'pending_approval').length;
+    const pendingApprovals = visibility.sofiaActions
+      ? operations.filter((operation) => operation.status === 'pending_approval' && visibility.sofiaAction(String(operation.requestedBy ?? ''))).length
+      : 0;
     if (pendingApprovals) recommendations.push(action('approval', 'critical', `${pendingApprovals} ações da Sofia aguardam decisão`, 'Revise impacto, custo e risco antes da execução.', pendingApprovals, '/dashboard/aprovacoes', true));
 
     const overdueTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data) && isPast(record.data, ['dueDate', 'deadline'], now)).length;
@@ -114,6 +188,43 @@ export class OperationalIntelligenceService {
     if (lowStock) recommendations.push(action('inventory', 'medium', `${lowStock} produtos atingiram o estoque mínimo`, 'Planeje reposição para evitar ruptura de venda.', lowStock, '/dashboard/estoque', false));
     return recommendations;
     });
+  }
+
+  /**
+   * F1-FIX18 item 4: dono de cada alvo de evento de documento (chave `tipo:id`). Documento → quem o
+   * criou; compartilhamento → o dono do documento compartilhado; envio → quem abriu o envio. Alvo
+   * que não existe mais fica sem dono (e "só os seus" não vê o evento).
+   */
+  private async documentOwners(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, string>> {
+    const owners = new Map<string, string>();
+    if (events.length === 0) return owners;
+    const targets = (type: string) => [...new Set(events.filter((row) => String(row.targetType ?? 'document') === type).map((row) => String(row.targetId)))];
+    const inScope = (table: typeof tenantDocuments | typeof documentShares | typeof documentUploadSessions, idList: string[]) => and(
+      eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), inArray(table.id, idList),
+    );
+    const shareIds = targets('share');
+    const uploadIds = targets('upload');
+    const [shares, uploads] = await Promise.all([
+      shareIds.length ? client.select().from(documentShares).where(inScope(documentShares, shareIds)).orderBy(desc(documentShares.id)).limit(shareIds.length).execute() : [],
+      uploadIds.length ? client.select().from(documentUploadSessions).where(inScope(documentUploadSessions, uploadIds)).orderBy(desc(documentUploadSessions.id)).limit(uploadIds.length).execute() : [],
+    ]);
+    const shareDocuments = new Map(shares.filter((row) => shareIds.includes(String(row.id))).map((row) => [String(row.id), String(row.documentId)]));
+    const documentIds = [...new Set([...targets('document'), ...shareDocuments.values()])];
+    const documents = documentIds.length
+      ? await client.select().from(tenantDocuments).where(inScope(tenantDocuments, documentIds)).orderBy(desc(tenantDocuments.id)).limit(documentIds.length).execute()
+      : [];
+    const documentOwner = new Map(documents
+      .filter((row) => documentIds.includes(String(row.id)) && typeof row.createdBy === 'string' && row.createdBy !== '')
+      .map((row) => [String(row.id), String(row.createdBy)]));
+    for (const [id, owner] of documentOwner) owners.set(`document:${id}`, owner);
+    for (const [shareId, documentId] of shareDocuments) {
+      const owner = documentOwner.get(documentId);
+      if (owner) owners.set(`share:${shareId}`, owner);
+    }
+    for (const row of uploads) {
+      if (uploadIds.includes(String(row.id)) && typeof row.createdBy === 'string' && row.createdBy !== '') owners.set(`upload:${String(row.id)}`, row.createdBy);
+    }
+    return owners;
   }
 
   private client(transaction: DatabaseTransaction): SelectClient {
@@ -141,6 +252,10 @@ function toSofiaEvent(row: Record<string, unknown>): TimelineEvent {
   };
 }
 
+function documentTargetKey(row: Record<string, unknown>): string {
+  return `${String(row.targetType ?? 'document')}:${String(row.targetId)}`;
+}
+
 function toDocumentEvent(row: Record<string, unknown>): TimelineEvent {
   const action = String(row.action);
   const targetType = String(row.targetType ?? 'document');
@@ -156,7 +271,8 @@ function toConversationEvent(row: Record<string, unknown>): TimelineEvent {
   const provider = String(row.provider ?? 'whatsapp');
   const status = String(row.status ?? 'recorded');
   return {
-    id: `conversation:${String(row.id)}`, source: 'sofia', resource: 'conversations', recordId: String(row.contactWaId),
+    // F1-FIX17 item 3: o id da conversa, nunca o número do contato (`contactWaId`).
+    id: `conversation:${String(row.id)}`, source: 'sofia', resource: 'conversations', recordId: String(row.id),
     action: direction === 'outbound' ? 'message.sent' : 'message.received',
     title: conversationTitle(direction, messageType, provider), status, occurredAt: asDate(row.createdAt).toISOString(),
   };

@@ -518,17 +518,9 @@ function ProductDemo() {
   );
 }
 
-import { PLANS_CATALOG } from "@/features/billing/catalog";
 import { TRIAL_DAYS } from "@matrix";
-import {
-  checkoutHref,
-  getCheckoutAvailability,
-  type CheckoutAvailability,
-} from "@/features/billing/checkoutEligibility";
-import { BillingCycleToggle } from "@/components/billing/BillingCycleToggle";
-import type { BillingCycle, SubscriptionPlan } from "@/types/subscription";
-import type { BillingPlanDto } from "@/services/billing/billing-api-client";
-import { planCtaAccessibleLabel, publicPlanHighlights } from "./landing-pricing";
+import { PricingSection } from "@/components/marketing/PricingSection";
+import { PUBLIC_MAIN_CONTENT_ID, PublicSkipLink } from "@/components/marketing/PublicSkipLink";
 import {
   COMPANY_EMAIL_GENERAL,
   COMPANY_FACEBOOK_URL,
@@ -542,283 +534,14 @@ import {
   buildWhatsappLink,
 } from "@/config/company";
 import { PERGUNTAS_FREQUENTES } from "@/config/faq";
-import { BillingUnavailableNotice } from "@/features/billing/BillingUnavailableNotice";
-import { isBillingUnavailableError } from "@/features/billing/billing-unavailable";
-
-function cycleCents(backendPlan: BillingPlanDto | undefined, cycle: BillingCycle): number | null {
-  const prices = backendPlan?.prices;
-  if (!prices) return null;
-  const value = cycle === "yearly" ? prices.yearly : cycle === "sixMonth" ? prices.sixMonth : prices.monthly;
-  return Number.isFinite(value) && value > 0 ? value : null;
-}
-
-function formatCents(cents: number): string {
-  return (cents / 100).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-/**
- * O preço exibido é sempre o que GET /api/billing/plans publicou (A01). Sem
- * resposta da API não há valor nenhum na tela: nada de preço antigo de catálogo.
- */
-function formatPlanPrice(
-  backendPlan: BillingPlanDto | undefined,
-  cycle: BillingCycle,
-  status: "loading" | "ready" | "error",
-): { text: string; isValue: boolean } {
-  if (status === "loading") return { text: "—", isValue: false };
-  if (status === "error") return { text: "Preços indisponíveis no momento", isValue: false };
-  const cents = cycleCents(backendPlan, cycle);
-  return cents === null ? { text: "Preço indisponível", isValue: false } : { text: formatCents(cents), isValue: true };
-}
-
-function planCtaHref(planId: SubscriptionPlan["id"], cycle: BillingCycle): string {
-  return checkoutHref(planId, cycle);
-}
-
-function planCtaLabel(planId: SubscriptionPlan["id"]): string {
-  if (planId === "starter") return `Testar grátis por ${TRIAL_DAYS} dias`;
-  return "Assinar plano";
-}
-
-function isPrerenderCapture(): boolean {
-  return typeof window !== "undefined"
-    && (window as Window & { __DZ23_PRERENDER_CAPTURE__?: boolean }).__DZ23_PRERENDER_CAPTURE__ === true;
-}
-
-function PricingSection() {
-  const pricingSectionRef = useRef<HTMLElement | null>(null);
-  const [cycle, setCycle] = useState<BillingCycle>("monthly");
-  const [billingPlans, setBillingPlans] = useState<BillingPlanDto[] | null>(null);
-  const [shouldLoadBillingPlans, setShouldLoadBillingPlans] = useState(false);
-  const [billingPlansStatus, setBillingPlansStatus] = useState<"loading" | "ready" | "error" | "unavailable">(
-    "loading",
-  );
-  const [billingPlansAttempt, setBillingPlansAttempt] = useState(0);
-
-  useEffect(() => {
-    const section = pricingSectionRef.current;
-    if (!section || typeof IntersectionObserver === "undefined") {
-      setShouldLoadBillingPlans(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry?.isIntersecting) return;
-        window.clearTimeout(fallbackTimer);
-        setShouldLoadBillingPlans(true);
-        observer.disconnect();
-      },
-      { rootMargin: "700px 0px" },
-    );
-
-    // Keep billing outside the critical rendering path without leaving a
-    // visitor permanently blocked when the browser does not dispatch an
-    // intersection event (background tabs, reduced rendering and webviews).
-    const fallbackTimer = window.setTimeout(() => {
-      setShouldLoadBillingPlans(true);
-      observer.disconnect();
-    }, 1_500);
-
-    observer.observe(section);
-    return () => {
-      window.clearTimeout(fallbackTimer);
-      observer.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    // O navegador efêmero do build precisa capturar um placeholder neutro e
-    // determinístico. A marca existe só naquele contexto e não é serializada
-    // no HTML; na hidratação real este efeito consulta a API normalmente.
-    if (!shouldLoadBillingPlans || isPrerenderCapture()) return;
-
-    let mounted = true;
-
-    import("@/services/billing/billing-api-client")
-      .then(({ BillingApiClient }) => BillingApiClient.listPlans())
-      .then((plans) => {
-        if (!mounted) return;
-        setBillingPlans(plans);
-        setBillingPlansStatus("ready");
-      })
-      .catch((error: unknown) => {
-        if (!mounted) return;
-        setBillingPlans([]);
-        setBillingPlansStatus(isBillingUnavailableError(error) ? "unavailable" : "error");
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, [shouldLoadBillingPlans, billingPlansAttempt]);
-
-  function retryBillingPlans() {
-    setBillingPlansStatus("loading");
-    setBillingPlansAttempt((attempt) => attempt + 1);
-  }
-
-  return (
-    <section ref={pricingSectionRef} id="precos" className="marketing-deferred-section mx-auto max-w-7xl scroll-mt-24 px-6 py-24">
-      <div className="flex flex-col items-start justify-between gap-6 md:flex-row md:items-end">
-        <div className="max-w-2xl">
-          <h2 className="text-4xl font-semibold tracking-[-0.035em] sm:text-5xl">Comece grátis. Evolua quando precisar.</h2>
-          <p className="mt-3 text-bolten-ink/70">
-            Planos self-service para empresas que querem autonomia e controle. A cobrança semestral oferece 15% e a anual 30% de desconto.
-          </p>
-        </div>
-        <BillingCycleToggle value={cycle} onChange={setCycle} />
-      </div>
-      {billingPlansStatus === "unavailable" ? (
-        <div className="mt-10">
-          <BillingUnavailableNotice onRetry={retryBillingPlans} />
-        </div>
-      ) : (
-      <div className="mt-10 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {PLANS_CATALOG.map((p) => {
-          const backendPlan = billingPlans?.find((item) => item.code === p.id);
-          const highlight = p.popular;
-          const checkoutState = getCheckoutAvailability(
-            billingPlans,
-            p.id,
-            cycle,
-            billingPlansStatus,
-          );
-          const checkoutAvailable = checkoutState === "available";
-          const price = formatPlanPrice(backendPlan, cycle, billingPlansStatus);
-          const monthlyCents = cycleCents(backendPlan, "monthly");
-          const cycleTotalCents = cycleCents(backendPlan, cycle);
-          const savings =
-            monthlyCents !== null && cycleTotalCents !== null && cycle !== "monthly"
-              ? monthlyCents * (cycle === "yearly" ? 12 : 6) - cycleTotalCents
-              : 0;
-          const periodLabel = cycle === "yearly" ? "/ano" : cycle === "sixMonth" ? "/6 meses" : "/mês";
-          return (
-            <div
-              key={p.id}
-              className={
-                "relative flex flex-col rounded-2xl border p-6 " +
-                (highlight
-                  ? "border-2 border-dz23-blue bg-white shadow-[0_30px_60px_-35px_rgba(30,111,224,0.45)]"
-                  : "border-black/5 bg-white")
-              }
-            >
-              <h3 className="text-lg font-semibold">
-                <span className="mr-1">{p.emoji}</span> {p.name}
-              </h3>
-              <div className="mt-2 flex items-baseline gap-1">
-                {price.isValue ? (
-                  <span className="text-4xl font-semibold tracking-tight">{price.text}</span>
-                ) : (
-                  <span className="text-base font-semibold text-bolten-ink/70">{price.text}</span>
-                )}
-                {price.isValue && (
-                  <span
-                    className="text-sm text-bolten-ink/60"
-                  >
-                    {periodLabel}
-                  </span>
-                )}
-              </div>
-              {cycle !== "monthly" && savings > 0 && (
-                <p
-                  className="mt-1 text-xs text-bolten-ink/60"
-                >
-                  {cycle === "yearly" ? "cobrança anual" : "cobrança semestral"} · economize{" "}
-                  <span className="font-semibold text-bolten-green-hover">
-                    {formatCents(savings)}
-                  </span>
-                </p>
-              )}
-              <p className="mt-2 text-sm text-bolten-ink/60">
-                {p.tagline}
-              </p>
-              <ul className="mt-5 flex-1 space-y-2 text-sm">
-                {publicPlanHighlights(p, backendPlan).map((f) => (
-                  <li key={f} className="flex items-start gap-2">
-                    <Check
-                      className={
-                        "mt-0.5 h-4 w-4 shrink-0 " +
-                        "text-bolten-green-hover"
-                      }
-                    />
-                    <span>{f}</span>
-                  </li>
-                ))}
-              </ul>
-              {checkoutAvailable ? (
-                <a
-                  href={planCtaHref(p.id, cycle)}
-                  aria-label={planCtaAccessibleLabel(p)}
-                  className={
-                    "mt-6 inline-flex items-center justify-center rounded-full px-5 py-2.5 text-sm font-semibold transition " +
-                    (highlight
-                      ? "bg-dz23-blue text-white hover:bg-dz23-blue-deep"
-                      : "bg-bolten-ink text-white hover:bg-bolten-ink/90")
-                  }
-                >
-                  {p.id === "enterprise" ? "Assinar Enterprise" : planCtaLabel(p.id)}
-                </a>
-              ) : p.id === "enterprise" && checkoutState !== "loading" ? (
-                <a
-                  href={buildWhatsappLink("Olá, quero uma demonstração e uma proposta do plano Enterprise do DZ23.")}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-6 inline-flex items-center justify-center rounded-full bg-bolten-ink px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-bolten-ink/90"
-                >
-                  Agendar demonstração
-                </a>
-              ) : (
-                <div
-                  aria-disabled="true"
-                  className={
-                    "mt-6 inline-flex cursor-not-allowed items-center justify-center rounded-full px-5 py-2.5 text-sm font-semibold opacity-70 " +
-                    "bg-bolten-ink/10 text-bolten-ink"
-                  }
-                >
-                  {checkoutState === "loading" ? "Carregando planos" : "Pagamento indisponível"}
-                </div>
-              )}
-              {!checkoutAvailable ? (
-                <p
-                  className={
-                    "mt-2 text-center text-xs " +
-                    "text-bolten-ink/70"
-                  }
-                >
-                  {p.id === "enterprise" && checkoutState !== "loading"
-                    ? "Implantação, limites e SLA definidos com sua empresa antes da contratação."
-                    : checkoutState === "loading"
-                    ? "Consultando disponibilidade dos planos."
-                    : checkoutState === "error"
-                      ? "Não foi possível confirmar o checkout online agora."
-                      : "Checkout automático aguardando valor interno aprovado para este ciclo."}
-                </p>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-      )}
-      <p className="mt-6 text-center text-xs text-bolten-ink/70">
-        Todos os planos começam com {TRIAL_DAYS} dias grátis, sem cartão. Depois, vale o valor do ciclo escolhido acima, e você pode
-        cancelar quando quiser.
-      </p>
-    </section>
-  );
-}
 
 export function LandingPage() {
-  usePageTitle("DZ23 — Growth Command Center");
+  usePageTitle("DZ23 — Gestão da sua empresa");
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-white text-bolten-ink antialiased">
+      <PublicSkipLink />
       <header className="sticky top-0 z-40 border-b border-black/5 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-6">
           <a href="/" className="flex items-center gap-3">
@@ -826,7 +549,7 @@ export function LandingPage() {
             <div className="leading-tight">
               <div className="text-base font-bold tracking-tight text-dz23-blue">DZ23</div>
               <div className="text-[10px] font-medium uppercase tracking-wider text-bolten-ink/70">
-                Growth Command Center
+                Gestão da sua empresa
               </div>
             </div>
           </a>
@@ -841,7 +564,8 @@ export function LandingPage() {
             <a href="#solucoes" className="hover:text-bolten-ink">
               Soluções
             </a>
-            <a href="#precos" className="hover:text-bolten-ink">
+            {/* F1-B5: o canônico de preços é a página própria; #precos só rola aqui. */}
+            <a href="/precos" className="hover:text-bolten-ink">
               Preços
             </a>
           </nav>
@@ -885,7 +609,7 @@ export function LandingPage() {
               <a href="#solucoes" onClick={() => setMenuOpen(false)}>
                 Soluções
               </a>
-              <a href="#precos" onClick={() => setMenuOpen(false)}>
+              <a href="/precos" onClick={() => setMenuOpen(false)}>
                 Preços
               </a>
               <a href="#sobre" onClick={() => setMenuOpen(false)}>
@@ -902,7 +626,7 @@ export function LandingPage() {
         )}
       </header>
 
-      <main>
+      <main id={PUBLIC_MAIN_CONTENT_ID} tabIndex={-1} className="focus:outline-none">
       <section className="overflow-hidden">
         <div className="mx-auto grid max-w-[1500px] items-center gap-12 px-6 pb-20 pt-16 lg:grid-cols-[0.72fr_1.28fr] lg:gap-10 lg:pb-24 lg:pt-20">
           <div>
@@ -1189,7 +913,7 @@ export function LandingPage() {
             <div className="leading-tight">
               <div className="font-bold text-dz23-blue">DZ23</div>
               <div className="text-[10px] uppercase tracking-wider text-bolten-ink/70">
-                Growth Command Center
+                Gestão da sua empresa
               </div>
             </div>
             </div>
@@ -1233,5 +957,5 @@ export function LandingPage() {
 }
 
 function MarketingLogo({ size }: { size: number }) {
-  return <img src="/assets/logo/logo-icon-128.webp" alt="DZ23 — Growth Command Center" width={size} height={size} className="rounded-lg object-contain" decoding="async" />;
+  return <img src="/assets/logo/logo-icon-128.webp" alt="DZ23 — Gestão da sua empresa" width={size} height={size} className="rounded-lg object-contain" decoding="async" />;
 }

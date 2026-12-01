@@ -32,12 +32,12 @@ vi.mock('stripe', () => ({
  * integrações, sessões de suporte remoto, documentos de memória).
  */
 describe('limites de cada plano (D18)', () => {
-  it('usa exatamente as seis chaves e os valores de D18', () => {
+  it('usa exatamente as seis chaves e os valores de D18 (usuários da DEC-67: 1, 2, 5 e 15)', () => {
     expect(PLAN_LIMITS).toEqual({
-      starter: { users: 2, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 50, sofiaMessagesPerMonth: 100, storageGb: 5 },
-      professional: { users: 5, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 200, sofiaMessagesPerMonth: 500, storageGb: 20 },
-      business: { users: 15, companies: 3, whatsappNumbers: 3, fiscalDocumentsPerMonth: 1000, sofiaMessagesPerMonth: 2000, storageGb: 100 },
-      enterprise: { users: 50, companies: 10, whatsappNumbers: 10, fiscalDocumentsPerMonth: -1, sofiaMessagesPerMonth: 5000, storageGb: 500 },
+      starter: { users: 1, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 50, sofiaMessagesPerMonth: 100, storageGb: 5 },
+      professional: { users: 2, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 200, sofiaMessagesPerMonth: 500, storageGb: 20 },
+      business: { users: 5, companies: 3, whatsappNumbers: 3, fiscalDocumentsPerMonth: 1000, sofiaMessagesPerMonth: 2000, storageGb: 100 },
+      enterprise: { users: 15, companies: 10, whatsappNumbers: 10, fiscalDocumentsPerMonth: -1, sofiaMessagesPerMonth: 5000, storageGb: 500 },
     });
   });
 

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Pencil, Plus, Search, Trash2, Inbox } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +8,8 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
 
 interface Column<T> {
   key: string;
@@ -40,6 +43,15 @@ interface Props<T extends { id: string }> {
   isFiltered?: boolean;
   search: string;
   onSearchChange: (v: string) => void;
+  /**
+   * F1-B7: consulta da lista. Com ela, o corpo segue os estados obrigatórios (carregando, vazio com
+   * ação, erro com "Tentar de novo", sem permissão) em vez de mostrar uma tabela vazia.
+   */
+  query?: UseQueryResult<unknown>;
+  /** F1-B7: sem a ação `create` no recurso, o botão "Novo" some (o servidor também nega). */
+  canCreate?: boolean;
+  /** Conteúdo extra abaixo do cabeçalho (avisos, atalhos da tela). */
+  headerExtra?: ReactNode;
 }
 
 export function CrudTable<T extends { id: string }>({
@@ -51,6 +63,7 @@ export function CrudTable<T extends { id: string }>({
   createLabel = "Adicionar",
   isFiltered: isFilteredProp,
   search, onSearchChange,
+  query, canCreate = true, headerExtra,
 }: Props<T>) {
   const [confirmDelete, setConfirmDelete] = useState<T | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -58,23 +71,7 @@ export function CrudTable<T extends { id: string }>({
   const finalEmptyTitle = isFiltered ? emptyFilteredTitle : (emptyTitle ?? emptyLabel ?? "Nenhum item");
   const finalEmptyDescription = isFiltered ? emptyFilteredDescription : emptyDescription;
 
-  return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
-        </div>
-        <Button onClick={onCreate} className="gap-2" disabled={actionsDisabled}>
-          <Plus className="h-4 w-4" /> Novo
-        </Button>
-      </header>
-      {actionsDisabled && actionsDisabledMessage ? (
-        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          {actionsDisabledMessage}
-        </p>
-      ) : null}
-
+  const surface = (
       <div className="sofia-surface p-4">
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <div className="relative max-w-sm flex-1">
@@ -94,7 +91,7 @@ export function CrudTable<T extends { id: string }>({
             {finalEmptyDescription ? (
               <p className="max-w-md text-sm text-muted-foreground">{finalEmptyDescription}</p>
             ) : null}
-            {!isFiltered ? (
+            {!isFiltered && canCreate ? (
               <Button onClick={onCreate} className="gap-2" disabled={actionsDisabled}>
                 <Plus className="h-4 w-4" /> {createLabel}
               </Button>
@@ -161,6 +158,39 @@ export function CrudTable<T extends { id: string }>({
           </>
         )}
       </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={title}
+        description={description}
+        actions={canCreate ? (
+          <Button onClick={onCreate} className="gap-2" disabled={actionsDisabled}>
+            <Plus className="h-4 w-4" /> Novo
+          </Button>
+        ) : undefined}
+      />
+      {headerExtra}
+      {actionsDisabled && actionsDisabledMessage ? (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          {actionsDisabledMessage}
+        </p>
+      ) : null}
+
+      {query ? (
+        <ScreenBody
+          query={query}
+          isEmpty={(data) => Array.isArray(data) && data.length === 0}
+          empty={{
+            title: emptyTitle ?? emptyLabel ?? "Nenhum item",
+            description: emptyDescription,
+            action: canCreate && !actionsDisabled ? { label: createLabel, onClick: onCreate } : undefined,
+          }}
+        >
+          {surface}
+        </ScreenBody>
+      ) : surface}
 
       <AlertDialog open={!!confirmDelete} onOpenChange={(o) => !o && setConfirmDelete(null)}>
         <AlertDialogContent>

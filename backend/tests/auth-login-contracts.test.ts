@@ -16,6 +16,7 @@ import {
   UsersService,
 } from '../api/src/users/index.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type { AuthProvider, DefaultLoginPolicy } from '../api/src/auth/index.js';
 import type {
@@ -86,6 +87,7 @@ function useCase(options: {
   return {
     attempts,
     execute: new AuthenticateUserUseCase({
+    secondFactor: noSecondFactor,
       users,
       membership,
       attempts,
@@ -94,6 +96,19 @@ function useCase(options: {
     }),
   };
 }
+
+describe('segundo fator obrigatório no caso de uso de login (F1-FIX1)', () => {
+  it('sem a porta secondFactor o caso de uso nem é construído (um novo ponto de login não a esquece)', () => {
+    const config = ConfigService.fromEnv(validEnv());
+    const database = new DatabaseService(config);
+    expect(() => new AuthenticateUserUseCase({
+      users: new UsersService(new InMemoryUserRepository({ users: [] })),
+      membership: new MembershipService(new MembershipRepositoryFactory(config, database, { fallbackData: { tenantMemberships: [], companyMemberships: [] } })),
+      attempts: new InMemoryAuthAttemptRepository(),
+      authProvider: authProvider(),
+    } as unknown as ConstructorParameters<typeof AuthenticateUserUseCase>[0])).toThrow('AUTH_SECOND_FACTOR_GATE_REQUIRED');
+  });
+});
 
 describe('Auth login contracts', () => {
   it('normalizes login email through schema', () => {

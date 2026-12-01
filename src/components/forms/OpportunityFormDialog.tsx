@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +13,8 @@ import { useCreateDeal, useDeals, useUpdateDeal } from "@/services/hooks/usePipe
 import { useContacts } from "@/services/hooks/useContacts";
 import { useProducts } from "@/services/hooks/useProducts";
 import type { DealPriority, PipelineDeal } from "@/types/domain";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
 
 interface Props { open: boolean; onOpenChange: (o: boolean) => void; deal?: PipelineDeal | null; defaultColumnId?: string }
 
@@ -28,13 +30,11 @@ export function OpportunityFormDialog({ open, onOpenChange, deal, defaultColumnI
   const updateDeal = useUpdateDeal();
   const { data: clients = [] } = useContacts();
   const { data: products = [] } = useProducts();
-  const [form, setForm] = useState(empty);
-
-  useEffect(() => {
-    if (!open) return;
-    if (deal) {
-      const col = columns.find((c) => c.deals.some((d) => d.id === deal.id));
-      setForm({
+  // A coluna do negócio só é procurada para edição. O rascunho compara por conteúdo, então uma nova
+  // referência de `columns` a cada renderização não recarrega o formulário.
+  const editingColumnId = deal ? columns.find((c) => c.deals.some((d) => d.id === deal.id))?.id ?? "new" : null;
+  const initialForm = useMemo(() => (deal
+    ? {
         contact: deal.contact,
         company: deal.company,
         phone: deal.phone,
@@ -42,19 +42,16 @@ export function OpportunityFormDialog({ open, onOpenChange, deal, defaultColumnI
         value: String(deal.value),
         priority: deal.priority,
         owner: deal.owner,
-        columnId: col?.id ?? "new",
+        columnId: editingColumnId ?? "new",
         notes: deal.notes ?? "",
         nextTask: deal.nextTask ?? "",
         clientId: deal.clientId ?? "none",
         productIds: deal.productIds ?? [],
-      });
-    } else {
-      setForm({ ...empty, columnId: defaultColumnId ?? "new" });
-    }
-    // `columns` intentionally excluded — reads are only for lookup and its
-    // reference changes on every render, which would cause an infinite loop.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deal, open, defaultColumnId]);
+      }
+    : { ...empty, columnId: defaultColumnId ?? "new" }), [deal, editingColumnId, defaultColumnId]);
+  const draft = useDraftForm({ formKey: deal ? `oportunidades:editar:${deal.id}` : "oportunidades:novo", initial: initialForm, active: open });
+  const { values: form, setValues: setForm } = draft;
+  const close = () => draft.requestClose(() => onOpenChange(false));
 
   function pickClient(id: string) {
     if (id === "none") return setForm({ ...form, clientId: "none" });
@@ -104,6 +101,7 @@ export function OpportunityFormDialog({ open, onOpenChange, deal, defaultColumnI
         await createDeal.mutateAsync({ columnId: form.columnId, data: base });
         toast.success("Oportunidade criada com sucesso");
       }
+      draft.clearOnSave();
       onOpenChange(false);
     } catch {
       // The shared API layer presents the actionable error. Keep the form open
@@ -112,12 +110,13 @@ export function OpportunityFormDialog({ open, onOpenChange, deal, defaultColumnI
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{deal ? "Editar oportunidade" : "Nova oportunidade"}</DialogTitle>
           <DialogDescription>Crie um lead no funil de vendas.</DialogDescription>
         </DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
           <Field label="Vincular contato existente" className="sm:col-span-2">
             <Select value={form.clientId} onValueChange={pickClient}>
@@ -184,12 +183,13 @@ export function OpportunityFormDialog({ open, onOpenChange, deal, defaultColumnI
             <Textarea rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
           </Field>
           <DialogFooter className="sm:col-span-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+            <Button type="button" variant="outline" onClick={close}>Cancelar</Button>
             <Button type="submit" disabled={createDeal.isPending || updateDeal.isPending}>
               {deal ? "Salvar alterações" : "Criar oportunidade"}
             </Button>
           </DialogFooter>
         </form>
+        <DraftFormGuard form={draft} />
       </DialogContent>
     </Dialog>
   );

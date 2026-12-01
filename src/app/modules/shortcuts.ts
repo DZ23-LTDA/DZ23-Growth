@@ -1,0 +1,169 @@
+import { openNewRecord } from "@/features/new-record/openNewRecord";
+
+import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
+import { MODULE_REGISTRY } from "./registry";
+import { isAvailable, type ModuleId, type Phase } from "./types";
+
+/**
+ * Tipos de "Novo registro" (F1-A5 criou os ids; F1-G3 completou com rótulo, atalho, permissão,
+ * fase e destino).
+ *
+ * Daqui saem o menu "Novo" do topo, os atalhos N + letra e a seção "Criar" da paleta (Ctrl+K).
+ * "Nada anunciado sem funcionar": um tipo só aparece quando o formulário dele abre e salva na
+ * fase atual (`availableFrom`).
+ */
+export const NEW_RECORD_IDS = [
+  "cliente",
+  "fornecedor",
+  "produto",
+  "servico",
+  "tarefa",
+  "compromisso",
+  "oportunidade",
+  "receita",
+  "despesa",
+  "compra",
+  "contrato",
+  "venda",
+  "orcamento",
+  "transferencia",
+  "nota",
+] as const;
+
+export type NewRecordId = (typeof NEW_RECORD_IDS)[number];
+
+export interface NewRecordType {
+  id: NewRecordId;
+  label: string;
+  /** Sequência: N e depois a letra, com o foco fora de campo editável. */
+  keys: readonly ["n", string];
+  /** O servidor exige `create` neste recurso; o navegador só esconde o que ele já nega. */
+  access: { resource: AccessResource; action: "create" };
+  availableFrom: Phase;
+  /** Tela onde o formulário mora. */
+  moduleId: ModuleId;
+  /** Parâmetro extra quando a mesma tela tem mais de um formulário (`?tipo=`). */
+  variant?: string;
+  /** Palavras que a paleta também aceita ("novo contato" acha "Novo cliente"). */
+  keywords: readonly string[];
+  /** Pede a abertura do formulário (ver `openNewRecord`). */
+  open(): void;
+}
+
+/**
+ * Combinações que o navegador ou o sistema já usam. Nenhum atalho do DZ23 cai aqui: Alt+D e
+ * Alt+F são do navegador no Windows, Alt+E abre menu, e Ctrl+Alt vira AltGr no teclado ABNT2.
+ */
+export const RESERVED_SHORTCUTS = ["ctrl+t", "ctrl+w", "ctrl+n", "ctrl+l", "alt+d", "alt+f", "alt+e"] as const;
+
+/** Parâmetros do endereço que abrem o formulário (mesmo padrão de `useRecordFromUrl`). */
+export const NEW_RECORD_QUERY = { open: "novo", variant: "tipo" } as const;
+
+type NewRecordSpec = Omit<NewRecordType, "id" | "open">;
+
+const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
+  cliente: {
+    label: "Novo cliente", keys: ["n", "c"], access: { resource: "customers", action: "create" },
+    availableFrom: "F1", moduleId: "clientes", keywords: ["contato", "cadastrar"],
+  },
+  // Fornecedor ainda não tem cadastro próprio: hoje é um nome livre dentro da compra. Entra
+  // quando o cadastro de fornecedor existir.
+  fornecedor: {
+    label: "Novo fornecedor", keys: ["n", "f"], access: { resource: "purchases", action: "create" },
+    availableFrom: "F2", moduleId: "compras", keywords: ["cadastrar"],
+  },
+  produto: {
+    label: "Novo produto", keys: ["n", "p"], access: { resource: "products", action: "create" },
+    availableFrom: "F1", moduleId: "produtos", keywords: ["item", "cadastrar"],
+  },
+  servico: {
+    label: "Novo serviço", keys: ["n", "s"], access: { resource: "products", action: "create" },
+    availableFrom: "F1", moduleId: "produtos", variant: "servico", keywords: ["item", "cadastrar"],
+  },
+  tarefa: {
+    label: "Nova tarefa", keys: ["n", "a"], access: { resource: "tasks", action: "create" },
+    availableFrom: "F1", moduleId: "tarefas", keywords: ["afazer", "lembrete"],
+  },
+  compromisso: {
+    label: "Novo compromisso", keys: ["n", "e"], access: { resource: "calendar", action: "create" },
+    availableFrom: "F1", moduleId: "agenda", keywords: ["agendamento", "agenda", "reuniao"],
+  },
+  oportunidade: {
+    label: "Nova oportunidade", keys: ["n", "l"], access: { resource: "sales", action: "create" },
+    availableFrom: "F1", moduleId: "vendas", keywords: ["negocio", "venda"],
+  },
+  receita: {
+    label: "Nova receita", keys: ["n", "r"], access: { resource: "finance_receivables", action: "create" },
+    availableFrom: "F1", moduleId: "financeiro", variant: "receber", keywords: ["conta a receber", "entrada"],
+  },
+  despesa: {
+    label: "Nova despesa", keys: ["n", "d"], access: { resource: "finance_payables", action: "create" },
+    availableFrom: "F1", moduleId: "financeiro", variant: "pagar", keywords: ["conta a pagar", "saida", "gasto"],
+  },
+  compra: {
+    label: "Nova compra", keys: ["n", "m"], access: { resource: "purchases", action: "create" },
+    availableFrom: "F1", moduleId: "compras", keywords: ["pedido", "fornecedor"],
+  },
+  contrato: {
+    label: "Novo contrato", keys: ["n", "k"], access: { resource: "contracts", action: "create" },
+    availableFrom: "F1", moduleId: "contratos", keywords: ["acordo"],
+  },
+  venda: {
+    label: "Nova venda", keys: ["n", "v"], access: { resource: "sales", action: "create" },
+    availableFrom: "F2", moduleId: "vendas", keywords: ["pedido"],
+  },
+  orcamento: {
+    label: "Novo orçamento", keys: ["n", "o"], access: { resource: "sales", action: "create" },
+    availableFrom: "F2", moduleId: "vendas", keywords: ["proposta"],
+  },
+  transferencia: {
+    label: "Nova transferência", keys: ["n", "t"], access: { resource: "bank_accounts", action: "create" },
+    availableFrom: "F3", moduleId: "financeiro", keywords: ["conta bancaria"],
+  },
+  nota: {
+    label: "Nova nota fiscal", keys: ["n", "n"], access: { resource: "fiscal", action: "create" },
+    availableFrom: "F4", moduleId: "notas", keywords: ["nfe", "nfce", "emitir"],
+  },
+};
+
+export const NEW_RECORD_TYPES: readonly NewRecordType[] = NEW_RECORD_IDS.map((id) => ({
+  id,
+  ...SPECS[id],
+  open: () => openNewRecord(id),
+}));
+
+const BY_ID = new Map(NEW_RECORD_TYPES.map((type) => [type.id, type]));
+
+export function newRecordType(id: NewRecordId): NewRecordType {
+  return BY_ID.get(id)!;
+}
+
+/** Tipo pela segunda tecla da sequência N + letra (maiúscula ou minúscula). */
+export function newRecordTypeByKey(key: string): NewRecordType | undefined {
+  const letter = key.toLowerCase();
+  return NEW_RECORD_TYPES.find((type) => type.keys[1] === letter);
+}
+
+/** Caminho da tela com o formulário aberto (`/dashboard/financeiro?novo=1&tipo=pagar`). */
+export function newRecordHref(id: NewRecordId, path?: string): string {
+  const type = newRecordType(id);
+  const base = path ?? MODULE_REGISTRY.find((entry) => entry.id === type.moduleId)!.path;
+  const params = new URLSearchParams({ [NEW_RECORD_QUERY.open]: "1" });
+  if (type.variant) params.set(NEW_RECORD_QUERY.variant, type.variant);
+  return `${base}?${params.toString()}`;
+}
+
+/** Quem pode o quê. Hoje vem do guarda atual; com a C5, é o `useAccess().can`. */
+export type CanAccess = (resource: AccessResource, action: AccessAction) => boolean;
+
+/**
+ * Tipos para o menu "Novo": disponíveis na fase atual, permitidos (`create`) e na ordem do ramo
+ * (`BranchProfile.newRecordOrder`).
+ */
+export function availableNewRecordTypes(order: readonly NewRecordId[], can: CanAccess): NewRecordType[] {
+  const seen = new Set<NewRecordId>();
+  const ordered = [...order, ...NEW_RECORD_IDS].filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+  return ordered
+    .map((id) => newRecordType(id))
+    .filter((type) => isAvailable(type.availableFrom) && can(type.access.resource, type.access.action));
+}

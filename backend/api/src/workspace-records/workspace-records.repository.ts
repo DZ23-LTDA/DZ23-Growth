@@ -95,6 +95,26 @@ export class WorkspaceRecordsRepository {
     return row ? toFrontendRecord(row) : undefined;
   }
 
+  /**
+   * F1-FIX19 item 1: vários registros de um recurso pelo id, numa consulta só (sem os apagados).
+   * Quem confere acesso de muitos itens de uma vez (lista de ações da Sofia) usa este, não `get`.
+   */
+  async getMany(input: Pick<WorkspaceRecordUpdateInput, 'tenantId' | 'companyId' | 'resource'> & { ids: string[] }): Promise<WorkspaceRecordData[]> {
+    if (input.ids.length === 0) return [];
+    const rows = await this.database.withTenantScope(input, async (transaction) => this.client(transaction).select()
+      .from(workspaceRecords)
+      .where(and(
+        inArray(workspaceRecords.id, input.ids),
+        eq(workspaceRecords.tenantId, input.tenantId),
+        eq(workspaceRecords.companyId, input.companyId),
+        eq(workspaceRecords.resource, input.resource),
+        isNull(workspaceRecords.deletedAt),
+      ))
+      .orderBy(desc(workspaceRecords.updatedAt))
+      .execute() as Promise<WorkspaceRecordRow[]>);
+    return rows.map(toFrontendRecord);
+  }
+
   async findByRecordTypeAndIdempotencyKey(input: {
     tenantId: string;
     companyId: string;
@@ -201,7 +221,10 @@ export class WorkspaceRecordsRepository {
           )
         `);
       }
-      return toFrontendRecord(row);
+      const record = toFrontendRecord(row);
+      // F1-D3: auditoria na mesma transação; erro aqui desfaz o cadastro.
+      await input.afterWrite?.(record, tx);
+      return record;
     });
   }
 
@@ -217,7 +240,9 @@ export class WorkspaceRecordsRepository {
         isNull(workspaceRecords.deletedAt),
       )).returning();
       if (!rows[0]) return undefined;
-      return toFrontendRecord(rows[0]);
+      const record = toFrontendRecord(rows[0]);
+      await input.afterWrite?.(record, toFrontendRecord(current), tx);
+      return record;
     });
   }
 
@@ -232,6 +257,7 @@ export class WorkspaceRecordsRepository {
         isNull(workspaceRecords.deletedAt),
       )).returning();
       if (!rows[0]) return false;
+      await input.afterWrite?.(toFrontendRecord(current), tx);
       return true;
     });
   }
@@ -252,6 +278,7 @@ export class WorkspaceRecordsRepository {
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
       )).returning();
+      if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
       return rows.length;
     });
   }
@@ -272,6 +299,8 @@ export class WorkspaceRecordsRepository {
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
       )).returning();
+      // F1-D3: exclusão lógica (deleted_at); a trilha recebe o registro como estava.
+      if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
       return rows.length;
     });
   }
@@ -312,7 +341,7 @@ export class WorkspaceRecordsRepository {
   }
 
   private async getRow(
-    input: Omit<WorkspaceRecordUpdateInput, 'data' | 'actorId'>,
+    input: Pick<WorkspaceRecordUpdateInput, 'tenantId' | 'companyId' | 'resource' | 'id'>,
     transaction?: DatabaseTransaction,
     lockForUpdate = false,
   ): Promise<WorkspaceRecordRow | undefined> {

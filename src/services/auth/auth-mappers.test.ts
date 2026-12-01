@@ -88,4 +88,84 @@ describe("normalizeAuthSession", () => {
 
     expect(session.nextRoute).toBeNull();
   });
+
+  it("F1-E2: a empresa ativa é a `activeCompanyId` do servidor, não a primeira da lista", () => {
+    // O servidor ordena `companies` por nome; depois da troca para a B, a A continua primeiro.
+    const session = normalizeAuthSession({
+      accessToken: "token-b",
+      sessionId: "sess-b",
+      user: { userId: "u1", name: "Dona", status: "active" },
+      companies: [
+        { id: "empresa-a", companyId: "empresa-a", tenantId: "t1", name: "Alfa Comércio", businessBranch: null, role: "company_owner" },
+        { id: "empresa-b", companyId: "empresa-b", tenantId: "t2", name: "Beta Serviços", businessBranch: "servicos", role: "company_owner" },
+      ],
+      activeCompanyId: "empresa-b",
+      memberships: { tenantRole: "tenant_owner", companyRole: "company_owner", status: "active", roles: [] },
+      effectiveRole: "tenant_owner",
+    });
+
+    expect(session.tenant?.company.id).toBe("empresa-b");
+    expect(session.tenant?.company.name).toBe("Beta Serviços");
+    expect(session.tenant?.membership.companyId).toBe("empresa-b");
+    expect(session.sessionId).toBe("sess-b");
+    expect(session.companies.map((company) => company.id)).toEqual(["empresa-a", "empresa-b"]);
+    expect(session.companies[1].businessBranch).toBe("servicos");
+    expect(session.companies[0].businessBranch).toBeNull();
+  });
+});
+
+describe("normalizeAuthSession — acesso efetivo do /me (F1-C5)", () => {
+  const access = {
+    profileId: "p-vendedor",
+    profileName: "Vendedor",
+    isOwner: false,
+    grants: [{ resource: "customers", actions: ["view", "create"], ownOnly: false }],
+    scopes: { bankAccountIds: ["ba1"], costCenterIds: "all" },
+  };
+
+  it("guarda o acesso efetivo junto da empresa da sessão", () => {
+    const session = normalizeAuthSession({
+      effectiveRole: "sales",
+      user: { id: "user_9", email: "vendedor@example.com" },
+      companies: [{ companyId: "company_a" }, { companyId: "company_b" }],
+      activeCompanyId: "company_b",
+      access,
+    });
+
+    expect(session.access).toEqual(access);
+    expect(session.accessCompanyId).toBe("company_b");
+    expect(() => MePayloadSchema.parse(session)).not.toThrow();
+  });
+
+  it("descarta acesso malformado (recurso ou ação desconhecidos) em vez de inventar permissão", () => {
+    const session = normalizeAuthSession({
+      user: { id: "user_9", email: "vendedor@example.com" },
+      companies: [{ companyId: "company_a" }],
+      access: { ...access, grants: [{ resource: "tudo", actions: ["view"], ownOnly: false }] },
+    });
+
+    expect(session.access).toBeNull();
+    expect(session.accessCompanyId).toBeNull();
+  });
+
+  it("sem acesso no /me, fica nulo (a tela mostra erro com ação, nunca libera)", () => {
+    const session = normalizeAuthSession({
+      user: { id: "user_9", email: "vendedor@example.com" },
+      companies: [{ companyId: "company_a" }],
+    });
+
+    expect(session.access).toBeNull();
+  });
+
+  it("mantém só permissões da plataforma; nada de matriz de papel no navegador", () => {
+    const session = normalizeAuthSession({
+      effectiveRole: "tenant_owner",
+      user: { id: "user_9", email: "dono@example.com" },
+      companies: [{ companyId: "company_a" }],
+      permissions: ["company.read", "contacts:read", "platform:read"],
+    });
+
+    expect(session.permissions).toEqual(["platform.read"]);
+    expect(session.user.permissions).toEqual(["platform.read"]);
+  });
 });

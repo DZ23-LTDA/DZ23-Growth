@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { tenantMemberships, companyMemberships, companies } from '../../membership/index.js';
+import { assignMemberPresetProfile, provisionCompanyAccessPresets } from '../../access-control/access.repository.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
@@ -90,8 +91,8 @@ export class DrizzlePlatformOwnerRepository implements PlatformOwnerProvisioning
     const rows = await this.database.withTenantScope({
       tenantId: input.tenantId,
       companyId,
-    }, async (client) => (
-      (client as unknown as DrizzlePlatformOwnerClient)
+    }, async (client) => {
+      const inserted = await (client as unknown as DrizzlePlatformOwnerClient)
         .insert(companies)
         .values({
           id: companyId,
@@ -103,8 +104,11 @@ export class DrizzlePlatformOwnerRepository implements PlatformOwnerProvisioning
           updatedAt: now,
         })
         .returning()
-        .execute()
-    ));
+        .execute();
+      // F1-C3: a empresa nasce com os 8 perfis prontos, na mesma transação e no mesmo escopo.
+      await provisionCompanyAccessPresets(client, { tenantId: input.tenantId, companyId });
+      return inserted;
+    });
 
     return companyFromRow(expectRow<CompanyRow>(rows));
   }
@@ -203,8 +207,8 @@ export class DrizzlePlatformOwnerRepository implements PlatformOwnerProvisioning
     userId: string;
   }): Promise<PlatformOwnerMembership> {
     const now = new Date();
-    const rows = await this.database.withTenantScope(input, async (client) => (
-      (client as unknown as DrizzlePlatformOwnerClient)
+    const rows = await this.database.withTenantScope(input, async (client) => {
+      const inserted = await (client as unknown as DrizzlePlatformOwnerClient)
         .insert(companyMemberships)
         .values({
           id: randomUUID(),
@@ -217,8 +221,11 @@ export class DrizzlePlatformOwnerRepository implements PlatformOwnerProvisioning
           updatedAt: now,
         })
         .returning()
-        .execute()
-    ));
+        .execute();
+      // F1-C3: o vínculo novo aponta para o perfil pronto do papel.
+      await assignMemberPresetProfile(client, { ...input, tenantRole: null, companyRole: 'platform_owner' });
+      return inserted;
+    });
 
     return companyMembershipFromRow(expectRow<CompanyMembershipRow>(rows));
   }

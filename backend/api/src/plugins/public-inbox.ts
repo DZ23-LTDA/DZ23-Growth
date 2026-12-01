@@ -10,6 +10,9 @@ import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { requireValidLicense } from '../billing/index.js';
+import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
+import type { AccessTarget } from '../access-control/access-policy.js';
+import type { AccessAction } from '../access-control/access.types.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -22,6 +25,8 @@ declare module 'fastify' {
     omnichannelDispatch: OmnichannelOutboundDispatcher;
   }
 }
+const inboxTarget = (action: AccessAction): AccessTarget => ({ resource: 'inbox', action });
+const setupTarget: AccessTarget = { resource: 'settings', action: 'edit' };
 const query = z.object({ companyId: z.string().trim().min(1).optional() }).strict();
 const params = z.object({ id: z.string().uuid() }).strict();
 const resendParams = z.object({ id: z.string().uuid(), messageId: z.string().uuid() }).strict();
@@ -217,24 +222,48 @@ export async function registerPublicInboxRoutes(
   // (fila, equipe, membro, horário, etiqueta, macro, conversa, mensagem, reenvio, atribuição,
   // pesquisa, inteligência, ingestão e execução da fila) passa por aqui: 402
   // BILLING_LICENSE_REQUIRED, como nas cotas. A leitura (GET) continua liberada.
-  const writable = async (request: FastifyRequest) => {
+  // F1-FIX13: o perfil de acesso decide ANTES da licença, do corpo e do banco (403
+  // ACCESS_ACTION_DENIED). Conversas, mensagens, etiquetas e respostas prontas usam o recurso
+  // `inbox`; a estrutura do atendimento (fila, equipe, membro, horário, feriado) é configuração da
+  // empresa e exige `settings.edit`, como os catálogos do financeiro.
+  const writable = async (request: FastifyRequest, target: AccessTarget) => {
     const scope = resolve(request, 'workspace:data:write');
+    await requireAccess(request, target);
     await requireValidLicense(app.billing.licenses, scope);
     return scope;
   };
-  app.get('/api/inbox/queues', async (request) => {
+  const readable = async (request: FastifyRequest) => {
     const scope = resolve(request, 'workspace:data:read');
+    await requireAccess(request, inboxTarget('view'));
+    return scope;
+  };
+  // Listas respeitam `view`: perfil com "só as suas" em conversas vê só as atribuídas a ele (e a
+  // trilha e a qualidade só dessas). Os perfis prontos não usam "só as suas" no atendimento.
+  const visibleConversations = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }) => {
+    const conversations = await app.inbox.list(scope);
+    if (await canViewAllOf(request, 'inbox')) return { conversations, all: true };
+    const actorId = request.actor?.id ?? '';
+    return { conversations: conversations.filter((item) => item.assigneeActorId === actorId), all: false };
+  };
+  // A ação vale para a conversa: com "só as suas", só a atribuída a quem pede (ACCESS_OWN_ONLY).
+  const conversationFor = async (request: FastifyRequest, scope: { tenantId: string; companyId: string }, id: string, action: AccessAction) => {
+    const conversation = await app.inbox.findConversation(scope, id);
+    await requireAccess(request, { resource: 'inbox', action, record: conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {} });
+    return conversation;
+  };
+  app.get('/api/inbox/queues', async (request) => {
+    const scope = await readable(request);
     return successResponse(await app.inbox.listQueues(scope), request.id);
   });
   app.get('/api/inbox/channels/health', async (request) => {
-    const scope = resolve(request, 'workspace:data:read');
+    const scope = await readable(request);
     return successResponse(await app.omnichannel.providers.health(scope, [
       'meta_whatsapp', 'evolution', 'web_chat',
     ]), request.id);
   });
   app.post('/api/inbox/channels/:channel/ingest', mutation, async (request) => {
     requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('create'));
     const { channel: channelValue } = channelIngestParams.parse(request.params);
     const body = channelIngestBody.parse(request.body);
     const result = await app.omnichannel.ingest(scope, channelValue, body.queueId, {
@@ -262,11 +291,11 @@ export async function registerPublicInboxRoutes(
   });
   app.post('/api/inbox/outbox/run', mutation, async (request) => {
     requireAuthentication(request);
-    return successResponse(await app.omnichannelOutbox.runOnce(await writable(request)), request.id);
+    return successResponse(await app.omnichannelOutbox.runOnce(await writable(request, inboxTarget('create'))), request.id);
   });
   app.post('/api/inbox/queues', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, setupTarget);
     return successResponse(
       await app.inbox.createQueue({
         ...scope,
@@ -280,7 +309,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateQueue({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         ...queuePatch.parse(request.body),
         actorId: actor.id,
@@ -292,7 +321,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteQueue({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -300,11 +329,11 @@ export async function registerPublicInboxRoutes(
     );
   });
   app.get('/api/inbox/teams', async (request) =>
-    successResponse(await app.inbox.listTeams(resolve(request, 'workspace:data:read')), request.id),
+    successResponse(await app.inbox.listTeams(await readable(request)), request.id),
   );
   app.post('/api/inbox/teams', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, setupTarget);
     return successResponse(
       await app.inbox.createTeam({ ...scope, ...teamBody.parse(request.body), actorId: actor.id }),
       request.id,
@@ -314,7 +343,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateTeam({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         ...teamPatch.parse(request.body),
         actorId: actor.id,
@@ -326,7 +355,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteTeam({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -334,7 +363,7 @@ export async function registerPublicInboxRoutes(
     );
   });
   app.get('/api/inbox/members', async (request) => {
-    const scope = resolve(request, 'workspace:data:read');
+    const scope = await readable(request);
     const queueId = z
       .string()
       .uuid()
@@ -343,7 +372,7 @@ export async function registerPublicInboxRoutes(
   });
   app.put('/api/inbox/members', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, setupTarget);
     const body = memberBody.parse(request.body);
     return successResponse(
       await app.inbox.saveMember({
@@ -362,7 +391,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteMember({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -372,7 +401,7 @@ export async function registerPublicInboxRoutes(
   app.get('/api/inbox/queues/:id/business-hours', async (request) =>
     successResponse(
       await app.inbox.listBusinessHours(
-        resolve(request, 'workspace:data:read'),
+        await readable(request),
         params.parse(request.params).id,
       ),
       request.id,
@@ -382,7 +411,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.replaceBusinessHours({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         queueId: params.parse(request.params).id,
         ...hoursBody.parse(request.body),
         actorId: actor.id,
@@ -393,7 +422,7 @@ export async function registerPublicInboxRoutes(
   app.get('/api/inbox/queues/:id/holidays', async (request) =>
     successResponse(
       await app.inbox.listHolidays(
-        resolve(request, 'workspace:data:read'),
+        await readable(request),
         params.parse(request.params).id,
       ),
       request.id,
@@ -403,7 +432,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.createHoliday({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         queueId: params.parse(request.params).id,
         ...holidayBody.parse(request.body),
         actorId: actor.id,
@@ -415,7 +444,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateHoliday({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         ...holidayBody.partial().parse(request.body),
         actorId: actor.id,
@@ -427,7 +456,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteHoliday({
-        ...(await writable(request)),
+        ...(await writable(request, setupTarget)),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -436,7 +465,7 @@ export async function registerPublicInboxRoutes(
   });
   app.get('/api/inbox/labels', async (request) =>
     successResponse(
-      await app.inbox.listLabels(resolve(request, 'workspace:data:read')),
+      await app.inbox.listLabels(await readable(request)),
       request.id,
     ),
   );
@@ -444,7 +473,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.createLabel({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('create'))),
         ...labelBody.parse(request.body),
         actorId: actor.id,
       }),
@@ -455,7 +484,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateLabel({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('edit'))),
         ...params.parse(request.params),
         ...labelBody.partial().parse(request.body),
         actorId: actor.id,
@@ -467,7 +496,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteLabel({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('delete'))),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -476,7 +505,7 @@ export async function registerPublicInboxRoutes(
   });
   app.get('/api/inbox/macros', async (request) =>
     successResponse(
-      await app.inbox.listMacros(resolve(request, 'workspace:data:read')),
+      await app.inbox.listMacros(await readable(request)),
       request.id,
     ),
   );
@@ -484,7 +513,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.createMacro({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('create'))),
         ...macroBody.parse(request.body),
         actorId: actor.id,
       }),
@@ -495,7 +524,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.updateMacro({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('edit'))),
         ...params.parse(request.params),
         ...macroBody.partial().extend({ active: z.boolean().optional() }).parse(request.body),
         actorId: actor.id,
@@ -507,7 +536,7 @@ export async function registerPublicInboxRoutes(
     const actor = requireAuthentication(request);
     return successResponse(
       await app.inbox.deleteMacro({
-        ...(await writable(request)),
+        ...(await writable(request, inboxTarget('delete'))),
         ...params.parse(request.params),
         actorId: actor.id,
       }),
@@ -515,30 +544,33 @@ export async function registerPublicInboxRoutes(
     );
   });
   app.get('/api/inbox/audit', async (request) => {
+    const scope = await readable(request);
     const parsed = auditQuery.parse(request.query);
-    const scope = resolve(request, 'workspace:data:read');
+    const events = await app.inbox.listAudit(scope, {
+      ...(parsed.conversationId ? { conversationId: parsed.conversationId } : {}),
+      ...(parsed.action ? { action: parsed.action } : {}),
+      limit: parsed.limit,
+    });
+    const visible = await visibleConversations(request, scope);
+    const ids = new Set(visible.conversations.map((item) => item.id));
     return successResponse(
-      (
-        await app.inbox.listAudit(scope, {
-          ...(parsed.conversationId ? { conversationId: parsed.conversationId } : {}),
-          ...(parsed.action ? { action: parsed.action } : {}),
-          limit: parsed.limit,
-        })
-      ).map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
+      events
+        .filter((item) => visible.all || (item.conversationId !== undefined && ids.has(item.conversationId)))
+        .map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
       request.id,
     );
   });
   app.get('/api/inbox/conversations', async (request) => {
-    const scope = resolve(request, 'workspace:data:read');
-    return successResponse((await app.inbox.list(scope)).map(viewConversation), request.id);
+    const scope = await readable(request);
+    return successResponse((await visibleConversations(request, scope)).conversations.map(viewConversation), request.id);
   });
   app.post('/api/inbox/conversations/:id/intelligence', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('view'));
     const { id } = params.parse(request.params);
-    await app.inbox.findConversation(scope, id);
+    await conversationFor(request, scope, id, 'view');
     const service = new InboxIntelligenceService(
-      { search: (searchScope, searchQuery, domains) => searchWorkspaceContext(app, searchScope, searchQuery, domains) },
+      { search: (searchScope, searchQuery, domains) => searchWorkspaceContext(app, request, searchScope, searchQuery, domains) },
       { record: async (event) => app.inbox.recordAudit({
         ...event.scope, id: randomUUID(), conversationId: event.conversationId, actorId: event.actorId,
         action: 'sofia.intelligence_decision', metadata: {
@@ -550,16 +582,16 @@ export async function registerPublicInboxRoutes(
     return successResponse(await service.analyze({ scope, conversationId: id, actorId: actor.id, ...intelligenceBody.parse(request.body) }), request.id);
   });
   app.get('/api/inbox/quality', async (request) => {
-    const scope = resolve(request, 'workspace:data:read');
-    const conversations = await app.inbox.list(scope);
+    const scope = await readable(request);
+    const { conversations } = await visibleConversations(request, scope);
     const audits = await app.inbox.listAudit(scope, { limit: 500 });
     return successResponse(new InboxQualityService().report(qualitySamples(conversations, audits)), request.id);
   });
   app.post('/api/inbox/conversations/:id/surveys', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('edit'));
     const { id } = params.parse(request.params);
-    await app.inbox.findConversation(scope, id);
+    await conversationFor(request, scope, id, 'edit');
     const body = surveyBody.parse(request.body);
     const key = idempotency.parse(request.headers['idempotency-key']);
     const idempotencyHash = createHash('sha256').update(key).digest('hex');
@@ -575,7 +607,7 @@ export async function registerPublicInboxRoutes(
   });
   app.post('/api/inbox/conversations', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('create'));
     const body = createBody.parse(request.body);
     return successResponse(
       viewConversation(
@@ -600,9 +632,10 @@ export async function registerPublicInboxRoutes(
   });
   app.patch('/api/inbox/conversations/:id', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('edit'));
     const { id } = params.parse(request.params);
     const body = updateBody.parse(request.body);
+    await conversationFor(request, scope, id, 'edit');
     return successResponse(
       viewConversation(
         await app.inbox.update({
@@ -624,9 +657,9 @@ export async function registerPublicInboxRoutes(
   // original e nunca reabre a linha incerta. Mesma permissão e escopo do envio normal.
   app.post('/api/inbox/conversations/:id/messages/:messageId/resend', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('create'));
     const { id, messageId } = resendParams.parse(request.params);
-    const conversation = await app.inbox.findConversation(scope, id);
+    const conversation = await conversationFor(request, scope, id, 'create');
     if (conversation.channel === 'evolution') {
       const [health] = await app.omnichannel.providers.health(scope, ['evolution']);
       if (health?.state !== 'healthy') {
@@ -646,11 +679,11 @@ export async function registerPublicInboxRoutes(
   });
   app.post('/api/inbox/conversations/:id/messages', mutation, async (request) => {
     const actor = requireAuthentication(request);
-    const scope = await writable(request);
+    const scope = await writable(request, inboxTarget('create'));
     const { id } = params.parse(request.params);
     const body = messageBody.parse(request.body);
+    const conversation = await conversationFor(request, scope, id, 'create');
     if (body.direction === 'outbound') {
-      const conversation = await app.inbox.findConversation(scope, id);
       if (conversation.channel === 'evolution') {
         const [health] = await app.omnichannel.providers.health(scope, ['evolution']);
         if (health?.state !== 'healthy') {
@@ -930,8 +963,14 @@ function qualitySamples(
   });
 }
 
-async function searchWorkspaceContext(
+/**
+ * Registros da empresa que dão contexto à análise da conversa. F1-FIX3 item 7 (risco 2): só os que o
+ * perfil de quem pede pode ver (filterByAccess, falha fechada); a contagem do contexto sai da
+ * mesma lista filtrada.
+ */
+export async function searchWorkspaceContext(
   app: FastifyInstance,
+  request: FastifyRequest,
   scope: { tenantId: string; companyId: string },
   searchQuery: string,
   domains: readonly string[],
@@ -941,11 +980,11 @@ async function searchWorkspaceContext(
     operations: ['tasks', 'projects'],
   } as const;
   const resources = domains.flatMap((domain) => map[domain as keyof typeof map] ?? []);
-  const rows = await Promise.all(resources.map(async (resource) => ({
-    domain: domains[0] ?? 'unknown', resource,
-    result: await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 }),
-  })));
-  return rows.flatMap(({ domain, resource, result }) => result.items.map((item) => ({
+  const rows = await Promise.all(resources.map(async (resource) => {
+    const result = await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 });
+    return { domain: domains[0] ?? 'unknown', resource, items: await filterByAccess(request, resource, result.items) };
+  }));
+  return rows.flatMap(({ domain, resource, items }) => items.map((item) => ({
     domain, recordId: String(item.id ?? ''), label: String(item.name ?? item.title ?? item.description ?? resource).slice(0, 200),
   }))).filter((item) => item.recordId).slice(0, 10);
 }

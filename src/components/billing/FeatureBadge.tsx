@@ -1,4 +1,5 @@
 import { Check, Crown, Lock, Sparkles } from "lucide-react";
+import { PLAN_DISPLAY_NAMES } from "@matrix";
 import type { FeatureAvailability } from "@/types/subscription";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +22,7 @@ export function FeatureBadge({ availability, className }: Props) {
   if (availability === "enterprise") {
     return (
       <span className={cn("inline-flex items-center gap-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700", className)}>
-        <Crown className="h-3 w-3" /> Enterprise
+        <Crown className="h-3 w-3" /> {PLAN_DISPLAY_NAMES.enterprise}
       </span>
     );
   }
