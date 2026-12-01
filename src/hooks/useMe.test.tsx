@@ -1,12 +1,18 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Permission } from "@/types/auth";
 import type { Tenant } from "@/types/tenant";
+import type { User } from "@/types/auth";
 import { useAuth } from "@/hooks/useAuth";
 import { useTenant } from "@/hooks/useTenant";
 import { useAuthStore } from "@/stores/authStore";
 import { useMe } from "./useMe";
+
+const apiGet = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/api")>();
+  return { ...original, api: { ...original.api, get: apiGet } };
+});
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: vi.fn() }));
@@ -16,7 +22,7 @@ const user = {
   name: "Usuário de teste",
   email: "dashboard-loop@example.test",
   role: "admin" as const,
-  permissions: ["dashboard.view"] as Permission[],
+  permissions: [] as User["permissions"],
   isPlatformAdmin: false,
 };
 
@@ -91,5 +97,64 @@ describe("useMe cached session", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("me-probe")).toHaveTextContent(user.id));
+  });
+});
+
+describe("useMe — acesso efetivo junto da sessão (F1-C5)", () => {
+  beforeEach(() => {
+    vi.mocked(useAuth).mockReturnValue({ user } as ReturnType<typeof useAuth>);
+    vi.mocked(useTenant).mockReturnValue({
+      tenant,
+      tenants: [tenant],
+      switchTenant: async () => undefined,
+    } as ReturnType<typeof useTenant>);
+    useAuthStore.setState({
+      accessToken: "test-access-token",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+      user: null,
+      tenant: null,
+      selectedCompanyId: null,
+      ready: true,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.getState().clear();
+    vi.clearAllMocks();
+  });
+
+  it("grava no authStore o acesso que veio no /api/auth/me, preso à empresa da sessão", async () => {
+    apiGet.mockResolvedValue({
+      data: {
+        user: { userId: user.id, name: "Vendedora", status: "active" },
+        tenant: { tenantId: "tenant-1" },
+        companies: [{ id: tenant.company.id, companyId: tenant.company.id, name: "Empresa de teste", businessBranch: null, role: "sales", profileName: "Vendedor" }],
+        activeCompanyId: tenant.company.id,
+        access: {
+          profileId: "p-vendedor",
+          profileName: "Vendedor",
+          isOwner: false,
+          grants: [{ resource: "customers", actions: ["view"], ownOnly: false }],
+          scopes: { bankAccountIds: "all", costCenterIds: "all" },
+        },
+        memberships: { tenantRole: "member", companyRole: "sales", status: "active", roles: ["sales"] },
+        permissions: [],
+        effectiveRole: "sales",
+        onboardingRequired: false,
+        nextRoute: null,
+      },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(useAuthStore.getState().access?.profileName).toBe("Vendedor"));
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().accessCompanyId).toBe(tenant.company.id);
   });
 });

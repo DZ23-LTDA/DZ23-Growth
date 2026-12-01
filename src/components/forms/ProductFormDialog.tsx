@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import { rejeitarCampo, limparInvalido } from "@/lib/focus-invalid-field";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -12,6 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useCreateProduct, useUpdateProduct } from "@/services/hooks/useProducts";
 import type { Product } from "@/types/sofia";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { draftFieldSetter, useDraftForm } from "@/features/drafts/useDraftForm";
 
 interface Props { open: boolean; onOpenChange: (o: boolean) => void; product?: Product | null; products?: Product[]; initialCatalogType?: "product" | "service" }
 
@@ -41,37 +43,36 @@ const empty: ProductFormState = { name: "", category: "", price: "", stock: "0",
 export function ProductFormDialog({ open, onOpenChange, product, products = [], initialCatalogType = "product" }: Props) {
   const createProduct = useCreateProduct();
   const updateProduct = useUpdateProduct();
-  const [form, setForm] = useState<ProductFormState>(empty);
-  const [skillFields, setSkillFields] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (product) {
-      setForm({
-        name: product.name,
-        category: product.category,
-        price: String(product.price),
-        stock: String(product.stock),
-        sku: product.sku,
-        description: product.description ?? "",
-        imageUrl: product.imageUrl ?? "",
-        active: product.active,
-        catalogType: product.catalogType ?? "product",
-        retailKind: product.retailKind ?? "simple",
-        parentProductId: product.parentProductId ?? "",
-        variantLabel: product.variantLabel ?? "",
-        kitItems: product.kitItems ?? [],
-        promotionEnabled: product.promotion?.status === "ativa",
-        promotionLabel: product.promotion?.label ?? "",
-        promotionPrice: product.promotion ? String(product.promotion.price) : "",
-        promotionStartsAt: toLocalDateTime(product.promotion?.startsAt),
-        promotionEndsAt: toLocalDateTime(product.promotion?.endsAt),
-      });
-      setSkillFields(product.skillFields ?? {});
-    } else {
-      setForm({ ...empty, catalogType: initialCatalogType });
-      setSkillFields({});
-    }
-  }, [product, open, initialCatalogType]);
+  const initialState = useMemo((): { form: ProductFormState; skillFields: Record<string, string> } => (product
+    ? {
+        form: {
+          name: product.name,
+          category: product.category,
+          price: String(product.price),
+          stock: String(product.stock),
+          sku: product.sku,
+          description: product.description ?? "",
+          imageUrl: product.imageUrl ?? "",
+          active: product.active,
+          catalogType: product.catalogType ?? "product",
+          retailKind: product.retailKind ?? "simple",
+          parentProductId: product.parentProductId ?? "",
+          variantLabel: product.variantLabel ?? "",
+          kitItems: product.kitItems ?? [],
+          promotionEnabled: product.promotion?.status === "ativa",
+          promotionLabel: product.promotion?.label ?? "",
+          promotionPrice: product.promotion ? String(product.promotion.price) : "",
+          promotionStartsAt: toLocalDateTime(product.promotion?.startsAt),
+          promotionEndsAt: toLocalDateTime(product.promotion?.endsAt),
+        },
+        skillFields: product.skillFields ?? {},
+      }
+    : { form: { ...empty, catalogType: initialCatalogType }, skillFields: {} }), [product, initialCatalogType]);
+  const draft = useDraftForm({ formKey: product ? `produtos:editar:${product.id}` : `produtos:novo:${initialCatalogType}`, initial: initialState, active: open });
+  const { form, skillFields } = draft.values;
+  const setForm = draftFieldSetter(draft.setValues, "form");
+  const setSkillFields = draftFieldSetter(draft.setValues, "skillFields");
+  const close = () => draft.requestClose(() => onOpenChange(false));
 
   const nomeRef = useRef<HTMLInputElement>(null);
   const precoRef = useRef<HTMLInputElement>(null);
@@ -119,6 +120,7 @@ export function ProductFormDialog({ open, onOpenChange, product, products = [], 
         {
           onSuccess: () => {
             toast.success(`${form.catalogType === "service" ? "Serviço" : "Produto"} atualizado`);
+            draft.clearOnSave();
             onOpenChange(false);
           },
           onError: () => toast.error(`Não foi possível atualizar o ${form.catalogType === "service" ? "serviço" : "produto"}`),
@@ -129,6 +131,7 @@ export function ProductFormDialog({ open, onOpenChange, product, products = [], 
     createProduct.mutate({ ...data, stock: Number(form.stock) || 0 }, {
       onSuccess: () => {
         toast.success(`${form.catalogType === "service" ? "Serviço" : "Produto"} cadastrado com sucesso`);
+        draft.clearOnSave();
         onOpenChange(false);
       },
       onError: () => toast.error(`Não foi possível cadastrar o ${form.catalogType === "service" ? "serviço" : "produto"}`),
@@ -136,12 +139,13 @@ export function ProductFormDialog({ open, onOpenChange, product, products = [], 
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{product ? `Editar ${form.catalogType === "service" ? "serviço" : "produto"}` : `Novo ${form.catalogType === "service" ? "serviço" : "produto"}`}</DialogTitle>
           <DialogDescription>Cadastre produtos e serviços no mesmo catálogo, com organização por tipo e categoria.</DialogDescription>
         </DialogHeader>
+        <DraftRestoredNotice form={draft} />
         <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
           <Field label="Nome *" className="sm:col-span-2">
             <Input
@@ -190,10 +194,11 @@ export function ProductFormDialog({ open, onOpenChange, product, products = [], 
             <Label className="text-sm">{form.active ? "Ativo" : "Inativo"}</Label>
           </div>
           <DialogFooter className="sm:col-span-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+            <Button type="button" variant="outline" onClick={close}>Cancelar</Button>
             <Button type="submit">{product ? "Salvar alterações" : `Cadastrar ${form.catalogType === "service" ? "serviço" : "produto"}`}</Button>
           </DialogFooter>
         </form>
+        <DraftFormGuard form={draft} />
       </DialogContent>
     </Dialog>
   );

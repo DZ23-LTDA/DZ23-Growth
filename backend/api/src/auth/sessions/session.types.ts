@@ -1,3 +1,5 @@
+import type { DatabaseTransaction } from '../../database/index.js';
+
 export const authSessionStatuses = ['active', 'revoked', 'expired'] as const;
 
 export type AuthSessionStatus = typeof authSessionStatuses[number];
@@ -45,11 +47,46 @@ export type CreateSessionInput = {
   metadata?: AuthSessionMetadata;
   expiresAt: string;
   refreshTokenVersion?: number;
+  /**
+   * F1-FIX3: início da sessão. Só a troca de empresa passa (herda o da sessão de origem): trocar de
+   * empresa não é "entrar de novo" e não renova a reautenticação recente (2FA sem senha).
+   */
+  createdAt?: string;
+};
+
+/** F1-FIX3 item 5: troca de sessão numa transação só (revoga a antiga e cria a nova). */
+export type SwitchSessionInput = {
+  /** Revogação condicional da sessão atual: só se ainda ATIVA e com este hash de refresh. */
+  revoke: { sessionId: string; expectedRefreshTokenHash: string; revokedAt?: string };
+  create: CreateSessionInput;
+};
+
+/** Emissão do par da sessão nova, chamada DENTRO da transação; se lançar, nada muda. */
+/**
+ * F1-D3: `transaction` é a transação da troca (no Postgres; em memória não existe). O que o emissor
+ * gravar nela (a auditoria da troca) confirma ou é desfeito junto com a troca.
+ */
+export type SwitchSessionIssuer<T> = (session: AuthSession, transaction?: DatabaseTransaction) => Promise<{
+  value: T;
+  refreshTokenHash: string;
+  refreshTokenVersion: number;
+  rotatedAt?: string;
+}>;
+
+export type SwitchSessionResult<T> = {
+  revoked: AuthSession;
+  session: AuthSession;
+  value: T;
 };
 
 export type RevokeSessionInput = {
   sessionId: string;
   revokedAt?: string;
+  /**
+   * F1-FIX1: revogação condicional (compare-and-swap). Com o hash, só revoga se a sessão ainda
+   * estiver ATIVA e com ESTE hash de refresh; senão nada muda e o retorno é `undefined`.
+   */
+  expectedRefreshTokenHash?: string;
 };
 
 export type UpdateSessionMetadataInput = {
@@ -163,6 +200,11 @@ export type SessionRepository = {
     rotatedAt?: string;
   }): Promise<AuthSession | undefined>;
   listActiveSessionsByUser(userId: string, tenantId?: string): Promise<AuthSession[]>;
+  /**
+   * F1-FIX3 item 5: atômico. `undefined` quando a revogação condicional não acha a sessão ativa com
+   * o hash esperado (troca concorrente): nada é criado. Se `issue` lançar, tudo é desfeito.
+   */
+  switchSession<T>(input: SwitchSessionInput, issue: SwitchSessionIssuer<T>): Promise<SwitchSessionResult<T> | undefined>;
   listSessions?(): Promise<AuthSession[]>;
   markSessionExpired?(sessionId: string, expiredAt?: string): Promise<AuthSession | undefined>;
   deleteSessions?(sessionIds: string[]): Promise<number>;

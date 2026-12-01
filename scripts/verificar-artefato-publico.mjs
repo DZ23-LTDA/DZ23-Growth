@@ -132,11 +132,12 @@ const falhas = [];
 const justificadas = [];
 const INSPECIONAVEIS = new Set(['.html', '.js', '.css', '.json', '.webmanifest', '.txt', '.xml', '.map']);
 
-// A exceção de prerender em loopback existe só para gerar estas quatro
+// A exceção de prerender em loopback existe só para gerar estas cinco
 // páginas. Confirme o resultado final: nenhuma pode herdar noindex e cada uma
 // precisa apontar para si mesma, enquanto a 404 faz o oposto.
 for (const [arquivo, canonicalEsperado] of [
   ['index.html', 'https://www.dz23.com.br/'],
+  ['precos/index.html', 'https://www.dz23.com.br/precos'],
   ['termos/index.html', 'https://www.dz23.com.br/termos'],
   ['privacidade/index.html', 'https://www.dz23.com.br/privacidade'],
   ['excluir-conta/index.html', 'https://www.dz23.com.br/excluir-conta'],

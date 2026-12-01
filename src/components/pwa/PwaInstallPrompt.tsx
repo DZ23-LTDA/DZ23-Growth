@@ -11,6 +11,24 @@ interface InstallPromptEvent extends Event {
 const DISMISSED_AT_KEY = "dz23:pwa-install-dismissed-at";
 const DISMISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+// Navegação privada ou site com armazenamento bloqueado lança erro ao ler ou
+// gravar; o convite segue funcionando, só não lembra o "Agora não".
+function readDismissedAt(): number {
+  try {
+    return Number(window.localStorage.getItem(DISMISSED_AT_KEY) ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+function rememberDismissal(): void {
+  try {
+    window.localStorage.setItem(DISMISSED_AT_KEY, String(Date.now()));
+  } catch {
+    /* armazenamento indisponível */
+  }
+}
+
 export function PwaInstallPrompt() {
   const [event, setEvent] = useState<InstallPromptEvent | null>(null);
 
@@ -19,7 +37,7 @@ export function PwaInstallPrompt() {
       || (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
     if (standalone) return;
 
-    const dismissedAt = Number(window.localStorage.getItem(DISMISSED_AT_KEY) ?? 0);
+    const dismissedAt = readDismissedAt();
     if (Date.now() - dismissedAt < DISMISS_TTL_MS) return;
 
     const handlePrompt = (browserEvent: Event) => {
@@ -38,14 +56,14 @@ export function PwaInstallPrompt() {
   if (!event) return null;
 
   const dismiss = () => {
-    window.localStorage.setItem(DISMISSED_AT_KEY, String(Date.now()));
+    rememberDismissal();
     setEvent(null);
   };
 
   return (
     <aside
       aria-label="Instalar aplicativo DZ23"
-      className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border border-border/80 bg-card p-4 shadow-2xl"
+      className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-5 md:bottom-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border border-border/80 bg-card p-4 shadow-2xl"
     >
       <button
         type="button"
@@ -74,7 +92,7 @@ export function PwaInstallPrompt() {
             await event.prompt();
             const choice = await event.userChoice;
             if (choice.outcome === "dismissed") {
-              window.localStorage.setItem(DISMISSED_AT_KEY, String(Date.now()));
+              rememberDismissal();
             }
             setEvent(null);
           }}

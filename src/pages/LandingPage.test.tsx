@@ -21,7 +21,7 @@ const starterPlan: BillingPlanDto = {
   name: "Starter",
   status: "active",
   checkout: { provider: "none", monthly: true, yearly: true },
-  limits: { users: 2, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 50, sofiaMessagesPerMonth: 100, storageGb: 5 },
+  limits: { users: 1, companies: 1, whatsappNumbers: 1, fiscalDocumentsPerMonth: 50, sofiaMessagesPerMonth: 100, storageGb: 5 },
   permissions: [],
   createdAt: "2026-07-27T00:00:00.000Z",
   updatedAt: "2026-07-27T00:00:00.000Z",
@@ -47,7 +47,7 @@ describe("LandingPage", () => {
     const starter = PLANS_CATALOG.find((plan) => plan.id === "starter");
     expect(starter).toBeDefined();
     expect(publicPlanHighlights(starter!, starterPlan)).toEqual([
-      "2 usuários",
+      "1 usuário",
       "1 empresa",
       "1 número de WhatsApp",
       "50 notas fiscais/mês",
@@ -208,8 +208,8 @@ describe("LandingPage", () => {
     const professional = PLANS_CATALOG.find((plan) => plan.id === "professional");
     const business = PLANS_CATALOG.find((plan) => plan.id === "business");
 
-    expect(planCtaAccessibleLabel(professional!)).toBe("Assinar plano Profissional");
-    expect(planCtaAccessibleLabel(business!)).toBe("Assinar plano Business");
+    expect(planCtaAccessibleLabel(professional!)).toBe("Assinar plano Controle");
+    expect(planCtaAccessibleLabel(business!)).toBe("Assinar plano Avançado");
   });
 
   it("apresenta o ERP para serviços e comércio, sem vitrine de nichos", async () => {

@@ -3,7 +3,8 @@ import { z } from 'zod';
 
 import { hashSessionToken, JwtTokenIssuer, PasskeyError, PasskeyService, SessionPolicy, sessionMetadataFromRequest, setAuthRefreshCookie } from '../auth/index.js';
 import { successResponse } from '../core/responses.js';
-import { permissionsForRole } from '../routes/auth/public-auth.handlers.js';
+import { effectiveMembershipRole } from '../membership/context/effective-role.js';
+import { auditLoginOrRevoke, permissionsForRole } from '../routes/auth/public-auth.handlers.js';
 import { assertAllowedAuthOrigin, requireAuthentication } from '../security/index.js';
 import { createJwtAuthConfig } from '../security/index.js';
 import { createTenantContext } from '../tenant/index.js';
@@ -70,7 +71,7 @@ export async function registerPublicPasskeyRoutes(app: FastifyInstance, config: 
       });
       throw error;
     }
-    const issued = await issuePasskeySession(app, user.id, user.profile.displayName ?? user.email, {
+    const issued = await issuePasskeySession(app, request, user.id, user.profile.displayName ?? user.email, {
       ip: request.ip,
       ...(typeof request.headers['user-agent'] === 'string' ? { userAgent: request.headers['user-agent'] } : {}),
       requestId: request.id,
@@ -169,7 +170,7 @@ export function resolvePasskeyConfig(config: Pick<ConfigService, 'get'>) {
   return { rpName: 'DZ23', rpId, origin: originUrl.origin };
 }
 
-async function issuePasskeySession(app: FastifyInstance, userId: string, name: string, requestMetadata: { ip?: string; userAgent?: string; requestId?: string }) {
+async function issuePasskeySession(app: FastifyInstance, request: FastifyRequest, userId: string, name: string, requestMetadata: { ip?: string; userAgent?: string; requestId?: string }) {
   const tenantResult = await app.database.getClient().execute(sql`
     SELECT tenant_id, role
     FROM list_login_tenants(${userId})
@@ -227,6 +228,16 @@ async function issuePasskeySession(app: FastifyInstance, userId: string, name: s
     ...(requestMetadata.requestId ? { requestId: requestMetadata.requestId } : {}),
     ...(session.metadata.ipHash ? { ipHash: session.metadata.ipHash } : {}),
     ...(session.metadata.userAgentHash ? { userAgentHash: session.metadata.userAgentHash } : {}),
+  });
+  // F1-FIX5 item 2.8: o login por passkey também entra na trilha da empresa (auth.login), pelo
+  // mesmo caminho do login com senha e Google; se a trilha falhar, a sessão nova é revogada.
+  await auditLoginOrRevoke(request, app, {
+    sessionId: session.id,
+    userId,
+    tenantId: tenant.tenantId,
+    companyIds,
+    effectiveRole: effectiveMembershipRole(tenant.role, companies[0]?.role ?? tenant.role),
+    method: 'passkey',
   });
   return { ...issued.tokens, expiresAt: new Date(now.getTime() + issued.tokens.expiresIn * 1000).toISOString(), user: { userId, name, status: 'active' }, tenant: { tenantId: tenant.tenantId }, companies: companyIds.map((companyId) => ({ companyId })), permissions: permissionsForRole(role), effectiveRole: role, onboardingRequired: false, nextRoute: null };
 }

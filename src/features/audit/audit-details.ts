@@ -1,0 +1,42 @@
+import { describeChange, fieldLabel, historySentence, type AuditChanges } from "@/features/audit/audit-format";
+
+/**
+ * F1-FIX5 — o servidor nunca grava dado pessoal na trilha: o campo aparece como
+ * `["[dado pessoal]","[dado pessoal]"]` (mudou, sem o valor). E, para quem não vê a área do evento,
+ * a listagem devolve `changes: null` e `restricted: true`. Aqui ficam as frases da tela para os dois
+ * casos, sem mostrar o marcador como se fosse um valor.
+ */
+export const AUDIT_PERSONAL_DATA_MARKER = "[dado pessoal]";
+export const AUDIT_RESTRICTED_DETAILS = "Detalhes restritos ao seu perfil";
+
+function isPersonalPair([before, after]: [unknown, unknown]): boolean {
+  return before === AUDIT_PERSONAL_DATA_MARKER || after === AUDIT_PERSONAL_DATA_MARKER;
+}
+
+/**
+ * Uma linha por campo alterado; dado pessoal vira "E-mail alterado (dado pessoal, …)". Dentro da
+ * frase "Ana alterou …" (`inSentence`), sai sem o "alterado" repetido.
+ */
+export function describeAuditChanges(changes: AuditChanges | null | undefined, options: { inSentence?: boolean } = {}): string[] {
+  if (!changes) return [];
+  const personalSuffix = options.inSentence ? "" : " alterado";
+  return Object.entries(changes).map(([key, pair]) => (isPersonalPair(pair)
+    ? `${fieldLabel(key)}${personalSuffix} (dado pessoal, o valor não fica na auditoria)`
+    : describeChange(key, pair)));
+}
+
+/** Frase do histórico do registro, com dado pessoal e evento restrito tratados. */
+export function recordHistorySentence(
+  event: { action: string; summary: string; changes: AuditChanges | null; restricted?: boolean },
+  who: string,
+): string {
+  if (event.restricted) {
+    const verb = event.action === "record.create" ? "criou" : event.action === "record.delete" ? "excluiu" : "alterou";
+    return `${who} ${verb} o registro (detalhes restritos ao seu perfil)`;
+  }
+  if (event.action === "record.update") {
+    const lines = describeAuditChanges(event.changes, { inSentence: true });
+    if (lines.length > 0) return `${who} alterou ${lines.join("; ")}`;
+  }
+  return historySentence(event, who);
+}

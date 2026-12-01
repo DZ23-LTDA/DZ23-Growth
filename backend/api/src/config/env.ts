@@ -103,6 +103,13 @@ export const envSchema = z.object({
   OLLAMA_API_KEY: optionalNonEmptyString,
   OLLAMA_TIMEOUT_MS: z.coerce.number().int().positive().max(60000).default(12000),
   SOFIA_CHANNEL_SEND_TIMEOUT_MS: z.coerce.number().int().positive().max(60000).default(20000),
+  // F1-A3: base pública de CNPJ consultada pelo backend (o navegador não fala mais com ela). Só https.
+  CNPJ_LOOKUP_BASE_URL: z.string().url()
+    .refine((value) => new URL(value).protocol === 'https:', 'CNPJ_LOOKUP_BASE_URL must use https')
+    .default('https://brasilapi.com.br/api/cnpj/v1'),
+  // F1-J2: só fora de produção e só para URL de loopback (stub local do teste ponta a ponta). O https
+  // continua obrigatório; a recusa de endereço não público vale para todo o resto.
+  CNPJ_LOOKUP_ALLOW_LOOPBACK: booleanString.default(() => false),
   EVOLUTION_API_URL: optionalNonEmptyString,
   EVOLUTION_URL: z.string().url(),
   EVOLUTION_API_KEY: optionalNonEmptyString,
@@ -193,6 +200,9 @@ export const envSchema = z.object({
     .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
   INTERNAL_SERVICE_TOKEN: z.string().min(32).default(defaultInternalServiceToken),
   SECRET_ROTATION_FINGERPRINT_KEY: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  // F1-D1: sal do hash do IP na trilha de auditoria. Opcional aqui; o AuditTrailService recusa
+  // subir em produção sem ele (AUDIT_IP_SALT_REQUIRED).
+  AUDIT_IP_SALT: optionalNonEmptyString.pipe(z.string().min(32).optional()),
   ROTATION_VERIFIER_PUBLIC_KEYS_JSON: optionalVerifierKeyring,
   INTERNAL_SERVICE_NAME: z.string().min(1).default('dz23-internal'),
   INTERNAL_SERVICE_ALLOWED_NAMES: z.string().min(1).default('dz23-internal')
@@ -237,6 +247,14 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
   if (value.INTERNAL_SERVICE_ALLOWED_NAMES.includes(RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['INTERNAL_SERVICE_ALLOWED_NAMES'], message: `INTERNAL_SERVICE_ALLOWED_NAMES não pode conter ${RESERVED_OMNICHANNEL_WORKER_SERVICE_NAME} (reservado ao worker dedicado).` });
   }
+  if (value.CNPJ_LOOKUP_ALLOW_LOOPBACK) {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['CNPJ_LOOKUP_ALLOW_LOOPBACK'], message: 'CNPJ_LOOKUP_ALLOW_LOOPBACK_FORBIDDEN_IN_PRODUCTION' });
+    }
+    if (!isLoopbackUrl(value.CNPJ_LOOKUP_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['CNPJ_LOOKUP_ALLOW_LOOPBACK'], message: 'CNPJ_LOOKUP_ALLOW_LOOPBACK_REQUIRES_LOOPBACK_URL' });
+    }
+  }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -247,6 +265,12 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
+
+/** F1-J2: 127.0.0.1, localhost ou ::1 (o host do stub local de CNPJ). */
+export function isLoopbackUrl(value: string): boolean {
+  const hostname = new URL(value).hostname.replace(/^\[|\]$/gu, '');
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+}
 
 function trimEnvValue(value: string | undefined): string | undefined {
   const trimmed = value?.trim();

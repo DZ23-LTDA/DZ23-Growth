@@ -5,7 +5,8 @@
  * The buffer is used by `/dev/diagnostics` and can be exported for support.
  * In production, only errors are console.error'd; warn/info remain buffered.
  */
-const isDev = import.meta.env.DEV;
+// Fora do Vite (specs do Playwright, Node puro) `import.meta.env` não existe: conta como produção.
+const isDev = import.meta.env?.DEV === true;
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 

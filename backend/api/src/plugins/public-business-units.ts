@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BusinessUnitService, DrizzleBusinessUnitRepository, InMemoryBusinessUnitRepository } from '../business-units/index.js';
 import { successResponse } from '../core/responses.js';
-import { applyRoutePolicy } from '../security/index.js';
+import { applyRoutePolicy, matchRequestRoutePolicy } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -28,7 +28,8 @@ export async function registerPublicBusinessUnitRoutes(app: FastifyInstance, con
 
   await app.register(async (scoped) => {
     scoped.addHook('preHandler', async (request) => {
-      const match = app.routePolicyRegistry.match(request.method, request.url);
+      // F1-FIX8 item 1: política pela rota que casou, não pelo `request.url` cru.
+      const match = matchRequestRoutePolicy(app.routePolicyRegistry, request);
       applyRoutePolicy(request, match.policy, match.params);
     });
 

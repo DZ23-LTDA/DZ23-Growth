@@ -15,6 +15,7 @@ import {
   UsersService,
 } from '../api/src/users/index.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type { AuthProvider, SelectableTenant } from '../api/src/auth/index.js';
 import type { InMemoryMembershipRepositoryData } from '../api/src/membership/index.js';
@@ -133,6 +134,6 @@ function useCase(options: { tenants: SelectableTenant[]; omitLister?: boolean })
 
   return {
     attempts,
-    execute: new AuthenticateUserUseCase({ users, membership, attempts, authProvider: provider }),
+    execute: new AuthenticateUserUseCase({ secondFactor: noSecondFactor, users, membership, attempts, authProvider: provider }),
   };
 }

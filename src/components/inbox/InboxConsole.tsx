@@ -12,10 +12,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NewConversationDialog } from "@/components/whatsapp/NewConversationDialog";
 import { InboxSettingsDialog } from "@/components/inbox/InboxSettingsDialog";
 import { useAuth } from "@/hooks/useAuth";
+import { useAccess } from "@/features/access/useAccess";
 
 const INBOX_REFRESH_INTERVAL_MS = 15_000;
 
-export function InboxConsole() {
+/**
+ * `initialLoad={false}` (F1-FIX12 item 6): quem monta a caixa já pediu a primeira carga das
+ * conversas (a tela de Atendimento); a caixa não repete o pedido e fica só com a atualização
+ * periódica.
+ */
+export function InboxConsole({ initialLoad = true }: { initialLoad?: boolean } = {}) {
   const refreshInFlight = useRef(false);
   const [mobileView, setMobileView] = useState("queue");
   const [newConversationOpen, setNewConversationOpen] = useState(false);
@@ -27,6 +33,8 @@ export function InboxConsole() {
   const loadThreads = useInboxStore((s) => s.loadThreads);
   const setActive = useInboxStore((s) => s.setActive);
   const { loading: authLoading, isAuthenticated } = useAuth();
+  const { can } = useAccess();
+  const canCreate = can("inbox", "create");
 
   const active = threads.find((thread) => thread.id === activeId) ?? threads[0] ?? null;
 
@@ -36,11 +44,12 @@ export function InboxConsole() {
     setMobileView("conversation");
   };
 
-  const newConversationButton = (
+  // F1-FIX6 item 10: só quem pode criar na caixa de entrada vê o botão (o servidor decide).
+  const newConversationButton = canCreate ? (
     <Button onClick={() => setNewConversationOpen(true)}>
       <Plus className="mr-2 h-4 w-4" /> Nova conversa
     </Button>
-  );
+  ) : null;
 
   const newConversationDialog = (
     <NewConversationDialog
@@ -51,9 +60,9 @@ export function InboxConsole() {
   );
 
   useEffect(() => {
-    if (authLoading || !isAuthenticated) return;
+    if (!initialLoad || authLoading || !isAuthenticated) return;
     void loadThreads();
-  }, [authLoading, isAuthenticated, loadThreads]);
+  }, [authLoading, isAuthenticated, initialLoad, loadThreads]);
 
   useEffect(() => {
     const refresh = async () => {

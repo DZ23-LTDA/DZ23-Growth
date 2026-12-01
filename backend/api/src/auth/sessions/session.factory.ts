@@ -131,6 +131,10 @@ class UnavailableSessionRepository implements SessionRepository {
     throw new SessionsUnavailableError();
   }
 
+  async switchSession(): Promise<never> {
+    throw new SessionsUnavailableError();
+  }
+
   async listSessions(): Promise<never> {
     throw new SessionsUnavailableError();
   }

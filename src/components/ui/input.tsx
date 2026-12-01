@@ -1,9 +1,11 @@
 import * as React from "react";
 
+import { useFieldControlId } from "@/components/ds/field-context";
 import { cn } from "@/lib/utils";
 
 const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
-  ({ className, type, ...props }, ref) => {
+  ({ className, type, id, ...props }, ref) => {
+    const fieldId = useFieldControlId();
     return (
       <input
         type={type}
@@ -12,6 +14,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
           className,
         )}
         ref={ref}
+        id={id ?? fieldId}
         {...props}
       />
     );

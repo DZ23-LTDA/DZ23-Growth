@@ -15,8 +15,9 @@ import { MePayloadSchema, type MePayload } from "@/lib/contracts";
 import { useAuthStore } from "@/stores/authStore";
 import { useAuth } from "@/hooks/useAuth";
 import { useTenant } from "@/hooks/useTenant";
-import { permissionsForRole, type Permission } from "@/types/auth";
+import { isPlatformPermission } from "@/types/auth";
 import { normalizeMePayload } from "@/services/auth/auth-mappers";
+import { mockOwnerAccess } from "@/features/access/mock-access";
 
 function isSessionInvalidationError(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
@@ -37,6 +38,8 @@ async function fetchMeFromApi(): Promise<MePayload> {
     memberships: normalized.memberships,
     permissions: normalized.permissions,
     effectiveRole: normalized.effectiveRole,
+    access: normalized.access,
+    accessCompanyId: normalized.accessCompanyId,
     accessToken: useAuthStore.getState().accessToken,
     expiresAt: useAuthStore.getState().expiresAt,
     onboardingRequired: normalized.onboardingRequired,
@@ -50,6 +53,7 @@ function buildMockMe(
 ): MePayload {
   const user = auth.user;
   if (!user) throw new Error("useMe/mock: no user in AuthContext");
+  const platformPermissions = (user.permissions ?? []).filter(isPlatformPermission);
   return {
     user: {
       id: user.id,
@@ -57,14 +61,16 @@ function buildMockMe(
       email: user.email,
       avatarUrl: user.avatarUrl,
       role: user.role,
-      permissions: user.permissions ?? permissionsForRole(user.role),
+      permissions: platformPermissions,
       isPlatformAdmin: user.isPlatformAdmin,
     },
     tenant: tenant.tenant,
     companies: [tenant.tenant.company],
     memberships: [tenant.tenant.membership],
-    permissions: user.permissions ?? permissionsForRole(user.role),
+    permissions: platformPermissions,
     effectiveRole: user.role,
+    access: mockOwnerAccess(),
+    accessCompanyId: tenant.tenant.company.id,
     accessToken: `mock.${user.id}`,
     expiresAt: new Date(Date.now() + 3600_000).toISOString(),
     onboardingRequired: false,
@@ -90,6 +96,8 @@ export function useMe() {
   const cachedMemberships = useAuthStore((s) => s.memberships);
   const cachedPermissions = useAuthStore((s) => s.permissions);
   const cachedEffectiveRole = useAuthStore((s) => s.effectiveRole);
+  const cachedAccess = useAuthStore((s) => s.access ?? null);
+  const cachedAccessCompanyId = useAuthStore((s) => s.accessCompanyId ?? null);
   const cachedExpiresAt = useAuthStore((s) => s.expiresAt);
   const cachedOnboardingRequired = useAuthStore((s) => s.onboardingRequired);
   const cachedNextRoute = useAuthStore((s) => s.nextRoute);
@@ -108,6 +116,8 @@ export function useMe() {
         memberships: cachedMemberships,
         permissions: cachedPermissions,
         effectiveRole: cachedEffectiveRole,
+        access: cachedAccess,
+        accessCompanyId: cachedAccessCompanyId,
         accessToken,
         expiresAt: cachedExpiresAt,
         onboardingRequired: cachedOnboardingRequired,
@@ -119,6 +129,8 @@ export function useMe() {
   }, [
     accessToken,
     authReady,
+    cachedAccess,
+    cachedAccessCompanyId,
     cachedCompanies,
     cachedEffectiveRole,
     cachedExpiresAt,
@@ -146,20 +158,22 @@ export function useMe() {
 
   useEffect(() => {
     if (query.data) {
-      const perms = query.data.permissions as Permission[];
+      const perms = query.data.permissions.filter(isPlatformPermission);
       setSession({
         accessToken: query.data.accessToken ?? null,
         expiresAt: query.data.expiresAt ?? null,
         user: {
           ...query.data.user,
           avatarUrl: query.data.user.avatarUrl,
-          permissions: (query.data.user.permissions as Permission[]) ?? perms,
+          permissions: query.data.user.permissions.filter(isPlatformPermission),
         },
         tenant: query.data.tenant ?? null,
         companies: query.data.companies,
         memberships: query.data.memberships,
         permissions: perms,
         effectiveRole: query.data.effectiveRole ?? query.data.user.role,
+        access: query.data.access,
+        accessCompanyId: query.data.accessCompanyId,
         onboardingRequired: query.data.onboardingRequired,
         nextRoute: query.data.nextRoute,
       });

@@ -61,13 +61,15 @@ describe('DrizzleBillingProvisioningRepository', () => {
 
   it('creates and reads the tenant, company, user and workspace identities', async () => {
     const fake = new FakeClient(); const client = repository(fake);
-    fake.executeRows.push([tenantRow], [tenantRow], [userRow], [userRow]);
+    // F1-C3: createCompany chama provision_company_access_presets na mesma transação (uma execute a mais).
+    fake.executeRows.push([tenantRow], [tenantRow], [], [userRow], [userRow]);
     fake.reads.push([companyRow], [], [workspaceRow]);
     fake.writes.push([companyRow], [workspaceRow]);
     await expect(client.findTenantBySlug('empresa')).resolves.toEqual(tenantRow);
     await expect(client.createTenant({ slug: 'empresa', name: 'Empresa' })).resolves.toEqual(tenantRow);
     await expect(client.findCompanyBySlug(tenantRow.id, 'matriz')).resolves.toEqual(companyRow);
     await expect(client.createCompany({ tenantId: tenantRow.id, slug: 'matriz', name: 'Matriz' })).resolves.toEqual(companyRow);
+    expect(JSON.stringify(fake.executed.at(-1))).toContain('provision_company_access_presets');
     await expect(client.findUserByEmail(onboarding.ownerEmail)).resolves.toEqual(userRow);
     await expect(client.createPendingUser({ email: onboarding.ownerEmail, name: onboarding.ownerName })).resolves.toEqual(userRow);
     const workspaceRef = { id: workspaceRow.id, tenantId: workspaceRow.tenantId, slug: workspaceRow.slug, name: workspaceRow.name, status: workspaceRow.status };
@@ -91,7 +93,9 @@ describe('DrizzleBillingProvisioningRepository', () => {
     await client.ensureCompanyMembership({ tenantId: tenantRow.id, companyId: companyRow.id, userId: userRow.id, role: 'company_owner' });
     await client.ensureTenantMembership({ tenantId: tenantRow.id, userId: userRow.id, role: 'company_owner' });
     await client.ensureCompanyMembership({ tenantId: tenantRow.id, companyId: companyRow.id, userId: userRow.id, role: 'company_owner' });
-    expect(fake.executions).toBe(2);
+    // F1-C3: cada ensureCompanyMembership liga o vínculo ao perfil pronto do papel (UPDATE ... access_profile_id).
+    expect(fake.executions).toBe(4);
+    expect(fake.executed.slice(2).map((query) => JSON.stringify(query)).every((query) => query.includes('access_profile_id'))).toBe(true);
     expect(fake.values).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'company_owner', status: 'active' }),
     ]));

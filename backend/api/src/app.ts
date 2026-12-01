@@ -82,6 +82,7 @@ import { registerInternalAuthPlugin } from './plugins/internal-auth.js';
 import { registerInternalNetworkPlugin } from './plugins/internal-network.js';
 import { registerLoggerPlugin } from './plugins/logger.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
+import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
 import { registerPublicAutomationRoutes } from './plugins/public-automations.js';
 import { registerPublicBillingRoutes } from './plugins/public-billing.js';
 import { registerPublicBrandingRoutes } from './plugins/public-branding.js';
@@ -107,7 +108,15 @@ import { registerPublicSofiaRoutes } from './plugins/public-sofia.js';
 import { registerPublicWebhookRoutes } from './plugins/public-webhooks.js';
 import { registerPublicWhatsAppRoutes } from './plugins/public-whatsapp.js';
 import { registerPublicWorkspaceRecordRoutes } from './plugins/public-workspace-records.js';
+import { registerAccessControl, registerAccessProfileRoutes } from './plugins/access-profiles.js';
+import { registerSearchRoutes } from './plugins/search.js';
+import { registerOnboardingMissionsRoutes } from './plugins/onboarding-missions.js';
+import { requestScopedSearchAccess } from './search/search.service.js';
 import { registerPublicLookupRoutes } from './plugins/public-lookups.js';
+import { registerPublicLookupsCnpjRoutes } from './plugins/public-lookups-cnpj.js';
+import { registerPublicLookupsHolidaysCepRoutes } from './plugins/public-lookups-holidays-cep.js';
+import { registerAuditTrailRoutes } from './plugins/audit-trail.js';
+import type { AuditTrailQueryRepository, AuditTrailRepository } from './audit-trail/index.js';
 import { registerRequestIdPlugin } from './plugins/request-id.js';
 import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
@@ -157,6 +166,9 @@ export async function buildApp(
   // Fica no fim da lista de propósito: `buildApp` é chamado com argumentos
   // posicionais, e inserir um parâmetro no meio desloca todos os seguintes.
   analytics = createAnalytics(config),
+  // F1-D3: trilha de auditoria injetável (testes). Padrão: Postgres com o banco no ar; em memória só
+  // fora de produção e sem banco; em produção sem banco, falha fechada (ver SelectingAuditTrailRepository).
+  auditTrailRepository?: AuditTrailRepository & AuditTrailQueryRepository,
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -206,6 +218,7 @@ export async function buildApp(
   await registerSwagger(app, config);
   await registerPublicBusinessUnitRoutes(app, config);
   await registerPublicIntegrationConnectionRoutes(app, config);
+  await registerAccessControl(app);
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
@@ -227,6 +240,7 @@ export async function buildApp(
   await registerPublicAutomationRoutes(app, config);
   await registerPublicAssetRoutes(app, config);
   await registerPublicAuthRoutes(app, config);
+  await registerPublicAuthTotpRoutes(app, config);
   await registerPublicBillingRoutes(app, config);
   await registerPublicBrandingRoutes(app, config);
   await registerPublicOnboardingRoutes(app, config);
@@ -241,6 +255,12 @@ export async function buildApp(
   await registerPublicWebhookRoutes(app, config);
   await registerPublicWhatsAppRoutes(app, config);
   await registerPublicLookupRoutes(app, config);
+  await registerPublicLookupsCnpjRoutes(app, config);
+  await registerPublicLookupsHolidaysCepRoutes(app);
+  await registerAuditTrailRoutes(app, config, auditTrailRepository ? { repository: auditTrailRepository, queryRepository: auditTrailRepository } : {});
+  await registerAccessProfileRoutes(app, config);
+  await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
+  await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);
   await registerPublicDocumentRoutes(app, config);
   await registerPublicObservabilityRoutes(app, config);

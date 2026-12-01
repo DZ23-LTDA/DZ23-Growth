@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -87,9 +87,11 @@ describe('DEC-54: push do app de celular e identidade Apple removidos', () => {
     }
     const hits: string[] = [];
     const walk = (dir: string): void => {
-      for (const name of readdirSync(dir)) {
+      // withFileTypes: o tipo vem da própria listagem, sem stat-then-read (CodeQL js/file-system-race).
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const name = entry.name;
         const full = join(dir, name);
-        if (statSync(full).isDirectory()) {
+        if (entry.isDirectory()) {
           if (name === 'node_modules' || name === 'dist') continue;
           walk(full);
         } else if (/\.(ts|mts|mjs|js)$/u.test(name) && !excecoes.has(relative(process.cwd(), full).split(sep).join('/'))) {

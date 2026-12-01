@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { runtime } from "@/config/runtime";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import { InboxApiClient } from "@/services/inbox-api-client";
+import { ApiError } from "@/lib/http/ApiError";
 import { nextUnreadCount } from "@/stores/inboxUnread";
 import { consolidateWhatsAppThreads } from "@/lib/whatsappIdentity";
 import { useAuthStore } from "@/stores/authStore";
@@ -79,6 +80,8 @@ interface State {
   loading: boolean;
   error: string | null;
   partialError: string | null;
+  /** F1-FIX12 item 6: a última carga das conversas foi negada (403) — a tela mostra "sem permissão". */
+  forbidden: boolean;
   loadThreads: (options?: { silent?: boolean }) => Promise<void>;
   setActive: (id: string | null) => void;
   sendMessage: (id: string, body: string) => Promise<InboxMessage["deliveryStatus"] | false>;
@@ -108,6 +111,10 @@ function findThread(threads: InboxThread[], id: string): InboxThread | undefined
 
 const threadMutationQueues = new Map<string, Promise<void>>();
 let threadsLoadInFlight: { requestKey: string; promise: Promise<void> } | null = null;
+
+function isForbiddenError(error: unknown): boolean {
+  return error instanceof ApiError && (error.httpStatus === 403 || error.code === "forbidden");
+}
 
 function currentLoadKey(): string {
   const auth = useAuthStore.getState();
@@ -156,6 +163,7 @@ export const useInboxStore = create<State>()(
       loading: false,
       error: null,
       partialError: null,
+      forbidden: false,
       loadThreads: async (options) => {
         if (!runtime.USE_REST_API) return;
         const requestKey = currentLoadKey();
@@ -176,15 +184,20 @@ export const useInboxStore = create<State>()(
               loading: false,
               error: null,
               partialError: null,
+              forbidden: false,
             }));
-          } catch {
+          } catch (error) {
             if (currentLoadKey() !== requestKey) return;
+            // F1-FIX12 item 6: 403 é sem permissão (nada da caixa fica na tela). Outra falha mantém
+            // as conversas já confirmadas, com o aviso de atualização indisponível; sem nenhuma, erro.
+            if (isForbiddenError(error)) {
+              set({ threads: [], activeId: null, loading: false, error: null, partialError: null, forbidden: true });
+              return;
+            }
             set((state) => ({
-              threads: options?.silent ? state.threads : [],
-              activeId: options?.silent ? state.activeId : null,
               loading: false,
-              error: options?.silent ? state.error : "Não foi possível carregar conversas reais agora.",
-              partialError: options?.silent && state.threads.length > 0 ? "Atualização temporariamente indisponível; exibindo os últimos dados confirmados." : null,
+              error: state.threads.length > 0 ? state.error : "Não foi possível carregar conversas reais agora.",
+              partialError: state.threads.length > 0 ? "Atualização temporariamente indisponível; exibindo os últimos dados confirmados." : null,
             }));
           }
         })();

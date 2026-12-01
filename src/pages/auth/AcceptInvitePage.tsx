@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { AuthShell, Field } from "./LoginPage";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { TeamApiClient } from "@/services/team.service";
 import { ApiError } from "@/lib/api";
+import { ScreenState } from "@/components/ds/ScreenState";
+import { EXPIRED_LINK_ACTION, EXPIRED_LINK_TITLE, isExpiredLinkError } from "@/components/ds/useScreenState";
 
 type InvitationPreview = Awaited<ReturnType<typeof TeamApiClient.previewInvitation>>;
 
@@ -15,7 +17,9 @@ export function AcceptInvitePage() {
   const [params] = useSearchParams();
   const token = useMemo(() => params.get("token")?.trim() ?? "", [params]);
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
-  const [loading, setLoading] = useState(Boolean(token));
+  // F1-B3 (A21): sem token, ou token recusado pelo servidor, o link "não vale mais".
+  const [status, setStatus] = useState<"loading" | "ready" | "expired" | "error">(token ? "loading" : "expired");
+  const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -24,48 +28,50 @@ export function AcceptInvitePage() {
   useEffect(() => {
     let active = true;
     if (!token) {
-      setLoading(false);
+      setStatus("expired");
       return;
     }
 
-    setLoading(true);
+    setStatus("loading");
     TeamApiClient.previewInvitation(token)
       .then((result) => {
         if (!active) return;
         setPreview(result);
         setName(result.user.name);
+        setStatus("ready");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active) return;
-        toast.error("Convite invalido ou expirado.");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        setStatus(isExpiredLinkError(error) ? "expired" : "error");
       });
 
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, attempt]);
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
   return (
     <AuthShell title="Aceitar convite" subtitle="Crie sua senha para entrar na empresa.">
-      {!token ? (
-        <div className="space-y-4 text-sm text-muted-foreground">
-          <p>O link de convite esta incompleto.</p>
-          <Button asChild className="w-full">
-            <Link to="/auth/login">Ir para login</Link>
-          </Button>
-        </div>
-      ) : loading ? (
-        <div className="text-sm text-muted-foreground">Validando convite...</div>
-      ) : !preview ? (
-        <div className="space-y-4 text-sm text-muted-foreground">
-          <p>Este convite nao esta mais disponivel.</p>
-          <Button asChild className="w-full">
-            <Link to="/auth/login">Ir para login</Link>
-          </Button>
-        </div>
+      {status === "expired" ? (
+        <ScreenState
+          kind="error"
+          title={EXPIRED_LINK_TITLE}
+          description="Convites valem por tempo limitado e só podem ser usados uma vez. Peça a quem administra a empresa para enviar um novo convite."
+          action={{ label: EXPIRED_LINK_ACTION, to: "/auth/invite" }}
+          className="mt-4"
+        />
+      ) : status === "loading" ? (
+        <ScreenState kind="loading" title="Validando convite…" className="mt-4" />
+      ) : status === "error" || !preview ? (
+        <ScreenState
+          kind="error"
+          title="Não foi possível validar o convite"
+          description="Pode ser a conexão. Tente de novo em instantes."
+          action={{ label: "Tentar de novo", onClick: retry }}
+          className="mt-4"
+        />
       ) : (
         <form
           onSubmit={async (e) => {
@@ -94,6 +100,7 @@ export function AcceptInvitePage() {
               nav(`/auth/login?email=${encodeURIComponent(preview.user.email)}`);
             } catch (error) {
               toast.error(invitationErrorMessage(error));
+              if (isExpiredLinkError(error)) setStatus("expired");
             } finally {
               setSubmitting(false);
             }
@@ -119,7 +126,7 @@ export function AcceptInvitePage() {
 function invitationErrorMessage(error: unknown): string {
   const apiError = ApiError.from(error);
   const serverCode = typeof apiError.details?.serverCode === "string" ? apiError.details.serverCode : "";
-  if (serverCode === "TEAM_INVITATION_INVALID") return "Este convite é inválido, expirou ou já foi utilizado.";
+  if (serverCode === "TEAM_INVITATION_INVALID" || isExpiredLinkError(apiError)) return "Este convite é inválido, expirou ou já foi utilizado.";
   // F0-D8f: 403 do backend quando o acesso da pessoa a esta empresa foi revogado.
   if (serverCode === "TEAM_INVITATION_COMPANY_ACCESS_REVOKED") return "Seu acesso a esta empresa foi revogado. Peça um novo convite ao responsável.";
   if (apiError.code === "validation") return "A senha não atende à política de segurança.";

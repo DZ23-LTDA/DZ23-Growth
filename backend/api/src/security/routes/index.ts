@@ -4,6 +4,7 @@ export {
   systemRoutePolicies,
 } from './default-route-policies.js';
 export { applyRoutePolicy } from './route-policy.guard.js';
+export { matchRequestRoutePolicy, matchedRoutePath } from './matched-route.js';
 export { InMemoryRoutePolicyRegistry } from './route-policy.registry.js';
 export type {
   ProtectedRoutePolicy,

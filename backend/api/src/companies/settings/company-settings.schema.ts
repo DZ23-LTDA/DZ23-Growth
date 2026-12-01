@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   index,
   jsonb,
@@ -39,6 +40,13 @@ export const companySettings = pgTable('company_settings', {
   fiscalProvider: text('fiscal_provider'),
   inboxMode: text('inbox_mode'),
   serviceSettings: jsonb('service_settings').$type<Record<string, unknown>>(),
+  // F1-A4: ramo da empresa (migração 20261201100000_company_branch.sql).
+  businessBranch: text('business_branch'),
+  businessSubtype: text('business_subtype'),
+  branchSource: text('branch_source'),
+  branchConfirmedAt: timestamp('branch_confirmed_at', { withTimezone: true }),
+  cnaeSecondary: text('cnae_secondary').array().notNull().default(sql`'{}'::text[]`),
+  onboardingState: jsonb('onboarding_state').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
   createdBy: text('created_by'),
   updatedBy: text('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

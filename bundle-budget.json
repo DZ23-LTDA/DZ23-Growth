@@ -1,0 +1,5 @@
+{
+  "initialJsGzipKb": 250,
+  "routeChunkGzipKb": 160,
+  "appCssGzipKb": 60
+}

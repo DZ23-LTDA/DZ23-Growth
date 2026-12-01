@@ -10,6 +10,7 @@ import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { requireValidLicense } from '../billing/index.js';
+import { filterByAccess } from '../access-control/require-access.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -538,7 +539,7 @@ export async function registerPublicInboxRoutes(
     const { id } = params.parse(request.params);
     await app.inbox.findConversation(scope, id);
     const service = new InboxIntelligenceService(
-      { search: (searchScope, searchQuery, domains) => searchWorkspaceContext(app, searchScope, searchQuery, domains) },
+      { search: (searchScope, searchQuery, domains) => searchWorkspaceContext(app, request, searchScope, searchQuery, domains) },
       { record: async (event) => app.inbox.recordAudit({
         ...event.scope, id: randomUUID(), conversationId: event.conversationId, actorId: event.actorId,
         action: 'sofia.intelligence_decision', metadata: {
@@ -930,8 +931,14 @@ function qualitySamples(
   });
 }
 
-async function searchWorkspaceContext(
+/**
+ * Registros da empresa que dão contexto à análise da conversa. F1-FIX3 item 7 (risco 2): só os que o
+ * perfil de quem pede pode ver (filterByAccess, falha fechada); a contagem do contexto sai da
+ * mesma lista filtrada.
+ */
+export async function searchWorkspaceContext(
   app: FastifyInstance,
+  request: FastifyRequest,
   scope: { tenantId: string; companyId: string },
   searchQuery: string,
   domains: readonly string[],
@@ -941,11 +948,11 @@ async function searchWorkspaceContext(
     operations: ['tasks', 'projects'],
   } as const;
   const resources = domains.flatMap((domain) => map[domain as keyof typeof map] ?? []);
-  const rows = await Promise.all(resources.map(async (resource) => ({
-    domain: domains[0] ?? 'unknown', resource,
-    result: await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 }),
-  })));
-  return rows.flatMap(({ domain, resource, result }) => result.items.map((item) => ({
+  const rows = await Promise.all(resources.map(async (resource) => {
+    const result = await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 });
+    return { domain: domains[0] ?? 'unknown', resource, items: await filterByAccess(request, resource, result.items) };
+  }));
+  return rows.flatMap(({ domain, resource, items }) => items.map((item) => ({
     domain, recordId: String(item.id ?? ''), label: String(item.name ?? item.title ?? item.description ?? resource).slice(0, 200),
   }))).filter((item) => item.recordId).slice(0, 10);
 }

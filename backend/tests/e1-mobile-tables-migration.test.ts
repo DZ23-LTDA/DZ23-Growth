@@ -112,6 +112,9 @@ describe('travas de linha nas migrações para a frente (F0-E1b)', () => {
       '20261128270000_b7_limpeza_final.sql:public.channel_routing',
       '20261128280000_e1_remove_tabelas_app_celular.sql:public.apple_auth_identities',
       '20261128280000_e1_remove_tabelas_app_celular.sql:public.mobile_push_tokens',
+      // F1-FIX3 item 2: a 140000 (busca) passou a ter a guarda da F0 nas duas conferências.
+      '20261201140000_workspace_search.sql:public.workspace_records',
+      '20261201140000_workspace_search.sql:public.fiscal_documents',
     ]);
   });
 });

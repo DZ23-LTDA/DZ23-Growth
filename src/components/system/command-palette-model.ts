@@ -1,0 +1,82 @@
+import {
+  CreditCard,
+  FileSignature,
+  FileText,
+  KanbanSquare,
+  ListChecks,
+  MessageSquare,
+  Package,
+  Receipt,
+  ShoppingCart,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+import { isAvailable, type ModuleEntry } from "@/app/modules/types";
+import { NEW_RECORD_TYPES, newRecordHref, type CanAccess, type NewRecordId } from "@/app/modules/shortcuts";
+import type { SearchRecordType } from "@/services/search.service";
+
+/**
+ * Regras puras da paleta (F1-G2): o que entra em "Criar" e "Ir para" e como o termo casa.
+ * Sem React, para testar e reaproveitar.
+ */
+
+/** Minúsculas e sem acento: "Início" casa com "inicio". */
+export function normalizeTerm(value: string): string {
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR").trim();
+}
+
+/** Cada palavra digitada precisa aparecer em algum dos textos ("novo cli" → "Novo cliente"). */
+export function matchesTerm(term: string, texts: readonly string[]): boolean {
+  const words = normalizeTerm(term).split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = texts.map(normalizeTerm).join(" ");
+  return words.every((word) => haystack.includes(word));
+}
+
+export interface PaletteCreateItem {
+  id: NewRecordId;
+  label: string;
+  href: string;
+  icon: LucideIcon;
+}
+
+/**
+ * "Criar": os `NEW_RECORD_TYPES` (F1-G3) já disponíveis nesta fase, que a pessoa pode criar e cujo
+ * módulo ela vê (`visible` vem do menu). Mesma lista e mesma ordem do menu "Novo".
+ */
+export function buildCreateItems(
+  visible: readonly ModuleEntry[],
+  term: string,
+  can: CanAccess = () => true,
+): PaletteCreateItem[] {
+  const byId = new Map(visible.map((entry) => [entry.id, entry]));
+  return NEW_RECORD_TYPES.flatMap((type) => {
+    const entry = byId.get(type.moduleId);
+    if (!entry || !isAvailable(type.availableFrom) || !can(type.access.resource, type.access.action)) return [];
+    if (!matchesTerm(term, ["criar", type.label, entry.label, ...type.keywords])) return [];
+    return [{ id: type.id, label: type.label, href: newRecordHref(type.id, entry.path), icon: entry.icon }];
+  });
+}
+
+/** "Ir para": as telas do menu que a pessoa pode ver, na ordem do ramo. */
+export function buildGoToItems(visible: readonly ModuleEntry[], term: string): ModuleEntry[] {
+  return visible.filter((entry) => matchesTerm(term, [entry.label]));
+}
+
+export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: string; icon: LucideIcon }>> = {
+  customer: { label: "Cliente", icon: Users },
+  product: { label: "Produto", icon: Package },
+  sale: { label: "Oportunidade", icon: KanbanSquare },
+  finance: { label: "Lançamento", icon: CreditCard },
+  purchase: { label: "Compra", icon: ShoppingCart },
+  contract: { label: "Contrato", icon: FileSignature },
+  document: { label: "Documento", icon: FileText },
+  task: { label: "Tarefa", icon: ListChecks },
+  fiscal_document: { label: "Nota fiscal", icon: Receipt },
+  conversation: { label: "Conversa", icon: MessageSquare },
+};
+
+export function searchTypeLabel(type: string): { label: string; icon: LucideIcon } {
+  return SEARCH_TYPE_LABELS[type as SearchRecordType] ?? { label: "Registro", icon: FileText };
+}

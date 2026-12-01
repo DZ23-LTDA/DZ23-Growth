@@ -96,8 +96,9 @@ describe("mobile business lists", () => {
     const onChange = vi.fn();
     render(<MemoryRouter><SettingsSectionNavigation active="perfil" onChange={onChange} /></MemoryRouter>);
     expect(screen.getByRole("combobox", { name: /escolher seção de configurações/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /plano e cobrança/i }));
-    expect(onChange).toHaveBeenCalledWith("billing");
+    // F1-FIX4 item 3: sem acesso carregado, só as seções pessoais aparecem (cobrança é da empresa).
+    fireEvent.click(screen.getByRole("button", { name: /^segurança$/i }));
+    expect(onChange).toHaveBeenCalledWith("seguranca");
   });
 
   it("keeps team management usable in mobile cards", () => {

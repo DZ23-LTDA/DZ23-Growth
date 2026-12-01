@@ -57,6 +57,8 @@ export function setActiveTenantId(id: string): void {
 
 interface PersistedStore {
   getState: () => unknown;
+  /** zustand ≥ 4.5: estado do criador, ANTES da hidratação do persist. */
+  getInitialState?: () => unknown;
   setState: (partial: unknown, replace?: false) => void;
   persist?: {
     rehydrate: () => Promise<void> | void;
@@ -65,25 +67,43 @@ interface PersistedStore {
 
 const registry: Array<{ store: PersistedStore; initial: unknown }> = [];
 
+/**
+ * Enquanto as stores voltam ao estado inicial na troca de empresa, nada é gravado: o `persist`
+ * grava a cada `setState`, e sem esta trava o estado inicial (ou o da empresa anterior)
+ * sobrescreveria o que a empresa nova já tinha salvo (F1-E2).
+ */
+let writesSuspended = false;
+
 export function registerTenantStore(store: unknown): void {
   const s = store as PersistedStore;
-  // Capture a shallow snapshot of the initial state so we can reset
-  // per-tenant data fields without losing action references.
-  registry.push({ store: s, initial: { ...(s.getState() as object) } });
+  // F1-E2: o `persist` com localStorage hidrata de forma síncrona ao criar a store, então
+  // `getState()` aqui já traz os dados da empresa do boot. Guardar isso como "inicial" levava
+  // os dados da empresa A para a B na troca. O estado inicial certo é o do criador.
+  const initial = typeof s.getInitialState === "function" ? s.getInitialState() : s.getState();
+  // Shallow snapshot so we can reset per-tenant data fields without losing action references.
+  registry.push({ store: s, initial: { ...(initial as object) } });
 }
 
 export async function rehydrateAllTenantStores(): Promise<void> {
-  for (const { store, initial } of registry) {
-    // Reset data fields back to seed; action functions are stable refs and
-    // are restored from `initial` (they were captured at boot).
-    store.setState(initial);
-    if (store.persist?.rehydrate) {
-      try {
-        await store.persist.rehydrate();
-      } catch {
-        /* ignore */
+  // F1-FIX5: a gravação fica suspensa do reset ATÉ o fim do rehydrate de todas as stores. Antes,
+  // ela voltava logo depois do reset: algo que gravasse enquanto a empresa nova ainda hidratava
+  // (rehydrate assíncrono) sobrescrevia o que ela tinha salvo com o estado inicial.
+  writesSuspended = true;
+  try {
+    for (const { store, initial } of registry) {
+      // Reset data fields back to seed; action functions are stable refs and
+      // are restored from `initial` (they were captured at boot).
+      store.setState(initial);
+      if (store.persist?.rehydrate) {
+        try {
+          await store.persist.rehydrate();
+        } catch {
+          /* ignore */
+        }
       }
     }
+  } finally {
+    writesSuspended = false;
   }
 }
 
@@ -113,7 +133,7 @@ export const tenantStorage: PersistStorage<unknown> = {
     }
   },
   setItem: (name, value) => {
-    if (!isBrowser()) return;
+    if (!isBrowser() || writesSuspended) return;
     try {
       window.localStorage.setItem(makeKey(name), JSON.stringify(value));
     } catch {

@@ -43,6 +43,8 @@ import { usePosAdvancedActions } from "@/services/hooks/usePosAdvanced";
 import { PermissionConfirmDialog } from "@/components/pos/PermissionConfirmDialog";
 import { reservationsService } from "@/services/reservations.service";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useTenant } from "@/hooks/useTenant";
 import { runtime } from "@/config/runtime";
 import type { Product } from "@/types/sofia";
@@ -100,7 +102,10 @@ export function PosPage() {
   const { tenant } = useTenant();
   const companyName = tenant.company.name || tenant.company.branding.brandName || "Empresa";
 
-  const { data: register } = usePosRegister();
+  // F1-B7: o caixa atual decide o estado da tela. Enquanto ele não chega (ou se o servidor falha),
+  // a tela NÃO mostra "Abrir caixa": abrir um segundo caixa por engano seria pior que esperar.
+  const registerQuery = usePosRegister();
+  const { data: register } = registerQuery;
   const { data: sales = [] } = usePosSales();
   const { data: movements = [] } = usePosMovements();
   const { data: products = [] } = useProducts();
@@ -311,17 +316,26 @@ export function PosPage() {
   if (!register || register.closedAt) {
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">PDV / Caixa</h1>
-            <p className="text-sm text-muted-foreground">Abra o caixa para iniciar vendas.</p>
-          </div>
-          {register?.closedAt && (
+        <PageHeader
+          title="PDV / Caixa"
+          description="Abra o caixa para iniciar vendas."
+          actions={register?.closedAt ? (
             <Button variant="outline" onClick={() => reopenM.mutate()}>
               Reabrir caixa anterior
             </Button>
-          )}
-        </div>
+          ) : undefined}
+        />
+        <ScreenBody
+          query={registerQuery}
+          loadingTitle="Carregando o caixa…"
+          isEmpty={(data) => !data || Boolean((data as { closedAt?: string }).closedAt)}
+          keepContentWhenEmpty
+          empty={{
+            title: "Caixa fechado",
+            description: "Informe o operador e o valor inicial abaixo para começar a vender.",
+            action: { label: "Abrir caixa", onClick: () => document.getElementById("pospage-campo-1")?.focus() },
+          }}
+        >
         {register?.closedAt && (
           <Card className="max-w-xl">
             <CardHeader><CardTitle className="text-base">Último fechamento</CardTitle></CardHeader>
@@ -365,6 +379,7 @@ export function PosPage() {
             </Button>
           </CardContent>
         </Card>
+        </ScreenBody>
       </div>
     );
   }
@@ -384,18 +399,14 @@ export function PosPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            PDV / Caixa
-            {offlineMode && <Badge variant="destructive" className="gap-1"><WifiOff className="h-3 w-3" /> Offline</Badge>}
-            {!offlineMode && pendingSync > 0 && <Badge variant="outline">{pendingSync} pendentes</Badge>}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Caixa aberto por {register.operator} · {new Date(register.openedAt).toLocaleString("pt-BR")} · Esperado em caixa: <strong>{fmt(expectedCash)}</strong>
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      <PageHeader
+        title="PDV / Caixa"
+        description={<>
+          {offlineMode && <Badge variant="destructive" className="mr-2 gap-1"><WifiOff className="h-3 w-3" /> Offline</Badge>}
+          {!offlineMode && pendingSync > 0 && <Badge variant="outline" className="mr-2">{pendingSync} pendentes</Badge>}
+          Caixa aberto por {register.operator} · {new Date(register.openedAt).toLocaleString("pt-BR")} · Esperado em caixa: <strong>{fmt(expectedCash)}</strong>
+        </>}
+        actions={<>
           <label className="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs text-muted-foreground">
             {offlineMode && <WifiOff className="h-3.5 w-3.5" />}
             <span>Operação offline</span>
@@ -411,9 +422,15 @@ export function PosPage() {
           <Button variant="outline" disabled={offlineMode} title={offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
             Fechar caixa
           </Button>
-        </div>
-      </div>
+        </>}
+      />
 
+      {/* Caixa aberto: dados em cache sem confirmação recente aparecem como desatualizados. */}
+      <ScreenBody
+        query={registerQuery}
+        isEmpty={() => false}
+        empty={{ title: "Caixa fechado" }}
+      >
       <Tabs defaultValue="venda">
         <TabsList>
           <TabsTrigger value="venda"><ShoppingCart className="mr-1 h-3.5 w-3.5" /> Venda</TabsTrigger>
@@ -788,6 +805,7 @@ export function PosPage() {
           />
         </TabsContent>
       </Tabs>
+      </ScreenBody>
 
       <PermissionConfirmDialog
         open={!!permission}

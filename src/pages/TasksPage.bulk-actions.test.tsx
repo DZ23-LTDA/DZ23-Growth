@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TasksPage } from "./TasksPage";
 
@@ -26,7 +27,7 @@ describe("TasksPage bulk actions", () => {
   });
 
   it("selects every filtered task and marks all as completed", async () => {
-    render(<TasksPage />);
+    render(<MemoryRouter><TasksPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole("checkbox", { name: "Selecionar todas as tarefas filtradas" }));
     expect(screen.getByText("2 selecionada(s)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Marcar como concluídas/i }));
@@ -36,7 +37,7 @@ describe("TasksPage bulk actions", () => {
   });
 
   it("requires confirmation before deleting every selected task", async () => {
-    render(<TasksPage />);
+    render(<MemoryRouter><TasksPage /></MemoryRouter>);
     fireEvent.click(screen.getByRole("checkbox", { name: "Selecionar todas as tarefas filtradas" }));
     fireEvent.click(screen.getByRole("button", { name: /Excluir selecionadas/i }));
     expect(screen.getByText("Excluir 2 tarefas?")).toBeInTheDocument();

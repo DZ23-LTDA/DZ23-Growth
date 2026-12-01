@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ArrowRight, Building2, MessageSquare, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { TRIAL_DAYS } from "@matrix";
+import { PLAN_DISPLAY_NAMES, PLAN_REVENUE_BANDS, TRIAL_DAYS } from "@matrix";
 import { buildMailtoGeneral, buildWhatsappLink } from "@/config/company";
 import { getCheckoutAvailability } from "@/features/billing/checkoutEligibility";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -18,26 +18,26 @@ const selfServicePlans: ReadonlyArray<{
 }> = [
   {
     id: "starter",
-    name: "Starter",
-    description: `${TRIAL_DAYS} dias grátis, sem cartão; depois, o preço do ciclo escolhido, cobrado pelo Stripe.`,
+    name: PLAN_DISPLAY_NAMES.starter,
+    description: `${TRIAL_DAYS} dias grátis, sem cartão; depois, o preço do ciclo escolhido, cobrado pelo Stripe. Faturamento ${PLAN_REVENUE_BANDS.starter.label}.`,
     href: "/checkout?plan=starter&cycle=monthly",
   },
   {
     id: "professional",
-    name: "Professional",
-    description: `${TRIAL_DAYS} dias grátis, sem cartão. Para times em crescimento.`,
+    name: PLAN_DISPLAY_NAMES.professional,
+    description: `${TRIAL_DAYS} dias grátis, sem cartão. Faturamento ${PLAN_REVENUE_BANDS.professional.label}.`,
     href: "/checkout?plan=professional&cycle=monthly",
   },
   {
     id: "business",
-    name: "Business",
-    description: `${TRIAL_DAYS} dias grátis, sem cartão. Para mais de uma empresa e mais volume.`,
+    name: PLAN_DISPLAY_NAMES.business,
+    description: `${TRIAL_DAYS} dias grátis, sem cartão. Faturamento ${PLAN_REVENUE_BANDS.business.label}.`,
     href: "/checkout?plan=business&cycle=monthly",
   },
   {
     id: "enterprise",
-    name: "Enterprise",
-    description: `${TRIAL_DAYS} dias grátis, sem cartão. Volume alto e suporte prioritário.`,
+    name: PLAN_DISPLAY_NAMES.enterprise,
+    description: `${TRIAL_DAYS} dias grátis, sem cartão. Faturamento ${PLAN_REVENUE_BANDS.enterprise.label} e suporte prioritário.`,
     href: "/checkout?plan=enterprise&cycle=monthly",
   },
 ] as const;

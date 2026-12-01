@@ -11,6 +11,8 @@ export type BackendMembershipRole =
   | "viewer"
   | "lawyer"
   | "accountant"
+  | "sales"
+  | "financial"
   | "system"
   | "platform_owner";
 
@@ -86,13 +88,21 @@ export function toTeamMember(user: TeamUserDto): TeamMember {
   };
 }
 
+/** Papéis que dá para convidar (ou trocar) no modo API. "Dono" não se convida. */
+export const INVITABLE_TEAM_ROLES: readonly TeamRole[] = [
+  "Administrador", "Gerente", "Vendedor", "Financeiro", "Atendente", "Advogado", "Contador", "Visualizador",
+];
+
 export function toBackendMembershipRole(role: TeamRole): BackendMembershipRole | undefined {
   if (role === "Administrador") return "company_admin";
   if (role === "Gerente") return "manager";
   if (role === "Atendente") return "operator";
   if (role === "Advogado") return "lawyer";
   if (role === "Contador") return "accountant";
-  if (role === "Financeiro" || role === "Visualizador") return "viewer";
+  // F1-FIX4 item 5: papéis próprios no servidor; o convidado recebe o perfil pronto do papel.
+  if (role === "Vendedor") return "sales";
+  if (role === "Financeiro") return "financial";
+  if (role === "Visualizador") return "viewer";
 
   return undefined;
 }
@@ -223,6 +233,8 @@ function roleFromFrontendContract(role: string): BackendMembershipRole {
   if (role === "admin") return "company_admin";
   if (role === "manager") return "manager";
   if (role === "operator") return "operator";
+  if (role === "sales") return "sales";
+  if (role === "financial") return "financial";
 
   return "viewer";
 }
@@ -234,6 +246,8 @@ function toTeamRole(role: BackendMembershipRole): TeamRole {
   if (role === "operator") return "Atendente";
   if (role === "lawyer") return "Advogado";
   if (role === "accountant") return "Contador";
+  if (role === "sales") return "Vendedor";
+  if (role === "financial") return "Financeiro";
 
   return "Visualizador";
 }

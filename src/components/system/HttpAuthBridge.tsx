@@ -8,8 +8,9 @@ import {
   setTenantIdProvider,
 } from "@/lib/http/authBridge";
 import { useAuthStore } from "@/stores/authStore";
-import { permissionsForRole } from "@/types/auth";
+import { isPlatformPermission } from "@/types/auth";
 import { runtime } from "@/config/runtime";
+import { mockOwnerAccess } from "@/features/access/mock-access";
 
 /**
  * Wires the auth context and tenant storage into the HTTP layer.
@@ -52,11 +53,14 @@ export function HttpAuthBridge() {
       store.markReady();
       return;
     }
-    const perms = auth.user.permissions ?? permissionsForRole(auth.user.role);
+    const perms = (auth.user.permissions ?? []).filter(isPlatformPermission);
     store.setSession({
       user: auth.user,
       permissions: perms,
       effectiveRole: auth.user.role,
+      // Modo mock: sem servidor para calcular o acesso, a pessoa é dona da empresa de exemplo.
+      access: mockOwnerAccess(),
+      accessCompanyId: tenant.tenant.company.id,
       onboardingRequired: store.onboardingRequired,
       nextRoute: store.nextRoute,
       companies: [tenant.tenant.company],

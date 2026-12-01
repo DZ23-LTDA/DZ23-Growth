@@ -72,7 +72,12 @@ describe("preços da landing vêm de GET /api/billing/plans", () => {
 
     const secao = pricingSection();
     await waitFor(() => expect(within(secao).getAllByText("Preços indisponíveis no momento").length).toBeGreaterThan(0));
-    expect(secao.textContent ?? "").not.toMatch(/R\$\s*\d/u);
+    // DEC-67: a faixa de faturamento ("até R$ 81 mil/ano") é metadado da matriz,
+    // não preço; fora dela não pode sobrar valor nenhum.
+    expect(secao.querySelectorAll("[data-plan-revenue-band]")).toHaveLength(4);
+    const semFaixa = secao.cloneNode(true) as HTMLElement;
+    semFaixa.querySelectorAll("[data-plan-revenue-band]").forEach((node) => node.remove());
+    expect(semFaixa.textContent ?? "").not.toMatch(/R\$\s*\d/u);
   });
 
   it("a página inteira não repete preço escrito à mão fora da seção", async () => {

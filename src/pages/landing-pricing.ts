@@ -21,7 +21,7 @@ export function publicPlanHighlights(
   const n = (value: number) => value.toLocaleString("pt-BR");
 
   return [
-    users !== null ? `${n(users)} usuários` : null,
+    users !== null ? `${n(users)} ${users === 1 ? "usuário" : "usuários"}` : null,
     companies !== null ? `${n(companies)} ${companies === 1 ? "empresa" : "empresas"}` : null,
     whatsapp !== null ? `${n(whatsapp)} ${whatsapp === 1 ? "número de WhatsApp" : "números de WhatsApp"}` : null,
     fiscal !== null
@@ -31,13 +31,26 @@ export function publicPlanHighlights(
   ].filter((item): item is string => Boolean(item)).slice(0, 5);
 }
 
-const publicPlanNames: Partial<Record<SubscriptionPlan["id"], string>> = {
-  professional: "Profissional",
-  business: "Business",
-  enterprise: "Enterprise",
-};
-
+/** O nome exibido vem da matriz (DEC-67), pelo catálogo: Controle, Avançado, Performance. */
 export function planCtaAccessibleLabel(plan: Pick<SubscriptionPlan, "id" | "name">): string | undefined {
   if (plan.id === "starter") return undefined;
-  return `Assinar plano ${publicPlanNames[plan.id] ?? plan.name}`;
+  return `Assinar plano ${plan.name}`;
+}
+
+/** Centavos em reais; valor inteiro sai sem centavos (a economia anual fica redonda). */
+export function formatBrlCents(cents: number): string {
+  const whole = cents % 100 === 0;
+  return (cents / 100).toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+const CYCLE_MONTHS = { monthly: 1, sixMonth: 6, yearly: 12 } as const;
+
+/** Equivalente mensal do total de um ciclo (DEC-67), em centavos. */
+export function monthlyEquivalentCents(cycleTotalCents: number, cycle: keyof typeof CYCLE_MONTHS): number {
+  return Math.round(cycleTotalCents / CYCLE_MONTHS[cycle]);
 }

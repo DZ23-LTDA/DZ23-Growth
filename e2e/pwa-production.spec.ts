@@ -1,11 +1,74 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
 
-const apiBaseUrl = process.env.VITE_API_URL ?? "https://api.dz23.com.br";
+// F1-FIX10: fala com a API de produção; sem alvo explícito o e2e local pula este arquivo.
+exigeAlvoExplicito();
+
+const apiBaseUrl = urlDaApiDoE2E();
 const email = process.env.E2E_TEST_EMAIL ?? "teste@teste.com.br";
 const password = resolvePassword("E2E_TEST_PASSWORD", "E2E_TEST_PASSWORD_FILE");
 
 test.use({ serviceWorkers: "allow", trace: "off" });
+
+// Roda contra o build local servido por `vite preview` (E2E_BASE_URL). No
+// servidor de desenvolvimento não existe /sw.js, então o teste é pulado.
+test("PWA instalada mostra a tela offline numa rota do app sem internet", async ({ browserName, context, page, request }) => {
+  test.skip(browserName !== "chromium", "Playwright service-worker inspection is Chromium-only.");
+  const worker = await request.get("/sw.js");
+  test.skip(
+    !worker.ok() || !(worker.headers()["content-type"] ?? "").includes("javascript"),
+    "Sem /sw.js: rode contra o build (vite preview) com E2E_BASE_URL.",
+  );
+
+  await page.goto("/", { waitUntil: "load" });
+  const manifestHref = await page.locator('link[rel="manifest"]').getAttribute("href");
+  expect(manifestHref).toBe("/manifest.webmanifest");
+  const manifest = await (await request.get(manifestHref!)).json() as { name: string; start_url: string };
+  expect(manifest.name).toBe("DZ23 — gestão da sua empresa");
+  expect(manifest.start_url).toBe("/dashboard?origem=pwa");
+
+  // A página registra o service worker 5 s depois do load.
+  const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);
+  expect(new URL(scope).pathname).toBe("/");
+  // Ao assumir o controle, registerSW recarrega a página uma vez; espera a
+  // página nova, já controlada pelo service worker.
+  await expect.poll(
+    () => page.evaluate(() => navigator.serviceWorker.controller !== null).catch(() => false),
+    { timeout: 20_000 },
+  ).toBe(true);
+  await page.waitForLoadState("load");
+
+  const cachedUrls = await page.evaluate(async () => {
+    const urls: string[] = [];
+    for (const cacheName of await caches.keys()) {
+      const cache = await caches.open(cacheName);
+      urls.push(...(await cache.keys()).map((entry) => entry.url));
+    }
+    return urls;
+  });
+  expect(cachedUrls.some((url) => new URL(url).pathname === "/offline.html")).toBe(true);
+  expect(cachedUrls.filter((url) => /\/(?:api|auth|dashboard)(?:\/|$)/u.test(new URL(url).pathname))).toEqual([]);
+
+  await context.setOffline(true);
+  try {
+    await page.goto("/dashboard/caixa", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Você está sem internet" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Tentar de novo" })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+
+  const afterOffline = await page.evaluate(async () => {
+    const urls: string[] = [];
+    for (const cacheName of await caches.keys()) {
+      const cache = await caches.open(cacheName);
+      urls.push(...(await cache.keys()).map((entry) => new URL(entry.url).pathname));
+    }
+    return urls.filter((path) => /^\/(?:api|auth|dashboard)(?:\/|$)/u.test(path));
+  });
+  expect(afterOffline).toEqual([]);
+});
 
 test("PWA caches static assets, fails private API offline and unregisters on logout", async ({ browserName, context, page }) => {
   test.skip(browserName !== "chromium", "Playwright service-worker inspection is Chromium-only.");

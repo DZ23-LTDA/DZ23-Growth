@@ -24,6 +24,44 @@ export const publicAuthPasswordChangeSchema = z
     newPassword: z.string().min(12).max(256),
   })
   .strict();
+/** F1-E1: só a empresa; o inquilino é descoberto no servidor pelo vínculo do usuário. */
+export const publicAuthSessionCompanySchema = z
+  .object({
+    companyId: z.string().trim().min(1).max(128),
+  })
+  .strict();
+/** F1-E3: código do aplicativo (6 dígitos) ou de recuperação (xxxxx-xxxxx); o serviço normaliza. */
+export const publicAuthTotpCodeSchema = z
+  .object({
+    code: z.string().trim().min(6).max(32),
+  })
+  .strict();
+/**
+ * F1-FIX1: ligar o 2FA exige reautenticação. F1-FIX3 item 4: a senha atual é opcional no corpo
+ * porque conta sem senha (só Google) reautentica com o login recente (o handler decide).
+ */
+export const publicAuthTotpSetupSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(256).optional(),
+  })
+  .strict();
+/**
+ * F1-FIX3 item 3 (reverte o FIX1): desligar o 2FA exige um código do aplicativo ou de recuperação.
+ * Só a senha não basta: quem rouba a senha não pode tirar o segundo fator. Quem perdeu o celular usa
+ * um código de recuperação.
+ */
+export const publicAuthTotpDisableSchema = z
+  .object({
+    code: z.string().trim().min(6).max(32),
+  })
+  .strict();
+/** F1-E3: segundo passo do login de quem tem TOTP. */
+export const publicAuthLoginTotpSchema = z
+  .object({
+    challengeId: z.string().trim().min(1).max(160),
+    code: z.string().trim().min(6).max(32),
+  })
+  .strict();
 export const publicAuthOtpRequestSchema = otpRequestSchema;
 export const publicAuthOtpVerifySchema = otpVerifySchema;
 export const publicClaimTokenParamsSchema = claimTokenParamsSchema;

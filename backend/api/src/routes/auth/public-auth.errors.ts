@@ -16,6 +16,7 @@ export type PublicAuthErrorCode =
   | 'PASSWORD_CONTAINS_EMAIL'
   | 'PASSWORD_CONTAINS_NAME'
   | 'AUTH_PASSWORD_CURRENT_INVALID'
+  | 'AUTH_REAUTH_REQUIRED'
   | 'AUTH_PASSWORD_REUSE_DENIED'
   | 'AUTH_REFRESH_INVALID'
   | 'AUTH_REFRESH_REUSED'
@@ -41,7 +42,17 @@ export type PublicAuthErrorCode =
   | 'GOOGLE_AUTH_NOT_CONFIGURED'
   | 'GOOGLE_TOKEN_INVALID'
   | 'GOOGLE_IDENTITY_UNVERIFIED'
-  | 'GOOGLE_IDENTITY_CONFLICT';
+  | 'GOOGLE_IDENTITY_CONFLICT'
+  | 'AUTH_SESSION_COOKIE_MISMATCH'
+  | 'COMPANY_NOT_ALLOWED'
+  | 'COMPANY_SUSPENDED'
+  | 'TOTP_CODE_INVALID'
+  | 'TOTP_CHALLENGE_INVALID'
+  | 'TOTP_LOCKED'
+  | 'TOTP_ALREADY_ENABLED'
+  | 'TOTP_NOT_ENABLED'
+  | 'TOTP_SETUP_REQUIRED'
+  | 'TOTP_UNAVAILABLE';
 
 export class PublicAuthError extends Error {
   constructor(
@@ -129,9 +140,23 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
     return 401;
   }
 
-  if (code === 'AUTH_SESSION_FORBIDDEN' || code === 'OAUTH_REGISTRATION_DISABLED') {
+  // F1-FIX3 item 4: conta sem senha precisa de login recente para ligar o 2FA.
+  if (code === 'AUTH_SESSION_FORBIDDEN' || code === 'OAUTH_REGISTRATION_DISABLED' || code === 'AUTH_REAUTH_REQUIRED') {
     return 403;
   }
+
+  // F1-E1: troca de empresa sem vínculo ativo (empresa e inquilino) ou com a empresa suspensa.
+  if (code === 'COMPANY_NOT_ALLOWED' || code === 'COMPANY_SUSPENDED') {
+    return 403;
+  }
+
+  // F1-E3: código errado é 400 (o desafio continua); desafio morto/expirado é 401 (volta à senha);
+  // trava por excesso de erros é 429; estado do 2FA incompatível com o pedido é 409.
+  if (code === 'TOTP_CODE_INVALID') return 400;
+  if (code === 'TOTP_CHALLENGE_INVALID') return 401;
+  if (code === 'TOTP_LOCKED') return 429;
+  if (code === 'TOTP_ALREADY_ENABLED' || code === 'TOTP_NOT_ENABLED' || code === 'TOTP_SETUP_REQUIRED') return 409;
+  if (code === 'TOTP_UNAVAILABLE') return 503;
 
   if (code === 'LOGIN_BRUTE_FORCE_BLOCKED' || code === 'AUTH_OTP_RATE_LIMITED') {
     return 429;

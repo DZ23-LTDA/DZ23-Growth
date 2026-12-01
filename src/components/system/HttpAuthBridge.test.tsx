@@ -49,6 +49,7 @@ function renderBridge(authPatch: Partial<AuthContextValue> = {}) {
     signIn: vi.fn(),
     signInWithPasskey: vi.fn(),
     signInWithGoogleCredential: vi.fn(),
+    signInWithTotp: vi.fn(),
     signUp: vi.fn(),
     signOut: vi.fn(),
     refreshSession: vi.fn(async () => null),

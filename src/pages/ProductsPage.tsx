@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Camera, Download, Loader2, Package, Pencil, Plus, QrCode, Search, Tags, Trash2, Upload, Wrench } from "lucide-react";
+import { Camera, Download, Eye, Loader2, Package, Pencil, Plus, QrCode, Search, Tags, Trash2, Upload, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,20 +15,28 @@ import { useCreateProduct, useProducts, useDeleteProduct } from "@/services/hook
 import { downloadCsv, parseCsvFile } from "@/lib/csv";
 import { useLowStock } from "@/services/hooks/useInventory";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import type { Product } from "@/types/sofia";
 import { extractNfeAccessKey, fiscalService } from "@/services/fiscal.service";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { effectiveProductPrice, hasActivePromotion } from "@/lib/product-pricing";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { RecordHistory } from "@/components/ds/RecordHistory";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { SidePanel } from "@/components/ds/SidePanel";
+import { useAccess } from "@/features/access/useAccess";
 
 const EMPTY_PRODUCTS: Product[] = [];
 
 const formatPrice = (v: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
 
-export function ProductMobileList({ products, onEdit, onDelete }: {
+export function ProductMobileList({ products, onEdit, onDelete, onView }: {
   products: Product[];
   onEdit: (product: Product) => void;
   onDelete: (product: Product) => void;
+  /** F1-B7: abre o painel de detalhe (com o histórico do registro). */
+  onView?: (product: Product) => void;
 }) {
   return (
     <div className="space-y-3 md:hidden" data-testid="products-mobile-list">
@@ -47,7 +55,8 @@ export function ProductMobileList({ products, onEdit, onDelete }: {
             <div><dt className="text-muted-foreground">Preço</dt><dd className="font-medium">{hasActivePromotion(product) ? <><span className="mr-1 text-xs text-muted-foreground line-through">{formatPrice(product.price)}</span>{formatPrice(effectiveProductPrice(product))}</> : formatPrice(product.price)}</dd></div>
             <div><dt className="text-muted-foreground">{(product.catalogType ?? "product") === "service" ? "Tipo" : "Estoque"}</dt><dd className="font-medium">{(product.catalogType ?? "product") === "service" ? "Serviço" : product.stock}</dd></div>
           </dl>
-          <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className={`mt-4 grid gap-2 ${onView ? "grid-cols-3" : "grid-cols-2"}`}>
+            {onView ? <Button size="sm" variant="outline" onClick={() => onView(product)}><Eye className="mr-1 h-4 w-4" />Ver</Button> : null}
             <Button size="sm" variant="outline" onClick={() => onEdit(product)}><Pencil className="mr-1 h-4 w-4" />Editar</Button>
             <Button size="sm" variant="outline" onClick={() => onDelete(product)}><Trash2 className="mr-1 h-4 w-4" />Excluir</Button>
           </div>
@@ -78,6 +87,9 @@ export function ProductsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Product | null>(null);
+  const [viewing, setViewing] = useState<Product | null>(null);
+  const { can } = useAccess();
+  const canCreate = can("products", "create");
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [invoiceAccessKey, setInvoiceAccessKey] = useState("");
   const [readingQr, setReadingQr] = useState(false);
@@ -160,15 +172,33 @@ export function ProductsPage() {
     setFormOpen(true);
   };
 
+  /** `?novo=1&tipo=servico` (menu "Novo serviço", F1-G3) abre o formulário já na aba de serviços. */
+  const openNewFromUrl = (variant: string | null) => {
+    if (variant === "servico") setCatalogTab("service");
+    else if (variant === "produto") setCatalogTab("product");
+    openNewItem();
+  };
+
+  // F1-G2: a paleta abre o item achado (`?registro=`) ou o formulário de novo item (`?novo=1`).
+  useRecordFromUrl({
+    records: products,
+    ready: !productsQuery.isLoading,
+    onOpen: (product) => {
+      setCatalogTab(product.catalogType === "service" ? "service" : "product");
+      setEditing(product);
+      setFormOpen(true);
+    },
+    onCreate: openNewFromUrl,
+    createResource: "products",
+  });
+
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Catálogo</h1>
-          <p className="text-sm text-muted-foreground">Produtos, serviços, categorias e variações em um só lugar.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <input ref={importRef} type="file" accept=".csv,text/csv" className="hidden" onChange={async (event) => {
+      <PageHeader
+        title="Catálogo"
+        description="Produtos, serviços, categorias e variações em um só lugar."
+        actions={<>
+          {canCreate ? <><input ref={importRef} type="file" accept=".csv,text/csv" className="hidden" onChange={async (event) => {
             const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
             try {
               const rows = await parseCsvFile(file); let imported = 0; const failures: number[] = [];
@@ -183,36 +213,39 @@ export function ProductsPage() {
             } catch { toast.error("CSV inválido", { description: "Use até 5.000 linhas e 5 MB, com cabeçalhos nome e sku." }); }
           }} />
           <Button variant="outline" onClick={() => importRef.current?.click()} disabled={createProduct.isPending}><Upload className="mr-2 h-4 w-4" /> Importar CSV</Button>
-          <Button variant="outline" onClick={() => setInvoiceDialogOpen(true)}><QrCode className="mr-2 h-4 w-4" /> Importar nota fiscal</Button>
+          <Button variant="outline" onClick={() => setInvoiceDialogOpen(true)}><QrCode className="mr-2 h-4 w-4" /> Importar nota fiscal</Button></> : null}
           <Button variant="outline" disabled={!products.length} onClick={() => downloadCsv("produtos.csv", products.map(({ id: _id, ...product }) => product))}><Download className="mr-2 h-4 w-4" /> Exportar CSV</Button>
-          <Button onClick={openNewItem} className="gap-2"><Plus className="h-4 w-4" /> Novo {catalogTab === "service" ? "serviço" : "produto"}</Button>
-        </div>
-      </header>
+          {canCreate ? <Button onClick={openNewItem} className="gap-2"><Plus className="h-4 w-4" /> Novo {catalogTab === "service" ? "serviço" : "produto"}</Button> : null}
+        </>}
+      />
 
-      <Tabs value={catalogTab} onValueChange={(value) => { setCatalogTab(value as typeof catalogTab); setCategory("all"); setStatus("all"); }} className="overflow-x-auto">
+      {/* F1-I2: as abas controlam o painel do catálogo logo abaixo (aria-controls aponta para ele). */}
+      <Tabs value={catalogTab} onValueChange={(value) => { setCatalogTab(value as typeof catalogTab); setCategory("all"); setStatus("all"); }}>
+        <div className="overflow-x-auto">
         <TabsList className="h-auto min-w-max justify-start rounded-none border-b bg-transparent p-0">
           <TabsTrigger value="product" className="gap-2 rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-primary data-[state=active]:shadow-none"><Package className="h-4 w-4" />Produtos</TabsTrigger>
           <TabsTrigger value="service" className="gap-2 rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-primary data-[state=active]:shadow-none"><Wrench className="h-4 w-4" />Serviços</TabsTrigger>
           <TabsTrigger value="categories" className="gap-2 rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-primary data-[state=active]:shadow-none"><Tags className="h-4 w-4" />Categorias</TabsTrigger>
         </TabsList>
-      </Tabs>
+        </div>
 
+      <TabsContent value={catalogTab} className="mt-6">
+      <ScreenBody
+        query={productsQuery}
+        loadingTitle="Carregando catálogo…"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        empty={{
+          title: "Nenhum produto ou serviço cadastrado",
+          description: "Cadastre o primeiro item, importe uma planilha CSV ou os produtos de uma nota fiscal.",
+          action: canCreate ? { label: "Cadastrar item", onClick: openNewItem } : undefined,
+        }}
+      >
       <div className="sofia-surface p-4">
-        {productsQuery.isLoading ? (
-          <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" /> Carregando catálogo…
-          </div>
-        ) : productsQuery.isError ? (
-          <div role="alert" className="flex flex-col items-center gap-3 py-12 text-center">
-            <p className="font-medium text-destructive">Não foi possível carregar o catálogo.</p>
-            <p className="text-sm text-muted-foreground">Tente novamente antes de cadastrar ou importar itens para evitar duplicidades.</p>
-            <Button variant="outline" onClick={() => void productsQuery.refetch()}>Tentar novamente</Button>
-          </div>
-        ) : catalogTab === "categories" ? (
+        {catalogTab === "categories" ? (
           <div>
             <div className="mb-4 flex items-center justify-between gap-3">
               <div><h2 className="font-medium">Categorias do catálogo</h2><p className="text-sm text-muted-foreground">As categorias são criadas ao cadastrar ou editar um produto ou serviço.</p></div>
-              <Button onClick={() => { setCatalogTab("product"); openNewItem(); }}><Plus className="mr-2 h-4 w-4" />Cadastrar item</Button>
+              {canCreate ? <Button onClick={() => { setCatalogTab("product"); openNewItem(); }}><Plus className="mr-2 h-4 w-4" />Cadastrar item</Button> : null}
             </div>
             {categories.length ? <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{categories.map((item) => {
               const categoryItems = products.filter((product) => product.category === item);
@@ -252,9 +285,9 @@ export function ProductsPage() {
               <Package className="h-6 w-6 text-muted-foreground" />
             </div>
             <p className="font-medium">Nenhum {catalogTab === "service" ? "serviço" : "produto"} encontrado</p>
-            <Button onClick={openNewItem} className="gap-2">
+            {canCreate ? <Button onClick={openNewItem} className="gap-2">
               <Plus className="h-4 w-4" /> Cadastrar {catalogTab === "service" ? "serviço" : "produto"}
-            </Button>
+            </Button> : null}
           </div>
         ) : (
           <>
@@ -287,6 +320,9 @@ export function ProductsPage() {
                     </td>
                     <td className="py-3 text-right">
                       <div className="flex justify-end gap-1">
+ <Button size="icon" variant="ghost" aria-label={`Ver detalhes de ${p.name}`} onClick={() => setViewing(p)} >
+                          <Eye className="h-4 w-4" />
+                        </Button>
  <Button size="icon" variant="ghost" aria-label="Editar" onClick={() => { setEditing(p); setFormOpen(true); }} >
                           <Pencil className="h-4 w-4" />
                         </Button>
@@ -304,10 +340,42 @@ export function ProductsPage() {
             products={filtered}
             onEdit={(product) => { setEditing(product); setFormOpen(true); }}
             onDelete={setConfirmDelete}
+            onView={setViewing}
           />
           </>
         )}</>}
       </div>
+      </ScreenBody>
+      </TabsContent>
+      </Tabs>
+
+      {/* F1-B7 (pendência da D4): detalhe do item com a aba Histórico (trilha de auditoria). */}
+      <SidePanel open={!!viewing} onOpenChange={(o) => !o && setViewing(null)} title={viewing?.name ?? "Item do catálogo"}>
+        {viewing ? (
+          <Tabs defaultValue="dados">
+            <TabsList>
+              <TabsTrigger value="dados">Dados</TabsTrigger>
+              <TabsTrigger value="historico">Histórico</TabsTrigger>
+            </TabsList>
+            <TabsContent value="dados">
+              <dl className="mt-3 space-y-3 text-sm">
+                <DetailRow label="Tipo" value={(viewing.catalogType ?? "product") === "service" ? "Serviço" : "Produto"} />
+                <DetailRow label="SKU" value={viewing.sku} />
+                <DetailRow label="Categoria" value={viewing.category} />
+                <DetailRow label="Preço" value={formatPrice(effectiveProductPrice(viewing))} />
+                {(viewing.catalogType ?? "product") === "product" ? <DetailRow label="Estoque" value={String(viewing.stock)} /> : null}
+                <DetailRow label="Situação" value={viewing.active ? "Ativo" : "Inativo"} />
+              </dl>
+              <Button className="mt-4" size="sm" variant="outline" onClick={() => { setEditing(viewing); setFormOpen(true); setViewing(null); }}>
+                <Pencil className="mr-1 h-4 w-4" /> Editar
+              </Button>
+            </TabsContent>
+            <TabsContent value="historico">
+              <RecordHistory resource="products" recordId={viewing.id} />
+            </TabsContent>
+          </Tabs>
+        ) : null}
+      </SidePanel>
 
       <ProductFormDialog open={formOpen} onOpenChange={setFormOpen} product={editing} products={products} initialCatalogType={catalogTab === "service" ? "service" : "product"} />
 
@@ -381,6 +449,15 @@ export function ProductsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-border pb-2 last:border-0">
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }

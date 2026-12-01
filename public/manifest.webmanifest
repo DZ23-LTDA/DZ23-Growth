@@ -1,19 +1,39 @@
 {
-  "name": "DZ23 — Growth Command Center",
+  "id": "/",
+  "name": "DZ23 — gestão da sua empresa",
   "short_name": "DZ23",
-  "description": "Plataforma premium para CRM, atendimento, IA, automações e gestão financeira.",
-  "start_url": "/",
+  "description": "Sistema de gestão (ERP) para pequenas empresas: vendas, caixa, financeiro, estoque, notas e atendimento em um só lugar.",
+  "start_url": "/dashboard?origem=pwa",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
   "background_color": "#ffffff",
   "theme_color": "#0f172a",
   "lang": "pt-BR",
+  "dir": "ltr",
+  "categories": ["business", "finance", "productivity"],
   "icons": [
-    { "src": "/assets/logo/favicon-16.png", "sizes": "16x16", "type": "image/png" },
-    { "src": "/assets/logo/favicon-32.png", "sizes": "32x32", "type": "image/png" },
-    { "src": "/assets/logo/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
-    { "src": "/assets/logo/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/assets/logo/logo@2x.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/assets/logo/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/logo/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/assets/logo/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Nova venda no caixa",
+      "short_name": "Caixa",
+      "url": "/dashboard/caixa",
+      "icons": [{ "src": "/assets/logo/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Contas a receber",
+      "short_name": "Receber",
+      "url": "/dashboard/financeiro",
+      "icons": [{ "src": "/assets/logo/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Atendimento",
+      "short_name": "Atendimento",
+      "url": "/dashboard/mensagens",
+      "icons": [{ "src": "/assets/logo/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
   ]
 }

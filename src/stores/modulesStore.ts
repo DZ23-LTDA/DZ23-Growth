@@ -82,6 +82,15 @@ export interface ModuleInterest {
   createdAt: string;
 }
 
+/**
+ * Catálogo comercial dos módulos: descrição, dependências e requisitos externos
+ * (provedor fiscal, WhatsApp) mostrados em Configurações e no onboarding.
+ *
+ * F1-A1 (D18, DEC-63): este catálogo **não decide mais visibilidade**. O menu e as rotas
+ * do app de empresa nascem do registro único (`src/app/modules/registry.ts`) e só a
+ * permissão esconde uma tela; módulo "inativo" ou `pricing: "premium"` não escondem nada.
+ * O `route` daqui é só informativo; quem resolve endereço é o registro.
+ */
 export const MODULES: BusinessModule[] = [
   // CORE
   { id: "crm", name: "CRM", description: "Funil de vendas e oportunidades.", longDescription: "Pipeline visual de oportunidades com colunas customizáveis, automações e métricas de conversão.", category: "core", pricing: "included", status: "active", icon: KanbanSquare, route: "/crm", isCore: true, features: ["Kanban de oportunidades", "Histórico por cliente", "Conversão e perdas"] },
@@ -163,7 +172,6 @@ interface State {
   ) => string[];
   deactivateAllOptional: () => void;
   resetModules: () => void;
-  activeRoutes: () => string[];
   missingDependencies: (id: string) => string[];
   activateWithDependencies: (id: string) => void;
   /** Aplica estados salvos sobre os módulos padrão; ids desconhecidos são ignorados. */
@@ -266,9 +274,6 @@ export const useModulesStore = create<State>()(
         }),
 
       resetModules: () => set({ active: initialActive, settings: {} }),
-
-      activeRoutes: () =>
-        MODULES.filter((m) => m.marketplaceVisible !== false && m.route && get().active[m.id]).map((m) => m.route!),
 
       missingDependencies: (id) => {
         const m = MODULES.find((x) => x.id === id);

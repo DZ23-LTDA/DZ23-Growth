@@ -92,4 +92,9 @@ describe("KanbanBoard route actions", () => {
     );
     expect(screen.queryByRole("link", { name: "Abrir conversa WhatsApp" })).not.toBeInTheDocument();
   });
+
+  it("abre o painel da oportunidade pedida pela tela (?registro= da paleta, F1-G2)", () => {
+    render(<KanbanBoard focusDeal={columns[0].deals[0]} />);
+    expect(screen.getByRole("dialog", { name: "Ana Souza" })).toBeInTheDocument();
+  });
 });

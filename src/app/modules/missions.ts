@@ -1,0 +1,116 @@
+import type { MissionId } from "../../../backend/shared/src/onboarding-missions";
+
+/**
+ * Missões de primeiro uso (F1-A5 criou os ids e os conjuntos por ramo; F1-F2 completa com
+ * textos, "por que importa" e o destino de cada missão).
+ *
+ * Ids, conjuntos por ramo e fase de disponibilidade vêm da fonte única compartilhada com o
+ * servidor (`backend/shared/src/onboarding-missions.ts`): quem decide o progresso e quais
+ * missões existem é o servidor (`GET /api/onboarding/missions`); aqui ficam só o texto e o destino.
+ */
+export {
+  COMMON_MISSIONS,
+  MISSION_AVAILABLE_FROM,
+  MISSION_IDS,
+  MISSION_SETS,
+  isMissionId,
+} from "../../../backend/shared/src/onboarding-missions";
+export type {
+  MissionId,
+  MissionStatus,
+  MissionView,
+  MissionsResponse,
+} from "../../../backend/shared/src/onboarding-missions";
+
+export interface MissionCatalogEntry {
+  title: string;
+  /** "Por que importa", em uma frase. */
+  why: string;
+  /** Texto do botão que leva ao formulário ou à tela certa. */
+  actionLabel: string;
+  /** Caminho de um módulo do registro (`MODULE_REGISTRY`) que já funciona nesta fase. */
+  path: string;
+  /** Parâmetros da URL. `novo=1` abre o formulário de novo registro (o mesmo que a G3 usa). */
+  query?: Readonly<Record<string, string>>;
+}
+
+export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> = {
+  empresa: {
+    title: "Complete os dados da empresa",
+    why: "Razão social e cidade aparecem nos seus documentos e o ramo ajusta o sistema ao seu negócio.",
+    actionLabel: "Completar dados",
+    path: "/dashboard/configuracoes",
+    query: { section: "empresa" },
+  },
+  equipe: {
+    title: "Convide alguém da equipe",
+    why: "Cada pessoa entra com o próprio acesso e você vê quem fez o quê.",
+    actionLabel: "Convidar pessoa",
+    path: "/dashboard/configuracoes",
+    query: { section: "equipe" },
+  },
+  primeiro_cliente: {
+    title: "Cadastre seu primeiro cliente",
+    why: "Com o cliente cadastrado você vende, cobra e conversa com ele sem redigitar dados.",
+    actionLabel: "Cadastrar cliente",
+    path: "/dashboard/contatos",
+    query: { novo: "1" },
+  },
+  primeiro_produto: {
+    title: "Cadastre seu primeiro produto",
+    why: "O produto cadastrado entra nas vendas, no caixa e no controle de estoque.",
+    actionLabel: "Cadastrar produto",
+    path: "/dashboard/produtos",
+    query: { novo: "1" },
+  },
+  primeiro_servico: {
+    title: "Cadastre seu primeiro serviço",
+    why: "Com o serviço e o preço cadastrados você monta orçamentos e vendas em poucos cliques.",
+    actionLabel: "Cadastrar serviço",
+    path: "/dashboard/produtos",
+    query: { novo: "1", tipo: "servico" },
+  },
+  primeira_venda_caixa: {
+    title: "Faça sua primeira venda no caixa",
+    why: "Vender pelo caixa registra o dinheiro do dia e baixa o estoque sozinho.",
+    actionLabel: "Abrir o caixa",
+    path: "/dashboard/caixa",
+  },
+  primeiro_compromisso: {
+    title: "Marque seu primeiro compromisso",
+    why: "A agenda organiza seus atendimentos e lembra você do que vem a seguir.",
+    actionLabel: "Marcar compromisso",
+    path: "/dashboard/agenda",
+    query: { novo: "1" },
+  },
+  primeira_compra: {
+    title: "Registre sua primeira compra",
+    why: "Registrar as compras mostra quanto custa produzir e o que você deve aos fornecedores.",
+    actionLabel: "Registrar compra",
+    path: "/dashboard/compras",
+    query: { novo: "1" },
+  },
+  whatsapp: {
+    title: "Conecte o WhatsApp da empresa",
+    why: "As conversas com clientes chegam ao Atendimento e ficam guardadas com a empresa.",
+    actionLabel: "Conectar WhatsApp",
+    path: "/dashboard/configuracoes",
+    query: { section: "whatsapp" },
+  },
+};
+
+/**
+ * F1-FIX7 item 8: entrada do catálogo só para id conhecido (próprio do objeto, nunca `__proto__`,
+ * `constructor` etc.). O servidor pode mandar uma missão que esta versão do app não conhece.
+ */
+export function missionCatalogEntry(id: string): MissionCatalogEntry | null {
+  return Object.hasOwn(MISSION_CATALOG, id) ? MISSION_CATALOG[id as MissionId] : null;
+}
+
+/** Endereço que o botão da missão abre (id desconhecido: o Início). */
+export function missionHref(id: MissionId): string {
+  const entry = missionCatalogEntry(id);
+  if (!entry) return "/dashboard";
+  const query = entry.query ? new URLSearchParams(entry.query).toString() : "";
+  return query ? `${entry.path}?${query}` : entry.path;
+}

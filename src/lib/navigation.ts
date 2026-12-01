@@ -6,15 +6,23 @@ import {
   type NavItem,
 } from "@/config/navigation";
 import type { ApiMode } from "@/config/runtime";
-import type { Permission, User } from "@/types/auth";
+import type { AccessAction, AccessResource } from "@/features/access/useAccess";
+import { canOpenModule } from "@/app/modules/types";
+import type { User } from "@/types/auth";
 import type { PlanTier } from "@/types/tenant";
 
 export interface NavigationContext {
   user: User | null;
-  /** Mapa de moduleId -> ativo. Ex.: `{ pos: true, fiscal: false }`. */
-  activeModules: Record<string, boolean>;
-  /** Permissões adicionais opcionais (sobrescreve as do papel). */
-  permissionsOverride?: Permission[];
+  /**
+   * @deprecated Ignorado desde a F1-A1: módulo "instalado" não esconde item do menu
+   * (D18, DEC-63). Fica opcional só até o shell novo (B4) parar de enviá-lo.
+   */
+  activeModules?: Record<string, boolean>;
+  /**
+   * F1-C5: pergunta ao acesso efetivo do servidor (`useAccess().can`). Sem ela, nenhuma tela que
+   * exige permissão aparece (falha fechada); só a de todo membro (o Início).
+   */
+  can?: (resource: AccessResource, action?: AccessAction) => boolean;
   /** Plano contratado pelo tenant (informativo). */
   plan?: PlanTier;
   /** Flags globais — se a flag estiver false, o item é escondido. */
@@ -43,7 +51,8 @@ export function isItemVisible(item: NavItem, ctx: NavigationContext): boolean {
   }
 
   const role = ctx.user.role;
-  // isPlatformAdmin não deve burlar a "Ver como (DEV)": só super_admin enxerga tudo.
+  // Só a área da plataforma é do super_admin. Dentro da empresa, nem ele passa por cima do acesso
+  // que o servidor calculou (o servidor negaria do mesmo jeito).
   const isSuper = role === "super_admin";
   const isAdmin = isSuper || role === "admin";
 
@@ -54,16 +63,9 @@ export function isItemVisible(item: NavItem, ctx: NavigationContext): boolean {
     if (!item.requiredRoles.includes(role)) return false;
   }
 
-  if (item.requiredModule && !ctx.activeModules[item.requiredModule]) {
-    // A função de plataforma ignora limites de licença, mas não a decisão da
-    // empresa de instalar um módulo. O mesmo contrato é aplicado pelo
-    // ModuleGuard e pelo backend; esconder o atalho evita rotas sem saída.
-    return false;
-  }
-
-  if (item.requiredPermission) {
-    const perms = ctx.permissionsOverride ?? ctx.user.permissions ?? [];
-    if (!perms.includes(item.requiredPermission) && !isSuper) return false;
+  if (item.access && !item.access.everyMember) {
+    const can = ctx.can;
+    if (!can || !canOpenModule({ access: item.access }, (resource, action) => can(resource, action))) return false;
   }
 
   if (item.planRequired) {

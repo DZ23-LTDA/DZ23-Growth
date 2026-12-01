@@ -10,7 +10,7 @@ describe("React Router v8 production contract", () => {
       readFileSync(resolve(root, "package.json"), "utf8"),
     ) as { dependencies?: Record<string, string> };
 
-    expect(packageJson.dependencies?.["react-router"]).toBe("^8.4.0");
+    expect(packageJson.dependencies?.["react-router"]).toBe("^8.5.3");
     expect(packageJson.dependencies?.["react-router-dom"]).toBeUndefined();
   });
 

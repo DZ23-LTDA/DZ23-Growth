@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SignJWT } from 'jose';
@@ -237,9 +237,10 @@ describe('item 1: caminho nativo antigo (SofiaNativePipelineService)', () => {
     const root = join(__dirname, '..', 'api', 'src');
     const offenders: string[] = [];
     const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name);
-        if (statSync(path).isDirectory()) { walk(path); continue; }
+      // withFileTypes: o tipo vem da própria listagem, sem stat-then-read (CodeQL js/file-system-race).
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) { walk(path); continue; }
         if (!path.endsWith('.ts') || path.endsWith('meta-whatsapp.pipeline.ts')) continue;
         if (/new\s+(SofiaNativePipelineService|MetaWhatsAppInboundPipeline)\b/u.test(readFileSync(path, 'utf8'))) offenders.push(path);
       }

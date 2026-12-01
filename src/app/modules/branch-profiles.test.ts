@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+import { BUSINESS_BRANCHES } from "../../../backend/shared/src/business-branch";
+import { MODULE_REGISTRY, menuEntries } from "./registry";
+import type { ModuleEntry } from "./types";
+import {
+  BRANCH_PROFILES,
+  HOME_CARD_IDS,
+  MAX_HIGHLIGHTED,
+  TERM_KEYS,
+  orderMenuEntries,
+  resolveBranchProfile,
+  type BranchProfileKey,
+} from "./branch-profiles";
+import { NEW_RECORD_IDS } from "./shortcuts";
+import { MISSION_IDS } from "./missions";
+
+const ALL_KEYS: readonly BranchProfileKey[] = [...BUSINESS_BRANCHES, "nao_definido"];
+
+/** Conjuntos de missões da tarefa F2, escritos à mão para o teste não copiar o código. */
+const COMUM = ["empresa", "equipe", "primeiro_cliente", "whatsapp"];
+const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
+  comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa"],
+  servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso"],
+  industria: [...COMUM, "primeiro_produto", "primeira_compra"],
+  misto: [...COMUM, "primeiro_produto", "primeiro_servico", "primeira_venda_caixa"],
+  // Sem ramo confirmado só sobram as missões comuns (a missão "empresa" pede o ramo).
+  nao_definido: [...COMUM],
+};
+
+/** Começo do menu combinado para cada ramo (plano F1, tarefa A5). */
+const MENU_START: Record<BusinessBranchOnly, string[]> = {
+  comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "financeiro", "notas"],
+  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "contratos", "financeiro", "notas"],
+  industria: ["inicio", "produtos", "estoque", "compras", "vendas", "financeiro", "notas"],
+  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "financeiro", "notas"],
+};
+type BusinessBranchOnly = (typeof BUSINESS_BRANCHES)[number];
+
+const menuIds = () => menuEntries().map((entry) => entry.id);
+
+describe("perfil do ramo (DEC-63: o ramo nunca esconde item do menu)", () => {
+  it("tem um perfil para cada ramo e para 'nao_definido'", () => {
+    expect(Object.keys(BRANCH_PROFILES).sort()).toEqual([...ALL_KEYS].sort());
+    for (const key of ALL_KEYS) expect(BRANCH_PROFILES[key].branch).toBe(key);
+  });
+
+  it.each(ALL_KEYS)("ramo %s: menuOrder tem exatamente os itens do menu, sem faltar nem repetir", (key) => {
+    const { menuOrder } = BRANCH_PROFILES[key];
+    expect(new Set(menuOrder)).toEqual(new Set(menuIds()));
+    expect(menuOrder).toHaveLength(menuIds().length);
+  });
+
+  it.each(Object.keys(MENU_START) as BusinessBranchOnly[])("ramo %s: o menu começa pela ordem combinada", (branch) => {
+    const start = MENU_START[branch];
+    expect(BRANCH_PROFILES[branch].menuOrder.slice(0, start.length)).toEqual(start);
+  });
+
+  it("sem ramo definido, o menu segue a ordem do registro", () => {
+    expect(BRANCH_PROFILES.nao_definido.menuOrder).toEqual(menuIds());
+  });
+
+  it.each(ALL_KEYS)("ramo %s: no máximo 4 destaques, todos itens do menu", (key) => {
+    const { highlighted } = BRANCH_PROFILES[key];
+    expect(MAX_HIGHLIGHTED).toBe(4);
+    expect(highlighted.length).toBeLessThanOrEqual(MAX_HIGHLIGHTED);
+    expect(new Set(highlighted).size).toBe(highlighted.length);
+    for (const id of highlighted) expect(menuIds()).toContain(id);
+  });
+
+  it.each(ALL_KEYS)("ramo %s: newRecordOrder usa só ids de NEW_RECORD_IDS e não deixa nenhum de fora", (key) => {
+    const { newRecordOrder } = BRANCH_PROFILES[key];
+    for (const id of newRecordOrder) expect(NEW_RECORD_IDS).toContain(id);
+    expect(new Set(newRecordOrder)).toEqual(new Set(NEW_RECORD_IDS));
+    expect(newRecordOrder).toHaveLength(NEW_RECORD_IDS.length);
+  });
+
+  it("NEW_RECORD_IDS tem os 15 tipos de G3", () => {
+    expect([...NEW_RECORD_IDS].sort()).toEqual(
+      [
+        "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade",
+        "receita", "despesa", "compra", "contrato", "venda", "orcamento", "transferencia", "nota",
+      ].sort(),
+    );
+  });
+
+  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F2", (key) => {
+    const { missionSet } = BRANCH_PROFILES[key];
+    expect(new Set(missionSet)).toEqual(new Set(F2_MISSION_SETS[key]));
+    expect(missionSet).toHaveLength(F2_MISSION_SETS[key].length);
+    for (const id of missionSet) expect(MISSION_IDS).toContain(id);
+  });
+
+  it("missões de comércio e de serviços diferem", () => {
+    expect(new Set(BRANCH_PROFILES.comercio.missionSet)).not.toEqual(new Set(BRANCH_PROFILES.servicos.missionSet));
+  });
+
+  it.each(ALL_KEYS)("ramo %s: cartões do Início válidos e sem repetição", (key) => {
+    const { homeCards } = BRANCH_PROFILES[key];
+    expect(homeCards.length).toBeGreaterThan(0);
+    expect(new Set(homeCards).size).toBe(homeCards.length);
+    for (const id of homeCards) expect(HOME_CARD_IDS).toContain(id);
+  });
+
+  it("serviços põe a agenda antes do caixa no Início (F4)", () => {
+    const cards = BRANCH_PROFILES.servicos.homeCards;
+    expect(cards.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
+    expect(cards.indexOf("agenda_hoje")).toBeLessThan(cards.indexOf("caixa_hoje"));
+  });
+
+  it.each(ALL_KEYS)("ramo %s: todo termo tem texto e há modelos sugeridos", (key) => {
+    const { terms, templates } = BRANCH_PROFILES[key];
+    expect(Object.keys(terms).sort()).toEqual([...TERM_KEYS].sort());
+    for (const value of Object.values(terms)) expect(value.trim()).not.toBe("");
+    expect(templates.length).toBeGreaterThan(0);
+  });
+
+  it("os termos mudam com o ramo: comércio fala em Produto, serviços em Serviço", () => {
+    expect(BRANCH_PROFILES.comercio.terms.item).toBe("Produto");
+    expect(BRANCH_PROFILES.servicos.terms.item).toBe("Serviço");
+    expect(BRANCH_PROFILES.comercio.terms.cliente).toBe("Cliente");
+  });
+
+  it("resolveBranchProfile cai em 'nao_definido' com valor ausente ou desconhecido", () => {
+    expect(resolveBranchProfile(undefined)).toBe(BRANCH_PROFILES.nao_definido);
+    expect(resolveBranchProfile(null)).toBe(BRANCH_PROFILES.nao_definido);
+    expect(resolveBranchProfile("padaria")).toBe(BRANCH_PROFILES.nao_definido);
+    expect(resolveBranchProfile("servicos")).toBe(BRANCH_PROFILES.servicos);
+  });
+});
+
+describe("orderMenuEntries (aplicar o ramo ao menu nunca tira item)", () => {
+  it.each(ALL_KEYS)("ramo %s: devolve os mesmos itens do menu, na ordem do perfil", (key) => {
+    const profile = BRANCH_PROFILES[key];
+    const ordered = orderMenuEntries(menuEntries(), profile);
+    expect(ordered.map((item) => item.entry.id)).toEqual(profile.menuOrder);
+    expect(new Set(ordered.map((item) => item.entry))).toEqual(new Set(menuEntries()));
+  });
+
+  it("marca como destaque só os itens do perfil", () => {
+    const profile = BRANCH_PROFILES.servicos;
+    const ordered = orderMenuEntries(menuEntries(), profile);
+    const marcados = ordered.filter((item) => item.highlighted).map((item) => item.entry.id);
+    expect(new Set(marcados)).toEqual(new Set(profile.highlighted));
+  });
+
+  it("item fora do perfil continua no menu, no fim, na ordem do registro", () => {
+    const novo: ModuleEntry = { ...MODULE_REGISTRY[0], id: "modulo_novo" as ModuleEntry["id"], path: "/dashboard/novo" };
+    const entries = [...menuEntries(), novo];
+    const ordered = orderMenuEntries(entries, BRANCH_PROFILES.comercio);
+    expect(ordered).toHaveLength(entries.length);
+    expect(ordered.at(-1)?.entry.id).toBe("modulo_novo");
+  });
+
+  it("perfil com id que não está no menu não cria item fantasma", () => {
+    const semFinanceiro = menuEntries().filter((entry) => entry.id !== "financeiro");
+    const ordered = orderMenuEntries(semFinanceiro, BRANCH_PROFILES.comercio);
+    expect(ordered.map((item) => item.entry.id)).not.toContain("financeiro");
+    expect(ordered).toHaveLength(semFinanceiro.length);
+  });
+});

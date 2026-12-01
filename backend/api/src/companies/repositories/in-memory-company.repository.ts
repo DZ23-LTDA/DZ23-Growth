@@ -17,7 +17,8 @@ export class InMemoryCompanyRepository implements CompanyRepository {
   private readonly companies: Company[];
 
   constructor(data: InMemoryCompanyRepositoryData = {}) {
-    this.companies = data.companies ?? [];
+    // Cópia: o repositório altera a lista; os dados de exemplo de quem o criou não mudam junto.
+    this.companies = [...(data.companies ?? [])];
   }
 
   async getCompanyById(tenantContext: TenantContext, input: CompanyLookupById): Promise<Company | undefined> {
@@ -87,6 +88,7 @@ export class InMemoryCompanyRepository implements CompanyRepository {
       ...current,
       ...(input.name ? { name: input.name } : {}),
       ...(input.slug ? { slug: input.slug } : {}),
+      ...(input.type ? { type: input.type } : {}),
       updatedAt: new Date().toISOString(),
     };
     this.companies[index] = next;

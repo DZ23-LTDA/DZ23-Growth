@@ -9,11 +9,20 @@ import { WorkspaceProvider } from "@/providers/WorkspaceProvider";
 import { SubscriptionProvider } from "@/features/billing/SubscriptionProvider";
 import { queryClient } from "@/lib/query-client";
 
-export function AppProviders({ children }: { children: ReactNode }) {
+export interface AppProvidersProps {
+  children: ReactNode;
+  /**
+   * F1-E2: o `TenantProvider` fica fora do router; na troca de empresa ele usa esta função para
+   * ir ao Início (a raiz passa `router.navigate`).
+   */
+  navigateAfterCompanySwitch?: (path: string) => unknown;
+}
+
+export function AppProviders({ children, navigateAfterCompanySwitch }: AppProvidersProps) {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <TenantProvider>
+        <TenantProvider navigateAfterSwitch={navigateAfterCompanySwitch}>
           <SubscriptionProvider>
             <WorkspaceProvider>
               <ThemeApplier />

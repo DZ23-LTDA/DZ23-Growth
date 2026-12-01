@@ -24,10 +24,8 @@ describe("SettingsPage notification navigation", () => {
   });
 
   it("keeps the integrator contract available without duplicating it in the sidebar", () => {
-    const integrations = NAVIGATION.find((item) => item.id === "integrations");
-    expect(integrations).toMatchObject({
-      path: "/dashboard/configuracoes/integracoes",
-      showInSidebar: false,
-    });
+    // F1-A1: o menu vem do registro único e o Integrador vive dentro de Configurações.
+    expect(APP_ROUTES.integrations).toBe("/dashboard/configuracoes/integracoes");
+    expect(NAVIGATION.some((item) => item.path === APP_ROUTES.integrations)).toBe(false);
   });
 });

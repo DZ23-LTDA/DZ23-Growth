@@ -8,6 +8,7 @@ export type TeamRole =
   | "Administrador"
   | "Gerente"
   | "Atendente"
+  | "Vendedor"
   | "Financeiro"
   | "Advogado"
   | "Contador"

@@ -166,7 +166,12 @@ function Column({
 }
 
 
-export function KanbanBoard() {
+interface KanbanBoardProps {
+  /** Oportunidade que a tela pediu para abrir (achada na paleta, F1-G2). */
+  focusDeal?: PipelineDeal | null;
+}
+
+export function KanbanBoard({ focusDeal = null }: KanbanBoardProps = {}) {
   const { data: columns = [], isLoading } = useDeals();
   const moveDealM = useMoveDeal();
   const updateDealM = useUpdateDeal();
@@ -186,6 +191,13 @@ export function KanbanBoard() {
   const [search, setSearch] = useState("");
   const [priority, setPriority] = useState<"all" | DealPriority>("all");
   const [owner, setOwner] = useState("all");
+  // Pedido novo da tela abre o painel uma vez (ajuste na renderização, sem efeito).
+  const [openedFocus, setOpenedFocus] = useState<PipelineDeal | null>(null);
+  if (focusDeal && focusDeal !== openedFocus) {
+    setOpenedFocus(focusDeal);
+    setActive(focusDeal);
+    setSheetOpen(true);
+  }
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor),

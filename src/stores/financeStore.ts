@@ -28,6 +28,8 @@ export interface Invoice {
   dealId?: string;
   category?: string;
   costCenter?: string;
+  /** F1-C3: id do centro de custo no catálogo; o servidor aplica o escopo do perfil por ele. */
+  costCenterId?: string;
   paidAt?: string;
   origin?: InvoiceOrigin;
   notes?: string;

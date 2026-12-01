@@ -10,7 +10,9 @@ import { useContractsHooks, useFinanceHooks } from "@/services/hooks";
 import { useEntityCrud } from "@/services/hooks/useEntityCrud";
 import type { Contract, ContractStatus } from "@/types/entities";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { ContractDetailsDrawer } from "@/components/contracts/ContractDetailsDrawer";
+import { useAccess } from "@/features/access/useAccess";
 
 const STATUSES: ContractStatus[] = ["Rascunho", "Enviado", "Assinado", "Recusado", "Cancelado", "Vencido"];
 const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
@@ -28,7 +30,11 @@ const fields: FieldDef[] = [
 export function ContractsPage() {
   usePageTitle("Contratos");
   const navigate = useNavigate();
-  const { items, create, update, remove } = useEntityCrud<Contract>(useContractsHooks);
+  const { items, isLoading, create, update, remove } = useEntityCrud<Contract>(useContractsHooks);
+  // F1-B7: a mesma consulta da lista (mesma chave, sem pedido a mais) decide o estado do corpo.
+  const listQuery = useContractsHooks.useList();
+  const { can } = useAccess();
+  const canCreate = can("contracts", "create");
   const addInvoiceMut = useFinanceHooks.useCreate();
   const addInvoice = (data: Record<string, unknown>) => addInvoiceMut.mutate(data);
 
@@ -37,6 +43,15 @@ export function ContractsPage() {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Contract | null>(null);
   const [detail, setDetail] = useState<Contract | null>(null);
+
+  // F1-G3: a paleta abre os detalhes do contrato achado (`?registro=`); o menu "Novo" pede o formulário (`?novo=1`).
+  useRecordFromUrl({
+    records: items,
+    ready: !isLoading,
+    onOpen: setDetail,
+    onCreate: () => { setEditing(null); setOpen(true); },
+    createResource: "contracts",
+  });
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -63,16 +78,20 @@ export function ContractsPage() {
 
   return (
     <>
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          Gere contratos a partir da biblioteca oficial com variáveis e pré-visualização.
-        </p>
-        <Button variant="outline" size="sm" onClick={() => navigate("/contratos/modelos")}>
-          <LibraryBig className="mr-1.5 h-3.5 w-3.5" /> Biblioteca de modelos
-        </Button>
-      </div>
       <CrudTable<Contract>
         title="Contratos"
+        query={listQuery}
+        canCreate={canCreate}
+        headerExtra={
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Gere contratos a partir da biblioteca oficial com variáveis e pré-visualização.
+            </p>
+            <Button variant="outline" size="sm" onClick={() => navigate("/contratos/modelos")}>
+              <LibraryBig className="mr-1.5 h-3.5 w-3.5" /> Biblioteca de modelos
+            </Button>
+          </div>
+        }
         description="Modelos, geração e acompanhamento de assinatura."
         items={filtered}
         search={search}
@@ -110,6 +129,7 @@ export function ContractsPage() {
       />
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `contratos:editar:${editing.id}` : "contratos:novo"}
         title={editing ? "Editar contrato" : "Novo contrato"}
         fields={fields}
         initial={editing ?? { status: "Rascunho", value: 0 }}

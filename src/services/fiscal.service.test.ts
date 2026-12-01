@@ -201,7 +201,7 @@ describe("fiscalService", () => {
       company: {
         tenantId: "tenant_1",
         companyId: "company_1",
-        cnpj: "12.345.678/0001-90",
+        cnpj: "12.345.678/0001-95",
       },
       sale: {
         id: "sale_1",
@@ -241,7 +241,7 @@ describe("fiscalService", () => {
       company: {
         tenantId: "tenant_1",
         companyId: "company_1",
-        cnpj: "12.345.678/0001-90",
+        cnpj: "12.345.678/0001-95",
       },
       sale: {
         id: "sale_1",
@@ -269,7 +269,7 @@ describe("fiscalService", () => {
     expect(result).toMatchObject({
       ok: true,
       payload: {
-        cnpj_emitente: "12345678000190",
+        cnpj_emitente: "12345678000195",
         valor_total: 20,
         items: [{ codigo_ncm: "12345678", cfop: "5102" }],
         formas_pagamento: [{ forma_pagamento: "17", valor_pagamento: 20 }],
@@ -280,7 +280,7 @@ describe("fiscalService", () => {
   it("requires and maps the full recipient address for NF-e", () => {
     const result = buildFocusSalePayload({
       type: "nfe",
-      company: { tenantId: "tenant_1", companyId: "company_1", cnpj: "12.345.678/0001-90" },
+      company: { tenantId: "tenant_1", companyId: "company_1", cnpj: "12.345.678/0001-95" },
       sale: {
         id: "sale_nfe", registerId: "register_1",
         items: [{ productId: "product_1", name: "Produto", unitPrice: 10, quantity: 1 }],
@@ -324,21 +324,21 @@ describe("fiscalService", () => {
   it("builds the official Focus NFS-e prestador, tomador and servico contract", () => {
     const result = buildFocusServicePayload({
       issuedAt: "2026-07-26T08:00:00-03:00", simpleNational: true, specialTaxRegime: "6",
-      provider: { cnpj: "12.345.678/0001-90", municipalRegistration: "12345", municipalityCode: "3550308" },
-      customer: { name: "Cliente Ltda", document: "11.111.111/0001-11", email: "FISCAL@EXAMPLE.COM", street: "Rua Um", number: "10", district: "Centro", city: "São Paulo", municipalityCode: "3550308", state: "sp", postalCode: "01001-000" },
+      provider: { cnpj: "12.345.678/0001-95", municipalRegistration: "12345", municipalityCode: "3550308" },
+      customer: { name: "Cliente Ltda", document: "11.222.333/0001-81", email: "FISCAL@EXAMPLE.COM", street: "Rua Um", number: "10", district: "Centro", city: "São Paulo", municipalityCode: "3550308", state: "sp", postalCode: "01001-000" },
       service: { description: "Consultoria mensal", amount: 150.129, taxRate: 3, serviceListItem: "17.01", municipalTaxCode: "170100", cnae: "6204000", issWithheld: false },
     });
     expect(result).toMatchObject({ ok: true, payload: {
       natureza_operacao: "1", optante_simples_nacional: true, regime_especial_tributacao: "6",
-      prestador: { cnpj: "12345678000190", inscricao_municipal: "12345", codigo_municipio: 3550308 },
-      tomador: { cnpj: "11111111000111", razao_social: "Cliente Ltda", email: "fiscal@example.com", endereco: { codigo_municipio: 3550308, uf: "SP", cep: "01001000" } },
+      prestador: { cnpj: "12345678000195", inscricao_municipal: "12345", codigo_municipio: 3550308 },
+      tomador: { cnpj: "11222333000181", razao_social: "Cliente Ltda", email: "fiscal@example.com", endereco: { codigo_municipio: 3550308, uf: "SP", cep: "01001000" } },
       servico: { discriminacao: "Consultoria mensal", valor_servicos: 150.13, aliquota: 3, item_lista_servico: "17.01", codigo_tributario_municipio: "170100", codigo_cnae: "6204000", iss_retido: false },
     } });
   });
 
   it("builds a guided CT-e payload with route, cargo and NF-e keys", () => {
     const result = buildFocusTransportPayload({
-      type: "cte", reference: "CTE1", company: { cnpj: "12.345.678/0001-90", name: "Transportadora" },
+      type: "cte", reference: "CTE1", company: { cnpj: "12.345.678/0001-95", name: "Transportadora" },
       issuer: { stateRegistration: "123", municipalityCode: "3550308", city: "São Paulo", state: "SP" },
       route: { originCode: "3550308", originCity: "São Paulo", originState: "SP", destinationCode: "3304557", destinationCity: "Rio de Janeiro", destinationState: "RJ" },
       cargo: { description: "Mercadorias", value: 1000, weightKg: 42.5, documentKeys: ["1".repeat(44)] },
@@ -349,7 +349,7 @@ describe("fiscalService", () => {
 
   it("fails closed when a guided MDF-e lacks a valid vehicle or document key", () => {
     const result = buildFocusTransportPayload({
-      type: "mdfe", reference: "MDF1", company: { cnpj: "12.345.678/0001-90", name: "Transportadora" },
+      type: "mdfe", reference: "MDF1", company: { cnpj: "12.345.678/0001-95", name: "Transportadora" },
       issuer: { stateRegistration: "123", municipalityCode: "3550308", city: "São Paulo", state: "SP" },
       route: { originCode: "3550308", originCity: "São Paulo", originState: "SP", destinationCode: "3304557", destinationCity: "Rio", destinationState: "RJ" },
       cargo: { description: "Carga", value: 100, weightKg: 10, documentKeys: ["inválida"] },
@@ -357,5 +357,80 @@ describe("fiscalService", () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.issues.map((item) => item.field)).toEqual(expect.arrayContaining(["cargo.documentKeys", "vehicle.plate", "vehicle.renavam", "vehicle.rntrc"]));
+  });
+});
+
+describe("F1-FIX2: CNPJ alfanumérico na emissão pela Focus NFe", () => {
+  const ALFANUMERICO = "12ABC34501DE35";
+  const sale = {
+    id: "sale_alfa", registerId: "register_1",
+    items: [{ productId: "product_1", name: "Produto", unitPrice: 10, quantity: 1 }],
+    discount: 0, subtotal: 10, total: 10,
+    payments: [{ method: "pix" as const, amount: 10 }],
+    createdAt: "2026-07-25T12:00:00.000Z", status: "concluida" as const, synced: true,
+  };
+  const products = [{
+    id: "product_1", name: "Produto", category: "Geral", price: 10, stock: 1, sku: "SKU1", active: true,
+    skillFields: { ncm: "85171300", cfop: "5102", csosn: "102" },
+  }];
+  const customer = (document: string) => ({
+    id: "customer_1", name: "Cliente Fiscal", document, city: "São Paulo/SP",
+    status: "Ativo" as const, tags: [], createdAt: "2026-07-25T12:00:00.000Z",
+    skillFields: { logradouro: "Rua Fiscal", numero: "10", bairro: "Centro", codigoMunicipio: "3550308", uf: "SP", cep: "01001000" },
+  });
+
+  it("NF-e mantém as letras do CNPJ do emitente e do destinatário", () => {
+    const result = buildFocusSalePayload({
+      type: "nfe",
+      company: { tenantId: "tenant_1", companyId: "company_1", cnpj: "12.abc.345/01de-35" },
+      sale, products, customer: customer("12.ABC.345/01DE-35"),
+    });
+    expect(result).toMatchObject({ ok: true, payload: { cnpj_emitente: ALFANUMERICO, cnpj_destinatario: ALFANUMERICO } });
+    if (result.ok) expect(result.payload).not.toHaveProperty("cpf_destinatario");
+  });
+
+  it("NF-e com destinatário pessoa física continua mandando o CPF só com números", () => {
+    const result = buildFocusSalePayload({
+      type: "nfe",
+      company: { tenantId: "tenant_1", companyId: "company_1", cnpj: ALFANUMERICO },
+      sale, products, customer: customer("123.456.789-01"),
+    });
+    expect(result).toMatchObject({ ok: true, payload: { cnpj_emitente: ALFANUMERICO, cpf_destinatario: "12345678901" } });
+  });
+
+  it("NF-e recusa CNPJ do emitente ou do destinatário com dígito verificador errado", () => {
+    const emitente = buildFocusSalePayload({
+      type: "nfe", company: { tenantId: "tenant_1", companyId: "company_1", cnpj: "12ABC34501DE36" },
+      sale, products, customer: customer("123.456.789-01"),
+    });
+    expect(emitente.ok).toBe(false);
+    if (!emitente.ok) expect(emitente.issues.map((issue) => issue.field)).toContain("company.cnpj");
+    const destinatario = buildFocusSalePayload({
+      type: "nfe", company: { tenantId: "tenant_1", companyId: "company_1", cnpj: ALFANUMERICO },
+      sale, products, customer: customer("12.ABC.345/01DE-36"),
+    });
+    expect(destinatario.ok).toBe(false);
+    if (!destinatario.ok) expect(destinatario.issues.map((issue) => issue.field)).toContain("customer.document");
+  });
+
+  it("NFS-e mantém as letras do CNPJ do prestador e do tomador", () => {
+    const result = buildFocusServicePayload({
+      issuedAt: "2026-07-26T08:00:00-03:00", simpleNational: true,
+      provider: { cnpj: "12.ABC.345/01DE-35", municipalRegistration: "12345", municipalityCode: "3550308" },
+      customer: { name: "Cliente Ltda", document: "12.abc.345/01de-35", street: "Rua Um", number: "10", district: "Centro", city: "São Paulo", municipalityCode: "3550308", state: "SP", postalCode: "01001-000" },
+      service: { description: "Consultoria", amount: 100, taxRate: 3, serviceListItem: "17.01", municipalTaxCode: "170100", issWithheld: false },
+    });
+    expect(result).toMatchObject({ ok: true, payload: { prestador: { cnpj: ALFANUMERICO }, tomador: { cnpj: ALFANUMERICO } } });
+  });
+
+  it("CT-e mantém as letras do CNPJ da transportadora (emitente)", () => {
+    const result = buildFocusTransportPayload({
+      type: "cte", reference: "CTE2", company: { cnpj: "12.ABC.345/01DE-35", name: "Transportadora" },
+      issuer: { stateRegistration: "123", municipalityCode: "3550308", city: "São Paulo", state: "SP" },
+      route: { originCode: "3550308", originCity: "São Paulo", originState: "SP", destinationCode: "3304557", destinationCity: "Rio de Janeiro", destinationState: "RJ" },
+      cargo: { description: "Mercadorias", value: 1000, weightKg: 42.5, documentKeys: ["1".repeat(44)] },
+      cte: { cfop: "5353", serviceValue: 180, amountReceivable: 180, icmsCst: "00" },
+    });
+    expect(result).toMatchObject({ ok: true, payload: { cnpj_emitente: ALFANUMERICO } });
   });
 });

@@ -1,3 +1,4 @@
+import { canViewAllOf } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
@@ -84,6 +85,8 @@ export async function handleListSales(
 ): Promise<SuccessResponse<PosSale[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
   await app.workspaceModuleAccess.assertEnabled(scope, 'pos');
+  // F1-FIX3 item 7 (risco 2): sem ver o PDV inteiro, nenhuma venda (falha fechada).
+  if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listSales(scope), request.id);
 }
 
@@ -118,7 +121,7 @@ export async function handleFinalizeSale(
   }
 
   try {
-    await createCommissionForSale(app, scope, sale, actor.id, `sale:${sale.id}`);
+    await createCommissionForSale(request, app, scope, sale, actor.id, `sale:${sale.id}`);
   } catch (error) {
     app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'automatic POS commission failed after sale commit');
   }
@@ -148,6 +151,7 @@ export async function handleListCashMovements(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashMovement[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listCashMovements(scope), request.id);
 }
 

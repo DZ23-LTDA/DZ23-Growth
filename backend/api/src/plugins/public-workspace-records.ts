@@ -4,7 +4,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
 import { createSofiaMemoryEngine } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
 import { successResponse } from '../core/responses.js';
-import { applyRoutePolicy, requireAuthentication, requirePermission } from '../security/index.js';
+import { applyRoutePolicy, matchRequestRoutePolicy, matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { z } from 'zod';
 import {
   assignableCompanyMembershipRoles,
@@ -32,6 +32,8 @@ import {
   handleSaveWorkspaceRecents,
   handleUpdateWorkspaceRecord,
 } from '../routes/workspace-records/index.js';
+
+import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -176,9 +178,10 @@ export function unitScopedRouteOptions(app: FastifyInstance, method: string, pat
   return {
     ...(config ? { config: rateLimitConfig(config) } : {}),
     preHandler: async (request: FastifyRequest) => {
-      const match = app.routePolicyRegistry.match(request.method, request.url);
+      // F1-FIX8 item 1: política pela rota que casou, não pelo `request.url` cru.
+      const match = matchRequestRoutePolicy(app.routePolicyRegistry, request);
       if (!match.matched || match.policy?.path !== path || (request.method !== 'HEAD' && request.method !== method)) {
-        throw new Error(`Unit-scoped Route Policy registration mismatch for ${request.method} ${request.url}.`);
+        throw new Error(`Unit-scoped Route Policy registration mismatch for ${request.method} ${matchedRoutePath(request) ?? request.url}.`);
       }
       applyRoutePolicy(request, match.policy, match.params);
     },
@@ -480,12 +483,13 @@ async function handleUpdateCompanySettings(request: FastifyRequest, app: Fastify
     throw new CompanyRouteError('COMPANY_ACCESS_DENIED', 'Company is not available for this user.', 403);
   }
 
+  // F1-D3: company.settings.update / company.branch.change na mesma transação da gravação.
   return successResponse(await app.companySettings.update(tenantContext, {
     tenantId: tenantContext.identity.tenantId,
     companyId,
     patch,
     actorId: actor.id,
-  }), request.id);
+  }, auditHook(request, auditSinkOf(app))), request.id);
 }
 
 async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
@@ -837,6 +841,8 @@ function toFrontendRole(role: MembershipRole) {
   }
   if (role === 'manager') return 'manager';
   if (role === 'operator') return 'operator';
+  if (role === 'sales') return 'sales';
+  if (role === 'financial') return 'financial';
 
   return 'employee';
 }

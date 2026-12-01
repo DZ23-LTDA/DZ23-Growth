@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { normalizeCnpj } from '../../../shared/src/cnpj.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
 import {
@@ -27,18 +28,23 @@ const idempotencyKeySchema = z.string().trim().min(16).max(128).regex(/^[A-Za-z0
 const documentParamsSchema = z.object({ id: uuidSchema });
 const artifactParamsSchema = z.object({ id: uuidSchema, kind: z.enum(['danfe', 'xml']) });
 const digitsSchema = (length: number) => z.string().regex(new RegExp(`^\\d{${length}}$`));
+// F1-FIX2: CNPJ já normalizado (14 posições, letras do CNPJ alfanumérico em maiúsculas e DV válido).
+const cnpjSchema = z.string().refine(
+  (value) => normalizeCnpj(value) === value,
+  'Informe um CNPJ válido, só com números e letras (sem máscara).',
+);
 const nfsePayloadSchema = z.object({
   data_emissao: z.string().datetime({ offset: true }),
   natureza_operacao: z.union([z.string().trim().min(1).max(8), z.number().int().nonnegative()]),
   optante_simples_nacional: z.boolean(),
   prestador: z.object({
-    cnpj: digitsSchema(14),
+    cnpj: cnpjSchema,
     inscricao_municipal: z.string().trim().min(1).max(32),
     codigo_municipio: z.number().int().min(1_000_000).max(9_999_999),
   }).passthrough(),
   tomador: z.object({
     cpf: digitsSchema(11).optional(),
-    cnpj: digitsSchema(14).optional(),
+    cnpj: cnpjSchema.optional(),
     razao_social: z.string().trim().min(1).max(200),
     endereco: z.object({
       logradouro: z.string().trim().min(1).max(255),
@@ -76,14 +82,15 @@ const ctePayloadSchema = z.object({
 });
 const mdfePayloadSchema = z.object({
   data_emissao: z.string().datetime({ offset: true }),
-  cnpj_emitente: digitsSchema(14),
+  cnpj_emitente: cnpjSchema,
   veiculo_tracao: z.object({}).passthrough().refine((value) => Object.keys(value).length > 0, 'Informe o veículo de tração.'),
 }).passthrough().superRefine((value, context) => {
   if (!hasTransportModal(value)) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: 'Informe o modal de transporte do MDF-e.' });
   }
 });
-const issueBodySchema = z.object({
+/** Corpo de `POST /api/fiscal/documents`; exportado para os testes de validação (F1-FIX2). */
+export const fiscalIssueBodySchema = z.object({
   type: z.enum(fiscalDocumentTypes),
   reference: referenceSchema,
   payload: z.record(z.string(), z.unknown()),
@@ -133,6 +140,14 @@ const receivedInvoiceImportSchema = z.object({
   accessKey: z.string().regex(/^\d{44}$/u),
   businessUnitId: uuidSchema.optional(),
 });
+
+/**
+ * CNPJ da empresa no formato que a Focus NFe recebe (F1-FIX2): sem máscara, em maiúsculas e
+ * com as letras do CNPJ alfanumérico preservadas. Devolve `null` se o CNPJ não é válido.
+ */
+export function fiscalCompanyCnpj(value: string | null | undefined): string | null {
+  return typeof value === 'string' ? normalizeCnpj(value) : null;
+}
 
 /**
  * Cota de notas fiscais do plano (D18). F0-D6d (Codex D6c): sem a cobrança
@@ -204,8 +219,8 @@ export async function registerPublicFiscalFocusRoutes(
         allowedCompanyIds: [scope.companyId],
       },
     }), scope);
-    const cnpj = settings.cnpj?.replace(/\D/gu, '');
-    if (!cnpj || !digitsSchema(14).safeParse(cnpj).success) {
+    const cnpj = fiscalCompanyCnpj(settings.cnpj);
+    if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
         'Complete the company CNPJ before connecting its digital certificate.',
@@ -247,8 +262,8 @@ export async function registerPublicFiscalFocusRoutes(
         allowedCompanyIds: [scope.companyId],
       },
     }), scope);
-    const cnpj = settings.cnpj?.replace(/\D/gu, '');
-    if (!cnpj || !digitsSchema(14).safeParse(cnpj).success) {
+    const cnpj = fiscalCompanyCnpj(settings.cnpj);
+    if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
         'Complete the company CNPJ before importing a received invoice.',
@@ -281,7 +296,7 @@ export async function registerPublicFiscalFocusRoutes(
 
   app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess), config: mutationConfig }, async (request) => {
     const scope = requireIntegrationScope(request, true);
-    const body = issueBodySchema.parse(request.body);
+    const body = fiscalIssueBodySchema.parse(request.body);
     const idempotencyKey = body.idempotencyKey ?? idempotencyKeyFromHeader(request);
     return successResponse(await service.issue({ ...scope, requestId: request.id }, {
       type: body.type,

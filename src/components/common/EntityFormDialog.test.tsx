@@ -59,3 +59,36 @@ describe("EntityFormDialog", () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ coverage: "Peças e mão de obra" }));
   });
 });
+
+describe("EntityFormDialog — rascunho e descartar (F1-H1)", () => {
+  const fields = [{ name: "model", label: "Modelo", type: "text" as const }];
+
+  it("abrir e apertar Esc sem editar fecha direto, sem perguntar", () => {
+    const onOpenChange = vi.fn();
+    render(<EntityFormDialog open onOpenChange={onOpenChange} title="Novo aparelho" fields={fields} onSubmit={vi.fn()} />);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("editar e apertar Esc abre o 'Descartar edições?' e não fecha", () => {
+    const onOpenChange = vi.fn();
+    render(<EntityFormDialog open onOpenChange={onOpenChange} title="Novo aparelho" fields={fields} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: /modelo/i }), { target: { value: "Galaxy" } });
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.getByRole("alertdialog", { name: "Descartar edições?" })).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("'Cancelar' com edição também pergunta; 'Continuar editando' mantém o valor", () => {
+    const onOpenChange = vi.fn();
+    render(<EntityFormDialog open onOpenChange={onOpenChange} title="Novo aparelho" fields={fields} onSubmit={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: /modelo/i }), { target: { value: "Galaxy" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continuar editando" }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: /modelo/i })).toHaveValue("Galaxy");
+  });
+});

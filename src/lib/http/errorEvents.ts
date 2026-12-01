@@ -4,8 +4,10 @@
  * The HTTP client emits every uncaught ApiError here. UI (typically a
  * shell mount, e.g. AppShell) subscribes and translates the error into:
  *
- *   - a toast (all errors), and/or
- *   - a full-screen StateShell for 401/403/5xx that must interrupt flow.
+ *   - a toast, and/or
+ *   - a full-screen StateShell for 401/5xx that must interrupt flow.
+ *   403 never covers the screen: reads (GET/HEAD) are handled by each screen's own
+ *   "sem permissão" state; writes get a toast (see GlobalApiErrorBridge).
  *
  * Keeping this in a separate module avoids circular deps between api.ts
  * and sonner / react.
@@ -13,7 +15,12 @@
 
 import type { ApiError } from "@/lib/http/ApiError";
 
-type Listener = (err: ApiError) => void;
+/** Contexto da requisição que falhou (o bridge decide a reação pelo método). */
+export interface GlobalApiErrorContext {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+}
+
+type Listener = (err: ApiError, ctx: GlobalApiErrorContext) => void;
 
 const listeners = new Set<Listener>();
 
@@ -24,10 +31,10 @@ export function onGlobalApiError(fn: Listener): () => void {
   };
 }
 
-export function emitGlobalError(err: ApiError): void {
+export function emitGlobalError(err: ApiError, ctx: GlobalApiErrorContext = {}): void {
   for (const l of listeners) {
     try {
-      l(err);
+      l(err, ctx);
     } catch {
       // never let a listener crash the emitter
     }

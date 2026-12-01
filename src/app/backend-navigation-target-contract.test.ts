@@ -16,7 +16,12 @@ import { describe, expect, it } from "vitest";
  * A typo is a one-line fix. The absence of this check is why nobody noticed.
  */
 
-const ROUTER = readFileSync(resolve(process.cwd(), "src/app/router.tsx"), "utf8");
+// F1-A1: as rotas do app de empresa nascem do registro único de módulos, então os
+// caminhos canônicos delas são lidos de lá junto com o router.
+const ROUTER = [
+  readFileSync(resolve(process.cwd(), "src/app/router.tsx"), "utf8"),
+  readFileSync(resolve(process.cwd(), "src/app/modules/registry.ts"), "utf8"),
+].join("\n");
 const BACKEND_SRC = resolve(process.cwd(), "backend/api/src");
 
 /** Every dashboard address the router can resolve, redirect targets included. */

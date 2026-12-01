@@ -4,6 +4,7 @@ import {
   createJwtAuthConfig,
 } from '../security/index.js';
 import { AuthPluginError } from '../security/auth/auth-errors.js';
+import { matchedRoutePath } from '../security/routes/matched-route.js';
 import { createTenantContext } from '../tenant/index.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -41,9 +42,12 @@ export async function registerAuthPlugin(
   app.decorateRequest('userContext', undefined);
 
   app.addHook('onRequest', async (request) => {
+    // F1-FIX8 item 1: decisões por caminho usam a rota que casou; `request.url` é cru e uma grafia
+    // codificada (`/api/%63laims/...`) casa a mesma rota com outro texto. Sem rota (404) não há molde
+    // e nada é público.
+    const routePath = matchedRoutePath(request) ?? '';
     const traceIntegrationMutation =
-      request.method === 'PUT' &&
-      (request.url.split('?', 1)[0] ?? '').startsWith('/api/integration-connections/');
+      request.method === 'PUT' && routePath.startsWith('/api/integration-connections/');
     const traceAuthPhase = (phase: string): void => {
       if (!traceIntegrationMutation) return;
       request.log.info({
@@ -63,7 +67,7 @@ export async function registerAuthPlugin(
       return;
     }
 
-    if (isPublicAuthRequest(request.method, request.url)) {
+    if (isPublicAuthRequest(request.method, routePath)) {
       return;
     }
 
@@ -93,7 +97,7 @@ export async function registerAuthPlugin(
       const [, membershipContext] = await Promise.all([
         (async () => {
           traceAuthPhase('session_validation_started');
-          await validateSessionClaim(app, config, claims, request.method, request.url);
+          await validateSessionClaim(app, config, claims, request.method, routePath);
           traceAuthPhase('session_validation_completed');
         })(),
         (async () => {
@@ -136,8 +140,7 @@ export async function registerAuthPlugin(
   });
 }
 
-function isPublicAuthRequest(method: string, url: string): boolean {
-  const path = url.split('?')[0] ?? url;
+function isPublicAuthRequest(method: string, path: string): boolean {
 
   if (
     method === 'POST' &&
@@ -161,8 +164,7 @@ function isPublicAuthRequest(method: string, url: string): boolean {
   return method === 'GET' && path.startsWith('/api/claims/');
 }
 
-function isPublicLogoutRequest(method: string, url: string): boolean {
-  const path = url.split('?')[0] ?? url;
+function isPublicLogoutRequest(method: string, path: string): boolean {
   return method === 'POST' && path === '/api/auth/logout';
 }
 
@@ -171,7 +173,7 @@ async function validateSessionClaim(
   config: ConfigService,
   claims: AuthClaims,
   method: string,
-  url: string,
+  routePath: string,
 ): Promise<void> {
   if (!claims.sessionId) {
     if (config.get('NODE_ENV') === 'production') {
@@ -181,7 +183,7 @@ async function validateSessionClaim(
     return;
   }
 
-  if (isPublicLogoutRequest(method, url)) {
+  if (isPublicLogoutRequest(method, routePath)) {
     return;
   }
 

@@ -6,14 +6,19 @@
   login, sem endereço próprio, enquanto o checkout pedia que o cliente o
   aceitasse. Antes esta URL era anunciada aqui sem nenhuma rota atendê-la.
 
-  /pricing e /precos não entram porque redirecionam para a âncora /#precos:
-  os preços são uma seção da página inicial, não uma página própria.
+  /precos é a página própria de preços e o canônico deles (F1-B5). /pricing
+  não entra: redireciona para /precos. /#precos é só a âncora da landing.
 -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://www.dz23.com.br/</loc>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://www.dz23.com.br/precos</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://www.dz23.com.br/termos</loc>

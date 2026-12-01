@@ -75,7 +75,7 @@ export function buildSofiaProjectProfile(route: SofiaChannelRoute): SofiaProject
     primaryGoal: 'Entender a necessidade, orientar o melhor proximo passo e vender consultivamente quando houver interesse claro.',
     tone: 'Consultivo, objetivo, seguro e profissional.',
     offers: [
-      'Planos Professional, Business e Enterprise conforme limites e features contratadas.',
+      'Planos Essencial, Controle, Avançado e Performance conforme limites contratados.',
       'Sofia AI, WhatsApp, CRM, automacoes, documentos, billing, workspace e suporte operacional.',
       'Onboarding guiado e evolucao por modulos ativados no marketplace.',
     ],

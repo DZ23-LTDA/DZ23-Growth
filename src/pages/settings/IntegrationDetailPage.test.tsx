@@ -1,9 +1,21 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { IntegrationDetailPage } from "./IntegrationDetailPage";
+
+const connectionOverride = vi.hoisted(() => ({
+  value: null as null | { connection?: Record<string, unknown>; isError: boolean; isLoading: boolean; data: unknown[]; refetch: () => void },
+}));
+
+vi.mock("@/services/integration-connections.service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/integration-connections.service")>();
+  return {
+    ...actual,
+    useIntegrationConnectionState: (providerId: string) => connectionOverride.value ?? actual.useIntegrationConnectionState(providerId),
+  };
+});
 
 vi.mock("@/config/runtime", () => ({
   runtime: {
@@ -86,4 +98,68 @@ describe("IntegrationDetailPage backend-mode actions", () => {
       expect(screen.queryByRole("button", { name: "Validar e conectar" })).not.toBeInTheDocument();
     },
   );
+});
+
+describe("IntegrationDetailPage estados claros (F1-B6)", () => {
+  afterEach(() => {
+    connectionOverride.value = null;
+  });
+
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  function withConnection(connection: Record<string, unknown>) {
+    connectionOverride.value = { connection, isError: false, isLoading: false, data: [connection], refetch: vi.fn() };
+  }
+  function stateCard() {
+    return within(screen.getByRole("complementary"));
+  }
+
+  it("integração com erro nunca aparece como conectada nem funcionando", () => {
+    withConnection({ providerId: "deepseek", status: "error", lastTestedAt: hoursAgo(1), lastErrorCode: "INVALID_KEY" });
+    renderIntegration("/settings/integrations/deepseek");
+
+    expect(stateCard().getByText("Com erro")).toBeInTheDocument();
+    expect(stateCard().getByText(/· falhou$/)).toBeInTheDocument();
+    expect(screen.queryByText("Funcionando")).not.toBeInTheDocument();
+    expect(screen.queryByText("Conectada")).not.toBeInTheDocument();
+  });
+
+  it("conectada sem teste recente aparece como Conectada, não Funcionando", () => {
+    withConnection({ providerId: "deepseek", status: "connected", lastTestedAt: hoursAgo(72) });
+    renderIntegration("/settings/integrations/deepseek");
+
+    expect(stateCard().getByText("Conectada")).toBeInTheDocument();
+    expect(stateCard().getByText(/sem teste recente/i)).toBeInTheDocument();
+    expect(screen.queryByText("Funcionando")).not.toBeInTheDocument();
+  });
+
+  it("teste recente bem-sucedido mostra Funcionando, último teste, escopo e quem conectou", () => {
+    withConnection({ providerId: "deepseek", status: "connected", lastTestedAt: hoursAgo(2) });
+    renderIntegration("/settings/integrations/deepseek");
+
+    const card = stateCard();
+    expect(card.getByText("Funcionando")).toBeInTheDocument();
+    expect(card.getByText("Último teste")).toBeInTheDocument();
+    expect(card.getByText(/· sucesso$/)).toBeInTheDocument();
+    expect(card.getByText("Escopo")).toBeInTheDocument();
+    expect(card.getByText("Esta empresa")).toBeInTheDocument();
+    expect(card.getByText("Quem conectou")).toBeInTheDocument();
+    expect(card.getByText("Sem registro")).toBeInTheDocument();
+  });
+
+  it("credencial aguardando verificação aparece Em teste", () => {
+    withConnection({ providerId: "evolution", status: "pending_verification", lastTestedAt: hoursAgo(1) });
+    renderIntegration("/settings/integrations/evolution");
+
+    expect(stateCard().getByText("Em teste")).toBeInTheDocument();
+    expect(stateCard().getByText(/aguardando verificação/i)).toBeInTheDocument();
+    expect(screen.queryByText("Funcionando")).not.toBeInTheDocument();
+  });
+
+  it("sem conexão mostra Disponível para conectar", () => {
+    connectionOverride.value = { isError: false, isLoading: false, data: [], refetch: vi.fn() };
+    renderIntegration("/settings/integrations/deepseek");
+
+    expect(stateCard().getByText("Disponível para conectar")).toBeInTheDocument();
+    expect(stateCard().getByText("Nunca testada")).toBeInTheDocument();
+  });
 });

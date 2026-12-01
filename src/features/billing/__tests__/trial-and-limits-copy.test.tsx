@@ -32,6 +32,8 @@ const TEXTOS_DE_PLANO = [
   "src/components/billing/PlanCard.tsx",
   "src/pages/CheckoutPage.tsx",
   "src/pages/LandingPage.tsx",
+  "src/components/marketing/PricingSection.tsx",
+  "src/pages/PricingPage.tsx",
   "src/pages/landing-pricing.ts",
   "src/pages/PlansPage.tsx",
   "src/pages/auth/RegisterPage.tsx",
@@ -65,7 +67,7 @@ describe("textos do teste grátis e dos limites (D18, D19)", () => {
       expect(plano.limits.seats).toBe(matriz.users);
       expect(plano.limits.companies).toBe(matriz.companies);
       expect(plano.limits.storageGb).toBe(matriz.storageGb);
-      expect(plano.highlights.join(" ")).toContain(`${matriz.users.toLocaleString("pt-BR")} usuários`);
+      expect(plano.highlights.join(" ")).toContain(`${matriz.users.toLocaleString("pt-BR")} ${matriz.users === 1 ? "usuário" : "usuários"}`);
     }
   });
 

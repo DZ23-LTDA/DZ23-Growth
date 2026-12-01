@@ -1,75 +1,116 @@
-import {
-  fetchWithTimeout,
-  getCachedPublicApiResult,
-  setCachedPublicApiResult,
-} from "@/lib/publicApiCache";
-import type { CnpjLookupResult } from "@/types/publicApis";
+import { api } from "@/lib/api";
+import { ApiError } from "@/lib/http/ApiError";
+import { notifyUnauthorized } from "@/lib/http/authBridge";
+import type { CnpjCnae, CnpjLookupResult, CnpjTaxRegimeHint } from "@/types/publicApis";
+import type { BranchSuggestion } from "../../../backend/shared/src/business-branch";
+import { normalizeCnpj } from "../../../backend/shared/src/cnpj";
 
-const TTL_MIN = 60 * 24 * 7; // 7 dias
+/**
+ * Consulta de CNPJ (F1-A3). O navegador não fala mais com a base pública: chama
+ * `GET /api/lookups/cnpj/:cnpj` no backend, que valida, consulta, limita, guarda em cache e
+ * devolve o CNAE com código e o ramo sugerido. Qualquer falha termina numa mensagem que diz a
+ * próxima ação (preencher na mão) — a consulta nunca trava o cadastro.
+ */
 
+const MANUAL_FALLBACK = "Não foi possível consultar o CNPJ agora. Preencha os dados manualmente.";
+// O backend desiste do provedor em 8 s; o navegador espera um pouco mais para receber a resposta 504.
+const LOOKUP_TIMEOUT_MS = 12_000;
+
+/** Tira a máscara e põe em maiúsculas, preservando as letras do CNPJ alfanumérico. */
 export function sanitizeCnpj(cnpj: string): string {
-  return (cnpj || "").replace(/\D/g, "");
+  return (cnpj || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
 }
 
-interface BrasilApiCnpjResp {
-  cnpj?: string;
-  razao_social?: string;
-  nome_fantasia?: string;
-  descricao_situacao_cadastral?: string;
-  data_inicio_atividade?: string;
-  cnae_fiscal_descricao?: string;
-  cnaes_secundarios?: { codigo: number; descricao: string }[];
-  natureza_juridica?: string;
+interface CnpjLookupDto {
+  cnpj: string;
+  legalName: string;
+  tradeName?: string;
+  status?: string;
+  openedAt?: string;
+  cnaePrimary: CnpjCnae;
+  cnaeSecondary: CnpjCnae[];
+  legalNature?: string;
+  taxRegimeHint: CnpjTaxRegimeHint;
+  address: {
+    street?: string;
+    number?: string;
+    complement?: string;
+    district?: string;
+    city?: string;
+    cityIbge?: string;
+    state?: string;
+    postalCode?: string;
+  };
   email?: string;
-  ddd_telefone_1?: string;
-  logradouro?: string;
-  numero?: string;
-  complemento?: string;
-  bairro?: string;
-  municipio?: string;
-  codigo_municipio_ibge?: number;
-  uf?: string;
-  cep?: string;
+  phone?: string;
+  branchSuggestion: BranchSuggestion | null;
+}
+
+interface ApiEnvelope<T> {
+  success?: boolean;
+  data?: T;
 }
 
 export async function lookupCnpj(rawCnpj: string): Promise<CnpjLookupResult> {
-  const cnpj = sanitizeCnpj(rawCnpj);
-  if (cnpj.length !== 14) throw new Error("CNPJ inválido. Informe 14 dígitos.");
+  const cnpj = normalizeCnpj(rawCnpj ?? "");
+  if (!cnpj) throw new Error("CNPJ inválido. Confira os 14 caracteres e tente de novo.");
 
-  const cacheKey = `cnpj:${cnpj}`;
-  const cached = getCachedPublicApiResult<CnpjLookupResult>(cacheKey);
-  if (cached) return { ...cached, provider: "cache" };
-
-  const res = await fetchWithTimeout(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, {}, 9000);
-  if (!res || !res.ok) {
-    throw new Error("Não foi possível consultar o CNPJ agora. Preencha manualmente.");
+  let response: ApiEnvelope<CnpjLookupDto>;
+  try {
+    response = await api.get<ApiEnvelope<CnpjLookupDto>>(`/api/lookups/cnpj/${encodeURIComponent(cnpj)}`, {
+      retry: false,
+      timeoutMs: LOOKUP_TIMEOUT_MS,
+      // Falha da base pública não pode abrir a tela de erro global: o dono segue preenchendo na mão.
+      skipGlobalErrorHandler: true,
+    });
+  } catch (error) {
+    throw new Error(messageFor(error));
   }
-  const data = (await res.json().catch(() => null)) as BrasilApiCnpjResp | null;
-  if (!data || !data.razao_social) {
-    throw new Error("CNPJ não localizado. Preencha manualmente.");
-  }
 
-  const result: CnpjLookupResult = {
-    cnpj,
-    razaoSocial: data.razao_social,
-    nomeFantasia: data.nome_fantasia || undefined,
-    situacao: data.descricao_situacao_cadastral,
-    abertura: data.data_inicio_atividade,
-    atividadePrincipal: data.cnae_fiscal_descricao,
-    atividadesSecundarias: data.cnaes_secundarios?.map((c) => c.descricao),
-    naturezaJuridica: data.natureza_juridica,
+  const data = response?.data;
+  if (!data || typeof data.legalName !== "string" || !data.legalName) throw new Error(MANUAL_FALLBACK);
+  return toLookupResult(data);
+}
+
+function messageFor(error: unknown): string {
+  if (!(error instanceof ApiError)) return MANUAL_FALLBACK;
+  if (error.code === "unauthorized") {
+    notifyUnauthorized();
+    return "Sua sessão terminou. Entre de novo para consultar o CNPJ.";
+  }
+  // As mensagens do backend para a consulta de CNPJ já trazem a próxima ação.
+  const serverCode = typeof error.details?.serverCode === "string" ? error.details.serverCode : "";
+  if (serverCode.startsWith("CNPJ_") && error.message) return error.message;
+  return MANUAL_FALLBACK;
+}
+
+function toLookupResult(data: CnpjLookupDto): CnpjLookupResult {
+  const address = data.address ?? {};
+  const secondary = Array.isArray(data.cnaeSecondary) ? data.cnaeSecondary : [];
+  return {
+    cnpj: data.cnpj,
+    razaoSocial: data.legalName,
+    nomeFantasia: data.tradeName,
+    situacao: data.status,
+    abertura: data.openedAt,
+    atividadePrincipal: data.cnaePrimary?.description || undefined,
+    atividadesSecundarias: secondary.map((cnae) => cnae.description).filter(Boolean),
+    naturezaJuridica: data.legalNature,
     email: data.email,
-    telefone: data.ddd_telefone_1,
-    logradouro: data.logradouro,
-    numero: data.numero,
-    complemento: data.complemento,
-    bairro: data.bairro,
-    municipio: data.municipio,
-    codigoMunicipioIbge: data.codigo_municipio_ibge ? String(data.codigo_municipio_ibge) : undefined,
-    uf: data.uf,
-    cep: data.cep,
-    provider: "brasilapi",
+    telefone: data.phone,
+    logradouro: address.street,
+    numero: address.number,
+    complemento: address.complement,
+    bairro: address.district,
+    municipio: address.city,
+    codigoMunicipioIbge: address.cityIbge,
+    uf: address.state,
+    cep: address.postalCode,
+    cnaePrimary: data.cnaePrimary,
+    cnaeSecondary: secondary,
+    legalNature: data.legalNature,
+    taxRegimeHint: data.taxRegimeHint ?? null,
+    branchSuggestion: data.branchSuggestion ?? null,
+    provider: "dz23",
   };
-  setCachedPublicApiResult(cacheKey, result, TTL_MIN);
-  return result;
 }

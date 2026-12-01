@@ -115,6 +115,7 @@ export function KnowledgeBasePage() {
       />
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `artigos:editar:${editing.id}` : "artigos:novo"}
         title={editing ? "Editar artigo" : "Novo artigo"}
         fields={fields}
         initial={editing ? { ...editing, tags: editing.tags.join(", "), modules: (editing.modules ?? []).join(", ") } : { status: "Rascunho" }}

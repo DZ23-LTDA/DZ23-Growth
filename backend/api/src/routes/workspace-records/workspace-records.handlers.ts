@@ -12,6 +12,10 @@ import {
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
+import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
+import { AccessDeniedError, filterByAccess, requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
+import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
+import { recordAuditEvent } from '../../audit-trail/workspace-record-audit.js';
 import {
   workspaceRecordIdParamsSchema,
   workspaceRecordBulkMutationSchema,
@@ -21,11 +25,14 @@ import {
 } from './workspace-records.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AuditEvent } from '../../audit-trail/index.js';
+import type { DatabaseTransaction } from '../../database/index.js';
 import type { SuccessResponse } from '../../core/responses.js';
 import type {
   WorkspaceRecordData,
   WorkspaceRecordListResult,
   WorkspaceRecordResource,
+  WorkspaceRecordWriteTransaction,
 } from '../../workspace-records/index.js';
 
 const workspaceLayoutResource: WorkspaceRecordResource = 'modules';
@@ -66,16 +73,63 @@ export async function handleListWorkspaceRecords(
     scope: 'company',
   });
   await assertResourceModule(app, scope, resource);
+  // F1-C3: perfil de acesso por cima do RBAC. Sem view → 403; com visão dependente do registro
+  // (ownOnly, conta/centro de custo), a lista e o total saem do filtro, nunca da contagem do banco.
+  const listAccess = await workspaceListAccess(request, resource);
+  // F1-FIX11: em `modules`, quem não vê configurações lê só o estado de cada módulo; quem pode
+  // editá-las sem "ver" recebe tudo (senão regravaria o módulo sem as configurações atuais).
+  let fullList = listAccess.mode === 'all';
+  if (listAccess.mode === 'denied') {
+    if (resource !== 'modules') throw listAccess.error;
+    if (!await canWriteSettings(request)) return successResponse(await listModuleStatesForMember(app, scope, query.page, query.pageSize), request.id);
+    fullList = true;
+  }
 
-  const result = await app.workspaceRecords.list({
+  const listInput = {
     ...scope,
     resource,
     ...(query.q ? { q: query.q } : {}),
-    page: query.page,
-    pageSize: query.pageSize,
     ...(UNIT_SCOPED_RESOURCES.has(resource) ? { businessUnitIds: effectiveBusinessUnitIds(request) } : {}),
-  });
+  };
+  let result: WorkspaceRecordListResult;
+  if (fullList) {
+    result = await app.workspaceRecords.list({ ...listInput, page: query.page, pageSize: query.pageSize });
+  } else {
+    const visible = await filterByAccess(request, resource, await app.workspaceRecords.listAll(listInput));
+    const offset = (query.page - 1) * query.pageSize;
+    result = { items: visible.slice(offset, offset + query.pageSize), total: visible.length, page: query.page, pageSize: query.pageSize };
+  }
   return successResponse(resource === 'products' ? await projectProductStocks(app, scope, request, result) : result, request.id);
+}
+
+/**
+ * F1-FIX11: quais módulos a empresa ligou é leitura de todo membro ativo (o menu e as telas se
+ * montam com isso). Quem não vê configurações recebe só o estado de cada módulo — id, módulo e
+ * ligado/desligado —, sem as configurações do módulo nem o layout. Gravar continua exigindo
+ * `settings` (create/edit/delete), e o detalhe `GET /api/modules/:id` também.
+ */
+async function canWriteSettings(request: FastifyRequest): Promise<boolean> {
+  for (const action of ['edit', 'create'] as const) {
+    try {
+      await requireAccess(request, { resource: 'settings', action });
+      return true;
+    } catch (error) {
+      if (!(error instanceof AccessDeniedError)) throw error;
+    }
+  }
+  return false;
+}
+
+async function listModuleStatesForMember(
+  app: FastifyInstance,
+  scope: { tenantId: string; companyId: string },
+  page: number,
+  pageSize: number,
+): Promise<WorkspaceRecordListResult> {
+  const records = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'modules' });
+  const states = projectModuleStates(records);
+  const offset = (page - 1) * pageSize;
+  return { items: states.slice(offset, offset + pageSize), total: states.length, page, pageSize };
 }
 
 export async function handleGetWorkspaceRecord(
@@ -113,8 +167,44 @@ export async function handleGetWorkspaceRecord(
     );
   }
   assertUnitScopedRecordAccess(request, resource, record, 'workspace:data:read');
+  await requireWorkspaceAccess(request, resource, 'view', record);
 
   return successResponse(resource === 'products' ? await projectProductStock(app, scope, request, record) : record, request.id);
+}
+
+/**
+ * F1-D3: quem pode ver o HISTÓRICO de um registro (`GET /api/audit/records/:resource/:recordId`).
+ * As mesmas barreiras do detalhe (RBAC `workspace:data:read`, módulo, unidade, e o perfil com
+ * `view` NAQUELE registro: dono, conta bancária, centro de custo). Escopo: sempre a empresa da
+ * sessão. Registro que não existe mais (excluído) não tem dono nem conta para conferir: só quem vê
+ * o recurso inteiro (sem "só os seus", sem escopo e sem restrição de unidade) recebe o histórico;
+ * os outros recebem 404, como se o registro nunca tivesse existido.
+ */
+export async function authorizeWorkspaceRecordHistory(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  rawResource: string,
+  rawId: string,
+): Promise<{ tenantId: string; companyId: string; resource: WorkspaceRecordResource; id: string }> {
+  requireAuthentication(request);
+  const { resource: parsedResource, id } = workspaceRecordIdParamsSchema.parse({ resource: rawResource, id: rawId });
+  const resource = parseWorkspaceRecordResource(parsedResource);
+  const scope = resolveWorkspaceRecordScope(request.membershipContext);
+  requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
+  await assertResourceModule(app, scope, resource);
+
+  const record = await app.workspaceRecords.get({ ...scope, resource, id });
+  if (record) {
+    assertUnitScopedRecordAccess(request, resource, record, 'workspace:data:read');
+    await requireWorkspaceAccess(request, resource, 'view', record);
+    return { ...scope, resource, id };
+  }
+
+  const notFound = () => new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Registro não encontrado.', 404);
+  if (UNIT_SCOPED_RESOURCES.has(resource) && effectiveBusinessUnitIds(request).length > 0) throw notFound();
+  // `all` = vê todo o recurso: sem "só os seus", sem escopo de conta/centro e as duas direções do financeiro.
+  if ((await workspaceListAccess(request, resource)).mode !== 'all') throw notFound();
+  return { ...scope, resource, id };
 }
 
 export async function handleCreateWorkspaceRecord(
@@ -127,7 +217,9 @@ export async function handleCreateWorkspaceRecord(
   const resource = resourceOverride ?? parseWorkspaceRecordResource(
     workspaceRecordParamsSchema.parse(request.params).resource,
   );
-  let body = validateWorkspaceDomainRecord(resource, sanitizeWorkspaceRecordData(request.body), 'create');
+  // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, estado ou cobrança.
+  await requireWorkspaceActionFirst(request, resource, 'create', request.body);
+  let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'create');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
   await assertUnitScopedProductOpeningStock(app, scope, request, resource, body);
@@ -146,10 +238,18 @@ export async function handleCreateWorkspaceRecord(
   await assertProductIntegrity(app, scope, resource, body);
   await assertFinanceCatalogNameAvailable(app, scope, resource, body);
   await assertSingletonResourceAvailable(app, scope, resource);
+  body = await withRecordOwner(request, resource, body, actor.id);
+  await requireWorkspaceAccess(request, resource, 'create', body);
 
+  const audit = recordAudit(request, app);
   let record: WorkspaceRecordData;
   try {
-    record = await app.workspaceRecords.create({ ...scope, resource, data: body, actorId: actor.id });
+    // F1-D3: record.create na mesma transação do cadastro.
+    record = await app.workspaceRecords.create({
+      ...scope, resource, data: body, actorId: actor.id,
+      afterWrite: async (created, transaction) => audit.write([recordAuditEvent('create', resource, created)], transaction),
+    });
+    await audit.ensure(() => [recordAuditEvent('create', resource, record)]);
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
@@ -181,7 +281,10 @@ export async function handleUpdateWorkspaceRecord(
   const resource = resourceOverride ?? parseWorkspaceRecordResource(
     workspaceRecordParamsSchema.parse(request.params).resource,
   );
-  let body = validateWorkspaceDomainRecord(resource, sanitizeWorkspaceRecordData(request.body), 'update');
+  // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, procurar o registro (404),
+  // conferir a transição (409/422) ou chamar a cobrança.
+  await requireWorkspaceActionFirst(request, resource, 'edit', request.body);
+  let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'update');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
   if (resource === 'products' && Object.prototype.hasOwnProperty.call(body, 'stock')) {
@@ -207,6 +310,9 @@ export async function handleUpdateWorkspaceRecord(
     throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
+  // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
+  await requireWorkspaceAccess(request, resource, 'edit', previous);
+  await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
     actorId: actor.id,
@@ -219,9 +325,15 @@ export async function handleUpdateWorkspaceRecord(
   await assertProductIntegrity(app, scope, resource, body, id);
   await assertFinanceCatalogNameAvailable(app, scope, resource, body, id);
 
+  const audit = recordAudit(request, app);
   let record: WorkspaceRecordData | undefined;
   try {
-    record = await app.workspaceRecords.update({ ...scope, resource, id, data: body, actorId: actor.id });
+    // F1-D3: record.update (só os campos alterados) na mesma transação da edição.
+    record = await app.workspaceRecords.update({
+      ...scope, resource, id, data: body, actorId: actor.id,
+      afterWrite: async (updated, current, transaction) => audit.write([recordAuditEvent('update', resource, updated, current)], transaction),
+    });
+    if (record) await audit.ensure(() => [recordAuditEvent('update', resource, record!, previous)]);
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
@@ -269,19 +381,26 @@ export async function handleDeleteWorkspaceRecord(
     companyId: scope.companyId,
     scope: 'company',
   });
+  // F1-FIX12 item 7: sem `delete` no recurso, 403 antes de procurar o registro (nunca 404).
+  await requireWorkspaceActionFirst(request, resource, 'delete');
   await assertResourceModule(app, scope, resource);
   const previous = await app.workspaceRecords.get({ ...scope, resource, id });
   if (!previous) {
     throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
+  await requireWorkspaceAccess(request, resource, 'delete', previous);
 
+  const audit = recordAudit(request, app);
   const deleted = await app.workspaceRecords.delete({
     ...scope,
     resource,
     id,
     actorId: actor.id,
+    // F1-D3: record.delete na mesma transação da exclusão.
+    afterWrite: async (current, transaction) => audit.write([recordAuditEvent('delete', resource, undefined, current)], transaction),
   });
+  if (deleted) await audit.ensure(() => [recordAuditEvent('delete', resource, undefined, previous)]);
 
   if (!deleted) {
     throw new WorkspaceRecordRouteError(
@@ -314,13 +433,81 @@ export async function handleBulkTaskMutation(
     throw new WorkspaceRecordRouteError('WORKSPACE_RECORD_NOT_FOUND', 'Workspace record was not found.', 404);
   }
   for (const record of selected) assertUnitScopedRecordAccess(request, 'tasks', record!, 'workspace:data:write');
+  for (const record of selected) await requireWorkspaceAccess(request, 'tasks', body.operation === 'delete' ? 'delete' : 'edit', record!);
   const businessUnitIds = effectiveBusinessUnitIds(request);
+  // F1-D3: um evento por tarefa afetada, na mesma transação do lote.
+  const audit = recordAudit(request, app);
+  const before = new Map(selected.map((record) => [String(record!.id), record!]));
+  const bulkEvents = (records: WorkspaceRecordData[]) => records.map((record) => (body.operation === 'delete'
+    ? recordAuditEvent('delete', 'tasks', undefined, record)
+    : recordAuditEvent('update', 'tasks', record, before.get(String(record.id)))));
 
   const affected = body.operation === 'delete'
-    ? await app.workspaceRecords.deleteMany({ ...scope, resource: 'tasks', ids: body.ids, actorId: actor.id, businessUnitIds })
-    : await app.workspaceRecords.updateMany({ ...scope, resource: 'tasks', ids: body.ids, data: { status: 'Concluída' }, actorId: actor.id, businessUnitIds });
+    ? await app.workspaceRecords.deleteMany({
+      ...scope, resource: 'tasks', ids: body.ids, actorId: actor.id, businessUnitIds,
+      afterWrite: async (records, transaction) => audit.write(bulkEvents(records), transaction),
+    })
+    : await app.workspaceRecords.updateMany({
+      ...scope, resource: 'tasks', ids: body.ids, data: { status: 'Concluída' }, actorId: actor.id, businessUnitIds,
+      afterWrite: async (records, transaction) => audit.write(bulkEvents(records), transaction),
+    });
+  if (affected > 0) {
+    await audit.ensure(() => bulkEvents(selected.map((record) => (body.operation === 'delete' ? record! : { ...record!, status: 'Concluída' }))));
+  }
 
   return successResponse({ operation: body.operation, requested: body.ids.length, affected }, request.id);
+}
+
+/**
+ * F1-C3: o dono do registro novo é quem cria. Quem tem `create` sem restrição (`ownOnly`) pode
+ * indicar outro responsável no corpo; quem só mexe nos próprios fica sempre como dono.
+ */
+async function withRecordOwner(request: FastifyRequest, resource: WorkspaceRecordResource, body: WorkspaceRecordData, actorId: string): Promise<WorkspaceRecordData> {
+  if (typeof body.ownerId !== 'string' || body.ownerId === actorId) return { ...body, ownerId: actorId };
+  const access = await request.server.access.forRequest(request);
+  if (access.isOwner) return body;
+  const target = workspaceAccessTarget(resource, body, 'create').resource;
+  const unrestricted = access.grants.some((grant) => grant.resource === target && grant.actions.includes('create') && !grant.ownOnly);
+  return unrestricted ? body : { ...body, ownerId: actorId };
+}
+
+/**
+ * F1-D3 (a pedido, regra da F1-F3): `__demo` e `__demoBatchId` só o servidor grava (carga da
+ * demonstração). Vindos do cliente, saem do corpo na criação e na edição: registro real nunca vira
+ * demonstração e, na edição de um registro de demonstração, as marcas gravadas ficam (a edição
+ * mescla o corpo sobre o que está gravado, e o corpo já não traz as chaves).
+ */
+const SERVER_ONLY_RECORD_KEYS = ['__demo', '__demoBatchId'] as const;
+
+function withoutServerOnlyKeys(data: WorkspaceRecordData): WorkspaceRecordData {
+  const copy = { ...data };
+  for (const key of SERVER_ONLY_RECORD_KEYS) delete copy[key];
+  return copy;
+}
+
+/*
+ * F1-D3: trilha dos cadastros (evento em `audit-trail/workspace-record-audit.ts`, desde a FIX5
+ * compartilhado com a API de desenvolvedor, o PDV e as ações da Sofia). O evento é gravado pelo
+ * gancho `afterWrite` do repositório, dentro da transação da escrita. Repositório que não chama o
+ * gancho (só existe em testes) grava depois, por `ensure`.
+ */
+export { recordAuditEvent } from '../../audit-trail/workspace-record-audit.js';
+
+function recordAudit(request: FastifyRequest, app: FastifyInstance) {
+  const hook = auditHook(request, auditSinkOf(app));
+  let written = false;
+  return {
+    async write(events: AuditEvent[], transaction?: WorkspaceRecordWriteTransaction): Promise<void> {
+      written = true;
+      // A transação que o repositório passa é a de withTenantScope (DatabaseTransaction).
+      await hook(events, transaction as DatabaseTransaction | undefined);
+    },
+    async ensure(events: () => AuditEvent[]): Promise<void> {
+      if (written) return;
+      written = true;
+      await hook(events());
+    },
+  };
 }
 
 const financeCatalogResources = new Set<WorkspaceRecordResource>(['finance-categories', 'finance-cost-centers']);

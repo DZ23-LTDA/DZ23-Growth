@@ -1,0 +1,42 @@
+// F1-I3: o verificador de responsividade passa a ler as rotas principais do app de `e2e/helpers/main-routes.ts`
+// (a mesma lista da I2, nascida do registro único) e confere cada uma logado com a sessão simulada.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { carregarRotasPrincipais, destinoDaRequisicao } from "./rotas-principais.mjs";
+
+test("lê as rotas principais de main-routes.ts: absolutas, sem repetição, menu primeiro e extras no fim", async () => {
+  const rotas = await carregarRotasPrincipais();
+  assert.ok(rotas.length >= 10, `poucas rotas: ${rotas.length}`);
+  const caminhos = rotas.map((rota) => rota.path);
+  assert.equal(new Set(caminhos).size, caminhos.length, "caminho repetido");
+  for (const caminho of caminhos) assert.match(caminho, /^\/[a-z0-9/-]*$/u);
+  assert.equal(caminhos[0], "/dashboard");
+  assert.ok(caminhos.includes("/dashboard/configuracoes/usuarios-e-perfis"));
+  assert.ok(caminhos.includes("/dashboard/configuracoes/auditoria"));
+  assert.equal(caminhos.at(-1), "/onboarding");
+});
+
+test("chamada de API vai para a simulação em qualquer host — nunca sai da máquina", () => {
+  assert.equal(destinoDaRequisicao("https://api.dz23.com.br/api/auth/me", "127.0.0.1"), "api");
+  assert.equal(destinoDaRequisicao("http://127.0.0.1:18095/api/auth/refresh", "127.0.0.1"), "api");
+  assert.equal(destinoDaRequisicao("https://app.dz23.localhost/api/vendas?x=1", "app.dz23.localhost"), "api");
+});
+
+test("página e arquivos do alvo seguem; qualquer outro host é cortado", () => {
+  assert.equal(destinoDaRequisicao("http://127.0.0.1:18095/dashboard", "127.0.0.1"), "alvo");
+  assert.equal(destinoDaRequisicao("http://127.0.0.1:18095/assets/index.js", "127.0.0.1"), "alvo");
+  assert.equal(destinoDaRequisicao("https://www.dz23.localhost/dashboard", "www.dz23.localhost"), "alvo");
+  assert.equal(destinoDaRequisicao("https://www.dz23.com.br/dashboard", "127.0.0.1"), "cortar");
+  assert.equal(destinoDaRequisicao("https://fonts.googleapis.com/css", "127.0.0.1"), "cortar");
+  assert.equal(destinoDaRequisicao("data:image/png;base64,AAAA", "127.0.0.1"), "alvo");
+});
+
+test("o verificador usa a lista de main-routes.ts e mantém as páginas públicas de sempre", () => {
+  const fonte = readFileSync(new URL("../verificar-responsividade.mjs", import.meta.url), "utf8");
+  assert.match(fonte, /carregarRotasPrincipais/u);
+  assert.match(fonte, /prepararSessaoApp/u);
+  assert.match(fonte, /'\/precos'/u);
+  assert.match(fonte, /alvoDeVerificacao/u);
+});

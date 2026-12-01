@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { buildSofiaSystemPrompt, SofiaEnterpriseActionsService, SofiaEnterpriseService as SofiaEnterpriseServiceReal } from '../api/src/ai/sofia/index.js';
 import { SOFIA_AUDIO_TEXT_ONLY_REPLY, SOFIA_DOCUMENT_TEXT_ONLY_REPLY, SOFIA_IMAGE_TEXT_ONLY_REPLY } from '../api/src/ai/sofia/enterprise/sofia-enterprise.service.js';
+import { SOFIA_CONTEXT_ACCESS } from '../api/src/ai/sofia/enterprise/sofia-enterprise.actions.js';
 import { SofiaNativePipelineService } from '../api/src/whatsapp/index.js';
 import { validEnv } from './helpers/env.js';
 
@@ -1038,7 +1039,7 @@ describe('Sofia Enterprise native pipeline', () => {
       memory().engine,
       llmSpy,
       undefined,
-      new SofiaEnterpriseActionsService(workspace.repository),
+      new SofiaEnterpriseActionsService(workspace.repository, undefined, async () => SOFIA_CONTEXT_ACCESS),
     );
     const inbound = event('Quais oportunidades existem no CRM para vender?');
 
@@ -1073,7 +1074,7 @@ describe('Sofia Enterprise native pipeline', () => {
       memory().engine,
       llmSpy,
       undefined,
-      new SofiaEnterpriseActionsService(workspace.repository),
+      new SofiaEnterpriseActionsService(workspace.repository, undefined, async () => SOFIA_CONTEXT_ACCESS),
     );
     const inbound = event('Quais modulos do marketplace, WhatsApp, agentes e automacoes minha empresa ativou?');
 
@@ -1081,9 +1082,12 @@ describe('Sofia Enterprise native pipeline', () => {
 
     expect(decision).toMatchObject({ action: 'reply', intent: 'operations' });
     if (decision.action === 'reply') {
-      expect(decision.plan).toContainEqual(expect.objectContaining({ tool: 'read_workspace_records' }));
-      expect(decision.context.some((item) => item.content.includes('Workspace modules'))).toBe(true);
-      expect(decision.context.some((item) => item.metadata.resource === 'modules')).toBe(true);
+      // F1-FIX3 item 7 (risco 2): configuração da empresa (módulos, automações, empresas e
+      // usuários) nunca vai para o contexto de quem fala pelo canal; conversas, estoque e a base da Sofia podem.
+      expect(decision.context.some((item) => item.content.includes('Workspace modules'))).toBe(false);
+      for (const hidden of ['modules', 'automations', 'companies', 'users']) {
+        expect(decision.context.some((item) => item.metadata.resource === hidden), hidden).toBe(false);
+      }
     }
     expect(workspace.lists.slice(1)).toEqual([
       'modules',

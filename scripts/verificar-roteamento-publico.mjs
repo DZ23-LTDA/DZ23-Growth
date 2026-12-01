@@ -319,7 +319,9 @@ try {
   }
 
   // ── 6. Rotas dinâmicas continuam entregando a aplicação ──────────────────
-  for (const rota of ['/checkout', '/precos']) {
+  // F1-B5: /precos virou página pré-renderizada (seção 2); /pricing segue
+  // como rota de cliente que redireciona para ela.
+  for (const rota of ['/checkout', '/pricing']) {
     const r = pedir(rota);
     if (r.status !== '200') falhas.push(`${rota}: rota dinâmica devolveu ${r.status}`);
     registrar(rota, r, { emSitemap: matriz.find((i) => i.url === rota)?.emSitemap ?? 'não', origem: 'dinâmica' });

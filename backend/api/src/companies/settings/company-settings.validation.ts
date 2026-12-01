@@ -1,5 +1,31 @@
 import { z } from 'zod';
 
+import { BRANCH_SUBTYPES, BUSINESS_BRANCHES, BUSINESS_SUBTYPES } from '../../../../shared/src/business-branch.js';
+import { formatCnpj, normalizeCnpj } from '../../../../shared/src/cnpj.js';
+
+import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
+
+/** Subtipos de cada ramo: fonte única em backend/shared (F1-FIX3 item 8); reexportada aqui. */
+export { BRANCH_SUBTYPES };
+
+export function subtypeBelongsToBranch(branch: BusinessBranch | undefined, subtype: BusinessSubtype): boolean {
+  return branch !== undefined && BRANCH_SUBTYPES[branch].includes(subtype);
+}
+
+/**
+ * F1-FIX1: CNPJ numérico ou alfanumérico (IN RFB 2.229/2024), com dígitos verificadores, pela
+ * regra única de backend/shared. Aceita com ou sem máscara e em minúsculas; grava sempre com a
+ * máscara padrão `00.000.000/0000-00` (letras em maiúsculas). Usado no cadastro e no onboarding.
+ */
+export const cnpjFieldSchema = z.string().trim().max(32).transform((value, context) => {
+  const normalized = normalizeCnpj(value);
+  if (!normalized) {
+    context.addIssue({ code: 'custom', message: 'CNPJ inválido. Confira os 14 caracteres e os dois dígitos finais.' });
+    return z.NEVER;
+  }
+  return formatCnpj(normalized);
+});
+
 const optionalText = z.string().trim().max(240).optional();
 const optionalLongText = z.string().trim().max(500).optional();
 
@@ -22,7 +48,7 @@ const serviceSettingsSchema = z.object({
 }).strict();
 
 export const companySettingsPatchSchema = z.object({
-  cnpj: z.string().trim().regex(/^(?:\d{14}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/u).optional().or(z.literal('')),
+  cnpj: z.literal('').or(cnpjFieldSchema).optional(),
   legalName: optionalText,
   tradeName: optionalText,
   stateRegistration: optionalText,
@@ -49,7 +75,15 @@ export const companySettingsPatchSchema = z.object({
   fiscalProvider: z.enum(['focus_nfe']).optional(),
   inboxMode: z.enum(['sofia', 'human', 'hybrid']).optional(),
   serviceSettings: serviceSettingsSchema.optional(),
-}).strict();
+  // Ramo (F1-A4). A data de confirmação é do servidor; CNAEs secundários e estado do primeiro uso
+  // não entram por este PATCH.
+  businessBranch: z.enum(BUSINESS_BRANCHES).optional(),
+  businessSubtype: z.enum(BUSINESS_SUBTYPES).nullable().optional(),
+  branchSource: z.enum(['cnae', 'manual']).optional(),
+}).strict().refine(
+  (patch) => patch.branchSource === undefined || patch.businessBranch !== undefined,
+  { message: 'branchSource exige businessBranch.', path: ['branchSource'] },
+);
 
 export const companySettingsParamsSchema = z.object({
   id: z.string().min(1),

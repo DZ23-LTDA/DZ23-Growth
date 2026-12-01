@@ -27,6 +27,7 @@ import {
 } from '../api/src/users/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type {
   AuthProvider,
@@ -48,6 +49,11 @@ class FakeSessionPersistenceClient implements SessionPersistenceClient {
   readonly rows = new Map<string, SessionPersistenceRow>();
 
   constructor(private readonly fail = false) {}
+
+  // F1-FIX3 item 5: a troca atômica é coberta em session-switch-company(.integration).test.ts.
+  async switchSession(): Promise<never> {
+    throw new Error('switchSession não é usado neste teste.');
+  }
 
   async insertSession(input: CreateSessionInput): Promise<SessionPersistenceRow> {
     this.throwIfFailed();
@@ -272,6 +278,7 @@ function loginUseCase(sessions: SessionsService): AuthenticateUserUseCase {
   const attempts = new AuthAttemptsService(new AuthAttemptRepositoryFactory(config, database));
 
   return new AuthenticateUserUseCase({
+    secondFactor: noSecondFactor,
     users,
     membership,
     attempts,

@@ -1,18 +1,49 @@
 import { z } from 'zod';
 
+import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
+import { auditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import { sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
 import { WorkspaceModuleAccessService } from '../workspace-records/workspace-module-access.service.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/workspace-records.repository.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { AgentToolRegistry } from './agent-tool.registry.js';
 
+import type { AuditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import type { DatabaseService } from '../database/index.js';
-import type { FastifyInstance } from 'fastify';
+import type { AgentToolContext } from './agent-tool.types.js';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: DatabaseService): AgentToolRegistry {
+type BuiltinToolRecords = Pick<WorkspaceRecordsRepository, 'get' | 'list' | 'listAll' | 'create' | 'update' | 'delete'>;
+
+export interface BuiltinAgentToolDependencies {
+  /** Só para testes: o repositório de registros. Em produção, o do banco. */
+  records?: BuiltinToolRecords;
+}
+
+export function createBuiltinAgentToolRegistry(
+  app: FastifyInstance,
+  database: DatabaseService,
+  dependencies: BuiltinAgentToolDependencies = {},
+): AgentToolRegistry {
   const registry = new AgentToolRegistry();
-  const records = new WorkspaceRecordsRepository(database);
+  const records: BuiltinToolRecords = dependencies.records ?? new WorkspaceRecordsRepository(database);
   const modules = new WorkspaceModuleAccessService(records, app.billing.features);
+
+  /**
+   * F1-FIX6 item 2: toda escrita das ferramentas em `workspace_records` grava `record.*` na trilha,
+   * na transação da escrita (padrão `auditedRecordWrites` da FIX5), como ator "agent": o agente da
+   * execução, na empresa da execução. Não há requisição de usuário por trás (a execução pode ter
+   * sido aprovada antes); o pedido "de sistema" só leva o id da requisição que originou a execução.
+   * Se a trilha falhar, a escrita é desfeita e a ferramenta falha.
+   */
+  const writes = (context: AgentToolContext): AuditedRecordWrites => {
+    const agentRequest = { id: context.requestId, ip: undefined, authenticated: false } as unknown as FastifyRequest;
+    return auditedRecordWrites(records, auditHook(agentRequest, auditSinkOf(app)), {
+      actorKind: 'agent',
+      actorId: context.agentId,
+      scope: { tenantId: context.tenantId, companyId: context.companyId },
+    });
+  };
 
   registry.register({
     name: 'tasks.create',
@@ -28,9 +59,9 @@ export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: D
     explain: () => 'Criar uma tarefa interna na empresa autenticada; o conteúdo permanece protegido.',
     execute: async (context, input) => {
       assertNotAborted(context.signal);
-      const created = await records.create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'tasks', actorId: context.actorId, data: { title: input.title, description: input.description ?? '', dueAt: input.dueAt ?? null, status: 'pending', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
+      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'tasks', actorId: context.actorId, data: { title: input.title, description: input.description ?? '', dueAt: input.dueAt ?? null, status: 'pending', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       if (context.signal.aborted) {
-        await records.delete({ tenantId: context.tenantId, companyId: context.companyId, resource: 'tasks', id: String(created.id), actorId: context.actorId });
+        await writes(context).delete({ tenantId: context.tenantId, companyId: context.companyId, resource: 'tasks', id: String(created.id), actorId: context.actorId });
         assertNotAborted(context.signal);
       }
       return { id: String(created.id), created: true as const };
@@ -74,7 +105,7 @@ export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: D
       await modules.assertEnabled(context, 'crm');
       const scope = { tenantId: context.tenantId, companyId: context.companyId, resource: 'deals' as const };
       if (!await records.get({ ...scope, id: input.dealId })) throw new AgentExecutionError('AGENT_TOOL_DEAL_NOT_FOUND', 'A oportunidade não foi encontrada nesta empresa.', 404);
-      const updated = await records.update({ ...scope, id: input.dealId, actorId: context.actorId, data: { discountPercent: input.discountPercent, discountReason: input.reason, discountApprovedAt: new Date().toISOString(), discountApprovedBy: context.actorId } });
+      const updated = await writes(context).update({ ...scope, id: input.dealId, actorId: context.actorId, data: { discountPercent: input.discountPercent, discountReason: input.reason, discountApprovedAt: new Date().toISOString(), discountApprovedBy: context.actorId } });
       if (!updated) throw new AgentExecutionError('AGENT_TOOL_DEAL_NOT_FOUND', 'A oportunidade não foi encontrada nesta empresa.', 404);
       return { id: input.dealId, discountPercent: input.discountPercent, updated: true as const };
     },
@@ -95,7 +126,7 @@ export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: D
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'finance');
-      const created = await records.create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'finance', actorId: context.actorId, data: { recordType: 'receivable', customerId: input.customerId, customerName: input.customerName, amount: input.amount, dueDate: input.dueDate, description: input.description, status: 'pending', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
+      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'finance', actorId: context.actorId, data: { recordType: 'receivable', customerId: input.customerId, customerName: input.customerName, amount: input.amount, dueDate: input.dueDate, description: input.description, status: 'pending', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       return { id: String(created.id), status: 'pending' as const, created: true as const };
     },
   });
@@ -115,7 +146,7 @@ export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: D
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'contracts');
-      const created = await records.create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'contracts', actorId: context.actorId, data: { title: input.title, customerId: input.customerId, content: input.content, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
+      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'contracts', actorId: context.actorId, data: { title: input.title, customerId: input.customerId, content: input.content, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       return { id: String(created.id), status: 'draft' as const, created: true as const };
     },
   });
@@ -135,7 +166,7 @@ export function createBuiltinAgentToolRegistry(app: FastifyInstance, database: D
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'documents');
-      const created = await records.create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'documents', actorId: context.actorId, data: { title: input.title, kind: input.kind, content: input.content, relatedId: input.relatedId ?? null, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
+      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'documents', actorId: context.actorId, data: { title: input.title, kind: input.kind, content: input.content, relatedId: input.relatedId ?? null, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       return { id: String(created.id), status: 'draft' as const, created: true as const };
     },
   });

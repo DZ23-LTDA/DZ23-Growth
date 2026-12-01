@@ -359,7 +359,7 @@ describe('Billing Backend Enterprise', () => {
       .resolves.toMatchObject({
         allowed: true,
         limits: {
-          users: 5,
+          users: 2, // Controle (professional) desde a DEC-67
           companies: 1,
           whatsappNumbers: 1,
           fiscalDocumentsPerMonth: 200,

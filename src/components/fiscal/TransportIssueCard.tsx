@@ -6,7 +6,8 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Field as DsField } from "@/components/ds/Field";
+
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { buildFocusTransportPayload } from "@/services/fiscal.service";
@@ -106,6 +107,6 @@ export function TransportIssueCard({ ready, company, companyName }: Props) {
 }
 
 function FieldGrid({ children }: { children: React.ReactNode }) { return <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">{children}</div>; }
-function Field({ label, children }: { label: string; children: React.ReactNode }) { return <div className="min-w-0 space-y-1.5"><Label>{label}</Label>{children}</div>; }
+function Field({ label, children }: { label: string; children: React.ReactNode }) { return <DsField label={label} className="min-w-0">{children}</DsField>; }
 function UfInput({ value, onChange }: { value: string; onChange: (value: string) => void }) { return <Input value={value} maxLength={2} onChange={(event) => onChange(event.target.value.toUpperCase())} />; }
 function issuerDefaults(company?: CompanySettingsDto) { return { ...initial, stateRegistration: company?.stateRegistration ?? "", issuerMunicipalityCode: company?.municipalityCode ?? "", issuerCity: company?.city ?? "", issuerState: company?.state ?? "", originCode: company?.municipalityCode ?? "", originCity: company?.city ?? "", originState: company?.state ?? "" }; }

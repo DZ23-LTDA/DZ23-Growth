@@ -1,7 +1,5 @@
 import { moduleFeatureMap } from "@matrix";
 
-import type { NavItem } from "@/config/navigation";
-
 /** As chaves declaradas na matriz; não repetidas aqui. */
 export type BillingFeatureKey = string;
 
@@ -17,7 +15,11 @@ export function featureForModule(moduleId?: string): BillingFeatureKey | undefin
   return moduleId ? MODULE_FEATURES[moduleId] : undefined;
 }
 
-export function featureForNavItem(item: Pick<NavItem, "id" | "requiredModule">): BillingFeatureKey | undefined {
+/**
+ * Recurso comercial ligado a um item. O menu não declara mais módulo exigido (F1-A1, D18);
+ * `requiredModule` fica aceito só para quem ainda consulta pelo id do módulo.
+ */
+export function featureForNavItem(item: { id: string; requiredModule?: string }): BillingFeatureKey | undefined {
   return MODULE_FEATURES[item.id] ?? featureForModule(item.requiredModule);
 }
 

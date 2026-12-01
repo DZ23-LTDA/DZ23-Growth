@@ -12,10 +12,12 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Field } from "@/components/ds/Field";
 import {
   Select,
   SelectContent,
@@ -25,6 +27,9 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/common/EmptyState";
+import { PageHeader } from "@/components/ds/PageHeader";
+import { ScreenBody } from "@/components/ds/ScreenBody";
+import { useAccess } from "@/features/access/useAccess";
 import {
   type Appointment,
   type AppointmentOrigin,
@@ -38,6 +43,9 @@ import { useWhatsAppChannelPreferenceStore } from "@/stores/whatsappChannelPrefe
 import { useHolidays } from "@/services/hooks/useHolidays";
 import { isHoliday } from "@/services/public-apis/holidays.service";
 import { useCalendarHooks, useCreateTask } from "@/services/hooks";
+import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftForm } from "@/features/drafts/useDraftForm";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { useEntityCrud } from "@/services/hooks/useEntityCrud";
 import { useContacts } from "@/services/hooks/useContacts";
 import { useProducts } from "@/services/hooks/useProducts";
@@ -104,7 +112,11 @@ const sameMonth = (a: Date, b: Date) =>
 
 export function CalendarPage() {
   usePageTitle("Agenda");
-  const { items, createAsync, update, updateAsync, remove } = useEntityCrud<Appointment>(useCalendarHooks);
+  const { items, isLoading, createAsync, update, updateAsync, remove } = useEntityCrud<Appointment>(useCalendarHooks);
+  // F1-B7: a mesma consulta da lista (mesma chave, sem pedido a mais) decide o estado da tela.
+  const appointmentsQuery = useCalendarHooks.useList();
+  const { can } = useAccess();
+  const canCreate = can("calendar", "create");
   const createTask = useCreateTask();
   const { data: contactsData } = useContacts();
   const { data: productsData } = useProducts();
@@ -195,21 +207,42 @@ export function CalendarPage() {
     setIsNew(true);
   };
 
+  // F1-G3: o compromisso aberto pelo menu "Novo" (ou pela busca) usa o rascunho único da F1-H1:
+  // `editing` é o ponto de partida; o que a pessoa digita mora no rascunho (por empresa e usuário).
+  const draft = useDraftForm<Appointment | null>({
+    formKey: isNew ? "agenda:novo" : `agenda:editar:${editing?.id ?? ""}`,
+    initial: editing,
+    active: Boolean(editing),
+  });
+  const { values: form, setValues: setFormValues } = draft;
+  const setForm = (next: Appointment) => setFormValues(next);
+  const closeForm = () => draft.requestClose(() => { setEditing(null); setIsNew(false); });
+
+  // F1-G3: a paleta abre o compromisso achado (`?registro=`); o menu "Novo" pede `?novo=1`.
+  useRecordFromUrl({
+    records: items,
+    ready: !isLoading,
+    onOpen: (appointment) => { setEditing(appointment); setIsNew(false); },
+    onCreate: () => openNew(),
+    createResource: "calendar",
+  });
+
   const save = async () => {
-    if (!editing) return;
-    if (!editing.title.trim() || !editing.professional.trim() || !editing.professionalId) {
+    if (!form) return;
+    if (!form.title.trim() || !form.professional.trim() || !form.professionalId) {
       toast.error("Preencha título e profissional");
       return;
     }
-    const payload = calendarWritePayload(editing);
+    const payload = calendarWritePayload(form);
     try {
       if (isNew) {
         await createAsync(payload);
         toast.success("Agendamento criado");
       } else {
-        await updateAsync(editing.id, payload);
+        await updateAsync(form.id, payload);
         toast.success("Agendamento atualizado");
       }
+      draft.clearOnSave();
       setEditing(null);
       setIsNew(false);
     } catch {
@@ -309,17 +342,28 @@ export function CalendarPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Agenda</h1>
-          <p className="text-sm text-muted-foreground">
-            Central operacional integrada ao CRM, Inbox, Tarefas e Sofia.
-          </p>
-        </div>
-        <Button onClick={openNew}>
-          <Plus className="mr-1 h-4 w-4" /> Novo agendamento
-        </Button>
-      </div>
+      <PageHeader
+        title="Agenda"
+        description="Compromissos da equipe, ligados aos clientes, vendas, atendimento e tarefas."
+        actions={canCreate ? (
+          <Button onClick={openNew}>
+            <Plus className="mr-1 h-4 w-4" /> Novo agendamento
+          </Button>
+        ) : undefined}
+      />
+
+      {/* F1-B7: a agenda é a ferramenta — vazia, avisa e continua na tela para o primeiro agendamento. */}
+      <ScreenBody
+        query={appointmentsQuery}
+        loadingTitle="Carregando a agenda…"
+        isEmpty={(data) => Array.isArray(data) && data.length === 0}
+        keepContentWhenEmpty
+        empty={{
+          title: "Nenhum agendamento ainda",
+          description: "Marque o primeiro compromisso da equipe com um cliente.",
+          action: canCreate ? { label: "Novo agendamento", onClick: openNew } : undefined,
+        }}
+      >
 
       {(todayHoliday || upcomingHolidays.length > 0) && (
         <Card className="border-amber-200 bg-amber-50/50">
@@ -343,8 +387,7 @@ export function CalendarPage() {
 
       <Card>
         <CardContent className="grid grid-cols-2 gap-3 py-3 sm:grid-cols-4">
-          <div>
-            <Label className="text-xs">Responsável</Label>
+          <Field label="Responsável" labelClassName="text-xs" className="space-y-0">
             <Select value={fOwner} onValueChange={setFOwner}>
               <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -352,9 +395,8 @@ export function CalendarPage() {
                 {owners.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Status</Label>
+          </Field>
+          <Field label="Status" labelClassName="text-xs" className="space-y-0">
             <Select value={fStatus} onValueChange={setFStatus}>
               <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -364,9 +406,8 @@ export function CalendarPage() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Tipo</Label>
+          </Field>
+          <Field label="Tipo" labelClassName="text-xs" className="space-y-0">
             <Select value={fType} onValueChange={setFType}>
               <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -376,9 +417,8 @@ export function CalendarPage() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
-          <div>
-            <Label className="text-xs">Origem</Label>
+          </Field>
+          <Field label="Origem" labelClassName="text-xs" className="space-y-0">
             <Select value={fOrigin} onValueChange={setFOrigin}>
               <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -388,7 +428,7 @@ export function CalendarPage() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
+          </Field>
         </CardContent>
       </Card>
 
@@ -404,7 +444,7 @@ export function CalendarPage() {
               icon={CalendarDays}
               title="Nenhum agendamento no período"
               description="Ajuste os filtros ou crie um novo agendamento."
-              action={<Button size="sm" onClick={openNew}><Plus className="mr-1 h-4 w-4" /> Novo agendamento</Button>}
+              action={canCreate ? <Button size="sm" onClick={openNew}><Plus className="mr-1 h-4 w-4" /> Novo agendamento</Button> : undefined}
             />
           ) : (
             <div className="space-y-3">
@@ -482,13 +522,16 @@ export function CalendarPage() {
           )}
         </TabsContent>
       </Tabs>
+      </ScreenBody>
 
-      <Dialog open={!!editing} onOpenChange={(o) => !o && (setEditing(null), setIsNew(false))}>
+      <Dialog open={!!editing} onOpenChange={(o) => { if (!o) closeForm(); }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{isNew ? "Novo agendamento" : "Editar agendamento"}</DialogTitle>
+            <DialogDescription className="sr-only">Defina título, responsável, horário e vínculos do compromisso.</DialogDescription>
           </DialogHeader>
-          {editing && (
+          <DraftRestoredNotice form={draft} />
+          {form && (
             <div className="space-y-3">
               {!teamLoading && team.length === 0 && (
                 <Alert variant="destructive">
@@ -507,14 +550,14 @@ export function CalendarPage() {
               )}
               <div>
                 <Label htmlFor="calendarpage-campo-1">Título</Label>
-                <Input id="calendarpage-campo-1" value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} />
+                <Input id="calendarpage-campo-1" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label>Profissional</Label>
                   <Select
-                    value={editing.professionalId || (team[0]?.id ?? "")}
-                    onValueChange={(v) => { const member = team.find((item) => item.id === v); if (member) setEditing({ ...editing, professionalId: member.id, professional: member.name }); }}
+                    value={form.professionalId || (team[0]?.id ?? "")}
+                    onValueChange={(v) => { const member = team.find((item) => item.id === v); if (member) setForm({ ...form, professionalId: member.id, professional: member.name }); }}
                   >
                     <SelectTrigger disabled={teamLoading || team.length === 0}>
                       <SelectValue placeholder={teamLoading ? "Carregando equipe…" : "Selecionar"} />
@@ -529,8 +572,8 @@ export function CalendarPage() {
                   <Input id="calendarpage-campo-2"
                     type="number"
                     min={5}
-                    value={editing.durationMin}
-                    onChange={(e) => setEditing({ ...editing, durationMin: Number(e.target.value) })}
+                    value={form.durationMin}
+                    onChange={(e) => setForm({ ...form, durationMin: Number(e.target.value) })}
                   />
                 </div>
               </div>
@@ -538,8 +581,8 @@ export function CalendarPage() {
                 <div>
                   <Label>Tipo</Label>
                   <Select
-                    value={editing.type ?? "reuniao"}
-                    onValueChange={(v) => setEditing({ ...editing, type: v as AppointmentType })}
+                    value={form.type ?? "reuniao"}
+                    onValueChange={(v) => setForm({ ...form, type: v as AppointmentType })}
                   >
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -552,8 +595,8 @@ export function CalendarPage() {
                 <div>
                   <Label>Origem</Label>
                   <Select
-                    value={editing.origin ?? "manual"}
-                    onValueChange={(v) => setEditing({ ...editing, origin: v as AppointmentOrigin })}
+                    value={form.origin ?? "manual"}
+                    onValueChange={(v) => setForm({ ...form, origin: v as AppointmentOrigin })}
                   >
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -568,16 +611,16 @@ export function CalendarPage() {
                 <Label htmlFor="calendarpage-campo-3">Início</Label>
                 <Input id="calendarpage-campo-3"
                   type="datetime-local"
-                  value={toLocalDateTimeInput(editing.startAt)}
-                  onChange={(e) => setEditing({ ...editing, startAt: new Date(e.target.value).toISOString() })}
+                  value={toLocalDateTimeInput(form.startAt)}
+                  onChange={(e) => setForm({ ...form, startAt: new Date(e.target.value).toISOString() })}
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label>Cliente</Label>
                   <Select
-                    value={editing.clientId ?? "none"}
-                    onValueChange={(v) => setEditing({ ...editing, clientId: v === "none" ? undefined : v })}
+                    value={form.clientId ?? "none"}
+                    onValueChange={(v) => setForm({ ...form, clientId: v === "none" ? undefined : v })}
                   >
                     <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
                     <SelectContent>
@@ -589,8 +632,8 @@ export function CalendarPage() {
                 <div>
                   <Label>Serviço/produto</Label>
                   <Select
-                    value={editing.productId ?? "none"}
-                    onValueChange={(v) => setEditing({ ...editing, productId: v === "none" ? undefined : v })}
+                    value={form.productId ?? "none"}
+                    onValueChange={(v) => setForm({ ...form, productId: v === "none" ? undefined : v })}
                   >
                     <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
                     <SelectContent>
@@ -604,8 +647,8 @@ export function CalendarPage() {
                 <div>
                   <Label>Oportunidade vinculada</Label>
                   <Select
-                    value={editing.dealId ?? "none"}
-                    onValueChange={(v) => setEditing({ ...editing, dealId: v === "none" ? undefined : v })}
+                    value={form.dealId ?? "none"}
+                    onValueChange={(v) => setForm({ ...form, dealId: v === "none" ? undefined : v })}
                   >
                     <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
                     <SelectContent>
@@ -619,15 +662,16 @@ export function CalendarPage() {
               )}
               <div>
                 <Label htmlFor="calendarpage-campo-4">Observações</Label>
-                <Textarea id="calendarpage-campo-4" value={editing.notes ?? ""} onChange={(e) => setEditing({ ...editing, notes: e.target.value })} />
+                <Textarea id="calendarpage-campo-4" value={form.notes ?? ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
               </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => (setEditing(null), setIsNew(false))}>Cancelar</Button>
+            <Button variant="ghost" onClick={closeForm}>Cancelar</Button>
             <Button disabled={teamLoading || team.length === 0} onClick={save}>Salvar</Button>
           </DialogFooter>
         </DialogContent>
+        <DraftFormGuard form={draft} />
       </Dialog>
     </div>
   );

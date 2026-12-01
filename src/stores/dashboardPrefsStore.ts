@@ -15,7 +15,7 @@ export interface DashboardWidgetMeta {
 }
 
 export const DASHBOARD_WIDGETS: DashboardWidgetMeta[] = [
-  { id: "stats", label: "Métricas executivas", description: "Cards com KPIs principais." },
+  { id: "stats", label: "Indicadores do seu ramo", description: "Os números que mais importam para o seu ramo." },
   { id: "quickActions", label: "Atalhos rápidos", description: "Ações mais comuns em 1 clique." },
   { id: "revenueChart", label: "Receita x custos", description: "Gráfico de evolução financeira." },
   { id: "activityFeed", label: "Atividades recentes", description: "Últimas movimentações do tenant." },

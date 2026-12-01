@@ -1,4 +1,5 @@
 import { effectiveMembershipRole } from '../../membership/context/effective-role.js';
+import { membershipRoleToActorRole } from './membership-actor-role.js';
 import type {
   ActorRole,
   AuthenticatedActor,
@@ -6,7 +7,7 @@ import type {
   RbacPolicyContext,
 } from './rbac.types.js';
 import type { Permission, PermissionScope } from '../permissions/index.js';
-import type { MembershipContext, MembershipRole } from '../../membership/index.js';
+import type { MembershipContext } from '../../membership/index.js';
 
 export class RbacPolicyEvaluator {
   evaluate(
@@ -20,9 +21,13 @@ export class RbacPolicyEvaluator {
       if (!membershipValidation.allowed) {
         return membershipValidation;
       }
+      const role = effectiveActorRole(actor.role, membershipContext);
+      if (!role) {
+        return denied(actor.role, permission, context.scope ?? scopeForContext(context), 'RBAC_MEMBERSHIP_ROLE_UNKNOWN');
+      }
       actor = {
         ...actor,
-        role: effectiveActorRole(actor.role, membershipContext),
+        role,
         tenantId: membershipContext.tenantId,
         companyIds: membershipContext.allowedCompanyIds,
         ...(membershipContext.companyId ? { companyId: membershipContext.companyId } : {}),
@@ -281,31 +286,13 @@ function actorHasCompany(actor: AuthenticatedActor, companyId: string): boolean 
   return actor.companyId === companyId || actor.companyIds?.includes(companyId) === true;
 }
 
-function effectiveActorRole(claimRole: ActorRole, membershipContext: MembershipContext): ActorRole {
+/** F1-FIX3: papel de vínculo desconhecido → `undefined` (o avaliador nega). */
+function effectiveActorRole(claimRole: ActorRole, membershipContext: MembershipContext): ActorRole | undefined {
   const membershipRole = effectiveMembershipRole(membershipContext.tenantRole, membershipContext.companyRole);
   const membershipActorRole = membershipRoleToActorRole(membershipRole);
+  if (!membershipActorRole) return undefined;
 
   return roleRank(claimRole) <= roleRank(membershipActorRole) ? claimRole : membershipActorRole;
-}
-
-function membershipRoleToActorRole(role: MembershipRole): ActorRole {
-  if (role === 'company_owner' || role === 'company_admin') {
-    return 'manager';
-  }
-
-  if (role === 'lawyer' || role === 'accountant') {
-    return 'operator';
-  }
-
-  if (role === 'platform_owner') {
-    return 'platform_owner';
-  }
-
-  if (role === 'system') {
-    return 'system';
-  }
-
-  return role;
 }
 
 function roleRank(role: ActorRole): number {

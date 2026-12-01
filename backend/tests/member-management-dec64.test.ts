@@ -64,7 +64,9 @@ const usersFallbackData = {
 
 async function app(data: InMemoryMembershipRepositoryData = membershipFallbackData) {
   return buildTestApp({}, {
-    billing: cobrancaComPlano('business', 'tenant_1', 'company-1'),
+    // Plano com folga de vagas: o assunto aqui é papel, não limite. Desde a DEC-67 o
+    // Avançado (business) tem 5 usuários; o Performance (enterprise) tem 15.
+    billing: cobrancaComPlano('enterprise', 'tenant_1', 'company-1'),
     membershipFallbackData: structuredClone(data),
     usersFallbackData: structuredClone(usersFallbackData),
   } as never);
@@ -279,7 +281,52 @@ describe('F0-G2 itens 4 e 5: último administrador', () => {
       expect(demote.json().data).toMatchObject({ membershipRole: 'viewer' });
       // O reconvite segue o mesmo critério.
       const reinvite = await context.app.inject({ method: 'POST', url: '/api/users/invitations', headers: auth, payload: invite('operator', 'ex-owner@dz23.com.br') });
-      expect(reinvite.statusCode, reinvite.body).not.toBe(403);
+      // F1-FIX9 item 7: o status certo (não só "não 403") e o convite criado de fato.
+      expect(reinvite.statusCode, reinvite.body).toBe(200);
+      expect(reinvite.json().data).toMatchObject({ user: { id: 'ex-owner' }, invitation: { status: 'active' } });
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+// F1-FIX4 item 5: 'sales' (Vendedor) e 'financial' (Financeiro) existem no RBAC desde a FIX3 e agora
+// entram no convite (e na troca de papel), com a mesma hierarquia: só dono/administrador convida e
+// nunca acima do próprio papel. O perfil de acesso do convidado é o preset do papel (sem perfil
+// gravado no vínculo): sales → "Vendedor", financial → "Financeiro".
+describe('F1-FIX4 item 5: convite com papéis sales e financial', () => {
+  it('o administrador convida Vendedor e Financeiro; o perfil efetivo é o preset do papel', async () => {
+    const context = await app();
+    try {
+      const auth = { authorization: `Bearer ${await token('admin-a', 'manager')}` };
+      for (const [role, preset] of [['sales', 'Vendedor'], ['financial', 'Financeiro']] as const) {
+        const response = await context.app.inject({ method: 'POST', url: '/api/users/invitations', headers: auth, payload: invite(role, `convite-${role}@example.com`) });
+        expect(response.statusCode, response.body).toBe(200);
+        const user = response.json().data.user as { id: string; membershipRole: string; membershipStatus: string };
+        expect(user).toMatchObject({ membershipRole: role, membershipStatus: 'invited' });
+        const effective = await context.app.access.effectiveFor('tenant_1', 'company-1', user.id, { activeTenantRole: role, companyRole: role });
+        expect(effective, role).toMatchObject({ profileName: preset, isOwner: false });
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  it('hierarquia: quem não gerencia membros não convida Vendedor/Financeiro (403); a troca de papel também aceita', async () => {
+    const context = await app();
+    try {
+      const operator = { authorization: `Bearer ${await token('operator-1', 'operator')}` };
+      for (const role of ['sales', 'financial']) {
+        const response = await context.app.inject({ method: 'POST', url: '/api/users/invitations', headers: operator, payload: invite(role, `op-${role}@example.com`) });
+        expect(response.statusCode, response.body).toBe(403);
+        expect(response.json()).toMatchObject({ code: 'USER_MANAGEMENT_FORBIDDEN' });
+      }
+      expect(canAssignRole('company_admin', 'sales').allowed).toBe(true);
+      expect(canAssignRole('company_admin', 'financial').allowed).toBe(true);
+      const owner = { authorization: `Bearer ${await token('owner-1', 'tenant_owner')}` };
+      const patch = await context.app.inject({ method: 'PATCH', url: '/api/users/operator-1/membership', headers: owner, payload: { role: 'financial' } });
+      expect(patch.statusCode, patch.body).toBe(200);
+      expect(patch.json().data).toMatchObject({ membershipRole: 'financial' });
     } finally {
       await context.close();
     }

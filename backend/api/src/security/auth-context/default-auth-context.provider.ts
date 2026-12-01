@@ -1,4 +1,5 @@
 import { effectiveMembershipRole } from '../../membership/context/effective-role.js';
+import { membershipRoleToActorRole } from '../rbac/membership-actor-role.js';
 import type {
   AuthClaims,
   AuthContext,
@@ -7,7 +8,7 @@ import type {
   AuthContextValidationResult,
 } from '../claims/index.js';
 import type { ActorRole, AuthenticatedActor } from '../rbac/index.js';
-import type { MembershipContext, MembershipRole } from '../../membership/index.js';
+import type { MembershipContext } from '../../membership/index.js';
 
 const actorRoles: readonly ActorRole[] = [
   'platform_owner',
@@ -242,28 +243,12 @@ function validateMembershipContextAgainstClaims(
 function effectiveActorRoleFromMembership(claimRole: ActorRole, membershipContext: MembershipContext): ActorRole {
   const membershipRole = effectiveMembershipRole(membershipContext.tenantRole, membershipContext.companyRole);
   const membershipActorRole = membershipRoleToActorRole(membershipRole);
+  // F1-FIX3: papel de vínculo desconhecido nunca vira ator (falha fechada).
+  if (!membershipActorRole) {
+    throw new AuthContextValidationError('AUTH_MEMBERSHIP_ROLE_UNKNOWN', 'Membership role is not recognized.');
+  }
 
   return roleRank(claimRole) <= roleRank(membershipActorRole) ? claimRole : membershipActorRole;
-}
-
-function membershipRoleToActorRole(role: MembershipRole): ActorRole {
-  if (role === 'company_owner' || role === 'company_admin') {
-    return 'manager';
-  }
-
-  if (role === 'lawyer' || role === 'accountant') {
-    return 'operator';
-  }
-
-  if (role === 'platform_owner') {
-    return 'platform_owner';
-  }
-
-  if (role === 'system') {
-    return 'system';
-  }
-
-  return role;
 }
 
 function roleRank(role: ActorRole): number {

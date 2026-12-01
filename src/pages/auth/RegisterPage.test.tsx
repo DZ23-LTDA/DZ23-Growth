@@ -47,19 +47,19 @@ describe("RegisterPage self-service plan selector", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole("link", { name: /starter/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /essencial/i })).toHaveAttribute(
       "href",
       "/checkout?plan=starter&cycle=monthly",
     );
-    expect(await screen.findByRole("link", { name: /professional/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /controle/i })).toHaveAttribute(
       "href",
       "/checkout?plan=professional&cycle=monthly",
     );
-    expect(screen.getByRole("link", { name: /business/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /avançado/i })).toHaveAttribute(
       "href",
       "/checkout?plan=business&cycle=monthly",
     );
-    expect(screen.queryByRole("link", { name: /enterprise/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /performance/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/ativar com vendas|falar com vendas|falar com vendedor|contato comercial/i)).not.toBeInTheDocument();
   });
 
@@ -87,8 +87,8 @@ describe("RegisterPage self-service plan selector", () => {
       expect(screen.getAllByText(/checkout automático aguardando valor interno aprovado/i).length).toBeGreaterThan(0);
     });
 
-    expect(screen.queryByRole("link", { name: /starter/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /enterprise/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /essencial/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /performance/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/ativar com vendas|falar com vendas|falar com vendedor/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /vendedor|vendas|contato comercial/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /vendedor|vendas|contato comercial/i })).not.toBeInTheDocument();
@@ -107,7 +107,7 @@ describe("RegisterPage self-service plan selector", () => {
       expect(screen.getAllByText(/não foi possível confirmar este checkout agora/i).length).toBeGreaterThan(0);
     });
 
-    expect(screen.queryByRole("link", { name: /starter/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /essencial/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/ativar com vendas|falar com vendas|falar com vendedor|contato comercial/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /vendedor|vendas|contato comercial/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /vendedor|vendas|contato comercial/i })).not.toBeInTheDocument();

@@ -1,0 +1,316 @@
+/**
+ * F1-D1: máscara da trilha de auditoria. Nada que identifique credencial chega ao banco:
+ * qualquer chave cujo nome contenha um dos fragmentos abaixo tem o VALOR INTEIRO trocado por
+ * "[oculto]" (mesmo que seja objeto ou lista), em qualquer profundidade.
+ *
+ * A comparação ignora caixa e separadores (`accessToken`, `access_token`, `ACCESS-TOKEN`).
+ * Mascarar demais é aceitável (falha segura); deixar passar segredo não é.
+ */
+export const AUDIT_REDACTED = '[oculto]';
+
+/** Lista de campos mascarados (fragmento do nome da chave). Contrato da F1-D1 + reforços. */
+export const AUDIT_MASKED_KEY_FRAGMENTS = [
+  // Contrato do plano (F1-D1).
+  'password',
+  'senha',
+  'token',
+  'secret',
+  'certificate',
+  'pfx',
+  'cvv',
+  'card',
+  // Reforços: mesmos dados com outros nomes comuns no código e nas integrações.
+  'segredo',
+  'certificado',
+  'apikey',
+  'privatekey',
+  'credential',
+  'cartao',
+  // F1-FIX1: cabeçalhos HTTP com credencial (cobre também proxy-authorization e set-cookie).
+  'authorization',
+  'cookie',
+  // F1-FIX5: PIN do operador do PDV (o hash também é credencial).
+  'pinhash',
+] as const;
+
+/** F1-FIX1: chaves mascaradas só quando o nome é EXATAMENTE este (ex.: `key` de integração). */
+export const AUDIT_MASKED_EXACT_KEYS = ['key', 'pin'] as const;
+
+/**
+ * F1-FIX5: dado pessoal. A trilha registra QUE o campo mudou e QUEM mudou, nunca o valor: o campo
+ * aparece em `changes` como `["[dado pessoal]","[dado pessoal]"]`. Valores de negócio (valor,
+ * situação, vencimento, responsável, título e nome do registro) seguem legíveis.
+ */
+export const AUDIT_PERSONAL_DATA = '[dado pessoal]';
+
+/** Fragmentos longos e específicos: casam em qualquer posição do nome (`customerEmail`, `billing_address`). */
+export const AUDIT_PERSONAL_DATA_KEY_FRAGMENTS = [
+  'email',
+  'telefone',
+  'phone',
+  'celular',
+  'whatsapp',
+  // Número do WhatsApp do contato (`contactWaId`, `waId`).
+  'waid',
+  // F1-FIX6 item 7: nome do contato da conversa (`contactName`).
+  'contactname',
+  // F1-FIX7 item 1: qualquer chave de contato (`contact`, `contactId`, `contacts`, `contato`,
+  // `contatoPrincipal`) leva nome ou número da pessoa; o valor inteiro vira "[dado pessoal]".
+  'contact',
+  'contato',
+  // F1-FIX9 item 4: nome de pessoa em registro financeiro (cliente, pagador, favorecido), igual a
+  // `contactName`. O `name`/`title` do próprio registro e o responsável (`ownerName`) seguem legíveis.
+  'customername',
+  'clientname',
+  'clientename',
+  'nomecliente',
+  'payername',
+  'payeename',
+  // F1-FIX12 item 3: outras grafias do nome do cliente e o fornecedor (texto livre que pode ser
+  // pessoa física).
+  'clientenome',
+  'nomedocliente',
+  'suppliername',
+  'nomefornecedor',
+  'fornecedornome',
+  'pagador',
+  'favorecido',
+  'sacado',
+  'cpf',
+  'cnpj',
+  'endereco',
+  'address',
+  'logradouro',
+  'complemento',
+  'bairro',
+  'neighborhood',
+  'zipcode',
+  'postalcode',
+  'nascimento',
+  'birth',
+  'observac',
+  'observation',
+  'notes',
+] as const;
+
+/**
+ * Nomes curtos ou ambíguos: só quando a chave é EXATAMENTE um destes (`rg` não pode casar com
+ * `charge`, `cep` com `acceptedAt`, `numero` com `numeroNota`, `document` com `documentType`).
+ */
+export const AUDIT_PERSONAL_DATA_EXACT_KEYS = [
+  'rg',
+  'documento',
+  'document',
+  'doc',
+  'cep',
+  'zip',
+  'street',
+  'rua',
+  'numero',
+  'number',
+  'city',
+  'cidade',
+  'state',
+  'uf',
+  'mobile',
+  'fone',
+  'tel',
+  'obs',
+  'note',
+  'birthday',
+  'aniversario',
+  // F1-FIX6 item 7: cliente da conversa do WhatsApp (nome ou, sem nome, o número).
+  'customer',
+  // F1-FIX12 item 3: a parte do registro (cliente, pagador, favorecido, fornecedor) em texto ou em
+  // objeto aninhado (`{payer:{name}}`, `{cliente:{nome}}`): o valor inteiro vira "[dado pessoal]".
+  'cliente',
+  'client',
+  'payer',
+  'payee',
+  'supplier',
+  'fornecedor',
+  'beneficiario',
+  'recipient',
+  'destinatario',
+  'tomador',
+] as const;
+
+/**
+ * F1-FIX12 item 2: campos de identificador e de número de nota/pedido. O valor é código, não
+ * telefone: a máscara de telefone não se aplica a ele (chaves de dado pessoal e de credencial
+ * continuam vencendo). Documento de pessoa (CPF, `document`, `documento`) NÃO entra aqui.
+ */
+const identifierKeySuffix = /(?:^ids?|Ids?|_ids?|-ids?)$/u;
+export const AUDIT_IDENTIFIER_EXACT_KEYS = [
+  'uuid',
+  'hash',
+  'sha',
+  'sha1',
+  'sha256',
+  'checksum',
+  'nf',
+  'nfe',
+  'sku',
+  'ean',
+  'gtin',
+  'pedido',
+  'protocolo',
+  'protocol',
+  'ref',
+] as const;
+export const AUDIT_IDENTIFIER_KEY_FRAGMENTS = [
+  'ordernumber',
+  'invoicenumber',
+  'numeronota',
+  'numeronf',
+  'numeropedido',
+  'nfnumber',
+  'notanumber',
+  'externalref',
+  'externalid',
+  'reference',
+  'referencia',
+  'idempotency',
+] as const;
+
+const normalizedFragments = AUDIT_MASKED_KEY_FRAGMENTS.map(normalizeKey);
+const normalizedPersonalFragments = AUDIT_PERSONAL_DATA_KEY_FRAGMENTS.map(normalizeKey);
+const normalizedPersonalExactKeys: readonly string[] = AUDIT_PERSONAL_DATA_EXACT_KEYS.map(normalizeKey);
+const normalizedExactKeys: readonly string[] = AUDIT_MASKED_EXACT_KEYS.map(normalizeKey);
+const normalizedIdentifierExactKeys: readonly string[] = AUDIT_IDENTIFIER_EXACT_KEYS.map(normalizeKey);
+const normalizedIdentifierFragments = AUDIT_IDENTIFIER_KEY_FRAGMENTS.map(normalizeKey);
+
+/** Até onde a máscara desce; abaixo disso o valor inteiro vira "[oculto]" (falha segura). */
+const maxDepth = 20;
+
+export function isMaskedAuditKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  return normalizedExactKeys.includes(normalized) || normalizedFragments.some((fragment) => normalized.includes(fragment));
+}
+
+/** F1-FIX5: a chave é de dado pessoal (e-mail, telefone, documento, endereço, nascimento, observações). */
+export function isPersonalDataAuditKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  return normalizedPersonalExactKeys.includes(normalized) || normalizedPersonalFragments.some((fragment) => normalized.includes(fragment));
+}
+
+/**
+ * Cópia profunda do valor com as chaves sensíveis mascaradas (credencial → "[oculto]", dado
+ * pessoal → "[dado pessoal]"; credencial vence). Não altera a entrada.
+ */
+export function redactAuditValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return maskPersonalValueText(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= maxDepth) return AUDIT_REDACTED;
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map((item) => redactAuditValue(item, depth + 1));
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+    key,
+    redactAuditFieldValue(key, item, depth + 1),
+  ]));
+}
+
+/** F1-FIX12 item 2: a chave é de identificador ou de número de nota/pedido (`id`, `orderId`, `hash`...). */
+export function isIdentifierAuditKey(key: string): boolean {
+  if (identifierKeySuffix.test(key)) return true;
+  const normalized = normalizeKey(key);
+  return normalizedIdentifierExactKeys.includes(normalized) || normalizedIdentifierFragments.some((fragment) => normalized.includes(fragment));
+}
+
+/**
+ * F1-FIX12: valor de um campo pela chave — credencial, dado pessoal, lista de mensagens,
+ * identificador (sem máscara de telefone) ou valor comum. Usado no objeto e em `changes`.
+ */
+export function redactAuditFieldValue(key: string, value: unknown, depth = 0): unknown {
+  if (isMaskedAuditKey(key)) return AUDIT_REDACTED;
+  if (isPersonalDataAuditKey(key)) return AUDIT_PERSONAL_DATA;
+  if (isMessageListAuditKey(key) && Array.isArray(value)) return messageCountLabel(value);
+  if (isIdentifierAuditKey(key)) return redactIdentifierValue(value, depth);
+  return redactAuditValue(value, depth);
+}
+
+/** Valor de campo de identificador: cópia sem máscara de telefone (só a etiqueta `wa:`). */
+function redactIdentifierValue(value: unknown, depth: number): unknown {
+  if (typeof value === 'string') return maskWhatsAppTag(value);
+  if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(item, depth + 1));
+  return redactAuditValue(value, depth);
+}
+
+/**
+ * F1-FIX6 item 8: lista de mensagens (`messages`, `chatMessages`, `mensagens`) nunca vai para a
+ * trilha: só a contagem ("3 mensagens"). Uma conversa nova gravava o histórico inteiro a cada
+ * mensagem; o corpo das mensagens não é dado de auditoria.
+ */
+export function isMessageListAuditKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  return normalized.endsWith('messages') || normalized.endsWith('mensagens');
+}
+
+export function messageCountLabel(list: readonly unknown[]): string {
+  return list.length === 1 ? '1 mensagem' : `${list.length} mensagens`;
+}
+
+/**
+ * F1-FIX6 item 3: a Sofia marca o contato com a etiqueta `wa:<número do WhatsApp>`. A chave da
+ * lista (`tags`) não é de dado pessoal, então o VALOR que começa com `wa:` é mascarado onde estiver.
+ */
+const whatsAppTagPrefix = /^wa:/iu;
+
+function maskWhatsAppTag(text: string): string {
+  return whatsAppTagPrefix.test(text) ? `wa:${AUDIT_PERSONAL_DATA}` : text;
+}
+
+/**
+ * F1-FIX6 item 7: telefone em texto livre (resumo, título, qualquer valor de `changes`). Sequência
+ * de 10 a 13 dígitos, com ou sem DDI, `+`, parênteses, espaço, ponto ou hífen entre os grupos.
+ * Vira "[dado pessoal]" inteira. Mascarar demais é aceitável; deixar passar telefone não é.
+ *
+ * F1-FIX12 item 2 (corrige o F1-FIX9): número colado em letra é parte de identificador (fim de
+ * UUID `…-a12345678901`, `NF2026000123`, `PED12345678901`, `sha:ab1234567890`) e fica legível.
+ * Telefone colado em letra só é mascarado quando:
+ * - começa por parêntese (`Tel(11)98765-4321`, `cliente(11)98765-4321`): UUID e token não têm
+ *   parêntese;
+ * - vem logo depois de um rótulo de telefone (`Tel11987654321`, `tel: 11987654321`, `Whats…`).
+ * Dígito, `_`, `+` e hífen antes do número continuam segurando (parte de id, UUID, data ou CNPJ).
+ */
+const phoneBody = String.raw`(?:\+\s?)?\(?(?:\d[ .()-]{0,2}){9,12}\d`;
+const phoneCandidate = new RegExp(String.raw`(?:(?<![\d_+-])(?=\()|(?<![\p{L}\d_+-]))${phoneBody}(?![\w-])`, 'gu');
+const labeledPhone = new RegExp(
+  String.raw`(?<![\p{L}\d])(telefone|tel|fone|celular|cel|whatsapp|whats|wpp|zap|phone|mobile)([.:]?\s*)(${phoneBody})(?![\w-])`,
+  'giu',
+);
+
+function isPhoneLength(match: string): boolean {
+  const digits = match.replace(/\D/gu, '').length;
+  return digits >= 10 && digits <= 13;
+}
+
+function maskPhoneNumbers(text: string): string {
+  return text
+    .replace(labeledPhone, (match: string, label: string, separator: string, body: string) =>
+      isPhoneLength(body) ? `${label}${separator}${AUDIT_PERSONAL_DATA}` : match)
+    .replace(phoneCandidate, (match) => (isPhoneLength(match) ? AUDIT_PERSONAL_DATA : match));
+}
+
+/** Texto de um valor da trilha: etiqueta `wa:` e telefones mascarados. */
+function maskPersonalValueText(text: string): string {
+  return maskPhoneNumbers(maskWhatsAppTag(text));
+}
+
+const formattedCpf =/(?<![\d.])(\d{3})\.(\d{3})\.(\d{3})-(\d{2})(?![\d-])/gu;
+
+/**
+ * Mascara dado pessoal no texto livre do resumo.
+ * - CPF pontuado (`123.456.789-09`): só os dígitos do meio ficam (`***.456.789-**`).
+ * - F1-FIX7 item 1: 11 dígitos colados são ambíguos (CPF ou celular sem DDI, `11999999990`).
+ *   A máscara de CPF deixaria 6 dígitos do celular à vista, então viram "[dado pessoal]" inteiro
+ *   junto com os demais telefones (10 a 13 dígitos, F1-FIX6 item 7).
+ * CNPJ de empresa (14 dígitos sem DDI) não é dado pessoal e fica como está.
+ */
+export function maskPersonalDocuments(text: string): string {
+  return maskPhoneNumbers(text.replace(formattedCpf, (_match, _a: string, b: string, c: string) => `***.${b}.${c}-**`));
+}
+
+function normalizeKey(key: string): string {
+  return key.normalize('NFD').replace(/[̀-ͯ]/gu, '').toLowerCase().replace(/[^a-z0-9]/gu, '');
+}

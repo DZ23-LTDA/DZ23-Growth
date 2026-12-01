@@ -17,7 +17,8 @@ describe("link do checkout respeita o ciclo em todos os planos", () => {
   it("tabela de preços da landing e página de planos não fixam o Starter em mensal", () => {
     // Os CTAs do topo da landing (sem ciclo escolhido) seguem no mensal, o padrão.
     // O que não pode é o card do Starter ignorar o ciclo que o cliente escolheu.
-    const landing = source("src/pages/LandingPage.tsx");
+    // F1-B5: a tabela de planos saiu da landing para o componente usado também por /precos.
+    const landing = source("src/components/marketing/PricingSection.tsx");
     expect(landing).not.toMatch(/if \(planId === "starter"\) return "\/checkout/u);
     expect(landing).toMatch(/function planCtaHref[\s\S]{0,120}checkoutHref\(planId, cycle\)/u);
     const plans = source("src/pages/PlansPage.tsx");

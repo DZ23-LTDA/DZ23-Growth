@@ -1,4 +1,5 @@
 import { Link, useLocation } from "react-router";
+import { PUBLIC_MAIN_CONTENT_ID, PublicSkipLink } from "@/components/marketing/PublicSkipLink";
 
 const company = "LEANDRO MARCOS PRADO LTDA";
 
@@ -12,7 +13,13 @@ export function LegalPage() {
   const terms = pathname === "/termos";
 
   return (
-    <main className="min-h-screen bg-background px-5 py-10 text-foreground">
+    <>
+    <PublicSkipLink />
+    <main
+      id={PUBLIC_MAIN_CONTENT_ID}
+      tabIndex={-1}
+      className="min-h-screen bg-background px-5 py-10 text-foreground focus:outline-none"
+    >
       <article className="mx-auto max-w-3xl space-y-7 rounded-2xl border bg-card p-6 shadow-sm sm:p-10">
         <header className="space-y-2 border-b pb-6">
           <Link className="inline-flex min-h-[24px] items-center text-sm font-medium text-primary hover:underline" to="/">← Voltar ao DZ23</Link>
@@ -41,6 +48,7 @@ export function LegalPage() {
         </footer>
       </article>
     </main>
+    </>
   );
 }
 

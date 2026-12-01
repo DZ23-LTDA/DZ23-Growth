@@ -21,7 +21,8 @@ import {
   OpenAiCompatibleSofiaLlmProvider,
 } from './sofia-llm.provider.js';
 import { TenantAwareSofiaLlmProvider } from './tenant-sofia-llm.provider.js';
-import { SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
+import { auditSinkOf } from '../../../audit-trail/audit-writer.js';
+import { SOFIA_CONTEXT_ACCESS, SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
 import { SofiaEnterpriseService } from './sofia-enterprise.service.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -71,7 +72,8 @@ export function createSofiaEnterpriseService(app: FastifyInstance): SofiaEnterpr
       ]),
       new SofiaStorageMediaStore(app.storage),
     ),
-    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log) : undefined,
+    // F1-FIX3 item 7: o contexto da Sofia só lê o que o acesso fixo de atendimento permite.
+    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, async () => SOFIA_CONTEXT_ACCESS, () => auditSinkOf(app)) : undefined,
     {
       ...(app.hasDecorator('billing')
         ? {

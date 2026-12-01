@@ -1,0 +1,307 @@
+import { performance } from 'node:perf_hooks';
+
+import { decideAccess } from '../access-control/access-policy.js';
+import { accessResourceFor } from '../access-control/workspace-resource-map.js';
+import { SEARCH_TYPES, escapeLikePattern, parseSearchQuery } from './search-text.js';
+
+import type { FastifyRequest } from 'fastify';
+import type { AccessTarget } from '../access-control/access-policy.js';
+import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
+import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
+import type { SearchCandidate, SearchRepository, SearchTypeFilter } from './search.repository.js';
+import type { SearchType } from './search-text.js';
+
+/**
+ * Busca por registros com permissão (F1-G1).
+ *
+ * Ordem:
+ * 1. valida o termo (2 a 80 caracteres);
+ * 2. pede o acesso efetivo do ator NA empresa da sessão à porta `SearchAccessPort`. `null` (ou a
+ *    porta padrão, `failClosedSearchAccess`, enquanto a C3 não liga a real) = nenhum resultado;
+ * 3. tipo sem `view` em nenhum recurso dele não é consultado (nem contagem nem tempo de resposta
+ *    entregam a existência de registros que a pessoa não pode ver — risco 2 do plano);
+ * 4. o banco estreita (empresa + RLS, termo, dono para ownOnly, contas/centros de custo, unidades);
+ * 5. cada candidato passa por decideAccess (view + escopo + ownOnly); só então entra, até 5 por tipo.
+ */
+export type SearchAccessQuery = {
+  tenantId: string;
+  companyId: string;
+  userId: string;
+  /** Requisição de origem (a porta da C3 lê os papéis e o cache por requisição dela). */
+  request?: FastifyRequest;
+};
+
+export interface SearchAccessPort {
+  /** Acesso efetivo do usuário na empresa. `null` quando não se sabe: a busca falha FECHADA. */
+  effectiveFor(query: SearchAccessQuery): Promise<EffectiveAccess | null>;
+}
+
+/** Porta padrão até a C3 ligar o AccessService: ninguém recebe resultado. Nunca libera. */
+export const failClosedSearchAccess: SearchAccessPort = Object.freeze({
+  async effectiveFor(): Promise<EffectiveAccess | null> {
+    return null;
+  },
+});
+
+/** O que a porta por requisição precisa da C3: `AccessService.forRequest`. */
+export interface RequestAccessResolver {
+  forRequest(request: FastifyRequest): Promise<EffectiveAccess>;
+}
+
+/**
+ * Liga a busca ao acesso da C3 (`AccessService.forRequest`): acesso do autor da requisição na
+ * empresa da sessão. Sem requisição, sem sessão, ou se a requisição não é do mesmo usuário e da
+ * mesma empresa da busca, devolve null (falha fechada). Erro do resolvedor propaga (500), nunca libera.
+ */
+export function requestScopedSearchAccess(resolver: RequestAccessResolver): SearchAccessPort {
+  return {
+    async effectiveFor(query) {
+      const request = query.request;
+      if (!request || request.authenticated !== true) return null;
+      if (request.actor?.id !== query.userId) return null;
+      if (request.membershipContext?.tenantId !== query.tenantId || request.membershipContext?.companyId !== query.companyId) return null;
+      return resolver.forRequest(request);
+    },
+  };
+}
+
+export const SEARCH_RESULTS_PER_TYPE = 5;
+
+export type SearchResult = {
+  type: SearchType;
+  id: string;
+  title: string;
+  subtitle: string | null;
+  href: string;
+  /** Só presente (e `true`) em registro de demonstração (F1-F3 grava `data.__demo`). */
+  isDemo?: true;
+};
+
+export type SearchResponse = { results: SearchResult[]; tookMs: number };
+
+export type SearchInput = {
+  tenantId: string;
+  companyId: string;
+  actorId: string;
+  /** Termo cru, como veio da requisição; validado aqui. */
+  query: unknown;
+  /** Tipos pedidos; ausente = todos. */
+  types?: readonly SearchType[];
+  /** Unidades de negócio do usuário (tarefas e compras), como na listagem de registros. */
+  businessUnitIds: readonly string[];
+  /** Requisição de origem, repassada à porta de acesso. */
+  request?: FastifyRequest;
+};
+
+type TypeSource = {
+  /** Recurso de workspace_records; null nas tabelas próprias (notas e conversas). */
+  recordResource: WorkspaceRecordResource | null;
+  /** Recursos de acesso que o tipo pode exigir (lançamento: a receber OU a pagar). */
+  accessResources: readonly AccessResource[];
+  href: string;
+  untitled: string;
+};
+
+const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
+  customer: { recordResource: 'contacts', accessResources: ['customers'], href: '/dashboard/contatos', untitled: 'Cliente sem nome' },
+  product: { recordResource: 'products', accessResources: ['products'], href: '/dashboard/produtos', untitled: 'Produto sem nome' },
+  sale: { recordResource: 'deals', accessResources: ['sales'], href: '/dashboard/vendas', untitled: 'Oportunidade sem título' },
+  finance: {
+    recordResource: 'finance', accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', untitled: 'Lançamento sem descrição',
+  },
+  purchase: { recordResource: 'purchases', accessResources: ['purchases'], href: '/dashboard/compras', untitled: 'Compra sem número' },
+  contract: { recordResource: 'contracts', accessResources: ['contracts'], href: '/dashboard/contratos', untitled: 'Contrato sem título' },
+  document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', untitled: 'Documento sem título' },
+  task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', untitled: 'Tarefa sem título' },
+  fiscal_document: { recordResource: null, accessResources: ['fiscal'], href: '/dashboard/fiscal', untitled: 'Nota fiscal' },
+  conversation: { recordResource: null, accessResources: ['inbox'], href: '/dashboard/mensagens', untitled: 'Conversa' },
+});
+
+/** Tipos guardados em workspace_records que seguem a unidade de negócio do usuário. */
+const UNIT_SCOPED_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['task', 'purchase']);
+
+export type SearchServiceDependencies = {
+  repository: SearchRepository;
+  access: SearchAccessPort;
+  now?: () => number;
+};
+
+export class SearchService {
+  private readonly repository: SearchRepository;
+  private readonly access: SearchAccessPort;
+  private readonly now: () => number;
+
+  constructor(dependencies: SearchServiceDependencies) {
+    this.repository = dependencies.repository;
+    this.access = dependencies.access;
+    this.now = dependencies.now ?? (() => performance.now());
+  }
+
+  async search(input: SearchInput): Promise<SearchResponse> {
+    const started = this.now();
+    const query = parseSearchQuery(input.query);
+    const done = (results: SearchResult[]): SearchResponse => ({ results, tookMs: Math.max(0, Math.round(this.now() - started)) });
+
+    const access = await this.access.effectiveFor({
+      tenantId: input.tenantId,
+      companyId: input.companyId,
+      userId: input.actorId,
+      ...(input.request ? { request: input.request } : {}),
+    });
+    if (!access) return done([]);
+
+    const requested = input.types ? SEARCH_TYPES.filter((type) => input.types!.includes(type)) : [...SEARCH_TYPES];
+    const filters = requested
+      .filter((type) => canViewType(input.actorId, access, type))
+      .map((type) => filterFor(type, input, access));
+    if (filters.length === 0) return done([]);
+
+    const candidates = await this.repository.search({
+      tenantId: input.tenantId,
+      companyId: input.companyId,
+      term: escapeLikePattern(query.term),
+      compact: query.compact,
+      types: filters,
+      perTypeLimit: SEARCH_RESULTS_PER_TYPE,
+    });
+
+    const allowedTypes = new Set(filters.map((filter) => filter.type));
+    const perType = new Map<SearchType, SearchResult[]>();
+    for (const candidate of candidates) {
+      if (!allowedTypes.has(candidate.type)) continue;
+      const bucket = perType.get(candidate.type) ?? [];
+      if (bucket.length >= SEARCH_RESULTS_PER_TYPE) continue;
+      if (!canViewRecord(input.actorId, access, candidate)) continue;
+      bucket.push(toResult(candidate));
+      perType.set(candidate.type, bucket);
+    }
+    return done(requested.flatMap((type) => perType.get(type) ?? []));
+  }
+}
+
+function canViewType(actorId: string, access: EffectiveAccess, type: SearchType): boolean {
+  return TYPE_SOURCES[type].accessResources.some((resource) => decideAccess(actorId, access, { resource, action: 'view' }).allowed);
+}
+
+/** Pistas para o banco estreitar; nunca substituem a decisão por registro (canViewRecord). */
+function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess): SearchTypeFilter {
+  const filter: SearchTypeFilter = { type };
+  if (access.isOwner !== true) {
+    if (onlyOwnRecords(input.actorId, access, type)) filter.ownerId = input.actorId;
+    if (type === 'finance') {
+      const scopes = isObject(access.scopes) ? access.scopes : undefined;
+      const bankAccountIds = scopeHint(scopes?.bankAccountIds);
+      const costCenterIds = scopeHint(scopes?.costCenterIds);
+      if (bankAccountIds) filter.bankAccountIds = bankAccountIds;
+      if (costCenterIds) filter.costCenterIds = costCenterIds;
+    }
+  }
+  if (UNIT_SCOPED_TYPES.has(type)) filter.businessUnitIds = [...new Set(input.businessUnitIds)].sort();
+  return filter;
+}
+
+/** Em todo recurso do tipo que ele vê, só vê os próprios (todas as concessões com view são ownOnly). */
+function onlyOwnRecords(actorId: string, access: EffectiveAccess, type: SearchType): boolean {
+  const visible = TYPE_SOURCES[type].accessResources.filter((resource) => decideAccess(actorId, access, { resource, action: 'view' }).allowed);
+  if (visible.length === 0 || !Array.isArray(access.grants)) return false;
+  return visible.every((resource) => access.grants
+    .filter((grant) => isObject(grant) && grant.resource === resource && Array.isArray(grant.actions) && grant.actions.includes('view'))
+    .every((grant) => grant.ownOnly === true));
+}
+
+/** `"all"` não restringe; lista restringe; qualquer outra coisa restringe a nada (falha fechada). */
+function scopeHint(value: unknown): string[] | undefined {
+  if (value === 'all') return undefined;
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((item): item is string => typeof item === 'string' && item !== ''))].sort();
+}
+
+function canViewRecord(actorId: string, access: EffectiveAccess, candidate: SearchCandidate): boolean {
+  const source = TYPE_SOURCES[candidate.type];
+  let resource: AccessResource;
+  try {
+    resource = source.recordResource ? accessResourceFor(source.recordResource, candidate.data) : source.accessResources[0]!;
+  } catch {
+    return false;
+  }
+  if (!source.accessResources.includes(resource)) return false;
+  return decideAccess(actorId, access, { resource, action: 'view', record: recordTarget(candidate) }).allowed;
+}
+
+/**
+ * Dono e escopo do registro, com a MESMA regra da listagem (workspaceAccessTarget, F1-C3): dono só
+ * por `data.ownerId` (sem ele, quem tem ownOnly não vê: falha fechada); conta e centro de custo por
+ * `data.bankAccountId` e `data.costCenterId`. Nota fiscal e conversa trazem `ownerId` na projeção do
+ * repositório (quem emitiu; atendente responsável). A busca nunca mostra mais que a lista.
+ */
+export function recordTarget(candidate: Pick<SearchCandidate, 'data'>): NonNullable<AccessTarget['record']> {
+  const data = isObject(candidate.data) ? candidate.data : {};
+  const owner = nonEmpty(data.ownerId);
+  return {
+    ...(owner ? { ownerId: owner } : {}),
+    bankAccountId: nonEmpty(data.bankAccountId) ?? null,
+    costCenterId: nonEmpty(data.costCenterId) ?? null,
+  };
+}
+
+function toResult(candidate: SearchCandidate): SearchResult {
+  const source = TYPE_SOURCES[candidate.type];
+  const { title, subtitle } = describe(candidate.type, candidate.data);
+  return {
+    type: candidate.type,
+    id: candidate.id,
+    title: title ?? source.untitled,
+    subtitle: subtitle ?? null,
+    href: `${source.href}?registro=${encodeURIComponent(candidate.id)}`,
+    ...(candidate.data.__demo === true ? { isDemo: true as const } : {}),
+  };
+}
+
+function describe(type: SearchType, data: Record<string, unknown>): { title: string | undefined; subtitle: string | undefined } {
+  const field = (name: string) => text(data[name]);
+  switch (type) {
+    case 'customer': {
+      const name = field('name');
+      return {
+        title: name ?? field('company'),
+        subtitle: (name ? field('company') : undefined) ?? field('email') ?? field('phone') ?? field('cnpj') ?? field('cpf') ?? field('document'),
+      };
+    }
+    case 'product':
+      return { title: field('name') ?? field('title'), subtitle: field('sku') };
+    case 'sale':
+      return { title: field('title') ?? field('name'), subtitle: field('company') };
+    case 'finance':
+      return {
+        title: field('description') ?? field('title') ?? field('name'),
+        subtitle: field('direction') === undefined ? undefined : (/^(pagar|out)$/iu.test(field('direction')!) ? 'A pagar' : 'A receber'),
+      };
+    case 'purchase': {
+      const number = field('number');
+      return { title: field('title') ?? field('name') ?? (number ? `Compra ${number}` : undefined), subtitle: field('supplier') };
+    }
+    case 'fiscal_document': {
+      const number = field('number') ?? field('reference');
+      return { title: number ? `Nota ${number}` : undefined, subtitle: field('recipient') ?? field('key') };
+    }
+    case 'conversation':
+      return { title: field('name'), subtitle: field('phone') };
+    default:
+      return { title: field('title') ?? field('name'), subtitle: undefined };
+  }
+}
+
+function text(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().replace(/\s+/gu, ' ');
+  return trimmed === '' ? undefined : trimmed.slice(0, 160);
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}

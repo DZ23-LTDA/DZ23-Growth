@@ -1,374 +1,746 @@
-import { cloneElement, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { CnpjLookupField } from "@/components/forms/CnpjLookupField";
+import type { CnpjLookupStatus } from "@/services/hooks/useCnpjLookup";
 import { CepLookupField } from "@/components/forms/CepLookupField";
-import { runtime } from "@/config/runtime";
+import { PageHeader } from "@/components/ds/PageHeader";
 import { AppLogo } from "@/components/layout/AppLogo";
+import { BranchPreview } from "@/features/branch/BranchPreview";
+import { BRANCH_LABELS } from "@/app/modules/branch-profiles";
+import { runtime } from "@/config/runtime";
 import { usePageTitle } from "@/hooks/usePageTitle";
-import { OperationalOnboardingApiClient, type BusinessTypeId, type DeploymentPlan, type NicheId, type OperationalOnboardingPayload } from "@/services/operational-onboarding.service";
 import { useTenant } from "@/hooks/useTenant";
 import { useAuthStore } from "@/stores/authStore";
+import {
+  CompanySettingsApiClient,
+  type BranchSource,
+  type BusinessBranch,
+  type BusinessSubtype,
+  type CompanySettingsPatch,
+} from "@/services/company-settings.service";
+import {
+  OperationalOnboardingApiClient,
+  type BusinessTypeId,
+  type OperationalOnboardingPayload,
+} from "@/services/operational-onboarding.service";
+import type { CnpjLookupResult, CnpjTaxRegimeHint } from "@/types/publicApis";
+import { BRANCH_SUBTYPES } from "../../backend/shared/src/business-branch";
+import { formatCnpj, normalizeCnpj } from "../../backend/shared/src/cnpj";
 
-// Perfis neutros do ERP. Os ids são os mesmos do backend; businessType é o valor enviado à API.
-const NICHES: ReadonlyArray<{ id: NicheId; label: string; description: string; businessType: BusinessTypeId }> = [
-  { id: "servicos", label: "Serviços", description: "Atende clientes com agenda, contratos e cobrança.", businessType: "servicos" },
-  { id: "comercio", label: "Comércio", description: "Vende produtos com estoque, caixa e nota fiscal.", businessType: "comercio" },
-  { id: "servicos_e_comercio", label: "Serviços e comércio", description: "Presta serviços e também vende produtos.", businessType: "servicos_e_comercio" },
+/**
+ * Primeiro uso (F1-F1): CNPJ → ramo sugerido pelo CNAE (com motivo e prévia) → pronto.
+ *
+ * Risco 4 do plano: a base pública pode não conhecer o CNPJ (alfanumérico novo, recém-aberto),
+ * mostrar a empresa baixada, estar fora do ar ou lenta. Nada disso trava o cadastro: a consulta
+ * é só uma ajuda, todos os campos seguem editáveis, o botão "Continuar" nunca espera a consulta e,
+ * sem sugestão, o ramo é escolhido na mão com a mesma prévia. O ramo só muda ordem e destaque
+ * (DEC-63): nada é desligado e dá para trocar depois em Configurações.
+ */
+
+const STEPS = ["Sua empresa", "Seu ramo", "Pronto"] as const;
+type StepIndex = 0 | 1 | 2;
+
+interface BranchOption {
+  id: BusinessBranch;
+  description: string;
+}
+
+const BRANCH_OPTIONS: readonly BranchOption[] = [
+  { id: "comercio", description: "Vende produtos: loja, mercado, distribuidora ou loja virtual." },
+  { id: "servicos", description: "Atende clientes: escritório, oficina, consultoria, obras." },
+  { id: "industria", description: "Fabrica o que vende." },
+  { id: "misto", description: "Vende produtos e também presta serviços (ex.: lanchonete, assistência com peças)." },
 ];
-// F0-B7 (DEC-44): só os canais de atendimento da v1.
-const CHANNELS = ["WhatsApp", "Chat"] as const;
-const BILLING_METHODS = ["PIX", "Boleto", "Cartão", "Dinheiro", "Transferência", "Assinatura"] as const;
-const TEAM_SIZES = [
-  { value: "solo", label: "Só eu" },
-  { value: "2-5", label: "2 a 5 pessoas" },
-  { value: "6-20", label: "6 a 20 pessoas" },
-  { value: "21-50", label: "21 a 50 pessoas" },
-  { value: "51+", label: "Mais de 50 pessoas" },
-] as const;
+
+/**
+ * Textos de cada subtipo. QUAIS subtipos cada ramo tem vem de `BRANCH_SUBTYPES` (backend/shared,
+ * a mesma tabela da validação do servidor; F1-FIX3 item 8); aqui ficam só o nome e a explicação.
+ */
+const SUBTYPE_TEXTS: Readonly<Record<BusinessSubtype, { label: string; description: string }>> = {
+  varejo: { label: "Loja / varejo", description: "Vende direto ao consumidor." },
+  atacado: { label: "Atacado / distribuidora", description: "Vende para outras empresas." },
+  alimentacao_varejo: { label: "Minimercado", description: "Mercearia, padaria, açougue, hortifrúti." },
+  loja_virtual: { label: "Loja virtual", description: "Vende pela internet ou fora de loja." },
+  servicos_profissionais: { label: "Serviços profissionais", description: "Escritório, consultoria, tecnologia, contabilidade." },
+  assistencia_tecnica: { label: "Assistência técnica", description: "Oficina, conserto e manutenção." },
+  obras_instalacoes: { label: "Obras e instalações", description: "Construção, reforma, elétrica, hidráulica." },
+  servicos_gerais: { label: "Outros serviços", description: "Limpeza, transporte, eventos, educação e outros." },
+  fabricacao_leve: { label: "Fabricação", description: "Produz e vende o que fabrica." },
+};
+
+function subtypeOptionsOf(branch: BusinessBranch): Array<{ id: BusinessSubtype; label: string; description: string }> {
+  return BRANCH_SUBTYPES[branch].map((id) => ({ id, ...SUBTYPE_TEXTS[id] }));
+}
+
+const SUBTYPE_LABELS = new Map<BusinessSubtype, string>(
+  Object.entries(SUBTYPE_TEXTS).map(([id, text]) => [id as BusinessSubtype, text.label]),
+);
+
+/** `businessType` do plano operacional que sai do ramo (contrato de /api/onboarding/operational/*). */
+function businessTypeOf(branch: BusinessBranch): BusinessTypeId {
+  if (branch === "servicos") return "servicos";
+  if (branch === "misto") return "servicos_e_comercio";
+  return "comercio";
+}
+
+const TAX_REGIME_TEXT: Record<Exclude<CnpjTaxRegimeHint, null>, string> = {
+  mei: "Regime sugerido: MEI — confirme com seu contador",
+  simples: "Regime sugerido: Simples Nacional — confirme com seu contador",
+  nao_optante: "Regime sugerido: fora do Simples (Lucro Presumido ou Real) — confirme com seu contador",
+};
+
+/** Horário padrão enviado ao plano operacional; o dono ajusta depois em Configurações. */
+const DEFAULT_HOURS = "Seg-Sex 09h-18h";
+
+interface BranchChoice {
+  branch: BusinessBranch;
+  subtype: BusinessSubtype | null;
+  source: BranchSource;
+}
+
+interface CompanyForm {
+  cnpj: string;
+  legalName: string;
+  name: string;
+  phone: string;
+  cep: string;
+  address: string;
+}
+
+interface Place {
+  city?: string;
+  state?: string;
+  cityIbge?: string;
+}
+
+/** Andamento da consulta de um CNPJ (14 posições, normalizado), vindo de `onStatusChange`. */
+interface LookupSnapshot {
+  cnpj: string;
+  status: CnpjLookupStatus;
+  message: string | null;
+}
+
+function branchTitle(branch: BusinessBranch, subtype: BusinessSubtype | null): string {
+  const subtypeLabel = subtype ? SUBTYPE_LABELS.get(subtype) : undefined;
+  return subtypeLabel ? `${BRANCH_LABELS[branch]} · ${subtypeLabel}` : BRANCH_LABELS[branch];
+}
+
+/** "4712100" → "4712-1/00"; outros formatos voltam como vieram. */
+function formatCnaeCode(code: string): string {
+  const digits = code.replace(/\D/g, "");
+  if (digits.length !== 7) return code;
+  return `${digits.slice(0, 4)}-${digits.slice(4, 5)}/${digits.slice(5)}`;
+}
+
+function formatCompanyAddress(data: CnpjLookupResult): string {
+  const street = [data.logradouro, data.numero].filter(Boolean).join(", ");
+  return [street, data.complemento, data.bairro, data.municipio, data.uf].filter(Boolean).join(" · ");
+}
+
+function clip(value: string, max: number): string {
+  return value.trim().slice(0, max);
+}
 
 export function OnboardingPage() {
   usePageTitle("Configuração inicial");
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { tenant } = useTenant();
   const onboardingRequired = useAuthStore((state) => state.onboardingRequired);
   const setOnboardingState = useAuthStore((state) => state.setOnboardingState);
-  const [step, setStep] = useState(0);
-  const [company, setCompany] = useState({
-    name: tenant.company.name,
-    phone: "",
-    site: "",
+
+  const [step, setStep] = useState<StepIndex>(0);
+  const [noCnpj, setNoCnpj] = useState(false);
+  const [company, setCompany] = useState<CompanyForm>({
     cnpj: "",
+    legalName: "",
+    name: tenant.company.name ?? "",
+    phone: "",
     cep: "",
     address: "",
   });
-  const [nicheId, setNicheId] = useState<NicheId | "">("");
-  const selectedNiche = NICHES.find((item) => item.id === nicheId);
-  const [offeringDescription, setOfferingDescription] = useState("");
-  const [teamSize, setTeamSize] = useState<(typeof TEAM_SIZES)[number]["value"]>("solo");
-  const [channels, setChannels] = useState<Array<(typeof CHANNELS)[number]>>(["WhatsApp"]);
-  const [billingMethods, setBillingMethods] = useState<Array<(typeof BILLING_METHODS)[number]>>(["PIX"]);
-  const [attendance, setAttendance] = useState("hibrido");
-  const [hours, setHours] = useState("Seg-Sex 09h-18h");
+  const [place, setPlace] = useState<Place>({});
+  const [lookup, setLookup] = useState<CnpjLookupResult | null>(null);
+  const [branchMode, setBranchMode] = useState<"suggested" | "manual">("manual");
+  const [manualBranch, setManualBranch] = useState<BusinessBranch | null>(null);
+  const [manualSubtype, setManualSubtype] = useState<BusinessSubtype | null>(null);
+  const [choice, setChoice] = useState<BranchChoice | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [deploymentPlan, setDeploymentPlan] = useState<DeploymentPlan | null>(null);
   const savingRef = useRef(false);
-  const wantsWhatsApp = channels.includes("WhatsApp");
-  const wantsSofia = attendance !== "humano";
-
-  const steps = ["Empresa", "Negócio", "Operação", "Atendimento", "Finalizar"];
-
-  const next = async () => {
-    if (step === 0 && !company.name.trim()) {
-      toast.error("Informe o nome da empresa para continuar.");
-      return;
-    }
-    if (step === 1 && !selectedNiche) {
-      toast.error("Escolha o tipo de negócio para preparar seu DZ23.");
-      return;
-    }
-    if (step === 3) {
-      if (!selectedNiche) {
-        toast.error("Escolha o tipo de negócio para preparar seu DZ23.");
-        return;
-      }
-      if (!runtime.USE_REST_API) {
-        toast.error("Não foi possível preparar o plano de implantação sem conexão com o DZ23.");
-        return;
-      }
-      setSaving(true);
-      try {
-        setDeploymentPlan(await OperationalOnboardingApiClient.plan(buildPayload(selectedNiche)));
-        setStep(4);
-      } catch {
-        toast.error("Não foi possível preparar sua recomendação.", { description: "Revise os dados e tente novamente." });
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    setStep((s) => Math.min(s + 1, steps.length - 1));
-  };
-  const back = () => setStep((s) => Math.max(s - 1, 0));
-  const skip = () => {
-    if (onboardingRequired) return;
-    navigate("/dashboard");
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const firstRender = useRef(true);
+  const ids = {
+    noCnpj: useId(),
+    cnpj: useId(),
+    legalName: useId(),
+    name: useId(),
+    phone: useId(),
+    cep: useId(),
+    address: useId(),
+    stepHeading: useId(),
+    suggestion: useId(),
+    branchLegend: useId(),
+    subtypeLegend: useId(),
   };
 
-  function toggleValue<T extends string>(value: T, current: T[], update: (next: T[]) => void) {
-    update(current.includes(value) ? current.filter((item) => item !== value) : [...current, value]);
+  const normalizedCnpj = noCnpj ? null : normalizeCnpj(company.cnpj);
+  const lookupForCnpj = lookup && normalizedCnpj && normalizeCnpj(lookup.cnpj) === normalizedCnpj ? lookup : null;
+  const suggestion = lookupForCnpj?.branchSuggestion ?? null;
+
+  // F1-FIX3 item 9: o `CnpjLookupField` avisa o andamento por `onStatusChange` (consultando, achou,
+  // falhou) e a tela mostra, não só num aviso que some. O andamento fica preso ao CNPJ consultado:
+  // trocar o CNPJ no campo some com a mensagem da consulta anterior.
+  const [lookupSnapshot, setLookupSnapshot] = useState<LookupSnapshot | null>(null);
+  const cnpjRef = useRef<string | null>(normalizedCnpj);
+  cnpjRef.current = normalizedCnpj;
+  const lookupState = normalizedCnpj && lookupSnapshot?.cnpj === normalizedCnpj ? lookupSnapshot : undefined;
+
+  function handleLookupStatus(status: CnpjLookupStatus, lookupError?: Error) {
+    const cnpj = cnpjRef.current;
+    if (!cnpj) return;
+    setLookupSnapshot({ cnpj, status, message: lookupError?.message ?? null });
   }
 
-  function buildPayload(niche: (typeof NICHES)[number]): OperationalOnboardingPayload {
-    const companyName = company.name.trim();
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    headingRef.current?.focus();
+  }, [step]);
+
+  function goTo(next: StepIndex) {
+    setError(null);
+    setStep(next);
+  }
+
+  function handleResolved(data: CnpjLookupResult) {
+    setLookup(data);
+    setCompany((current) => ({
+      ...current,
+      legalName: data.razaoSocial || current.legalName,
+      name: data.nomeFantasia || data.razaoSocial || current.name,
+      phone: data.telefone || current.phone,
+      cep: data.cep?.replace(/\D/g, "") || current.cep,
+      address: formatCompanyAddress(data) || current.address,
+    }));
+    setPlace((current) => ({
+      city: data.municipio || current.city,
+      state: data.uf || current.state,
+      cityIbge: data.codigoMunicipioIbge || current.cityIbge,
+    }));
+  }
+
+  function submitCompany() {
+    if (company.name.trim().length < 2) {
+      setError("Informe o nome da empresa (pelo menos 2 letras) para continuar.");
+      return;
+    }
+    if (!noCnpj) {
+      if (!company.cnpj.trim()) {
+        setError("Informe o CNPJ ou marque \"Ainda não tenho CNPJ / sou pessoa física\".");
+        return;
+      }
+      if (!normalizedCnpj) {
+        setError("CNPJ inválido. Confira os 14 caracteres e os dois dígitos finais.");
+        return;
+      }
+    }
+    setBranchMode(suggestion ? "suggested" : "manual");
+    goTo(1);
+  }
+
+  function confirmSuggestion() {
+    if (!suggestion) return;
+    setChoice({ branch: suggestion.branch, subtype: suggestion.subtype, source: "cnae" });
+    goTo(2);
+  }
+
+  function submitManualBranch() {
+    if (!manualBranch) {
+      setError("Escolha o ramo da empresa para continuar. Dá para trocar depois em Configurações.");
+      return;
+    }
+    setChoice({ branch: manualBranch, subtype: manualSubtype, source: "manual" });
+    goTo(2);
+  }
+
+  function selectBranch(branch: BusinessBranch) {
+    setManualBranch(branch);
+    setManualSubtype(null);
+    setError(null);
+  }
+
+  function buildSettingsPatch(selected: BranchChoice): CompanySettingsPatch {
+    const patch: CompanySettingsPatch = {
+      businessBranch: selected.branch,
+      businessSubtype: selected.subtype,
+      branchSource: selected.source,
+    };
+    if (normalizedCnpj) {
+      patch.cnpj = formatCnpj(normalizedCnpj);
+      if (company.legalName.trim()) patch.legalName = clip(company.legalName, 240);
+      patch.tradeName = clip(company.name, 240);
+    }
+    if (lookupForCnpj) {
+      if (lookupForCnpj.cnaePrimary?.code) patch.cnae = clip(lookupForCnpj.cnaePrimary.code, 240);
+      if (lookupForCnpj.legalNature) patch.legalNature = clip(lookupForCnpj.legalNature, 240);
+      if (lookupForCnpj.situacao) patch.registrationStatus = clip(lookupForCnpj.situacao, 240);
+    }
+    if (company.phone.trim()) patch.phone = clip(company.phone, 240);
+    if (company.address.trim()) patch.address = clip(company.address, 500);
+    const cepDigits = company.cep.replace(/\D/g, "");
+    if (cepDigits.length === 8) patch.postalCode = cepDigits;
+    if (place.city) patch.city = clip(place.city, 240);
+    if (place.state) patch.state = clip(place.state, 240);
+    if (place.cityIbge && /^\d{7}$/.test(place.cityIbge)) patch.municipalityCode = place.cityIbge;
+    return patch;
+  }
+
+  function buildOperationalPayload(selected: BranchChoice): OperationalOnboardingPayload {
+    // O cadastro novo não pergunta canais, cobrança nem atendimento: viram missões do Início (F2).
+    // Por isso vai o mínimo que não liga nada sozinho (sem canal, sem Sofia).
     return {
-      companyName,
-      businessType: niche.businessType,
+      companyName: clip(company.name, 160),
+      businessType: businessTypeOf(selected.branch),
       settings: {
-        ...(company.cnpj.trim() ? { cnpj: company.cnpj.trim() } : {}),
-        segment: niche.label,
-        ...(company.phone.trim() ? { phone: company.phone.trim() } : {}),
-        ...(company.site.trim() ? { website: company.site.trim() } : {}),
-        ...(company.address.trim() ? { address: company.address.trim() } : company.cep.trim() ? { address: `CEP ${company.cep.trim()}` } : {}),
-        ...(hours.trim() ? { businessHours: hours.trim() } : {}),
+        ...(normalizedCnpj ? { cnpj: formatCnpj(normalizedCnpj) } : {}),
+        segment: BRANCH_LABELS[selected.branch],
+        ...(company.phone.trim() ? { phone: clip(company.phone, 40) } : {}),
+        ...(company.address.trim() ? { address: clip(company.address, 500) } : {}),
+        businessHours: DEFAULT_HOURS,
       },
       requestedModules: [],
-      wantsSofia,
-      offeringDescription: offeringDescription.trim(),
-      teamSize,
-      channels,
-      billingMethods,
-      attendance: attendance as "sofia" | "humano" | "hibrido",
-      hours: hours.trim(),
+      wantsSofia: false,
+      offeringDescription: "",
+      teamSize: "solo",
+      channels: [],
+      billingMethods: [],
+      attendance: "humano",
+      hours: DEFAULT_HOURS,
     };
   }
 
   async function finish() {
-    if (savingRef.current) return;
+    if (savingRef.current || !choice) return;
     const companyId = tenant.company.id;
-    const companyName = company.name.trim();
-    if (!companyId || !companyName) {
-      toast.error("Não foi possível identificar a empresa ativa.");
+    if (!companyId) {
+      setError("Não foi possível identificar a empresa ativa. Entre de novo e tente outra vez.");
       return;
     }
-    if (!deploymentPlan || !selectedNiche) {
-      toast.error("Revise o plano de implantação antes de salvar.");
+    if (!runtime.USE_REST_API) {
+      setError("O cadastro precisa de conexão com o DZ23 para salvar. Confira a conexão e tente de novo.");
       return;
     }
     savingRef.current = true;
     setSaving(true);
-    if (runtime.USE_REST_API) {
-      try {
-        const reviewedPayload = { ...buildPayload(selectedNiche), deploymentPlanId: deploymentPlan.id };
-        await OperationalOnboardingApiClient.review(reviewedPayload);
-        const completion = await OperationalOnboardingApiClient.complete(reviewedPayload);
-        setOnboardingState({
-          onboardingRequired: completion.onboardingRequired,
-          nextRoute: completion.nextRoute,
-        });
-        if (completion.activationStatus === "plan_upgrade_required") {
-          toast.warning("Configuração inicial concluída", {
-            description: `${completion.activatedModules.length} módulos foram configurados. ${completion.unavailableModules.length} dependem de um plano compatível e permanecem desativados até o upgrade.`,
-          });
-          navigate("/dashboard/planos");
-        } else if (wantsWhatsApp) {
-          toast.success("Dados da empresa salvos", {
-            description: `${completion.activatedModules.length} módulos foram configurados. Agora conecte o WhatsApp; a Sofia só será ativada após confirmação do backend.`,
-          });
-          navigate("/dashboard/whatsapp");
-        } else {
-          toast.success("Configuração inicial salva", {
-            description: `${completion.activatedModules.length} módulos foram configurados. Você poderá conectar canais e ativar a Sofia depois.`,
-          });
-          navigate("/dashboard");
-        }
-      } catch {
-        toast.error("Não foi possível salvar a configuração inicial.", {
-          description: "Tente novamente em instantes.",
-        });
-      } finally {
-        savingRef.current = false;
-        setSaving(false);
-      }
-      return;
+    setError(null);
+    try {
+      // 1) Ramo e dados da empresa (A4). 2) Plano operacional de sempre: plano → revisão → conclusão.
+      await CompanySettingsApiClient.update(companyId, buildSettingsPatch(choice));
+      const payload = buildOperationalPayload(choice);
+      const plan = await OperationalOnboardingApiClient.plan(payload);
+      const reviewed = { ...payload, deploymentPlanId: plan.id };
+      await OperationalOnboardingApiClient.review(reviewed);
+      const completion = await OperationalOnboardingApiClient.complete(reviewed);
+      setOnboardingState({ onboardingRequired: completion.onboardingRequired, nextRoute: completion.nextRoute });
+      await queryClient.invalidateQueries({ queryKey: ["company-settings", companyId] });
+      toast.success("Cadastro concluído", { description: "Seu Início já mostra os primeiros passos para o seu ramo." });
+      navigate("/dashboard");
+    } catch {
+      setError("Não foi possível salvar o cadastro. Tente de novo; se continuar, confira a conexão.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-
-    setSaving(false);
-    savingRef.current = false;
-    toast.error("Configuração indisponível", {
-      description: "O onboarding exige conexão com o backend oficial para salvar e auditar os dados da empresa.",
-    });
   }
 
+  const stepTitle = STEPS[step];
+
   return (
-    <div className="min-h-screen bg-muted/40 p-6">
-      <div className="mx-auto max-w-2xl">
-        <div className="mb-6 flex items-center justify-between">
+    // F1-I2: tela avulsa (fora do shell) também tem o marco principal da página.
+    <main id="conteudo" className="min-h-screen bg-muted/40 px-4 py-6 sm:p-6">
+      <div className="mx-auto max-w-3xl">
+        <div className="mb-4 flex items-center justify-between gap-3">
           <AppLogo variant="full" size={32} />
           {!onboardingRequired ? (
-            <button className="text-xs text-muted-foreground hover:text-foreground" onClick={skip}>Pular configuração</button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => navigate("/dashboard")}>
+              Pular configuração
+            </Button>
           ) : (
             <span className="text-xs text-muted-foreground">Configuração obrigatória do primeiro acesso</span>
           )}
         </div>
-        <div className="sofia-surface p-6">
-          <div className="mb-6 flex items-center gap-2 overflow-x-auto pb-1 text-xs text-muted-foreground">
-            {steps.map((s, i) => (
-              <div key={s} className={`min-w-24 flex-1 rounded-full border px-2 py-1 text-center ${i === step ? "border-primary bg-primary/10 font-semibold text-foreground" : ""}`}>
-                {i + 1}. {s}
-              </div>
-            ))}
-          </div>
 
-          {step === 0 && (
-            <div className="space-y-3">
-              <h2 className="text-lg font-semibold">Dados da empresa</h2>
-              <Labeled id="company-name" label="Nome da empresa *"><Input value={company.name} onChange={(e) => setCompany({ ...company, name: e.target.value })} /></Labeled>
-              <Labeled id="company-phone" label="Telefone"><Input value={company.phone} onChange={(e) => setCompany({ ...company, phone: e.target.value })} /></Labeled>
-              <Labeled id="company-site" label="Site"><Input value={company.site} onChange={(e) => setCompany({ ...company, site: e.target.value })} /></Labeled>
-              <div className="grid grid-cols-2 gap-3">
-                <Labeled id="company-cnpj" label="CNPJ"><CnpjLookupField id="company-cnpj" value={company.cnpj} onChange={(cnpj) => setCompany((current) => ({ ...current, cnpj }))} onResolved={(data) => setCompany((current) => ({
-                  ...current,
-                  cnpj: data.cnpj,
-                  name: data.nomeFantasia || data.razaoSocial,
-                  phone: data.telefone || current.phone,
-                  cep: data.cep?.replace(/\D/g, "") || current.cep,
-                  address: formatCompanyAddress(data) || current.address,
-                }))} /></Labeled>
-                <Labeled id="company-cep" label="CEP"><CepLookupField id="company-cep" value={company.cep} onChange={(cep) => setCompany((current) => ({ ...current, cep }))} onResolved={(data) => setCompany((current) => ({
-                  ...current,
-                  cep: data.cep,
-                  address: [data.street, data.neighborhood, data.city, data.state].filter(Boolean).join(", "),
-                }))} /></Labeled>
-              </div>
-              <Labeled id="company-address" label="Endereço"><Input value={company.address} onChange={(e) => setCompany({ ...company, address: e.target.value })} placeholder="Preenchido automaticamente pelo CNPJ ou CEP" /></Labeled>
-              <p className="text-xs text-muted-foreground">Use o botão de busca ao lado do CNPJ. Os dados encontrados serão preenchidos automaticamente e continuam editáveis.</p>
-            </div>
-          )}
+        <PageHeader
+          title="Configuração inicial"
+          description="Três passos rápidos. Tudo pode ser mudado depois em Configurações."
+        />
 
-          {step === 1 && (
-            <div className="space-y-3">
-              <h2 className="text-lg font-semibold">Conte como sua empresa trabalha</h2>
-              <p className="text-sm text-muted-foreground">A Sofia usa estas respostas para sugerir módulos e automações úteis, sem ativar ações perigosas sozinha.</p>
-              <div>
-                <Label className="mb-2 block">Qual é o tipo do seu negócio?</Label>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {NICHES.map((niche) => (
-                    <button key={niche.id} type="button" aria-pressed={nicheId === niche.id} onClick={() => setNicheId(niche.id)} className={`rounded-md border p-3 text-left text-sm hover:bg-muted/40 ${nicheId === niche.id ? "border-primary bg-primary/10" : ""}`}>
-                      <span className="block font-medium">{niche.label}</span>
-                      <span className="mt-1 block text-xs text-muted-foreground">{niche.description}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <Labeled id="offering-description" label="O que sua empresa vende ou faz?">
-                <Textarea value={offeringDescription} maxLength={500} onChange={(event) => setOfferingDescription(event.target.value)} placeholder="Ex.: manutenção de equipamentos e venda de peças, com atendimento presencial e pelo WhatsApp" />
-              </Labeled>
-              <div>
-                <Label className="mb-2 block">Quantas pessoas trabalham na empresa?</Label>
-                <RadioGroup value={teamSize} onValueChange={(value) => setTeamSize(value as typeof teamSize)} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {TEAM_SIZES.map((option) => <label key={option.value} className="flex items-center gap-2 rounded-md border p-3 text-sm"><RadioGroupItem value={option.value} />{option.label}</label>)}
-                </RadioGroup>
-              </div>
-            </div>
-          )}
+        <ol aria-label="Etapas do cadastro" className="mb-4 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+          {STEPS.map((label, index) => (
+            <li
+              key={label}
+              aria-current={index === step ? "step" : undefined}
+              className={`rounded-full border px-2 py-1 text-center ${index === step ? "border-primary bg-primary/10 font-semibold text-foreground" : ""}`}
+            >
+              {index + 1}. {label}
+            </li>
+          ))}
+        </ol>
 
-          {step === 2 && (
-            <div className="space-y-3">
-              <h2 className="text-lg font-semibold">Canais e cobrança</h2>
-              <p className="text-sm text-muted-foreground">O pacote essencial do seu negócio será instalado automaticamente. Aqui você informa apenas como já trabalha.</p>
-              <ChoiceGrid title="Canais usados" values={CHANNELS} selected={channels} onToggle={(value) => toggleValue(value, channels, setChannels)} />
-              <ChoiceGrid title="Como recebe dos clientes" values={BILLING_METHODS} selected={billingMethods} onToggle={(value) => toggleValue(value, billingMethods, setBillingMethods)} />
-              <div className="rounded-md border bg-primary/5 p-3 text-sm"><b>Pacote automático:</b> {selectedNiche?.label ?? "escolha o tipo de negócio"}. Depois do primeiro acesso, módulos extras podem ser instalados pelo painel de módulos.</div>
-            </div>
-          )}
+        <section aria-labelledby={ids.stepHeading} className="space-y-4 rounded-lg border border-border bg-background p-4 sm:p-6">
+          <h2 id={ids.stepHeading} ref={headingRef} tabIndex={-1} className="text-lg font-semibold text-foreground">
+            {stepTitle}
+          </h2>
 
-          {step === 3 && (
+          {step === 0 ? (
             <div className="space-y-4">
-              <h2 className="text-lg font-semibold">Como será o atendimento?</h2>
-              <RadioGroup value={attendance} onValueChange={setAttendance}>
-                {[
-                  { v: "sofia", l: "Sofia atende primeiro" },
-                  { v: "humano", l: "Humano atende primeiro" },
-                  { v: "hibrido", l: "Híbrido (Sofia + humano)" },
-                ].map((o) => (
-                  <label key={o.v} className="flex items-center gap-2 rounded-md border p-3 text-sm">
-                    <RadioGroupItem value={o.v} />
-                    {o.l}
-                  </label>
-                ))}
-              </RadioGroup>
-              <Labeled id="business-hours" label="Horário de atendimento"><Input value={hours} onChange={(e) => setHours(e.target.value)} /></Labeled>
-            </div>
-          )}
-
-          {step === 4 && (
-            <div className="space-y-3">
-              <h2 className="text-lg font-semibold">Revise a configuração</h2>
               <p className="text-sm text-muted-foreground">
-                Salvar estes dados não ativa a Sofia automaticamente.
-                {wantsWhatsApp ? " Na próxima etapa, conecte e confirme o WhatsApp da empresa." : ""}
+                Com o CNPJ, buscamos os dados na base pública e sugerimos o seu ramo. Os dados encontrados continuam editáveis.
               </p>
-              <div className="rounded-md border bg-muted/30 p-3 text-sm">
-                <div><b>Empresa:</b> {company.name || "—"}</div>
-                <div><b>Atividade:</b> {offeringDescription || "—"}</div>
-                <div><b>Equipe:</b> {TEAM_SIZES.find((item) => item.value === teamSize)?.label}</div>
-                <div><b>Canais:</b> {channels.join(", ") || "—"}</div>
-                <div><b>Cobrança:</b> {billingMethods.join(", ") || "—"}</div>
-                <div><b>Tipo de negócio:</b> {selectedNiche?.label || "—"}</div>
-                <div><b>Pacote preparado:</b> {selectedNiche?.label || "—"} · módulos adicionais continuam disponíveis no painel</div>
-                <div><b>Atendimento:</b> {attendance} · {hours}</div>
-              </div>
-              {deploymentPlan ? (
-                <div className="rounded-md border p-3 text-sm">
-                  <div className="font-semibold">Plano recomendado para revisão</div>
-                  <div className="mt-1 text-muted-foreground">
-                    {deploymentPlan.industryPack.variationName} · versão {deploymentPlan.industryPack.version}
-                  </div>
-                  <div className="mt-2"><b>Capacidades:</b> {deploymentPlan.recommendedModules.map(moduleLabel).join(", ")}</div>
-                  <div><b>Próximos passos:</b> {deploymentPlan.configurationSteps.length} configurações guiadas</div>
-                  {deploymentPlan.recommendedIntegrations.length > 0 ? <div><b>Conexões sugeridas:</b> {deploymentPlan.recommendedIntegrations.map(integrationLabel).join(", ")}</div> : null}
-                  <p className="mt-2 text-xs text-muted-foreground">Nada será considerado conectado ou operacional até a validação correspondente.</p>
-                </div>
-              ) : null}
-            </div>
-          )}
 
-          <div className="mt-6 flex justify-between">
-            <Button variant="outline" onClick={back} disabled={step === 0 || saving}>Voltar</Button>
-            {step < steps.length - 1 ? (
-              <Button onClick={() => void next()} disabled={saving}>{saving ? "Preparando..." : "Próximo"}</Button>
-            ) : (
-              <Button onClick={finish} disabled={saving}>
-                {saving ? "Salvando..." : wantsWhatsApp ? "Salvar e conectar WhatsApp" : "Salvar configuração"}
+              <div className="flex items-center gap-2">
+                <input
+                  id={ids.noCnpj}
+                  type="checkbox"
+                  className="h-4 w-4 accent-primary"
+                  checked={noCnpj}
+                  onChange={(event) => {
+                    setNoCnpj(event.target.checked);
+                    setError(null);
+                  }}
+                />
+                {/* F1-I3: rótulo alto o bastante para o toque (alvo ≥ 24 px junto com a caixa). */}
+                <Label htmlFor={ids.noCnpj} className="py-2">Ainda não tenho CNPJ / sou pessoa física</Label>
+              </div>
+
+              {!noCnpj ? (
+                <>
+                  <Field id={ids.cnpj} label="CNPJ">
+                    <CnpjLookupField
+                      id={ids.cnpj}
+                      value={company.cnpj}
+                      onChange={(cnpj) => setCompany((current) => ({ ...current, cnpj }))}
+                      onResolved={handleResolved}
+                      onStatusChange={handleLookupStatus}
+                    />
+                  </Field>
+                  <div
+                    role="status"
+                    aria-label="Situação da consulta do CNPJ"
+                    aria-live="polite"
+                    className="text-sm"
+                  >
+                    <LookupStatus state={lookupState} result={lookupForCnpj} />
+                  </div>
+                  <Field id={ids.legalName} label="Razão social">
+                    <Input
+                      id={ids.legalName}
+                      value={company.legalName}
+                      onChange={(event) => setCompany((current) => ({ ...current, legalName: event.target.value }))}
+                    />
+                  </Field>
+                </>
+              ) : null}
+
+              <Field id={ids.name} label="Nome da empresa *" hint={noCnpj ? "Pode ser o seu nome ou o nome do seu negócio." : "Como os clientes conhecem a empresa (nome fantasia)."}>
+                <Input
+                  id={ids.name}
+                  value={company.name}
+                  aria-required="true"
+                  onChange={(event) => setCompany((current) => ({ ...current, name: event.target.value }))}
+                />
+              </Field>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field id={ids.phone} label="Telefone">
+                  <Input
+                    id={ids.phone}
+                    type="tel"
+                    value={company.phone}
+                    onChange={(event) => setCompany((current) => ({ ...current, phone: event.target.value }))}
+                  />
+                </Field>
+                <Field id={ids.cep} label="CEP">
+                  <CepLookupField
+                    id={ids.cep}
+                    value={company.cep}
+                    onChange={(cep) => setCompany((current) => ({ ...current, cep }))}
+                    onResolved={(data) => {
+                      setCompany((current) => ({
+                        ...current,
+                        cep: data.cep,
+                        address: [data.street, data.neighborhood, data.city, data.state].filter(Boolean).join(", "),
+                      }));
+                      setPlace({ city: data.city, state: data.state, cityIbge: data.ibgeCode });
+                    }}
+                  />
+                </Field>
+              </div>
+
+              <Field id={ids.address} label="Endereço">
+                <Input
+                  id={ids.address}
+                  value={company.address}
+                  placeholder="Preenchido pelo CNPJ ou pelo CEP"
+                  onChange={(event) => setCompany((current) => ({ ...current, address: event.target.value }))}
+                />
+              </Field>
+
+              {lookupForCnpj ? <CompanyFacts result={lookupForCnpj} /> : null}
+            </div>
+          ) : null}
+
+          {step === 1 ? (
+            <div className="space-y-4">
+              {branchMode === "suggested" && suggestion ? (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <section aria-labelledby={ids.suggestion} className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-4 text-sm">
+                    <h3 id={ids.suggestion} className="text-base font-semibold text-foreground">Sugestão para a sua empresa</h3>
+                    <p className="text-foreground">
+                      Sugerimos <strong>{branchTitle(suggestion.branch, suggestion.subtype)}</strong>
+                      {lookupForCnpj?.cnaePrimary?.code ? ` porque o CNAE principal é ${formatCnaeCode(lookupForCnpj.cnaePrimary.code)}.` : "."}
+                    </p>
+                    <p className="text-muted-foreground">Motivo: {suggestion.reason}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" onClick={confirmSuggestion}>Confirmar</Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setBranchMode("manual");
+                          setError(null);
+                        }}
+                      >
+                        Escolher outro ramo
+                      </Button>
+                    </div>
+                  </section>
+                  <BranchPreview current={null} next={suggestion.branch} />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-4">
+                    <p className="text-sm text-muted-foreground">
+                      {noCnpj
+                        ? "Escolha o ramo que mais parece com a sua empresa. Dá para mudar depois em Configurações."
+                        : suggestion
+                          ? "Escolha o ramo que mais parece com a sua empresa. Dá para mudar depois em Configurações."
+                          : "Não conseguimos sugerir um ramo pelo CNPJ. Escolha o ramo que mais parece com a sua empresa — dá para mudar depois em Configurações."}
+                    </p>
+                    <fieldset className="space-y-2">
+                      <legend id={ids.branchLegend} className="mb-2 text-sm font-medium text-foreground">Ramo</legend>
+                      {BRANCH_OPTIONS.map((option) => (
+                        <ChoiceRadio
+                          key={option.id}
+                          name="business-branch"
+                          value={option.id}
+                          label={BRANCH_LABELS[option.id]}
+                          description={option.description}
+                          checked={manualBranch === option.id}
+                          onSelect={() => selectBranch(option.id)}
+                        />
+                      ))}
+                    </fieldset>
+                    {manualBranch && BRANCH_SUBTYPES[manualBranch].length > 0 ? (
+                      <fieldset className="space-y-2">
+                        <legend id={ids.subtypeLegend} className="mb-2 text-sm font-medium text-foreground">
+                          Tipo de negócio <span className="font-normal text-muted-foreground">(opcional)</span>
+                        </legend>
+                        {subtypeOptionsOf(manualBranch).map((option) => (
+                          <ChoiceRadio
+                            key={option.id}
+                            name="business-subtype"
+                            value={option.id}
+                            label={option.label}
+                            description={option.description}
+                            checked={manualSubtype === option.id}
+                            onSelect={() => setManualSubtype(option.id)}
+                          />
+                        ))}
+                      </fieldset>
+                    ) : null}
+                  </div>
+                  {manualBranch ? (
+                    <BranchPreview current={null} next={manualBranch} />
+                  ) : (
+                    <p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
+                      Escolha um ramo para ver como fica o seu menu.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {step === 2 && choice ? (
+            <div className="space-y-3 text-sm">
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-[auto_1fr]">
+                <dt className="font-medium text-foreground">Empresa</dt>
+                <dd>{company.name.trim()}</dd>
+                <dt className="font-medium text-foreground">CNPJ</dt>
+                <dd>{normalizedCnpj ? formatCnpj(normalizedCnpj) : "Sem CNPJ por enquanto"}</dd>
+                <dt className="font-medium text-foreground">Ramo</dt>
+                <dd>{branchTitle(choice.branch, choice.subtype)}</dd>
+                <dt className="font-medium text-foreground">Como foi escolhido</dt>
+                <dd>{choice.source === "cnae" ? "Sugestão pelo CNAE, confirmada por você" : "Escolhido por você"}</dd>
+              </dl>
+              <p className="text-muted-foreground">
+                Ao concluir, abrimos o Início com os primeiros passos para o seu ramo. Nada é desligado: todas as telas continuam no menu.
+              </p>
+            </div>
+          ) : null}
+
+          {error ? (
+            <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-foreground">
+              {error}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap justify-between gap-2 pt-2">
+            {step > 0 ? (
+              <Button type="button" variant="outline" disabled={saving} onClick={() => goTo((step - 1) as StepIndex)}>
+                Voltar
               </Button>
+            ) : (
+              <span />
             )}
+            {step === 0 ? (
+              <Button type="button" onClick={submitCompany}>Continuar</Button>
+            ) : null}
+            {step === 1 && !(branchMode === "suggested" && suggestion) ? (
+              <Button type="button" onClick={submitManualBranch}>Continuar</Button>
+            ) : null}
+            {step === 2 ? (
+              <Button type="button" onClick={() => void finish()} disabled={saving}>
+                {saving ? "Salvando…" : "Concluir e ir para o Início"}
+              </Button>
+            ) : null}
           </div>
-        </div>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }
 
-const MODULE_LABELS: Record<string, string> = {
-  contacts: "Clientes", crm: "Relacionamento comercial", products: "Produtos e serviços", tasks: "Tarefas",
-  finance: "Financeiro", whatsapp: "WhatsApp", inbox: "Atendimento", "sofia-ai": "Sofia",
-  calendar: "Agenda", inventory: "Estoque", purchases: "Compras", pos: "Caixa e vendas",
-  documents: "Documentos", contracts: "Contratos", fiscal: "Notas fiscais", reports: "Relatórios",
-};
-
-function moduleLabel(id: string): string { return MODULE_LABELS[id] ?? id.replaceAll("-", " "); }
-function integrationLabel(id: string): string {
-  return ({ "whatsapp-provider": "conta do WhatsApp", "email-provider": "envio de e-mail", "payment-provider": "meio de pagamento" } as Record<string, string>)[id] ?? id;
-}
-
-function Labeled({ id, label, children }: { id: string; label: string; children: ReactElement<{ id?: string }> }) {
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
       <Label htmlFor={id}>{label}</Label>
-      {cloneElement(children, { id })}
+      {children}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
 
-function ChoiceGrid<T extends string>({ title, values, selected, onToggle }: { title: string; values: readonly T[]; selected: T[]; onToggle: (value: T) => void }) {
+function ChoiceRadio({
+  name,
+  value,
+  label,
+  description,
+  checked,
+  onSelect,
+}: {
+  name: string;
+  value: string;
+  label: string;
+  description: string;
+  checked: boolean;
+  onSelect: () => void;
+}) {
+  const id = useId();
+  const descriptionId = useId();
   return (
-    <div>
-      <Label className="mb-2 block">{title}</Label>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {values.map((value) => <label key={value} className="flex cursor-pointer items-center gap-2 rounded-md border p-3 text-sm hover:bg-muted/40"><Checkbox checked={selected.includes(value)} onCheckedChange={() => onToggle(value)} />{value}</label>)}
+    <div className={`flex items-start gap-3 rounded-md border p-3 ${checked ? "border-primary bg-primary/5" : "border-border"}`}>
+      <input
+        id={id}
+        type="radio"
+        name={name}
+        value={value}
+        checked={checked}
+        onChange={onSelect}
+        aria-describedby={descriptionId}
+        className="mt-0.5 h-4 w-4 accent-primary"
+      />
+      <div className="space-y-0.5">
+        <label htmlFor={id} className="text-sm font-medium text-foreground">{label}</label>
+        <p id={descriptionId} className="text-xs text-muted-foreground">{description}</p>
       </div>
     </div>
   );
 }
 
-function formatCompanyAddress(data: { logradouro?: string; numero?: string; complemento?: string; bairro?: string; municipio?: string; uf?: string }): string {
-  const street = [data.logradouro, data.numero].filter(Boolean).join(", ");
-  return [street, data.complemento, data.bairro, data.municipio, data.uf].filter(Boolean).join(" · ");
+function LookupStatus({ state, result }: { state: LookupSnapshot | undefined; result: CnpjLookupResult | null }) {
+  if (state?.status === "pending") {
+    return (
+      <p className="text-muted-foreground">
+        Consultando a base pública… Se demorar, você pode continuar preenchendo e escolher o ramo na próxima etapa.
+      </p>
+    );
+  }
+  if (state?.status === "error") {
+    return (
+      <p className="text-foreground">
+        {state.message ?? "Não foi possível consultar o CNPJ agora."} Você pode seguir: complete os campos abaixo e escolha o ramo na próxima etapa.
+      </p>
+    );
+  }
+  if (result) {
+    const status = result.situacao?.trim();
+    const inactive = status && status.toUpperCase() !== "ATIVA";
+    return (
+      <div className="space-y-1">
+        <p className="text-foreground">Dados encontrados. Confira e corrija o que precisar.</p>
+        {inactive ? (
+          <p className="text-foreground">
+            A base pública mostra este CNPJ como {status}. Confira com seu contador — o cadastro continua normalmente.
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+  return null;
+}
+
+function CompanyFacts({ result }: { result: CnpjLookupResult }) {
+  const secondary = result.cnaeSecondary ?? [];
+  const regime = result.taxRegimeHint ? TAX_REGIME_TEXT[result.taxRegimeHint] : null;
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-sm">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+        {result.cnaePrimary?.code ? (
+          <>
+            <dt className="font-medium text-foreground">Atividade principal</dt>
+            <dd>{`${formatCnaeCode(result.cnaePrimary.code)} — ${result.cnaePrimary.description}`}</dd>
+          </>
+        ) : null}
+        {secondary.length > 0 ? (
+          <>
+            <dt className="font-medium text-foreground">Atividades secundárias</dt>
+            <dd>
+              <ul className="space-y-0.5">
+                {secondary.map((cnae) => (
+                  <li key={cnae.code}>{`${formatCnaeCode(cnae.code)} — ${cnae.description}`}</li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        ) : null}
+        {result.legalNature ? (
+          <>
+            <dt className="font-medium text-foreground">Natureza jurídica</dt>
+            <dd>{result.legalNature}</dd>
+          </>
+        ) : null}
+      </dl>
+      {regime ? <p className="text-foreground">{regime}</p> : null}
+    </div>
+  );
 }

@@ -1,9 +1,13 @@
+import type { DatabaseTransaction } from '../../database/index.js';
 import type {
   AuthSession,
   AuthSessionStatus,
   CreateSessionInput,
   RevokeSessionInput,
   SessionRepository,
+  SwitchSessionInput,
+  SwitchSessionIssuer,
+  SwitchSessionResult,
   UpdateSessionMetadataInput,
 } from './session.types.js';
 
@@ -44,6 +48,11 @@ export interface SessionPersistenceClient {
     rotatedAt?: string;
   }): Promise<SessionPersistenceRow | undefined>;
   listActiveSessionsByUser(userId: string, tenantId?: string): Promise<SessionPersistenceRow[]>;
+  /** F1-FIX3 item 5: revoga a atual e cria a nova numa transação só (ver o cliente Drizzle). */
+  switchSession<T>(
+    input: SwitchSessionInput,
+    issue: (row: SessionPersistenceRow, transaction?: DatabaseTransaction) => ReturnType<SwitchSessionIssuer<T>>,
+  ): Promise<{ revoked: SessionPersistenceRow; session: SessionPersistenceRow; value: T } | undefined>;
 }
 
 export class SessionsUnavailableError extends Error {
@@ -124,6 +133,28 @@ export class DrizzleSessionRepository implements SessionRepository {
 
       return row ? toSession(row) : undefined;
     } catch (error) {
+      throw normalizeSessionError(error);
+    }
+  }
+
+  async switchSession<T>(input: SwitchSessionInput, issue: SwitchSessionIssuer<T>): Promise<SwitchSessionResult<T> | undefined> {
+    // Erro da emissão (inclusive o de "par não emitido") sai como veio; só erro do banco vira
+    // SessionsUnavailableError. Nos dois casos a transação foi desfeita.
+    let issueError: { error: unknown } | undefined;
+    try {
+      const result = await this.client.switchSession(input, async (row, transaction) => {
+        try {
+          return await issue(toSession(row), transaction);
+        } catch (error) {
+          issueError = { error };
+          throw error;
+        }
+      });
+      return result
+        ? { revoked: toSession(result.revoked), session: toSession(result.session), value: result.value }
+        : undefined;
+    } catch (error) {
+      if (issueError) throw issueError.error;
       throw normalizeSessionError(error);
     }
   }

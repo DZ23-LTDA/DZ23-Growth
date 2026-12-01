@@ -3,9 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
   AlertCircle,
-  ArrowDownRight,
   ArrowRight,
-  ArrowUpRight,
   Download,
   LayoutGrid,
   Plus,
@@ -30,13 +28,13 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
+import { useAccess } from "@/features/access/useAccess";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
 import { exportCsv } from "@/lib/csv";
 import {
   dashboardQueryKey,
   getDashboardSummary,
-  type DashboardMetricDto,
   type DashboardAttentionItemDto,
   type DashboardFinanceOverviewDto,
   type DashboardJourneyStageDto,
@@ -49,6 +47,13 @@ import {
   dashboardInsightQueryKey,
 } from "@/services/dashboard.service";
 import { useDashboardPrefsStore } from "@/stores/dashboardPrefsStore";
+import { missionCatalogEntry, missionHref } from "@/app/modules/missions";
+import { availableNewRecordTypes, newRecordHref } from "@/app/modules/shortcuts";
+import { useBranchProfile } from "@/features/branch/useBranchProfile";
+import { HomeCard } from "@/features/home/HomeCard";
+import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
+import { MissionsPanel } from "@/features/missions/MissionsPanel";
+import { useMissions } from "@/features/missions/useMissions";
 
 const DashboardRevenueChart = lazy(() =>
   import("@/components/dashboard/DashboardRevenueChart").then((module) => ({ default: module.DashboardRevenueChart })),
@@ -72,58 +77,14 @@ const PERIOD_LABELS: Record<DashboardPeriodKey, string> = {
   "180d": "Últimos 180 dias",
 };
 
-/**
- * `basis` is not decoration: four of these six count the situation right now,
- * and only two count movement inside the chosen period. The section used to
- * announce "Últimos 30 dias para toda a página" over all of them, so the panel
- * appeared to contradict itself — "Oportunidades abertas 0" beside a commercial
- * journey reporting one opportunity, or 36 conversations above SLA in a company
- * with 30 conversations. Both numbers were right; the page was describing them
- * wrongly. Taken from the backend's own `definitions` contract, where
- * openDeals, receivablesOpen, tasksOpen and automationsConfigured are all
- * defined as "current" and only contactsCreated and revenueReceived as "inside
- * the requested period".
- */
-const METRIC_META: Record<
-  DashboardMetricKey,
-  { label: string; description: string; href: string; basis: "period" | "current" }
-> = {
-  revenue_received: {
-    label: "Receita recebida",
-    description: "Valores efetivamente recebidos",
-    href: "/dashboard/financeiro",
-    basis: "period",
-  },
-  receivables_open: {
-    label: "Contas a receber",
-    description: "Valores em aberto ou vencidos",
-    href: "/dashboard/financeiro",
-    basis: "current",
-  },
-  open_deals: {
-    label: "Oportunidades abertas",
-    description: "Negócios ainda em andamento",
-    href: "/dashboard/vendas",
-    basis: "current",
-  },
-  contacts_created: {
-    label: "Novos contatos",
-    description: "Contatos criados no período",
-    href: "/dashboard/contatos",
-    basis: "period",
-  },
-  tasks_open: {
-    label: "Tarefas abertas",
-    description: "Tarefas que ainda exigem ação",
-    href: "/dashboard/tarefas",
-    basis: "current",
-  },
-  automations_configured: {
-    label: "Automações configuradas",
-    description: "Fluxos registrados no período",
-    href: "/dashboard",
-    basis: "current",
-  },
+/** Nome de cada indicador no CSV exportado. */
+const METRIC_LABEL: Record<DashboardMetricKey, string> = {
+  revenue_received: "Receita recebida",
+  receivables_open: "Contas a receber",
+  open_deals: "Oportunidades abertas",
+  contacts_created: "Novos contatos",
+  tasks_open: "Tarefas abertas",
+  automations_configured: "Automações configuradas",
 };
 
 /** Said on every card, so no reader has to guess which clock a number is on. */
@@ -132,18 +93,13 @@ const BASIS_LABEL = {
   current: "agora",
 } as const;
 
-const METRIC_PRIORITY: DashboardMetricKey[] = [
-  "revenue_received",
-  "receivables_open",
-  "open_deals",
-  "contacts_created",
-  "tasks_open",
-];
-
 export function DashboardPage() {
-  usePageTitle("Dashboard");
+  usePageTitle("Início");
   const { tenant } = useTenant();
   const { user } = useAuth();
+  const { can } = useAccess();
+  const branchProfile = useBranchProfile();
+  const missionsQuery = useMissions();
   const enabledWidgets = useDashboardPrefsStore((state) => state.enabled);
   const [period, setPeriod] = useState<DashboardPeriodKey>("30d");
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -155,12 +111,13 @@ export function DashboardPage() {
     () => ({ companyId: tenant.company.id, period, timezone }),
     [period, tenant.company.id, timezone],
   );
-  const canUseCrm = user?.permissions.includes("crm.view") === true;
-  const canUseContacts = user?.permissions.includes("contacts.view") === true;
-  const canUseTasks = user?.permissions.includes("tasks.view") === true;
-  const canUseFinance = user?.permissions.includes("finance.view") === true;
-  const canUseAutomations = user?.permissions.includes("automations.view") === true;
-  const canUseSofia = user?.permissions.includes("sofia.view") === true;
+  // F1-C5: o que aparece aqui vem do acesso efetivo do servidor (sem `view`, o bloco não aparece).
+  const canUseCrm = can("sales");
+  const canUseContacts = can("customers");
+  const canUseTasks = can("tasks");
+  const canUseFinance = can("finance_receivables") || can("finance_payables");
+  const canUseAutomations = can("settings");
+  const canUseSofia = can("sofia");
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
@@ -176,12 +133,6 @@ export function DashboardPage() {
     retry: false,
   });
 
-  const metrics = useMemo(() => {
-    const byKey = new Map(summaryQuery.data?.metrics.map((metric) => [metric.key, metric]));
-    return METRIC_PRIORITY.map((key) => byKey.get(key))
-      .filter((metric): metric is DashboardMetricDto => Boolean(metric))
-      .slice(0, 5);
-  }, [summaryQuery.data?.metrics]);
   const availabilityNotice = useMemo(
     () => buildAvailabilityNotice(summaryQuery.data),
     [summaryQuery.data],
@@ -191,6 +142,23 @@ export function DashboardPage() {
     [availabilityNotice],
   );
   const hasWidget = (id: (typeof enabledWidgets)[number]) => enabledWidgets.includes(id);
+  // F1-F4: cartões do ramo, só os que o acesso efetivo deixa ver e que o servidor não negou.
+  const homeCards = useMemo(
+    () => visibleHomeCards(branchProfile.homeCards, (resource) => can(resource), deniedResources),
+    [branchProfile.homeCards, can, deniedResources],
+  );
+  const nextStep = useMemo(() => {
+    // F1-FIX7 item 8: só missão que o app conhece (id desconhecido do servidor é ignorado).
+    const mission = missionsQuery.data?.missions.find((item) => item.status === "a_fazer" && missionCatalogEntry(item.id) !== null);
+    const entry = mission ? missionCatalogEntry(mission.id) : null;
+    if (mission && entry) {
+      return { title: entry.title, why: entry.why, label: entry.actionLabel, href: missionHref(mission.id) };
+    }
+    const common = availableNewRecordTypes(branchProfile.newRecordOrder, can)[0];
+    return common
+      ? { title: "Registre o que mais acontece no seu negócio", why: "Quanto mais o dia a dia estiver aqui, mais certos ficam os números do Início.", label: common.label, href: newRecordHref(common.id) }
+      : null;
+  }, [missionsQuery.data, branchProfile.newRecordOrder, can]);
   const dashboardDataAvailable = !summaryQuery.isError && summaryQuery.data?.availability !== "unavailable";
 
   const handleExport = () => {
@@ -213,7 +181,7 @@ export function DashboardPage() {
         ...summary.metrics.map((metric) => ({
           ...common,
           tipo: "indicador",
-          indicador: METRIC_META[metric.key].label,
+          indicador: METRIC_LABEL[metric.key],
           valor_atual: metric.value,
           valor_anterior: metric.previousValue ?? null,
           variacao_percentual: metric.changePercent ?? null,
@@ -322,29 +290,53 @@ export function DashboardPage() {
         </div>
       ) : null}
 
-      {hasWidget("stats") && dashboardDataAvailable ? <section aria-labelledby="executive-indicators-title">
-        <div className="mb-3 flex items-end justify-between gap-4">
-          <div>
-            <h2 id="executive-indicators-title" className="text-lg font-semibold">Indicadores executivos</h2>
-            <p className="text-sm text-muted-foreground">
-              Cada card diz se conta {PERIOD_LABELS[period].toLowerCase()} ou a situação de agora.
-            </p>
+      {/* F1-F4: missões (se houver) → cartões do ramo → próximo passo. */}
+      <MissionsPanel />
+
+      {hasWidget("stats") ? (
+        <section aria-labelledby="home-cards-title">
+          <div className="mb-3 flex items-end justify-between gap-4">
+            <div>
+              <h2 id="home-cards-title" className="text-lg font-semibold">Visão geral</h2>
+              <p className="text-sm text-muted-foreground">
+                Cada cartão diz de onde vem o número e se conta {PERIOD_LABELS[period].toLowerCase()} ou a situação de agora.
+              </p>
+            </div>
+            {summaryQuery.data ? (
+              <p className="hidden text-xs text-muted-foreground sm:block">
+                Consultado {formatDateTime(summaryQuery.data.generatedAt)}
+              </p>
+            ) : null}
           </div>
-          {summaryQuery.data ? (
-            <p className="hidden text-xs text-muted-foreground sm:block">
-              Consultado {formatDateTime(summaryQuery.data.generatedAt)}
+          {homeCards.length > 0 ? (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {homeCards.map((card) => (
+                <HomeCard
+                  key={card.id}
+                  card={card}
+                  state={homeCardState(card, summaryQuery)}
+                  onRetry={() => void summaryQuery.refetch()}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+              Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar.
             </p>
-          ) : null}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          {summaryQuery.isLoading
-            ? Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-40 rounded-lg" />)
-            : metrics.map((metric) => <ExecutiveMetricCard key={metric.key} metric={metric} denied={deniedResources.has(metric.source)} />)}
-        </div>
-        {!summaryQuery.isLoading && metrics.length === 0 && !summaryQuery.isError ? (
-          <EmptyState title="Sem indicadores disponíveis" description="Não há dados autorizados para este período." />
-        ) : null}
-      </section> : null}
+          )}
+        </section>
+      ) : null}
+
+      {nextStep ? (
+        <section aria-labelledby="next-step-title" className="rounded-xl border bg-card p-4 shadow-sm">
+          <h2 id="next-step-title" className="text-base font-semibold">Próximo passo</h2>
+          <p className="mt-1 text-sm font-medium">{nextStep.title}</p>
+          <p className="text-sm text-muted-foreground">{nextStep.why}</p>
+          <Button asChild size="sm" className="mt-3 min-h-11">
+            <Link to={nextStep.href}>{nextStep.label}</Link>
+          </Button>
+        </section>
+      ) : null}
 
       {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
         <AttentionPanel
@@ -392,9 +384,9 @@ export function DashboardPage() {
         {hasWidget("quickActions") ? <Card className="rounded-xl">
           <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
           <CardContent className="grid gap-2 sm:grid-cols-3">
-            {canUseContacts ? <Button variant="outline" onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button> : null}
-            {canUseTasks ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
-            {canUseCrm ? <Button variant="outline" onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button> : null}
+            {can("customers", "create") ? <Button variant="outline" onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button> : null}
+            {can("tasks", "create") ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
+            {can("sales", "create") ? <Button variant="outline" onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button> : null}
           </CardContent>
         </Card> : null}
         {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading} /> : null}
@@ -413,44 +405,6 @@ export function DashboardPage() {
       {taskOpen ? <Suspense fallback={null}><TaskFormDialog open onOpenChange={setTaskOpen} /></Suspense> : null}
       {opportunityOpen ? <Suspense fallback={null}><OpportunityFormDialog open onOpenChange={setOpportunityOpen} /></Suspense> : null}
     </div>
-  );
-}
-
-function ExecutiveMetricCard({ metric, denied }: { metric: DashboardMetricDto; denied: boolean }) {
-  const meta = METRIC_META[metric.key];
-  const TrendIcon = metric.trend === "up" ? ArrowUpRight : metric.trend === "down" ? ArrowDownRight : ArrowRight;
-  const change = metric.changePercent;
-  // A card whose area the reader may not open must not offer to take them there:
-  // the click used to land on "Acesso negado", after a banner that had called the
-  // same thing a temporary fault.
-  const Wrapper = ({ children }: { children: React.ReactNode }) => denied
-    ? <div className="rounded-xl">{children}</div>
-    : <Link to={meta.href} className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{children}</Link>;
-  return (
-    <Wrapper>
-      <Card className={`h-full rounded-xl transition ${denied ? "" : "hover:border-primary/50"}`}>
-        <CardContent className="p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm text-muted-foreground">
-                {meta.label} <span className="whitespace-nowrap">· {BASIS_LABEL[meta.basis]}</span>
-              </p>
-              <p className="mt-2 text-2xl font-semibold">{formatMetric(metric)}</p>
-            </div>
-            <TrendIcon className="h-5 w-5 text-primary" aria-hidden="true" />
-          </div>
-          <p className="mt-3 text-xs text-muted-foreground">{meta.description}</p>
-          <p className="mt-2 text-xs font-medium text-primary">
-            {change == null ? "Sem comparação confiável" : `${change > 0 ? "+" : ""}${change.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% vs. período anterior`}
-          </p>
-          <p className="mt-2 text-[11px] text-muted-foreground">
-            {denied
-              ? "Seu perfil não tem acesso a esta área"
-              : metric.sourceUpdatedAt ? `Origem atualizada ${formatDateTime(metric.sourceUpdatedAt)}` : "Sem atualização registrada na origem"}
-          </p>
-        </CardContent>
-      </Card>
-    </Wrapper>
   );
 }
 
@@ -733,11 +687,6 @@ function DashboardUnavailable() {
       </CardContent>
     </Card>
   );
-}
-
-function formatMetric(metric: DashboardMetricDto): string {
-  if (metric.status === "unavailable" || metric.value == null) return "Indisponível";
-  return metric.unit === "BRL" ? formatMoney(metric.value) : metric.value.toLocaleString("pt-BR");
 }
 
 function formatMoney(value: number): string {

@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { normalizeCnpj } from "../../backend/shared/src/cnpj";
 import type { CompanySettingsDto } from "@/services/company-settings.service";
 import type { Sale } from "@/stores/posStore";
 import type { Client, Product } from "@/types/sofia";
@@ -176,8 +177,8 @@ export function buildFocusSalePayload(input: {
   type: "nfe" | "nfce";
 }): FocusSalePayloadResult {
   const issues: FiscalPayloadIssue[] = [];
-  const cnpj = digits(input.company.cnpj);
-  if (cnpj.length !== 14) {
+  const cnpj = normalizeCnpj(input.company.cnpj ?? "") ?? "";
+  if (!cnpj) {
     issues.push({ field: "company.cnpj", message: "Cadastre um CNPJ válido nas configurações da empresa." });
   }
 
@@ -216,9 +217,12 @@ export function buildFocusSalePayload(input: {
     };
   });
 
-  const customerDocument = digits(input.customer?.document);
-  if (input.type === "nfe" && customerDocument.length !== 11 && customerDocument.length !== 14) {
+  const rawCustomerDocument = (input.customer?.document ?? "").trim();
+  const customerDocument = taxDocument(rawCustomerDocument);
+  if (input.type === "nfe" && !customerDocument) {
     issues.push({ field: "customer.document", message: "NF-e exige CPF ou CNPJ válido do destinatário." });
+  } else if (rawCustomerDocument && !customerDocument) {
+    issues.push({ field: "customer.document", message: "O CPF ou CNPJ do cliente está incompleto ou inválido. Corrija no cadastro do cliente ou tire o documento." });
   }
   const customerFields = input.customer?.skillFields ?? {};
   const customerStreet = firstText(customerFields, "logradouro", "street");
@@ -249,7 +253,7 @@ export function buildFocusSalePayload(input: {
       ...(input.customer && customerDocument
         ? {
             nome_destinatario: input.customer.name,
-            [customerDocument.length === 14 ? "cnpj_destinatario" : "cpf_destinatario"]: customerDocument,
+            [customerDocument.kind === "cnpj" ? "cnpj_destinatario" : "cpf_destinatario"]: customerDocument.value,
             ...(input.customer.email ? { email_destinatario: input.customer.email } : {}),
             ...(customerStreet ? { logradouro_destinatario: customerStreet } : {}),
             ...(customerNumber ? { numero_endereco_destinatario: customerNumber } : {}),
@@ -280,13 +284,13 @@ export function extractNfeAccessKey(value: string): string | undefined {
 
 export function buildFocusTransportPayload(input: FocusTransportPayloadInput): FocusSalePayloadResult {
   const issues: FiscalPayloadIssue[] = [];
-  const cnpj = digits(input.company.cnpj);
+  const cnpj = normalizeCnpj(input.company.cnpj ?? "") ?? "";
   const originCode = digits(input.route.originCode);
   const destinationCode = digits(input.route.destinationCode);
   const issuerMunicipalityCode = digits(input.issuer.municipalityCode);
   const keys = input.cargo.documentKeys.map(digits).filter(Boolean);
   const require = (valid: boolean, field: string, message: string) => { if (!valid) issues.push({ field, message }); };
-  require(cnpj.length === 14, "company.cnpj", "Cadastre um CNPJ válido para a transportadora.");
+  require(Boolean(cnpj), "company.cnpj", "Cadastre um CNPJ válido para a transportadora.");
   require(Boolean(input.company.name.trim()), "company.name", "Informe a razão social da transportadora.");
   require(Boolean(input.issuer.stateRegistration.trim()), "issuer.stateRegistration", "Informe a inscrição estadual da transportadora.");
   require(issuerMunicipalityCode.length === 7, "issuer.municipalityCode", "Informe o código IBGE de 7 dígitos da transportadora.");
@@ -341,15 +345,15 @@ export function buildFocusTransportPayload(input: FocusTransportPayloadInput): F
 
 export function buildFocusServicePayload(input: FocusServicePayloadInput): FocusSalePayloadResult {
   const issues: FiscalPayloadIssue[] = [];
-  const providerCnpj = digits(input.provider.cnpj);
+  const providerCnpj = normalizeCnpj(input.provider.cnpj ?? "") ?? "";
   const providerMunicipality = digits(input.provider.municipalityCode);
-  const customerDocument = digits(input.customer.document);
+  const customerDocument = taxDocument(input.customer.document);
   const customerMunicipality = digits(input.customer.municipalityCode);
   const postalCode = digits(input.customer.postalCode);
-  if (providerCnpj.length !== 14) issues.push({ field: "provider.cnpj", message: "Informe o CNPJ de 14 dígitos do prestador." });
+  if (!providerCnpj) issues.push({ field: "provider.cnpj", message: "Informe um CNPJ válido do prestador (14 caracteres: números, ou letras e números)." });
   if (!input.provider.municipalRegistration.trim()) issues.push({ field: "provider.municipalRegistration", message: "Informe a inscrição municipal do prestador." });
   if (providerMunicipality.length !== 7) issues.push({ field: "provider.municipalityCode", message: "Informe o código IBGE de 7 dígitos do município do prestador." });
-  if (customerDocument.length !== 11 && customerDocument.length !== 14) issues.push({ field: "customer.document", message: "Informe CPF ou CNPJ válido do tomador." });
+  if (!customerDocument) issues.push({ field: "customer.document", message: "Informe CPF ou CNPJ válido do tomador." });
   if (!input.customer.name.trim()) issues.push({ field: "customer.name", message: "Informe a razão social ou nome do tomador." });
   if (!input.customer.street.trim() || !input.customer.number.trim() || !input.customer.district.trim()) issues.push({ field: "customer.address", message: "Informe logradouro, número e bairro do tomador." });
   if (!input.customer.city.trim()) issues.push({ field: "customer.city", message: "Informe o município do tomador." });
@@ -362,7 +366,7 @@ export function buildFocusServicePayload(input: FocusServicePayloadInput): Focus
   if (!input.service.serviceListItem.trim()) issues.push({ field: "service.serviceListItem", message: "Informe o item da lista de serviços municipal." });
   if (!input.service.municipalTaxCode.trim()) issues.push({ field: "service.municipalTaxCode", message: "Informe o código tributário municipal do serviço." });
   if (Number.isNaN(Date.parse(input.issuedAt))) issues.push({ field: "issuedAt", message: "Informe data e hora de emissão válidas." });
-  if (issues.length) return { ok: false, issues };
+  if (issues.length || !customerDocument) return { ok: false, issues };
   return { ok: true, payload: {
     data_emissao: input.issuedAt,
     natureza_operacao: "1",
@@ -370,7 +374,7 @@ export function buildFocusServicePayload(input: FocusServicePayloadInput): Focus
     ...(input.specialTaxRegime ? { regime_especial_tributacao: input.specialTaxRegime } : {}),
     prestador: { cnpj: providerCnpj, inscricao_municipal: input.provider.municipalRegistration.trim(), codigo_municipio: Number(providerMunicipality) },
     tomador: {
-      [customerDocument.length === 14 ? "cnpj" : "cpf"]: customerDocument,
+      [customerDocument.kind]: customerDocument.value,
       razao_social: input.customer.name.trim(),
       endereco: { logradouro: input.customer.street.trim(), numero: input.customer.number.trim(), ...(input.customer.complement?.trim() ? { complemento: input.customer.complement.trim() } : {}), bairro: input.customer.district.trim(), cidade: input.customer.city.trim(), codigo_municipio: Number(customerMunicipality), uf: input.customer.state.trim().toUpperCase(), cep: postalCode },
       ...(input.customer.phone ? { telefone: input.customer.phone.trim() } : {}),
@@ -382,6 +386,19 @@ export function buildFocusServicePayload(input: FocusServicePayloadInput): Focus
 
 function digits(value?: string): string {
   return (value ?? "").replace(/\D/g, "");
+}
+
+/**
+ * F1-FIX2: documento do cliente/tomador para a Focus NFe. CNPJ pela regra única do backend
+ * (numérico ou alfanumérico, letras preservadas em maiúsculas); CPF só com dígitos e nunca com letras.
+ */
+function taxDocument(value?: string): { kind: "cpf" | "cnpj"; value: string } | null {
+  const raw = (value ?? "").trim();
+  const cnpj = normalizeCnpj(raw);
+  if (cnpj) return { kind: "cnpj", value: cnpj };
+  if (/[A-Za-z]/u.test(raw)) return null;
+  const cpf = digits(raw);
+  return cpf.length === 11 ? { kind: "cpf", value: cpf } : null;
 }
 
 function firstText(value: Record<string, string>, ...keys: string[]): string {

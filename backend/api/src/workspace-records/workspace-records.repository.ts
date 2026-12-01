@@ -201,7 +201,10 @@ export class WorkspaceRecordsRepository {
           )
         `);
       }
-      return toFrontendRecord(row);
+      const record = toFrontendRecord(row);
+      // F1-D3: auditoria na mesma transação; erro aqui desfaz o cadastro.
+      await input.afterWrite?.(record, tx);
+      return record;
     });
   }
 
@@ -217,7 +220,9 @@ export class WorkspaceRecordsRepository {
         isNull(workspaceRecords.deletedAt),
       )).returning();
       if (!rows[0]) return undefined;
-      return toFrontendRecord(rows[0]);
+      const record = toFrontendRecord(rows[0]);
+      await input.afterWrite?.(record, toFrontendRecord(current), tx);
+      return record;
     });
   }
 
@@ -232,6 +237,7 @@ export class WorkspaceRecordsRepository {
         isNull(workspaceRecords.deletedAt),
       )).returning();
       if (!rows[0]) return false;
+      await input.afterWrite?.(toFrontendRecord(current), tx);
       return true;
     });
   }
@@ -252,6 +258,7 @@ export class WorkspaceRecordsRepository {
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
       )).returning();
+      if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
       return rows.length;
     });
   }
@@ -272,6 +279,8 @@ export class WorkspaceRecordsRepository {
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
       )).returning();
+      // F1-D3: exclusão lógica (deleted_at); a trilha recebe o registro como estava.
+      if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
       return rows.length;
     });
   }
@@ -312,7 +321,7 @@ export class WorkspaceRecordsRepository {
   }
 
   private async getRow(
-    input: Omit<WorkspaceRecordUpdateInput, 'data' | 'actorId'>,
+    input: Pick<WorkspaceRecordUpdateInput, 'tenantId' | 'companyId' | 'resource' | 'id'>,
     transaction?: DatabaseTransaction,
     lockForUpdate = false,
   ): Promise<WorkspaceRecordRow | undefined> {

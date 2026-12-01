@@ -26,6 +26,8 @@ const ROLE_RANK: Readonly<Record<MembershipRole, number>> = {
   accountant: 20,
   lawyer: 20,
   operator: 30,
+  sales: 30,
+  financial: 30,
   manager: 40,
   company_admin: 60,
   tenant_admin: 70,

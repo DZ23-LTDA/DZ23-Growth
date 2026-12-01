@@ -8,6 +8,12 @@ import {
   tenantMemberships,
   tenants,
 } from './membership.schema.js';
+import {
+  readMemberPresetKey,
+  readTenantMemberPresetKeys,
+  reassignMemberPresetAfterRoleChange,
+  reassignTenantMemberPresetsAfterRoleChange,
+} from '../../access-control/access.repository.js';
 import { businessUnitMemberships } from '../../business-units/index.js';
 import { LastAdminRequiredError, tenantChangeMayDropAdmin } from '../policies/member-management-policy.js';
 
@@ -255,8 +261,10 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
     patch: { role?: string; status?: string },
     onlyFromStatus?: string,
   ): Promise<CompanyMembershipPersistenceRow | undefined> {
-    const rows = await this.database.withTenantScope({ tenantId, companyId }, async (client) => (
-      (client as unknown as DrizzleMembershipClient)
+    const rows = await this.database.withTenantScope({ tenantId, companyId }, async (client) => {
+      // F1-FIX5 item 2.1: com troca de papel, o perfil pronto acompanha (mesma transação).
+      const previousPresetKey = patch.role ? await readMemberPresetKey(client, { tenantId, companyId, userId }) : null;
+      const updated = await (client as unknown as DrizzleMembershipClient)
         .update(companyMemberships)
         .set({
           ...patch,
@@ -268,8 +276,10 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
           eq(companyMemberships.userId, userId),
           ...(onlyFromStatus ? [eq(companyMemberships.status, onlyFromStatus)] : []),
         ))
-        .returning()
-    ));
+        .returning();
+      if (patch.role && updated[0]) await reassignMemberPresetAfterRoleChange(client, { tenantId, companyId, userId, previousPresetKey });
+      return updated;
+    });
 
     return rows[0] ? companyMembershipFromRow(rows[0]) : undefined;
   }
@@ -311,7 +321,8 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
       `);
       const first = counted.rows[0] as { admins?: number | string } | undefined;
       guard(Number(first?.admins ?? 0));
-      return (client as unknown as DrizzleMembershipClient)
+      const previousPresetKey = patch.role ? await readMemberPresetKey(client, { tenantId, companyId, userId }) : null;
+      const updated = await (client as unknown as DrizzleMembershipClient)
         .update(companyMemberships)
         .set({ ...patch, updatedAt: new Date() })
         .where(and(
@@ -320,6 +331,9 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
           eq(companyMemberships.userId, userId),
         ))
         .returning();
+      // F1-FIX5 item 2.1: rebaixar troca o perfil pronto do papel anterior pelo do novo.
+      if (patch.role && updated[0]) await reassignMemberPresetAfterRoleChange(client, { tenantId, companyId, userId, previousPresetKey });
+      return updated;
     });
 
     return rows[0] ? companyMembershipFromRow(rows[0]) : undefined;
@@ -391,7 +405,10 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
         `);
         if (orphaned.rows.length > 0) throw new LastAdminRequiredError();
       }
-      return (client as unknown as DrizzleMembershipClient)
+      // F1-FIX6 item 4: com troca de papel no inquilino, o perfil pronto acompanha em cada empresa
+      // (mesma regra da FIX5, mesma transação).
+      const snapshots = patch.role ? await readTenantMemberPresetKeys(client, { tenantId, userId }) : [];
+      const updated = await (client as unknown as DrizzleMembershipClient)
         .update(tenantMemberships)
         .set({
           ...patch,
@@ -403,6 +420,8 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
           ...(onlyFromStatus ? [eq(tenantMemberships.status, onlyFromStatus)] : []),
         ))
         .returning();
+      if (patch.role && updated[0]) await reassignTenantMemberPresetsAfterRoleChange(client, { tenantId, userId, snapshots });
+      return updated;
     });
 
     return rows[0] ? tenantMembershipFromRow(rows[0]) : undefined;

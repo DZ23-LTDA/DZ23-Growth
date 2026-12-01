@@ -21,6 +21,7 @@ import {
 } from '../api/src/users/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type {
   AuthAttemptPersistenceClient,
@@ -166,6 +167,7 @@ function loginUseCase(attempts: AuthAttemptsService): AuthenticateUserUseCase {
   }));
 
   return new AuthenticateUserUseCase({
+    secondFactor: noSecondFactor,
     users,
     membership,
     attempts,

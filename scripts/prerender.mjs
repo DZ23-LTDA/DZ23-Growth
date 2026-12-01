@@ -22,52 +22,24 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { assertDeterministicHomeBillingHtml } from './prerender-billing-contract.mjs';
+import { PAGINAS_PUBLICAS, comMetadadosProprios } from './lib/public-pages.mjs';
 
 const RAIZ = resolve(import.meta.dirname, '..');
 const DIST = join(RAIZ, 'dist');
 const PORTA = 4179;
 
-/** As páginas públicas e indexáveis. Nada atrás de autenticação, nada transacional. */
-const ORIGEM = 'https://www.dz23.com.br';
-
 /** Abaixo disso a captura pegou a casca da SPA, não a página. */
 const MINIMO_DE_CARACTERES = 400;
 
 /*
- * Cada página precisa do seu próprio título, descrição e canonical.
- *
- * O `index.html` traz um canonical fixo apontando para a home, e a captura o
- * copiava para todas as páginas. O resultado: /termos, /privacidade e
- * /excluir-conta declaravam ao Google que a versão canônica delas era a home,
- * com o mesmo <title> nas quatro. Quatro URLs duplicadas que se anulam — e
- * páginas que o Google descarta em vez de indexar.
+ * As páginas, com título, descrição e canonical próprios, vivem em
+ * `scripts/lib/public-pages.mjs` — fonte única do pré-render e dos testes da
+ * superfície pública (`src/app/__tests__/public-*.test.ts`).
  */
-const PAGINAS = [
-  {
-    rota: '/',
-    arquivo: 'index.html',
-    titulo: 'DZ23 — CRM, atendimento e automação com IA',
-    descricao: 'DZ23 — CRM, atendimento, WhatsApp, PDV, financeiro, automações e IA Sofia em uma plataforma empresarial completa.',
-  },
-  {
-    rota: '/termos',
-    arquivo: 'termos/index.html',
-    titulo: 'Termos de Uso — DZ23',
-    descricao: 'Condições de uso da plataforma DZ23: contratação, responsabilidades, pagamento e encerramento.',
-  },
-  {
-    rota: '/privacidade',
-    arquivo: 'privacidade/index.html',
-    titulo: 'Política de Privacidade — DZ23',
-    descricao: 'Como o DZ23 trata dados pessoais: bases legais, retenção, segurança e direitos do titular pela LGPD.',
-  },
-  {
-    rota: '/excluir-conta',
-    arquivo: 'excluir-conta/index.html',
-    titulo: 'Excluir conta — DZ23',
-    descricao: 'Como solicitar a exclusão da sua conta DZ23 e o que acontece com os dados depois do pedido.',
-  },
-];
+const PAGINAS = PAGINAS_PUBLICAS;
+
+/** Páginas com a tabela de planos: o HTML gravado precisa do estado neutro (sem API). */
+const ROTAS_COM_PLANOS = new Set(['/', '/precos']);
 
 /**
  * Remove o que só existe por causa da captura.
@@ -96,30 +68,11 @@ function semResiduoDaCaptura(html, rota) {
   return limpo;
 }
 
-/** Grava título, descrição, canonical e og:url próprios da página. */
-function comMetadadosProprios(html, { rota, titulo, descricao }) {
-  const url = rota === '/' ? `${ORIGEM}/` : `${ORIGEM}${rota}`;
-  const trocar = (texto, padrao, substituto) => {
-    if (!padrao.test(texto)) {
-      throw new Error(`${rota}: não encontrei ${padrao} no HTML — o metadado ficaria errado em silêncio.`);
-    }
-    return texto.replace(padrao, substituto);
-  };
-
-  let saida = trocar(html, /<title>[\s\S]*?<\/title>/u, `<title>${titulo}</title>`);
-  saida = trocar(saida, /<link[^>]*rel="canonical"[^>]*>/u, `<link rel="canonical" href="${url}">`);
-  saida = trocar(saida, /<meta[^>]*property="og:url"[^>]*>/u, `<meta property="og:url" content="${url}">`);
-  saida = trocar(saida, /<meta[^>]*name="description"[^>]*>/u, `<meta name="description" content="${descricao}">`);
-  saida = trocar(saida, /<meta[^>]*property="og:title"[^>]*>/u, `<meta property="og:title" content="${titulo}">`);
-  saida = trocar(saida, /<meta[^>]*property="og:description"[^>]*>/u, `<meta property="og:description" content="${descricao}">`);
-  return saida;
-}
-
 /*
  * Fora desta lista, e por quê:
  *
- * /pricing e /precos  redirecionam para a âncora /#precos: os preços são uma
- *                     seção da página inicial, não uma página própria.
+ * /pricing           redireciona para /precos, o canônico de preços (F1-B5).
+ *                     `/#precos` é só a âncora da seção na página inicial.
  * /checkout*          é transacional.
  */
 
@@ -216,6 +169,17 @@ try {
       { timeout: 30_000 },
     ).catch(() => undefined);
 
+    // Um <Navigate> do roteador troca a página sem erro: /precos chegou a
+    // redirecionar para /#precos, e a captura gravaria a home inteira em
+    // precos/index.html com o canonical de /precos — conteúdo duplicado que
+    // passaria em todos os outros guardas. A captura tem de terminar onde começou.
+    const caminhoFinal = new URL(pagina.url()).pathname.replace(/(.)\/+$/u, '$1');
+    if (caminhoFinal !== rota) {
+      throw new Error(
+        `${rota}: a captura terminou em ${caminhoFinal} — a rota redirecionou em vez de renderizar a própria página.`,
+      );
+    }
+
     const html = await pagina.content();
     const texto = await pagina.evaluate(() => document.body.innerText.replace(/\s+/gu, ' ').trim());
 
@@ -231,8 +195,8 @@ try {
     const { rota, arquivo } = pagina_;
     const destino = join(DIST, arquivo);
     const htmlFinal = comMetadadosProprios(semResiduoDaCaptura(html, rota), pagina_);
-    if (rota === '/') {
-      assertDeterministicHomeBillingHtml(htmlFinal);
+    if (ROTAS_COM_PLANOS.has(rota)) {
+      assertDeterministicHomeBillingHtml(htmlFinal, rota === '/' ? 'Home' : rota);
     }
     mkdirSync(join(destino, '..'), { recursive: true });
     writeFileSync(destino, htmlFinal, 'utf8');

@@ -116,6 +116,7 @@ export function AgentsPage() {
       />
       <EntityFormDialog
         open={open} onOpenChange={setOpen}
+        formKey={editing ? `agentes:editar:${editing.id}` : "agentes:novo"}
         title={editing ? "Editar agente" : "Novo agente"}
         fields={fields}
         initial={editing

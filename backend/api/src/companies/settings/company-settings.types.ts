@@ -1,3 +1,14 @@
+import type { DatabaseTransaction } from '../../database/index.js';
+import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
+
+export type BranchSource = 'cnae' | 'manual';
+
+/** Estado do primeiro uso (F1-A4; F2 grava as missões dispensadas e o lote de demonstração). */
+export type CompanyOnboardingState = {
+  dismissedMissions?: string[];
+  demoBatchId?: string | null;
+};
+
 export type CompanySettings = {
   id?: string;
   tenantId: string;
@@ -29,6 +40,12 @@ export type CompanySettings = {
   fiscalProvider?: 'focus_nfe';
   inboxMode?: 'sofia' | 'human' | 'hybrid';
   serviceSettings?: Record<string, unknown>;
+  businessBranch?: BusinessBranch;
+  businessSubtype?: BusinessSubtype;
+  branchSource?: BranchSource;
+  branchConfirmedAt?: string;
+  cnaeSecondary?: string[];
+  onboardingState?: CompanyOnboardingState;
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -64,7 +81,20 @@ export type CompanySettingsPatch = Partial<Pick<
   | 'fiscalProvider'
   | 'inboxMode'
   | 'serviceSettings'
->>;
+>> & {
+  businessBranch?: BusinessBranch;
+  /** null limpa o subtipo. */
+  businessSubtype?: BusinessSubtype | null;
+  branchSource?: BranchSource;
+};
+
+/**
+ * O que o serviço grava de fato: o patch validado, com o subtipo resolvido contra o ramo e a data
+ * de confirmação do servidor (o cliente não escreve branchConfirmedAt).
+ */
+export type CompanySettingsWritePatch = CompanySettingsPatch & {
+  branchConfirmedAt?: string;
+};
 
 export type CompanySettingsLookup = {
   tenantId: string;
@@ -72,6 +102,12 @@ export type CompanySettingsLookup = {
 };
 
 export type CompanySettingsUpsertInput = CompanySettingsLookup & {
-  patch: CompanySettingsPatch;
+  patch: CompanySettingsWritePatch;
   actorId: string;
+  /**
+   * F1-D3: roda na MESMA transação da gravação (depois dela, antes do COMMIT); erro aqui desfaz
+   * tudo. `before` é o que estava gravado (ausente na primeira gravação). Em memória, roda antes
+   * de aplicar a mudança e sem transação.
+   */
+  afterWrite?: (change: { before?: CompanySettings; after: CompanySettings }, transaction?: DatabaseTransaction) => Promise<void>;
 };

@@ -1,14 +1,13 @@
 /**
  * Route guards — react-router Outlet-style, thin wrappers that delegate
- * to authStore. Legacy `ProtectedRoute` / `PermissionGuard` / `ModuleGuard`
- * remain untouched; these are the enterprise equivalents used by new routes
- * and by the migration path in `router.tsx`.
+ * to authStore. O acesso dentro da empresa é do `AccessGate` (F1-C5); aqui
+ * `RequirePermission` cobre só as permissões da plataforma (Admin Master).
  */
 
 import type { ReactNode } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 import { useAuthStore } from "@/stores/authStore";
-import type { Permission } from "@/types/auth";
+import type { PlatformPermission } from "@/types/auth";
 import { ForbiddenState } from "@/components/common/states/ForbiddenState";
 import { SessionExpiredState } from "@/components/common/states/SessionExpiredState";
 
@@ -43,8 +42,8 @@ export function RequireAuth({ children }: WithChildren) {
 // ---------------------------------------------------------------------------
 
 interface RequirePermissionProps extends WithChildren {
-  permission?: Permission;
-  anyOf?: Permission[];
+  permission?: PlatformPermission;
+  anyOf?: PlatformPermission[];
   fallback?: ReactNode;
 }
 

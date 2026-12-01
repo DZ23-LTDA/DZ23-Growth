@@ -1,8 +1,10 @@
 import { CompanyPolicy } from '../policies/index.js';
 
+import type { BusinessBranch } from '../../../../shared/src/business-branch.js';
 import type {
   Company,
   CompanyAccessOperation,
+  CompanyType,
   CompanyValidationResult,
 } from '../context/index.js';
 import type { CompanyRepository } from '../repositories/index.js';
@@ -22,6 +24,19 @@ export type UpdateCompanyProfileInput = {
   name?: string;
   slug?: string;
 };
+
+/** companies.type que acompanha o ramo gravado em company_settings (F1-A4). */
+export function companyTypeForBranch(branch: BusinessBranch): Exclude<CompanyType, 'internal'> {
+  switch (branch) {
+    case 'comercio':
+    case 'industria':
+      return 'commerce';
+    case 'servicos':
+      return 'services';
+    case 'misto':
+      return 'services_and_commerce';
+  }
+}
 
 export class CompaniesService {
   constructor(
@@ -63,6 +78,26 @@ export class CompaniesService {
       companyId: input.companyId,
       ...(normalizedName ? { name: normalizedName } : {}),
       ...(normalizedSlug ? { slug: normalizedSlug } : {}),
+    });
+  }
+
+  /**
+   * Grava em companies.type o tipo que corresponde ao ramo (F1-A4). Empresa interna da plataforma
+   * não muda de tipo. Idempotente: pode ser repetido sem efeito colateral.
+   */
+  async syncCompanyTypeWithBranch(
+    tenantContext: TenantContext,
+    companyId: string,
+    branch: BusinessBranch,
+  ): Promise<Company | undefined> {
+    const company = await this.getCompanyById(tenantContext, companyId);
+    if (!company || company.type === 'internal') {
+      return company;
+    }
+
+    return (await this.repository()).updateCompanyProfile(tenantContext, {
+      companyId,
+      type: companyTypeForBranch(branch),
     });
   }
 

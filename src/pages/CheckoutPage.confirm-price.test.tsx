@@ -52,7 +52,7 @@ describe("CheckoutPage: confirmar só com preço publicado pela API", () => {
 
   it("cliente logado: com preço o botão fica habilitado", async () => {
     authState.value = { loading: false, isAuthenticated: true, user: { id: "u1", tenantId: "tenant_test" } };
-    listPlansMock.mockResolvedValue([plan({ monthly: 10990, sixMonth: 56049, yearly: 92316 })]);
+    listPlansMock.mockResolvedValue([plan({ monthly: 24990, sixMonth: 127440, yearly: 209880 })]);
     renderCheckout();
     expect(await screen.findByRole("button", { name: /Confirmar e ir para pagamento/u })).toBeEnabled();
   });

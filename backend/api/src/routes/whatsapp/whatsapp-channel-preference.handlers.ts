@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { createTenantContextFromRequest } from '../../composition/tenant/request-tenant-context.composition.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
@@ -39,11 +40,12 @@ export async function handleSetWhatsAppChannelPreference(request: FastifyRequest
     throw new WhatsAppChannelPreferenceError('WHATSAPP_CHANNEL_NOT_CONNECTED', 'The selected WhatsApp channel is not connected.', 409);
   }
   const tenantContext = createTenantContextFromRequest(request);
+  // F1-D3: a troca do canal é uma configuração da empresa (company.settings.update, mesma transação).
   await app.companySettings.update(tenantContext, {
     ...scope,
     patch: { whatsappOutboundProvider: provider },
     actorId: actor.id,
-  });
+  }, auditHook(request, auditSinkOf(app)));
   return successResponse({ provider, options }, request.id);
 }
 

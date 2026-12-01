@@ -48,6 +48,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useAccess } from "@/features/access/useAccess";
 import {
   useFinancialDocuments,
   useCreateFinancialDocument,
@@ -84,6 +85,8 @@ function emptyDoc(type: FinancialDocumentType): Partial<FinancialDocument> {
 
 export function FinancialDocumentsPage() {
   usePageTitle("Documentos Financeiros");
+  const { can } = useAccess();
+  const canCreate = can("documents", "create");
   const { data: items = [] } = useFinancialDocuments();
   const createM = useCreateFinancialDocument();
   const updateM = useUpdateFinancialDocument();
@@ -166,6 +169,8 @@ export function FinancialDocumentsPage() {
             Recibos, notas promissórias, confissões de dívida e termos de quitação.
           </p>
         </div>
+        {/* F1-FIX6 item 10: só quem pode criar documentos vê o botão (o servidor decide). */}
+        {canCreate && (
         <div className="flex gap-2">
           <Select onValueChange={(v) => handleNew(v as FinancialDocumentType)}>
             <SelectTrigger className="w-[220px]">
@@ -181,6 +186,7 @@ export function FinancialDocumentsPage() {
             </SelectContent>
           </Select>
         </div>
+        )}
       </div>
 
       <Card>

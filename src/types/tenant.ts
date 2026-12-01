@@ -18,6 +18,8 @@ export interface Company {
   plan: PlanTier;
   branding: Branding;
   createdAt: string | null;
+  /** F1-E2: ramo da empresa (`comercio`, `servicos`...) como o `/me` devolve; null se não definido. */
+  businessBranch?: string | null;
 }
 
 export interface Workspace {

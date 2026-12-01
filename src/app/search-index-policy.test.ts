@@ -16,6 +16,9 @@ describe("search index policy", () => {
     ["/termos", "https://www.dz23.com.br/termos"],
     ["/privacidade/", "https://www.dz23.com.br/privacidade"],
     ["/excluir-conta", "https://www.dz23.com.br/excluir-conta"],
+    // F1-B5 (A22): preços têm página própria e são o canônico; /#precos só rola na landing.
+    ["/precos", "https://www.dz23.com.br/precos"],
+    ["/precos/", "https://www.dz23.com.br/precos"],
   ])("keeps the prerendered public route %s indexable with its own canonical", (pathname, expected) => {
     expect(resolveSearchIndexPolicy("www.dz23.com.br", pathname)).toEqual({
       indexable: true,
@@ -28,7 +31,7 @@ describe("search index policy", () => {
     expect(document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href).toBe(expected);
   });
 
-  it.each(["/auth/login", "/checkout", "/checkout/success", "/pricing/checkout", "/onboarding", "/auth/invite"])(
+  it.each(["/auth/login", "/checkout", "/checkout/success", "/pricing", "/pricing/checkout", "/onboarding", "/auth/invite"])(
     "blocks the stateful public route %s and removes the inherited home canonical",
     (pathname) => {
       applySearchIndexPolicy(document, "www.dz23.com.br", pathname);

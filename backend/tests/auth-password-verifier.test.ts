@@ -17,6 +17,7 @@ import {
   UsersService,
 } from '../api/src/users/index.js';
 import { validEnv } from './helpers/env.js';
+import { noSecondFactor } from './helpers/second-factor.js';
 
 import type { AuthProvider, PasswordHash } from '../api/src/auth/index.js';
 import type {
@@ -83,6 +84,7 @@ function useCase(verifier: Argon2PasswordVerifier) {
   }));
 
   return new AuthenticateUserUseCase({
+    secondFactor: noSecondFactor,
     users,
     membership,
     attempts: new InMemoryAuthAttemptRepository(),

@@ -66,6 +66,20 @@ describe('stripe-price-proof', () => {
     expect(result.divergences.join('\n')).toMatch(pattern);
   });
 
+  it('DEC-67: a prova espera os preços novos da matriz e recusa um price ainda no valor antigo', async () => {
+    const ok = await proveStripePrices({ env: env(), prices: fakeStripe() });
+    const esperado = Object.fromEntries(ok.rows.map((row) => [row.envKey, row.expectedCents]));
+    expect(esperado).toMatchObject({
+      STRIPE_PRICE_STARTER_MONTHLY: 14990, STRIPE_PRICE_STARTER_SIX_MONTH: 76740, STRIPE_PRICE_STARTER_YEARLY: 125880,
+      STRIPE_PRICE_PROFESSIONAL_MONTHLY: 24990, STRIPE_PRICE_PROFESSIONAL_SIX_MONTH: 127440, STRIPE_PRICE_PROFESSIONAL_YEARLY: 209880,
+      STRIPE_PRICE_BUSINESS_MONTHLY: 39990, STRIPE_PRICE_BUSINESS_SIX_MONTH: 203940, STRIPE_PRICE_BUSINESS_YEARLY: 335880,
+      STRIPE_PRICE_ENTERPRISE_MONTHLY: 59990, STRIPE_PRICE_ENTERPRISE_SIX_MONTH: 305940, STRIPE_PRICE_ENTERPRISE_YEARLY: 503880,
+    });
+    const antigo = await proveStripePrices({ env: env(), prices: fakeStripe({ STRIPE_PRICE_STARTER_MONTHLY: { unit_amount: 7990 } }) });
+    expect(antigo.ok).toBe(false);
+    expect(antigo.divergences.join('\n')).toMatch(/STRIPE_PRICE_STARTER_MONTHLY.*unit_amount 7990 ≠ 14990/u);
+  });
+
   it('falha fechado quando falta a variável ou a Stripe não acha o price', async () => {
     const semVariavel = env();
     delete semVariavel.STRIPE_PRICE_BUSINESS_MONTHLY;

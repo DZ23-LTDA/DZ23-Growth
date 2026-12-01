@@ -4,7 +4,7 @@ import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
 
-import { JoseJwtAuthAdapter, createJwtAuthConfig } from '../security/index.js';
+import { JoseJwtAuthAdapter, createJwtAuthConfig, matchedRoutePath } from '../security/index.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -111,10 +111,28 @@ export async function registerSecurityPlugins(app: FastifyInstance, config: Conf
       'Permissions-Policy',
       'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
     );
-    if (request.url.startsWith('/api/')) {
+    if (isApiRequest(request)) {
       reply.header('Cache-Control', 'no-store');
     }
   });
+}
+
+/**
+ * F1-FIX8 item 1: `/%61pi/...` casa a rota `/api/...` e saía sem `no-store`. Decide pela rota que
+ * casou; sem rota (404), pelo caminho decodificado.
+ */
+function isApiRequest(request: FastifyRequest): boolean {
+  const routePath = matchedRoutePath(request);
+  if (routePath) return routePath.startsWith('/api/');
+  const raw = request.url.split('?', 1)[0] ?? request.url;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // Codificação inválida: fica com o texto cru e, por segurança, trata como API.
+    return true;
+  }
+  return raw.startsWith('/api/') || decoded.replace(/^\/+/u, '/').startsWith('/api/');
 }
 
 async function rateLimitKey(request: FastifyRequest, jwtAdapter: JoseJwtAuthAdapter): Promise<string> {

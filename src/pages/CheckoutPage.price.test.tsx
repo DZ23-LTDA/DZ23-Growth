@@ -50,6 +50,6 @@ describe("CheckoutPage: preço vem de /api/billing/plans", () => {
     renderCheckout("/checkout?plan=professional&cycle=monthly");
 
     expect(await screen.findByText(/R\$\s*43,21/u)).toBeInTheDocument();
-    expect(screen.queryByText(/R\$\s*109,90/u)).not.toBeInTheDocument();
+    expect(screen.queryByText(/R\$\s*249,90/u)).not.toBeInTheDocument();
   });
 });

@@ -22,7 +22,22 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
-  --color-border: var(--border);
+  /* F1-B1: cores de estado e foco. */
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-focus: var(--focus);
+  /* F1-B1: `border-border` (e a borda padrão de todo elemento) é a linha DECORATIVA de cartão e
+     divisória, e mantém o tom antigo para não mudar a aparência. Borda que identifica controle
+     (campo, seleção, caixa) usa `border-input` ou `border-strong`, que valem --border (≥ 3:1). */
+  --color-border: var(--border-subtle);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
@@ -66,30 +81,44 @@
   --ux-touch-target: 44px;
   --ux-content-max: 72rem;
   --ux-section-gap: 1.5rem;
-  /* Light, professional B2B palette */
-  --background: oklch(0.985 0.002 250);
-  --foreground: oklch(0.21 0.02 255);
+  /* F1-B1: os tokens abaixo (background, foreground, muted, muted-foreground, primary,
+     primary-foreground, success/warning/danger/info e -foreground, border, ring, focus) espelham
+     src/design/tokens.ts — mudar lá e aqui juntos (tokens.contrast.test.ts confere). */
+  --background: #f9fafb;
+  --foreground: #121921;
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.21 0.02 255);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.21 0.02 255);
-  --primary: oklch(0.5 0.13 255);
-  --primary-foreground: oklch(0.99 0 0);
+  --primary: #2863ab;
+  --primary-foreground: #fcfcfc;
+  --success: #15803d;
+  --success-foreground: #fcfcfc;
+  --warning: #b45309;
+  --warning-foreground: #fcfcfc;
+  --danger: #c21725;
+  --danger-foreground: #fcfcfc;
+  --info: #0369a1;
+  --info-foreground: #fcfcfc;
   --secondary: oklch(0.96 0.005 250);
   --secondary-foreground: oklch(0.28 0.02 255);
-  --muted: oklch(0.965 0.004 250);
-  --muted-foreground: oklch(0.52 0.015 255);
+  --muted: #f1f4f6;
+  --muted-foreground: #636a72;
   --accent: oklch(0.95 0.015 250);
   --accent-foreground: oklch(0.28 0.02 255);
   /* Três usos precisam passar ao mesmo tempo: texto branco sobre ele, ele como
      texto sobre fundo claro, e ele como texto sobre o PRÓPRIO tom a 10% (padrão
      dos crachás de estado). Em 0.6 davam 4,23 / 4,17 / 3,9; em 0.56 o terceiro
      ainda ficava em 4,24. Em 0.52 são 6,12 / 5,86 / 4,95. */
-  --destructive: oklch(0.52 0.2 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --border: oklch(0.92 0.005 250);
-  --input: oklch(0.92 0.005 250);
-  --ring: oklch(0.5 0.13 255);
+  /* Apelido: --destructive é o mesmo vermelho, agora chamado --danger (era oklch(0.52 0.2 25)). */
+  --destructive: var(--danger);
+  --destructive-foreground: var(--danger-foreground);
+  /* Era oklch(0.92 0.005 250) = #e2e5e8, 1,21:1 sobre o fundo: a borda do campo sumia. */
+  --border: #8b9095;
+  --border-subtle: oklch(0.92 0.005 250);
+  --input: var(--border);
+  --ring: #2863ab;
+  --focus: #2863ab;
   --chart-1: oklch(0.55 0.13 255);
   --chart-2: oklch(0.65 0.13 180);
   --chart-3: oklch(0.68 0.14 145);
@@ -125,6 +154,45 @@
   --mascot-drop: 0 22px 26px color-mix(in oklab, var(--mascot-blue) 16%, transparent);
 }
 
+/* F1-B1: tema escuro. Nenhuma tela liga a classe .dark ainda; os valores existem para o tema
+   nascer com contraste AA conferido (mesmos nomes de src/design/tokens.ts). */
+.dark {
+  --background: #0f141b;
+  --foreground: #e8ecf1;
+  --muted: #1c232d;
+  --muted-foreground: #9aa4b1;
+  --primary: #6ea8f5;
+  --primary-foreground: #0b1220;
+  --success: #4ade80;
+  --success-foreground: #05240f;
+  --warning: #fbbf24;
+  --warning-foreground: #2a1a00;
+  --danger: #f87171;
+  --danger-foreground: #2b0707;
+  --info: #38bdf8;
+  --info-foreground: #062233;
+  --border: #5d6878;
+  --ring: #6ea8f5;
+  --focus: #6ea8f5;
+  --border-subtle: #2a323d;
+  --card: #151b23;
+  --card-foreground: var(--foreground);
+  --popover: #151b23;
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: #1f2a38;
+  --accent-foreground: var(--foreground);
+  --sidebar: var(--background);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border-subtle);
+  --sidebar-ring: var(--ring);
+}
+
 @layer base {
   * {
     border-color: var(--color-border);
@@ -141,6 +209,13 @@
 
   html {
     background-color: var(--color-background);
+  }
+
+  /* F1-B1 (WCAG 2.4.7 / 1.4.11): foco de teclado sempre visível. Componentes que desenham o
+     próprio anel (focus-visible:ring-*) continuam com ele: utilitário vence a camada base. */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
 }
 

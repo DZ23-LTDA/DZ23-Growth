@@ -1,5 +1,6 @@
 // Validadores locais — CPF/CNPJ (formato), e-mail, telefone BR.
 import type { ValidationResult } from "@/types/publicApis";
+import { normalizeCnpj } from "../../../backend/shared/src/cnpj";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -57,19 +58,13 @@ export function validateCpfFormat(input: string): ValidationResult {
 }
 
 export function validateCnpjFormat(input: string): ValidationResult {
-  const d = digitsOnly(input);
-  if (d.length !== 14) return { valid: false, message: "CNPJ deve ter 14 dígitos." };
-  if (/^(\d)\1{13}$/.test(d)) return { valid: false, message: "CNPJ inválido." };
-  const weights1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
-  const weights2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
-  const calc = (slice: number, weights: number[]) => {
-    let sum = 0;
-    for (let i = 0; i < slice; i++) sum += Number(d[i]) * weights[i];
-    const r = sum % 11;
-    return r < 2 ? 0 : 11 - r;
-  };
-  if (calc(12, weights1) !== Number(d[12]) || calc(13, weights2) !== Number(d[13])) {
-    return { valid: false, message: "CNPJ inválido (dígito verificador)." };
+  // F1-FIX2: mesma regra do backend (CNPJ numérico e alfanumérico, IN RFB 2.229/2024).
+  const candidate = (input ?? "").replace(/[^0-9A-Za-z]/g, "").toUpperCase();
+  if (candidate.length !== 14) {
+    return { valid: false, message: "CNPJ deve ter 14 caracteres (números, ou letras e números)." };
+  }
+  if (normalizeCnpj(candidate) === null) {
+    return { valid: false, message: "CNPJ inválido. Confira os 14 caracteres e o dígito verificador." };
   }
   return { valid: true, message: "CNPJ válido (formato). Use a consulta CNPJ para dados cadastrais." };
 }

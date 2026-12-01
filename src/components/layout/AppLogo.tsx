@@ -38,7 +38,7 @@ export function AppLogo({
   const customLogo = useSettingsStore((s) => s.logoDataUrl);
   const iconSrc = customLogo || DEFAULT_ICON;
   const fullSrc = customLogo || DEFAULT_LOGO;
-  const sub = subtitle ?? "Growth Command Center";
+  const sub = subtitle ?? "Gestão da sua empresa";
   const altText = `${brandName} — ${sub}`;
 
   let content: React.ReactNode;
@@ -80,6 +80,8 @@ export function AppLogo({
         />
         <div className="min-w-0 leading-tight">
           <p className="truncate text-sm font-semibold text-foreground">{brandName}</p>
+          {/* Espaço entre marca e subtítulo: sem ele o texto visível vira "DZ23Gestão" (WCAG 2.5.3). */}
+          {showSubtitle ? " " : null}
           {showSubtitle ? (
             <p className="truncate text-[11px] text-muted-foreground">{sub}</p>
           ) : null}
@@ -90,10 +92,14 @@ export function AppLogo({
 
   if (!href) return <>{content}</>;
 
+  // WCAG 2.5.3 (rótulo no nome): o nome do link começa pelo texto que aparece na tela.
+  const visibleText = variant === "full" ? (showSubtitle ? `${brandName} ${sub}` : brandName) : variant === "horizontal" ? brandName : "";
+  const linkLabel = visibleText ? `${visibleText} — Ir para a página inicial` : `${brandName} — Ir para a página inicial`;
+
   return (
     <Link
       to={href}
-      aria-label={`${brandName} — Ir para a página inicial`}
+      aria-label={linkLabel}
       className="inline-flex rounded-lg outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {content}

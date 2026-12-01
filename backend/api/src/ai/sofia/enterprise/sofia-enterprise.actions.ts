@@ -1,4 +1,13 @@
+import { decideAccess } from '../../../access-control/access-policy.js';
+import { workspaceAccessTarget } from '../../../access-control/require-access.js';
+import { AuditWriteError, auditHook } from '../../../audit-trail/audit-writer.js';
+import { auditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
+
+import type { FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
+import type { AuditSink } from '../../../audit-trail/audit-trail.service.js';
+import type { AuditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
+import type { EffectiveAccess } from '../../../access-control/access.types.js';
 import type { SofiaContextItem } from '../memory/sofia-memory.types.js';
 import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
 import type { WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
@@ -6,6 +15,28 @@ import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../work
 import type { AiMemoryModule } from '../../memory/index.js';
 
 const maxWorkspaceRecords = 3;
+
+/** F1-FIX3 item 7: id do ator nas decisões de acesso do contexto da Sofia. */
+export const SOFIA_CONTEXT_ACTOR_ID = 'sofia-enterprise';
+
+/**
+ * F1-FIX3 item 7 (risco 2): o que a Sofia pode LER de registros para responder um cliente no canal
+ * (WhatsApp etc.). Não há pessoa logada nesse caminho, então vale um acesso fixo de atendimento:
+ * clientes, vendas, produtos, estoque, tarefas, agenda, conversas e a base da Sofia — só ver.
+ * Nunca financeiro, contas, notas, documentos, contratos, relatórios, configurações nem usuários.
+ * Passa pelo mesmo decideAccess das telas; recurso fora daqui fica fora do contexto.
+ */
+export const SOFIA_CONTEXT_ACCESS: EffectiveAccess = Object.freeze({
+  profileId: 'sofia:context',
+  profileName: 'Sofia (atendimento)',
+  isOwner: false,
+  grants: (['customers', 'sales', 'products', 'inventory', 'tasks', 'calendar', 'inbox', 'sofia'] as const)
+    .map((resource) => Object.freeze({ resource, actions: ['view' as const], ownOnly: false })),
+  scopes: Object.freeze({ bankAccountIds: [] as string[], costCenterIds: [] as string[] }),
+}) as EffectiveAccess;
+
+/** Acesso que vale para o contexto da Sofia numa rota; null ou erro → nenhum registro (falha fechada). */
+export type SofiaContextAccessPort = (route: SofiaChannelRoute) => Promise<EffectiveAccess | null>;
 const redactedKeyPattern = /(token|secret|password|senha|hash|authorization|cookie|api[_-]?key|private[_-]?key)/iu;
 
 type SofiaActionsLogger = {
@@ -92,12 +123,36 @@ export class SofiaEnterpriseActionsService {
   constructor(
     private readonly workspaceRecords?: WorkspaceRecordsRepository,
     private readonly logger?: SofiaActionsLogger,
+    private readonly contextAccess?: SofiaContextAccessPort,
+    /** F1-FIX5 item 2.7: trilha de auditoria (lida na hora da escrita; o plugin pode vir depois). */
+    private readonly auditSink?: () => AuditSink | undefined,
   ) {}
 
+  /**
+   * F1-FIX5 item 2.7: escritas da Sofia gravam `record.*` na trilha, na transação da escrita, como
+   * ator "agent" e no escopo da rota. Sem requisição de usuário: o evento traz ator e escopo.
+   */
+  private writes(route: SofiaChannelRoute, records: WorkspaceRecordsRepository): AuditedRecordWrites {
+    const scope = { tenantId: route.tenantId, companyId: route.companyId ?? '' };
+    const systemRequest = { id: `sofia:${route.id}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
+    return auditedRecordWrites(records, auditHook(systemRequest, this.auditSink?.()), {
+      actorKind: 'agent',
+      actorId: SOFIA_CONTEXT_ACTOR_ID,
+      scope,
+    });
+  }
+
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {
-    if (!this.workspaceRecords || !input.route.companyId) {
+    if (!this.workspaceRecords || !input.route.companyId || !this.contextAccess) {
       return [];
     }
+    let access: EffectiveAccess | null;
+    try {
+      access = await this.contextAccess(input.route);
+    } catch {
+      return [];
+    }
+    if (!access) return [];
 
     const query = input.query.trim();
     const resources = resourcesByIntent[input.intent] ?? resourcesByIntent.unknown;
@@ -114,7 +169,9 @@ export class SofiaEnterpriseActionsService {
           pageSize: maxWorkspaceRecords,
         });
 
-        for (const record of result.items.slice(0, maxWorkspaceRecords)) {
+        // F1-FIX3 item 7: só o que o acesso da Sofia pode ver (mesma decisão das telas).
+        const visible = result.items.filter((record) => decideAccess(SOFIA_CONTEXT_ACTOR_ID, access, workspaceAccessTarget(resource, record, 'view')).allowed);
+        for (const record of visible.slice(0, maxWorkspaceRecords)) {
           items.push(toContextItem(input.route, resource, record));
         }
       } catch {
@@ -130,15 +187,17 @@ export class SofiaEnterpriseActionsService {
       return undefined;
     }
 
-    try {
-      return await this.workspaceRecords.create({
+    const records = this.workspaceRecords;
+    const companyId = input.route.companyId;
+    const create = () => this.writes(input.route, records).create({
         tenantId: input.route.tenantId,
-        companyId: input.route.companyId,
+        companyId,
         resource: 'tasks',
         actorId: 'sofia-enterprise',
         data: {
           type: 'sofia_human_handoff',
-          title: `Atendimento Sofia - ${input.contactName ?? input.contactWaId}`,
+          // F1-FIX6 item 7: sem nome, o título não leva o número do cliente (vai para a trilha).
+          title: `Atendimento Sofia - ${contactLabel(input.contactName)}`,
           status: 'open',
           priority: priorityForReason(input.reason),
           source: 'sofia',
@@ -153,9 +212,37 @@ export class SofiaEnterpriseActionsService {
           createdByAgent: 'sofia',
         },
       });
-    } catch {
-      return undefined;
+
+    try {
+      return await create();
+    } catch (error) {
+      // F1-FIX6 item 9: a tarefa de atendimento humano não pode sumir sem aviso. Falha da trilha
+      // (passageira, nada foi gravado) ganha UMA nova tentativa; se persistir, fica no log.
+      const retry = error instanceof AuditWriteError;
+      this.logTaskWriteFailed('sofia_human_handoff', input.route, error, retry);
+      if (!retry) return undefined;
+      try {
+        return await create();
+      } catch (secondError) {
+        this.logTaskWriteFailed('sofia_human_handoff', input.route, secondError, false);
+        return undefined;
+      }
     }
+  }
+
+  /** F1-FIX6 item 9: falha ao gravar tarefa da Sofia, com código e tipo do erro (sem conteúdo nem número). */
+  private logTaskWriteFailed(taskType: string, route: SofiaChannelRoute, error: unknown, retrying: boolean): void {
+    const code = typeof (error as { code?: unknown } | null)?.code === 'string' ? (error as { code: string }).code : undefined;
+    this.logger?.warn({
+      event: 'sofia_task_write_failed',
+      taskType,
+      provider: route.provider,
+      tenantId: maskOperationalId(route.tenantId),
+      companyId: maskOperationalId(route.companyId),
+      errorCode: code ?? 'UNKNOWN_ERROR',
+      errorType: error instanceof Error ? error.name : typeof error,
+      retrying,
+    }, 'Sofia could not save the task.');
   }
 
   async createSalesFollowUpTask(input: SofiaEnterpriseSalesFollowUpInput): Promise<WorkspaceRecordData | undefined> {
@@ -176,14 +263,14 @@ export class SofiaEnterpriseActionsService {
         return existing.items[0];
       }
 
-      return await this.workspaceRecords.create({
+      return await this.writes(input.route, this.workspaceRecords).create({
         tenantId: input.route.tenantId,
         companyId: input.route.companyId,
         resource: 'tasks',
         actorId: 'sofia-enterprise',
         data: {
           type: 'sofia_sales_follow_up',
-          title: `Follow-up comercial Sofia - ${input.contactName ?? input.contactWaId}`,
+          title: `Follow-up comercial Sofia - ${contactLabel(input.contactName)}`,
           status: 'open',
           priority: 'normal',
           source: 'sofia',
@@ -199,7 +286,8 @@ export class SofiaEnterpriseActionsService {
           createdByAgent: 'sofia',
         },
       });
-    } catch {
+    } catch (error) {
+      this.logTaskWriteFailed('sofia_sales_follow_up', input.route, error, false);
       return undefined;
     }
   }
@@ -249,7 +337,7 @@ export class SofiaEnterpriseActionsService {
           return thread;
         }
 
-        const updated = await this.workspaceRecords.update({
+        const updated = await this.writes(input.route, this.workspaceRecords).update({
           tenantId: input.route.tenantId,
           companyId: input.route.companyId,
           resource: 'whatsapp',
@@ -269,7 +357,7 @@ export class SofiaEnterpriseActionsService {
         return updated;
       }
 
-      const created = await this.workspaceRecords.create({
+      const created = await this.writes(input.route, this.workspaceRecords).create({
         tenantId: input.route.tenantId,
         companyId: input.route.companyId,
         resource: 'whatsapp',
@@ -332,6 +420,12 @@ export class SofiaEnterpriseActionsService {
       direction: input.direction,
     }, 'Sofia synced the WhatsApp inbox thread.');
   }
+}
+
+/** F1-FIX6 item 7: nome do contato para o título; sem nome, nunca o número. */
+function contactLabel(contactName: string | undefined): string {
+  const name = contactName?.trim();
+  return name ? name : 'cliente sem nome';
 }
 
 function canonicalWhatsAppId(value: string): string {

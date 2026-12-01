@@ -139,6 +139,65 @@ describeWithDatabase('OperationalOnboardingRepository PostgreSQL integration', (
       await fixtures.end();
     }
   }, 30_000);
+
+  // F1-FIX5 item 2.7: a gravação de company_settings pelo onboarding entra na trilha, na MESMA
+  // transação (o gancho recebe a transação); se a trilha falhar, nada do onboarding é gravado.
+  it('FIX5: grava o evento das configurações da empresa na transação do onboarding; trilha falhando desfaz tudo', async () => {
+    const database = new DatabaseService(ConfigService.fromEnv(validEnv({
+      DATABASE_URL: databaseUrl,
+      DATABASE_CONNECTION_TIMEOUT: '5000',
+      DATABASE_STATEMENT_TIMEOUT: '5000',
+    })));
+    const fixtures = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const repository = new OperationalOnboardingRepository(database, () => now);
+    const ids = {
+      scopeA: { tenantId: 'c1415000-0000-4000-8000-000000000001', companyId: 'c1415000-0000-4000-8000-000000000011' },
+      scopeB: { tenantId: 'd1415000-0000-4000-8000-000000000002', companyId: 'd1415000-0000-4000-8000-000000000022' },
+      onboardingA: 'c1415000-0000-4000-8000-000000000101',
+      onboardingB: 'd1415000-0000-4000-8000-000000000202',
+      actorId: 'c1415000-0000-4000-8000-000000000111',
+    };
+    const input: OperationalOnboardingInput = {
+      ...ids.scopeA,
+      actorId: ids.actorId,
+      requestId: `request-${randomUUID()}`,
+      companyName: 'Comércio FIX5',
+      businessType: 'comercio',
+      settings: { segment: 'Comércio', phone: '+5511988887777', businessHours: 'Seg-Sex 09:00-18:00' },
+      requestedModules: ['CRM'],
+      wantsSofia: false,
+      skill: 'Comércio',
+      offeringDescription: 'Venda',
+      teamSize: '1-5',
+      channels: ['Chat'],
+      billingMethods: ['PIX'],
+      attendance: 'presencial',
+      hours: 'Seg-Sex 09:00-18:00',
+    };
+    try {
+      await resetFixtures(fixtures, ids);
+      await seedFixtures(fixtures, ids);
+
+      const failing = await repository.complete({ ...input, audit: async () => { throw new Error('AUDIT_STORE_DOWN'); } }).catch((error: unknown) => error);
+      expect(failing).toBeInstanceOf(Error);
+      const untouched = await readPersistedState(database, ids.scopeA, ids.onboardingA);
+      expect(untouched.settings).toEqual([]);
+      expect(untouched.onboarding).toMatchObject({ profileOnboardingCompletedAt: null });
+
+      const captured: Array<{ events: readonly { action: string; resource: string; scope?: unknown; before?: unknown; after?: Record<string, unknown> }[]; transaction: unknown }> = [];
+      await repository.complete({ ...input, audit: async (events, transaction) => { captured.push({ events, transaction }); } });
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.transaction).toBeTruthy();
+      expect(captured[0]!.events).toHaveLength(1);
+      expect(captured[0]!.events[0]).toMatchObject({ action: 'company.settings.update', resource: 'company', scope: ids.scopeA });
+      expect(captured[0]!.events[0]!.after).toMatchObject({ businessHours: 'Seg-Sex 09:00-18:00' });
+    } finally {
+      await database.shutdown();
+      await resetFixtures(fixtures, ids);
+      await fixtures.end();
+    }
+  }, 30_000);
 });
 
 type FixtureIds = {

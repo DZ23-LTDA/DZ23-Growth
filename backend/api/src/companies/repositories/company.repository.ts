@@ -1,5 +1,5 @@
 import type { TenantContext } from '../../tenant/index.js';
-import type { Company } from '../context/index.js';
+import type { Company, CompanyType } from '../context/index.js';
 
 export type CompanyLookupById = {
   companyId: string;
@@ -14,6 +14,8 @@ export type CompanyProfileUpdateInput = {
   companyId: string;
   name?: string;
   slug?: string;
+  /** F1-A4: tipo que acompanha o ramo gravado em company_settings. */
+  type?: CompanyType;
 };
 
 export interface CompanyRepository {
