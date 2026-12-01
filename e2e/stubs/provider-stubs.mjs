@@ -39,24 +39,33 @@ function json(response, status, value) {
 }
 
 /** Corpo form-urlencoded do SDK do Stripe → objeto (só um nível de colchetes, o que a sessão usa). */
+const CHAVE_SEGURA = /^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_]+$/u;
 function parseStripeForm(raw) {
-  const result = {};
+  // Map em vez de objeto: o nome da chave vem do pedido e não pode virar propriedade arbitrária.
+  const result = new Map();
   for (const [key, value] of new URLSearchParams(raw)) {
     const match = /^([^[]+)\[([^\]]+)\](.*)$/u.exec(key);
     if (!match) {
-      result[key] = value;
+      if (CHAVE_SEGURA.test(key)) result.set(key, value);
       continue;
     }
-    const [, outer, inner, rest] = match;
-    result[outer] ??= {};
+    const [, outer, inner, rawRest] = match;
+    const rest = rawRest.replace(/^\[|\]$/gu, '');
+    if (!CHAVE_SEGURA.test(outer) || !CHAVE_SEGURA.test(inner) || (rest && !CHAVE_SEGURA.test(rest))) continue;
+    if (!(result.get(outer) instanceof Map)) result.set(outer, new Map());
+    const nivel = result.get(outer);
     if (rest) {
-      result[outer][inner] ??= {};
-      result[outer][inner][rest] = value;
+      if (!(nivel.get(inner) instanceof Map)) nivel.set(inner, new Map());
+      nivel.get(inner).set(rest, value);
     } else {
-      result[outer][inner] = value;
+      nivel.set(inner, value);
     }
   }
-  return result;
+  return paraObjeto(result);
+}
+
+function paraObjeto(mapa) {
+  return Object.fromEntries([...mapa].map(([chave, valor]) => [chave, valor instanceof Map ? paraObjeto(valor) : valor]));
 }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -198,8 +207,9 @@ async function handleBrowser(request, response, options) {
     try {
       if (session.status !== 'complete') await completeCheckout(session, options);
     } catch (error) {
+      console.error('[stub] falha ao concluir o checkout simulado:', error);
       response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end(String(error instanceof Error ? error.message : error));
+      response.end('falha ao concluir o checkout simulado (detalhes no log do stub)');
       return;
     }
     response.writeHead(303, { location: String(session.success_url).replace('{CHECKOUT_SESSION_ID}', session.id) });
@@ -219,7 +229,8 @@ async function handleBrowser(request, response, options) {
 export async function startProviderStubs({ httpsPort, httpPort, key, cert, apiBaseUrl, stripeWebhookSecret, browserHost = 'localhost' }) {
   const options = { apiBaseUrl, stripeWebhookSecret, browserBaseUrl: `http://${browserHost}:${httpPort}` };
   const onError = (response, error) => {
-    if (!response.headersSent) json(response, 500, { error: String(error instanceof Error ? error.message : error) });
+    console.error('[stub] erro interno:', error);
+    if (!response.headersSent) json(response, 500, { error: 'erro interno no stub (detalhes no log)' });
   };
   const api = createHttpsServer({ key, cert }, (request, response) => {
     handleProviderApi(request, response, options).catch((error) => onError(response, error));

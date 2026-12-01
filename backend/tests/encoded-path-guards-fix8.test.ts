@@ -38,8 +38,11 @@ function variants(path: string): string[] {
   const second = rest[0] ?? '';
   const tail = rest.slice(1).join('/');
   const encodedFirstLetter = `%${second.charCodeAt(0).toString(16)}${second.slice(1)}`;
-  const upperHex = second.replace(/l/u, '%6C');
-  const lowerHex = second.replace(/l/u, '%6c');
+  // Codifica de propósito só a PRIMEIRA letra "l" (variante de encoding parcial).
+  const firstL = second.indexOf('l');
+  const encodeFirstL = (hex: string) => (firstL < 0 ? second : `${second.slice(0, firstL)}${hex}${second.slice(firstL + 1)}`);
+  const upperHex = encodeFirstL('%6C');
+  const lowerHex = encodeFirstL('%6c');
   const join = (segment: string) => `/${first}/${segment}${tail ? `/${tail}` : ''}`;
   return [
     join(encodedFirstLetter),

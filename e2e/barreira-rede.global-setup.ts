@@ -1,6 +1,4 @@
 import { createServer, type Server } from "node:http";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { alvoDoE2E } from "../scripts/lib/alvo-e2e.mjs";
 
 /**
@@ -12,7 +10,6 @@ import { alvoDoE2E } from "../scripts/lib/alvo-e2e.mjs";
  * escolhido em E2E_BASE_URL) não passa por
  * ele (bypass). No fim, o resumo diz quantas tentativas foram recusadas — nenhuma saiu.
  */
-const RELATORIO = resolve("test-results", "barreira-rede-e2e.json");
 
 export default async function barreiraDeRede() {
   const alvo = alvoDoE2E(process.env);
@@ -40,8 +37,6 @@ export default async function barreiraDeRede() {
 
   return async () => {
     await new Promise<void>((pronto) => servidor.close(() => pronto()));
-    mkdirSync(dirname(RELATORIO), { recursive: true });
-    writeFileSync(RELATORIO, JSON.stringify({ recusados }, null, 2));
     const hosts = [...new Set(recusados.map((linha) => linha.replace(/^\S+ /u, "").replace(/^https?:\/\//u, "").split("/")[0]))];
     console.log(
       `[barreira e2e] ${recusados.length} tentativa(s) de sair do loopback recusada(s) na máquina, nenhuma enviada` +
