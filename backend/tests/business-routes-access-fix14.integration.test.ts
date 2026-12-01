@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { SignJWT } from 'jose';
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
+import { InMemoryWorkspaceModuleAccessService, WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -53,9 +53,15 @@ const ids = { finance: randomUUID(), deal: randomUUID(), task: randomUUID(), kno
  * um negócio de cada um. As ações da Sofia ficam no repositório em memória do app de teste
  * (NODE_ENV=test); agente, negócios (dono) e perfis vêm do PostgreSQL.
  */
-const sellers = { aprovA: randomUUID(), aprovB: randomUUID() };
+/*
+ * F1-FIX19 (auditoria Codex do FIX18): `sofiaPropria` tem um perfil gravado com a Sofia "só os seus"
+ * (vendas "todos"): não aprova nem cancela a ação pedida pelo colega. A lista é paginada (cursor),
+ * e "só os seus" em vendas lê os negócios da página em lote (uma leitura, nenhuma uma a uma).
+ */
+const sellers = { aprovA: randomUUID(), aprovB: randomUUID(), sofiaPropria: randomUUID() };
 type SellerKey = keyof typeof sellers;
 const fix18 = { agent: randomUUID(), dealA: randomUUID(), dealB: randomUUID(), profile: randomUUID() };
+const fix19 = { profile: randomUUID() };
 
 describeWithDatabase('F1-FIX14: automações, inteligência operacional e configurações decidem pelo perfil, no PostgreSQL', () => {
   const admin = new Client({ connectionString: migrationUrl });
@@ -138,12 +144,18 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
         ($1, $2, $3, 'sofia', ARRAY['view','create','approve'], false), ($1, $2, $3, 'sales', ARRAY['view','create','edit'], true)`,
       [fix18.profile, tenantId, companyId],
     );
+    await asApp("INSERT INTO access_profiles (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Sofia só as próprias FIX19')", [fix19.profile, tenantId, companyId]);
+    await asApp(
+      `INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES
+        ($1, $2, $3, 'sofia', ARRAY['view','create','approve'], true), ($1, $2, $3, 'sales', ARRAY['view','create','edit'], false)`,
+      [fix19.profile, tenantId, companyId],
+    );
     for (const key of Object.keys(sellers) as SellerKey[]) {
       await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, 'active')", [sellers[key], `fix18-${key}-${run}@exemplo.test`, `FIX18 ${key}`]);
       await admin.query("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'operator', 'active')", [randomUUID(), tenantId, sellers[key]]);
       await admin.query(
         "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, 'sales', 'active', $5)",
-        [randomUUID(), tenantId, companyId, sellers[key], fix18.profile],
+        [randomUUID(), tenantId, companyId, sellers[key], key === 'sofiaPropria' ? fix19.profile : fix18.profile],
       );
     }
     await record(fix18.agent, 'agents', { name: 'Sofia FIX18', type: 'Vendas', tone: 'Natural', autonomy: 'Média', channels: ['whatsapp'], active: true, instructions: '' });
@@ -338,5 +350,89 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     expect(cancelA.json().data.status).toBe('cancelled');
     const dealB = await asApp<{ discount: string | null }>("SELECT data->>'discountPercent' AS discount FROM workspace_records WHERE id = $1", [fix18.dealB]);
     expect(dealB).toEqual([{ discount: '0' }]);
+  }, 120_000);
+
+  it('F1-FIX19 itens 1 a 3: Sofia "só os seus" não age na ação do colega; lista paginada e em lote; quem pediu cancela', async () => {
+    const enable = await call('dono', 'PUT', `/api/agents/${fix18.agent}/tools/deals.apply_discount`, { enabled: true });
+    expect(enable.statusCode, enable.body).toBe(200);
+    const ask = async (key: SellerKey, dealId: string) => {
+      const response = await call(key, 'POST', `/api/agents/${fix18.agent}/tools/deals.apply_discount/execute`, {
+        payload: { dealId, discountPercent: 5, reason: 'cliente antigo FIX19' }, idempotencyKey: `fix19-${randomUUID()}`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return String(response.json().data.id);
+    };
+    const statusOf = async (operationId: string) => {
+      const all = await call('dono', 'GET', '/api/agent-tool-operations?limit=100');
+      expect(all.statusCode, all.body).toBe(200);
+      return (all.json().data as Array<{ id: string; status: string }>).find((item) => item.id === operationId)?.status;
+    };
+
+    // Item 2: a ação pedida por B (no negócio de B) não é aprovada nem cancelada por quem tem a
+    // Sofia "só os seus", mesmo com vendas "todos" (perfil do banco); segue pendente.
+    const opB = await ask('aprovB', fix18.dealB);
+    for (const action of ['approve', 'cancel', 'resume'] as const) {
+      const denied = await call('sofiaPropria', 'POST', `/api/agent-tool-operations/${opB}/${action}`);
+      expect(denied.statusCode, `${action}: ${denied.body}`).toBe(403);
+      expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
+    }
+    expect(await statusOf(opB)).toBe('pending_approval');
+    // A lista dela não traz a ação do colega.
+    const ownList = await call('sofiaPropria', 'GET', '/api/agent-tool-operations');
+    expect(ownList.statusCode, ownList.body).toBe(200);
+    expect((ownList.json().data as Array<{ id: string }>).map((item) => item.id)).not.toContain(opB);
+
+    // Item 1: paginação pelo cursor (limite 1): percorre tudo sem repetir.
+    const opA = await ask('aprovA', fix18.dealA);
+    const seen: string[] = [];
+    let url = '/api/agent-tool-operations?limit=1';
+    for (let guard = 0; guard < 20; guard += 1) {
+      const page = await call('dono', 'GET', url);
+      expect(page.statusCode, page.body).toBe(200);
+      const data = page.json().data as Array<{ id: string }>;
+      expect(data.length).toBeLessThanOrEqual(1);
+      seen.push(...data.map((item) => item.id));
+      const next = page.json().meta.nextCursor as string | null;
+      if (!next) break;
+      url = `/api/agent-tool-operations?limit=1&cursor=${encodeURIComponent(next)}`;
+    }
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen).toEqual(expect.arrayContaining([opA, opB]));
+    const badCursor = await call('dono', 'GET', '/api/agent-tool-operations?cursor=nao-e-cursor');
+    expect(badCursor.statusCode, badCursor.body).toBe(400);
+
+    // Item 1: vendas "só os seus" lê os negócios da página em UMA consulta (no banco), nenhuma por operação.
+    const getOne = vi.spyOn(WorkspaceRecordsRepository.prototype, 'get');
+    const getMany = vi.spyOn(WorkspaceRecordsRepository.prototype, 'getMany');
+    try {
+      const listA = await call('aprovA', 'GET', '/api/agent-tool-operations');
+      expect(listA.statusCode, listA.body).toBe(200);
+      const idsA = (listA.json().data as Array<{ id: string }>).map((item) => item.id);
+      expect(idsA).toContain(opA);
+      expect(idsA).not.toContain(opB);
+      expect(getMany).toHaveBeenCalledTimes(1);
+      expect(getOne).not.toHaveBeenCalled();
+      // Quem vê todos os negócios não lê negócio nenhum.
+      getMany.mockClear();
+      const owner = await call('dono', 'GET', '/api/agent-tool-operations');
+      expect(owner.statusCode, owner.body).toBe(200);
+      expect(getMany).not.toHaveBeenCalled();
+      expect(getOne).not.toHaveBeenCalled();
+    } finally {
+      getOne.mockRestore();
+      getMany.mockRestore();
+    }
+
+    // Item 3: o negócio de A passa a ser de B; quem pediu (A) ainda cancela a própria ação.
+    await asApp("UPDATE workspace_records SET data = jsonb_set(data, '{ownerId}', to_jsonb($2::text)) WHERE id = $1", [fix18.dealA, sellers.aprovB]);
+    try {
+      const cancelled = await call('aprovA', 'POST', `/api/agent-tool-operations/${opA}/cancel`);
+      expect(cancelled.statusCode, cancelled.body).toBe(200);
+      expect(cancelled.json().data.status).toBe('cancelled');
+    } finally {
+      await asApp("UPDATE workspace_records SET data = jsonb_set(data, '{ownerId}', to_jsonb($2::text)) WHERE id = $1", [fix18.dealA, sellers.aprovA]);
+    }
+    const deals = await asApp<{ discount: string | null }>("SELECT data->>'discountPercent' AS discount FROM workspace_records WHERE id = ANY($1::uuid[]) ORDER BY id", [[fix18.dealA, fix18.dealB]]);
+    expect(deals).toEqual([{ discount: '0' }, { discount: '0' }]);
   }, 120_000);
 });

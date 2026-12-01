@@ -126,7 +126,7 @@ describe('F5 agent tool safety boundary', () => {
     await enable(service, 'whatsapp.send_text');
     const pending = await service.request({ tenantId: 'tenant-a', companyId: 'company-a', agentId: agentA.id, toolName: 'whatsapp.send_text', payload: { to: '5511999999999', text: 'Expira' }, actorId: 'operator', requestId: 'expiry-1', idempotencyKey: 'tenant-a:expiry:1' });
     current = new Date('2026-07-26T10:31:00.000Z');
-    const queue = await service.list({ tenantId: 'tenant-a', companyId: 'company-a' });
+    const queue = await service.list({ tenantId: 'tenant-a', companyId: 'company-a' }, { actorId: 'owner', access: { profileId: 'preset:dono', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } });
     expect(queue.find((item) => item.id === pending.id)).toMatchObject({ status: 'expired', errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' });
     expect(repository.audits).toContainEqual(expect.objectContaining({ operationId: pending.id, action: 'tool.expired', actorId: 'system' }));
     expect(messageEffect).not.toHaveBeenCalled();

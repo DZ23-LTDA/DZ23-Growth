@@ -85,14 +85,14 @@ describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o r
   it('vendedor "só os seus" não pede desconto no negócio do colega (403 ACCESS_OWN_ONLY, nada criado)', async () => {
     const { service, request, discountOf, colleagueDeal } = await setup();
     await expect(request(colleagueDeal, 'vendedor-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
-    expect(await service.list(scope)).toEqual([]);
+    expect(await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') })).toEqual([]);
     expect(await discountOf(colleagueDeal)).toBe(0);
   });
 
   it('pedido sem perfil de acesso falha fechado (403), sem criar operação', async () => {
     const { service, request, ownDeal } = await setup();
     await expect(request(ownDeal, 'vendedor-1')).rejects.toMatchObject({ statusCode: 403 });
-    expect(await service.list(scope)).toEqual([]);
+    expect(await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') })).toEqual([]);
   });
 
   it('no próprio negócio o pedido fica aguardando aprovação; outro vendedor não aprova (403) e nada muda', async () => {
@@ -101,7 +101,7 @@ describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o r
     expect(pending.status).toBe('pending_approval');
     await expect(service.approve(scope, pending.id, 'vendedor-3', 'approve-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
     expect(await discountOf(ownDeal)).toBe(0);
-    expect((await service.list(scope))[0]?.status).toBe('pending_approval');
+    expect((await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') }))[0]?.status).toBe('pending_approval');
   });
 
   it('aprovação sem perfil de acesso falha fechada (403) e nada muda', async () => {

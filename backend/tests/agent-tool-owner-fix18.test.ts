@@ -76,6 +76,10 @@ class MemoryRecords {
     const row = this.rows.find((item) => item.tenantId === input.tenantId && item.companyId === input.companyId && item.resource === input.resource && item.id === input.id);
     return row ? { ...row } : undefined;
   }
+  /** F1-FIX19 item 1: a lista lê os registros da página em lote. */
+  async getMany(input: { tenantId: string; companyId: string; resource: WorkspaceRecordResource; ids: string[] }) {
+    return this.rows.filter((item) => item.tenantId === input.tenantId && item.companyId === input.companyId && item.resource === input.resource && input.ids.includes(item.id)).map((row) => ({ ...row }));
+  }
   async create(input: { tenantId: string; companyId: string; resource: WorkspaceRecordResource; data: WorkspaceRecordData; afterWrite?: (record: WorkspaceRecordData) => Promise<void> }) {
     const record: Row = { ...input.data, id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, resource: input.resource };
     await input.afterWrite?.({ ...record });
@@ -118,7 +122,7 @@ async function setup(repository: AgentToolRepository = new InMemoryAgentToolRepo
     actorId, requestId: `req-${randomUUID()}`, idempotencyKey: `idem-${randomUUID()}`, access,
   });
   const discountOf = async (id: string) => (await records.get({ ...scope, resource: 'deals', id }))?.discountPercent;
-  const statusOf = async (id: string) => (await service.list(scope)).find((operation) => operation.id === id)?.status;
+  const statusOf = async (id: string) => (await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') })).find((operation) => operation.id === id)?.status;
   return { service, records, discount, discountOf, statusOf, ownDeal, colleagueDeal };
 }
 
@@ -238,7 +242,7 @@ describe('F1-FIX18 itens 1 e 2: pelas rotas', () => {
 
   it('GET operações: "só os seus" vê só as que pediu e cujo registro é dele; o gerente vê todas', async () => {
     const { app, service, records, discount, ownDeal, colleagueDeal } = await routeSetup();
-    const listSpy = vi.spyOn(service, 'list');
+    const listSpy = vi.spyOn(service, 'listPage');
     const colleague = await discount(colleagueDeal, 'vendedor-2', salesManager);
     const own = await discount(ownDeal, 'vendedor-1', sellerApprover);
     // Pedida por ele, mas o negócio passou a ser do colega: some (o registro decide).
@@ -258,7 +262,7 @@ describe('F1-FIX18 itens 1 e 2: pelas rotas', () => {
     const sellerIds = (seller.json().data as Array<{ id: string }>).map((item) => item.id).sort();
     expect(sellerIds).toEqual([own.id, ownTask.id].sort());
     expect(seller.body).not.toContain('vendedor-2');
-    expect(listSpy).toHaveBeenCalledWith(expect.objectContaining(scope), undefined, { actorId: 'vendedor-1', access: sellerApprover });
+    expect(listSpy).toHaveBeenCalledWith(expect.objectContaining(scope), { viewer: { actorId: 'vendedor-1', access: sellerApprover } });
 
     const manager = await sendAs(app, 'admin-1', { method: 'GET', url: '/api/agent-tool-operations' });
     expect(manager.statusCode, manager.body).toBe(200);

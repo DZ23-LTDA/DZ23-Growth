@@ -14,7 +14,7 @@ import type { DatabaseService } from '../database/index.js';
 import type { AgentToolContext } from './agent-tool.types.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-type BuiltinToolRecords = Pick<WorkspaceRecordsRepository, 'get' | 'list' | 'listAll' | 'create' | 'update' | 'delete'>;
+type BuiltinToolRecords = Pick<WorkspaceRecordsRepository, 'get' | 'getMany' | 'list' | 'listAll' | 'create' | 'update' | 'delete'>;
 
 export interface BuiltinAgentToolDependencies {
   /** Só para testes: o repositório de registros. Em produção, o do banco. */
@@ -107,6 +107,15 @@ export function createBuiltinAgentToolRegistry(
     recordAccessTarget: async (scope, input) => {
       const deal = await records.get({ ...scope, resource: 'deals', id: input.dealId });
       return deal ? workspaceAccessTarget('deals', deal, 'edit') : undefined;
+    },
+    // F1-FIX19 item 1: a lista lê os negócios da página numa consulta só.
+    recordAccessTargets: async (scope, inputs) => {
+      const deals = await records.getMany({ ...scope, resource: 'deals', ids: [...new Set(inputs.map((input) => input.dealId))] });
+      const byId = new Map(deals.map((deal) => [String(deal.id), deal]));
+      return inputs.map((input) => {
+        const deal = byId.get(input.dealId);
+        return deal ? workspaceAccessTarget('deals', deal, 'edit') : undefined;
+      });
     },
     explain: (input) => `Aplicar desconto de ${input.discountPercent}% em uma oportunidade; exige aprovação humana e justificativa registrada.`,
     execute: async (context, input) => {

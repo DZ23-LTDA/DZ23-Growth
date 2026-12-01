@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "e40eb18d44d658088891a4e8b2a82cf376514993",
+  "commit": "7827e813c754b99b50c4cea28ded657839294d23",
   "branch": "dz23/f1-nova-experiencia",
   "mode": "tracked",
-  "file_count": 2797,
+  "file_count": 2799,
   "excluded_count": 0,
   "files": [
     {
@@ -344,19 +344,19 @@
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.registry.ts",
-      "size": 1251
+      "size": 1318
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.service.ts",
-      "size": 33666
+      "size": 42655
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.types.ts",
-      "size": 5596
+      "size": 6696
     },
     {
       "path": "backend/api/src/agent-executions/builtin-agent-tools.ts",
-      "size": 14561
+      "size": 15089
     },
     {
       "path": "backend/api/src/agent-executions/drizzle-agent-execution.repository.ts",
@@ -364,11 +364,11 @@
     },
     {
       "path": "backend/api/src/agent-executions/drizzle-agent-tool.repository.ts",
-      "size": 10711
+      "size": 11319
     },
     {
       "path": "backend/api/src/agent-executions/in-memory-agent-execution.repository.ts",
-      "size": 5301
+      "size": 5600
     },
     {
       "path": "backend/api/src/agent-executions/index.ts",
@@ -804,7 +804,7 @@
     },
     {
       "path": "backend/api/src/audit-trail/redact.ts",
-      "size": 22148
+      "size": 23232
     },
     {
       "path": "backend/api/src/audit-trail/selecting-audit-trail.repository.ts",
@@ -2320,7 +2320,7 @@
     },
     {
       "path": "backend/api/src/plugins/agent-executions.ts",
-      "size": 11394
+      "size": 12053
     },
     {
       "path": "backend/api/src/plugins/ai-memory.ts",
@@ -3592,7 +3592,7 @@
     },
     {
       "path": "backend/api/src/workspace-records/workspace-records.repository.ts",
-      "size": 15189
+      "size": 16175
     },
     {
       "path": "backend/api/src/workspace-records/workspace-records.schema.ts",
@@ -4108,15 +4108,19 @@
     },
     {
       "path": "backend/tests/agent-tool-execution.test.ts",
-      "size": 24924
+      "size": 25089
+    },
+    {
+      "path": "backend/tests/agent-tool-list-fix19.test.ts",
+      "size": 21773
     },
     {
       "path": "backend/tests/agent-tool-owner-fix18.test.ts",
-      "size": 17571
+      "size": 18025
     },
     {
       "path": "backend/tests/agent-tool-record-access-fix17.test.ts",
-      "size": 7652
+      "size": 7811
     },
     {
       "path": "backend/tests/ai-memory-audit-database-integration.test.ts",
@@ -4197,6 +4201,10 @@
     {
       "path": "backend/tests/audit-redact-fix18.test.ts",
       "size": 3539
+    },
+    {
+      "path": "backend/tests/audit-redact-fix19.test.ts",
+      "size": 1747
     },
     {
       "path": "backend/tests/audit-redact-fix9.test.ts",
@@ -4440,11 +4448,11 @@
     },
     {
       "path": "backend/tests/business-routes-access-fix14.integration.test.ts",
-      "size": 22489
+      "size": 28360
     },
     {
       "path": "backend/tests/business-routes-access-fix14.test.ts",
-      "size": 18126
+      "size": 18248
     },
     {
       "path": "backend/tests/business-units-routes.test.ts",
@@ -6156,7 +6164,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 262576
+      "size": 262878
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -9820,7 +9828,7 @@
     },
     {
       "path": "src/pages/MonitoringPage.access.test.tsx",
-      "size": 4099
+      "size": 5118
     },
     {
       "path": "src/pages/MonitoringPage.tsx",

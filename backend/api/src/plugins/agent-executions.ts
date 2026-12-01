@@ -4,6 +4,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 
 import {
+  AGENT_TOOL_LIST_MAX_LIMIT,
   AgentExecutionRepositoryFactory,
   AgentExecutionService,
   AgentToolService,
@@ -40,7 +41,12 @@ const grantSchema = z.object({ enabled: z.boolean() }).strict();
 const limitsSchema = z.object({ agentId: z.string().uuid().optional(), executionsPerHour: z.number().int().min(1).max(10_000), costUnitsPerHour: z.number().int().min(1).max(1_000_000), concurrentTools: z.number().int().min(1).max(100) }).strict();
 const limitsQuerySchema = querySchema.extend({ agentId: z.string().uuid() });
 const killSwitchSchema = z.object({ disabled: z.boolean(), reason: z.string().trim().min(3).max(500) }).strict();
-const operationQuerySchema = querySchema.extend({ status: z.enum(['pending_approval','approved','running','completed','failed','denied','expired','cancelled']).optional() });
+// F1-FIX19 item 1: página da lista (padrão 50, de 1 a 100) e cursor opaco devolvido em `meta.nextCursor`.
+const operationQuerySchema = querySchema.extend({
+  status: z.enum(['pending_approval','approved','running','completed','failed','denied','expired','cancelled']).optional(),
+  limit: z.string().trim().regex(/^\d{1,3}$/u).transform(Number).pipe(z.number().int().min(1).max(AGENT_TOOL_LIST_MAX_LIMIT)).optional(),
+  cursor: z.string().trim().min(1).max(500).optional(),
+});
 
 export async function registerAgentExecutionsPlugin(
   app: FastifyInstance,
@@ -72,7 +78,18 @@ export async function registerAgentExecutionsPlugin(
   app.get('/api/agents/:agentId/tools', async (request) => { requireAuthentication(request); await requireAccess(request, sofiaView); const { agentId } = paramsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.listForAgent(scope, agentId), request.id); });
   app.put('/api/agents/:agentId/tools/:toolName', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, settingsEdit); const { agentId, toolName } = toolParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const { enabled } = grantSchema.parse(request.body); await app.agentTools.setGrant({ ...scope, agentId, toolName, enabled, actorId: actor.id, requestId: request.id }); return successResponse({ enabled }, request.id); });
   app.post('/api/agents/:agentId/tools/:toolName/execute', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, { resource: 'sofia', action: 'create' }); const { agentId, toolName } = toolParamsSchema.parse(request.params); const access = await requireAccess(request, app.agentTools.accessTargetFor(toolName)); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, app.agentTools.requiredPermission(toolName) as never, { ...scope, scope: 'company' }); const body = toolRequestSchema.parse(request.body); /* F1-FIX17 item 2: o perfil vai junto; ferramenta que toca registro decide com ele (só os seus). */ return successResponse(await app.agentTools.request({ ...scope, agentId, toolName, payload: body.payload, idempotencyKey: body.idempotencyKey, actorId: actor.id, requestId: request.id, access }), request.id); });
-  app.get('/api/agent-tool-operations', async (request) => { const actor = requireAuthentication(request); const access = await requireAccess(request, sofiaView); const { companyId, status } = operationQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); /* F1-FIX18 item 2: "só os seus" vê só as próprias operações (e as do próprio registro). */ const operations = await app.agentTools.list(scope, status, { actorId: actor.id, access }); return successResponse(operations.filter((operation) => toolVisible(app, actor.id, access, operation.toolName)), request.id); });
+  app.get('/api/agent-tool-operations', async (request) => {
+    const actor = requireAuthentication(request);
+    const access = await requireAccess(request, sofiaView);
+    const { companyId, status, limit, cursor } = operationQuerySchema.parse(request.query);
+    const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
+    requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' });
+    // F1-FIX18 item 2: "só os seus" vê só as próprias operações (e as do próprio registro).
+    // F1-FIX19 item 1: uma página; `data` segue sendo a lista (o front não muda) e a próxima
+    // página vem em `meta.nextCursor` (null no fim).
+    const page = await app.agentTools.listPage(scope, { ...(status ? { status } : {}), ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}), viewer: { actorId: actor.id, access } });
+    return successResponse(page.items.filter((operation) => toolVisible(app, actor.id, access, operation.toolName)), request.id, { nextCursor: page.nextCursor });
+  });
   for (const action of ['approve', 'cancel', 'resume'] as const) app.post(`/api/agent-tool-operations/:operationId/${action}`, async (request) => { const actor = requireAuthentication(request); await requireAccess(request, { resource: 'sofia', action: 'approve' }); const { operationId } = operationParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const access = await requireAccess(request, app.agentTools.accessTargetFor(await app.agentTools.operationToolName(scope, operationId))); /* F1-FIX18 item 1: cancelar também leva o perfil (decide com o registro, como aprovar). */ return successResponse(await app.agentTools[action](scope, operationId, actor.id, request.id, access), request.id); });
   app.get('/api/agent-tool-limits', async (request) => { requireAuthentication(request); await requireAccess(request, sofiaView); const { companyId, agentId } = limitsQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.limits(scope, agentId), request.id); });
   app.put('/api/agent-tool-limits', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, settingsEdit); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const body = limitsSchema.parse(request.body); await app.agentTools.setLimits({ ...scope, executionsPerHour: body.executionsPerHour, costUnitsPerHour: body.costUnitsPerHour, concurrentTools: body.concurrentTools, ...(body.agentId ? { agentId: body.agentId } : {}), actorId: actor.id, requestId: request.id }); return successResponse({ updated: true }, request.id); });

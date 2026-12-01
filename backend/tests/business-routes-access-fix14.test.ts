@@ -150,10 +150,11 @@ async function appWithMembers() {
     listForAgent: vi.spyOn(app.agentTools, 'listForAgent').mockRejectedValue(reachedService()),
     setGrant: vi.spyOn(app.agentTools, 'setGrant').mockRejectedValue(reachedService()),
     requestTool: vi.spyOn(app.agentTools, 'request').mockRejectedValue(reachedService()),
-    listOperations: vi.spyOn(app.agentTools, 'list').mockResolvedValue([
+    // F1-FIX19 item 1: a rota lê uma página (`listPage`); `data` segue sendo a lista.
+    listOperations: vi.spyOn(app.agentTools, 'listPage').mockResolvedValue({ items: [
       operation('tasks.create', 'Criar uma tarefa interna'),
       operation('finance.create_receivable', 'Criar cobrança interna de R$ 990.00'),
-    ] as never),
+    ], nextCursor: null } as never),
     operationTool: vi.spyOn(app.agentTools, 'operationToolName').mockResolvedValue('tasks.create'),
     approve: vi.spyOn(app.agentTools, 'approve').mockRejectedValue(reachedService()),
     cancel: vi.spyOn(app.agentTools, 'cancel').mockRejectedValue(reachedService()),

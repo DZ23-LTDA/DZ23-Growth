@@ -43,6 +43,13 @@ export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
    * encontrado: `undefined` (a própria ferramenta responde 404 ao executar).
    */
   recordAccessTarget?(scope: AgentToolScope, input: TInput): Promise<AccessTarget | undefined>;
+  /**
+   * F1-FIX19 item 1: a mesma decisão de `recordAccessTarget` para várias operações de uma vez (a
+   * lista lê os registros em UMA consulta por tipo de registro, não uma por operação). Devolve os
+   * alvos na ordem das entradas (`undefined` para registro não encontrado). Quem declara
+   * `recordAccessTarget` deve declarar este também; sem ele, a lista cai no caminho um a um.
+   */
+  recordAccessTargets?(scope: AgentToolScope, inputs: TInput[]): Promise<Array<AccessTarget | undefined>>;
   explain(input: TInput): string;
   execute(context: AgentToolContext, input: TInput): Promise<TOutput>;
 };
@@ -114,6 +121,18 @@ export type AgentToolAuditEvent = AgentToolScope & {
   occurredAt: Date;
 };
 
+/** F1-FIX19 item 1: posição na lista (exclusiva): criação desc, id desc. */
+export type AgentToolOperationCursor = { createdAt: Date; id: string };
+
+/** F1-FIX19 item 1: filtros e página da lista de operações, aplicados na consulta. */
+export type AgentToolOperationListQuery = {
+  status?: AgentToolOperationStatus;
+  /** Só as operações pedidas por esta pessoa ("só os seus" na Sofia). */
+  requestedBy?: string;
+  after?: AgentToolOperationCursor;
+  limit: number;
+};
+
 export interface AgentToolRepository {
   recordAudit(event: AgentToolAuditEvent): Promise<void>;
   findGrant(scope: AgentToolScope, agentId: string, toolName: string): Promise<AgentToolGrant | undefined>;
@@ -131,7 +150,8 @@ export interface AgentToolRepository {
    */
   /** F0-D8e: toda transição é condicional ao estado esperado (várias instâncias da API). */
   updateOperation(operation: AgentToolOperation, audit: AgentToolAuditEvent, expectedStatus: AgentToolOperationStatus): Promise<boolean>;
-  listOperations(scope: AgentToolScope, status?: AgentToolOperationStatus): Promise<AgentToolOperation[]>;
+  /** F1-FIX19 item 1: até `limit` operações, na ordem criação desc, id desc, depois de `after`. */
+  listOperations(scope: AgentToolScope, query: AgentToolOperationListQuery): Promise<AgentToolOperation[]>;
   usageSince(scope: AgentToolScope, agentId: string, since: Date): Promise<{ tenantExecutions: number; tenantCost: number; agentExecutions: number; agentCost: number; runningTenant: number; runningAgent: number }>;
 }
 

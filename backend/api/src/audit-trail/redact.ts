@@ -202,15 +202,16 @@ export function isPersonalDataAuditKey(key: string): boolean {
  * Cópia profunda do valor com as chaves sensíveis mascaradas (credencial → "[oculto]", dado
  * pessoal → "[dado pessoal]"; credencial vence). Não altera a entrada.
  */
-export function redactAuditValue(value: unknown, depth = 0): unknown {
+export function redactAuditValue(value: unknown, depth = 0, parentKey?: string): unknown {
   if (typeof value === 'string') return maskPersonalValueText(value);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= maxDepth) return AUDIT_REDACTED;
   if (value instanceof Date) return value.toISOString();
-  if (Array.isArray(value)) return value.map((item) => redactAuditValue(item, depth + 1));
+  // F1-FIX19 A: a chave-pai atravessa a lista (`participants: [{ id }]`).
+  if (Array.isArray(value)) return value.map((item) => redactAuditValue(item, depth + 1, parentKey));
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [
     key,
-    redactAuditFieldValue(key, item, depth + 1),
+    redactAuditFieldValue(key, item, depth + 1, parentKey),
   ]));
 }
 
@@ -225,12 +226,13 @@ export function isIdentifierAuditKey(key: string): boolean {
  * F1-FIX12: valor de um campo pela chave — credencial, dado pessoal, lista de mensagens,
  * identificador (só telefone plausível mascarado, F1-FIX15) ou valor comum. Usado no objeto e em `changes`.
  */
-export function redactAuditFieldValue(key: string, value: unknown, depth = 0): unknown {
+export function redactAuditFieldValue(key: string, value: unknown, depth = 0, parentKey?: string): unknown {
   if (isMaskedAuditKey(key)) return AUDIT_REDACTED;
   if (isPersonalDataAuditKey(key)) return AUDIT_PERSONAL_DATA;
   if (isMessageListAuditKey(key) && Array.isArray(value)) return messageCountLabel(value);
-  if (isIdentifierAuditKey(key)) return redactIdentifierValue(key, value, depth);
-  return redactAuditValue(value, depth);
+  if (isIdentifierAuditKey(key)) return redactIdentifierValue(key, value, depth, parentKey);
+  // F1-FIX19 A: esta chave é a chave-pai dos campos de dentro (`sender: { id }`).
+  return redactAuditValue(value, depth, key);
 }
 
 /** F1-FIX15: chaves de hash; nelas um valor inteiramente hexadecimal é o próprio hash e fica legível. */
@@ -242,23 +244,23 @@ const hexOnly = /^[0-9a-f]+$/iu;
  * a regra "pelo tamanho" do texto livre, que mascararia número de nota e de pedido). Valor
  * hexadecimal em campo de hash fica como está.
  */
-function redactIdentifierValue(key: string, value: unknown, depth: number): unknown {
+function redactIdentifierValue(key: string, value: unknown, depth: number, parentKey?: string): unknown {
   if (typeof value === 'string') {
     if (HASH_KEYS.includes(normalizeKey(key)) && hexOnly.test(value)) return value;
     // F1-FIX17 item 5 + F1-FIX18 item 3: só o id de contato/conversa (`chatId`, `recipientId`...)
     // esconde também o telefone estrangeiro sem `+`; os demais ids (`orderId`, `paymentId`...)
     // seguem a regra brasileira e o E.164 com `+`.
-    return maskPhoneNumbers(maskWhatsAppTag(value), identifierMaskMode(key));
+    return maskPhoneNumbers(maskWhatsAppTag(value), identifierMaskMode(key, parentKey));
   }
   // F1-FIX18 (DeepSeek B): id NUMÉRICO (`chatId: 351912345678`) passa pela mesma regra; se nada
   // for mascarado, segue número.
   if (typeof value === 'number' && Number.isSafeInteger(value)) {
     const text = String(value);
-    const masked = redactIdentifierValue(key, text, depth);
+    const masked = redactIdentifierValue(key, text, depth, parentKey);
     return masked === text ? value : masked;
   }
-  if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(key, item, depth + 1));
-  return redactAuditValue(value, depth);
+  if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(key, item, depth + 1, parentKey));
+  return redactAuditValue(value, depth, key);
 }
 
 /**
@@ -272,14 +274,31 @@ const CONTACT_ID_EXACT_BASES: readonly string[] = ['wa', 'from', 'to', 'jid', 'r
 const CONTACT_ID_BASE_FRAGMENTS: readonly string[] = [
   'chat', 'recipient', 'contact', 'contato', 'sender', 'remetente', 'destinat', 'destination', 'phone', 'telefone',
   'celular', 'whatsapp', 'conversation', 'conversa', 'participant', 'external', 'customer', 'cliente', 'lead',
+  // F1-FIX19 A: autor da mensagem (chave-pai `author: { id }`).
+  'author', 'autor',
 ];
 
-function identifierMaskMode(key: string): PhoneMaskMode {
+function identifierBase(key: string): string {
+  return normalizeKey(identifierKeySuffix.test(key) ? key.replace(identifierKeySuffix, '') : key);
+}
+
+function isContactBase(base: string): boolean {
+  return CONTACT_ID_EXACT_BASES.includes(base) || CONTACT_ID_BASE_FRAGMENTS.some((fragment) => base.includes(fragment));
+}
+
+function identifierMaskMode(key: string, parentKey?: string): PhoneMaskMode {
   // F1-FIX18 (DeepSeek B): a regra vale também nas chaves de identificador sem sufixo `Id`
   // (`externalRef` é de contato; `ref`, `reference`, `orderNumber` são de registro: E.164 com `+`).
-  const base = normalizeKey(identifierKeySuffix.test(key) ? key.replace(identifierKeySuffix, '') : key);
-  if (CONTACT_ID_EXACT_BASES.includes(base) || CONTACT_ID_BASE_FRAGMENTS.some((fragment) => base.includes(fragment))) return 'contactIdentifier';
-  return 'recordIdentifier';
+  const base = identifierBase(key);
+  if (base === '') {
+    // F1-FIX19 A: `id`/`ids` genérico decide pela chave-pai (`sender: { id }`, `participants:
+    // [{ id }]` → contato; `order: { id }` → registro). Na raiz (sem pai) fica no modo contato:
+    // um número de registro com formato de celular estrangeiro vira "[dado pessoal]" (falso
+    // positivo aceito; mascarar demais é a falha segura).
+    if (parentKey === undefined) return 'contactIdentifier';
+    return isContactBase(identifierBase(parentKey)) ? 'contactIdentifier' : 'recordIdentifier';
+  }
+  return isContactBase(base) ? 'contactIdentifier' : 'recordIdentifier';
 }
 
 /**

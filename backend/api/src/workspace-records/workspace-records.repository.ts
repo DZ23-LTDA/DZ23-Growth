@@ -95,6 +95,26 @@ export class WorkspaceRecordsRepository {
     return row ? toFrontendRecord(row) : undefined;
   }
 
+  /**
+   * F1-FIX19 item 1: vários registros de um recurso pelo id, numa consulta só (sem os apagados).
+   * Quem confere acesso de muitos itens de uma vez (lista de ações da Sofia) usa este, não `get`.
+   */
+  async getMany(input: Pick<WorkspaceRecordUpdateInput, 'tenantId' | 'companyId' | 'resource'> & { ids: string[] }): Promise<WorkspaceRecordData[]> {
+    if (input.ids.length === 0) return [];
+    const rows = await this.database.withTenantScope(input, async (transaction) => this.client(transaction).select()
+      .from(workspaceRecords)
+      .where(and(
+        inArray(workspaceRecords.id, input.ids),
+        eq(workspaceRecords.tenantId, input.tenantId),
+        eq(workspaceRecords.companyId, input.companyId),
+        eq(workspaceRecords.resource, input.resource),
+        isNull(workspaceRecords.deletedAt),
+      ))
+      .orderBy(desc(workspaceRecords.updatedAt))
+      .execute() as Promise<WorkspaceRecordRow[]>);
+    return rows.map(toFrontendRecord);
+  }
+
   async findByRecordTypeAndIdempotencyKey(input: {
     tenantId: string;
     companyId: string;

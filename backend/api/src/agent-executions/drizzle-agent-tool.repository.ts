@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lt, or } from 'drizzle-orm';
 
 import { agentToolAuditEvents, agentToolGrants, agentToolKillSwitches, agentToolLimits, agentToolOperations } from './agent-execution.schema.js';
 
 import type { DatabaseService } from '../database/index.js';
-import type { AgentToolAuditEvent, AgentToolGrant, AgentToolKillSwitch, AgentToolLimits, AgentToolOperation, AgentToolOperationStatus, AgentToolRepository, AgentToolScope } from './agent-tool.types.js';
+import type { AgentToolAuditEvent, AgentToolGrant, AgentToolKillSwitch, AgentToolLimits, AgentToolOperation, AgentToolOperationListQuery, AgentToolOperationStatus, AgentToolRepository, AgentToolScope } from './agent-tool.types.js';
 
 export class DrizzleAgentToolRepository implements AgentToolRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -20,7 +20,16 @@ export class DrizzleAgentToolRepository implements AgentToolRepository {
   async createOperation(operation: AgentToolOperation, audit: AgentToolAuditEvent) { return this.database.withTenantScope(operation, async (tx) => { const rows = await tx.insert(agentToolOperations).values(operationToRow(operation)).onConflictDoNothing().returning(); if (!rows[0]) { const existingRows = await tx.select().from(agentToolOperations).where(and(eq(agentToolOperations.tenantId, operation.tenantId), eq(agentToolOperations.companyId, operation.companyId), eq(agentToolOperations.idempotencyKey, operation.idempotencyKey))).limit(1); const existing = existingRows[0] ? operationFromRow(existingRows[0]) : undefined; if (!existing) throw new Error('AGENT_TOOL_OPERATION_WRITE_FAILED'); return existing; } await tx.insert(agentToolAuditEvents).values(auditToRow(audit)); return operationFromRow(rows[0]); }); }
   // F0-D8d: `expectedStatus` torna a troca condicional (compare-and-set na própria UPDATE).
   async updateOperation(operation: AgentToolOperation, audit: AgentToolAuditEvent, expectedStatus?: AgentToolOperationStatus) { return this.database.withTenantScope(operation, async (tx) => { const rows = await tx.update(agentToolOperations).set(operationToRow(operation)).where(and(eq(agentToolOperations.id, operation.id), eq(agentToolOperations.tenantId, operation.tenantId), eq(agentToolOperations.companyId, operation.companyId), ...(expectedStatus ? [eq(agentToolOperations.status, expectedStatus)] : []))).returning({ id: agentToolOperations.id }); if (!rows[0]) { if (expectedStatus) return false; throw new Error('AGENT_TOOL_OPERATION_NOT_FOUND'); } await tx.insert(agentToolAuditEvents).values(auditToRow(audit)); return true; }); }
-  async listOperations(scope: AgentToolScope, status?: AgentToolOperationStatus) { const base = and(eq(agentToolOperations.tenantId, scope.tenantId), eq(agentToolOperations.companyId, scope.companyId)); const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(agentToolOperations).where(status ? and(base, eq(agentToolOperations.status, status)) : base).orderBy(desc(agentToolOperations.createdAt))); return rows.map(operationFromRow); }
+  // F1-FIX19 item 1: página na própria consulta (índice idx_agent_tool_operations_scope_time /
+  // _queue): estado e "só as que pedi" no WHERE, cursor (criação, id) exclusivo, LIMIT.
+  async listOperations(scope: AgentToolScope, query: AgentToolOperationListQuery) {
+    const conditions = [eq(agentToolOperations.tenantId, scope.tenantId), eq(agentToolOperations.companyId, scope.companyId)];
+    if (query.status) conditions.push(eq(agentToolOperations.status, query.status));
+    if (query.requestedBy) conditions.push(eq(agentToolOperations.requestedBy, query.requestedBy));
+    if (query.after) conditions.push(or(lt(agentToolOperations.createdAt, query.after.createdAt), and(eq(agentToolOperations.createdAt, query.after.createdAt), lt(agentToolOperations.id, query.after.id)))!);
+    const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(agentToolOperations).where(and(...conditions)).orderBy(desc(agentToolOperations.createdAt), desc(agentToolOperations.id)).limit(query.limit));
+    return rows.map(operationFromRow);
+  }
   async usageSince(scope: AgentToolScope, agentId: string, since: Date) { const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(agentToolOperations).where(and(eq(agentToolOperations.tenantId, scope.tenantId), eq(agentToolOperations.companyId, scope.companyId), gte(agentToolOperations.createdAt, since)))); const agent = rows.filter((row) => row.agentId === agentId); return { tenantExecutions: rows.length, tenantCost: sumCost(rows), agentExecutions: agent.length, agentCost: sumCost(agent), runningTenant: rows.filter((row) => row.status === 'running').length, runningAgent: agent.filter((row) => row.status === 'running').length }; }
 }
 
