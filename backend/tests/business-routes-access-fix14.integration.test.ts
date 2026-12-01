@@ -20,6 +20,13 @@ import type { JwtClaimsPayload } from '../api/src/security/index.js';
  *   - inteligência operacional: a linha do tempo e as próximas ações saem item a item pelo perfil
  *     (o vendedor não vê a cobrança nem a conta; o financeiro vê a cobrança e não vê o negócio);
  *   - treino da base de conhecimento e configurações da empresa: 403 sem gravar nada.
+ *
+ * F1-FIX17 (auditoria DeepSeek do FIX14-16):
+ *   - item 1: a mesma pessoa, dona na empresa A e vendedora na empresa B: com a sessão em A não
+ *     grava cadastro nem configurações de B (403, nada gravado) e grava as de A; com a sessão em B
+ *     o perfil de vendedora nega (403 ACCESS_ACTION_DENIED) e A fica fora (outra empresa);
+ *   - item 6: o dono grava as configurações (200 e o valor no banco); a leitura de regra de
+ *     automação nega com o código do perfil; a limpeza não engole erro.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -28,13 +35,16 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const run = randomUUID().slice(0, 8);
 const tenantId = randomUUID();
 const companyId = randomUUID();
-const users = { dono: randomUUID(), financeiro: randomUUID(), contador: randomUUID(), vendedor: randomUUID() };
+const companyB = randomUUID();
+const users = { dono: randomUUID(), financeiro: randomUUID(), contador: randomUUID(), vendedor: randomUUID(), multi: randomUUID() };
 type UserKey = keyof typeof users;
 const memberships: Record<UserKey, { role: string; preset: string }> = {
   dono: { role: 'company_owner', preset: 'dono' },
   financeiro: { role: 'financial', preset: 'financeiro' },
   contador: { role: 'accountant', preset: 'contador' },
   vendedor: { role: 'sales', preset: 'vendedor' },
+  // F1-FIX17 item 1: dona na empresa A (a principal deste teste); vendedora na B (semeada à parte).
+  multi: { role: 'company_owner', preset: 'dono' },
 };
 const ids = { finance: randomUUID(), deal: randomUUID(), task: randomUUID(), knowledge: randomUUID() };
 
@@ -55,15 +65,20 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
   }, 120_000);
 
   afterAll(async () => {
-    await context?.close();
-    await cleanup().catch(() => undefined);
-    await appClient.end();
-    await admin.end();
+    // F1-FIX17 item 6: a limpeza não engole erro (falha de limpeza aparece no resultado).
+    try {
+      await context?.close();
+      await cleanup();
+    } finally {
+      await appClient.end();
+      await admin.end();
+    }
   });
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM workspace_activity_events WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM company_settings WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
@@ -88,6 +103,16 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
         [randomUUID(), tenantId, companyId, users[key], role, profile.rows[0]!.id],
       );
     }
+    // F1-FIX17 item 1: empresa B, com os perfis prontos; a mesma pessoa (multi) é vendedora nela.
+    await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa B FIX17', 'active')", [companyB, tenantId, `fix17-b-${run}`]);
+    await asApp('SELECT dz23_private.provision_company_access_presets($1, $2)', [tenantId, companyB], companyB);
+    const sellerB = await admin.query<{ id: string }>(
+      "SELECT id::text FROM access_profiles WHERE tenant_id = $1 AND company_id = $2 AND is_system AND preset_key = 'vendedor'", [tenantId, companyB],
+    );
+    await admin.query(
+      "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, 'sales', 'active', $5)",
+      [randomUUID(), tenantId, companyB, users.multi, sellerB.rows[0]!.id],
+    );
     const old = '2026-01-01T00:00:00Z';
     const record = (id: string, resource: string, data: Record<string, unknown>) => asApp(
       'INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_at, updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)',
@@ -100,27 +125,28 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     // A trilha de atividade (workspace_activity_events) nasce do gatilho trg_workspace_activity em cada registro.
   }
 
-  async function token(key: UserKey): Promise<string> {
+  /** Sessão na empresa `sessionCompany` (padrão: a empresa A deste teste). */
+  async function token(key: UserKey, sessionCompany = companyId): Promise<string> {
     const now = Math.floor(Date.now() / 1_000);
-    return new SignJWT({ tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [{ tenantId, companyId }] } satisfies Partial<JwtClaimsPayload>)
+    return new SignJWT({ tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [{ tenantId, companyId: sessionCompany }] } satisfies Partial<JwtClaimsPayload>)
       .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test')
       .setSubject(users[key]).setIssuedAt(now).setExpirationTime(now + 3_600)
       .sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
   }
 
-  async function call(key: UserKey, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: Record<string, unknown>) {
+  async function call(key: UserKey, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: Record<string, unknown>, sessionCompany = companyId) {
     return context.app.inject({
       method, url,
-      headers: { authorization: `Bearer ${await token(key)}`, 'idempotency-key': `fix14-${randomUUID()}` },
+      headers: { authorization: `Bearer ${await token(key, sessionCompany)}`, 'idempotency-key': `fix14-${randomUUID()}` },
       ...(payload ? { payload } : {}),
     });
   }
 
   /** Como dz23_app no escopo da empresa (RLS ativo: sem o escopo, nada aparece). */
-  async function asApp<T extends Record<string, unknown>>(text: string, values: unknown[]): Promise<T[]> {
+  async function asApp<T extends Record<string, unknown>>(text: string, values: unknown[], scopeCompany = companyId): Promise<T[]> {
     await appClient.query('BEGIN');
     try {
-      await appClient.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      await appClient.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, scopeCompany]);
       const { rows } = await appClient.query<T>(text, values);
       await appClient.query('COMMIT');
       return rows;
@@ -143,6 +169,7 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       expect(write.json().error.code).toBe('ACCESS_ACTION_DENIED');
       const read = await call(key, 'GET', '/api/automation/rules');
       expect(read.statusCode, `${key}: ${read.body}`).toBe(403);
+      expect(read.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
     expect(await countRules()).toBe(0);
 
@@ -190,11 +217,54 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       expect(settings.json().error.code).toBe('ACCESS_ACTION_DENIED');
       const company = await call(key, 'PATCH', `/api/companies/${companyId}`, { name: 'Empresa trocada' });
       expect(company.statusCode, `${key}: ${company.body}`).toBe(403);
+      expect(company.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
+    expect(await tradeName(companyId)).toBeNull();
+    // F1-FIX17 item 6: o caminho positivo de /settings (o dono grava; o valor fica no banco).
+    const ownerSettings = await call('dono', 'PATCH', `/api/companies/${companyId}/settings`, { tradeName: 'Nome FIX17 do dono' });
+    expect(ownerSettings.statusCode, ownerSettings.body).toBe(200);
+    expect(await tradeName(companyId)).toBe('Nome FIX17 do dono');
     const name = await admin.query<{ name: string }>('SELECT name FROM companies WHERE id = $1', [companyId]);
     expect(name.rows[0]!.name).toBe('Empresa FIX14');
     const owner = await call('dono', 'PATCH', `/api/companies/${companyId}`, { name: 'Empresa FIX14 renomeada' });
     expect(owner.statusCode, owner.body).toBe(200);
     expect((await admin.query<{ name: string }>('SELECT name FROM companies WHERE id = $1', [companyId])).rows[0]!.name).toBe('Empresa FIX14 renomeada');
+  }, 120_000);
+  /**
+   * Nome fantasia gravado, lido pela própria API com um membro da empresa (o app de teste guarda as
+   * configurações em memória; o cadastro da empresa, `companies.name`, é o do banco).
+   */
+  async function tradeName(target: string): Promise<string | null> {
+    const reader: UserKey = target === companyB ? 'multi' : 'dono';
+    const response = await call(reader, 'GET', `/api/companies/${target}/settings`, undefined, target);
+    expect(response.statusCode, response.body).toBe(200);
+    return (response.json().data.tradeName as string | undefined) ?? null;
+  }
+
+  it('F1-FIX17 item 1: dona em A e vendedora em B grava só na empresa da sessão, com o perfil dela', async () => {
+    // Sessão em A (dona): B fica fora, nada gravado em B.
+    const settingsB = await call('multi', 'PATCH', `/api/companies/${companyB}/settings`, { tradeName: 'Invasão FIX17' });
+    expect(settingsB.statusCode, settingsB.body).toBe(403);
+    expect(settingsB.json().error.code).toBe('COMPANY_NOT_SESSION');
+    const profileB = await call('multi', 'PATCH', `/api/companies/${companyB}`, { name: 'Empresa B invadida' });
+    expect(profileB.statusCode, profileB.body).toBe(403);
+    expect(profileB.json().error.code).toBe('COMPANY_NOT_SESSION');
+    expect(await tradeName(companyB)).toBeNull();
+    expect((await admin.query<{ name: string }>('SELECT name FROM companies WHERE id = $1', [companyB])).rows[0]!.name).toBe('Empresa B FIX17');
+
+    // Sessão em A: grava as configurações de A (é dona lá).
+    const settingsA = await call('multi', 'PATCH', `/api/companies/${companyId}/settings`, { tradeName: 'Nome FIX17 pela multi' });
+    expect(settingsA.statusCode, settingsA.body).toBe(200);
+    expect(await tradeName(companyId)).toBe('Nome FIX17 pela multi');
+
+    // Sessão em B (vendedora): o perfil de B nega, nada gravado; A fica fora desta sessão.
+    const asSeller = await call('multi', 'PATCH', `/api/companies/${companyB}/settings`, { tradeName: 'Vendedora FIX17' }, companyB);
+    expect(asSeller.statusCode, asSeller.body).toBe(403);
+    expect(asSeller.json().error.code).toBe('ACCESS_ACTION_DENIED');
+    const sellerProfile = await call('multi', 'PATCH', `/api/companies/${companyB}`, { name: 'Empresa B pela vendedora' }, companyB);
+    expect(sellerProfile.statusCode, sellerProfile.body).toBe(403);
+    expect(sellerProfile.json().error.code).toBe('ACCESS_ACTION_DENIED');
+    expect(await tradeName(companyB)).toBeNull();
+    expect((await admin.query<{ name: string }>('SELECT name FROM companies WHERE id = $1', [companyB])).rows[0]!.name).toBe('Empresa B FIX17');
   }, 120_000);
 });

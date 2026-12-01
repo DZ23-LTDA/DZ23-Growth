@@ -52,6 +52,21 @@ const route: SofiaChannelRoute = {
   updatedAt: new Date().toISOString(),
 };
 
+/**
+ * F1-FIX17 item 7: sem o serviço de ações a memória falha fechada (nenhum módulo). Estes testes
+ * provam o mapeamento de domínios em módulos: o acesso libera EXPLICITAMENTE os 7 módulos e não
+ * há registros de workspace (só a memória entra no contexto).
+ */
+function memoryOnlyActions(): SofiaEnterpriseActionsService {
+  return {
+    allowedMemoryModules: async () => new Set(['support', 'customers', 'products', 'contracts', 'financial', 'appointments', 'documents']),
+    collectContext: async () => [],
+    syncInboxThread: async () => undefined,
+    createHumanHandoffTask: async () => undefined,
+    createSalesFollowUpTask: async () => undefined,
+  } as unknown as SofiaEnterpriseActionsService;
+}
+
 function event(text = 'Quero conhecer o plano Professional'): NormalizedWhatsAppInboundEvent {
   return {
     provider: 'meta_whatsapp',
@@ -546,6 +561,8 @@ describe('Sofia Enterprise native pipeline', () => {
       orch.service,
       mem.engine,
       llm(),
+      undefined,
+      memoryOnlyActions(),
     );
     const inbound = event();
     const decision = await service.process({ event: inbound, message: inbound.messages[0]! });
@@ -1002,6 +1019,8 @@ describe('Sofia Enterprise native pipeline', () => {
       orch.service,
       mem.engine,
       llm(),
+      undefined,
+      memoryOnlyActions(),
     );
     const inbound = event('Preciso consultar CRM, tickets, cobrancas e workflow da empresa');
 

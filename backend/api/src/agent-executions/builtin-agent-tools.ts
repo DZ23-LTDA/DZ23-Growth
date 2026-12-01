@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { workspaceAccessTarget } from '../access-control/require-access.js';
 import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { auditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import { sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
@@ -102,6 +103,11 @@ export function createBuiltinAgentToolRegistry(
     accessTarget: { resource: 'sales', action: 'edit' },
     inputSchema: z.object({ dealId: z.string().uuid(), discountPercent: z.number().min(0).max(30), reason: z.string().trim().min(3).max(500) }).strict(),
     outputSchema: z.object({ id: z.string().uuid(), discountPercent: z.number(), updated: z.literal(true) }).strict(),
+    // F1-FIX17 item 2: o negócio tem dono; "só os seus" vale ao pedir e ao aprovar/executar.
+    recordAccessTarget: async (scope, input) => {
+      const deal = await records.get({ ...scope, resource: 'deals', id: input.dealId });
+      return deal ? workspaceAccessTarget('deals', deal, 'edit') : undefined;
+    },
     explain: (input) => `Aplicar desconto de ${input.discountPercent}% em uma oportunidade; exige aprovação humana e justificativa registrada.`,
     execute: async (context, input) => {
       assertNotAborted(context.signal);

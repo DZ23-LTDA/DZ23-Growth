@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 
@@ -35,6 +36,13 @@ export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
    * `settings.edit` (só dono e administrador): falha fechada.
    */
   accessTarget?: { resource: AccessResource; action: AccessAction };
+  /**
+   * F1-FIX17 item 2: ferramenta que toca um registro EXISTENTE devolve o alvo de acesso com o
+   * registro (dono, conta, centro de custo). O serviço decide com ele, pelo perfil de quem pede e de
+   * quem aprova/retoma, antes do efeito ("só os seus" vale aqui como nas telas). Registro não
+   * encontrado: `undefined` (a própria ferramenta responde 404 ao executar).
+   */
+  recordAccessTarget?(scope: AgentToolScope, input: TInput): Promise<AccessTarget | undefined>;
   explain(input: TInput): string;
   execute(context: AgentToolContext, input: TInput): Promise<TOutput>;
 };

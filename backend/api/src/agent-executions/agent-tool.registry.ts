@@ -20,7 +20,8 @@ export class AgentToolRegistry {
     return definition;
   }
 
-  list(): Array<Omit<AgentToolDefinition, 'inputSchema' | 'outputSchema' | 'execute' | 'explain'>> {
-    return [...this.definitions.values()].map(({ inputSchema: _input, outputSchema: _output, execute: _execute, explain: _explain, ...publicDefinition }) => publicDefinition);
+  // F1-FIX17 item 2: `recordAccessTarget` é função interna (decide com o registro), não vai na lista pública.
+  list(): Array<Omit<AgentToolDefinition, 'inputSchema' | 'outputSchema' | 'execute' | 'explain' | 'recordAccessTarget'>> {
+    return [...this.definitions.values()].map(({ inputSchema: _input, outputSchema: _output, execute: _execute, explain: _explain, recordAccessTarget: _recordAccessTarget, ...publicDefinition }) => publicDefinition);
   }
 }

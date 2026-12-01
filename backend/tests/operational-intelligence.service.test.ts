@@ -128,12 +128,15 @@ describe('OperationalIntelligenceService', () => {
       ],
     }) as never);
 
-    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'conversations', recordId: '5511999999999' }, owner);
+    // F1-FIX17 item 3: o evento leva o id da conversa, nunca o número do contato (`contactWaId`);
+    // filtrar pelo número não consulta conversas (ver operational-intelligence-owner-fix17.test.ts).
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'conversations' }, owner);
 
     expect(result).toEqual([
-      expect.objectContaining({ id: 'conversation:conversation-out', resource: 'conversations', recordId: '5511999999999', action: 'message.sent', title: 'WhatsApp oficial · texto enviado', status: 'sent' }),
-      expect.objectContaining({ id: 'conversation:conversation-in', resource: 'conversations', recordId: '5511999999999', action: 'message.received', title: 'WhatsApp por QR Code · áudio recebido', status: 'recorded' }),
+      expect.objectContaining({ id: 'conversation:conversation-out', resource: 'conversations', recordId: 'conversation-out', action: 'message.sent', title: 'WhatsApp oficial · texto enviado', status: 'sent' }),
+      expect.objectContaining({ id: 'conversation:conversation-in', resource: 'conversations', recordId: 'conversation-in', action: 'message.received', title: 'WhatsApp por QR Code · áudio recebido', status: 'recorded' }),
     ]);
     expect(JSON.stringify(result)).not.toContain('messageText');
+    expect(JSON.stringify(result)).not.toContain('5511999999999');
   });
 });

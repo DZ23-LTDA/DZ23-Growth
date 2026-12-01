@@ -44,9 +44,19 @@ export type NextBestAction = {
 export type OperationalVisibility = {
   /** Registro de workspace (ou o retrato dele no evento): recurso + dados (direção, dono…). */
   record(resource: string, data: Record<string, unknown>): boolean;
+  /** Vê algum documento (decide se a consulta de eventos de documento roda). */
   documents: boolean;
+  /** F1-FIX17 item 3: evento de documento feito por `actorId` ("só os seus": só os próprios). */
+  documentEvent(actorId: string): boolean;
+  /**
+   * F1-FIX17 item 3: o registro de conversa da Sofia não tem dono (nem responsável); só quem vê
+   * TODAS as conversas vê o evento. "Só as suas" não vê nenhum (falha fechada).
+   */
   conversations: boolean;
+  /** Vê alguma ação da Sofia (decide se elas entram). */
   sofiaActions: boolean;
+  /** F1-FIX17 item 3: ação da Sofia pedida por `requestedBy` ("só as suas": só as próprias). */
+  sofiaAction(requestedBy: string): boolean;
   /** Nada visível: nem consulta o banco. */
   nothing: boolean;
 };
@@ -67,8 +77,19 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
       return false;
     }
   };
+  const ownedBy = (resource: 'documents' | 'sofia') => (ownerId: string): boolean => decideAccess(actorId, access, { resource, action: 'view', record: { ownerId } }).allowed;
+  const seesAll = (resource: 'inbox'): boolean => access?.isOwner === true || (can(resource) && Array.isArray(access?.grants)
+    && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true));
   const anyView = access?.isOwner === true || (Array.isArray(access?.grants) && access.grants.some((grant) => grant.actions.includes('view')));
-  return { record, documents: can('documents'), conversations: can('inbox'), sofiaActions: can('sofia'), nothing: !anyView };
+  return {
+    record,
+    documents: can('documents'),
+    documentEvent: ownedBy('documents'),
+    conversations: seesAll('inbox'),
+    sofiaActions: can('sofia'),
+    sofiaAction: ownedBy('sofia'),
+    nothing: !anyView,
+  };
 }
 
 type QueryExecutor<TRow> = { execute(): Promise<TRow[]> };
@@ -92,8 +113,10 @@ export class OperationalIntelligenceService {
       ...(filter.recordId ? [eq(workspaceActivityEvents.recordId, filter.recordId)] : []),
     ];
     const includeActivity = recordIdIsUuid;
-    const includeDocuments = (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
-    const includeConversations = !filter.resource || filter.resource === 'conversations';
+    const includeDocuments = visibility.documents && (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
+    // F1-FIX17 item 3: o evento de conversa é identificado pelo id da conversa (nunca o telefone);
+    // filtro que não é UUID (um telefone, por exemplo) não consulta conversas: não vira oráculo.
+    const includeConversations = visibility.conversations && (!filter.resource || filter.resource === 'conversations') && recordIdIsUuid;
     const [activity, operations, documentEvents, conversationEvents] = await Promise.all([
       includeActivity ? client.select().from(workspaceActivityEvents).where(and(...activityConditions)).orderBy(desc(workspaceActivityEvents.occurredAt)).limit(limit).execute() : [],
       client.select().from(agentToolOperations).where(and(
@@ -107,15 +130,15 @@ export class OperationalIntelligenceService {
       includeConversations ? client.select().from(sofiaConversationLog).where(and(
         eq(sofiaConversationLog.tenantId, scope.tenantId), eq(sofiaConversationLog.companyId, scope.companyId),
         isNull(sofiaConversationLog.deletedAt),
-        ...(filter.recordId ? [eq(sofiaConversationLog.contactWaId, filter.recordId)] : []),
+        ...(filter.recordId ? [eq(sofiaConversationLog.id, filter.recordId)] : []),
       )).orderBy(desc(sofiaConversationLog.createdAt)).limit(limit).execute() : [],
     ]);
 
     return [
       ...activity.filter((row) => visibility.record(String(row.resource ?? ''), object(row.snapshot))).map(toWorkspaceEvent),
-      ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.map(toSofiaEvent)),
-      ...(visibility.documents ? documentEvents.map(toDocumentEvent) : []),
-      ...(visibility.conversations ? conversationEvents.map(toConversationEvent) : []),
+      ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.filter((row) => visibility.sofiaAction(String(row.requestedBy ?? ''))).map(toSofiaEvent)),
+      ...documentEvents.filter((row) => visibility.documentEvent(String(row.actorId ?? ''))).map(toDocumentEvent),
+      ...conversationEvents.map(toConversationEvent),
     ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
     });
   }
@@ -138,7 +161,9 @@ export class OperationalIntelligenceService {
     const activeRecords = records.filter((record) => !record.deletedAt && visibility.record(String(record.resource ?? ''), object(record.data)));
     const now = Date.now();
     const recommendations: NextBestAction[] = [];
-    const pendingApprovals = visibility.sofiaActions ? operations.filter((operation) => operation.status === 'pending_approval').length : 0;
+    const pendingApprovals = visibility.sofiaActions
+      ? operations.filter((operation) => operation.status === 'pending_approval' && visibility.sofiaAction(String(operation.requestedBy ?? ''))).length
+      : 0;
     if (pendingApprovals) recommendations.push(action('approval', 'critical', `${pendingApprovals} ações da Sofia aguardam decisão`, 'Revise impacto, custo e risco antes da execução.', pendingApprovals, '/dashboard/aprovacoes', true));
 
     const overdueTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data) && isPast(record.data, ['dueDate', 'deadline'], now)).length;
@@ -199,7 +224,8 @@ function toConversationEvent(row: Record<string, unknown>): TimelineEvent {
   const provider = String(row.provider ?? 'whatsapp');
   const status = String(row.status ?? 'recorded');
   return {
-    id: `conversation:${String(row.id)}`, source: 'sofia', resource: 'conversations', recordId: String(row.contactWaId),
+    // F1-FIX17 item 3: o id da conversa, nunca o número do contato (`contactWaId`).
+    id: `conversation:${String(row.id)}`, source: 'sofia', resource: 'conversations', recordId: String(row.id),
     action: direction === 'outbound' ? 'message.sent' : 'message.received',
     title: conversationTitle(direction, messageType, provider), status, occurredAt: asDate(row.createdAt).toISOString(),
   };

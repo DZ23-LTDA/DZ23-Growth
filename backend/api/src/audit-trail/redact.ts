@@ -245,7 +245,8 @@ const hexOnly = /^[0-9a-f]+$/iu;
 function redactIdentifierValue(key: string, value: unknown, depth: number): unknown {
   if (typeof value === 'string') {
     if (HASH_KEYS.includes(normalizeKey(key)) && hexOnly.test(value)) return value;
-    return maskPhoneNumbers(maskWhatsAppTag(value), 'identifier');
+    // F1-FIX17 item 5: id de contato/conversa (`chatId`, `recipientId`...) também esconde telefone estrangeiro.
+    return maskPhoneNumbers(maskWhatsAppTag(value), identifierKeySuffix.test(key) ? 'contactIdentifier' : 'identifier');
   }
   if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(key, item, depth + 1));
   return redactAuditValue(value, depth);
@@ -354,7 +355,42 @@ function isPhoneLength(match: string): boolean {
   return digits >= 10 && digits <= 13;
 }
 
-type PhoneMaskMode = 'text' | 'identifier';
+type PhoneMaskMode = 'text' | 'identifier' | 'contactIdentifier';
+
+/**
+ * F1-FIX17 item 5: telefone internacional plausível SEM o `+` (E.164 com código de país): NANP
+ * (`1` + DDD e prefixo de 2 a 9), celulares dos países mais comuns nas integrações (Portugal,
+ * Espanha, Reino Unido, França, Alemanha, Itália, México, Argentina, Chile, Colômbia, Peru,
+ * Paraguai, Uruguai, Bolívia, Venezuela, China, Índia). Com `+` na frente qualquer E.164 (8 a 15
+ * dígitos) é telefone. O brasileiro já tem a sua regra (`isPlausibleBrazilianPhone`).
+ */
+const INTERNATIONAL_PHONE_PATTERNS: readonly RegExp[] = [
+  /^1[2-9]\d{2}[2-9]\d{6}$/u,
+  /^3519\d{8}$/u,
+  /^34[67]\d{8}$/u,
+  /^447\d{9}$/u,
+  /^33[67]\d{8}$/u,
+  /^491[5-7]\d{8,9}$/u,
+  /^393\d{8,9}$/u,
+  /^521?\d{10}$/u,
+  /^549\d{10}$/u,
+  /^569\d{8}$/u,
+  /^573\d{9}$/u,
+  /^519\d{8}$/u,
+  /^5959\d{8}$/u,
+  /^5989\d{7}$/u,
+  /^591[67]\d{7}$/u,
+  /^584\d{9}$/u,
+  /^861[3-9]\d{9}$/u,
+  /^91[6-9]\d{9}$/u,
+];
+
+export function isPlausibleInternationalPhone(digits: string): boolean {
+  return INTERNATIONAL_PHONE_PATTERNS.some((pattern) => pattern.test(digits));
+}
+
+/** Candidato a E.164 (8 a 15 dígitos, `+` opcional, separadores curtos), fora de sequência maior. */
+const internationalWindow = /(?<![\d+])(\+\s?)?\(?\d(?:[ .()-]{0,2}\d){7,14}(?!\d)/gu;
 
 /**
  * Decide um trecho candidato (até 13 dígitos com separadores). Quando o trecho inteiro não é
@@ -381,11 +417,23 @@ function maskPhoneNumbers(text: string, mode: PhoneMaskMode = 'text'): string {
       return `\uE000${kept.length - 1}\uE001`;
     });
   }
-  const masked = working
+  const nationalMode = mode === 'contactIdentifier' ? 'identifier' : mode;
+  let masked = working
     .replace(labeledPhone, (match: string, label: string, separator: string, body: string) =>
       isPhoneLength(body) ? `${label}${separator}${AUDIT_PERSONAL_DATA}` : match)
     .replace(phoneWindow, (match: string, offset: number, whole: string) =>
-      maskPhoneWindow(match, offset > 0 && gluedBefore.test(whole.charAt(offset - 1)), mode));
+      maskPhoneWindow(match, offset > 0 && gluedBefore.test(whole.charAt(offset - 1)), nationalMode));
+  if (mode === 'contactIdentifier') {
+    // F1-FIX17 item 5: telefone estrangeiro. Com `+`: todo E.164. Sem `+`: só o plausível e só
+    // solto (colado em letra, `_` ou `-` é código, como `PED12345678901`).
+    masked = masked.replace(internationalWindow, (match: string, plus: string | undefined, offset: number, whole: string) => {
+      const digits = match.replace(/\D/gu, '');
+      if (digits.length < 8 || digits.length > 15) return match;
+      if (plus) return AUDIT_PERSONAL_DATA;
+      const glued = offset > 0 && gluedBefore.test(whole.charAt(offset - 1));
+      return !glued && isPlausibleInternationalPhone(digits) ? AUDIT_PERSONAL_DATA : match;
+    });
+  }
   return kept.length === 0 ? masked : masked.replace(protectedToken, (_match: string, index: string) => kept[Number(index)] ?? '');
 }
 

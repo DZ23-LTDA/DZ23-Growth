@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { decideAccess } from '../access-control/access-policy.js';
+import { accessDeniedMessage } from '../access-control/require-access.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { approvalClassFor } from './agent-tool.types.js';
 
-import type { AccessAction, AccessResource } from '../access-control/access.types.js';
+import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 import type { AgentExecutionRepository } from './agent-execution.types.js';
 import type { AgentToolRegistry } from './agent-tool.registry.js';
 import type {
   AgentToolAuditEvent,
+  AgentToolDefinition,
   AgentToolLimits,
   AgentToolOperation,
   AgentToolOperationStatus,
@@ -23,6 +26,8 @@ const defaultAgentLimits: AgentToolLimits = { ...defaultTenantLimits, executions
 
 export type RequestAgentToolInput = AgentToolScope & {
   agentId: string; toolName: string; payload: unknown; actorId: string; requestId: string; idempotencyKey: string;
+  /** F1-FIX17 item 2: perfil de quem pede (empresa da sessão); ferramenta com registro decide com ele. */
+  access?: EffectiveAccess;
 };
 
 /** Log mínimo usado pelo serviço; só recebe campos não sensíveis (ids e códigos). */
@@ -72,6 +77,7 @@ export class AgentToolService {
     try {
       await this.assertEnabled(input);
       await this.assertCapacity(input);
+      await this.assertRecordAccess(definition, input, input.actorId, input.access, payload);
     } catch (error) {
       const code = error instanceof AgentExecutionError ? error.code : 'AGENT_TOOL_DENIED';
       await this.repository.recordAudit(audit(input, undefined, 'tool.denied', 'rejected', contentHash, code));
@@ -101,10 +107,10 @@ export class AgentToolService {
     const persisted = await this.repository.createOperation(operation, audit(input, operation.id, 'tool.requested', 'success', operation.payloadHash));
     if (persisted.id !== operation.id || persisted.status !== operation.status) return this.publicOperation(persisted);
     if (approvalClass === 'human_required') return this.publicOperation(operation);
-    return this.run(operation, input.actorId, input.requestId, 'approved');
+    return this.run(operation, input.actorId, input.requestId, 'approved', input.access);
   }
 
-  async approve(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+  async approve(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess): Promise<AgentToolOperation> {
     const operation = await this.requiredOperation(scope, operationId);
     if (operation.status === 'completed') return this.publicOperation(operation);
     if (operation.status !== 'pending_approval') throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
@@ -118,13 +124,16 @@ export class AgentToolService {
     }
     await this.assertEnabled(operation);
     await this.assertCapacity(operation);
+    // F1-FIX17 item 2: quem aprova também precisa poder agir NESTE registro; negado, segue pendente.
+    const definition = this.registry.get(operation.toolName);
+    await this.assertRecordAccess(definition, operation, actorId, access, definition.inputSchema.parse(this.decryptPayload(operation)));
     const approved = { ...operation, status: 'approved' as const, approvedBy: actorId, approvedAt: this.now() };
     // F0-D8d: aprovação condicional. Duas aprovações simultâneas da mesma operação (duplo clique,
     // duas abas) executavam o efeito externo duas vezes; agora só a primeira passa.
     if (!await this.repository.updateOperation(approved, audit({ ...scope, agentId: operation.agentId, actorId, requestId }, operation.id, 'tool.approved', 'success', operation.payloadHash), 'pending_approval')) {
       throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
     }
-    return this.run(approved, actorId, requestId, 'approved');
+    return this.run(approved, actorId, requestId, 'approved', access);
   }
 
   async cancel(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
@@ -146,7 +155,7 @@ export class AgentToolService {
     return this.publicOperation(cancelled);
   }
 
-  async resume(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+  async resume(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess): Promise<AgentToolOperation> {
     const operation = await this.requiredOperation(scope, operationId);
     if (operation.status !== 'failed') throw conflict('AGENT_TOOL_NOT_RESUMABLE', 'Somente uma execução com falha pode ser retomada.');
     const definition = this.registry.get(operation.toolName);
@@ -156,7 +165,7 @@ export class AgentToolService {
     await this.assertEnabled(operation);
     await this.assertCapacity(operation);
     const { errorCode: _errorCode, completedAt: _completedAt, ...resumable } = operation;
-    return this.run({ ...resumable, status: 'approved' }, actorId, requestId, 'failed');
+    return this.run({ ...resumable, status: 'approved' }, actorId, requestId, 'failed', access);
   }
 
   async list(scope: AgentToolScope, status?: AgentToolOperationStatus): Promise<AgentToolOperation[]> {
@@ -194,14 +203,29 @@ export class AgentToolService {
     }
   }
 
+  /**
+   * F1-FIX17 item 2: ferramenta que toca um registro existente decide COM o registro, pelo mesmo
+   * decideAccess das telas. Sem perfil de acesso: falha fechada (403), nunca libera.
+   */
+  private async assertRecordAccess(definition: AgentToolDefinition, scope: AgentToolScope, actorId: string, access: EffectiveAccess | undefined, payload: unknown): Promise<void> {
+    if (typeof definition.recordAccessTarget !== 'function') return;
+    const target = await definition.recordAccessTarget({ tenantId: scope.tenantId, companyId: scope.companyId }, payload);
+    if (!target) return;
+    if (!access) throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para este registro.', 403);
+    const decision = decideAccess(actorId, access, target);
+    if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+  }
+
   /** `persistedStatus`: estado gravado agora; a passagem para `running` só acontece a partir dele. */
-  private async run(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus): Promise<AgentToolOperation> {
+  private async run(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus, access?: EffectiveAccess): Promise<AgentToolOperation> {
     await this.assertEnabled(operation);
     const definition = this.registry.get(operation.toolName);
     if (approvalClassFor(definition) === 'human_required' && !operation.approvedBy) {
       throw new AgentExecutionError('AGENT_TOOL_APPROVAL_REQUIRED', 'A ação exige aprovação humana.', 409);
     }
     const payload = definition.inputSchema.parse(this.decryptPayload(operation));
+    // F1-FIX17 item 2: na execução, de novo com o registro atual (o dono pode ter mudado).
+    await this.assertRecordAccess(definition, operation, actorId, access, payload);
     const controller = new AbortController();
     const runningKey = `${operation.tenantId}:${operation.companyId}:${operation.id}`;
     this.running.set(runningKey, controller);

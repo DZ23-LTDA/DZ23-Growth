@@ -405,6 +405,7 @@ async function handleUpdateCompany(request: FastifyRequest, app: FastifyInstance
   // F1-FIX14: mudar o cadastro da empresa é configuração (`settings.edit`), antes do corpo.
   await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId = '' } = request.params as { id?: string };
+  assertSessionCompanyTarget(request, companyId);
   const tenantContext = createTenantContextFromRequest(request);
   const patch = companyProfilePatchSchema.parse(request.body);
 
@@ -428,6 +429,18 @@ async function handleUpdateCompany(request: FastifyRequest, app: FastifyInstance
   }
 
   return successResponse(toFrontendCompany(updated), request.id);
+}
+
+/**
+ * F1-FIX17 item 1: o perfil que decide (`requireAccess`) é o da empresa da SESSÃO; então só se
+ * grava na empresa da sessão. Outra empresa, mesmo com vínculo (e mesmo que apareça em
+ * `allowedCompanyIds`), só pela troca de sessão (POST /api/auth/session/company, F1-E1).
+ */
+function assertSessionCompanyTarget(request: FastifyRequest, companyId: string): void {
+  const sessionCompanyId = request.membershipContext?.companyId;
+  if (!sessionCompanyId || companyId !== sessionCompanyId) {
+    throw new CompanyRouteError('COMPANY_NOT_SESSION', 'Esta empresa não é a da sua sessão. Troque de empresa para alterá-la.', 403);
+  }
 }
 
 class CompanyRouteError extends Error {
@@ -480,6 +493,7 @@ async function handleUpdateCompanySettings(request: FastifyRequest, app: Fastify
   // F1-FIX14: configurações da empresa (regime, filial…) exigem `settings.edit`, antes do corpo.
   await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId } = companySettingsParamsSchema.parse(request.params);
+  assertSessionCompanyTarget(request, companyId);
   const tenantContext = createTenantContextFromRequest(request);
   const patch = normalizeCompanySettingsPatch(request.body);
 
