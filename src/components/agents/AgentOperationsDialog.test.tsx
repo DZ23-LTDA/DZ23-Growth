@@ -13,6 +13,12 @@ vi.mock("@/services/agent-execution.service", () => ({ agentExecutionService: ap
 vi.mock("@/services/pipeline.service", () => ({ pipelineService: { listDeals: vi.fn().mockResolvedValue([]) } }));
 vi.mock("@/services/automation-rules.service", () => ({ automationRulesService: { rules: vi.fn().mockResolvedValue([]) } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { id: "tenant-test", company: { id: "company-test" } } }) }));
+// F1-FIX14: a tela só oferece o que o perfil pode; o padrão aqui é "pode tudo" (dono/administrador).
+const accessOptions = vi.hoisted(() => ({ current: {} as import("@/test/access").FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessOptions.current) };
+});
 
 const agent = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -57,6 +63,22 @@ describe("AgentOperationsDialog", () => {
       costUnitsPerHour: 15,
       concurrentTools: 2,
     }));
+  });
+
+  it("sem settings.edit não oferece configurar limites nem ferramentas; sem sofia.approve não aprova (F1-FIX14)", async () => {
+    accessOptions.current = { denyActions: [["settings", "edit"], ["sofia", "approve"]] };
+    try {
+      api.toolsForAgent.mockResolvedValue([]);
+      api.operations.mockResolvedValue([{ id: "op-1", agentId: agent.id, toolName: "tasks.create", status: "pending_approval", approvalClass: "human_required", explanation: "Criar tarefa", createdAt: new Date().toISOString() }]);
+      api.limits.mockResolvedValue({ tenant: { executionsPerHour: 80, costUnitsPerHour: 70, concurrentTools: 4 }, agent: { agentId: agent.id, executionsPerHour: 20, costUnitsPerHour: 15, concurrentTools: 2 } });
+      render(<AgentOperationsDialog agent={agent} onClose={vi.fn()} />);
+      expect(await screen.findByDisplayValue("80")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Salvar limites de agente" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Desligar tudo" })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: "Aprovar" })).toBeDisabled();
+    } finally {
+      accessOptions.current = {};
+    }
   });
 
   it("exposes the protected commercial, financial, legal, document and automation operations", async () => {

@@ -35,6 +35,9 @@ export function InboxConsole({ initialLoad = true }: { initialLoad?: boolean } =
   const { loading: authLoading, isAuthenticated } = useAuth();
   const { can } = useAccess();
   const canCreate = can("inbox", "create");
+  // F1-FIX15 item 4: a administração do atendimento só aparece para quem configura a empresa
+  // (fila, equipe, horário, feriado: `settings.edit`) ou cria etiquetas e macros (`inbox.create`).
+  const canAdminister = can("settings", "edit") || canCreate;
 
   const active = threads.find((thread) => thread.id === activeId) ?? threads[0] ?? null;
 
@@ -161,7 +164,7 @@ export function InboxConsole({ initialLoad = true }: { initialLoad?: boolean } =
     <>
       {partialError && <div role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">{partialError}</div>}
       <div className="mb-3 flex flex-wrap justify-end gap-2">
-        <InboxSettingsDialog />
+        {canAdminister && <InboxSettingsDialog />}
         {newConversationButton}
       </div>
       <Tabs value={mobileView} onValueChange={setMobileView} className="lg:hidden">

@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { AccessService } from '../api/src/access-control/access.service.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { SofiaEnterpriseActionsService } from '../api/src/ai/sofia/enterprise/sofia-enterprise.actions.js';
 import { ConfigService } from '../api/src/config/config.service.js';
@@ -16,6 +17,7 @@ import {
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
+import { InMemoryAccessStore } from './helpers/in-memory-access.repository.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditTrailInsertRow } from '../api/src/audit-trail/index.js';
@@ -153,6 +155,8 @@ async function buildPosApp() {
   app.decorate('workspaceRecords', records as unknown as FastifyInstance['workspaceRecords']);
   app.decorate('config', ConfigService.fromEnv(validEnv()));
   app.decorate('auditTrail', new AuditTrailService({ repository: store, nodeEnv: 'test' }));
+  // F1-FIX13: as gravações do PDV decidem pelo perfil de acesso (dono do inquilino → perfil Dono).
+  app.decorate('access', new AccessService(new InMemoryAccessStore()));
   app.addHook('onRequest', async (request) => {
     request.authenticated = true;
     request.actor = { id: 'user-caixa', role: 'tenant_owner', tenantId: tenant, companyId: company, companyIds: [company] } as FastifyRequest['actor'];

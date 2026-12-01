@@ -37,9 +37,13 @@ describe('F1-FIX9: telefone colado em letra ou em parêntese', () => {
       'R$ 1.500,00',
       'NF 123456',
       '11222333000181',
-      'pedido_1234567890',
+      // F1-FIX15 item 2: `pedido_1234567890` saiu daqui: 1234567890 é fixo plausível (DDD 12) e
+      // número colado em `_`/letra que é telefone plausível passou a ser mascarado. Código cujo
+      // número não é telefone (DDD 20 não existe) continua legível.
+      'pedido_2026000123',
     ];
     for (const value of untouched) expect(redactAuditValue(value)).toBe(value);
+    expect(redactAuditValue('pedido_1234567890')).toBe(`pedido_${AUDIT_PERSONAL_DATA}`);
   });
 });
 

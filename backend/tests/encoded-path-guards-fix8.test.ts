@@ -172,7 +172,9 @@ describe('F1-FIX8 item 1: route-policy decide pela rota que casou', () => {
         method: 'POST', url: '/api/business-%75nits', headers: viewer, payload: { companyId: company, code: 'FILIAL', name: 'Filial' },
       });
       expect(denied.statusCode, denied.body).toBe(403);
-      expect(denied.json().error.code).toBe('AUTH_PERMISSION_DENIED');
+      // F1-FIX14: criar unidade decide pelo perfil (settings.edit) antes do RBAC; o caminho
+      // codificado continua barrado, agora pelo perfil do somente leitura.
+      expect(denied.json().error.code).toBe('ACCESS_ACTION_DENIED');
     } finally {
       await context.close();
     }

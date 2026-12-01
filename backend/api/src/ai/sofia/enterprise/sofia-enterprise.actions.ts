@@ -7,7 +7,7 @@ import type { FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
 import type { AuditSink } from '../../../audit-trail/audit-trail.service.js';
 import type { AuditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
-import type { EffectiveAccess } from '../../../access-control/access.types.js';
+import type { AccessResource, EffectiveAccess } from '../../../access-control/access.types.js';
 import type { SofiaContextItem } from '../memory/sofia-memory.types.js';
 import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
 import type { WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
@@ -34,6 +34,52 @@ export const SOFIA_CONTEXT_ACCESS: EffectiveAccess = Object.freeze({
     .map((resource) => Object.freeze({ resource, actions: ['view' as const], ownOnly: false })),
   scopes: Object.freeze({ bankAccountIds: [] as string[], costCenterIds: [] as string[] }),
 }) as EffectiveAccess;
+
+/**
+ * F1-FIX14: no chat autenticado (/api/sofia/chat) o contexto é o acesso de atendimento da Sofia
+ * CRUZADO com o perfil de quem pergunta: um recurso entra só se os dois o veem. Nunca vira dono e
+ * nunca passa do acesso de atendimento. Concessão "só os seus" do perfil fica de fora (o contexto
+ * é lido como a Sofia, não como a pessoa: falha fechada). Perfil malformado: nada.
+ */
+export function sofiaChatContextAccess(actorId: string, access: EffectiveAccess): EffectiveAccess {
+  const grants = SOFIA_CONTEXT_ACCESS.grants.filter((grant) => actorSeesAll(actorId, access, grant.resource));
+  return Object.freeze({
+    profileId: `sofia:context:${typeof access?.profileId === 'string' ? access.profileId : 'desconhecido'}`,
+    profileName: 'Sofia (atendimento ∩ perfil)',
+    isOwner: false,
+    grants: grants.map((grant) => ({ ...grant, actions: [...grant.actions] })),
+    scopes: { bankAccountIds: [] as string[], costCenterIds: [] as string[] },
+  }) as EffectiveAccess;
+}
+
+function actorSeesAll(actorId: string, access: EffectiveAccess, resource: AccessResource): boolean {
+  if (typeof access !== 'object' || access === null) return false;
+  if (!decideAccess(actorId, access, { resource, action: 'view' }).allowed) return false;
+  if (access.isOwner === true) return true;
+  return Array.isArray(access.grants) && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true);
+}
+
+/**
+ * F1-FIX14: recurso que cada módulo da memória da Sofia (Qdrant) guarda. Um módulo só é consultado
+ * se o acesso VÊ todos os recursos dele. Módulo fora da tabela nunca é consultado.
+ */
+const MEMORY_MODULE_RESOURCES: Readonly<Partial<Record<AiMemoryModule, readonly AccessResource[]>>> = Object.freeze({
+  support: ['sofia'],
+  customers: ['customers'],
+  products: ['products'],
+  contracts: ['contracts'],
+  financial: ['finance_receivables', 'finance_payables'],
+  appointments: ['calendar'],
+  documents: ['documents'],
+});
+
+export function allowedSofiaMemoryModules(access: EffectiveAccess): ReadonlySet<AiMemoryModule> {
+  const allowed = new Set<AiMemoryModule>();
+  for (const [module, resources] of Object.entries(MEMORY_MODULE_RESOURCES) as Array<[AiMemoryModule, readonly AccessResource[]]>) {
+    if (resources.every((resource) => decideAccess(SOFIA_CONTEXT_ACTOR_ID, access, { resource, action: 'view' }).allowed)) allowed.add(module);
+  }
+  return allowed;
+}
 
 /** Acesso que vale para o contexto da Sofia numa rota; null ou erro → nenhum registro (falha fechada). */
 export type SofiaContextAccessPort = (route: SofiaChannelRoute) => Promise<EffectiveAccess | null>;
@@ -140,6 +186,20 @@ export class SofiaEnterpriseActionsService {
       actorId: SOFIA_CONTEXT_ACTOR_ID,
       scope,
     });
+  }
+
+  /**
+   * F1-FIX14: módulos da memória que o contexto desta rota pode consultar (mesmo acesso dos
+   * registros). Sem acesso definido, ou com erro ao obtê-lo: nenhum (falha fechada).
+   */
+  async allowedMemoryModules(route: SofiaChannelRoute): Promise<ReadonlySet<AiMemoryModule>> {
+    if (!this.contextAccess) return new Set();
+    try {
+      const access = await this.contextAccess(route);
+      return access ? allowedSofiaMemoryModules(access) : new Set();
+    } catch {
+      return new Set();
+    }
   }
 
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {

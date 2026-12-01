@@ -4,6 +4,7 @@ import { IntegrationCredentialCrypto } from '../integration-connections/integrat
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { approvalClassFor } from './agent-tool.types.js';
 
+import type { AccessAction, AccessResource } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 import type { AgentExecutionRepository } from './agent-execution.types.js';
 import type { AgentToolRegistry } from './agent-tool.registry.js';
@@ -45,6 +46,16 @@ export class AgentToolService {
 
   listRegistry() { return this.registry.list(); }
   requiredPermission(toolName: string): string { return this.registry.get(toolName).requiredPermission; }
+
+  /** F1-FIX14: recurso/ação do perfil que a ferramenta toca; sem declaração, `settings.edit` (falha fechada). */
+  accessTargetFor(toolName: string): { resource: AccessResource; action: AccessAction } {
+    return this.registry.get(toolName).accessTarget ?? { resource: 'settings', action: 'edit' };
+  }
+
+  /** F1-FIX14: ferramenta da operação (para decidir aprovar/cancelar/retomar pelo recurso dela). */
+  async operationToolName(scope: AgentToolScope, operationId: string): Promise<string> {
+    return (await this.requiredOperation(scope, operationId)).toolName;
+  }
   async limits(scope: AgentToolScope, agentId: string) { return this.repository.getLimits(scope, agentId); }
 
   async listForAgent(scope: AgentToolScope, agentId: string) {

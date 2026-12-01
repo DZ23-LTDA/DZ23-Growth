@@ -1,3 +1,4 @@
+import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
 import { PosError } from '../../pos/index.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
@@ -9,7 +10,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 export async function handleListInventoryMovements(request: FastifyRequest, app: FastifyInstance) {
   const query = inventoryCompanyQuerySchema.parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:read');
+  // F1-FIX13: o perfil de acesso decide antes do módulo e do banco (sem `inventory.view`: 403).
+  await requireAccess(request, { resource: 'inventory', action: 'view' });
   await app.workspaceModuleAccess.assertEnabled(scope, 'inventory');
+  // Movimento não tem dono: com "só os seus" no estoque, nenhum (falha fechada, como no PDV).
+  if (!(await canViewAllOf(request, 'inventory'))) return successResponse([], request.id);
   const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read');
   return successResponse(await app.inventoryStock.listMovements({
     ...scope,
@@ -22,6 +27,8 @@ export async function handleCreateInventoryMovement(request: FastifyRequest, app
   const actor = requireAuthentication(request);
   const query = inventoryCompanyQuerySchema.pick({ companyId: true, businessUnitId: true }).parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:write');
+  // F1-FIX13: sem `inventory.create`, 403 antes de validar o corpo ou tocar o saldo.
+  await requireAccess(request, { resource: 'inventory', action: 'create' });
   const body = inventoryMovementBodySchema.parse(request.body);
   const requestedBusinessUnitId = body.businessUnitId ?? query.businessUnitId;
   if (body.businessUnitId && query.businessUnitId && body.businessUnitId !== query.businessUnitId) {

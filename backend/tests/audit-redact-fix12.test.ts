@@ -36,7 +36,9 @@ describe('F1-FIX12: identificadores não são telefone', () => {
     ['orderNumber', 'PED12345678901'],
     ['numeroNota', '2026000123'],
     ['hash', 'ab1234567890'],
-    ['externalRef', '11987654321'],
+    // F1-FIX15 item 2: `externalRef: '11987654321'` saiu daqui. É um celular plausível e agora é
+    // mascarado também em campo de identificador (audit-redact-fix15.test.ts).
+    ['externalRef', 'PED12345678901'],
   ])('campo de identificador %s guarda o valor como está', (key, value) => {
     expect(redactAuditValue({ [key]: value })).toEqual({ [key]: value });
     expect(computeAuditChanges({ [key]: null }, { [key]: value })).toEqual({ [key]: [null, value] });

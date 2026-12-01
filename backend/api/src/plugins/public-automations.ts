@@ -1,3 +1,4 @@
+import { accessFirst } from '../access-control/require-access.js';
 import {
   AutomationScheduler,
   AutomationService,
@@ -47,15 +48,21 @@ export async function registerPublicAutomationRoutes(
 
   const writeOptions = { config: rateLimitConfig(config) };
 
-  app.get('/api/automation/templates', { schema: automationRoute('Lista modelos de automação nativos') }, async (request) => handleListAutomationTemplates(request, app));
-  app.post('/api/automation/templates/:templateKey/install', { ...writeOptions, schema: { ...automationRoute('Instala um pacote de automação'), params: templateParams } }, async (request) => handleInstallAutomationTemplate(request, app));
-  app.get('/api/automation/rules', { schema: automationRoute('Lista automações instaladas') }, async (request) => handleListAutomationRules(request, app));
-  app.post('/api/automation/rules', { ...writeOptions, schema: automationRoute('Cria uma regra de automação') }, async (request) => handleCreateAutomationRule(request, app));
-  app.patch('/api/automation/rules/:id', { ...writeOptions, schema: { ...automationRoute('Atualiza uma regra de automação'), params: idParams } }, async (request) => handleUpdateAutomationRule(request, app));
-  app.delete('/api/automation/rules/:id', { ...writeOptions, schema: { ...automationRoute('Desinstala uma regra de automação'), params: idParams } }, async (request) => handleDeleteAutomationRule(request, app));
-  app.post('/api/automation/rules/:id/test', { ...writeOptions, schema: { ...automationRoute('Valida a configuração sem executar efeitos externos'), params: idParams } }, async (request) => handleTestAutomationRule(request, app));
-  app.get('/api/automation/runs', { schema: automationRoute('Lista execuções e diagnósticos') }, async (request) => handleListAutomationRuns(request, app));
-  app.post('/api/automation/events', { ...writeOptions, schema: { ...automationRoute('Processa evento interno de automação com idempotência'), body: eventBody } }, async (request) => handleExecuteAutomationEvent(request, app));
+  // F1-FIX14: automação é configuração da empresa. Ler exige `settings.view`; instalar, criar,
+  // alterar, desinstalar, testar e disparar evento exigem `settings.edit`. A decisão roda no
+  // `preValidation`, antes do esquema (corpo e parâmetros), do banco e das capacidades.
+  const read = { preValidation: accessFirst({ resource: 'settings', action: 'view' }) };
+  const write = { ...writeOptions, preValidation: accessFirst({ resource: 'settings', action: 'edit' }) };
+
+  app.get('/api/automation/templates', { ...read, schema: automationRoute('Lista modelos de automação nativos') }, async (request) => handleListAutomationTemplates(request, app));
+  app.post('/api/automation/templates/:templateKey/install', { ...write, schema: { ...automationRoute('Instala um pacote de automação'), params: templateParams } }, async (request) => handleInstallAutomationTemplate(request, app));
+  app.get('/api/automation/rules', { ...read, schema: automationRoute('Lista automações instaladas') }, async (request) => handleListAutomationRules(request, app));
+  app.post('/api/automation/rules', { ...write, schema: automationRoute('Cria uma regra de automação') }, async (request) => handleCreateAutomationRule(request, app));
+  app.patch('/api/automation/rules/:id', { ...write, schema: { ...automationRoute('Atualiza uma regra de automação'), params: idParams } }, async (request) => handleUpdateAutomationRule(request, app));
+  app.delete('/api/automation/rules/:id', { ...write, schema: { ...automationRoute('Desinstala uma regra de automação'), params: idParams } }, async (request) => handleDeleteAutomationRule(request, app));
+  app.post('/api/automation/rules/:id/test', { ...write, schema: { ...automationRoute('Valida a configuração sem executar efeitos externos'), params: idParams } }, async (request) => handleTestAutomationRule(request, app));
+  app.get('/api/automation/runs', { ...read, schema: automationRoute('Lista execuções e diagnósticos') }, async (request) => handleListAutomationRuns(request, app));
+  app.post('/api/automation/events', { ...write, schema: { ...automationRoute('Processa evento interno de automação com idempotência'), body: eventBody } }, async (request) => handleExecuteAutomationEvent(request, app));
 }
 
 const idParams = { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } } as const;

@@ -10,13 +10,13 @@ const issuer = 'dz23-auth-test';
 const audience = 'dz23-api-test';
 const now = Math.floor(Date.now() / 1000);
 
-async function token(payload: Partial<JwtClaimsPayload> = {}, subject = 'platform_owner-1'): Promise<string> {
+async function token(payload: Partial<JwtClaimsPayload> = {}, subject = 'manager-1'): Promise<string> {
   return new SignJWT({
     tenantId: 'tenant_1',
-    role: 'platform_owner',
-    allowedRoles: ['platform_owner'],
+    // F1-FIX14: gravar dados da empresa exige settings.edit; o gerente tem o perfil de administrador.
+    role: 'manager',
+    allowedRoles: ['manager'],
     allowedCompanyIds: [{ companyId: 'company-1', tenantId: 'tenant_1' }],
-    isPlatformActor: true,
     ...payload,
   })
     .setProtectedHeader({ alg: 'HS256' })

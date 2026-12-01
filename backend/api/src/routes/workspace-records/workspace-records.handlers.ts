@@ -13,7 +13,7 @@ import {
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
-import { AccessDeniedError, filterByAccess, requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
+import { AccessDeniedError, filterByAccess, requireAccess, requireAnyAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
 import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { recordAuditEvent } from '../../audit-trail/workspace-record-audit.js';
 import {
@@ -417,6 +417,9 @@ export async function handleBulkTaskMutation(
   app: FastifyInstance,
 ): Promise<SuccessResponse<{ operation: 'complete' | 'delete'; requested: number; affected: number }>> {
   const actor = requireAuthentication(request);
+  // F1-FIX14 (inventário): sem editar nem excluir tarefas, 403 antes do corpo, do módulo e do banco.
+  // A ação exata (concluir = edit, excluir = delete) e o dono de cada tarefa seguem conferidos abaixo.
+  await requireAnyAccess(request, [{ resource: 'tasks', action: 'edit' }, { resource: 'tasks', action: 'delete' }]);
   const query = workspaceRecordWriteQuerySchema.parse(request.query);
   const body = workspaceRecordBulkMutationSchema.parse(request.body);
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);

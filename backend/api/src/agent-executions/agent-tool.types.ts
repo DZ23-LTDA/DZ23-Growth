@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { AccessAction, AccessResource } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 
 export type AgentToolScope = { tenantId: string; companyId: string };
@@ -28,6 +29,12 @@ export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
   riskLevel?: AgentToolRiskLevel;
   impact?: string;
   requiredPermission: string;
+  /**
+   * F1-FIX14: recurso e ação do perfil de acesso que a ferramenta toca. Executar, aprovar, cancelar
+   * e retomar exigem esta ação; ver a operação exige `view` neste recurso. Sem declarar, vale
+   * `settings.edit` (só dono e administrador): falha fechada.
+   */
+  accessTarget?: { resource: AccessResource; action: AccessAction };
   explain(input: TInput): string;
   execute(context: AgentToolContext, input: TInput): Promise<TOutput>;
 };

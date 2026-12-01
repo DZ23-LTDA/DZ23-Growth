@@ -194,8 +194,10 @@ export const useInboxStore = create<State>()(
               set({ threads: [], activeId: null, loading: false, error: null, partialError: null, forbidden: true });
               return;
             }
+            // F1-FIX15 item 5: falha que não é 403 não é "sem permissão" (o 403 anterior não vale mais).
             set((state) => ({
               loading: false,
+              forbidden: false,
               error: state.threads.length > 0 ? state.error : "Não foi possível carregar conversas reais agora.",
               partialError: state.threads.length > 0 ? "Atualização temporariamente indisponível; exibindo os últimos dados confirmados." : null,
             }));

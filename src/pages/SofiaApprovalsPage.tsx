@@ -66,6 +66,8 @@ export function SofiaApprovalsPage() {
   const agentsQuery = useAgents();
   const { can } = useAccess();
   const canPrepare = can("sofia", "create");
+  // F1-FIX14: aprovar, cancelar e retomar exigem sofia.approve no servidor (e o recurso da ferramenta).
+  const canDecide = can("sofia", "approve");
   const activeAgents = useMemo(() => (agentsQuery.data ?? []).filter((agent) => agent.active), [agentsQuery.data]);
   const selectedAgent = activeAgents.find((agent) => agent.id === selectedAgentId) ?? activeAgents[0] ?? null;
 
@@ -160,7 +162,7 @@ export function SofiaApprovalsPage() {
         <EmptyState icon={ShieldCheck} title={filter === "pending" ? "Nenhuma aprovação pendente" : "Nenhuma operação neste filtro"} description="As ações solicitadas pela Sofia aparecerão aqui com contexto e trilha de auditoria." />
       ) : (
         <section className="grid gap-4 xl:grid-cols-2">
-          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} onAction={(action) => setDecision({ operation, action })} />)}
+          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} canDecide={canDecide} onAction={(action) => setDecision({ operation, action })} />)}
         </section>
       )}
       </ScreenBody>
@@ -185,7 +187,7 @@ function MetricCard({ title, value, hint }: { title: string; value: number; hint
   return <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">{title}</p><p className="mt-1 text-2xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></CardContent></Card>;
 }
 
-function OperationCard({ operation, busy, onAction }: { operation: AgentToolOperation; busy: boolean; onAction(action: OperationAction): void }) {
+function OperationCard({ operation, busy, canDecide, onAction }: { operation: AgentToolOperation; busy: boolean; canDecide: boolean; onAction(action: OperationAction): void }) {
   const Icon = statusIcon[operation.status];
   const expiresAt = operation.expiresAt ? new Date(operation.expiresAt) : null;
   const expiresSoon = expiresAt ? expiresAt.getTime() - Date.now() < 5 * 60_000 : false;
@@ -210,9 +212,9 @@ function OperationCard({ operation, busy, onAction }: { operation: AgentToolOper
           {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">Diagnóstico</dt><dd className="font-mono text-destructive">{operation.errorCode}</dd></div>}
         </dl>
         <div className="flex flex-wrap justify-end gap-2">
-          {operation.status === "pending_approval" && <Button disabled={busy} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}
-          {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button variant="outline" disabled={busy} onClick={() => onAction("cancel")}><Ban className="mr-2 h-4 w-4" />Cancelar</Button>}
-          {operation.status === "failed" && operation.approvalClass === "direct" && <Button variant="outline" disabled={busy} onClick={() => onAction("resume")}><RotateCcw className="mr-2 h-4 w-4" />Retomar</Button>}
+          {operation.status === "pending_approval" && <Button disabled={busy || !canDecide} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}
+          {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button variant="outline" disabled={busy || !canDecide} onClick={() => onAction("cancel")}><Ban className="mr-2 h-4 w-4" />Cancelar</Button>}
+          {operation.status === "failed" && operation.approvalClass === "direct" && <Button variant="outline" disabled={busy || !canDecide} onClick={() => onAction("resume")}><RotateCcw className="mr-2 h-4 w-4" />Retomar</Button>}
         </div>
       </CardContent>
     </Card>

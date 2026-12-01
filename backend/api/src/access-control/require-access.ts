@@ -1,3 +1,4 @@
+import { requireAuthentication } from '../security/index.js';
 import { decideAccess } from './access-policy.js';
 import { accessResourceFor } from './workspace-resource-map.js';
 
@@ -69,6 +70,29 @@ export async function requireAccess(request: FastifyRequest, target: AccessTarge
   const decision = decideAccess(request.actor?.id ?? '', access, target);
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
   return access;
+}
+
+/**
+ * F1-FIX14: hook de rota (`preValidation`) que decide pelo perfil ANTES da validação do esquema
+ * (corpo, parâmetros), do módulo, da licença e do banco. Sem sessão continua 401.
+ */
+export function accessFirst(target: AccessTarget) {
+  return async (request: FastifyRequest): Promise<void> => {
+    requireAuthentication(request);
+    await requireAccess(request, target);
+  };
+}
+
+/**
+ * F1-FIX14: pré-checagem quando a ação exata só se sabe depois (uso do arquivo, ferramenta da
+ * operação): nega com 403 se o perfil não tem NENHUMA das ações; a conferência exata vem depois.
+ */
+export async function requireAnyAccess(request: FastifyRequest, targets: readonly AccessTarget[]): Promise<EffectiveAccess> {
+  const access = await accessService(request).forRequest(request);
+  const actorId = request.actor?.id ?? '';
+  if (targets.some((target) => decideAccess(actorId, access, target).allowed)) return access;
+  const first = targets[0]!;
+  throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', first));
 }
 
 /** Catálogos do financeiro: ler com finance_payables, gravar exige settings.edit (mapa da C2). */

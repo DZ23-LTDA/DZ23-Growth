@@ -1,4 +1,4 @@
-import { canViewAllOf } from '../../access-control/require-access.js';
+import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
@@ -23,11 +23,16 @@ import type {
   PosFinalizeSaleInput,
 } from '../../pos/index.js';
 
+/*
+ * F1-FIX13: abrir/fechar/reabrir caixa, vender, cancelar, sangria/suprimento e o caixa atual
+ * decidem pelo perfil de acesso (`pos`) logo depois do RBAC, antes do corpo e do banco.
+ */
 export async function handleGetCurrentRegister(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashRegister | null>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   return successResponse(await app.pos.getCurrentRegister(scope), request.id);
 }
 
@@ -37,6 +42,7 @@ export async function handleOpenRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
   const body = openRegisterBodySchema.parse(request.body);
   const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
 
@@ -54,6 +60,7 @@ export async function handleCloseRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
   const { id } = posIdParamsSchema.parse(request.params);
   const body = closeRegisterBodySchema.parse(request.body);
 
@@ -71,6 +78,7 @@ export async function handleReopenRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
   const { id } = posIdParamsSchema.parse(request.params);
 
   return successResponse(await app.pos.reopenRegister(scope, {
@@ -96,6 +104,7 @@ export async function handleFinalizeSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
   const idempotencyKey = readIdempotencyKey(request);
   const body = finalizeSaleBodySchema.parse(request.body);
   const { businessUnitId: requestedBusinessUnitId, ...saleBody } = body;
@@ -135,6 +144,7 @@ export async function handleCancelSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
   const { id } = posIdParamsSchema.parse(request.params);
   const body = cancelSaleBodySchema.parse(request.body);
 
@@ -161,6 +171,7 @@ export async function handleCreateCashMovement(
 ): Promise<SuccessResponse<PosCashMovement>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
+  await requireAccess(request, { resource: 'pos', action: 'create' });
   const body = cashMovementBodySchema.parse(request.body);
   const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
 
@@ -179,6 +190,7 @@ export async function handleGetIntegrationOutboxStatus(
   app: FastifyInstance,
 ) {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   return successResponse(await app.pos.getIntegrationOutboxStatus(scope), request.id);
 }
 

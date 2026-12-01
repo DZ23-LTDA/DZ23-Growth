@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createSofiaChannelAdapter } from '../../ai/sofia/channels/sofia-channel.adapters.js';
 import { requireValidLicense } from '../../billing/index.js';
 import { successResponse } from '../../core/responses.js';
+import { requireAccess } from '../../access-control/require-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { sendWhatsAppTestMessageSchema } from './whatsapp.schemas.js';
 import { resolvePreferredWhatsAppProvider } from './whatsapp-channel-preference.handlers.js';
@@ -44,7 +45,6 @@ export async function handleSendWhatsAppTestMessage(
   request: FastifyRequest,
   app: FastifyInstance,
 ): Promise<SuccessResponse<WhatsAppTestMessageResult>> {
-  const body = sendWhatsAppTestMessageSchema.parse(request.body);
   requireAuthentication(request);
   const scope = resolveWhatsAppRouteScope(request);
 
@@ -53,6 +53,14 @@ export async function handleSendWhatsAppTestMessage(
     companyId: scope.companyId,
     scope: 'company',
   });
+  // F1-FIX13: enviar mensagem pelo WhatsApp da empresa é mandar mensagem de atendimento
+  // (`inbox.create`), decidido antes do corpo e do provedor.
+  // Decisão (F1-FIX15 item 6, confirmada): a mensagem de teste é um ENVIO pelo canal já conectado,
+  // o mesmo que quem atende faz numa conversa; por isso `inbox.create`, e não `settings.edit`.
+  // Escolher o canal de saída (PUT /api/whatsapp/channel-preference) é configuração da empresa e
+  // fica em `settings.edit`; conectar/desconectar a instância exige dono/administrador (papel).
+  await requireAccess(request, { resource: 'inbox', action: 'create' });
+  const body = sendWhatsAppTestMessageSchema.parse(request.body);
 
   return successResponse(await sendWhatsAppForScope(app, {
     ...scope,

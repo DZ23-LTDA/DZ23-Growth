@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { DocumentService, DrizzleDocumentRepository, InMemoryDocumentRepository } from '../documents/index.js';
 import { planStorageQuota } from '../billing/index.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
@@ -36,15 +37,19 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.decorate('documents', service);
   const mutation = { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 30), timeWindow: config.get('RATE_LIMIT_WINDOW') } };
 
+  // F1-FIX13: cada rota de documento decide pelo perfil (`documents`) logo depois do RBAC, antes do
+  // corpo, da cota e do armazenamento. O acesso público por link (share-access) segue sem sessão.
   app.get('/api/storage/documents', async (request) => {
     requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:read');
+    await requireAccess(request, { resource: 'documents', action: 'view' });
     return successResponse((await service.listDocuments(scope)).map(documentView), request.id);
   });
 
   app.post('/api/documents/uploads', { config: mutation }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'storage:upload');
+    await requireAccess(request, { resource: 'documents', action: 'create' });
     const body = uploadSchema.parse(request.body);
     const idempotencyKey = readIdempotencyKey(request);
     return successResponse(await service.requestUpload({ ...scope, ...body, idempotencyKey, actorId: actor.id, requestId: request.id }), request.id);
@@ -53,6 +58,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.post('/api/documents/uploads/:uploadSessionId/complete', { config: mutation }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'storage:upload');
+    await requireAccess(request, { resource: 'documents', action: 'create' });
     const { uploadSessionId } = uploadParamsSchema.parse(request.params);
     return successResponse(documentView(await service.completeUpload({ ...scope, uploadSessionId, actorId: actor.id, requestId: request.id })), request.id);
   });
@@ -63,6 +69,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'storage:upload');
+    await requireAccess(request, { resource: 'documents', action: 'create' });
     const { uploadSessionId } = uploadParamsSchema.parse(request.params);
     const { contentBase64 } = uploadContentSchema.parse(request.body);
     const body = Buffer.from(contentBase64, 'base64');
@@ -78,6 +85,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.post('/api/documents/:documentId/download-url', { config: mutation }, async (request) => {
     requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:read');
+    await requireAccess(request, { resource: 'documents', action: 'view' });
     const { documentId } = documentParamsSchema.parse(request.params);
     const body = downloadSchema.parse(request.body ?? {});
     const result = await service.downloadUrl({ ...scope, documentId, ...(body.ttlSeconds ? { ttlSeconds: body.ttlSeconds } : {}) });
@@ -87,6 +95,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.delete('/api/documents/:documentId/file', { config: mutation }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
+    await requireAccess(request, { resource: 'documents', action: 'delete' });
     const { documentId } = documentParamsSchema.parse(request.params);
     return successResponse(documentView(await service.deleteDocument({ ...scope, documentId, actorId: actor.id, requestId: request.id })), request.id);
   });
@@ -94,6 +103,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.post('/api/documents/:documentId/share', { config: mutation }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
+    await requireAccess(request, { resource: 'documents', action: 'edit' });
     const { documentId } = documentParamsSchema.parse(request.params);
     const body = shareSchema.parse(request.body);
     return successResponse(await service.createShare({ ...scope, documentId, ...body, actorId: actor.id, requestId: request.id }), request.id);
@@ -102,6 +112,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   app.delete('/api/documents/shares/:shareId', { config: mutation }, async (request) => {
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
+    await requireAccess(request, { resource: 'documents', action: 'edit' });
     const { shareId } = shareParamsSchema.parse(request.params);
     return successResponse(await service.revokeShare({ ...scope, shareId, actorId: actor.id, requestId: request.id }), request.id);
   });

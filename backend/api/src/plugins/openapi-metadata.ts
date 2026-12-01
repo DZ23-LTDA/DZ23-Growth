@@ -1,3 +1,5 @@
+import { documentedErrorResponses } from './openapi-access-responses.js';
+
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
 const TAG_ALIASES: Readonly<Record<string, string>> = {
@@ -45,11 +47,28 @@ export function enrichOpenApiRouteSchema(
     .map((item) => item.toUpperCase())
     .filter((item) => HTTP_METHODS.has(item));
 
+  // F1-FIX13: erros conhecidos da rota (403 do perfil de acesso, 409 do perfil pronto ausente).
+  const declared = normalizedMethods.reduce<Record<number, unknown>>((all, item) => ({ ...all, ...documentedErrorResponses(item, url) }), {});
+  const existing = isRecord(source.response) ? source.response : {};
   return {
     ...source,
     tags: hasNonEmptyStrings(source.tags) ? source.tags : [inferTag(url)],
     summary: nonEmptyString(source.summary) ?? `${summaryVerb(normalizedMethods)} ${displayPath(url)}`,
+    ...(Object.keys(declared).length > 0 ? { response: mergeDeclaredResponses(declared, existing) } : {}),
   };
+}
+
+/**
+ * F1-FIX14: a resposta já escrita na rota vale, MENOS quando é genérica (sem descrição), como o
+ * `403: { type: 'object' }` das automações: aí vale a declarada (403 ACCESS_ACTION_DENIED).
+ */
+function mergeDeclaredResponses(declared: Record<number, unknown>, existing: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...declared, ...existing };
+  for (const [status, response] of Object.entries(declared)) {
+    const current = existing[status];
+    if (!isRecord(current) || !nonEmptyString(current.description)) merged[status] = response;
+  }
+  return merged;
 }
 
 export function enrichOpenApiDocument(document: OpenApiDocument): OpenApiDocument {
@@ -59,7 +78,13 @@ export function enrichOpenApiDocument(document: OpenApiDocument): OpenApiDocumen
     for (const method of OPENAPI_OPERATION_METHODS) {
       const operation = pathItemValue[method];
       if (!isRecord(operation)) continue;
-      const responses = isRecord(operation.responses) ? operation.responses : {};
+      let responses = isRecord(operation.responses) ? operation.responses : {};
+      // F1-FIX13: rota sem resposta própria que só declara erros (403/409) mantém o "200 Default
+      // Response" que o swagger põe quando a rota não declara nada.
+      if (!Object.keys(responses).some((status) => /^2\d\d$/u.test(status))) {
+        responses = { 200: { description: 'Default Response' }, ...responses };
+        operation.responses = responses;
+      }
       if (!('default' in responses)) {
         operation.responses = { ...responses, default: normalizedErrorResponse };
       }

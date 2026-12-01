@@ -19,10 +19,31 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     expect(accessDecision("vendedor", "/api/modules/m1")).toEqual({ kind: "deny" });
   });
 
-  it("não nega o que o servidor permite: inbox, movimentos de estoque, caixa atual, empresas e usuários", () => {
-    for (const path of ["/api/inbox/conversations", "/api/inventory/movements", "/api/pos/register/current", "/api/companies", "/api/users", "/api/companies/c1/settings", "/api/whatsapp/status"]) {
+  it("não nega o que o servidor permite: empresas, usuários e o estado do WhatsApp", () => {
+    for (const path of ["/api/companies", "/api/users", "/api/companies/c1/settings", "/api/whatsapp/status", "/api/whatsapp/channel-preference"]) {
       expect(accessDecision("contador", path), path).toBeNull();
     }
+  });
+
+  // F1-FIX13: o servidor passou a negar atendimento, movimentos de estoque, caixa do PDV, documentos
+  // e notas fiscais para quem não tem `view` no recurso; a simulação nega igual.
+  it("nega atendimento, estoque, caixa, documentos e notas como o servidor (F1-FIX13)", () => {
+    for (const path of ["/api/inbox/conversations", "/api/inbox/quality", "/api/inbox/queues", "/api/inbox/queues/q1/holidays", "/api/inventory/movements", "/api/pos/register/current", "/api/pos/integration-outbox/status", "/api/storage/documents"]) {
+      expect(accessDecision("contador", path), path).toEqual({ kind: "deny" });
+    }
+    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/readiness", "/api/fiscal/documents", "/api/fiscal/documents/d1"]) {
+      expect(accessDecision("vendedor", path), path).toEqual({ kind: "deny" });
+    }
+    expect(accessDecision("financeiro", "/api/inbox/conversations")).toEqual({ kind: "deny" });
+  });
+
+  it("deixa passar quem tem `view` no recurso (F1-FIX13)", () => {
+    expect(accessDecision("vendedor", "/api/inbox/conversations")).toBeNull();
+    expect(accessDecision("vendedor", "/api/inbox/queues")).toBeNull();
+    expect(accessDecision("contador", "/api/fiscal/documents")).toBeNull();
+    expect(accessDecision("financeiro", "/api/storage/documents")).toBeNull();
+    expect(accessDecision("financeiro", "/api/fiscal/readiness")).toBeNull();
+    expect(accessDecision("dono", "/api/inventory/movements")).toBeNull();
   });
 
   it("onde o servidor esvazia a lista, a simulação devolve vazio (não 403)", () => {
@@ -35,5 +56,29 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     expect(accessDecision("vendedor", "/api/access/profiles")).toEqual({ kind: "deny" });
     expect(accessDecision("dono", "/api/finance/abc")).toBeNull();
     expect(accessDecision("dono", "/api/access/profiles")).toBeNull();
+  });
+
+  // F1-FIX14: o servidor passou a negar automações sem `settings.view`, a leitura dos agentes e das
+  // ferramentas da Sofia sem `sofia.view` e a agenda do Google sem `calendar.view`; a simulação nega
+  // igual. A inteligência operacional não nega (filtra item a item): passa para a simulação base.
+  it("nega automações, agentes e agenda do Google como o servidor (F1-FIX14)", () => {
+    for (const persona of ["vendedor", "financeiro", "contador"] as const) {
+      for (const path of ["/api/automation/rules", "/api/automation/templates", "/api/automation/runs"]) {
+        expect(accessDecision(persona, path), `${persona} ${path}`).toEqual({ kind: "deny" });
+      }
+      for (const path of ["/api/agent-tools/registry", "/api/agents/a1/tools", "/api/agent-tool-operations", "/api/agent-tool-limits"]) {
+        expect(accessDecision(persona, path), `${persona} ${path}`).toEqual({ kind: "deny" });
+      }
+    }
+    expect(accessDecision("contador", "/api/integrations/google/calendar/events")).toEqual({ kind: "deny" });
+    expect(accessDecision("vendedor", "/api/integrations/google/calendar/events")).toBeNull();
+  });
+
+  it("deixa passar quem tem a ação e não nega o que o servidor filtra (F1-FIX14)", () => {
+    expect(accessDecision("dono", "/api/automation/rules")).toBeNull();
+    for (const path of ["/api/operational-intelligence/timeline", "/api/operational-intelligence/next-best-actions"]) {
+      expect(accessDecision("vendedor", path), path).toBeNull();
+      expect(accessDecision("contador", path), path).toBeNull();
+    }
   });
 });

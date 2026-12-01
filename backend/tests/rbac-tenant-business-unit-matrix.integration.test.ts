@@ -86,7 +86,9 @@ describeWithDatabase('minimum RBAC, tenant and Business Unit HTTP matrix', () =>
     // aqui; a matriz dos perfis prontos é testada em workspace-records-access*.test.ts.
     vi.spyOn(context.app.access.repository, 'findMemberProfile').mockResolvedValue({
       id: 'perfil-matriz-rbac', name: 'Matriz RBAC', presetKey: null, isSystem: false,
-      grants: (['tasks', 'calendar', 'inventory'] as const).map((resource) => ({ resource, actions: ['view', 'create', 'edit', 'delete'], ownOnly: false })),
+      // F1-FIX13: o atendimento (`/api/inbox/channels/health`) também decide pelo perfil; fica aberto aqui.
+      // F1-FIX14: o catálogo de ferramentas dos agentes (`/api/agent-tools/registry`) exige sofia.view.
+      grants: (['tasks', 'calendar', 'inventory', 'inbox', 'sofia'] as const).map((resource) => ({ resource, actions: ['view', 'create', 'edit', 'delete'], ownOnly: false })),
       scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
     });
 

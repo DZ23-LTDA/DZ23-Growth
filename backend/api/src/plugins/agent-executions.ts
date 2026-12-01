@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { decideAccess } from '../access-control/access-policy.js';
+import { requireAccess } from '../access-control/require-access.js';
+
 import {
   AgentExecutionRepositoryFactory,
   AgentExecutionService,
@@ -13,6 +16,7 @@ import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
+import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { AgentExecutionResult } from '../agent-executions/index.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { DatabaseService } from '../database/index.js';
@@ -56,15 +60,23 @@ export async function registerAgentExecutionsPlugin(
   app.post('/api/agents/:agentId/test', {
     config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
   }, async (request) => handleAgentTest(request, app));
-  app.get('/api/agent-tools/registry', async (request) => { const actor = requireAuthentication(request); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse({ actorId: actor.id, tools: app.agentTools.listRegistry() }, request.id); });
-  app.get('/api/agents/:agentId/tools', async (request) => { requireAuthentication(request); const { agentId } = paramsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.listForAgent(scope, agentId), request.id); });
-  app.put('/api/agents/:agentId/tools/:toolName', async (request) => { const actor = requireAuthentication(request); const { agentId, toolName } = toolParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const { enabled } = grantSchema.parse(request.body); await app.agentTools.setGrant({ ...scope, agentId, toolName, enabled, actorId: actor.id, requestId: request.id }); return successResponse({ enabled }, request.id); });
-  app.post('/api/agents/:agentId/tools/:toolName/execute', async (request) => { const actor = requireAuthentication(request); const { agentId, toolName } = toolParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, app.agentTools.requiredPermission(toolName) as never, { ...scope, scope: 'company' }); const body = toolRequestSchema.parse(request.body); return successResponse(await app.agentTools.request({ ...scope, agentId, toolName, payload: body.payload, idempotencyKey: body.idempotencyKey, actorId: actor.id, requestId: request.id }), request.id); });
-  app.get('/api/agent-tool-operations', async (request) => { requireAuthentication(request); const { companyId, status } = operationQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.list(scope, status), request.id); });
-  for (const action of ['approve', 'cancel', 'resume'] as const) app.post(`/api/agent-tool-operations/:operationId/${action}`, async (request) => { const actor = requireAuthentication(request); const { operationId } = operationParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools[action](scope, operationId, actor.id, request.id), request.id); });
-  app.get('/api/agent-tool-limits', async (request) => { requireAuthentication(request); const { companyId, agentId } = limitsQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.limits(scope, agentId), request.id); });
-  app.put('/api/agent-tool-limits', async (request) => { const actor = requireAuthentication(request); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const body = limitsSchema.parse(request.body); await app.agentTools.setLimits({ ...scope, executionsPerHour: body.executionsPerHour, costUnitsPerHour: body.costUnitsPerHour, concurrentTools: body.concurrentTools, ...(body.agentId ? { agentId: body.agentId } : {}), actorId: actor.id, requestId: request.id }); return successResponse({ updated: true }, request.id); });
-  app.put('/api/agent-tool-kill-switch', async (request) => { const actor = requireAuthentication(request); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const body = killSwitchSchema.parse(request.body); await app.agentTools.setKillSwitch({ ...scope, ...body, actorId: actor.id, requestId: request.id }); return successResponse({ disabled: body.disabled }, request.id); });
+  // F1-FIX14: o perfil decide ANTES de ler parâmetros, corpo e banco.
+  //   - ler o catálogo, as ferramentas do agente, as operações e os limites: `sofia.view`;
+  //   - configurar o agente (ligar ferramenta, limites, desligar tudo): `settings.edit`;
+  //   - executar: `sofia.create` E a ação do recurso que a ferramenta toca;
+  //   - aprovar, cancelar e retomar: `sofia.approve` E a ação do recurso da ferramenta;
+  //   - cada operação listada só aparece com `view` no recurso da ferramenta dela.
+  const sofiaView = { resource: 'sofia', action: 'view' } as const;
+  const settingsEdit = { resource: 'settings', action: 'edit' } as const;
+  app.get('/api/agent-tools/registry', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, sofiaView); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse({ actorId: actor.id, tools: app.agentTools.listRegistry() }, request.id); });
+  app.get('/api/agents/:agentId/tools', async (request) => { requireAuthentication(request); await requireAccess(request, sofiaView); const { agentId } = paramsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.listForAgent(scope, agentId), request.id); });
+  app.put('/api/agents/:agentId/tools/:toolName', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, settingsEdit); const { agentId, toolName } = toolParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const { enabled } = grantSchema.parse(request.body); await app.agentTools.setGrant({ ...scope, agentId, toolName, enabled, actorId: actor.id, requestId: request.id }); return successResponse({ enabled }, request.id); });
+  app.post('/api/agents/:agentId/tools/:toolName/execute', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, { resource: 'sofia', action: 'create' }); const { agentId, toolName } = toolParamsSchema.parse(request.params); await requireAccess(request, app.agentTools.accessTargetFor(toolName)); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, app.agentTools.requiredPermission(toolName) as never, { ...scope, scope: 'company' }); const body = toolRequestSchema.parse(request.body); return successResponse(await app.agentTools.request({ ...scope, agentId, toolName, payload: body.payload, idempotencyKey: body.idempotencyKey, actorId: actor.id, requestId: request.id }), request.id); });
+  app.get('/api/agent-tool-operations', async (request) => { const actor = requireAuthentication(request); const access = await requireAccess(request, sofiaView); const { companyId, status } = operationQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const operations = await app.agentTools.list(scope, status); return successResponse(operations.filter((operation) => toolVisible(app, actor.id, access, operation.toolName)), request.id); });
+  for (const action of ['approve', 'cancel', 'resume'] as const) app.post(`/api/agent-tool-operations/:operationId/${action}`, async (request) => { const actor = requireAuthentication(request); await requireAccess(request, { resource: 'sofia', action: 'approve' }); const { operationId } = operationParamsSchema.parse(request.params); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); await requireAccess(request, app.agentTools.accessTargetFor(await app.agentTools.operationToolName(scope, operationId))); return successResponse(await app.agentTools[action](scope, operationId, actor.id, request.id), request.id); });
+  app.get('/api/agent-tool-limits', async (request) => { requireAuthentication(request); await requireAccess(request, sofiaView); const { companyId, agentId } = limitsQuerySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); return successResponse(await app.agentTools.limits(scope, agentId), request.id); });
+  app.put('/api/agent-tool-limits', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, settingsEdit); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const body = limitsSchema.parse(request.body); await app.agentTools.setLimits({ ...scope, executionsPerHour: body.executionsPerHour, costUnitsPerHour: body.costUnitsPerHour, concurrentTools: body.concurrentTools, ...(body.agentId ? { agentId: body.agentId } : {}), actorId: actor.id, requestId: request.id }); return successResponse({ updated: true }, request.id); });
+  app.put('/api/agent-tool-kill-switch', async (request) => { const actor = requireAuthentication(request); await requireAccess(request, settingsEdit); const { companyId } = querySchema.parse(request.query); const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId); requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' }); const body = killSwitchSchema.parse(request.body); await app.agentTools.setKillSwitch({ ...scope, ...body, actorId: actor.id, requestId: request.id }); return successResponse({ disabled: body.disabled }, request.id); });
 }
 
 async function handleAgentTest(
@@ -72,6 +84,8 @@ async function handleAgentTest(
   app: FastifyInstance,
 ): Promise<SuccessResponse<AgentExecutionResult>> {
   const actor = requireAuthentication(request);
+  // F1-FIX14: testar o agente é mexer na configuração dele (sofia.edit), antes do corpo.
+  await requireAccess(request, { resource: 'sofia', action: 'edit' });
   const { agentId } = paramsSchema.parse(request.params);
   const { companyId } = querySchema.parse(request.query);
   const { message } = bodySchema.parse(request.body);
@@ -85,4 +99,14 @@ async function handleAgentTest(
     agentId,
     message,
   }), request.id);
+}
+
+/** F1-FIX14: a operação só aparece para quem vê o recurso que a ferramenta dela toca (ferramenta desconhecida: some). */
+function toolVisible(app: FastifyInstance, actorId: string, access: EffectiveAccess, toolName: string): boolean {
+  try {
+    const target = app.agentTools.accessTargetFor(toolName);
+    return decideAccess(actorId, access, { resource: target.resource, action: 'view' }).allowed;
+  } catch {
+    return false;
+  }
 }

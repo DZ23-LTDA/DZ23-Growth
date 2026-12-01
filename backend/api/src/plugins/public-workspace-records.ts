@@ -1,3 +1,4 @@
+import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
@@ -214,6 +215,10 @@ const knowledgeArticleQuerySchema = z.object({ companyId: z.string().min(1).opti
 
 async function handleTrainKnowledgeArticle(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request);
+  // F1-FIX14: treinar a Sofia com um artigo é editar a base de conhecimento (`sofia.edit`, o recurso
+  // da base no mapa da C2): decidido antes do módulo, do registro e da memória; depois, de novo com
+  // o artigo (dono do registro).
+  await requireWorkspaceActionFirst(request, 'knowledge', 'edit');
   const { id } = knowledgeArticleParamsSchema.parse(request.params);
   const { companyId } = knowledgeArticleQuerySchema.parse(request.query);
   const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
@@ -225,6 +230,7 @@ async function handleTrainKnowledgeArticle(request: FastifyRequest, app: Fastify
   if (!article) {
     throw knowledgeTrainingError(404, 'KNOWLEDGE_ARTICLE_NOT_FOUND', 'Artigo da base de conhecimento não encontrado.');
   }
+  await requireWorkspaceAccess(request, 'knowledge', 'edit', article);
 
   const title = requiredKnowledgeText(article.title, 'título', 240);
   const content = requiredKnowledgeText(article.content, 'conteúdo', 100_000);
@@ -396,6 +402,8 @@ async function handleGetCompany(request: FastifyRequest, app: FastifyInstance) {
 
 async function handleUpdateCompany(request: FastifyRequest, app: FastifyInstance) {
   requireAuthentication(request);
+  // F1-FIX14: mudar o cadastro da empresa é configuração (`settings.edit`), antes do corpo.
+  await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId = '' } = request.params as { id?: string };
   const tenantContext = createTenantContextFromRequest(request);
   const patch = companyProfilePatchSchema.parse(request.body);
@@ -469,6 +477,8 @@ async function handleGetCompanySettings(request: FastifyRequest, app: FastifyIns
 
 async function handleUpdateCompanySettings(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request);
+  // F1-FIX14: configurações da empresa (regime, filial…) exigem `settings.edit`, antes do corpo.
+  await requireAccess(request, { resource: 'settings', action: 'edit' });
   const { id: companyId } = companySettingsParamsSchema.parse(request.params);
   const tenantContext = createTenantContextFromRequest(request);
   const patch = normalizeCompanySettingsPatch(request.body);

@@ -8,7 +8,12 @@ import { sofiaConversationLog } from '../api/src/ai/sofia/orchestrator/sofia-orc
 import { documentAuditEvents } from '../api/src/documents/document.schema.js';
 import { workspaceRecords } from '../api/src/workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from '../api/src/operational-intelligence/operational-intelligence.schema.js';
-import { OperationalIntelligenceService } from '../api/src/operational-intelligence/operational-intelligence.service.js';
+import { OperationalIntelligenceService, operationalVisibilityFor } from '../api/src/operational-intelligence/operational-intelligence.service.js';
+
+import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+
+// F1-FIX14: estes testes são do dono (vê tudo); o filtro por perfil está em operational-intelligence-access-fix14.test.ts.
+const owner = operationalVisibilityFor('dono', { profileId: 'p', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } as EffectiveAccess);
 
 type CapturedCondition = { table: unknown; condition: unknown };
 
@@ -40,8 +45,8 @@ describe('OperationalIntelligenceService', () => {
     const captured: CapturedCondition[] = [];
     const service = new OperationalIntelligenceService(databaseWith({}, captured) as never);
 
-    await service.timeline({ tenantId: 'tenant-a', companyId: 'company-a' });
-    await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' });
+    await service.timeline({ tenantId: 'tenant-a', companyId: 'company-a' }, 100, {}, owner);
+    await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' }, owner);
 
     const dialect = new PgDialect();
     const timelineQueries = captured.slice(0, 4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
@@ -67,7 +72,7 @@ describe('OperationalIntelligenceService', () => {
       operations: [{ id: 'operation-1', toolName: 'send_message', status: 'completed', requestedBy: 'user-1', createdAt: new Date('2026-07-27T11:00:00Z') }],
     }) as never);
 
-    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' });
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, {}, owner);
     expect(result).toHaveLength(2);
     expect(result[0]).toMatchObject({ source: 'sofia', action: 'completed' });
     expect(result[1]).toMatchObject({ source: 'workspace', title: 'Maria', status: 'active' });
@@ -85,7 +90,7 @@ describe('OperationalIntelligenceService', () => {
       operations: [{ id: 'approval-1', status: 'pending_approval' }],
     }) as never);
 
-    const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' });
+    const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' }, owner);
     expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up', 'inventory']);
     expect(result.find((item) => item.kind === 'approval')).toMatchObject({ requiresApproval: true, count: 1 });
     expect(result.find((item) => item.kind === 'task')).toMatchObject({ count: 1 });
@@ -97,7 +102,7 @@ describe('OperationalIntelligenceService', () => {
       documents: [{ id: 'document-event-1', targetType: 'document', targetId: '7c123da0-8552-4f2e-97fb-d7ed0d37c455', action: 'document.created', actorId: 'user-1', occurredAt: new Date('2026-07-27T12:00:00Z') }],
     }) as never);
 
-    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' });
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, {}, owner);
 
     expect(result).toEqual([
       expect.objectContaining({ id: 'document:document-event-1', resource: 'documents', action: 'document.created', title: 'Documento criado' }),
@@ -110,7 +115,7 @@ describe('OperationalIntelligenceService', () => {
       conversations: [{ id: 'conversation-in', contactWaId: '5511999999999', direction: 'inbound', messageType: 'text', provider: 'evolution', status: 'recorded', createdAt: new Date('2026-07-27T14:00:00Z') }],
     }) as never);
 
-    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'documents' });
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'documents' }, owner);
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ resource: 'documents', id: 'document:document-event-1' });
   });
@@ -123,7 +128,7 @@ describe('OperationalIntelligenceService', () => {
       ],
     }) as never);
 
-    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'conversations', recordId: '5511999999999' });
+    const result = await service.timeline({ tenantId: 'tenant-1', companyId: 'company-1' }, 100, { resource: 'conversations', recordId: '5511999999999' }, owner);
 
     expect(result).toEqual([
       expect.objectContaining({ id: 'conversation:conversation-out', resource: 'conversations', recordId: '5511999999999', action: 'message.sent', title: 'WhatsApp oficial · texto enviado', status: 'sent' }),

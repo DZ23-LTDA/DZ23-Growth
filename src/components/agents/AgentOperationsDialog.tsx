@@ -12,6 +12,7 @@ import { agentExecutionService, type AgentToolDefinition, type AgentToolLimitSet
 import { pipelineService } from "@/services/pipeline.service";
 import { automationRulesService, type AutomationRule } from "@/services/automation-rules.service";
 import { useTenant } from "@/hooks/useTenant";
+import { useAccess } from "@/features/access/useAccess";
 import type { Agent } from "@/types/entities";
 import type { PipelineDeal } from "@/types/domain";
 
@@ -20,6 +21,13 @@ import { createAgentToolIdempotencyKey } from "./agent-idempotency";
 type Props = { agent: Agent | null; onClose(): void };
 
 export function AgentOperationsDialog({ agent, onClose }: Props) {
+  // F1-FIX14: o servidor decide pelo perfil; a tela só oferece o que o perfil pode fazer.
+  // Configurar ferramentas, limites e desligar tudo = settings.edit; decidir (aprovar, cancelar,
+  // retomar) = sofia.approve; pedir execução = sofia.create (e o recurso da ferramenta, no servidor).
+  const { can } = useAccess();
+  const canConfigure = can("settings", "edit");
+  const canDecide = can("sofia", "approve");
+  const canExecute = can("sofia", "create");
   const { tenant } = useTenant();
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [operations, setOperations] = useState<AgentToolOperation[]>([]);
@@ -114,7 +122,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
           {tools.map((tool) => (
             <div key={tool.name} className="flex items-center justify-between gap-3 border-b py-2 last:border-0">
               <div><p className="text-sm font-medium">{tool.title}</p><p className="text-xs text-muted-foreground">{tool.description} · {tool.externalEffect || !tool.reversible ? "aprovação obrigatória" : "execução interna direta"}</p></div>
-              <Button size="sm" variant={tool.enabled ? "destructive" : "outline"} disabled={busy} onClick={() => agent && void act(() => agentExecutionService.setTool(agent.id, tool.name, !tool.enabled), tool.enabled ? "Ferramenta desabilitada." : "Ferramenta habilitada para este agente.")}>{tool.enabled ? "Desabilitar" : "Habilitar"}</Button>
+              <Button size="sm" variant={tool.enabled ? "destructive" : "outline"} disabled={busy || !canConfigure} onClick={() => agent && void act(() => agentExecutionService.setTool(agent.id, tool.name, !tool.enabled), tool.enabled ? "Ferramenta desabilitada." : "Ferramenta habilitada para este agente.")}>{tool.enabled ? "Desabilitar" : "Habilitar"}</Button>
             </div>
           ))}
         </section>
@@ -129,7 +137,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
                 <div><Label htmlFor={`${scope}-cost`}>Custo/hora</Label><Input id={`${scope}-cost`} type="number" min={1} max={1000000} value={limits[scope].costUnitsPerHour} onChange={(event) => updateLimit(scope, "costUnitsPerHour", event.target.value)} /></div>
                 <div><Label htmlFor={`${scope}-concurrent`}>Simultâneas</Label><Input id={`${scope}-concurrent`} type="number" min={1} max={100} value={limits[scope].concurrentTools} onChange={(event) => updateLimit(scope, "concurrentTools", event.target.value)} /></div>
               </div>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void saveLimits(scope)}>Salvar limites de {scope === "tenant" ? "empresa" : "agente"}</Button>
+              <Button size="sm" variant="outline" disabled={busy || !canConfigure} onClick={() => void saveLimits(scope)}>Salvar limites de {scope === "tenant" ? "empresa" : "agente"}</Button>
             </div>
           ))}
         </section>
@@ -161,7 +169,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
             <div className="flex gap-2"><Button type="button" size="sm" variant={automationEnabled ? "default" : "outline"} onClick={() => setAutomationEnabled(true)}>Ativar</Button><Button type="button" size="sm" variant={!automationEnabled ? "destructive" : "outline"} onClick={() => setAutomationEnabled(false)}>Pausar</Button></div>
             <div><Label htmlFor="agent-automation-reason">Motivo</Label><Input id="agent-automation-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div>
           </>}
-          <Button disabled={busy || !selectedTool?.enabled || !requestReady} onClick={() => void execute()}>{selectedTool?.externalEffect || !selectedTool?.reversible ? "Solicitar aprovação" : "Executar ferramenta"}</Button>
+          <Button disabled={busy || !canExecute || !selectedTool?.enabled || !requestReady} onClick={() => void execute()}>{selectedTool?.externalEffect || !selectedTool?.reversible ? "Solicitar aprovação" : "Executar ferramenta"}</Button>
           {!selectedTool?.enabled && <p className="text-xs text-muted-foreground">Habilite esta ferramenta explicitamente antes de executar.</p>}
         </section>
 
@@ -172,9 +180,9 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
               <div className="flex justify-between gap-3"><p className="text-sm font-medium">{operation.explanation}</p><span className="text-xs uppercase text-muted-foreground">{operation.status.replace("_", " ")}</span></div>
               <p className="text-xs text-muted-foreground">Solicitada por {operation.requestedBy} em {new Date(operation.createdAt).toLocaleString("pt-BR")}{operation.approvedBy ? ` · aprovada por ${operation.approvedBy}` : ""}</p>
               <div className="flex gap-2">
-                {operation.status === "pending_approval" && <Button size="sm" disabled={busy} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve"), "Ação aprovada e processada.")}>Aprovar</Button>}
-                {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "cancel"), "Execução cancelada.")}>Cancelar</Button>}
-                {operation.status === "failed" && operation.approvalClass === "direct" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "resume"), "Execução retomada.")}>Retomar</Button>}
+                {operation.status === "pending_approval" && <Button size="sm" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve"), "Ação aprovada e processada.")}>Aprovar</Button>}
+                {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "cancel"), "Execução cancelada.")}>Cancelar</Button>}
+                {operation.status === "failed" && operation.approvalClass === "direct" && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "resume"), "Execução retomada.")}>Retomar</Button>}
               </div>
             </div>
           ))}
@@ -182,7 +190,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
 
         <section className="flex items-center justify-between gap-4 rounded-md border border-destructive/30 p-4">
           <div><h3 className="font-medium">Kill switch da empresa</h3><p className="text-xs text-muted-foreground">Interrompe imediatamente todas as ferramentas em andamento, sem deploy ou reinício.</p></div>
-          <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={busy} onClick={() => void act(() => agentExecutionService.setKillSwitch(true, "Interrupção manual pela interface operacional"), "Execuções interrompidas.")}>Desligar tudo</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => agentExecutionService.setKillSwitch(false, "Reativação manual pela interface operacional"), "Execuções reativadas.")}>Reativar</Button></div>
+          <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={busy || !canConfigure} onClick={() => void act(() => agentExecutionService.setKillSwitch(true, "Interrupção manual pela interface operacional"), "Execuções interrompidas.")}>Desligar tudo</Button><Button size="sm" variant="outline" disabled={busy || !canConfigure} onClick={() => void act(() => agentExecutionService.setKillSwitch(false, "Reativação manual pela interface operacional"), "Execuções reativadas.")}>Reativar</Button></div>
         </section>
 
         {error && <p className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">{error}</p>}

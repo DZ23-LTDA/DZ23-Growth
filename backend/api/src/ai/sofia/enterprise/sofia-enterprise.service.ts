@@ -334,7 +334,12 @@ export class SofiaEnterpriseService {
 
     const builder = new SofiaContextBuilder(this.memory);
     const items: SofiaContextItem[] = [];
-    const memoryModules = Array.from(new Set(contextModules.map((module) => aiMemoryModuleByDomain[module])));
+    // F1-FIX14: com o serviço de ações (o de produção sempre tem), a memória segue o mesmo acesso
+    // dos registros: módulo cujo recurso o acesso não vê (financeiro, contratos, documentos no
+    // atendimento; o que o perfil não vê no chat autenticado) não é consultado.
+    const allowed = typeof this.actions?.allowedMemoryModules === 'function' ? await this.actions.allowedMemoryModules(route) : undefined;
+    const memoryModules = Array.from(new Set(contextModules.map((module) => aiMemoryModuleByDomain[module])))
+      .filter((module) => !allowed || allowed.has(module));
 
     for (const module of memoryModules) {
       try {

@@ -367,7 +367,8 @@ describe('402 por rota (item 5)', () => {
     try {
       return await context.app.inject({
         method: 'POST', url: '/api/assets/upload-requests',
-        headers: { authorization: `Bearer ${await token()}` },
+        // F1-FIX14: logo é configuração (settings.edit); o gerente tem o perfil de administrador.
+        headers: { authorization: `Bearer ${await token('manager-1', 'manager')}` },
         payload: { purpose: 'logo', filename: 'marca.png', mimeType: 'image/png', sizeBytes: 64, sha256: 'a'.repeat(64) },
       });
     } finally { await context.close(); }

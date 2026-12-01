@@ -6,7 +6,13 @@ import { documentAuditEvents } from '../documents/document.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
+import { decideAccess } from '../access-control/access-policy.js';
+import { workspaceAccessTarget } from '../access-control/require-access.js';
+import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
+
+import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { WorkspaceRecordData, WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
 
 export type OperationalScope = { tenantId: string; companyId: string };
 export type TimelineEvent = {
@@ -31,6 +37,40 @@ export type NextBestAction = {
   requiresApproval: boolean;
 };
 
+/**
+ * F1-FIX14: o que o perfil vê, item a item. A linha do tempo e as próximas ações juntam registros de
+ * vários recursos; não há 403 geral, cada evento (ou registro contado) passa por aqui.
+ */
+export type OperationalVisibility = {
+  /** Registro de workspace (ou o retrato dele no evento): recurso + dados (direção, dono…). */
+  record(resource: string, data: Record<string, unknown>): boolean;
+  documents: boolean;
+  conversations: boolean;
+  sofiaActions: boolean;
+  /** Nada visível: nem consulta o banco. */
+  nothing: boolean;
+};
+
+const RECORD_RESOURCES: ReadonlySet<string> = new Set(workspaceRecordResources);
+
+/** Visibilidade pelo mesmo decideAccess das telas. Recurso fora do mapa de acesso: invisível. */
+export function operationalVisibilityFor(actorId: string, access: EffectiveAccess): OperationalVisibility {
+  const can = (resource: Parameters<typeof decideAccess>[2]['resource']) => decideAccess(actorId, access, { resource, action: 'view' }).allowed;
+  const record = (resource: string, data: Record<string, unknown>): boolean => {
+    if (!RECORD_RESOURCES.has(resource)) return false;
+    // O retrato do evento (gatilho record_workspace_activity) não guarda a direção do lançamento:
+    // sem ela, só quem vê as DUAS direções vê o evento (senão "a receber" veria título "a pagar").
+    if (resource === 'finance' && typeof data.direction !== 'string') return can('finance_receivables') && can('finance_payables');
+    try {
+      return decideAccess(actorId, access, workspaceAccessTarget(resource as WorkspaceRecordResource, data as WorkspaceRecordData, 'view')).allowed;
+    } catch {
+      return false;
+    }
+  };
+  const anyView = access?.isOwner === true || (Array.isArray(access?.grants) && access.grants.some((grant) => grant.actions.includes('view')));
+  return { record, documents: can('documents'), conversations: can('inbox'), sofiaActions: can('sofia'), nothing: !anyView };
+}
+
 type QueryExecutor<TRow> = { execute(): Promise<TRow[]> };
 type QueryLimit<TRow> = { limit(value: number): QueryExecutor<TRow> };
 type QueryOrder<TRow> = { orderBy(value: unknown): QueryLimit<TRow> };
@@ -40,7 +80,8 @@ type SelectClient = { select(): { from(table: unknown): QueryWhere<Record<string
 export class OperationalIntelligenceService {
   constructor(private readonly database: DatabaseService) {}
 
-  async timeline(scope: OperationalScope, limit = 100, filter: { resource?: string; recordId?: string } = {}): Promise<TimelineEvent[]> {
+  async timeline(scope: OperationalScope, limit: number, filter: { resource?: string; recordId?: string }, visibility: OperationalVisibility): Promise<TimelineEvent[]> {
+    if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
     const recordIdIsUuid = !filter.recordId || isUuid(filter.recordId);
@@ -71,15 +112,16 @@ export class OperationalIntelligenceService {
     ]);
 
     return [
-      ...activity.map(toWorkspaceEvent),
-      ...(filter.resource || filter.recordId ? [] : operations.map(toSofiaEvent)),
-      ...documentEvents.map(toDocumentEvent),
-      ...conversationEvents.map(toConversationEvent),
+      ...activity.filter((row) => visibility.record(String(row.resource ?? ''), object(row.snapshot))).map(toWorkspaceEvent),
+      ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.map(toSofiaEvent)),
+      ...(visibility.documents ? documentEvents.map(toDocumentEvent) : []),
+      ...(visibility.conversations ? conversationEvents.map(toConversationEvent) : []),
     ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
     });
   }
 
-  async recommendations(scope: OperationalScope): Promise<NextBestAction[]> {
+  async recommendations(scope: OperationalScope, visibility: OperationalVisibility): Promise<NextBestAction[]> {
+    if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
     const [records, operations] = await Promise.all([
@@ -92,10 +134,11 @@ export class OperationalIntelligenceService {
         eq(agentToolOperations.companyId, scope.companyId),
       )).orderBy(desc(agentToolOperations.createdAt)).limit(1_000).execute(),
     ]);
-    const activeRecords = records.filter((record) => !record.deletedAt);
+    // F1-FIX14: só conta o que o perfil vê (registro a registro: dono, direção do financeiro…).
+    const activeRecords = records.filter((record) => !record.deletedAt && visibility.record(String(record.resource ?? ''), object(record.data)));
     const now = Date.now();
     const recommendations: NextBestAction[] = [];
-    const pendingApprovals = operations.filter((operation) => operation.status === 'pending_approval').length;
+    const pendingApprovals = visibility.sofiaActions ? operations.filter((operation) => operation.status === 'pending_approval').length : 0;
     if (pendingApprovals) recommendations.push(action('approval', 'critical', `${pendingApprovals} ações da Sofia aguardam decisão`, 'Revise impacto, custo e risco antes da execução.', pendingApprovals, '/dashboard/aprovacoes', true));
 
     const overdueTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data) && isPast(record.data, ['dueDate', 'deadline'], now)).length;

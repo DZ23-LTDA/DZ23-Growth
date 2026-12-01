@@ -136,9 +136,13 @@ export const AUDIT_PERSONAL_DATA_EXACT_KEYS = [
 ] as const;
 
 /**
- * F1-FIX12 item 2: campos de identificador e de número de nota/pedido. O valor é código, não
- * telefone: a máscara de telefone não se aplica a ele (chaves de dado pessoal e de credencial
- * continuam vencendo). Documento de pessoa (CPF, `document`, `documento`) NÃO entra aqui.
+ * F1-FIX12 item 2: campos de identificador e de número de nota/pedido. Documento de pessoa (CPF,
+ * `document`, `documento`) NÃO entra aqui; chaves de dado pessoal e de credencial continuam vencendo.
+ *
+ * F1-FIX15 item 2: o valor de identificador NÃO escapa da máscara de telefone (no omnichannel
+ * `providerConversationId`, `chatId` e `recipientId` costumam ser o próprio número). Nele só não
+ * vale a máscara "pelo tamanho" do texto livre: mascara o que for telefone plausível (ver
+ * `isPlausibleBrazilianPhone`) ou CPF válido; número de nota, pedido, UUID e hash ficam legíveis.
  */
 const identifierKeySuffix = /(?:^ids?|Ids?|_ids?|-ids?)$/u;
 export const AUDIT_IDENTIFIER_EXACT_KEYS = [
@@ -219,20 +223,31 @@ export function isIdentifierAuditKey(key: string): boolean {
 
 /**
  * F1-FIX12: valor de um campo pela chave — credencial, dado pessoal, lista de mensagens,
- * identificador (sem máscara de telefone) ou valor comum. Usado no objeto e em `changes`.
+ * identificador (só telefone plausível mascarado, F1-FIX15) ou valor comum. Usado no objeto e em `changes`.
  */
 export function redactAuditFieldValue(key: string, value: unknown, depth = 0): unknown {
   if (isMaskedAuditKey(key)) return AUDIT_REDACTED;
   if (isPersonalDataAuditKey(key)) return AUDIT_PERSONAL_DATA;
   if (isMessageListAuditKey(key) && Array.isArray(value)) return messageCountLabel(value);
-  if (isIdentifierAuditKey(key)) return redactIdentifierValue(value, depth);
+  if (isIdentifierAuditKey(key)) return redactIdentifierValue(key, value, depth);
   return redactAuditValue(value, depth);
 }
 
-/** Valor de campo de identificador: cópia sem máscara de telefone (só a etiqueta `wa:`). */
-function redactIdentifierValue(value: unknown, depth: number): unknown {
-  if (typeof value === 'string') return maskWhatsAppTag(value);
-  if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(item, depth + 1));
+/** F1-FIX15: chaves de hash; nelas um valor inteiramente hexadecimal é o próprio hash e fica legível. */
+const HASH_KEYS: readonly string[] = ['hash', 'sha', 'sha1', 'sha256', 'sha512', 'md5', 'checksum'];
+const hexOnly = /^[0-9a-f]+$/iu;
+
+/**
+ * Valor de campo de identificador (F1-FIX15): etiqueta `wa:` e telefone PLAUSÍVEL mascarados (não
+ * a regra "pelo tamanho" do texto livre, que mascararia número de nota e de pedido). Valor
+ * hexadecimal em campo de hash fica como está.
+ */
+function redactIdentifierValue(key: string, value: unknown, depth: number): unknown {
+  if (typeof value === 'string') {
+    if (HASH_KEYS.includes(normalizeKey(key)) && hexOnly.test(value)) return value;
+    return maskPhoneNumbers(maskWhatsAppTag(value), 'identifier');
+  }
+  if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(key, item, depth + 1));
   return redactAuditValue(value, depth);
 }
 
@@ -265,31 +280,113 @@ function maskWhatsAppTag(text: string): string {
  * de 10 a 13 dígitos, com ou sem DDI, `+`, parênteses, espaço, ponto ou hífen entre os grupos.
  * Vira "[dado pessoal]" inteira. Mascarar demais é aceitável; deixar passar telefone não é.
  *
- * F1-FIX12 item 2 (corrige o F1-FIX9): número colado em letra é parte de identificador (fim de
- * UUID `…-a12345678901`, `NF2026000123`, `PED12345678901`, `sha:ab1234567890`) e fica legível.
- * Telefone colado em letra só é mascarado quando:
- * - começa por parêntese (`Tel(11)98765-4321`, `cliente(11)98765-4321`): UUID e token não têm
- *   parêntese;
- * - vem logo depois de um rótulo de telefone (`Tel11987654321`, `tel: 11987654321`, `Whats…`).
- * Dígito, `_`, `+` e hífen antes do número continuam segurando (parte de id, UUID, data ou CNPJ).
+ * F1-FIX15 item 2 (substitui a regra do F1-FIX12, que deixava `Maria11987654321` à vista). Critério:
+ * 1. Protegidos (ficam legíveis, antes de tudo): UUID (8-4-4-4-12 hexadecimal), hash rotulado
+ *    (`sha:`, `sha256:`, `md5:`, `hash:`, `checksum:` + 8 ou mais hexadecimais), hexadecimal com
+ *    32+ caracteres e chave de NF-e de 44 dígitos agrupada de 4 em 4. Sequência com mais de 13
+ *    dígitos seguidos (chave de NF-e corrida, CNPJ, EAN-14) nunca é telefone.
+ * 2. Rótulo de telefone (`Tel`, `cel:`, `Whats`...) + 10 a 13 dígitos: mascara.
+ * 3. Sequência de 10 a 13 dígitos SOLTA no texto livre (antes dela não há letra, `_` nem `-`):
+ *    mascara pelo tamanho, como desde o F1-FIX6 (11 dígitos soltos podem ser CPF ou celular).
+ * 4. Sequência COLADA em letra, `_` ou `-` (`Maria11987654321`, `PED12345678901`) e todo valor de
+ *    campo de identificador: mascara só se for telefone brasileiro plausível ou CPF com dígitos
+ *    verificadores válidos. O prefixo não importa (NF, PED, SKU...): decide o número.
+ *    Custo aceito: código cujo número é um telefone plausível (`PED11987654321`) vira
+ *    "[dado pessoal]" na trilha — mascarar demais é a falha segura.
  */
 const phoneBody = String.raw`(?:\+\s?)?\(?(?:\d[ .()-]{0,2}){9,12}\d`;
-const phoneCandidate = new RegExp(String.raw`(?:(?<![\d_+-])(?=\()|(?<![\p{L}\d_+-]))${phoneBody}(?![\w-])`, 'gu');
+const phoneWindow = new RegExp(String.raw`(?<!\d)${phoneBody}(?!\d)`, 'gu');
 const labeledPhone = new RegExp(
-  String.raw`(?<![\p{L}\d])(telefone|tel|fone|celular|cel|whatsapp|whats|wpp|zap|phone|mobile)([.:]?\s*)(${phoneBody})(?![\w-])`,
+  String.raw`(?<![\p{L}\d])(telefone|tel|fone|celular|cel|whatsapp|whats|wpp|zap|phone|mobile)([.:]?\s*)(${phoneBody})(?!\d)`,
   'giu',
 );
+const PROTECTED_PATTERNS: readonly RegExp[] = [
+  /(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])/giu,
+  /(?<![0-9a-z])(?:sha(?:1|256|384|512)?|md5|hash|checksum)[:=]\s*[0-9a-f]{8,}(?![0-9a-z])/giu,
+  /(?<![0-9a-z])[0-9a-f]{32,}(?![0-9a-z])/giu,
+  /(?<!\d)\d{4}(?:[ .]\d{4}){10}(?!\d)/gu,
+];
+/**
+ * O trecho protegido vira `<U+E000>índice<U+E001>` durante a busca (glifos de uso privado: não são
+ * dígito nem separador, então o índice não se junta a número vizinho) e volta no fim.
+ */
+const protectedToken = /\uE000(\d+)\uE001/gu;
+const gluedBefore = /[\p{L}_\-\uE001]/u;
+
+/** DDDs válidos no Brasil (Anatel). */
+const BRAZILIAN_AREA_CODES: ReadonlySet<number> = new Set([
+  11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 27, 28, 31, 32, 33, 34, 35, 37, 38,
+  41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 53, 54, 55, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+  71, 73, 74, 75, 77, 79, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+]);
+
+function isNationalPhone(value: string): boolean {
+  if (!BRAZILIAN_AREA_CODES.has(Number(value.slice(0, 2)))) return false;
+  if (value.length === 10) return /^[2-9]$/u.test(value.charAt(2));
+  return value.length === 11 && value.charAt(2) === '9';
+}
+
+/**
+ * Telefone brasileiro plausível: DDD válido + fixo (8 dígitos, o primeiro de 2 a 9) ou celular
+ * (9 dígitos começando por 9); aceita 55 (DDI) ou 0 (tronco) na frente. 10 a 13 dígitos.
+ */
+export function isPlausibleBrazilianPhone(digits: string): boolean {
+  if (!/^\d{10,13}$/u.test(digits)) return false;
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55') && isNationalPhone(digits.slice(2))) return true;
+  if ((digits.length === 11 || digits.length === 12) && digits.startsWith('0') && isNationalPhone(digits.slice(1))) return true;
+  return isNationalPhone(digits);
+}
+
+/** CPF com os dois dígitos verificadores corretos (11 dígitos, não todos iguais). */
+function isValidCpf(digits: string): boolean {
+  if (!/^\d{11}$/u.test(digits) || /^(\d)\1{10}$/u.test(digits)) return false;
+  const check = (length: number): number => {
+    let sum = 0;
+    for (let index = 0; index < length; index += 1) sum += Number(digits.charAt(index)) * (length + 1 - index);
+    const rest = (sum * 10) % 11;
+    return rest === 10 ? 0 : rest;
+  };
+  return check(9) === Number(digits.charAt(9)) && check(10) === Number(digits.charAt(10));
+}
 
 function isPhoneLength(match: string): boolean {
   const digits = match.replace(/\D/gu, '').length;
   return digits >= 10 && digits <= 13;
 }
 
-function maskPhoneNumbers(text: string): string {
-  return text
+type PhoneMaskMode = 'text' | 'identifier';
+
+/**
+ * Decide um trecho candidato (até 13 dígitos com separadores). Quando o trecho inteiro não é
+ * telefone, tenta de novo depois do primeiro grupo (`Pedido PED12 11987654321`).
+ */
+function maskPhoneWindow(window: string, glued: boolean, mode: PhoneMaskMode): string {
+  const digits = window.replace(/\D/gu, '');
+  if (digits.length >= 10 && digits.length <= 13) {
+    const byLength = mode === 'text' && !glued;
+    if (byLength || isPlausibleBrazilianPhone(digits) || isValidCpf(digits)) return AUDIT_PERSONAL_DATA;
+  }
+  const split = /^(\+?\s?\(?\d+\)?)([ .()-]{1,2})(.+)$/su.exec(window);
+  if (!split) return window;
+  const [, head = '', separator = '', rest = ''] = split;
+  return `${head}${separator}${rest.replace(phoneWindow, (inner: string) => maskPhoneWindow(inner, false, mode))}`;
+}
+
+function maskPhoneNumbers(text: string, mode: PhoneMaskMode = 'text'): string {
+  const kept: string[] = [];
+  let working = text;
+  for (const pattern of PROTECTED_PATTERNS) {
+    working = working.replace(pattern, (match: string) => {
+      kept.push(match);
+      return `\uE000${kept.length - 1}\uE001`;
+    });
+  }
+  const masked = working
     .replace(labeledPhone, (match: string, label: string, separator: string, body: string) =>
       isPhoneLength(body) ? `${label}${separator}${AUDIT_PERSONAL_DATA}` : match)
-    .replace(phoneCandidate, (match) => (isPhoneLength(match) ? AUDIT_PERSONAL_DATA : match));
+    .replace(phoneWindow, (match: string, offset: number, whole: string) =>
+      maskPhoneWindow(match, offset > 0 && gluedBefore.test(whole.charAt(offset - 1)), mode));
+  return kept.length === 0 ? masked : masked.replace(protectedToken, (_match: string, index: string) => kept[Number(index)] ?? '');
 }
 
 /** Texto de um valor da trilha: etiqueta `wa:` e telefones mascarados. */

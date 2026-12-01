@@ -1,3 +1,4 @@
+import { accessFirst } from '../access-control/require-access.js';
 import { z } from 'zod';
 import { BusinessUnitService, DrizzleBusinessUnitRepository, InMemoryBusinessUnitRepository } from '../business-units/index.js';
 import { successResponse } from '../core/responses.js';
@@ -44,7 +45,8 @@ export async function registerPublicBusinessUnitRoutes(app: FastifyInstance, con
       return successResponse(view(await service.get(scope, unitId)), request.id);
     });
 
-    scoped.post('/api/business-units', { schema: { tags: ['companies'], body: createBodyJson } }, async (request, reply) => {
+    // F1-FIX14: criar unidade (filial) é estrutura da empresa: settings.edit, antes do esquema do corpo.
+    scoped.post('/api/business-units', { preValidation: accessFirst({ resource: 'settings', action: 'edit' }), schema: { tags: ['companies'], body: createBodyJson } }, async (request, reply) => {
       const actor = request.actor!;
       const body = createBody.parse(request.body);
       const scope = resolveWorkspaceRecordScope(request.membershipContext, body.companyId);

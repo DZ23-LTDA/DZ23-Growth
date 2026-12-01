@@ -355,19 +355,20 @@ describe('F1-D3 (pedido do coordenador, F1-F3): marcas de demonstração só pel
 
 const jwtSecret = 'placeholder-jwt-secret-at-least-32-chars';
 
+// F1-FIX14: alterar as configurações da empresa exige settings.edit no perfil; o gerente tem o perfil
+// pronto de administrador (o operador da plataforma cai no perfil somente leitura numa empresa).
 async function platformToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
     tenantId: 'tenant_1',
-    role: 'platform_owner',
-    allowedRoles: ['platform_owner'],
+    role: 'manager',
+    allowedRoles: ['manager'],
     allowedCompanyIds: [{ companyId: 'company-1', tenantId: 'tenant_1' }],
-    isPlatformActor: true,
   } as Partial<JwtClaimsPayload>)
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer('dz23-auth-test')
     .setAudience('dz23-api-test')
-    .setSubject('platform_owner-1')
+    .setSubject('manager-1')
     .setIssuedAt(now)
     .setExpirationTime(now + 3600)
     .sign(new TextEncoder().encode(jwtSecret));
@@ -383,7 +384,7 @@ describe('F1-D3: configurações da empresa (company.settings.update e company.b
       expect(settings.statusCode, settings.body).toBe(200);
       expect(store.rows).toHaveLength(1);
       expect(store.rows[0]).toMatchObject({
-        tenantId: 'tenant_1', companyId: 'company-1', actorId: 'platform_owner-1',
+        tenantId: 'tenant_1', companyId: 'company-1', actorId: 'manager-1',
         action: 'company.settings.update', resource: 'company', recordId: 'company-1',
       });
       expect(store.rows[0]!.changes).toEqual({ tradeName: [null, 'Loja da Ana'] });

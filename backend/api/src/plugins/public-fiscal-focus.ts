@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { normalizeCnpj } from '../../../shared/src/cnpj.js';
+import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
 import {
@@ -16,6 +17,7 @@ import {
 import { createTenantContext } from '../tenant/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
 
+import type { AccessTarget } from '../access-control/access-policy.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FiscalIssueQuota } from '../fiscal-focus/index.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -193,13 +195,13 @@ export async function registerPublicFiscalFocusRoutes(
     },
   };
 
-  app.get('/api/fiscal/readiness', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/readiness', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     return successResponse(await service.readiness({ ...scope, requestId: request.id }), request.id);
   });
 
   app.post('/api/fiscal/certificate', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'settings', action: 'edit' }),
     config: mutationConfig,
     bodyLimit: 7_500_000,
   }, async (request) => {
@@ -242,7 +244,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/imports/received-nfe', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -285,7 +287,7 @@ export async function registerPublicFiscalFocusRoutes(
     ), request.id);
   });
 
-  app.get('/api/fiscal/documents', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/documents', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = listQuerySchema.parse(request.query);
     return successResponse(
@@ -294,7 +296,7 @@ export async function registerPublicFiscalFocusRoutes(
     );
   });
 
-  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess), config: mutationConfig }, async (request) => {
+  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }), config: mutationConfig }, async (request) => {
     const scope = requireIntegrationScope(request, true);
     const body = fiscalIssueBodySchema.parse(request.body);
     const idempotencyKey = body.idempotencyKey ?? idempotencyKeyFromHeader(request);
@@ -306,19 +308,19 @@ export async function registerPublicFiscalFocusRoutes(
     }), request.id);
   });
 
-  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess), config: mutationConfig }, async (request) => {
+  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async (request) => {
     const scope = requireIntegrationScope(request, true);
     const body = reconcileBodySchema.parse(request.body ?? {});
     return successResponse(await service.reconcileInvoices({ ...scope, requestId: request.id }, body.limit), request.id);
   });
 
-  app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess), async (request) => {
+  app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const { id } = documentParamsSchema.parse(request.params);
     return successResponse(await service.get({ ...scope, requestId: request.id }, id), request.id);
   });
 
-  app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess), async (request, reply) => {
+  app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request, reply) => {
     const scope = requireIntegrationScope(request, false);
     const { id, kind } = artifactParamsSchema.parse(request.params);
     const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind);
@@ -330,7 +332,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/documents/:id/refresh', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -339,7 +341,7 @@ export async function registerPublicFiscalFocusRoutes(
   });
 
   app.post('/api/fiscal/documents/:id/cancel', {
-    ...protectedRoute(moduleAccess),
+    ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'delete' }),
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -405,8 +407,21 @@ const protectedSchema = {
   security: [{ bearerAuth: [] }],
 };
 
-function protectedRoute(moduleAccess: WorkspaceModuleAccess) {
-  return { schema: protectedSchema, preHandler: async (request: FastifyRequest) => moduleAccess.assertEnabled(requireIntegrationScope(request, false), 'fiscal') };
+/**
+ * F1-FIX13: o perfil de acesso decide ANTES do módulo, do corpo e da Focus NFe (403
+ * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; consultar
+ * e conciliar `fiscal.edit`; cancelar `fiscal.delete`; o certificado digital é configuração da
+ * empresa (`settings.edit`). As gravações continuam exigindo também dono/administrador.
+ */
+function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: AccessTarget) {
+  return {
+    schema: protectedSchema,
+    preHandler: async (request: FastifyRequest) => {
+      const scope = requireIntegrationScope(request, false);
+      await requireAccess(request, target);
+      await moduleAccess.assertEnabled(scope, 'fiscal');
+    },
+  };
 }
 
 function registerFiscalRoutePolicies(app: FastifyInstance): void {
