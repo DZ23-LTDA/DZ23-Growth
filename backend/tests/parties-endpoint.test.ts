@@ -466,7 +466,7 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
   it('toda rota registrada de /api/parties tem decisão no fragmento f2-pessoas (e nenhuma sobra)', async () => {
     const fixture = await buildFixture();
     const registered = [...new Set(fixture.app.routePolicyInventory
-      .filter((route) => route.path.startsWith('/api/parties') && route.method !== 'HEAD')
+      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && route.method !== 'HEAD')
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(partiesRouteAccess.routes).sort());
     expect(partiesRouteAccess.name).toBe('f2-pessoas');

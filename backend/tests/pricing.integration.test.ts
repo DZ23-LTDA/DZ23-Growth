@@ -29,8 +29,11 @@ const companyA = `empresa-a-${randomUUID()}`;
 const companyB = `empresa-b-${randomUUID()}`;
 const scopeA = { tenantId, companyId: companyA };
 const scopeB = { tenantId, companyId: companyB };
+// F2-C3 (000950): item, variação e categoria precisam existir no catálogo da empresa A (FK composta).
 const ITEM = randomUUID();
 const VARIANT = randomUUID();
+const ITEM2 = randomUUID();
+const CATEGORY = randomUUID();
 const actor = 'user-c1-dono';
 const TABLES = ['price_lists', 'price_list_items', 'salespeople', 'commission_rules'] as const;
 
@@ -53,6 +56,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     })));
     repository = new DrizzlePricingRepository(database);
     await cleanup();
+    await seedCatalog();
   });
 
   afterAll(async () => {
@@ -63,9 +67,26 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
   });
 
   async function cleanup(): Promise<void> {
-    for (const nameOf of ['commission_rules', 'salespeople', 'price_list_items', 'price_lists']) {
+    for (const nameOf of ['commission_rules', 'salespeople', 'price_list_items', 'price_lists', 'catalog_item_variants', 'catalog_items', 'catalog_categories']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
+  }
+
+  /** F2-C3: o catálogo mínimo da empresa A que as tabelas de preço e as regras referenciam. */
+  async function seedCatalog(): Promise<void> {
+    await admin.query('INSERT INTO public.catalog_categories (id, tenant_id, company_id, name) VALUES ($1, $2, $3, $4)', [CATEGORY, tenantId, companyA, 'Roupas']);
+    await admin.query(
+      "INSERT INTO public.catalog_items (id, tenant_id, company_id, type, format, name, sku, owner_id) VALUES ($1, $2, $3, 'produto', 'com_variacao', 'Camiseta', $4, $5)",
+      [ITEM, tenantId, companyA, `C1-${ITEM.slice(0, 8)}`, actor],
+    );
+    await admin.query(
+      'INSERT INTO public.catalog_item_variants (id, tenant_id, company_id, item_id, attributes, sku) VALUES ($1, $2, $3, $4, $5, $6)',
+      [VARIANT, tenantId, companyA, ITEM, JSON.stringify({ cor: 'azul' }), `C1-V-${VARIANT.slice(0, 8)}`],
+    );
+    await admin.query(
+      "INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, owner_id) VALUES ($1, $2, $3, 'servico', 'Instalação', $4, $5)",
+      [ITEM2, tenantId, companyA, `C1-${ITEM2.slice(0, 8)}`, actor],
+    );
   }
 
   async function errorOf(promise: Promise<unknown>): Promise<PgError> {
@@ -237,8 +258,8 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     expect(rawName.code).toBe('23505');
     // Mesma lista, mesmo item, variação nula duas vezes: NULLS NOT DISTINCT recusa.
     const rawItem = await asApp(companyA, async () => {
-      await app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 1)', [tenantId, companyA, list.id, VARIANT]);
-      return errorOf(app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 2)', [tenantId, companyA, list.id, VARIANT]));
+      await app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 1)', [tenantId, companyA, list.id, ITEM2]);
+      return errorOf(app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 2)', [tenantId, companyA, list.id, ITEM2]));
     });
     expect(rawItem.code).toBe('23505');
     const duplicateUser = await errorOf(inA((tx) => repository.createSalesperson(tx, scopeA, { name: 'Outra Ana', userId: 'user-c1-ana', active: true }, actor)));
@@ -268,7 +289,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     const [ana] = await repository.listSalespeople(scopeA, { active: true });
     const beto = await inA((tx) => repository.createSalesperson(tx, scopeA, { name: 'Beto', active: true }, actor));
     const general = await inA((tx) => repository.createCommissionRule(tx, scopeA, { salespersonId: null, scope: 'geral', percentBp: 300, base: 'faturamento', active: true, validFrom: '2026-01-01' }, actor));
-    const anaRule = await inA((tx) => repository.createCommissionRule(tx, scopeA, { salespersonId: ana!.id, scope: 'categoria', categoryId: randomUUID(), percentBp: 450, base: 'recebimento', active: true }, actor));
+    const anaRule = await inA((tx) => repository.createCommissionRule(tx, scopeA, { salespersonId: ana!.id, scope: 'categoria', categoryId: CATEGORY, percentBp: 450, base: 'recebimento', active: true }, actor));
     const betoRule = await inA((tx) => repository.createCommissionRule(tx, scopeA, { salespersonId: beto.id, scope: 'geral', percentBp: 400, base: 'faturamento', active: true, legacySource: 'pos-commission-rules' }, actor));
     expect(await repository.getCommissionRule(scopeA, general.id)).toEqual(general);
     expect(general.validFrom).toBe('2026-01-01');

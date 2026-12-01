@@ -143,6 +143,55 @@ export function validateWorkspaceDomainRecord(resource: WorkspaceRecordResource,
   return record;
 }
 
+/**
+ * F2-C5: o título a receber que veio da venda (`origin: 'venda'`, criado pelo
+ * `SalesReceivablesAdapter`) é alterado pela venda, nunca pelo Financeiro: valor, cliente, pessoa,
+ * venda, origem e parcela ficam travados e o título não é excluído. A baixa (`status`, `paidAt`,
+ * `paidAmount`) e o novo vencimento continuam livres. Campo reenviado com o MESMO valor passa (o
+ * formulário do Financeiro manda o título inteiro). E a origem `venda` só nasce pela venda: a API de
+ * registros não cria nem converte título para ela.
+ *
+ * `change`: corpo da criação/edição; `null` = exclusão. `previous`: o registro antes (ausente na criação).
+ */
+export const SALE_RECEIVABLE_LOCKED_FIELDS = ['amount', 'amountCents', 'customer', 'partyId', 'saleId', 'origin', 'installment'] as const;
+const SALE_RECEIVABLE_NUMERIC_FIELDS = new Set<string>(['amount', 'amountCents', 'installment']);
+
+export function assertFinanceRecordChange(
+  resource: WorkspaceRecordResource,
+  previous: WorkspaceRecordData | undefined,
+  change: WorkspaceRecordData | null,
+): void {
+  if (resource !== 'finance') return;
+  if (previous?.origin === 'venda') {
+    const changed = change === null
+      || SALE_RECEIVABLE_LOCKED_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(change, field) && !sameFieldValue(field, previous[field], change[field]));
+    if (changed) {
+      const saleNumber = previous.saleNumber;
+      const origin = typeof saleNumber === 'number' || (typeof saleNumber === 'string' && saleNumber.trim() !== '')
+        ? `da Venda nº ${String(saleNumber).trim()}`
+        : 'de uma venda';
+      throw new WorkspaceRecordValidationError('RECEIVABLE_FROM_SALE_LOCKED', `Este título veio ${origin}. Altere pela venda.`, 409);
+    }
+    return;
+  }
+  if (change?.origin === 'venda') {
+    throw new WorkspaceRecordValidationError(
+      'RECEIVABLE_SALE_ORIGIN_RESERVED',
+      'Título com origem "venda" só nasce pela venda. Registre a venda em Vendas ou use outra origem.',
+      422,
+    );
+  }
+}
+
+function sameFieldValue(field: string, before: unknown, after: unknown): boolean {
+  if (SALE_RECEIVABLE_NUMERIC_FIELDS.has(field)) {
+    const left = typeof before === 'string' ? Number(before.trim()) : before;
+    const right = typeof after === 'string' ? Number(after.trim()) : after;
+    if (typeof left === 'number' && typeof right === 'number' && Number.isFinite(left) && Number.isFinite(right)) return left === right;
+  }
+  return JSON.stringify(before) === JSON.stringify(after);
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 }

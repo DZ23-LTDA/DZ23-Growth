@@ -7,10 +7,12 @@ import {
   PRICE_ADJUSTMENT_MAX_ITEMS,
   PRICE_ADJUSTMENT_TOKEN_TTL_MS,
   PriceAdjustmentError,
+  assertPriceAdjustmentTokenFresh,
   buildPriceAdjustmentRows,
+  priceAdjustmentIdempotencyHash,
   priceRowsHash,
+  readPriceAdjustmentToken,
   signPriceAdjustmentToken,
-  verifyPriceAdjustmentToken,
 } from '../routes/catalog/price-adjustment.js';
 import { DrizzleCatalogRepository } from './catalog.repository.js';
 import { CatalogError } from './catalog.errors.js';
@@ -374,11 +376,16 @@ export class CatalogService<Tx> {
    * mudou desde a prévia → 409 PRICE_ADJUSTMENT_STALE e nada muda (a transação é desfeita).
    */
   async applyPriceAdjustment(ctx: CatalogContext<Tx>, input: { previewToken: string; idempotencyKey: string }): Promise<{ updated: number }> {
-    const keyHash = createHash('sha256').update(`${PRICE_ADJUSTMENT_AUDIT.action}\u0000${ctx.scope.tenantId}\u0000${ctx.scope.companyId}\u0000${input.idempotencyKey}`).digest('hex');
+    const binding = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId, actorId: ctx.actorId };
+    // A chave da aplicação é por inquilino + empresa + PESSOA + chave do cliente (achado da auditoria).
+    const keyHash = priceAdjustmentIdempotencyHash(binding, input.idempotencyKey);
+    // Assinatura, empresa e pessoa do token conferidas ANTES de qualquer resposta, inclusive a repetição.
+    const payload = readPriceAdjustmentToken(input.previewToken, this.tokenSecret, binding);
     const outcome = await this.backend.transaction(ctx.scope, async (tx) => {
       const previous = await this.backend.ledger.claim(tx, ctx.scope, keyHash);
+      // Repetição já aplicada devolve o mesmo resultado mesmo depois dos 10 minutos da prévia.
       if (previous) return { result: previous, replayed: true };
-      const payload = verifyPriceAdjustmentToken(input.previewToken, this.tokenSecret, { ...ctx.scope, actorId: ctx.actorId }, this.now());
+      assertPriceAdjustmentTokenFresh(payload, this.now());
       const targets = await this.repository.listPriceTargets(tx, ctx.scope, payload.filter, { limit: PRICE_ADJUSTMENT_MAX_ITEMS + 1, lock: true });
       const adjustable = targets.filter((target) => !(target.type === 'kit' && target.kitPricing === 'soma'));
       if (priceRowsHash(adjustable.map((target) => ({ id: target.id, beforeCents: target.salePriceCents }))) !== payload.hash) {

@@ -683,6 +683,13 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
       if (pg?.code === '23505' && (pg.constraint === 'parties_pkey' || pg.constraint === 'parties_tenant_company_id_key')) {
         throw new PartiesRepositoryError('PARTY_ID_CONFLICT', 'Já existe um cadastro com este identificador.');
       }
+      // F2-C3 (000950): FK composta dos padrões — inexistente ou de outra empresa.
+      if (pg?.code === '23503' && pg.constraint === 'parties_default_price_list_fkey') {
+        throw new PartiesRepositoryError('PARTY_INVALID', 'Tabela de preço padrão não encontrada nesta empresa.', { field: 'defaultPriceListId' });
+      }
+      if (pg?.code === '23503' && pg.constraint === 'parties_default_salesperson_fkey') {
+        throw new PartiesRepositoryError('PARTY_INVALID', 'Vendedor padrão não encontrado nesta empresa.', { field: 'defaultSalespersonId' });
+      }
       throw error;
     }
   }

@@ -112,7 +112,17 @@ import { registerAccessControl, registerAccessProfileRoutes } from './plugins/ac
 import { registerCompaniesCreateRoutes } from './plugins/companies-create.js';
 import { registerPartiesRoutes } from './plugins/parties.js';
 import { registerCatalogRoutes } from './plugins/catalog.js';
+import { registerPricingRoutes } from './plugins/pricing.js';
+import { CommissionsService, drizzleCommissionStore } from './commissions/index.js';
+import { createSalesReceivablesAdapter } from './finance/sales-receivables.adapter.js';
+import { registerCommissionsRoutes } from './plugins/commissions.js';
+import type { CommissionsPluginDependencies } from './plugins/commissions.js';
+import { registerSalesRoutes } from './plugins/sales.js';
+import type { SalesPluginDependencies } from './plugins/sales.js';
+import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
+import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
+import type { CreditChecksPluginDependencies } from './plugins/credit-checks.js';
 import { registerFiscalReferenceRoutes } from './plugins/fiscal-reference.js';
 import { registerSearchRoutes } from './plugins/search.js';
 import { registerOnboardingMissionsRoutes } from './plugins/onboarding-missions.js';
@@ -176,6 +186,14 @@ export async function buildApp(
   auditTrailRepository?: AuditTrailRepository & AuditTrailQueryRepository,
   // F2-B3: pessoas injetáveis (app de teste: em memória). Padrão: Postgres.
   parties: PartiesPluginDependencies = {},
+  // F2-B5: consulta de crédito injetável (app de teste: em memória sobre as pessoas em memória). Padrão: Postgres + CREDIT_PROVIDER do ambiente.
+  creditChecks: CreditChecksPluginDependencies = {},
+  // F2-C3: preços injetáveis (app de teste: em memória). Padrão: Postgres.
+  pricing: PricingPluginDependencies = {},
+  // F2-C6: comissões injetáveis (app de teste: em memória). Padrão: Postgres.
+  commissions?: CommissionsPluginDependencies,
+  // F2-C4: vendas (app de teste: portas e repositórios em memória). Padrão: Postgres + C5 + C6.
+  sales: Partial<SalesPluginDependencies> = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -270,6 +288,17 @@ export async function buildApp(
   await registerCompaniesCreateRoutes(app, config);
   await registerCatalogRoutes(app, config);
   await registerPartiesRoutes(app, parties);
+  await registerPricingRoutes(app, pricing);
+  // F2-C5/C6: portas reais das vendas; o mesmo serviço é a CommissionsPort da C4 e o da API.
+  const salesReceivables = createSalesReceivablesAdapter(app.database);
+  const commissionsService = new CommissionsService(drizzleCommissionStore(app.database), { receivables: salesReceivables });
+  await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivables, service: commissionsService });
+  await registerSalesRoutes(app, {
+    ...sales,
+    receivables: sales.receivables ?? salesReceivables,
+    commissions: sales.commissions ?? commissionsService,
+  });
+  await registerCreditChecksRoutes(app, creditChecks);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);

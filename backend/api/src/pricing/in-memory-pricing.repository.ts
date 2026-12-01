@@ -65,6 +65,17 @@ export class InMemoryPricingRepository implements PricingRepository<InMemoryPric
   private transactionCount = 0;
   private clock = 0;
 
+  /**
+   * F2-C3: o item aparece em alguma tabela de preço da empresa — inclusive de tabela excluída (no
+   * Postgres a linha de `price_list_items` continua lá). O catálogo em memória usa para recusar a
+   * exclusão do item como o Postgres recusa.
+   */
+  referencesItem(scope: PricingScope, itemId: string): boolean {
+    return [...this.state.priceLists.values()].some((stored) => stored.tenantId === scope.tenantId
+      && stored.companyId === scope.companyId
+      && stored.value.items.some((item) => item.itemId === itemId));
+  }
+
   transaction<T>(work: (tx: InMemoryPricingTransaction) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
       this.transactionCount += 1;

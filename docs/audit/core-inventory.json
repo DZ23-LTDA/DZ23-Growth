@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "be9ae0d6b2a7017360731c3c99ac1b2921212108",
+  "commit": "3271f2e8b40af402164efc00a4e986f255b78823",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
-  "file_count": 2967,
+  "file_count": 3025,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 19933
+      "size": 20199
     },
     {
       "path": ".gitignore",
@@ -252,19 +252,19 @@
     },
     {
       "path": "backend/.env.development.example",
-      "size": 9669
+      "size": 10397
     },
     {
       "path": "backend/.env.example",
-      "size": 9521
+      "size": 10248
     },
     {
       "path": "backend/.env.production.example",
-      "size": 9394
+      "size": 10114
     },
     {
       "path": "backend/.env.staging.example",
-      "size": 9213
+      "size": 9933
     },
     {
       "path": "backend/.gitignore",
@@ -327,12 +327,24 @@
       "size": 1930
     },
     {
+      "path": "backend/api/src/access-control/route-inventory/f2-comissoes.ts",
+      "size": 1262
+    },
+    {
       "path": "backend/api/src/access-control/route-inventory/f2-companies.ts",
       "size": 625
     },
     {
+      "path": "backend/api/src/access-control/route-inventory/f2-credito.ts",
+      "size": 1121
+    },
+    {
       "path": "backend/api/src/access-control/route-inventory/f2-pessoas.ts",
       "size": 1892
+    },
+    {
+      "path": "backend/api/src/access-control/route-inventory/f2-precos.ts",
+      "size": 2596
     },
     {
       "path": "backend/api/src/access-control/route-inventory/f2-tabelas-fiscais.ts",
@@ -340,7 +352,7 @@
     },
     {
       "path": "backend/api/src/access-control/route-inventory/index.ts",
-      "size": 2328
+      "size": 2626
     },
     {
       "path": "backend/api/src/access-control/workspace-resource-map.ts",
@@ -756,7 +768,7 @@
     },
     {
       "path": "backend/api/src/app.ts",
-      "size": 19513
+      "size": 21535
     },
     {
       "path": "backend/api/src/assets/asset.repository.ts",
@@ -1408,7 +1420,7 @@
     },
     {
       "path": "backend/api/src/catalog/catalog.service.ts",
-      "size": 26585
+      "size": 26990
     },
     {
       "path": "backend/api/src/catalog/catalog.types.ts",
@@ -1416,11 +1428,43 @@
     },
     {
       "path": "backend/api/src/catalog/in-memory-catalog.repository.ts",
-      "size": 15250
+      "size": 16733
+    },
+    {
+      "path": "backend/api/src/catalog/in-memory-item-references.ts",
+      "size": 2545
     },
     {
       "path": "backend/api/src/catalog/index.ts",
-      "size": 314
+      "size": 371
+    },
+    {
+      "path": "backend/api/src/commissions/commission-engine.ts",
+      "size": 7258
+    },
+    {
+      "path": "backend/api/src/commissions/commission-payables.adapter.ts",
+      "size": 6887
+    },
+    {
+      "path": "backend/api/src/commissions/commission.repository.ts",
+      "size": 19452
+    },
+    {
+      "path": "backend/api/src/commissions/commission.types.ts",
+      "size": 5432
+    },
+    {
+      "path": "backend/api/src/commissions/commissions.service.ts",
+      "size": 13977
+    },
+    {
+      "path": "backend/api/src/commissions/in-memory-commission.repository.ts",
+      "size": 11741
+    },
+    {
+      "path": "backend/api/src/commissions/index.ts",
+      "size": 269
     },
     {
       "path": "backend/api/src/companies/context/company.types.ts",
@@ -1508,7 +1552,7 @@
     },
     {
       "path": "backend/api/src/companies/use-cases/create-additional-company.ts",
-      "size": 9489
+      "size": 9754
     },
     {
       "path": "backend/api/src/companies/use-cases/index.ts",
@@ -1568,7 +1612,7 @@
     },
     {
       "path": "backend/api/src/config/env.ts",
-      "size": 21593
+      "size": 24111
     },
     {
       "path": "backend/api/src/config/internal-service-token.ts",
@@ -1593,6 +1637,30 @@
     {
       "path": "backend/api/src/core/responses.ts",
       "size": 1349
+    },
+    {
+      "path": "backend/api/src/credit/credit-check.port.ts",
+      "size": 5733
+    },
+    {
+      "path": "backend/api/src/credit/credit-check.service.ts",
+      "size": 8669
+    },
+    {
+      "path": "backend/api/src/credit/credit-checks.repository.ts",
+      "size": 14258
+    },
+    {
+      "path": "backend/api/src/credit/index.ts",
+      "size": 2620
+    },
+    {
+      "path": "backend/api/src/credit/serasa.adapter.ts",
+      "size": 17950
+    },
+    {
+      "path": "backend/api/src/credit/simulator-defaults.ts",
+      "size": 453
     },
     {
       "path": "backend/api/src/dashboard/dashboard-insight.service.ts",
@@ -1791,6 +1859,22 @@
       "size": 7111
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261202000950_f2_referencias_precos_catalogo.sql",
+      "size": 9949
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261202001000_f2_consultas_de_credito.sql",
+      "size": 7991
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261202001100_f2_vinculos_venda_receber.sql",
+      "size": 10396
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261202001200_f2_comissoes.sql",
+      "size": 17890
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261201100000_company_branch.sql",
       "size": 1756
     },
@@ -1853,6 +1937,22 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261202000900_f2_indices_de_reajuste.sql",
       "size": 1157
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202000950_f2_referencias_precos_catalogo.sql",
+      "size": 2014
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202001000_f2_consultas_de_credito.sql",
+      "size": 1143
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202001100_f2_vinculos_venda_receber.sql",
+      "size": 1623
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202001200_f2_comissoes.sql",
+      "size": 1655
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -1987,12 +2087,20 @@
       "size": 312
     },
     {
+      "path": "backend/api/src/finance/in-memory-sales-receivables.store.ts",
+      "size": 6359
+    },
+    {
       "path": "backend/api/src/finance/index.ts",
-      "size": 49
+      "size": 153
     },
     {
       "path": "backend/api/src/finance/pos-finance-ledger.service.ts",
       "size": 6693
+    },
+    {
+      "path": "backend/api/src/finance/sales-receivables.adapter.ts",
+      "size": 21754
     },
     {
       "path": "backend/api/src/fiscal-focus/drizzle-fiscal-focus.repository.ts",
@@ -2044,7 +2152,7 @@
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.import.ts",
-      "size": 17100
+      "size": 17836
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.repository.ts",
@@ -2460,7 +2568,7 @@
     },
     {
       "path": "backend/api/src/parties/parties.repository.ts",
-      "size": 34508
+      "size": 35093
     },
     {
       "path": "backend/api/src/parties/parties.schema.ts",
@@ -2468,7 +2576,7 @@
     },
     {
       "path": "backend/api/src/parties/parties.service.ts",
-      "size": 20032
+      "size": 26324
     },
     {
       "path": "backend/api/src/parties/parties.types.ts",
@@ -2559,6 +2667,10 @@
       "size": 5814
     },
     {
+      "path": "backend/api/src/plugins/commissions.ts",
+      "size": 3533
+    },
+    {
       "path": "backend/api/src/plugins/companies-create.ts",
       "size": 1587
     },
@@ -2573,6 +2685,10 @@
     {
       "path": "backend/api/src/plugins/credentials.ts",
       "size": 383
+    },
+    {
+      "path": "backend/api/src/plugins/credit-checks.ts",
+      "size": 12614
     },
     {
       "path": "backend/api/src/plugins/database.ts",
@@ -2629,6 +2745,10 @@
     {
       "path": "backend/api/src/plugins/parties.ts",
       "size": 3664
+    },
+    {
+      "path": "backend/api/src/plugins/pricing.ts",
+      "size": 7257
     },
     {
       "path": "backend/api/src/plugins/provider-webhook-evidence.ts",
@@ -2827,12 +2947,20 @@
       "size": 2190
     },
     {
+      "path": "backend/api/src/pricing/in-memory-pricing-api.backend.ts",
+      "size": 5447
+    },
+    {
       "path": "backend/api/src/pricing/in-memory-pricing.repository.ts",
-      "size": 13158
+      "size": 14012
     },
     {
       "path": "backend/api/src/pricing/index.ts",
-      "size": 288
+      "size": 382
+    },
+    {
+      "path": "backend/api/src/pricing/pricing-api.service.ts",
+      "size": 28867
     },
     {
       "path": "backend/api/src/pricing/pricing-validation.ts",
@@ -2840,7 +2968,7 @@
     },
     {
       "path": "backend/api/src/pricing/pricing.repository.ts",
-      "size": 22839
+      "size": 23814
     },
     {
       "path": "backend/api/src/pricing/pricing.schema.ts",
@@ -2848,7 +2976,7 @@
     },
     {
       "path": "backend/api/src/pricing/pricing.types.ts",
-      "size": 6832
+      "size": 7307
     },
     {
       "path": "backend/api/src/pricing/resolve-commission-rule.ts",
@@ -3008,7 +3136,15 @@
     },
     {
       "path": "backend/api/src/routes/catalog/price-adjustment.ts",
-      "size": 12290
+      "size": 14744
+    },
+    {
+      "path": "backend/api/src/routes/commissions/commissions.handlers.ts",
+      "size": 7656
+    },
+    {
+      "path": "backend/api/src/routes/commissions/commissions.schemas.ts",
+      "size": 6416
     },
     {
       "path": "backend/api/src/routes/companies-create/companies-create.handlers.ts",
@@ -3156,7 +3292,7 @@
     },
     {
       "path": "backend/api/src/routes/parties/parties.schemas.ts",
-      "size": 13948
+      "size": 13813
     },
     {
       "path": "backend/api/src/routes/parties/party-access.ts",
@@ -3209,6 +3345,14 @@
     {
       "path": "backend/api/src/routes/pos/pos.schemas.ts",
       "size": 3527
+    },
+    {
+      "path": "backend/api/src/routes/pricing/pricing.handlers.ts",
+      "size": 15110
+    },
+    {
+      "path": "backend/api/src/routes/pricing/pricing.schemas.ts",
+      "size": 12642
     },
     {
       "path": "backend/api/src/routes/sofia/public-sofia.handlers.ts",
@@ -3264,7 +3408,7 @@
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.handlers.ts",
-      "size": 49814
+      "size": 50295
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.schemas.ts",
@@ -3976,7 +4120,7 @@
     },
     {
       "path": "backend/api/src/workspace-records/workspace-records.validation.ts",
-      "size": 8859
+      "size": 11378
     },
     {
       "path": "backend/data/tabelas-fiscais/cclasstrib.csv.gz",
@@ -4144,7 +4288,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 780943
+      "size": 1497210
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -4228,7 +4372,7 @@
     },
     {
       "path": "backend/package.json",
-      "size": 5863
+      "size": 5934
     },
     {
       "path": "backend/packages/db/src/index.ts",
@@ -4377,6 +4521,10 @@
     {
       "path": "backend/scripts/simuladores/bcb-sgs-simulador.ts",
       "size": 7771
+    },
+    {
+      "path": "backend/scripts/simuladores/serasa-simulador.ts",
+      "size": 10556
     },
     {
       "path": "backend/scripts/smoke-license-cleanup.ts",
@@ -4776,7 +4924,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 33416
+      "size": 33812
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -4947,6 +5095,10 @@
       "size": 33362
     },
     {
+      "path": "backend/tests/catalog-in-memory-references.test.ts",
+      "size": 5297
+    },
+    {
       "path": "backend/tests/catalog-repository.test.ts",
       "size": 14417
     },
@@ -4981,6 +5133,18 @@
     {
       "path": "backend/tests/cnpj-shared.test.ts",
       "size": 1733
+    },
+    {
+      "path": "backend/tests/commission-engine.test.ts",
+      "size": 14461
+    },
+    {
+      "path": "backend/tests/commissions-endpoint.test.ts",
+      "size": 25453
+    },
+    {
+      "path": "backend/tests/commissions.integration.test.ts",
+      "size": 20312
     },
     {
       "path": "backend/tests/companies-engine.test.ts",
@@ -5033,6 +5197,22 @@
     {
       "path": "backend/tests/credentials-service-factory.test.ts",
       "size": 9039
+    },
+    {
+      "path": "backend/tests/credit-check-service.test.ts",
+      "size": 18445
+    },
+    {
+      "path": "backend/tests/credit-checks-endpoint.test.ts",
+      "size": 15628
+    },
+    {
+      "path": "backend/tests/credit-checks.integration.test.ts",
+      "size": 17129
+    },
+    {
+      "path": "backend/tests/credit-serasa.contract.test.ts",
+      "size": 10847
     },
     {
       "path": "backend/tests/d6d-quota-fiscal-membership.test.ts",
@@ -5271,12 +5451,20 @@
       "size": 15845
     },
     {
+      "path": "backend/tests/f2-comissoes-migration.test.ts",
+      "size": 11984
+    },
+    {
+      "path": "backend/tests/f2-consultas-de-credito-migration.test.ts",
+      "size": 7929
+    },
+    {
       "path": "backend/tests/f2-contratos-recorrentes-migration.test.ts",
       "size": 17974
     },
     {
       "path": "backend/tests/f2-documentos-de-venda-migration.test.ts",
-      "size": 18689
+      "size": 19575
     },
     {
       "path": "backend/tests/f2-indices-de-reajuste-migration.test.ts",
@@ -5284,7 +5472,7 @@
     },
     {
       "path": "backend/tests/f2-pessoas-migration.test.ts",
-      "size": 12940
+      "size": 13090
     },
     {
       "path": "backend/tests/f2-precos-vendedores-regras-migration.test.ts",
@@ -5299,6 +5487,14 @@
       "size": 12792
     },
     {
+      "path": "backend/tests/f2-referencias-precos-catalogo-migration.test.ts",
+      "size": 6695
+    },
+    {
+      "path": "backend/tests/f2-referencias-precos-catalogo.integration.test.ts",
+      "size": 15399
+    },
+    {
       "path": "backend/tests/f2-sequencias-documentos-migration.test.ts",
       "size": 7511
     },
@@ -5307,12 +5503,20 @@
       "size": 7271
     },
     {
+      "path": "backend/tests/f2-vinculos-venda-receber-migration.test.ts",
+      "size": 7645
+    },
+    {
       "path": "backend/tests/fastify-auth-plugin.test.ts",
       "size": 18946
     },
     {
       "path": "backend/tests/finance-catalog-records.validation.test.ts",
       "size": 774
+    },
+    {
+      "path": "backend/tests/finance-sale-lock.test.ts",
+      "size": 11202
     },
     {
       "path": "backend/tests/fiscal-codes.test.ts",
@@ -5404,7 +5608,7 @@
     },
     {
       "path": "backend/tests/helpers/app.ts",
-      "size": 12924
+      "size": 15298
     },
     {
       "path": "backend/tests/helpers/audit-fixture-cleanup.ts",
@@ -5417,6 +5621,14 @@
     {
       "path": "backend/tests/helpers/billing-plans-migrator.ts",
       "size": 1483
+    },
+    {
+      "path": "backend/tests/helpers/credit-checks.ts",
+      "size": 1165
+    },
+    {
+      "path": "backend/tests/helpers/credit-documents.ts",
+      "size": 1735
     },
     {
       "path": "backend/tests/helpers/entitlements.ts",
@@ -5859,12 +6071,16 @@
       "size": 13887
     },
     {
+      "path": "backend/tests/parties-default-references.test.ts",
+      "size": 7614
+    },
+    {
       "path": "backend/tests/parties-endpoint.integration.test.ts",
       "size": 17131
     },
     {
       "path": "backend/tests/parties-endpoint.test.ts",
-      "size": 28241
+      "size": 28283
     },
     {
       "path": "backend/tests/parties-repository.test.ts",
@@ -5980,7 +6196,15 @@
     },
     {
       "path": "backend/tests/price-adjustment.test.ts",
-      "size": 8540
+      "size": 10160
+    },
+    {
+      "path": "backend/tests/pricing-endpoint.integration.test.ts",
+      "size": 15137
+    },
+    {
+      "path": "backend/tests/pricing-endpoint.test.ts",
+      "size": 20954
     },
     {
       "path": "backend/tests/pricing-repository.test.ts",
@@ -5988,7 +6212,7 @@
     },
     {
       "path": "backend/tests/pricing.integration.test.ts",
-      "size": 19329
+      "size": 21002
     },
     {
       "path": "backend/tests/privacy-routes.test.ts",
@@ -6248,11 +6472,19 @@
     },
     {
       "path": "backend/tests/route-policy-inventory.test.ts",
-      "size": 5765
+      "size": 6570
     },
     {
       "path": "backend/tests/sales-documents.integration.test.ts",
       "size": 24623
+    },
+    {
+      "path": "backend/tests/sales-receivables-adapter.test.ts",
+      "size": 14451
+    },
+    {
+      "path": "backend/tests/sales-receivables.integration.test.ts",
+      "size": 18482
     },
     {
       "path": "backend/tests/sales-repository.test.ts",
@@ -6832,7 +7064,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 273494
+      "size": 279980
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10872,11 +11104,11 @@
     },
     {
       "path": "src/pages/settings/integration-status.test.ts",
-      "size": 11278
+      "size": 12982
     },
     {
       "path": "src/pages/settings/integration-status.ts",
-      "size": 8435
+      "size": 9001
     },
     {
       "path": "src/pages/settings/settings-navigation.ts",

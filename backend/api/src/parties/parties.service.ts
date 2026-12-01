@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { hkdfSync } from 'node:crypto';
+
+import { sql } from 'drizzle-orm';
 
 import { normalizePersonDocument } from '../../../shared/src/person-document.js';
 import { isUf, validateStateRegistration } from '../../../shared/src/state-registration.js';
@@ -35,8 +37,69 @@ import type {
  * Unidade de trabalho: o mesmo contrato para o Postgres e para a memória.
  * ---------------------------------------------------------------------------------------------- */
 
+/** F2-C3: padrões da pessoa que apontam para outro domínio (preços). */
+export type PartyDefaultField = 'defaultPriceListId' | 'defaultSalespersonId';
+export type PartyDefaultRefs = Partial<Record<PartyDefaultField, string>>;
+
+/**
+ * F2-C3 (achado da auditoria da onda 1): confere, na transação da escrita, que a tabela de preço e o
+ * vendedor padrão existem (não excluídos) NA EMPRESA. Devolve os campos que não existem. No Postgres
+ * a FK composta da migração 000950 é a última linha.
+ */
+export interface PartyDefaultsChecker<Tx = unknown> {
+  missingDefaults(tx: Tx, scope: PartyScope, refs: PartyDefaultRefs): Promise<PartyDefaultField[]>;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** Postgres: lê `price_lists` e `salespeople` na transação da escrita (RLS da empresa). */
+export const postgresPartyDefaults: PartyDefaultsChecker<DatabaseTransaction> = {
+  async missingDefaults(tx, scope, refs) {
+    const missing: PartyDefaultField[] = [];
+    if (refs.defaultPriceListId !== undefined) {
+      const found = UUID_PATTERN.test(refs.defaultPriceListId) ? await tx.execute(sql`
+        SELECT 1 FROM public.price_lists
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${refs.defaultPriceListId}::uuid AND deleted_at IS NULL
+      `) : { rows: [] };
+      if (found.rows.length === 0) missing.push('defaultPriceListId');
+    }
+    if (refs.defaultSalespersonId !== undefined) {
+      const found = UUID_PATTERN.test(refs.defaultSalespersonId) ? await tx.execute(sql`
+        SELECT 1 FROM public.salespeople
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${refs.defaultSalespersonId}::uuid AND deleted_at IS NULL
+      `) : { rows: [] };
+      if (found.rows.length === 0) missing.push('defaultSalespersonId');
+    }
+    return missing;
+  },
+};
+
+/** Memória: pelas leituras do repositório de preços (C1) — só o que não foi excluído conta. */
+export function pricingPartyDefaults(pricing: {
+  getPriceList(scope: PartyScope, id: string): Promise<unknown | null>;
+  getSalesperson(scope: PartyScope, id: string): Promise<unknown | null>;
+}): PartyDefaultsChecker<unknown> {
+  return {
+    async missingDefaults(_tx, scope, refs) {
+      const missing: PartyDefaultField[] = [];
+      if (refs.defaultPriceListId !== undefined && !(await pricing.getPriceList(scope, refs.defaultPriceListId))) missing.push('defaultPriceListId');
+      if (refs.defaultSalespersonId !== undefined && !(await pricing.getSalesperson(scope, refs.defaultSalespersonId))) missing.push('defaultSalespersonId');
+      return missing;
+    },
+  };
+}
+
+/** Sem conferidor: nada é conhecido, então todo padrão informado é recusado (falha fechada). */
+const NOTHING_KNOWN: PartyDefaultsChecker<unknown> = {
+  async missingDefaults(_tx, _scope, refs) {
+    return (Object.keys(refs) as PartyDefaultField[]).filter((field) => refs[field] !== undefined);
+  },
+};
+
 export interface PartiesStore<Tx = unknown> {
   readonly repository: PartiesRepository<Tx>;
+  /** F2-C3: confere os padrões (tabela de preço, vendedor). Ausente: falha fechada. */
+  readonly defaults?: PartyDefaultsChecker<Tx>;
   /** Abre a transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, auditoria junto. */
   transaction<T>(scope: PartyScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** A transação do Postgres para a trilha gravar junto; na memória, nenhuma (a trilha grava direto, dentro da unidade). */
@@ -46,6 +109,7 @@ export interface PartiesStore<Tx = unknown> {
 export function drizzlePartiesStore(database: DatabaseService): PartiesStore<DatabaseTransaction> {
   return {
     repository: new DrizzlePartiesRepository(database),
+    defaults: postgresPartyDefaults,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
   };
@@ -53,10 +117,15 @@ export function drizzlePartiesStore(database: DatabaseService): PartiesStore<Dat
 
 export type InMemoryPartiesStore = PartiesStore<unknown> & { readonly repository: InMemoryPartiesRepository };
 
-/** App de teste e desenvolvimento sem banco. Transações em série; a que falha desfaz o que gravou. */
-export function inMemoryPartiesStore(repository = new InMemoryPartiesRepository()): InMemoryPartiesStore {
+/**
+ * App de teste e desenvolvimento sem banco. Transações em série; a que falha desfaz o que gravou.
+ * F2-C3: `defaults` liga a conferência dos padrões ao repositório de preços em memória
+ * (`pricingPartyDefaults`); sem ele, todo padrão informado é recusado.
+ */
+export function inMemoryPartiesStore(repository = new InMemoryPartiesRepository(), defaults: PartyDefaultsChecker<unknown> = NOTHING_KNOWN): InMemoryPartiesStore {
   return {
     repository,
+    defaults,
     transaction: (_scope, work) => repository.transaction(work),
     auditTransaction: () => undefined,
   };
@@ -75,7 +144,9 @@ export type PartyApiErrorCode =
   | 'PARTY_IN_USE'
   | 'PARTY_INVALID'
   | 'PARTY_PATCH_EMPTY'
-  | 'PARTY_IDEMPOTENCY_KEY_REUSED';
+  | 'PARTY_IDEMPOTENCY_KEY_REUSED'
+  | 'PARTY_DEFAULT_PRICE_LIST_NOT_FOUND'
+  | 'PARTY_DEFAULT_SALESPERSON_NOT_FOUND';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
 export class PartyApiError extends Error {
@@ -94,6 +165,13 @@ export class PartyApiError extends Error {
 
 export function partyNotFound(): PartyApiError {
   return new PartyApiError(404, 'PARTY_NOT_FOUND', 'Cadastro não encontrado. Confira o endereço ou volte para a lista.');
+}
+
+/** F2-C3: padrão (tabela de preço ou vendedor) que não existe nesta empresa → 422 com a próxima ação. */
+export function partyDefaultNotFound(field: PartyDefaultField): PartyApiError {
+  return field === 'defaultPriceListId'
+    ? new PartyApiError(422, 'PARTY_DEFAULT_PRICE_LIST_NOT_FOUND', 'A tabela de preço padrão não existe nesta empresa (ou foi excluída). Escolha outra tabela ou deixe em branco.', { field })
+    : new PartyApiError(422, 'PARTY_DEFAULT_SALESPERSON_NOT_FOUND', 'O vendedor padrão não existe nesta empresa (ou foi excluído). Escolha outro vendedor ou deixe em branco.', { field });
 }
 
 export function partyRoleRequired(): PartyApiError {
@@ -170,9 +248,10 @@ export function canonicalRoles(roles: readonly PartyRole[]): PartyRole[] {
  * a mesma chave de outra pessoa ou empresa dá outro id (nunca devolve o cadastro de outro).
  */
 export function idempotentPartyId(scope: PartyScope, actorId: string, idempotencyKey: string): string {
-  const hex = createHash('sha256')
-    .update(`f2-b3:party\u0000${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${idempotencyKey}`)
-    .digest('hex');
+  // Derivação determinística (HKDF-SHA256, 16 bytes): mesma entrada → mesmo id. Não é hash de senha
+  // (CodeQL js/insufficient-password-hash): é a chave de idempotência virando identificador.
+  const material = `f2-b3:party\u0000${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${idempotencyKey}`;
+  const hex = Buffer.from(hkdfSync('sha256', material, 'dz23:party-id:v2', '', 16)).toString('hex');
   // Formato UUID com versão 8 (RFC 9562, definido pela aplicação) e variante RFC.
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -245,6 +324,10 @@ export class PartiesService<Tx = unknown> {
     const input = this.prepareCreate(command);
     try {
       const party = await this.store.transaction(scope, async (tx) => {
+        await this.assertDefaults(tx, scope, {
+          ...(input.defaultPriceListId ? { defaultPriceListId: input.defaultPriceListId } : {}),
+          ...(input.defaultSalespersonId ? { defaultSalespersonId: input.defaultSalespersonId } : {}),
+        });
         const created = await this.store.repository.create(tx, scope, { ...input, id }, actorId);
         await context.audit({
           action: 'party.create',
@@ -270,6 +353,12 @@ export class PartiesService<Tx = unknown> {
 
   async update(context: PartyWriteContext, id: string, command: UpdatePartyCommand, current: Party, authorize: PartyAuthorizer): Promise<Party> {
     const patch = this.prepareUpdate(command, current);
+    // Só o padrão que MUDA é conferido (o gravado não trava outra alteração); null limpa.
+    const refs: PartyDefaultRefs = {};
+    for (const field of ['defaultPriceListId', 'defaultSalespersonId'] as const) {
+      const next = patch[field];
+      if (typeof next === 'string' && next !== current[field]) refs[field] = next;
+    }
     return this.write(context, id, patch, authorize, (before, after) => ({
       action: 'party.update',
       resource: 'parties',
@@ -278,7 +367,7 @@ export class PartiesService<Tx = unknown> {
       before: auditSnapshot(before),
       after: auditSnapshot(after),
       scope: context.scope,
-    }), patch.document?.kind ?? current.document?.kind);
+    }), patch.document?.kind ?? current.document?.kind, refs);
   }
 
   async changeRoles(context: PartyWriteContext, id: string, current: Party, command: PartyRolesCommand, authorize: PartyAuthorizer): Promise<Party> {
@@ -326,9 +415,11 @@ export class PartiesService<Tx = unknown> {
     authorize: PartyAuthorizer,
     event: (before: Party, after: Party) => AuditEvent,
     documentKind: PartyDocument['kind'] | undefined,
+    refs: PartyDefaultRefs = {},
   ): Promise<Party> {
     try {
       return await this.store.transaction(context.scope, async (tx) => {
+        await this.assertDefaults(tx, context.scope, refs);
         const { before, after } = await this.store.repository.update(tx, context.scope, id, patch, context.actorId);
         // `before` foi lido com a linha travada: se os papéis mudaram desde a checagem da rota, a
         // decisão é refeita aqui e a alteração é desfeita se não valer mais.
@@ -339,6 +430,14 @@ export class PartiesService<Tx = unknown> {
     } catch (error) {
       throw await this.translate(error, context, documentKind);
     }
+  }
+
+  /** F2-C3: padrões informados precisam existir (não excluídos) na empresa, na transação da escrita. */
+  private async assertDefaults(tx: Tx, scope: PartyScope, refs: PartyDefaultRefs): Promise<void> {
+    if (refs.defaultPriceListId === undefined && refs.defaultSalespersonId === undefined) return;
+    const checker = (this.store.defaults ?? NOTHING_KNOWN) as PartyDefaultsChecker<Tx>;
+    const [missing] = await checker.missingDefaults(tx, scope, refs);
+    if (missing) throw partyDefaultNotFound(missing);
   }
 
   private async replay(context: PartyWriteContext, id: string): Promise<Party | null> {
@@ -403,6 +502,7 @@ export class PartiesService<Tx = unknown> {
       case 'PARTY_INVALID':
         if (error.field === 'document') return new PartyApiError(400, 'PARTY_DOCUMENT_INVALID', error.message, { field: 'document' });
         if (error.field === 'roles') return partyRoleRequired();
+        if (error.field === 'defaultPriceListId' || error.field === 'defaultSalespersonId') return partyDefaultNotFound(error.field);
         return new PartyApiError(400, 'PARTY_INVALID', error.message, error.field ? { field: error.field } : {});
       case 'PARTY_ID_CONFLICT':
         return new PartyApiError(409, 'PARTY_IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada. Recarregue a tela e envie de novo.');

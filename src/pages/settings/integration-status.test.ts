@@ -209,3 +209,29 @@ describe("cartões de integração de provedor", () => {
     expect(providerIntegrationMode(paid, undefined)).toBe("sem_credencial");
   });
 });
+
+// F2-B5: consulta de crédito (Serasa) — provedor pago: sem credencial plugada, "Pronto, aguardando
+// credencial"; o modo vem do servidor (backend/api/src/credit/index.ts → creditCheckIntegrationStatus).
+describe("cartão Consulta de crédito (Serasa)", () => {
+  it("existe, é pago (exige credencial) e diz que nada é cobrado sem confirmação", () => {
+    const card = providerIntegrationCard("consulta-credito");
+    expect(card).toMatchObject({
+      id: "consulta-credito",
+      name: "Consulta de crédito (Serasa)",
+      requiresCredential: true,
+    });
+    expect(card?.provider).toMatch(/Serasa Experian/u);
+    expect(card?.description).toMatch(/confirma/u);
+    expect(PROVIDER_INTEGRATION_CARDS.map((item) => item.id)).toEqual(["indices-reajuste", "consulta-credito"]);
+  });
+
+  it("sem informação do servidor: \"Pronto, aguardando credencial\"; o servidor decide real e simulador", () => {
+    const card = providerIntegrationCard("consulta-credito")!;
+    expect(providerIntegrationMode(card, undefined)).toBe("sem_credencial");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS[providerIntegrationMode(card, undefined)]).toBe("Pronto, aguardando credencial");
+    expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "none", mode: "sem_credencial" })).toBe("sem_credencial");
+    expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "simulador", mode: "simulador" })).toBe("simulador");
+    expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "serasa", mode: "real" })).toBe("real");
+    expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "bcb", mode: "real" })).toBe("sem_credencial");
+  });
+});

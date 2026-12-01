@@ -1,0 +1,1015 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+import { SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
+import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
+import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
+import { PricingError } from '../pricing/pricing.types.js';
+import { resolveUnitPrice } from '../pricing/resolve-price.js';
+import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
+import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
+import { InMemorySalesRepository } from './in-memory-sales.repository.js';
+import { SalesError } from './sales.errors.js';
+import { isUuid } from './sales-prepare.js';
+import { DrizzleSalesRepository } from './sales.repository.js';
+import { addDays, computeTotals, defaultInstallments } from './sales-totals.js';
+
+import type {
+  SalesDiscount,
+  SalesDocument,
+  SalesDocumentKind,
+  SalesInstallment,
+  SalesOrigin,
+  SalesSettings,
+} from '../../../shared/src/sales.js';
+import type { AuditEvent } from '../audit-trail/index.js';
+import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { PartiesRepository, Party } from '../parties/parties.types.js';
+import type { PricingRepository } from '../pricing/pricing.repository.js';
+import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
+import type { InMemorySalesTransaction } from './in-memory-sales.repository.js';
+import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleReceivableStatus } from './sales.ports.js';
+import type {
+  SalesDocumentDraft,
+  SalesDocumentPatch,
+  SalesDraftItem,
+  SalesListQuery,
+  SalesListResult,
+  SalesRepository,
+  SalesScope,
+} from './sales.types.js';
+
+/**
+ * F2-C4: serviço de vendas — orçamento → venda em 1 clique, pedidos, alçada de desconto e limite de
+ * crédito. Não conhece HTTP nem o financeiro: a rota monta o `SalesContext` (escopo da sessão, quem
+ * age, se pode aprovar, a trilha e a checagem de dono do perfil) e o efeito no financeiro, nas
+ * comissões e no estoque sai pelas portas (`sales.ports.ts`), DENTRO da transação da venda — se
+ * qualquer uma falhar, a venda inteira (número, documento, recebíveis, comissão, trilha) desfaz.
+ *
+ * Usado também por C7 (funil), D3/D4 (contratos), F2 (PDV) e I1 (busca):
+ * `createConfirmedSaleInTransaction` roda na transação de quem chama.
+ */
+
+/* ------------------------------------------------------------------------------------------------
+ * Erros da API
+ * ---------------------------------------------------------------------------------------------- */
+
+export type SalesApiErrorCode =
+  | SalesErrorCodeForApi
+  | 'SALES_PARTY_NOT_CUSTOMER'
+  | 'SALES_ITEM_INACTIVE'
+  | 'SALES_DISCOUNT_APPROVAL_REQUIRED'
+  | 'CREDIT_LIMIT_EXCEEDED'
+  | 'SALE_HAS_PAYMENTS'
+  | 'SALES_INVALID_TRANSITION'
+  | 'SALES_IDEMPOTENCY_KEY_REUSED'
+  | 'SALES_PATCH_EMPTY'
+  | 'SALES_DOCUMENT_CHANGED'
+  | 'SEQUENCE_CANNOT_GO_BACK'
+  | 'SEQUENCE_INVALID_VALUE'
+  | 'SEQUENCE_INVALID_KIND'
+  | 'SEQUENCE_SCOPE_REQUIRED'
+  | 'ACCESS_OWN_ONLY'
+  | 'ACCESS_ACTION_DENIED';
+
+type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
+
+/** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
+export class SalesApiError extends Error {
+  readonly expose = true;
+
+  constructor(
+    readonly statusCode: number,
+    readonly code: SalesApiErrorCode,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'SalesApiError';
+  }
+}
+
+const SALES_ERROR_STATUS: Partial<Record<SalesError['code'], number>> = {
+  SALES_INVALID: 400,
+  SALES_DOCUMENT_NOT_FOUND: 404,
+  SALE_LOCKED: 409,
+  SALES_TRANSITION_INVALID: 409,
+  SALES_ID_DUPLICATE: 409,
+  SALES_NUMBER_DUPLICATE: 409,
+  SALES_SOURCE_ALREADY_CONVERTED: 409,
+};
+
+export function salesDocumentNotFound(): SalesApiError {
+  return new SalesApiError(404, 'SALES_DOCUMENT_NOT_FOUND', new SalesError('SALES_DOCUMENT_NOT_FOUND').message);
+}
+
+function invalidTransition(): SalesApiError {
+  return new SalesApiError(409, 'SALES_INVALID_TRANSITION', new SalesError('SALES_TRANSITION_INVALID').message);
+}
+
+/** Erros dos domínios (vendas, numeração, preço) → `{ code, message }` da API com o status certo. */
+export function translateSalesError(error: unknown): unknown {
+  if (error instanceof SalesError) {
+    if (error.code === 'SALES_TRANSITION_INVALID') return invalidTransition();
+    return new SalesApiError(SALES_ERROR_STATUS[error.code] ?? 422, error.code, error.message);
+  }
+  if (error instanceof DocumentSequenceError) {
+    return new SalesApiError(error.code === 'SEQUENCE_CANNOT_GO_BACK' ? 409 : 422, error.code, error.message);
+  }
+  if (error instanceof PricingError) {
+    if (error.code === 'PRICING_VARIANT_NOT_FOUND') return itemNotFound();
+    if (error.code === 'PRICING_DATE_INVALID') return new SalesApiError(422, 'SALES_DATE_INVALID', new SalesError('SALES_DATE_INVALID').message);
+  }
+  return error;
+}
+
+function itemNotFound(): SalesApiError {
+  return new SalesApiError(422, 'SALES_ITEM_NOT_FOUND', new SalesError('SALES_ITEM_NOT_FOUND').message);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Unidade de trabalho: o mesmo contrato para o Postgres e para a memória.
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface SalesStore<Tx = unknown> {
+  readonly repository: SalesRepository<Tx>;
+  /** Abre a transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, número e trilha junto. */
+  transaction<T>(scope: SalesScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Próximo número do tipo, sem buraco, na transação do documento (A3). */
+  nextNumber(tx: Tx, scope: SalesScope, kind: SalesDocumentKind): Promise<number>;
+  /** A transação do Postgres para a trilha gravar junto; na memória, nenhuma. */
+  auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+}
+
+export function postgresSalesStore(database: DatabaseService, repository: SalesRepository<DatabaseTransaction> = new DrizzleSalesRepository(database)): SalesStore<DatabaseTransaction> {
+  const sequences = new DocumentSequenceService(new DrizzleDocumentSequenceRepository());
+  return {
+    repository,
+    transaction: (scope, work) => database.withTenantScope(scope, work),
+    nextNumber: (tx, scope, kind) => sequences.next(tx, scope, kind),
+    auditTransaction: (tx) => tx,
+  };
+}
+
+export type InMemorySalesStore = SalesStore<InMemorySalesTransaction> & { readonly repository: InMemorySalesRepository };
+
+/** App de teste e desenvolvimento sem banco: transações em série; a que falha desfaz documento e número. */
+export function inMemorySalesStore(repository = new InMemorySalesRepository()): InMemorySalesStore {
+  const counters = new Map<string, number>();
+  return {
+    repository,
+    transaction: (_scope, work) => repository.transaction(async (tx) => {
+      const snapshot = new Map(counters);
+      try {
+        return await work(tx);
+      } catch (error) {
+        counters.clear();
+        for (const [key, value] of snapshot) counters.set(key, value);
+        throw error;
+      }
+    }),
+    nextNumber: async (_tx, scope, kind) => {
+      const key = JSON.stringify([scope.tenantId, scope.companyId, kind]);
+      const issued = counters.get(key) ?? 1;
+      counters.set(key, issued + 1);
+      return issued;
+    },
+    auditTransaction: () => undefined,
+  };
+}
+
+/** Leituras de outros domínios que a venda confere (pessoa, item, tabela de preço, vendedor). */
+export interface SalesLookups {
+  parties: Pick<PartiesRepository<unknown>, 'get'>;
+  catalog: Pick<CatalogRepository<unknown>, 'get'>;
+  pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson'>;
+}
+
+export function postgresSalesLookups(database: DatabaseService): SalesLookups {
+  return {
+    parties: new DrizzlePartiesRepository(database),
+    catalog: new DrizzleCatalogRepository(database),
+    pricing: new DrizzlePricingRepository(database) as unknown as SalesLookups['pricing'],
+  };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Entrada (já passou pelo zod da rota)
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface SalesItemCommand {
+  itemId: string;
+  variantId?: string;
+  /** Padrão: nome do item (+ atributos da variação). */
+  description?: string;
+  quantity: string;
+  /** Sem preço: o da tabela (da venda ou padrão do cliente), da variação ou do item (C1). */
+  unitPriceCents?: number;
+  discountCents?: number;
+}
+
+export interface SalesDocumentCommand {
+  partyId: string;
+  salespersonId?: string;
+  priceListId?: string;
+  issueDate?: string;
+  validUntil?: string;
+  deliveryDate?: string;
+  financeCategoryId?: string;
+  costCenterId?: string;
+  bankAccountId?: string;
+  items: SalesItemCommand[];
+  discount?: SalesDiscount;
+  freightCents?: number;
+  otherCostsCents?: number;
+  installments?: SalesInstallment[];
+  notes?: string;
+  internalNotes?: string;
+  fiscalNotes?: string;
+  fiscalOperationNature?: string;
+  opportunityId?: string;
+  contractId?: string;
+  /** Confirmar acima do limite de crédito (exige `sales.approve`; auditado). */
+  overrideCreditLimit?: boolean;
+}
+
+type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId' | 'costCenterId'
+  | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'opportunityId' | 'contractId';
+
+/** Alteração: campo ausente mantém; `null` limpa (só os opcionais). */
+export type SalesPatchCommand =
+  Partial<Pick<SalesDocumentCommand, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments'>>
+  & { [K in Clearable]?: SalesDocumentCommand[K] | null };
+
+export type SalesConvertCommand = {
+  to: 'venda' | 'pedido';
+  idempotencyKey: string;
+  issueDate?: string;
+  installments?: SalesInstallment[];
+  overrideCreditLimit?: boolean;
+};
+
+export type SalesInvoiceCommand = Omit<SalesConvertCommand, 'to'>;
+
+export type SalesAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
+export type SalesRecordAction = 'view' | 'create' | 'edit';
+
+export interface SalesContext {
+  scope: SalesScope;
+  actorId: string;
+  /** Tem `sales.approve` (desconto acima da alçada, liberar limite de crédito). */
+  canApprove: boolean;
+  audit: SalesAuditWriter;
+  /**
+   * Perfil de acesso sobre o dono do documento ("só os seus"). Lança (403) quando quem age não pode
+   * fazer `action` num documento com este dono. Reconferido dentro da transação, com a linha travada.
+   */
+  authorize: (ownerId: string, action: SalesRecordAction) => void;
+}
+
+export type SalesServiceOptions<Tx> = {
+  store: SalesStore<Tx>;
+  lookups: SalesLookups;
+  receivables: ReceivablesPort<Tx>;
+  commissions: CommissionsPort<Tx>;
+  inventory: InventoryPort<Tx>;
+  /** Data de hoje (AAAA-MM-DD) no fuso de Brasília. */
+  today?: () => string;
+};
+
+/** Hoje em America/Sao_Paulo (AAAA-MM-DD). */
+export function todayInBrazil(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+/**
+ * Id do documento criado com `idempotencyKey`: derivado de inquilino + empresa + quem age + o que se
+ * faz + chave. A chave primária do banco garante "um documento por chave" mesmo sob concorrência.
+ */
+export function idempotentSalesId(scope: SalesScope, actorId: string, purpose: string, idempotencyKey: string): string {
+  const hex = createHash('sha256')
+    .update(`f2-c4:sales\u0000${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${purpose}\u0000${idempotencyKey}`)
+    .digest('hex');
+  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Serviço
+ * ---------------------------------------------------------------------------------------------- */
+
+type Prepared = {
+  draft: Omit<SalesDocumentDraft, 'number'>;
+  party: Party;
+  totalCents: number;
+};
+
+type CreditDecision = { overridden: false } | { overridden: true; details: Record<string, unknown> };
+
+const ACTIVE_CONVERSION = new Set(['rascunho', 'enviado', 'aprovado']);
+const NO_OVERRIDE: CreditDecision = { overridden: false };
+const KIND_LABEL: Record<SalesDocumentKind, string> = { orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' };
+
+export class SalesService<Tx = unknown> {
+  private readonly store: SalesStore<Tx>;
+  private readonly lookups: SalesLookups;
+  private readonly receivables: ReceivablesPort<Tx>;
+  private readonly commissions: CommissionsPort<Tx>;
+  private readonly inventory: InventoryPort<Tx>;
+  private readonly today: () => string;
+
+  constructor(options: SalesServiceOptions<Tx>) {
+    this.store = options.store;
+    this.lookups = options.lookups;
+    this.receivables = options.receivables;
+    this.commissions = options.commissions;
+    this.inventory = options.inventory;
+    this.today = options.today ?? (() => todayInBrazil());
+  }
+
+  get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
+    return this.store.repository.get(scope, id);
+  }
+
+  list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> {
+    return this.store.repository.list(scope, query);
+  }
+
+  /** Parcelas a receber da venda (status lido do financeiro pela porta). Orçamento e pedido: nenhuma. */
+  async receivablesFor(scope: SalesScope, doc: SalesDocument): Promise<SaleReceivableStatus[]> {
+    if (doc.kind !== 'venda') return [];
+    return this.receivables.statusForSale(scope, doc.id);
+  }
+
+  /**
+   * Cria orçamento (rascunho), pedido (aberto) ou venda (já confirmada, com recebíveis). Idempotente
+   * por chave. Leituras de outros domínios (pessoa, item, preço, valor em aberto) acontecem ANTES de
+   * abrir a transação: dentro dela só o que grava, para nunca segurar uma conexão do pool esperando
+   * outra (concorrência alta sem travar o pool).
+   */
+  async create(context: SalesContext, input: SalesDocumentCommand & { kind: SalesDocumentKind; idempotencyKey: string; origin?: SalesOrigin }): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const id = idempotentSalesId(scope, actorId, 'create', input.idempotencyKey);
+    const replay = await this.store.repository.get(scope, id);
+    if (replay) return this.visibleReplay(context, replay);
+    try {
+      const settings = await this.store.repository.getSettings(scope);
+      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual' });
+      const credit = input.kind === 'venda' ? await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true) : NO_OVERRIDE;
+      return await this.store.transaction(scope, async (tx) => {
+        if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, credit);
+        return this.insertOpen(tx, context, input.kind, prepared);
+      });
+    } catch (error) {
+      const winner = await this.raceWinner(error, () => this.store.repository.get(scope, id));
+      if (winner) return this.visibleReplay(context, winner);
+      throw translateSalesError(error);
+    }
+  }
+
+  /**
+   * Para contratos (D4), funil (C7) e PDV (F2): venda confirmada na transação de quem chama
+   * (idempotente por chave). As leituras de pessoa, item e valor em aberto usam conexões próprias.
+   */
+  async createConfirmedSaleInTransaction(tx: Tx, context: SalesContext, input: SalesDocumentCommand & { idempotencyKey: string; origin?: SalesOrigin; sourceDocumentId?: string }): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const id = idempotentSalesId(scope, actorId, 'confirmed', input.idempotencyKey);
+    try {
+      const existing = await this.store.repository.get(scope, id, tx);
+      if (existing) return existing;
+      const settings = await this.store.repository.getSettings(scope, tx);
+      const prepared = await this.prepareNew(context, 'venda', input, settings, {
+        id, origin: input.origin ?? 'manual', ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),
+      });
+      const credit = await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true);
+      return await this.confirmSale(tx, context, prepared, credit);
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  async update(context: SalesContext, id: string, command: SalesPatchCommand): Promise<SalesDocument> {
+    const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
+    if (fields.length === 0) throw new SalesApiError(400, 'SALES_PATCH_EMPTY', 'Nada para alterar: envie ao menos um campo.');
+    const { scope, actorId } = context;
+    try {
+      const seen = await this.store.repository.get(scope, id);
+      if (!seen) throw salesDocumentNotFound();
+      context.authorize(seen.ownerId, 'edit');
+      const settings = await this.store.repository.getSettings(scope);
+      const patch = await this.preparePatch(context, seen, command, settings);
+      return await this.store.transaction(scope, async (tx) => {
+        const current = await this.lockUnchanged(tx, context, seen, 'edit');
+        const { before, after } = await this.store.repository.update(tx, scope, current.id, patch, actorId);
+        await context.audit({
+          action: 'sales.document.update',
+          resource: 'sales_documents',
+          recordId: id,
+          summary: `${KIND_LABEL[after.kind]} nº ${after.number} alterado`,
+          before: snapshot(before),
+          after: snapshot(after),
+          scope,
+        }, this.store.auditTransaction(tx));
+        return after;
+      });
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /**
+   * Orçamento → venda (ou pedido) em 1 clique. Aprova implícito (com evento), copia tudo e marca o
+   * orçamento `convertido`. Repetir com a mesma chave OU converter de novo devolve o mesmo documento:
+   * as conversões concorrentes esperam a trava da linha do orçamento e a segunda lê o destino já criado.
+   */
+  async convert(context: SalesContext, id: string, input: SalesConvertCommand): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const targetId = idempotentSalesId(scope, actorId, `convert:${id}:${input.to}`, input.idempotencyKey);
+    const replay = await this.store.repository.get(scope, targetId);
+    if (replay) return this.visibleReplay(context, replay);
+    try {
+      const seen = await this.store.repository.get(scope, id);
+      if (!seen) throw salesDocumentNotFound();
+      context.authorize(seen.ownerId, 'edit');
+      if (seen.kind !== 'orcamento') throw invalidTransition();
+      if (seen.status === 'convertido') return this.visibleReplay(context, await this.convertedTarget(scope, seen.id, input.to));
+      if (!ACTIVE_CONVERSION.has(seen.status)) throw invalidTransition();
+      const settings = await this.store.repository.getSettings(scope);
+      const prepared = await this.prepareFromSource(context, seen, input.to, input, settings, targetId);
+      const credit = input.to === 'venda' ? await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true) : NO_OVERRIDE;
+
+      return await this.store.transaction(scope, async (tx) => {
+        const source = await this.store.repository.lock(tx, scope, id);
+        if (!source) throw salesDocumentNotFound();
+        context.authorize(source.ownerId, 'edit');
+        if (source.status === 'convertido') return this.convertedTarget(scope, source.id, input.to, tx);
+        if (source.updatedAt !== seen.updatedAt) throw documentChanged();
+        if (source.status !== 'aprovado') {
+          await this.store.repository.transition(tx, scope, source.id, 'aprovado', actorId, 'Aprovado na conversão em 1 clique');
+        }
+        await this.store.repository.transition(tx, scope, source.id, 'convertido', actorId);
+        await context.audit({
+          action: 'sales.quote.convert',
+          resource: 'sales_documents',
+          recordId: source.id,
+          summary: `Orçamento nº ${source.number} convertido em ${input.to === 'venda' ? 'venda' : 'pedido'}`,
+          before: { status: source.status },
+          after: { status: 'convertido', targetKind: input.to, targetId },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return input.to === 'venda' ? this.confirmSale(tx, context, prepared, credit) : this.insertOpen(tx, context, 'pedido', prepared);
+      });
+    } catch (error) {
+      const winner = await this.raceWinner(error, async () => (await this.store.repository.get(scope, targetId))
+        ?? this.store.repository.findActiveBySource(scope, id, input.to));
+      if (winner) return this.visibleReplay(context, winner);
+      throw translateSalesError(error);
+    }
+  }
+
+  /** Pedido aberto → venda confirmada (pedido `faturado`). Faturar de novo devolve a mesma venda. */
+  async invoiceOrder(context: SalesContext, id: string, input: SalesInvoiceCommand): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const targetId = idempotentSalesId(scope, actorId, `invoice:${id}`, input.idempotencyKey);
+    const replay = await this.store.repository.get(scope, targetId);
+    if (replay) return this.visibleReplay(context, replay);
+    try {
+      const seen = await this.store.repository.get(scope, id);
+      if (!seen) throw salesDocumentNotFound();
+      context.authorize(seen.ownerId, 'edit');
+      if (seen.kind !== 'pedido') throw invalidTransition();
+      if (seen.status === 'faturado') return this.visibleReplay(context, await this.convertedTarget(scope, seen.id, 'venda'));
+      if (seen.status !== 'aberto') throw invalidTransition();
+      const settings = await this.store.repository.getSettings(scope);
+      const prepared = await this.prepareFromSource(context, seen, 'venda', input, settings, targetId);
+      const credit = await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true);
+
+      return await this.store.transaction(scope, async (tx) => {
+        const source = await this.store.repository.lock(tx, scope, id);
+        if (!source) throw salesDocumentNotFound();
+        context.authorize(source.ownerId, 'edit');
+        if (source.status === 'faturado') return this.convertedTarget(scope, source.id, 'venda', tx);
+        if (source.updatedAt !== seen.updatedAt) throw documentChanged();
+        await this.store.repository.transition(tx, scope, source.id, 'faturado', actorId);
+        await context.audit({
+          action: 'sales.order.invoice',
+          resource: 'sales_documents',
+          recordId: source.id,
+          summary: `Pedido nº ${source.number} faturado`,
+          before: { status: source.status },
+          after: { status: 'faturado', targetId },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return this.confirmSale(tx, context, prepared, credit);
+      });
+    } catch (error) {
+      const winner = await this.raceWinner(error, async () => (await this.store.repository.get(scope, targetId))
+        ?? this.store.repository.findActiveBySource(scope, id, 'venda'));
+      if (winner) return this.visibleReplay(context, winner);
+      throw translateSalesError(error);
+    }
+  }
+
+  async setQuoteStatus(context: SalesContext, id: string, status: 'enviado' | 'aprovado' | 'recusado', reason?: string): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    try {
+      return await this.store.transaction(scope, async (tx) => {
+        const current = await this.store.repository.lock(tx, scope, id);
+        if (!current) throw salesDocumentNotFound();
+        context.authorize(current.ownerId, 'edit');
+        if (current.kind !== 'orcamento') throw invalidTransition();
+        const { before, after } = await this.store.repository.transition(tx, scope, id, status, actorId, reason);
+        await context.audit({
+          action: 'sales.quote.status',
+          resource: 'sales_documents',
+          recordId: id,
+          summary: `Orçamento nº ${after.number}: ${before.status} → ${after.status}`,
+          before: { status: before.status },
+          after: { status: after.status, ...(reason ? { reason } : {}) },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return after;
+      });
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /**
+   * Cancela venda (contas em aberto canceladas, comissões estornadas) ou pedido. Venda com parcela
+   * recebida: 409 SALE_HAS_PAYMENTS e nada muda. Orçamento não se cancela (é recusado).
+   */
+  async cancel(context: SalesContext, id: string, input: { reason: string }): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    try {
+      const seen = await this.store.repository.get(scope, id);
+      if (!seen) throw salesDocumentNotFound();
+      context.authorize(seen.ownerId, 'edit');
+      if (seen.kind === 'orcamento') throw invalidTransition();
+      if (seen.kind === 'venda') {
+        // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
+        const statuses = await this.receivables.statusForSale(scope, id);
+        if (statuses.some((row) => row.status === 'paga' || row.paidCents > 0)) throw saleHasPayments();
+      }
+      return await this.store.transaction(scope, async (tx) => {
+        const current = await this.store.repository.lock(tx, scope, id);
+        if (!current) throw salesDocumentNotFound();
+        context.authorize(current.ownerId, 'edit');
+        if (current.kind === 'pedido') {
+          const { before, after } = await this.store.repository.transition(tx, scope, id, 'cancelado', actorId, input.reason);
+          await context.audit({
+            action: 'sales.order.cancel',
+            resource: 'sales_documents',
+            recordId: id,
+            summary: `Pedido nº ${after.number} cancelado`,
+            before: { status: before.status },
+            after: { status: after.status, reason: input.reason },
+            scope,
+          }, this.store.auditTransaction(tx));
+          return after;
+        }
+        if (current.status !== 'confirmada') throw invalidTransition();
+        const result = await this.receivables.cancelForSale(tx, { saleId: id, reason: input.reason });
+        // Baixa feita entre a leitura e o cancelamento: a transação desfaz o que a porta cancelou.
+        if (result.paid > 0) throw saleHasPayments();
+        const { before, after } = await this.store.repository.transition(tx, scope, id, 'cancelada', actorId, input.reason);
+        await this.commissions.onSaleCancelled(tx, id);
+        await this.inventory.onSaleCancelled(tx, id);
+        await context.audit({
+          action: 'sales.sale.cancel',
+          resource: 'sales_documents',
+          recordId: id,
+          summary: `Venda nº ${after.number} cancelada (${result.cancelled} conta(s) a receber cancelada(s))`,
+          before: { status: before.status },
+          after: { status: after.status, reason: input.reason, receivablesCancelled: result.cancelled },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return after;
+      });
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /**
+   * Novo rascunho com os mesmos itens: orçamento → orçamento, pedido → pedido; venda → ORÇAMENTO
+   * (a venda nasce confirmada e geraria cobrança; o rascunho é revisado e convertido depois).
+   */
+  async duplicate(context: SalesContext, id: string, input: { idempotencyKey?: string }): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const targetId = input.idempotencyKey ? idempotentSalesId(scope, actorId, `duplicate:${id}`, input.idempotencyKey) : randomUUID();
+    const replay = input.idempotencyKey ? await this.store.repository.get(scope, targetId) : null;
+    if (replay) return this.visibleReplay(context, replay);
+    try {
+      const source = await this.store.repository.get(scope, id);
+      if (!source) throw salesDocumentNotFound();
+      context.authorize(source.ownerId, 'view');
+      const kind: SalesDocumentKind = source.kind === 'venda' ? 'orcamento' : source.kind;
+      const settings = await this.store.repository.getSettings(scope);
+      const command = commandFromDocument(source);
+      delete command.issueDate;
+      delete command.validUntil;
+      const prepared = await this.prepareNew(context, kind, command, settings, { id: targetId, origin: 'manual' });
+      return await this.store.transaction(scope, async (tx) => {
+        const created = await this.insertOpen(tx, context, kind, prepared, false);
+        await context.audit({
+          action: 'sales.document.duplicate',
+          resource: 'sales_documents',
+          recordId: created.id,
+          summary: `${KIND_LABEL[created.kind]} nº ${created.number} criado como cópia de ${KIND_LABEL[source.kind].toLowerCase()} nº ${source.number}`,
+          after: { ...snapshot(created), copiedFrom: source.id },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return created;
+      });
+    } catch (error) {
+      const winner = input.idempotencyKey ? await this.raceWinner(error, () => this.store.repository.get(scope, targetId)) : null;
+      if (winner) return this.visibleReplay(context, winner);
+      throw translateSalesError(error);
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------------- */
+
+  private async insertOpen(tx: Tx, context: SalesContext, kind: 'orcamento' | 'pedido', prepared: Prepared, audit = true): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const number = await this.store.nextNumber(tx, scope, kind);
+    const created = await this.store.repository.create(tx, scope, { ...prepared.draft, kind, number }, actorId);
+    if (audit) {
+      await context.audit({
+        action: kind === 'orcamento' ? 'sales.quote.create' : 'sales.order.create',
+        resource: 'sales_documents',
+        recordId: created.id,
+        summary: `${KIND_LABEL[kind]} nº ${created.number} criado para ${prepared.party.name}`,
+        after: snapshot(created),
+        scope,
+      }, this.store.auditTransaction(tx));
+    }
+    return created;
+  }
+
+  /** Venda confirmada: crédito, número, documento, recebíveis, comissão, estoque e trilha na MESMA transação. */
+  private async confirmSale(tx: Tx, context: SalesContext, prepared: Prepared, credit: CreditDecision): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    const number = await this.store.nextNumber(tx, scope, 'venda');
+    const sale = await this.store.repository.create(tx, scope, { ...prepared.draft, kind: 'venda', number, status: 'confirmada' }, actorId);
+    await this.receivables.createForSale(tx, { sale, party: { id: prepared.party.id, name: prepared.party.name }, effectKey: `sale:${sale.id}:receivables` });
+    await this.commissions.onSaleConfirmed(tx, sale);
+    await this.inventory.onSaleConfirmed(tx, sale);
+    if (credit.overridden) {
+      await context.audit({
+        action: 'sales.credit_limit.override',
+        resource: 'sales_documents',
+        recordId: sale.id,
+        summary: `Venda nº ${sale.number} liberada acima do limite de crédito de ${prepared.party.name}`,
+        after: { ...credit.details, totalCents: sale.totals.totalCents },
+        scope,
+      }, this.store.auditTransaction(tx));
+    }
+    await context.audit({
+      action: 'sales.sale.confirm',
+      resource: 'sales_documents',
+      recordId: sale.id,
+      summary: `Venda nº ${sale.number} confirmada para ${prepared.party.name}`,
+      after: snapshot(sale),
+      scope,
+    }, this.store.auditTransaction(tx));
+    return sale;
+  }
+
+  /** Limite de crédito e crédito bloqueado; liberar exige `overrideCreditLimit` E `sales.approve`. */
+  private async checkCredit(context: SalesContext, party: Party, totalCents: number, override: boolean): Promise<CreditDecision> {
+    const blocked = party.creditStatus === 'bloqueado';
+    const limitCents = party.creditLimitCents;
+    if (!blocked && (limitCents === null || limitCents === undefined)) return { overridden: false };
+    const openCents = await this.receivables.openAmountForParty(context.scope, party.id);
+    const exceeded = blocked || (limitCents !== null && limitCents !== undefined && openCents + totalCents > limitCents);
+    if (!exceeded) return { overridden: false };
+    const details: Record<string, unknown> = {
+      openCents,
+      limitCents: limitCents ?? null,
+      reason: blocked ? 'credito_bloqueado' : 'limite_excedido',
+    };
+    if (override && context.canApprove) return { overridden: true, details };
+    throw new SalesApiError(409, 'CREDIT_LIMIT_EXCEEDED', blocked
+      ? 'O crédito deste cliente está bloqueado. Peça a quem aprova vendas para liberar ou receba à vista.'
+      : 'Esta venda passa do limite de crédito do cliente. Receba as contas em aberto, diminua o valor ou peça a quem aprova vendas para liberar.', details);
+  }
+
+  /** Documento novo a partir de um comando (criar, converter, duplicar, venda de outro domínio). */
+  private async prepareNew(
+    context: SalesContext,
+    kind: SalesDocumentKind,
+    command: SalesDocumentCommand,
+    settings: SalesSettings,
+    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; inheritedApproval?: string },
+  ): Promise<Prepared> {
+    const { scope, actorId } = context;
+    const party = await this.customer(scope, command.partyId);
+    const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
+    const ownerId = salesperson?.userId ?? actorId;
+    context.authorize(ownerId, 'create');
+
+    const issueDate = command.issueDate ?? this.today();
+    const priceList = await this.priceListFor(scope, command.priceListId, party);
+    const items = await this.lines(scope, command.items, priceList, issueDate);
+    const computed = computeTotals({
+      items, ...(command.discount ? { discount: command.discount } : {}),
+      freightCents: command.freightCents ?? 0, otherCostsCents: command.otherCostsCents ?? 0,
+    });
+    const approvedDiscountBy = this.discountApproval(context, computed, settings, extra.inheritedApproval);
+
+    let installments = command.installments;
+    if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
+      installments = defaultInstallments(computed.totals.totalCents, settings.defaultInstallments,
+        addDays(issueDate, settings.defaultIntervalDays), settings.defaultIntervalDays, 'a_combinar');
+    }
+    const validUntil = kind === 'orcamento' ? command.validUntil ?? addDays(issueDate, settings.defaultValidityDays) : command.validUntil;
+
+    const draft = withoutUndefined({
+      id: extra.id,
+      kind,
+      partyId: party.id,
+      salespersonId: command.salespersonId,
+      priceListId: command.priceListId,
+      issueDate,
+      validUntil,
+      deliveryDate: command.deliveryDate,
+      financeCategoryId: command.financeCategoryId,
+      costCenterId: command.costCenterId,
+      bankAccountId: command.bankAccountId,
+      items,
+      discount: command.discount,
+      freightCents: command.freightCents,
+      otherCostsCents: command.otherCostsCents,
+      installments,
+      notes: command.notes,
+      internalNotes: command.internalNotes,
+      fiscalNotes: command.fiscalNotes,
+      fiscalOperationNature: command.fiscalOperationNature,
+      origin: extra.origin,
+      sourceDocumentId: extra.sourceDocumentId,
+      opportunityId: command.opportunityId,
+      contractId: command.contractId,
+      ownerId,
+      approvedDiscountBy,
+    }) as Omit<SalesDocumentDraft, 'number'>;
+    return { draft, party, totalCents: computed.totals.totalCents };
+  }
+
+  /** Conversão/faturamento: copia o documento de origem; parcelas do pedido de conversão, da origem ou padrão. */
+  private prepareFromSource(
+    context: SalesContext,
+    source: SalesDocument,
+    kind: 'venda' | 'pedido',
+    input: { issueDate?: string; installments?: SalesInstallment[] },
+    settings: SalesSettings,
+    targetId: string,
+  ): Promise<Prepared> {
+    const command = commandFromDocument(source);
+    command.issueDate = input.issueDate ?? this.today();
+    delete command.validUntil;
+    if (input.installments !== undefined) command.installments = input.installments;
+    return this.prepareNew(context, kind, command, settings, {
+      id: targetId,
+      origin: source.origin,
+      sourceDocumentId: source.id,
+      ...(source.approvedDiscountBy ? { inheritedApproval: source.approvedDiscountBy } : {}),
+    });
+  }
+
+  private async preparePatch(context: SalesContext, current: SalesDocument, command: SalesPatchCommand, settings: SalesSettings): Promise<SalesDocumentPatch> {
+    const { scope } = context;
+    const patch: Record<string, unknown> = { ...command };
+    const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
+    if (!editable) return patch as SalesDocumentPatch; // o repositório decide (SALE_LOCKED / só observações e vendedor)
+
+    const party = command.partyId === undefined ? null : await this.customer(scope, command.partyId);
+    if (command.salespersonId !== undefined && command.salespersonId !== null) {
+      const salesperson = await this.salesperson(scope, command.salespersonId);
+      if (salesperson.userId && salesperson.userId !== current.ownerId) {
+        context.authorize(salesperson.userId, 'edit');
+        patch.ownerId = salesperson.userId;
+      }
+    }
+    if (command.priceListId !== undefined && command.priceListId !== null) await this.priceListFor(scope, command.priceListId, null);
+
+    const moneyChanged = command.items !== undefined || command.discount !== undefined;
+    if (command.items !== undefined) {
+      const on = command.issueDate ?? current.issueDate;
+      const listId = command.priceListId === undefined ? current.priceListId : command.priceListId ?? undefined;
+      const priceList = await this.priceListFor(scope, listId, party ?? await this.lookups.parties.get(scope, current.partyId));
+      patch.items = await this.lines(scope, command.items, priceList, on);
+    }
+    if (moneyChanged) {
+      const items = (patch.items as SalesDraftItem[] | undefined) ?? current.items;
+      const discount = command.discount === undefined ? current.discount : command.discount ?? undefined;
+      const computed = computeTotals({
+        items, ...(discount ? { discount } : {}),
+        freightCents: command.freightCents ?? current.freightCents, otherCostsCents: command.otherCostsCents ?? current.otherCostsCents,
+      });
+      const approval = this.discountApproval(context, computed, settings, undefined);
+      patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
+    }
+    return withoutUndefined(patch) as SalesDocumentPatch;
+  }
+
+  /**
+   * Desconto total (linhas + cabeçalho) acima de `max_discount_bp` sobre o bruto exige `sales.approve`.
+   * Com ela grava quem aprovou; documento convertido herda a aprovação da origem.
+   */
+  private discountApproval(context: SalesContext, computed: ReturnType<typeof computeTotals>, settings: SalesSettings, inherited: string | undefined): string | undefined {
+    const gross = computed.items.reduce((total, line) => total + BigInt(line.grossCents), 0n);
+    const discount = computed.items.reduce((total, line) => total + BigInt(line.discountCents), 0n) + BigInt(computed.totals.discountCents);
+    if (discount === 0n || discount * 10000n <= BigInt(settings.maxDiscountBp) * gross) return undefined;
+    if (inherited) return inherited;
+    if (!context.canApprove) {
+      throw new SalesApiError(403, 'SALES_DISCOUNT_APPROVAL_REQUIRED', 'O desconto passa do limite que você pode dar. Peça a quem aprova descontos.', {
+        maxDiscountBp: settings.maxDiscountBp,
+      });
+    }
+    return context.actorId;
+  }
+
+  private async customer(scope: SalesScope, partyId: string): Promise<Party> {
+    const party = isUuid(partyId) ? await this.lookups.parties.get(scope, partyId) : null;
+    if (!party) throw new SalesApiError(422, 'SALES_PARTY_NOT_FOUND', new SalesError('SALES_PARTY_NOT_FOUND').message);
+    if (!party.active || !party.roles.includes('customer')) {
+      throw new SalesApiError(422, 'SALES_PARTY_NOT_CUSTOMER', 'Esta pessoa não é um cliente ativo. Marque o papel de cliente no cadastro (ou reative) e tente de novo.');
+    }
+    return party;
+  }
+
+  private async salesperson(scope: SalesScope, id: string) {
+    const salesperson = isUuid(id) ? await this.lookups.pricing.getSalesperson(scope, id) : null;
+    if (!salesperson || !salesperson.active) {
+      throw new SalesApiError(422, 'SALES_SALESPERSON_NOT_FOUND', new SalesError('SALES_SALESPERSON_NOT_FOUND').message);
+    }
+    return salesperson;
+  }
+
+  /** Tabela informada (tem que existir) ou a padrão do cliente (ignorada se sumiu). */
+  private async priceListFor(scope: SalesScope, priceListId: string | undefined, party: Party | null): Promise<PriceList | null> {
+    if (priceListId !== undefined) {
+      const list = isUuid(priceListId) ? await this.lookups.pricing.getPriceList(scope, priceListId) : null;
+      if (!list) throw new SalesApiError(422, 'SALES_PRICE_LIST_NOT_FOUND', new SalesError('SALES_PRICE_LIST_NOT_FOUND').message);
+      return list;
+    }
+    if (party?.defaultPriceListId && isUuid(party.defaultPriceListId)) {
+      return this.lookups.pricing.getPriceList(scope, party.defaultPriceListId);
+    }
+    return null;
+  }
+
+  /** Linhas: item e variação ativos do catálogo; preço, descrição e custo do catálogo quando não vêm. */
+  private async lines(scope: SalesScope, commands: readonly SalesItemCommand[], priceList: PriceList | null, on: string): Promise<SalesDraftItem[]> {
+    if (!Array.isArray(commands) || commands.length === 0) throw new SalesError('SALES_ITEMS_REQUIRED');
+    if (commands.length > SALES_LIMITS.maxItems) throw new SalesError('SALES_TOO_MANY_ITEMS');
+    const cache = new Map<string, CatalogItem | null>();
+    const lines: SalesDraftItem[] = [];
+    for (const command of commands) {
+      if (!isUuid(command.itemId) || (command.variantId !== undefined && !isUuid(command.variantId))) throw itemNotFound();
+      const key = command.itemId.toLowerCase();
+      if (!cache.has(key)) cache.set(key, await this.lookups.catalog.get(scope, key));
+      const item = cache.get(key);
+      if (!item) throw itemNotFound();
+      const variant = command.variantId === undefined ? undefined : item.variants.find((candidate) => candidate.id === command.variantId!.toLowerCase());
+      if (command.variantId !== undefined && !variant) throw itemNotFound();
+      if (!item.active || (variant && !variant.active)) {
+        throw new SalesApiError(422, 'SALES_ITEM_INACTIVE', `O item "${item.name}" está inativo. Reative no catálogo ou escolha outro item.`, { itemId: item.id });
+      }
+      const unitPriceCents = command.unitPriceCents ?? resolveUnitPrice({
+        item: pricingItem(item), ...(variant ? { variantId: variant.id } : {}), priceList, on,
+      }).unitPriceCents;
+      const description = command.description?.trim() || describe(item, variant);
+      const costCents = variant?.costPriceCents ?? item.costPriceCents;
+      lines.push(withoutUndefined({
+        itemId: item.id,
+        variantId: variant?.id,
+        description,
+        quantity: command.quantity,
+        unitPriceCents,
+        discountCents: command.discountCents,
+        costCents,
+      }) as SalesDraftItem);
+    }
+    return lines;
+  }
+
+  /** Trava o documento lido antes da transação; se mudou no meio (outra pessoa salvou), 409. */
+  private async lockUnchanged(tx: Tx, context: SalesContext, seen: SalesDocument, action: SalesRecordAction): Promise<SalesDocument> {
+    const current = await this.store.repository.lock(tx, context.scope, seen.id);
+    if (!current) throw salesDocumentNotFound();
+    context.authorize(current.ownerId, action);
+    if (current.updatedAt !== seen.updatedAt) throw documentChanged();
+    return current;
+  }
+
+  /** Destino ativo de um documento já convertido/faturado; sem ele (cancelado), a mudança não vale. */
+  private async convertedTarget(scope: SalesScope, sourceId: string, kind: SalesDocumentKind, tx?: Tx): Promise<SalesDocument> {
+    const existing = await this.store.repository.findActiveBySource(scope, sourceId, kind, tx);
+    if (!existing) throw invalidTransition();
+    return existing;
+  }
+
+  /** Repetição com a mesma chave: devolve o documento, se quem pede ainda o vê. */
+  private visibleReplay(context: SalesContext, doc: SalesDocument): SalesDocument {
+    try {
+      context.authorize(doc.ownerId, 'view');
+    } catch {
+      throw new SalesApiError(409, 'SALES_IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada num documento que você não pode ver. Recarregue a tela e envie de novo.');
+    }
+    return doc;
+  }
+
+  /** Corrida perdida (mesma chave ou mesma conversão ao mesmo tempo): devolve o documento de quem ganhou. */
+  private async raceWinner(error: unknown, read: () => Promise<SalesDocument | null>): Promise<SalesDocument | null> {
+    if (!(error instanceof SalesError) || (error.code !== 'SALES_ID_DUPLICATE' && error.code !== 'SALES_SOURCE_ALREADY_CONVERTED')) return null;
+    return read();
+  }
+}
+
+function documentChanged(): SalesApiError {
+  return new SalesApiError(409, 'SALES_DOCUMENT_CHANGED', 'Este documento mudou enquanto você trabalhava nele. Atualize a tela e tente de novo.');
+}
+
+function saleHasPayments(): SalesApiError {
+  return new SalesApiError(409, 'SALE_HAS_PAYMENTS', 'Há parcela recebida. Estorne o recebimento no Financeiro primeiro.');
+}
+
+function pricingItem(item: CatalogItem): PricingCatalogItem {
+  return {
+    id: item.id,
+    type: item.type,
+    salePriceCents: item.salePriceCents,
+    ...(item.categoryId ? { categoryId: item.categoryId } : {}),
+    variants: item.variants.map((variant) => ({ id: variant.id, ...(variant.salePriceCents !== undefined ? { salePriceCents: variant.salePriceCents } : {}) })),
+  };
+}
+
+function describe(item: CatalogItem, variant: CatalogVariant | undefined): string {
+  const attributes = variant ? Object.entries(variant.attributes).map(([name, value]) => `${name}: ${value}`).join(', ') : '';
+  const text = attributes ? `${item.name} (${attributes})` : item.name;
+  return text.slice(0, SALES_LIMITS.maxDescriptionLength);
+}
+
+/** Documento gravado → comando (para converter e duplicar), com os preços e descrições gravados. */
+function commandFromDocument(doc: SalesDocument): SalesDocumentCommand {
+  return withoutUndefined({
+    partyId: doc.partyId,
+    salespersonId: doc.salespersonId,
+    priceListId: doc.priceListId,
+    issueDate: doc.issueDate,
+    validUntil: doc.validUntil,
+    deliveryDate: doc.deliveryDate,
+    financeCategoryId: doc.financeCategoryId,
+    costCenterId: doc.costCenterId,
+    bankAccountId: doc.bankAccountId,
+    items: doc.items.map((item) => withoutUndefined({
+      itemId: item.itemId,
+      variantId: item.variantId,
+      description: item.description,
+      quantity: item.quantity,
+      unitPriceCents: item.unitPriceCents,
+      discountCents: item.discountCents,
+    }) as SalesItemCommand),
+    discount: doc.discount.value > 0 ? { ...doc.discount } : undefined,
+    freightCents: doc.freightCents,
+    otherCostsCents: doc.otherCostsCents,
+    installments: doc.installments.length > 0 ? doc.installments.map((installment) => ({ ...installment })) : undefined,
+    notes: doc.notes,
+    internalNotes: doc.internalNotes,
+    fiscalNotes: doc.fiscalNotes,
+    fiscalOperationNature: doc.fiscalOperationNature,
+    opportunityId: doc.opportunityId,
+    contractId: doc.contractId,
+  }) as SalesDocumentCommand;
+}
+
+/** O que vai para a trilha: cabeçalho, totais e quantidade de linhas (sem as linhas). */
+function snapshot(doc: SalesDocument): Record<string, unknown> {
+  return withoutUndefined({
+    kind: doc.kind,
+    number: doc.number,
+    status: doc.status,
+    partyId: doc.partyId,
+    salespersonId: doc.salespersonId,
+    ownerId: doc.ownerId,
+    origin: doc.origin,
+    sourceDocumentId: doc.sourceDocumentId,
+    issueDate: doc.issueDate,
+    totals: doc.totals,
+    installments: doc.installments.length,
+    itemCount: doc.items.length,
+    approvedDiscountBy: doc.approvedDiscountBy,
+    notes: doc.notes,
+    internalNotes: doc.internalNotes,
+  });
+}
+
+function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
+}

@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 import { MAX_MONEY_CENTS, MoneyError, applyBp } from '../../../../shared/src/money.js';
 
@@ -201,14 +201,63 @@ export function priceRowsHash(rows: ReadonlyArray<{ id: string; beforeCents: num
   return createHash('sha256').update(`dz23-catalog-price-adjustment/1\n${canonical}`).digest('hex');
 }
 
-/** Chave HMAC do token, derivada de um segredo do servidor (nunca o segredo cru). */
-export function priceAdjustmentTokenKey(serverSecret: string): Buffer {
-  return createHash('sha256').update(`dz23-catalog-price-adjustment-token\u0000${serverSecret}`).digest();
+/** Empresa e pessoa a que a prévia (e a aplicação) ficam presas. */
+export interface PriceAdjustmentBinding {
+  tenantId: string;
+  companyId: string;
+  actorId: string;
+}
+
+const TOKEN_KEY_LABEL = 'dz23-catalog-price-adjustment-token/2';
+const IDEMPOTENCY_LABEL = 'dz23-catalog-price-adjustment-idempotency/2';
+
+/**
+ * Chave HMAC do token: HKDF-SHA-256 do segredo do servidor (nunca o segredo cru), com inquilino,
+ * empresa e pessoa no `info`. Token de outra empresa ou de outra pessoa não confere a assinatura.
+ * O corpo assinado não leva identificadores de pessoa: a ligação fica toda na chave.
+ */
+export function priceAdjustmentTokenKey(serverSecret: string, binding: PriceAdjustmentBinding): Buffer {
+  return Buffer.from(hkdfSync('sha256', serverSecret, TOKEN_KEY_LABEL, bindingInfo(binding), 32));
+}
+
+/**
+ * Chave de idempotência da aplicação (vai em `record_id` da trilha e no lock): HKDF-SHA-256 de
+ * inquilino + empresa + PESSOA + chave do cliente. A mesma chave de outra pessoa é outra aplicação.
+ * Identificador opaco, não hash de senha.
+ */
+export function priceAdjustmentIdempotencyHash(binding: PriceAdjustmentBinding, idempotencyKey: string): string {
+  return Buffer.from(hkdfSync('sha256', Buffer.from(idempotencyKey, 'utf8'), IDEMPOTENCY_LABEL, bindingInfo(binding), 32)).toString('hex');
 }
 
 export function signPriceAdjustmentToken(payload: PriceAdjustmentTokenPayload, secret: string): string {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  return `${body}.${signature(body, secret)}`;
+  const body = Buffer.from(JSON.stringify(signedFields(payload)), 'utf8').toString('base64url');
+  return `${body}.${signature(body, secret, payload)}`;
+}
+
+/**
+ * Confere assinatura (presa à empresa e à pessoa) e o formato, sem olhar a validade. Serve para
+ * conferir o token antes de responder uma repetição já aplicada. Assinatura errada, de outra
+ * empresa ou de outra pessoa: PRICE_ADJUSTMENT_TOKEN_INVALID.
+ */
+export function readPriceAdjustmentToken(token: unknown, secret: string, context: PriceAdjustmentBinding): PriceAdjustmentTokenPayload {
+  if (typeof token !== 'string' || token.length > 1_000_000) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  const [body, given] = parts as [string, string];
+  const expected = Buffer.from(signature(body, secret, context), 'utf8');
+  const received = Buffer.from(given, 'utf8');
+  if (expected.length !== received.length || !timingSafeEqual(expected, received)) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  let signed: unknown;
+  try {
+    signed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  } catch {
+    throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  }
+  if (!isPlainObject(signed) || typeof signed.expiresAt !== 'number' || typeof signed.hash !== 'string') {
+    throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  }
+  const fields = signed as unknown as SignedFields;
+  return { tenantId: context.tenantId, companyId: context.companyId, actorId: context.actorId, ...fields };
 }
 
 /**
@@ -218,32 +267,40 @@ export function signPriceAdjustmentToken(payload: PriceAdjustmentTokenPayload, s
 export function verifyPriceAdjustmentToken(
   token: unknown,
   secret: string,
-  context: { tenantId: string; companyId: string; actorId: string },
+  context: PriceAdjustmentBinding,
   nowMs: number,
 ): PriceAdjustmentTokenPayload {
-  if (typeof token !== 'string' || token.length > 1_000_000) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
-  const parts = token.split('.');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
-  const [body, given] = parts as [string, string];
-  const expected = Buffer.from(signature(body, secret), 'utf8');
-  const received = Buffer.from(given, 'utf8');
-  if (expected.length !== received.length || !timingSafeEqual(expected, received)) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
-  let payload: PriceAdjustmentTokenPayload;
-  try {
-    payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as PriceAdjustmentTokenPayload;
-  } catch {
-    throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
-  }
-  if (!isPlainObject(payload) || payload.tenantId !== context.tenantId || payload.companyId !== context.companyId || payload.actorId !== context.actorId
-    || typeof payload.expiresAt !== 'number' || typeof payload.hash !== 'string') {
-    throw new PriceAdjustmentError('PRICE_ADJUSTMENT_TOKEN_INVALID');
-  }
-  if (nowMs > payload.expiresAt) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_EXPIRED');
+  const payload = readPriceAdjustmentToken(token, secret, context);
+  assertPriceAdjustmentTokenFresh(payload, nowMs);
   return payload;
 }
 
-function signature(body: string, secret: string): string {
-  return createHmac('sha256', priceAdjustmentTokenKey(secret)).update(body).digest('base64url');
+/** Passou dos 10 minutos da prévia: PRICE_ADJUSTMENT_EXPIRED. */
+export function assertPriceAdjustmentTokenFresh(payload: Pick<PriceAdjustmentTokenPayload, 'expiresAt'>, nowMs: number): void {
+  if (nowMs > payload.expiresAt) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_EXPIRED');
+}
+
+type SignedFields = Omit<PriceAdjustmentTokenPayload, keyof PriceAdjustmentBinding>;
+
+/** Só os campos da prévia (filtro, reajuste, hash, contagem, validade) — nada da pessoa. */
+function signedFields(payload: PriceAdjustmentTokenPayload): SignedFields {
+  return {
+    filter: payload.filter,
+    mode: payload.mode,
+    value: payload.value,
+    rounding: payload.rounding,
+    hash: payload.hash,
+    count: payload.count,
+    expiresAt: payload.expiresAt,
+  };
+}
+
+function bindingInfo(binding: PriceAdjustmentBinding): Buffer {
+  return Buffer.from(JSON.stringify([binding.tenantId, binding.companyId, binding.actorId]), 'utf8');
+}
+
+function signature(body: string, secret: string, binding: PriceAdjustmentBinding): string {
+  return createHmac('sha256', priceAdjustmentTokenKey(secret, binding)).update(body).digest('base64url');
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

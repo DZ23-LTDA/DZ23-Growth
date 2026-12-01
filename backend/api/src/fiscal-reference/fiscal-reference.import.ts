@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
@@ -203,13 +203,36 @@ export function parseFiscalReferenceCsv(text: string, fileName: string): string[
   return rows;
 }
 
+/**
+ * Lê um arquivo comum de até `maxBytes` por um único descritor (open → fstat → read), sem checar o
+ * caminho e depois ler de novo (CodeQL js/file-system-race). Ausente, não comum ou grande demais: null.
+ * O tamanho é conferido no fstat e de novo no que foi lido (o arquivo pode crescer entre os dois).
+ */
+async function readRegularFile(path: string, maxBytes: number): Promise<Buffer | null> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(path, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > maxBytes) return null;
+    const bytes = await handle.readFile();
+    return bytes.length > maxBytes ? null : bytes;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readTableFile(directory: string, entry: ManifestEntry): Promise<string> {
   const path = join(directory, entry.file);
-  const info = await stat(path).catch(() => null);
-  if (!info?.isFile() || info.size === 0 || info.size > MAX_FILE_BYTES) {
+  const bytes = await readRegularFile(path, MAX_FILE_BYTES);
+  if (bytes === null || bytes.length === 0) {
     fail('FISCAL_IMPORT_FILE_INVALID', `${entry.file}: arquivo ausente, vazio ou maior que ${MAX_FILE_BYTES} bytes.`);
   }
-  const bytes = await readFile(path);
   if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
     fail('FISCAL_IMPORT_CHECKSUM_MISMATCH', `${entry.file}: sha256 diferente do manifesto (arquivo alterado ou trocado).`);
   }
@@ -260,13 +283,13 @@ function toRows(entry: ManifestEntry, records: string[][]): FiscalReferenceRow[]
 export async function readFiscalReferenceDirectory(directory: string): Promise<FiscalReferenceDirectory> {
   const root = resolve(directory);
   const manifestPath = join(root, 'manifesto.json');
-  const info = await stat(manifestPath).catch(() => null);
-  if (!info?.isFile() || info.size > MAX_MANIFEST_BYTES) {
+  const manifestBytes = await readRegularFile(manifestPath, MAX_MANIFEST_BYTES);
+  if (manifestBytes === null) {
     fail('FISCAL_IMPORT_MANIFEST_INVALID', `Sem manifesto.json em ${root} (ou maior que 1 MB).`);
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(await readFile(manifestPath, 'utf8'));
+    raw = JSON.parse(manifestBytes.toString('utf8'));
   } catch {
     fail('FISCAL_IMPORT_MANIFEST_INVALID', 'manifesto.json não é JSON válido.');
   }

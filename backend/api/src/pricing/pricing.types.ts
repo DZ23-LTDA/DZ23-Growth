@@ -106,6 +106,8 @@ export type PricingErrorCode =
   | 'PRICING_DATE_INVALID'
   | 'PRICING_VALIDITY_INVALID'
   | 'PRICING_VARIANT_NOT_FOUND'
+  | 'PRICING_ITEM_NOT_FOUND'
+  | 'PRICING_CATEGORY_NOT_FOUND'
   | 'PRICING_ID_INVALID'
   | 'PRICING_ID_DUPLICATE'
   | 'PRICE_LIST_INVALID'
@@ -124,6 +126,8 @@ const messages: Record<PricingErrorCode, string> = {
   PRICING_DATE_INVALID: 'Data inválida. Use o formato AAAA-MM-DD com um dia que exista.',
   PRICING_VALIDITY_INVALID: 'O fim da validade vem antes do início. Corrija as datas.',
   PRICING_VARIANT_NOT_FOUND: 'Essa variação não é deste item. Escolha uma variação do item ou nenhuma.',
+  PRICING_ITEM_NOT_FOUND: 'Item não encontrado no catálogo desta empresa (ou foi excluído). Escolha um item da lista.',
+  PRICING_CATEGORY_NOT_FOUND: 'Categoria não encontrada no catálogo desta empresa (ou foi excluída). Escolha uma categoria da lista.',
   PRICING_ID_INVALID: 'Identificador inválido. Use um UUID.',
   PRICING_ID_DUPLICATE: 'Já existe um registro com esse identificador. Gere outro.',
   PRICE_LIST_INVALID: 'Tabela de preço inválida: dê um nome, use ajuste só na tabela percentual (acima de −100 %) e preços em centavos sem valor negativo.',

@@ -33,6 +33,17 @@ import type {
   CatalogSkuMatch,
 } from './catalog.types.js';
 
+/**
+ * F2-C3: fonte de uso do item FORA do catálogo (tabela de preço, venda, contrato) — o mesmo que o
+ * Postgres olha em `FUTURE_ITEM_REFERENCES`. Adaptadores prontos em `in-memory-item-references.ts`.
+ */
+export type CatalogItemReferenceSource = (scope: CatalogScope, itemId: string) => boolean | Promise<boolean>;
+
+export type InMemoryCatalogOptions = {
+  /** Sem fontes, só o kit conta (app de teste que não liga preços, vendas e contratos). */
+  references?: readonly CatalogItemReferenceSource[];
+};
+
 /** Transação em memória: só vale enquanto `InMemoryCatalogRepository.transaction` roda. */
 export type InMemoryCatalogTransaction = { readonly id: number };
 
@@ -51,6 +62,11 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
   private openTransaction: InMemoryCatalogTransaction | null = null;
   private transactionCount = 0;
   private clock = 0;
+  private readonly references: readonly CatalogItemReferenceSource[];
+
+  constructor(options: InMemoryCatalogOptions = {}) {
+    this.references = options.references ?? [];
+  }
 
   transaction<T>(work: (tx: InMemoryCatalogTransaction) => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
@@ -147,12 +163,21 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     const checked = assertScope(scope);
     const stored = this.findItem(checked, id);
     if (!stored) throw new CatalogError('CATALOG_ITEM_NOT_FOUND');
-    if (this.usedInKit(checked, id)) throw new CatalogError('CATALOG_ITEM_IN_USE');
+    if (this.usedInKit(checked, id) || await this.referencedElsewhere(checked, id)) throw new CatalogError('CATALOG_ITEM_IN_USE');
     stored.deleted = true;
   }
 
   async isReferenced(scope: CatalogScope, id: string): Promise<boolean> {
-    return this.usedInKit(assertScope(scope), id);
+    const checked = assertScope(scope);
+    return this.usedInKit(checked, id) || this.referencedElsewhere(checked, id);
+  }
+
+  /** Mesmas tabelas do Postgres: item de tabela de preço, de venda e de contrato (da mesma empresa). */
+  private async referencedElsewhere(scope: CatalogScope, id: string): Promise<boolean> {
+    for (const source of this.references) {
+      if (await source(scope, id)) return true;
+    }
+    return false;
   }
 
   /** F2-B4: itens do reajuste em lote (mesma ordem do Postgres: nome sem acento, depois id). */

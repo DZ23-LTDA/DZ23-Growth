@@ -115,6 +115,18 @@ export const envSchema = z.object({
   // loopback e nunca em produção); `none` desliga (só o cache vale).
   INDEX_RATES_PROVIDER: z.enum(['bcb', 'simulador', 'none']).default('bcb'),
   BCB_SGS_BASE_URL: z.string().url().default('https://api.bcb.gov.br'),
+  // F2-B5: consulta de crédito. `none` é o padrão ("pronta, aguardando credencial": a API responde 503
+  // CREDIT_PROVIDER_NOT_CONFIGURED); `simulador` é o simulador local no mesmo contrato (só URL de
+  // loopback e nunca em produção); `serasa` é a API real (só https, com id e segredo de verdade).
+  CREDIT_PROVIDER: z.enum(['none', 'simulador', 'serasa']).default('none'),
+  SERASA_BASE_URL: z.string().url().default('https://api.serasaexperian.com.br'),
+  SERASA_CLIENT_ID: optionalNonEmptyString,
+  SERASA_CLIENT_SECRET: optionalNonEmptyString,
+  // Custo estimado de uma consulta, em centavos, mostrado antes da confirmação; vazio = "custo do contrato".
+  CREDIT_CHECK_COST_HINT_CENTS: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().int().min(0).max(100_000_000).optional(),
+  ),
   EVOLUTION_API_URL: optionalNonEmptyString,
   EVOLUTION_URL: z.string().url(),
   EVOLUTION_API_KEY: optionalNonEmptyString,
@@ -269,6 +281,24 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     }
   } else if (value.INDEX_RATES_PROVIDER === 'bcb' && new URL(value.BCB_SGS_BASE_URL).protocol !== 'https:') {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_MUST_USE_HTTPS: o SGS do Banco Central só é consultado por https.' });
+  }
+  if (value.CREDIT_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['CREDIT_PROVIDER'], message: 'CREDIT_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use CREDIT_PROVIDER=serasa (com a credencial) ou none.' });
+    }
+    if (!isLoopbackUrl(value.SERASA_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['SERASA_BASE_URL'], message: 'CREDIT_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador da Serasa roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  } else if (value.CREDIT_PROVIDER === 'serasa') {
+    if (new URL(value.SERASA_BASE_URL).protocol !== 'https:') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['SERASA_BASE_URL'], message: 'SERASA_BASE_URL_MUST_USE_HTTPS: a Serasa só é consultada por https.' });
+    }
+    for (const key of ['SERASA_CLIENT_ID', 'SERASA_CLIENT_SECRET'] as const) {
+      const secret = value[key];
+      if (!secret || /placeholder|replace-with/iu.test(secret)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `SERASA_CREDENTIALS_REQUIRED: com CREDIT_PROVIDER=serasa, ${key} precisa da credencial de verdade (plugada pela dona em credenciais/).` });
+      }
+    }
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

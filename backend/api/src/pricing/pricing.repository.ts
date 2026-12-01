@@ -95,6 +95,15 @@ const UNIQUE_ERRORS: Record<string, PricingErrorCode> = {
   commission_rules_pkey: 'PRICING_ID_DUPLICATE',
 };
 
+/** FK compostas (000600 e, da F2-C3, 000950): referência inexistente ou de outra empresa. */
+const FOREIGN_KEY_ERRORS: Record<string, PricingErrorCode> = {
+  price_list_items_price_list_fkey: 'PRICE_LIST_NOT_FOUND',
+  price_list_items_item_fkey: 'PRICING_ITEM_NOT_FOUND',
+  price_list_items_variant_fkey: 'PRICING_VARIANT_NOT_FOUND',
+  commission_rules_item_fkey: 'PRICING_ITEM_NOT_FOUND',
+  commission_rules_category_fkey: 'PRICING_CATEGORY_NOT_FOUND',
+};
+
 /**
  * Postgres. Os filtros por tenant/empresa repetem o RLS de propósito (defesa em profundidade): o
  * RLS da transação é quem garante; o filtro deixa a consulta usar o índice.
@@ -384,8 +393,8 @@ async function guard<T>(operation: PromiseLike<T>): Promise<T> {
     if (failure.code === '23503' && failure.constraint === 'commission_rules_salesperson_fkey') {
       throw new PricingError('COMMISSION_RULE_SALESPERSON_NOT_FOUND');
     }
-    if (failure.code === '23503' && failure.constraint === 'price_list_items_price_list_fkey') {
-      throw new PricingError('PRICE_LIST_NOT_FOUND');
+    if (failure.code === '23503' && failure.constraint && FOREIGN_KEY_ERRORS[failure.constraint]) {
+      throw new PricingError(FOREIGN_KEY_ERRORS[failure.constraint]!);
     }
     throw error;
   }

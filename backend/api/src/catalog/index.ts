@@ -5,4 +5,5 @@ export * from './catalog-rules.js';
 export * from './catalog-prepare.js';
 export * from './catalog.repository.js';
 export * from './in-memory-catalog.repository.js';
+export * from './in-memory-item-references.js';
 export * from './catalog.service.js';

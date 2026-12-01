@@ -8,7 +8,9 @@ import {
   applyRounding,
   buildPriceAdjustmentRows,
   parsePriceAdjustmentRequest,
+  priceAdjustmentIdempotencyHash,
   priceRowsHash,
+  readPriceAdjustmentToken,
   signPriceAdjustmentToken,
   verifyPriceAdjustmentToken,
 } from '../api/src/routes/catalog/price-adjustment.js';
@@ -148,6 +150,28 @@ describe('F2-B4: prévia assinada', () => {
     expect(errorCode(() => verifyPriceAdjustmentToken(token, SECRET, { ...context, companyId: 'empresa-b' }, NOW))).toBe('PRICE_ADJUSTMENT_TOKEN_INVALID');
     expect(errorCode(() => verifyPriceAdjustmentToken(token, SECRET, { ...context, actorId: 'user-2' }, NOW))).toBe('PRICE_ADJUSTMENT_TOKEN_INVALID');
     expect(errorCode(() => verifyPriceAdjustmentToken('lixo', SECRET, context, NOW))).toBe('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  });
+
+  it('corpo assinado não leva empresa nem pessoa (a ligação fica na chave HMAC)', () => {
+    const [body] = signPriceAdjustmentToken(payload, SECRET).split('.') as [string];
+    const signed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Record<string, unknown>;
+    expect(Object.keys(signed).sort()).toEqual(['count', 'expiresAt', 'filter', 'hash', 'mode', 'rounding', 'value']);
+  });
+
+  it('leitura sem validade (para conferir a repetição): aceita vencido, recusa outra pessoa', () => {
+    const token = signPriceAdjustmentToken(payload, SECRET);
+    expect(readPriceAdjustmentToken(token, SECRET, context)).toEqual(payload);
+    expect(errorCode(() => readPriceAdjustmentToken(token, SECRET, { ...context, actorId: 'user-2' }))).toBe('PRICE_ADJUSTMENT_TOKEN_INVALID');
+  });
+
+  it('chave de idempotência da aplicação: determinística e separada por inquilino, empresa e pessoa', () => {
+    const key = priceAdjustmentIdempotencyHash(context, 'chave-0000001');
+    expect(key).toMatch(/^[0-9a-f]{64}$/u);
+    expect(priceAdjustmentIdempotencyHash({ ...context }, 'chave-0000001')).toBe(key);
+    expect(priceAdjustmentIdempotencyHash({ ...context, actorId: 'user-2' }, 'chave-0000001')).not.toBe(key);
+    expect(priceAdjustmentIdempotencyHash({ ...context, companyId: 'empresa-b' }, 'chave-0000001')).not.toBe(key);
+    expect(priceAdjustmentIdempotencyHash({ ...context, tenantId: 'tenant-outro' }, 'chave-0000001')).not.toBe(key);
+    expect(priceAdjustmentIdempotencyHash(context, 'chave-0000002')).not.toBe(key);
   });
 
   it('hash dos preços muda quando um preço muda e não depende da ordem', () => {

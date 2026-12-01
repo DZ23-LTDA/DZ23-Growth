@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { hkdfSync } from 'node:crypto';
 
 import { z } from 'zod';
 
@@ -41,10 +41,15 @@ export function assertCanCreateAdditionalCompany(tenantRole: string | null | und
   );
 }
 
-/** Slug determinístico da empresa criada por esta chave (a mesma pessoa, no mesmo inquilino). */
+/**
+ * Slug determinístico da empresa criada por esta chave (a mesma pessoa, no mesmo inquilino).
+ * Derivação HKDF-SHA-256 com rótulo próprio (separação de domínio): é identificador opaco de
+ * idempotência, não hash de senha — nada aqui é segredo nem precisa resistir a força bruta.
+ */
 export function additionalCompanySlug(tenantId: string, userId: string, idempotencyKey: string): string {
-  const digest = createHash('sha256').update(`additional-company\u0000${tenantId}\u0000${userId}\u0000${idempotencyKey}`).digest('hex');
-  return `empresa-${digest.slice(0, 24)}`;
+  const material = Buffer.from(`${tenantId}\u0000${userId}\u0000${idempotencyKey}`, 'utf8');
+  const digest = Buffer.from(hkdfSync('sha256', material, 'dz23:additional-company-slug:v2', '', 12)).toString('hex');
+  return `empresa-${digest}`;
 }
 
 /** `businessType` do plano operacional que sai do ramo (o mesmo mapa do cadastro inicial). */

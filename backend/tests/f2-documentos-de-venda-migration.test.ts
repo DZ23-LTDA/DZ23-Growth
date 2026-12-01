@@ -54,6 +54,28 @@ function listIn(source: string, constraint: string, column: string): string[] {
   return match![1]!.split(',').map((value) => value.trim().replace(/'/gu, ''));
 }
 
+/**
+ * Cabeçalho de cada `CREATE FUNCTION` (da linha do CREATE até a linha indentada `AS $...`), linha a
+ * linha e sem expressão regular com repetição aninhada (CodeQL js/redos). Linha não indentada antes
+ * do `AS` encerra a busca daquele cabeçalho sem casar, como a expressão anterior.
+ */
+function functionHeaders(source: string): string[] {
+  const lines = source.split('\n');
+  const headers: string[] = [];
+  lines.forEach((line, start) => {
+    if (!line.startsWith('CREATE FUNCTION ')) return;
+    for (let index = start + 1; index < lines.length; index += 1) {
+      const current = lines[index]!;
+      if (/^\s/u.test(current) && current.trimStart().startsWith('AS $')) {
+        headers.push(lines.slice(start, index + 1).join('\n'));
+        return;
+      }
+      if (current !== '' && !/^\s/u.test(current)) return;
+    }
+  });
+  return headers;
+}
+
 function tuples(functionName: string): string[][] {
   const body = block(sql, `CREATE FUNCTION dz23_private.${functionName}(`, '\n$$;');
   return [...body.matchAll(/\(('[^)]*')\)/gu)].map((match) => match[1]!.split(',').map((value) => value.trim().replace(/'/gu, '')));
@@ -231,7 +253,9 @@ describe(`migração ${name}`, () => {
       expect(sql).toContain(`REVOKE ALL ON FUNCTION dz23_private.${fn} FROM PUBLIC;`);
       expect(sql).toContain(`'dz23_private.${fn}'`);
     }
-    for (const header of sql.match(/^CREATE FUNCTION [^\n]*\n(?:\s+[^\n]*\n)*?\s+AS \$/gmu) ?? []) {
+    const headers = functionHeaders(sql);
+    expect(headers).toHaveLength(6);
+    for (const header of headers) {
       expect(header).toContain("SET search_path TO 'pg_catalog'");
     }
   });

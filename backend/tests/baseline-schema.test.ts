@@ -60,6 +60,10 @@ const FORWARD_MIGRATIONS = [
   '20261202000700_f2_documentos_de_venda.sql', // F2-C2: f2-documentos-de-venda-migration.test.ts
   '20261202000800_f2_contratos_recorrentes.sql', // F2-D1: f2-contratos-recorrentes-migration.test.ts
   '20261202000900_f2_indices_de_reajuste.sql', // F2-D2: f2-indices-de-reajuste-migration.test.ts
+  '20261202000950_f2_referencias_precos_catalogo.sql', // F2-C3: f2-referencias-precos-catalogo-migration.test.ts
+  '20261202001000_f2_consultas_de_credito.sql', // F2-B5: f2-consultas-de-credito-migration.test.ts
+  '20261202001100_f2_vinculos_venda_receber.sql', // F2-C5: f2-vinculos-venda-receber-migration.test.ts
+  '20261202001200_f2_comissoes.sql', // F2-C6: f2-comissoes-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

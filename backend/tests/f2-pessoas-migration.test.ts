@@ -12,6 +12,8 @@ import { PARTY_ADDRESS_KINDS, PARTY_CREDIT_STATUSES, PARTY_KINDS, PARTY_ROLES, T
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const name = '20261202000400_f2_pessoas.sql';
 const read = (path: URL) => (existsSync(path) ? readFileSync(path, 'utf8').replace(/\r\n/gu, '\n') : '');
+/** Escapa todos os metacaracteres de expressão regular, inclusive a barra invertida. */
+const escapeRegExp = (value: string) => value.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
 const sql = read(new URL(name, scriptsDir));
 const down = read(new URL(`down/${name}`, scriptsDir));
 
@@ -69,7 +71,7 @@ describe(`migração ${name}`, () => {
       'updated_by text NOT NULL',
       'deleted_at timestamp with time zone',
     ]) {
-      expect(table, column).toMatch(new RegExp(`\\n\\s+${column.replace(/[()[\]]/gu, '\\$&')},`, 'u'));
+      expect(table, column).toMatch(new RegExp(`\\n\\s+${escapeRegExp(column)},`, 'u'));
     }
     expect(table).toContain("CONSTRAINT parties_roles_check CHECK ((roles <@ ARRAY['customer'::text, 'supplier'::text, 'carrier'::text]) AND (pg_catalog.cardinality(roles) > 0))");
     expect(checkList(table, 'parties_roles_check')).toEqual([...PARTY_ROLES]);
@@ -93,7 +95,7 @@ describe(`migração ${name}`, () => {
     expect(contacts).toMatch(/\n\s+is_billing boolean DEFAULT false NOT NULL,/u);
     for (const table of [addresses, contacts]) {
       for (const column of ['id uuid DEFAULT gen_random_uuid() NOT NULL', 'tenant_id text NOT NULL', 'company_id text NOT NULL', 'party_id uuid NOT NULL', 'created_by text NOT NULL', 'updated_by text NOT NULL', 'deleted_at timestamp with time zone']) {
-        expect(table, column).toMatch(new RegExp(`\\n\\s+${column.replace(/[()]/gu, '\\$&')},`, 'u'));
+        expect(table, column).toMatch(new RegExp(`\\n\\s+${escapeRegExp(column)},`, 'u'));
       }
     }
   });

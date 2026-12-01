@@ -5,3 +5,5 @@ export * from './pricing.repository.js';
 export * from './in-memory-pricing.repository.js';
 export * from './resolve-price.js';
 export * from './resolve-commission-rule.js';
+export * from './pricing-api.service.js';
+export * from './in-memory-pricing-api.backend.js';

@@ -187,7 +187,7 @@ export interface ProviderIntegrationCard {
   requiresCredential: boolean;
 }
 
-/** O que o backend devolve (backend/api/src/integrations/index-rates/index.ts → indexRatesIntegrationStatus). */
+/** O que o backend devolve (index-rates/index.ts → indexRatesIntegrationStatus; credit/index.ts → creditCheckIntegrationStatus). */
 export interface ProviderIntegrationServerStatus {
   id: string;
   provider: string;
@@ -202,6 +202,15 @@ export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
     description:
       "IPCA, IGP-M e INPC mensais para o reajuste de contratos recorrentes. Serviço público, sem credencial. Mês ainda não publicado adia o reajuste com aviso; nunca vira zero.",
     requiresCredential: false,
+  },
+  // F2-B5: provedor pago; sem a credencial plugada pela dona fica "Pronto, aguardando credencial".
+  {
+    id: "consulta-credito",
+    name: "Consulta de crédito (Serasa)",
+    provider: "Serasa Experian — Relatório Avançado PF/PJ",
+    description:
+      "Score, negativações, protestos, ações e falência do cliente ou fornecedor, com recomendação de aprovar, analisar ou recusar. Consulta paga: nada é cobrado sem você confirmar o custo, e uma consulta de menos de 30 dias é reaproveitada.",
+    requiresCredential: true,
   },
 ];
 

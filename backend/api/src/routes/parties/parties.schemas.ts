@@ -217,8 +217,9 @@ const partyBodyDoc = {
     contacts: { type: 'array', items: { type: 'object', additionalProperties: true } },
     creditLimitCents: { type: 'integer', nullable: true, description: 'Centavos inteiros.' },
     paymentTermsDays: { type: 'integer' },
-    defaultPriceListId: { type: 'string' },
-    defaultSalespersonId: { type: 'string' },
+    // F2-C3: nullable — sem isto o AJV converte null em '' e o zod recusa ("limpar" o padrão não funcionava).
+    defaultPriceListId: { type: 'string', nullable: true },
+    defaultSalespersonId: { type: 'string', nullable: true },
     active: { type: 'boolean' },
   },
 } as const;

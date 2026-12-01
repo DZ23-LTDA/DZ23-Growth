@@ -6,6 +6,7 @@ import {
   resolveWorkspaceRecordScope,
   sanitizeWorkspaceRecordData,
   validateWorkspaceDomainRecord,
+  assertFinanceRecordChange,
   WorkspaceModuleAccessService,
   UNIT_SCOPED_RESOURCES,
   workspaceModuleDependencies,
@@ -220,6 +221,8 @@ export async function handleCreateWorkspaceRecord(
   // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, estado ou cobrança.
   await requireWorkspaceActionFirst(request, resource, 'create', request.body);
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'create');
+  // F2-C5: título com origem `venda` só nasce pela venda (SalesReceivablesAdapter).
+  assertFinanceRecordChange(resource, undefined, body);
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
   await assertUnitScopedProductOpeningStock(app, scope, request, resource, body);
@@ -313,6 +316,8 @@ export async function handleUpdateWorkspaceRecord(
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
+  // F2-C5: título que veio da venda só aceita baixa e novo vencimento (409 RECEIVABLE_FROM_SALE_LOCKED).
+  assertFinanceRecordChange(resource, previous, body);
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
     actorId: actor.id,
@@ -390,6 +395,8 @@ export async function handleDeleteWorkspaceRecord(
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   await requireWorkspaceAccess(request, resource, 'delete', previous);
+  // F2-C5: título que veio da venda sai pelo cancelamento da venda, nunca por exclusão.
+  assertFinanceRecordChange(resource, previous, null);
 
   const audit = recordAudit(request, app);
   const deleted = await app.workspaceRecords.delete({
