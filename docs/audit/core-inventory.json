@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "82095dbf1b984fe4c1f482ca0a0ea4679910b3e5",
+  "commit": "e40eb18d44d658088891a4e8b2a82cf376514993",
   "branch": "dz23/f1-nova-experiencia",
   "mode": "tracked",
-  "file_count": 2794,
+  "file_count": 2797,
   "excluded_count": 0,
   "files": [
     {
@@ -348,7 +348,7 @@
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.service.ts",
-      "size": 28624
+      "size": 33666
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.types.ts",
@@ -804,7 +804,7 @@
     },
     {
       "path": "backend/api/src/audit-trail/redact.ts",
-      "size": 19439
+      "size": 22148
     },
     {
       "path": "backend/api/src/audit-trail/selecting-audit-trail.repository.ts",
@@ -2236,7 +2236,7 @@
     },
     {
       "path": "backend/api/src/operational-intelligence/operational-intelligence.service.ts",
-      "size": 17144
+      "size": 20338
     },
     {
       "path": "backend/api/src/operational-onboarding/business-niche-packages.ts",
@@ -2320,7 +2320,7 @@
     },
     {
       "path": "backend/api/src/plugins/agent-executions.ts",
-      "size": 11261
+      "size": 11394
     },
     {
       "path": "backend/api/src/plugins/ai-memory.ts",
@@ -4111,6 +4111,10 @@
       "size": 24924
     },
     {
+      "path": "backend/tests/agent-tool-owner-fix18.test.ts",
+      "size": 17571
+    },
+    {
       "path": "backend/tests/agent-tool-record-access-fix17.test.ts",
       "size": 7652
     },
@@ -4189,6 +4193,10 @@
     {
       "path": "backend/tests/audit-redact-fix17.test.ts",
       "size": 2649
+    },
+    {
+      "path": "backend/tests/audit-redact-fix18.test.ts",
+      "size": 3539
     },
     {
       "path": "backend/tests/audit-redact-fix9.test.ts",
@@ -4432,7 +4440,7 @@
     },
     {
       "path": "backend/tests/business-routes-access-fix14.integration.test.ts",
-      "size": 17110
+      "size": 22489
     },
     {
       "path": "backend/tests/business-routes-access-fix14.test.ts",
@@ -5235,8 +5243,12 @@
       "size": 8239
     },
     {
+      "path": "backend/tests/operational-intelligence-document-owner-fix18.test.ts",
+      "size": 4687
+    },
+    {
       "path": "backend/tests/operational-intelligence-owner-fix17.test.ts",
-      "size": 6006
+      "size": 6414
     },
     {
       "path": "backend/tests/operational-intelligence.service.test.ts",
@@ -6144,7 +6156,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 261984
+      "size": 262576
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -9808,11 +9820,11 @@
     },
     {
       "path": "src/pages/MonitoringPage.access.test.tsx",
-      "size": 3467
+      "size": 4099
     },
     {
       "path": "src/pages/MonitoringPage.tsx",
-      "size": 23533
+      "size": 23642
     },
     {
       "path": "src/pages/OnboardingPage.subtypes.test.ts",

@@ -47,6 +47,15 @@ const memberships: Record<UserKey, { role: string; preset: string }> = {
   multi: { role: 'company_owner', preset: 'dono' },
 };
 const ids = { finance: randomUUID(), deal: randomUUID(), task: randomUUID(), knowledge: randomUUID() };
+/*
+ * F1-FIX18 itens 1 e 2 (auditoria Codex do FIX17): dois vendedores com um perfil PERSONALIZADO
+ * gravado no banco ("só os seus" em vendas, com `sofia.view/create/approve`), o agente da Sofia e
+ * um negócio de cada um. As ações da Sofia ficam no repositório em memória do app de teste
+ * (NODE_ENV=test); agente, negócios (dono) e perfis vêm do PostgreSQL.
+ */
+const sellers = { aprovA: randomUUID(), aprovB: randomUUID() };
+type SellerKey = keyof typeof sellers;
+const fix18 = { agent: randomUUID(), dealA: randomUUID(), dealB: randomUUID(), profile: randomUUID() };
 
 describeWithDatabase('F1-FIX14: automações, inteligência operacional e configurações decidem pelo perfil, no PostgreSQL', () => {
   const admin = new Client({ connectionString: migrationUrl });
@@ -84,7 +93,7 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM companies WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenants WHERE id::text = $1', [tenantId]);
-    await admin.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [Object.values(users)]);
+    await admin.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [[...Object.values(users), ...Object.values(sellers)]]);
   }
 
   async function seed(): Promise<void> {
@@ -122,19 +131,37 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     await record(ids.deal, 'deals', { title: 'Negócio FIX14 do colega', status: 'open', ownerId: users.dono });
     await record(ids.task, 'tasks', { title: 'Tarefa FIX14', status: 'open', dueDate: '2026-01-02' });
     await record(ids.knowledge, 'knowledge', { title: 'Política FIX14', content: 'Trocas em 7 dias.' });
+    // F1-FIX18: perfil personalizado (vendas "só os seus" + aprovar ações da Sofia), dois vendedores.
+    await asApp("INSERT INTO access_profiles (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Vendedor aprovador FIX18')", [fix18.profile, tenantId, companyId]);
+    await asApp(
+      `INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES
+        ($1, $2, $3, 'sofia', ARRAY['view','create','approve'], false), ($1, $2, $3, 'sales', ARRAY['view','create','edit'], true)`,
+      [fix18.profile, tenantId, companyId],
+    );
+    for (const key of Object.keys(sellers) as SellerKey[]) {
+      await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, 'active')", [sellers[key], `fix18-${key}-${run}@exemplo.test`, `FIX18 ${key}`]);
+      await admin.query("INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES ($1, $2, $3, 'operator', 'active')", [randomUUID(), tenantId, sellers[key]]);
+      await admin.query(
+        "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, 'sales', 'active', $5)",
+        [randomUUID(), tenantId, companyId, sellers[key], fix18.profile],
+      );
+    }
+    await record(fix18.agent, 'agents', { name: 'Sofia FIX18', type: 'Vendas', tone: 'Natural', autonomy: 'Média', channels: ['whatsapp'], active: true, instructions: '' });
+    await record(fix18.dealA, 'deals', { title: 'Oportunidade FIX18 A', status: 'open', ownerId: sellers.aprovA, discountPercent: 0 });
+    await record(fix18.dealB, 'deals', { title: 'Oportunidade FIX18 B', status: 'open', ownerId: sellers.aprovB, discountPercent: 0 });
     // A trilha de atividade (workspace_activity_events) nasce do gatilho trg_workspace_activity em cada registro.
   }
 
   /** Sessão na empresa `sessionCompany` (padrão: a empresa A deste teste). */
-  async function token(key: UserKey, sessionCompany = companyId): Promise<string> {
+  async function token(key: UserKey | SellerKey, sessionCompany = companyId): Promise<string> {
     const now = Math.floor(Date.now() / 1_000);
     return new SignJWT({ tenantId, role: 'manager', allowedRoles: ['manager'], allowedCompanyIds: [{ tenantId, companyId: sessionCompany }] } satisfies Partial<JwtClaimsPayload>)
       .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test')
-      .setSubject(users[key]).setIssuedAt(now).setExpirationTime(now + 3_600)
+      .setSubject({ ...users, ...sellers }[key]).setIssuedAt(now).setExpirationTime(now + 3_600)
       .sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
   }
 
-  async function call(key: UserKey, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: Record<string, unknown>, sessionCompany = companyId) {
+  async function call(key: UserKey | SellerKey, method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, payload?: Record<string, unknown>, sessionCompany = companyId) {
     return context.app.inject({
       method, url,
       headers: { authorization: `Bearer ${await token(key, sessionCompany)}`, 'idempotency-key': `fix14-${randomUUID()}` },
@@ -266,5 +293,50 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     expect(sellerProfile.json().error.code).toBe('ACCESS_ACTION_DENIED');
     expect(await tradeName(companyB)).toBeNull();
     expect((await admin.query<{ name: string }>('SELECT name FROM companies WHERE id = $1', [companyB])).rows[0]!.name).toBe('Empresa B FIX17');
+  }, 120_000);
+
+  it('F1-FIX18 itens 1 e 2: vendedor "só os seus" não cancela nem lista a ação da Sofia no negócio do colega', async () => {
+    const enable = await call('dono', 'PUT', `/api/agents/${fix18.agent}/tools/deals.apply_discount`, { enabled: true });
+    expect(enable.statusCode, enable.body).toBe(200);
+    const ask = async (key: SellerKey, dealId: string) => {
+      const response = await call(key, 'POST', `/api/agents/${fix18.agent}/tools/deals.apply_discount/execute`, {
+        payload: { dealId, discountPercent: 10, reason: 'cliente antigo FIX18' }, idempotencyKey: `fix18-${randomUUID()}`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().data.status).toBe('pending_approval');
+      return String(response.json().data.id);
+    };
+    // Cada um pede no próprio negócio; pedir no do colega é negado (FIX17, conferido aqui no banco).
+    const opA = await ask('aprovA', fix18.dealA);
+    const opB = await ask('aprovB', fix18.dealB);
+    const crossed = await call('aprovA', 'POST', `/api/agents/${fix18.agent}/tools/deals.apply_discount/execute`, {
+      payload: { dealId: fix18.dealB, discountPercent: 10, reason: 'invasão FIX18' }, idempotencyKey: `fix18-${randomUUID()}`,
+    });
+    expect(crossed.statusCode, crossed.body).toBe(403);
+    expect(crossed.json().error.code).toBe('ACCESS_OWN_ONLY');
+
+    // Item 2: a lista do vendedor A só traz a ação dele (nada do colega: id, quem pediu, explicação).
+    const listA = await call('aprovA', 'GET', '/api/agent-tool-operations');
+    expect(listA.statusCode, listA.body).toBe(200);
+    expect((listA.json().data as Array<{ id: string }>).map((item) => item.id)).toEqual([opA]);
+    expect(listA.body).not.toContain(sellers.aprovB);
+    const statusOf = async (operationId: string) => {
+      const all = await call('dono', 'GET', '/api/agent-tool-operations');
+      expect(all.statusCode, all.body).toBe(200);
+      return (all.json().data as Array<{ id: string; status: string }>).find((item) => item.id === operationId)?.status;
+    };
+    expect(await statusOf(opB)).toBe('pending_approval');
+
+    // Item 1: A não cancela a ação do negócio de B (403 pelo perfil do banco), e ela segue pendente.
+    const cancelB = await call('aprovA', 'POST', `/api/agent-tool-operations/${opB}/cancel`);
+    expect(cancelB.statusCode, cancelB.body).toBe(403);
+    expect(cancelB.json().error.code).toBe('ACCESS_OWN_ONLY');
+    expect(await statusOf(opB)).toBe('pending_approval');
+    // Cancela a própria; o negócio de B segue sem desconto.
+    const cancelA = await call('aprovA', 'POST', `/api/agent-tool-operations/${opA}/cancel`);
+    expect(cancelA.statusCode, cancelA.body).toBe(200);
+    expect(cancelA.json().data.status).toBe('cancelled');
+    const dealB = await asApp<{ discount: string | null }>("SELECT data->>'discountPercent' AS discount FROM workspace_records WHERE id = $1", [fix18.dealB]);
+    expect(dealB).toEqual([{ discount: '0' }]);
   }, 120_000);
 });

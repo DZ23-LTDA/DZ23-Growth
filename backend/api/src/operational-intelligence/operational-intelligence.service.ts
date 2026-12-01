@@ -1,8 +1,8 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { agentToolOperations } from '../agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
-import { documentAuditEvents } from '../documents/document.schema.js';
+import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from '../documents/document.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
@@ -46,8 +46,11 @@ export type OperationalVisibility = {
   record(resource: string, data: Record<string, unknown>): boolean;
   /** Vê algum documento (decide se a consulta de eventos de documento roda). */
   documents: boolean;
-  /** F1-FIX17 item 3: evento de documento feito por `actorId` ("só os seus": só os próprios). */
-  documentEvent(actorId: string): boolean;
+  /**
+   * F1-FIX17 item 3 + F1-FIX18 item 4: evento de documento cujo DONO (quem criou o documento) é
+   * `ownerId` ("só os seus": só os dos próprios documentos). Dono desconhecido: "só os seus" não vê.
+   */
+  documentEvent(ownerId: string | undefined): boolean;
   /**
    * F1-FIX17 item 3: o registro de conversa da Sofia não tem dono (nem responsável); só quem vê
    * TODAS as conversas vê o evento. "Só as suas" não vê nenhum (falha fechada).
@@ -77,7 +80,8 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
       return false;
     }
   };
-  const ownedBy = (resource: 'documents' | 'sofia') => (ownerId: string): boolean => decideAccess(actorId, access, { resource, action: 'view', record: { ownerId } }).allowed;
+  const ownedBy = (resource: 'documents' | 'sofia') => (ownerId: string | undefined): boolean =>
+    decideAccess(actorId, access, { resource, action: 'view', record: ownerId ? { ownerId } : {} }).allowed;
   const seesAll = (resource: 'inbox'): boolean => access?.isOwner === true || (can(resource) && Array.isArray(access?.grants)
     && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true));
   const anyView = access?.isOwner === true || (Array.isArray(access?.grants) && access.grants.some((grant) => grant.actions.includes('view')));
@@ -133,11 +137,13 @@ export class OperationalIntelligenceService {
         ...(filter.recordId ? [eq(sofiaConversationLog.id, filter.recordId)] : []),
       )).orderBy(desc(sofiaConversationLog.createdAt)).limit(limit).execute() : [],
     ]);
+    // F1-FIX18 item 4: o evento de documento decide pelo dono do documento, não por quem agiu.
+    const documentOwners = await this.documentOwners(client, scope, documentEvents);
 
     return [
       ...activity.filter((row) => visibility.record(String(row.resource ?? ''), object(row.snapshot))).map(toWorkspaceEvent),
       ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.filter((row) => visibility.sofiaAction(String(row.requestedBy ?? ''))).map(toSofiaEvent)),
-      ...documentEvents.filter((row) => visibility.documentEvent(String(row.actorId ?? ''))).map(toDocumentEvent),
+      ...documentEvents.filter((row) => visibility.documentEvent(documentOwners.get(documentTargetKey(row)))).map(toDocumentEvent),
       ...conversationEvents.map(toConversationEvent),
     ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
     });
@@ -184,6 +190,43 @@ export class OperationalIntelligenceService {
     });
   }
 
+  /**
+   * F1-FIX18 item 4: dono de cada alvo de evento de documento (chave `tipo:id`). Documento → quem o
+   * criou; compartilhamento → o dono do documento compartilhado; envio → quem abriu o envio. Alvo
+   * que não existe mais fica sem dono (e "só os seus" não vê o evento).
+   */
+  private async documentOwners(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, string>> {
+    const owners = new Map<string, string>();
+    if (events.length === 0) return owners;
+    const targets = (type: string) => [...new Set(events.filter((row) => String(row.targetType ?? 'document') === type).map((row) => String(row.targetId)))];
+    const inScope = (table: typeof tenantDocuments | typeof documentShares | typeof documentUploadSessions, idList: string[]) => and(
+      eq(table.tenantId, scope.tenantId), eq(table.companyId, scope.companyId), inArray(table.id, idList),
+    );
+    const shareIds = targets('share');
+    const uploadIds = targets('upload');
+    const [shares, uploads] = await Promise.all([
+      shareIds.length ? client.select().from(documentShares).where(inScope(documentShares, shareIds)).orderBy(desc(documentShares.id)).limit(shareIds.length).execute() : [],
+      uploadIds.length ? client.select().from(documentUploadSessions).where(inScope(documentUploadSessions, uploadIds)).orderBy(desc(documentUploadSessions.id)).limit(uploadIds.length).execute() : [],
+    ]);
+    const shareDocuments = new Map(shares.filter((row) => shareIds.includes(String(row.id))).map((row) => [String(row.id), String(row.documentId)]));
+    const documentIds = [...new Set([...targets('document'), ...shareDocuments.values()])];
+    const documents = documentIds.length
+      ? await client.select().from(tenantDocuments).where(inScope(tenantDocuments, documentIds)).orderBy(desc(tenantDocuments.id)).limit(documentIds.length).execute()
+      : [];
+    const documentOwner = new Map(documents
+      .filter((row) => documentIds.includes(String(row.id)) && typeof row.createdBy === 'string' && row.createdBy !== '')
+      .map((row) => [String(row.id), String(row.createdBy)]));
+    for (const [id, owner] of documentOwner) owners.set(`document:${id}`, owner);
+    for (const [shareId, documentId] of shareDocuments) {
+      const owner = documentOwner.get(documentId);
+      if (owner) owners.set(`share:${shareId}`, owner);
+    }
+    for (const row of uploads) {
+      if (uploadIds.includes(String(row.id)) && typeof row.createdBy === 'string' && row.createdBy !== '') owners.set(`upload:${String(row.id)}`, row.createdBy);
+    }
+    return owners;
+  }
+
   private client(transaction: DatabaseTransaction): SelectClient {
     return transaction as unknown as SelectClient;
   }
@@ -207,6 +250,10 @@ function toSofiaEvent(row: Record<string, unknown>): TimelineEvent {
     action: String(row.status), title: `Sofia · ${String(row.toolName)}`,
     status: String(row.status), actorId: String(row.requestedBy), occurredAt: asDate(row.createdAt).toISOString(),
   };
+}
+
+function documentTargetKey(row: Record<string, unknown>): string {
+  return `${String(row.targetType ?? 'document')}:${String(row.targetId)}`;
 }
 
 function toDocumentEvent(row: Record<string, unknown>): TimelineEvent {

@@ -136,8 +136,14 @@ export class AgentToolService {
     return this.run(approved, actorId, requestId, 'approved', access);
   }
 
-  async cancel(scope: AgentToolScope, operationId: string, actorId: string, requestId: string): Promise<AgentToolOperation> {
+  async cancel(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess): Promise<AgentToolOperation> {
     const operation = await this.requiredOperation(scope, operationId);
+    // F1-FIX18 item 1: cancelar também decide com o registro (como aprovar), antes de tudo: nem o
+    // estado de uma operação de registro alheio volta para quem não pode agir nele.
+    const definition = this.registry.get(operation.toolName);
+    if (typeof definition.recordAccessTarget === 'function') {
+      await this.assertRecordAccess(definition, operation, actorId, access, definition.inputSchema.parse(this.decryptPayload(operation)));
+    }
     if (!['pending_approval', 'approved', 'running', 'failed'].includes(operation.status)) return this.publicOperation(operation);
     const cancelled = { ...operation, status: 'cancelled' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_CANCELLED' };
     // F0-D8e: cancelar só vale a partir do estado lido. Um cancelamento atrasado não sobrescreve
@@ -168,8 +174,16 @@ export class AgentToolService {
     return this.run({ ...resumable, status: 'approved' }, actorId, requestId, 'failed', access);
   }
 
-  async list(scope: AgentToolScope, status?: AgentToolOperationStatus): Promise<AgentToolOperation[]> {
-    const operations = await this.repository.listOperations(scope);
+  /**
+   * `viewer` (F1-FIX18 item 2): quem lê a lista. Com ele, "só os seus" vê só as operações que pediu
+   * e, nas ferramentas que tocam um registro, só se o registro também é dele (ver `visibleTo`).
+   */
+  async list(scope: AgentToolScope, status?: AgentToolOperationStatus, viewer?: { actorId: string; access: EffectiveAccess }): Promise<AgentToolOperation[]> {
+    const stored = await this.repository.listOperations(scope);
+    const operations = viewer
+      ? (await Promise.all(stored.map(async (operation) => (await this.visibleTo(operation, viewer.actorId, viewer.access) ? operation : undefined))))
+        .filter((operation): operation is AgentToolOperation => operation !== undefined)
+      : stored;
     const current = this.now();
     const normalized = await Promise.all(operations.map(async (operation) => {
       if (operation.status !== 'pending_approval' || !operation.expiresAt || operation.expiresAt > current) return operation;
@@ -216,6 +230,32 @@ export class AgentToolService {
     if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
   }
 
+  /**
+   * F1-FIX18 item 2: a operação aparece para quem lê a lista? Mesmo critério da inteligência
+   * operacional: "só os seus" (na Sofia ou no recurso que a ferramenta toca) vê só as que pediu; na
+   * ferramenta que toca um registro, decide também o registro atual (dono, conta, centro de
+   * custo), pelo decideAccess das telas com `view`. Registro sumido: some para "só os seus" (falha
+   * fechada); para quem vê todos, aparece. Ferramenta desconhecida ou payload ilegível: some.
+   */
+  private async visibleTo(operation: AgentToolOperation, actorId: string, access: EffectiveAccess): Promise<boolean> {
+    try {
+      const definition = this.registry.get(operation.toolName);
+      const resource = this.accessTargetFor(operation.toolName).resource;
+      if (!decideAccess(actorId, access, { resource, action: 'view' }).allowed) return false;
+      const ownOnly = viewIsOwnOnly(access, 'sofia') || viewIsOwnOnly(access, resource);
+      if (ownOnly && operation.requestedBy !== actorId) return false;
+      if (typeof definition.recordAccessTarget !== 'function') return true;
+      const target = await definition.recordAccessTarget(
+        { tenantId: operation.tenantId, companyId: operation.companyId },
+        definition.inputSchema.parse(this.decryptPayload(operation)),
+      );
+      if (!target) return !ownOnly;
+      return decideAccess(actorId, access, { ...target, action: 'view' }).allowed;
+    } catch {
+      return false;
+    }
+  }
+
   /** `persistedStatus`: estado gravado agora; a passagem para `running` só acontece a partir dele. */
   private async run(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus, access?: EffectiveAccess): Promise<AgentToolOperation> {
     await this.assertEnabled(operation);
@@ -225,7 +265,17 @@ export class AgentToolService {
     }
     const payload = definition.inputSchema.parse(this.decryptPayload(operation));
     // F1-FIX17 item 2: na execução, de novo com o registro atual (o dono pode ter mudado).
-    await this.assertRecordAccess(definition, operation, actorId, access, payload);
+    try {
+      await this.assertRecordAccess(definition, operation, actorId, access, payload);
+    } catch (error) {
+      // F1-FIX18 (DeepSeek A): negação do perfil → `denied`; falha ao ler o registro → `failed`
+      // com código próprio (503). Nos dois casos o estado final e a trilha ficam gravados.
+      const failure = error instanceof AgentExecutionError
+        ? error
+        : new AgentExecutionError('AGENT_TOOL_ACCESS_CHECK_FAILED', 'Não foi possível conferir o registro agora; a ação não foi executada. Solicite novamente.', 503);
+      await this.recordRunDenied(operation, actorId, requestId, persistedStatus, failure);
+      throw failure;
+    }
     const controller = new AbortController();
     const runningKey = `${operation.tenantId}:${operation.companyId}:${operation.id}`;
     this.running.set(runningKey, controller);
@@ -317,6 +367,26 @@ export class AgentToolService {
   }
 
   /**
+   * F1-FIX18 item 1: a conferência do registro na execução negou (o dono mudou entre a aprovação e a
+   * execução). A operação aprovada vira `denied` (estado final: exige novo pedido e nova aprovação),
+   * em vez de ficar presa em `approved`; a gravação é condicional (outra instância pode ter mudado o
+   * estado, e ela vence). Na retomada (`failed`), o estado fica; só a negação vai para a auditoria.
+   * F1-FIX18 (DeepSeek A): se a LEITURA do registro falhou (não é negação), o estado final é
+   * `failed` com `AGENT_TOOL_ACCESS_CHECK_FAILED` e o evento é `tool.failed`.
+   */
+  private async recordRunDenied(operation: AgentToolOperation, actorId: string, requestId: string, persistedStatus: AgentToolOperationStatus, error: AgentExecutionError): Promise<void> {
+    const code = error.code;
+    const readFailure = code === 'AGENT_TOOL_ACCESS_CHECK_FAILED';
+    const event = audit({ ...operation, actorId, requestId }, operation.id, readFailure ? 'tool.failed' : 'tool.denied', readFailure ? 'failed' : 'rejected', operation.payloadHash, code, this.now());
+    if (persistedStatus === 'approved') {
+      const { errorCode: _errorCode, ...rest } = operation;
+      await this.repository.updateOperation({ ...rest, status: readFailure ? 'failed' : 'denied', errorCode: code, completedAt: this.now() }, event, 'approved');
+      return;
+    }
+    await this.repository.recordAudit(event);
+  }
+
+  /**
    * F0-D8f: evento de auditoria "efeito ocorrido após cancelamento". Não muda o estado (que segue
    * cancelled); só grava o hash do resultado. Falha ao gravar vai para o log e não troca o erro
    * devolvido a quem executou.
@@ -392,6 +462,13 @@ export class AgentToolService {
   private validateIdempotencyKey(value: string): void {
     if (!/^[A-Za-z0-9:_-]{8,128}$/u.test(value)) throw new AgentExecutionError('AGENT_TOOL_IDEMPOTENCY_KEY_INVALID', 'A chave de idempotência é inválida.', 400);
   }
+}
+
+/** F1-FIX18 item 2: perfil comum cuja `view` no recurso vem só de concessões "só os seus". */
+function viewIsOwnOnly(access: EffectiveAccess, resource: AccessResource): boolean {
+  if (access?.isOwner === true) return false;
+  const grants = Array.isArray(access?.grants) ? access.grants.filter((grant) => grant?.resource === resource && Array.isArray(grant.actions) && grant.actions.includes('view')) : [];
+  return grants.length > 0 && grants.every((grant) => grant.ownOnly === true);
 }
 
 function audit(input: AgentToolScope & { agentId: string; actorId: string; requestId: string }, operationId: string | undefined, action: string, outcome: AgentToolAuditEvent['outcome'], contentHash?: string, errorCode?: string, occurredAt = new Date()): AgentToolAuditEvent {

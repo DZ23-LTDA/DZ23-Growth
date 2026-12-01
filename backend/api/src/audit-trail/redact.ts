@@ -245,11 +245,41 @@ const hexOnly = /^[0-9a-f]+$/iu;
 function redactIdentifierValue(key: string, value: unknown, depth: number): unknown {
   if (typeof value === 'string') {
     if (HASH_KEYS.includes(normalizeKey(key)) && hexOnly.test(value)) return value;
-    // F1-FIX17 item 5: id de contato/conversa (`chatId`, `recipientId`...) também esconde telefone estrangeiro.
-    return maskPhoneNumbers(maskWhatsAppTag(value), identifierKeySuffix.test(key) ? 'contactIdentifier' : 'identifier');
+    // F1-FIX17 item 5 + F1-FIX18 item 3: só o id de contato/conversa (`chatId`, `recipientId`...)
+    // esconde também o telefone estrangeiro sem `+`; os demais ids (`orderId`, `paymentId`...)
+    // seguem a regra brasileira e o E.164 com `+`.
+    return maskPhoneNumbers(maskWhatsAppTag(value), identifierMaskMode(key));
+  }
+  // F1-FIX18 (DeepSeek B): id NUMÉRICO (`chatId: 351912345678`) passa pela mesma regra; se nada
+  // for mascarado, segue número.
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    const text = String(value);
+    const masked = redactIdentifierValue(key, text, depth);
+    return masked === text ? value : masked;
   }
   if (Array.isArray(value) && depth < maxDepth) return value.map((item) => redactIdentifierValue(key, item, depth + 1));
   return redactAuditValue(value, depth);
+}
+
+/**
+ * F1-FIX18 item 3: bases de id de contato/conversa (a chave sem o sufixo `Id`/`Ids`/`_id`,
+ * normalizada). Nelas o telefone estrangeiro plausível SEM `+` também é dado pessoal. As de duas
+ * letras ou ambíguas (`wa`, `from`, `to`, `jid`...) só valem inteiras; as demais valem como
+ * trecho (`providerConversationId`). `external` e `customer` entram por precaução: no omnichannel
+ * o id externo do canal e o do cliente costumam ser o próprio número.
+ */
+const CONTACT_ID_EXACT_BASES: readonly string[] = ['wa', 'from', 'to', 'jid', 'remotejid', 'msisdn', 'lid'];
+const CONTACT_ID_BASE_FRAGMENTS: readonly string[] = [
+  'chat', 'recipient', 'contact', 'contato', 'sender', 'remetente', 'destinat', 'destination', 'phone', 'telefone',
+  'celular', 'whatsapp', 'conversation', 'conversa', 'participant', 'external', 'customer', 'cliente', 'lead',
+];
+
+function identifierMaskMode(key: string): PhoneMaskMode {
+  // F1-FIX18 (DeepSeek B): a regra vale também nas chaves de identificador sem sufixo `Id`
+  // (`externalRef` é de contato; `ref`, `reference`, `orderNumber` são de registro: E.164 com `+`).
+  const base = normalizeKey(identifierKeySuffix.test(key) ? key.replace(identifierKeySuffix, '') : key);
+  if (CONTACT_ID_EXACT_BASES.includes(base) || CONTACT_ID_BASE_FRAGMENTS.some((fragment) => base.includes(fragment))) return 'contactIdentifier';
+  return 'recordIdentifier';
 }
 
 /**
@@ -313,6 +343,8 @@ const PROTECTED_PATTERNS: readonly RegExp[] = [
  */
 const protectedToken = /\uE000(\d+)\uE001/gu;
 const gluedBefore = /[\p{L}_\-\uE001]/u;
+/** F1-FIX18 (DeepSeek B): no id de contato s\u00F3 letra ou trecho protegido "cola"; `_`/`-` separam. */
+const contactGluedBefore = /[\p{L}\uE001]/u;
 
 /** DDDs válidos no Brasil (Anatel). */
 const BRAZILIAN_AREA_CODES: ReadonlySet<number> = new Set([
@@ -355,7 +387,13 @@ function isPhoneLength(match: string): boolean {
   return digits >= 10 && digits <= 13;
 }
 
-type PhoneMaskMode = 'text' | 'identifier' | 'contactIdentifier';
+/**
+ * `identifier`: só a regra brasileira (uso interno: a passada nacional dos dois modos abaixo).
+ * `recordIdentifier` (F1-FIX18 item 3): id e número de registro (`orderId`, `paymentId`, `ref`,
+ * `orderNumber`): brasileira e E.164 com `+`.
+ * `contactIdentifier`: id de contato/conversa: também o estrangeiro plausível sem `+`.
+ */
+type PhoneMaskMode = 'text' | 'identifier' | 'recordIdentifier' | 'contactIdentifier';
 
 /**
  * F1-FIX17 item 5: telefone internacional plausível SEM o `+` (E.164 com código de país): NANP
@@ -417,20 +455,24 @@ function maskPhoneNumbers(text: string, mode: PhoneMaskMode = 'text'): string {
       return `\uE000${kept.length - 1}\uE001`;
     });
   }
-  const nationalMode = mode === 'contactIdentifier' ? 'identifier' : mode;
+  const nationalMode = mode === 'contactIdentifier' || mode === 'recordIdentifier' ? 'identifier' : mode;
   let masked = working
     .replace(labeledPhone, (match: string, label: string, separator: string, body: string) =>
       isPhoneLength(body) ? `${label}${separator}${AUDIT_PERSONAL_DATA}` : match)
     .replace(phoneWindow, (match: string, offset: number, whole: string) =>
       maskPhoneWindow(match, offset > 0 && gluedBefore.test(whole.charAt(offset - 1)), nationalMode));
-  if (mode === 'contactIdentifier') {
+  if (mode === 'contactIdentifier' || mode === 'recordIdentifier') {
     // F1-FIX17 item 5: telefone estrangeiro. Com `+`: todo E.164. Sem `+`: só o plausível e só
-    // solto (colado em letra, `_` ou `-` é código, como `PED12345678901`).
+    // solto (colado em letra, `_` ou `-` é código, como `PED12345678901`), e (F1-FIX18 item 3) só
+    // em id de contato/conversa.
     masked = masked.replace(internationalWindow, (match: string, plus: string | undefined, offset: number, whole: string) => {
       const digits = match.replace(/\D/gu, '');
       if (digits.length < 8 || digits.length > 15) return match;
       if (plus) return AUDIT_PERSONAL_DATA;
-      const glued = offset > 0 && gluedBefore.test(whole.charAt(offset - 1));
+      if (mode === 'recordIdentifier') return match;
+      // F1-FIX18 (DeepSeek B): no id de contato, `_`/`-` antes do número é separador
+      // (`conv_351912345678`); só letra (`PED351...`) ou trecho protegido colado é código.
+      const glued = offset > 0 && contactGluedBefore.test(whole.charAt(offset - 1));
       return !glued && isPlausibleInternationalPhone(digits) ? AUDIT_PERSONAL_DATA : match;
     });
   }

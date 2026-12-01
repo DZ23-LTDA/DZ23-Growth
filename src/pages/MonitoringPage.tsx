@@ -44,7 +44,8 @@ const STATUS_META: Record<ServiceStatus, { label: string; cls: string; icon: typ
 export function MonitoringPage() {
   usePageTitle("Monitoramento");
   // F1-FIX17 item 4: conectar, ligar/desligar e excluir integração e resolver incidente são
-  // configuração (o servidor exige settings.edit); sem a ação, os controles não aparecem.
+  // configuração (o servidor exige settings.edit). Sem a ação, "Validar e conectar", "Excluir" e
+  // "Resolver" não aparecem; o interruptor continua visível (mostra o estado) e fica desativado.
   const { can } = useAccess();
   const canConfigure = can("settings", "edit");
 
@@ -269,7 +270,7 @@ export function MonitoringPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-3">
-                        <Switch checked={i.enabled} onCheckedChange={(enabled) => backendRequired ? toggleIntegrationMutation.mutate({ id: i.id, enabled }, { onError: () => toast.error("Não foi possível alterar a integração.") }) : toggleIntegration(i.id)} disabled={!canConfigure || toggleIntegrationMutation.isPending} aria-label={i.enabled ? "Integração ativa" : "Integração desativada"} />
+                        <Switch checked={i.enabled} onCheckedChange={(enabled) => backendRequired ? toggleIntegrationMutation.mutate({ id: i.id, enabled }, { onError: () => toast.error("Não foi possível alterar a integração.") }) : toggleIntegration(i.id)} disabled={!canConfigure || toggleIntegrationMutation.isPending} aria-label={`${i.enabled ? "Desativar" : "Ativar"} integração ${i.label}`} />
                         {canConfigure && <Button size="icon" variant="ghost" aria-label="Excluir" onClick={() => backendRequired ? removeIntegrationMutation.mutate(i.id, { onSuccess: () => toast.success("Integração removida."), onError: () => toast.error("Não foi possível remover a integração.") }) : removeIntegration(i.id)} disabled={removeIntegrationMutation.isPending}>
                           <Trash2 className="h-4 w-4" />
                         </Button>}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { agentToolOperations } from '../api/src/agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../api/src/ai/sofia/orchestrator/sofia-orchestrator.schema.js';
-import { documentAuditEvents } from '../api/src/documents/document.schema.js';
+import { documentAuditEvents, tenantDocuments } from '../api/src/documents/document.schema.js';
 import { OperationalIntelligenceService, operationalVisibilityFor } from '../api/src/operational-intelligence/index.js';
 import { workspaceRecords } from '../api/src/workspace-records/workspace-records.schema.js';
 
@@ -15,7 +15,8 @@ import type { DatabaseService } from '../api/src/database/index.js';
  * levava `recordId: contactWaId` (o telefone do contato, em claro). Agora:
  *   - conversa: o registro de conversa não tem dono; só quem vê TODAS as conversas vê o evento
  *     (perfil "só as suas" não vê nenhuma: falha fechada);
- *   - documento: "só os seus" vê só os eventos feitos por ele;
+ *   - documento: "só os seus" vê só os eventos dos próprios documentos (F1-FIX18 item 4: pelo
+ *     dono do documento, não por quem agiu; ver operational-intelligence-document-owner-fix18);
  *   - ação da Sofia: "só as suas" vê e conta só as que ele pediu;
  *   - o evento de conversa usa o id da conversa; o telefone nunca sai, e filtrar por telefone não
  *     devolve nada (não vira oráculo de número).
@@ -54,6 +55,11 @@ const rows = new Map<unknown, Array<Record<string, unknown>>>([
   [documentAuditEvents, [
     { id: 'd-meu', action: 'document.created', targetType: 'document', targetId: '7c123da0-8552-4f2e-97fb-d7ed0d37c455', actorId: me, occurredAt: at(2) },
     { id: 'd-colega', action: 'document.created', targetType: 'document', targetId: '8c123da0-8552-4f2e-97fb-d7ed0d37c455', actorId: 'colega-1', occurredAt: at(3) },
+  ]],
+  // F1-FIX18 item 4: o dono do documento (quem o criou) decide, não quem agiu no evento.
+  [tenantDocuments, [
+    { id: '7c123da0-8552-4f2e-97fb-d7ed0d37c455', createdBy: me },
+    { id: '8c123da0-8552-4f2e-97fb-d7ed0d37c455', createdBy: 'colega-1' },
   ]],
   [agentToolOperations, [
     { id: 'op-meu', toolName: 'tasks.create', status: 'pending_approval', requestedBy: me, createdAt: at(4) },

@@ -63,4 +63,15 @@ describe("F1-FIX17 item 4: Monitoramento esconde as ações de configuração se
     await userEvent.click(screen.getByRole("tab", { name: /incidentes/i }));
     expect(screen.getByRole("button", { name: "Resolver" })).toBeInTheDocument();
   });
+
+  // F1-FIX18 (auditoria DeepSeek do FIX17, item C): o nome acessível do interruptor diz a ação e
+  // qual integração (antes: só "Integração ativa", igual para todas).
+  it("o interruptor diz a ação e qual integração (com e sem settings.edit)", () => {
+    const { unmount } = render(<MonitoringPage />);
+    expect(screen.getByRole("switch", { name: "Desativar integração Kuma" })).toBeEnabled();
+    unmount();
+    accessOptions.current = { denyActions: [["settings", "edit"]] };
+    render(<MonitoringPage />);
+    expect(screen.getByRole("switch", { name: "Desativar integração Kuma" })).toBeDisabled();
+  });
 });
