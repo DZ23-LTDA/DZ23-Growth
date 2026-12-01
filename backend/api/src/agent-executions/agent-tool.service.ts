@@ -132,8 +132,9 @@ export class AgentToolService {
     const operation = await this.requiredOperation(scope, operationId);
     const definition = this.registry.get(operation.toolName);
     // F1-FIX19 item 2: Sofia "só os seus" aprova só o que pediu (antes de devolver qualquer estado).
+    // F2-H2: na concluída (nada muda), a falha de leitura do registro não vira 503.
+    if (operation.status === 'completed') return this.settledOperation(operation, actorId, access, () => this.assertMayActOn(definition, operation, actorId, access));
     await this.assertMayActOn(definition, operation, actorId, access);
-    if (operation.status === 'completed') return this.publicOperation(operation);
     if (operation.status !== 'pending_approval') throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
     if (!operation.expiresAt || operation.expiresAt <= this.now()) {
       const expired = { ...operation, status: 'expired' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
@@ -167,11 +168,17 @@ export class AgentToolService {
     // impede um efeito que ela mesma pediu, e não mexe no registro. Exige o perfil (sem ele, falha
     // fechada como antes) e, pela rota, `sofia.approve` e a ação do recurso da ferramenta.
     const ownRequest = access !== undefined && operation.requestedBy === actorId;
+    const settled = !['pending_approval', 'approved', 'running', 'failed'].includes(operation.status);
     if (!ownRequest) {
-      await this.assertMayActOn(definition, operation, actorId, access);
-      await this.checkRecordAccess(definition, operation, actorId, access);
+      const checks = async () => {
+        await this.assertMayActOn(definition, operation, actorId, access);
+        await this.checkRecordAccess(definition, operation, actorId, access);
+      };
+      // F2-H2: em estado final (nada muda), a falha de leitura do registro não vira 503.
+      if (settled) return this.settledOperation(operation, actorId, access, checks);
+      await checks();
     }
-    if (!['pending_approval', 'approved', 'running', 'failed'].includes(operation.status)) return this.publicOperation(operation);
+    if (settled) return this.publicOperation(operation);
     const cancelled = { ...operation, status: 'cancelled' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_CANCELLED' };
     // F0-D8e: cancelar só vale a partir do estado lido. Um cancelamento atrasado não sobrescreve
     // um completed gravado por outra instância; um segundo cancelamento devolve o estado atual.
@@ -222,8 +229,11 @@ export class AgentToolService {
     const after = input.cursor === undefined ? undefined : decodeCursor(input.cursor);
     const viewer = input.viewer;
     const requestedBy = actionIsOwnOnly(viewer.access, 'sofia', 'view') ? viewer.actorId : undefined;
+    // F2-H2: o mesmo relógio decide a consulta e a normalização abaixo: com `expired`, as pendentes
+    // vencidas entram (e são gravadas como expiradas); com `pending_approval`, ficam de fora.
+    const current = this.now();
     const rows = await this.repository.listOperations(scope, {
-      ...(input.status ? { status: input.status } : {}),
+      ...(input.status ? { status: input.status, now: current } : {}),
       ...(requestedBy ? { requestedBy } : {}),
       ...(after ? { after } : {}),
       limit: limit + 1,
@@ -232,7 +242,6 @@ export class AgentToolService {
     const last = page.at(-1);
     const nextCursor = rows.length > limit && last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : null;
     const operations = await this.visibleOperations(page, viewer.actorId, viewer.access);
-    const current = this.now();
     const normalized = await Promise.all(operations.map(async (operation) => {
       if (operation.status !== 'pending_approval' || !operation.expiresAt || operation.expiresAt > current) return operation;
       const expired = { ...operation, status: 'expired' as const, completedAt: current, errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
@@ -240,7 +249,8 @@ export class AgentToolService {
       // Outra instância aprovou/cancelou no meio: mostra o estado real, não o expirado.
       return await this.repository.findOperation(operation, operation.id) ?? operation;
     }));
-    // O estado já filtrou a consulta; refiltra só o que expirou agora (pendente → expirada).
+    // O estado já filtrou a consulta (com o prazo); refiltra só o que mudou no meio (outra instância
+    // aprovou/cancelou a vencida antes de a normalização gravar).
     const items = normalized.filter((operation) => !input.status || operation.status === input.status).map((operation) => this.publicOperation(operation));
     return { items, nextCursor };
   }
@@ -278,6 +288,38 @@ export class AgentToolService {
     if (!access) throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para este registro.', 403);
     const decision = decideAccess(actorId, access, target);
     if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+  }
+
+  /**
+   * F2-H2 (dívida da F1): aprovar/cancelar uma operação em estado final não muda nada; a resposta é
+   * a própria operação, já lida. As conferências de acesso continuam valendo (negação segue 403),
+   * mas a falha ao LER o registro não devolve 503 ("tente de novo" não muda o resultado): quem vê
+   * a operação sem depender do registro (o mesmo critério da lista para quem vê todos os registros
+   * do recurso) recebe o estado; quem dependia do registro recebe 403
+   * AGENT_TOOL_RECORD_UNVERIFIED (falha fechada: nada do estado vaza).
+   */
+  private async settledOperation(operation: AgentToolOperation, actorId: string, access: EffectiveAccess | undefined, checks: () => Promise<void>): Promise<AgentToolOperation> {
+    try {
+      await checks();
+    } catch (error) {
+      if (!(error instanceof AgentExecutionError) || error.code !== 'AGENT_TOOL_ACCESS_CHECK_FAILED') throw error;
+      if (!this.seesWithoutRecord(operation, actorId, access)) throw recordUnverified();
+    }
+    return this.publicOperation(operation);
+  }
+
+  /**
+   * F2-H2: a pessoa vê a operação sem precisar ler o registro? Só com perfil, sem a Sofia "só os
+   * seus" para operação alheia, com `view` no recurso da ferramenta, sem "só os seus" nele e vendo
+   * QUALQUER registro dele (conta e centro de custo "all"): o registro não teria como negar.
+   */
+  private seesWithoutRecord(operation: AgentToolOperation, actorId: string, access: EffectiveAccess | undefined): boolean {
+    if (!access) return false;
+    if (operation.requestedBy !== actorId && (actionIsOwnOnly(access, 'sofia', 'approve') || actionIsOwnOnly(access, 'sofia', 'view'))) return false;
+    const resource = this.accessTargetFor(operation.toolName).resource;
+    if (!decideAccess(actorId, access, { resource, action: 'view' }).allowed) return false;
+    if (actionIsOwnOnly(access, resource, 'view')) return false;
+    return seesEveryRecord(actorId, access, resource);
   }
 
   /**
@@ -620,6 +662,11 @@ function decodeCursor(value: string): AgentToolOperationCursor {
   const date = new Date(createdAt);
   if (Number.isNaN(date.getTime()) || date.toISOString() !== createdAt) throw invalid();
   return { createdAt: date, id };
+}
+
+/** F2-H2: operação em estado final cujo registro não pôde ser lido, para quem dependia dele. */
+function recordUnverified(): AgentExecutionError {
+  return new AgentExecutionError('AGENT_TOOL_RECORD_UNVERIFIED', 'Não foi possível conferir o registro desta ação. Ela já terminou e nada mudou; peça a quem a solicitou ou a um gerente para conferir o resultado.', 403);
 }
 
 function accessCheckFailed(): AgentExecutionError {

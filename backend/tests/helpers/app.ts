@@ -72,7 +72,12 @@ import type { WorkspaceModuleAccess } from '../../api/src/workspace-records/inde
 import type { InMemoryUserRepositoryData } from '../../api/src/users/index.js';
 import type { BillingService } from '../../api/src/billing/index.js';
 
+import { inMemoryPartiesStore } from '../../api/src/parties/index.js';
+import type { PartiesPluginDependencies } from '../../api/src/plugins/parties.js';
+
 export type BuildTestAppOptions = {
+  /** F2-B3: dependências da API de pessoas (padrão: em memória). */
+  parties?: PartiesPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -244,6 +249,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
     undefined,
     auditTrail,
+    options.parties ?? { store: inMemoryPartiesStore() },
   );
 
   return {

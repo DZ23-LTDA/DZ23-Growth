@@ -110,6 +110,11 @@ export const envSchema = z.object({
   // F1-J2: só fora de produção e só para URL de loopback (stub local do teste ponta a ponta). O https
   // continua obrigatório; a recusa de endereço não público vale para todo o resto.
   CNPJ_LOOKUP_ALLOW_LOOPBACK: booleanString.default(() => false),
+  // F2-D2: índices de reajuste (IPCA, IGP-M, INPC) do SGS do Banco Central. `bcb` é o padrão (API
+  // pública, sem credencial, só https); `simulador` é o simulador local no mesmo contrato (só URL de
+  // loopback e nunca em produção); `none` desliga (só o cache vale).
+  INDEX_RATES_PROVIDER: z.enum(['bcb', 'simulador', 'none']).default('bcb'),
+  BCB_SGS_BASE_URL: z.string().url().default('https://api.bcb.gov.br'),
   EVOLUTION_API_URL: optionalNonEmptyString,
   EVOLUTION_URL: z.string().url(),
   EVOLUTION_API_KEY: optionalNonEmptyString,
@@ -254,6 +259,16 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     if (!isLoopbackUrl(value.CNPJ_LOOKUP_BASE_URL)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['CNPJ_LOOKUP_ALLOW_LOOPBACK'], message: 'CNPJ_LOOKUP_ALLOW_LOOPBACK_REQUIRES_LOOPBACK_URL' });
     }
+  }
+  if (value.INDEX_RATES_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['INDEX_RATES_PROVIDER'], message: 'INDEX_RATES_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use INDEX_RATES_PROVIDER=bcb (ou none).' });
+    }
+    if (!isLoopbackUrl(value.BCB_SGS_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'INDEX_RATES_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  } else if (value.INDEX_RATES_PROVIDER === 'bcb' && new URL(value.BCB_SGS_BASE_URL).protocol !== 'https:') {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_MUST_USE_HTTPS: o SGS do Banco Central só é consultado por https.' });
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

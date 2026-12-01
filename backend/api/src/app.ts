@@ -109,6 +109,11 @@ import { registerPublicWebhookRoutes } from './plugins/public-webhooks.js';
 import { registerPublicWhatsAppRoutes } from './plugins/public-whatsapp.js';
 import { registerPublicWorkspaceRecordRoutes } from './plugins/public-workspace-records.js';
 import { registerAccessControl, registerAccessProfileRoutes } from './plugins/access-profiles.js';
+import { registerCompaniesCreateRoutes } from './plugins/companies-create.js';
+import { registerPartiesRoutes } from './plugins/parties.js';
+import { registerCatalogRoutes } from './plugins/catalog.js';
+import type { PartiesPluginDependencies } from './plugins/parties.js';
+import { registerFiscalReferenceRoutes } from './plugins/fiscal-reference.js';
 import { registerSearchRoutes } from './plugins/search.js';
 import { registerOnboardingMissionsRoutes } from './plugins/onboarding-missions.js';
 import { requestScopedSearchAccess } from './search/search.service.js';
@@ -169,6 +174,8 @@ export async function buildApp(
   // F1-D3: trilha de auditoria injetável (testes). Padrão: Postgres com o banco no ar; em memória só
   // fora de produção e sem banco; em produção sem banco, falha fechada (ver SelectingAuditTrailRepository).
   auditTrailRepository?: AuditTrailRepository & AuditTrailQueryRepository,
+  // F2-B3: pessoas injetáveis (app de teste: em memória). Padrão: Postgres.
+  parties: PartiesPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -257,8 +264,12 @@ export async function buildApp(
   await registerPublicLookupRoutes(app, config);
   await registerPublicLookupsCnpjRoutes(app, config);
   await registerPublicLookupsHolidaysCepRoutes(app);
+  await registerFiscalReferenceRoutes(app);
   await registerAuditTrailRoutes(app, config, auditTrailRepository ? { repository: auditTrailRepository, queryRepository: auditTrailRepository } : {});
   await registerAccessProfileRoutes(app, config);
+  await registerCompaniesCreateRoutes(app, config);
+  await registerCatalogRoutes(app, config);
+  await registerPartiesRoutes(app, parties);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);

@@ -1,0 +1,45 @@
+import type { SalesDocument } from '../../../shared/src/sales.js';
+import type { DatabaseTransaction } from '../database/index.js';
+import type { SalesScope } from './sales.types.js';
+
+/**
+ * F2-C2: portas do domínio de vendas. Vendas não conhece o financeiro, as comissões nem o estoque:
+ * fala com eles só por estas interfaces, ligadas em `app.ts` (C4). Na F2 o adaptador de recebíveis
+ * grava no recurso `finance` (C5, `SalesReceivablesAdapter`) e a F3 troca pelo razão sem tocar em
+ * vendas; comissões ficam com a C6; estoque com a F5 (até lá, `NoopInventoryPort`).
+ *
+ * Toda escrita recebe a transação da venda (`tx`): o efeito entra ou sai junto com o documento e a
+ * auditoria. Os adaptadores são idempotentes (efeito repetido não cria segundo título/comissão).
+ */
+export type Scope = SalesScope;
+
+export type ReceivableStatus = 'aberta' | 'paga' | 'cancelada' | 'vencida';
+
+export interface SaleReceivableStatus {
+  installment: number;
+  receivableId: string;
+  status: ReceivableStatus;
+  amountCents: number;
+  paidCents: number;
+  dueDate: string;
+}
+
+export interface ReceivablesPort<Tx = DatabaseTransaction> {
+  /** Cria uma conta a receber por parcela; `effectKey` torna a chamada idempotente. */
+  createForSale(tx: Tx, input: { sale: SalesDocument; party: { id: string; name: string }; effectKey: string }): Promise<{ receivableIds: string[] }>;
+  /** Cancela as contas em aberto da venda; as pagas ficam (e são contadas em `paid`). */
+  cancelForSale(tx: Tx, input: { saleId: string; reason: string }): Promise<{ cancelled: number; paid: number }>;
+  statusForSale(scope: Scope, saleId: string): Promise<SaleReceivableStatus[]>;
+  /** Valor em aberto do cliente (centavos), para o limite de crédito da venda. */
+  openAmountForParty(scope: Scope, partyId: string): Promise<number>;
+}
+
+export interface CommissionsPort<Tx = DatabaseTransaction> {
+  onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void>;
+  onSaleCancelled(tx: Tx, saleId: string): Promise<void>;
+}
+
+export interface InventoryPort<Tx = DatabaseTransaction> {
+  onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void>;
+  onSaleCancelled(tx: Tx, saleId: string): Promise<void>;
+}

@@ -1,0 +1,50 @@
+{
+  "formato": "dz23-tabelas-fiscais/1",
+  "colunas": [
+    "code",
+    "description",
+    "valid_from",
+    "valid_to"
+  ],
+  "csv": "UTF-8, separador ;, aspas RFC 4180, cabeçalho na 1a linha (sem gzip)",
+  "data_referencia": "2026-12-01",
+  "amostra_de": "backend/data/tabelas-fiscais/manifesto.json",
+  "tabelas": [
+    {
+      "tipo": "ncm",
+      "arquivo": "ncm.csv",
+      "sha256": "108d8a72d1283a5515c42719e752a5518bc425ab6e3ca9826b79cd110a245459",
+      "bytes": 14619,
+      "linhas": 50,
+      "source": "Siscomex / Receita Federal — Nomenclatura Comum do Mercosul (NCM), tabela oficial vigente (JSON público)",
+      "source_version": "NCM vigente em 01/12/2026 — Resolução Gecex nº 926/2026 — AMOSTRA DE TESTE (50 linhas)"
+    },
+    {
+      "tipo": "cest",
+      "arquivo": "cest.csv",
+      "sha256": "f1fb6dfd786247b0a55071f97611d396f9c406324ece18b64a17d7ee98764ac2",
+      "bytes": 6113,
+      "linhas": 50,
+      "source": "CONFAZ — Convênio ICMS 142/18, Anexos II a XXVI (tabela CEST), texto consolidado publicado",
+      "source_version": "Convênio ICMS 142/18, redação vigente no texto consolidado do CONFAZ em 01/12/2026 — AMOSTRA DE TESTE (50 linhas)"
+    },
+    {
+      "tipo": "nbs",
+      "arquivo": "nbs.csv",
+      "sha256": "6ecee4230f1732730b03850ebb739b500e255f4ed8675030c54f67caf901ae16",
+      "bytes": 4928,
+      "linhas": 50,
+      "source": "NFS-e Nacional (Receita Federal/CGNFS-e) — Anexo B, Lista NBS 2.0 (aba LISTA.NBS_v2.0), via repositório público LMPrado-DZ23/open_notas_br",
+      "source_version": "Anexo B NBS v1.01 de 22/01/2026 (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4) — AMOSTRA DE TESTE (50 linhas)"
+    },
+    {
+      "tipo": "cclasstrib",
+      "arquivo": "cclasstrib.csv",
+      "sha256": "07866443bbd59bc7592c1ad32b36cc12581bcf71ab800f24bdb65d00e84ac875",
+      "bytes": 4205,
+      "linhas": 50,
+      "source": "Receita Federal/SERPRO — Calculadora RTC (regime regular), tabela CLASSIFICACAO_TRIBUTARIA (cClassTrib do IBS/CBS), extraída pelo repositório público LMPrado-DZ23/open_notas_br",
+      "source_version": "classificacoes_ibscbs.json (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4, 168 classificações, 155 códigos) — AMOSTRA DE TESTE (50 linhas)"
+    }
+  ]
+}

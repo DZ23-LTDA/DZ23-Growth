@@ -77,9 +77,9 @@ export class InMemoryAgentToolRepository implements AgentToolRepository {
     return true;
   }
   async listOperations(scope: AgentExecutionScope, query: AgentToolOperationListQuery): Promise<AgentToolOperation[]> {
-    const { status, requestedBy, after, limit } = query;
+    const { status, requestedBy, after, limit, now } = query;
     return this.operations
-      .filter((item) => sameScope(item, scope) && (!status || item.status === status) && (!requestedBy || item.requestedBy === requestedBy))
+      .filter((item) => sameScope(item, scope) && (!status || matchesStatus(item, status, now)) && (!requestedBy || item.requestedBy === requestedBy))
       .filter((item) => !after || item.createdAt.getTime() < after.createdAt.getTime() || (item.createdAt.getTime() === after.createdAt.getTime() && item.id < after.id))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
       .slice(0, limit);
@@ -94,6 +94,15 @@ export class InMemoryAgentToolRepository implements AgentToolRepository {
       runningAgent: agent.filter((item) => item.status === 'running').length,
     };
   }
+}
+
+/** F2-H2: o mesmo critério do repositório Drizzle (`statusCondition`). */
+function matchesStatus(item: AgentToolOperation, status: AgentToolOperationStatus, now: Date | undefined): boolean {
+  if (!now) return item.status === status;
+  const overdue = item.status === 'pending_approval' && item.expiresAt !== undefined && item.expiresAt.getTime() <= now.getTime();
+  if (status === 'expired') return item.status === 'expired' || overdue;
+  if (status === 'pending_approval') return item.status === 'pending_approval' && !overdue;
+  return item.status === status;
 }
 
 function sameScope(left: AgentExecutionScope, right: AgentExecutionScope): boolean {

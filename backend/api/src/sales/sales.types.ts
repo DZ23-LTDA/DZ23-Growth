@@ -1,0 +1,113 @@
+import type {
+  SalesDiscount,
+  SalesDocument,
+  SalesDocumentEvent,
+  SalesDocumentKind,
+  SalesDocumentStatus,
+  SalesInstallment,
+  SalesItemInput,
+  SalesOrigin,
+  SalesSettings,
+} from '../../../shared/src/sales.js';
+import type { DatabaseTransaction } from '../database/index.js';
+
+export type SalesScope = { tenantId: string; companyId: string };
+export type Change<T> = { before: T; after: T };
+
+/** Linha informada por quem grava: o repositório calcula total da linha e rateio. */
+export type SalesDraftItem = SalesItemInput & { description: string; costCents?: number };
+
+/**
+ * Documento a gravar. O número vem de quem chama (C4: `DocumentSequenceService.next` na mesma
+ * transação). Totais, rateio e conferência das parcelas são calculados aqui (`computeTotals`),
+ * nunca aceitos de fora. `status` padrão: o inicial do tipo (rascunho, aberto, confirmada).
+ */
+export interface SalesDocumentDraft {
+  id?: string;
+  kind: SalesDocumentKind;
+  number: number;
+  status?: SalesDocumentStatus;
+  partyId: string;
+  salespersonId?: string;
+  priceListId?: string;
+  issueDate: string;
+  validUntil?: string;
+  deliveryDate?: string;
+  financeCategoryId?: string;
+  costCenterId?: string;
+  bankAccountId?: string;
+  items: SalesDraftItem[];
+  discount?: SalesDiscount;
+  freightCents?: number;
+  otherCostsCents?: number;
+  installments?: SalesInstallment[];
+  notes?: string;
+  internalNotes?: string;
+  fiscalNotes?: string;
+  fiscalOperationNature?: string;
+  origin?: SalesOrigin;
+  sourceDocumentId?: string;
+  opportunityId?: string;
+  contractId?: string;
+  ownerId: string;
+  approvedDiscountBy?: string;
+  isDemo?: boolean;
+  legacySource?: string;
+}
+
+type Nullable<T> = { [K in keyof T]?: T[K] | null };
+
+/**
+ * Alteração de documento. Campo ausente = mantém; `null` = limpa (opcionais). `items`, `discount`,
+ * frete, outros e parcelas recalculam os totais. Documento travado só aceita o que `assertEditable`
+ * deixa (venda confirmada: `notes`, `internalNotes`, `salespersonId`).
+ */
+export type SalesDocumentPatch =
+  Partial<Pick<SalesDocumentDraft, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments' | 'ownerId'>>
+  & Nullable<Pick<SalesDocumentDraft, 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId'
+    | 'costCenterId' | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature'
+    | 'opportunityId' | 'contractId' | 'approvedDiscountBy'>>;
+
+export type SalesDocumentSummary = Omit<SalesDocument, 'items' | 'installments'> & { itemCount: number };
+
+export interface SalesListQuery {
+  kind?: SalesDocumentKind;
+  status?: SalesDocumentStatus | readonly SalesDocumentStatus[];
+  partyId?: string;
+  salespersonId?: string;
+  /** "Só os seus": só documentos destes donos (lista vazia = nada). */
+  ownerIds?: readonly string[];
+  /** Só dígitos: número exato; senão, texto (tipo, número, cliente e observações, sem acento). */
+  search?: string;
+  issuedFrom?: string;
+  issuedTo?: string;
+  /** Padrão: inclui os de demonstração. */
+  includeDemo?: boolean;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SalesListResult { items: SalesDocumentSummary[]; total: number }
+
+export type SalesSettingsPatch = Partial<Omit<SalesSettings, 'quoteFooter'>> & { quoteFooter?: string | null };
+
+/**
+ * Contrato de armazenamento dos documentos de venda (F2-C2). Escritas rodam na transação de quem
+ * chama (`Tx`, já no escopo da empresa, junto da auditoria); leituras abrem a própria transação de
+ * escopo ou usam a `tx` informada. Documento apagado (`deleted_at`) some das leituras. Recusas são
+ * `SalesError`.
+ */
+export interface SalesRepository<Tx = DatabaseTransaction> {
+  create(tx: Tx, scope: SalesScope, draft: SalesDocumentDraft, actorId: string): Promise<SalesDocument>;
+  get(scope: SalesScope, id: string, tx?: Tx): Promise<SalesDocument | null>;
+  /** Lê travando a linha (`FOR UPDATE`) até o fim da transação: conversão e mudança de estado. */
+  lock(tx: Tx, scope: SalesScope, id: string): Promise<SalesDocument | null>;
+  /** Documento ativo (não cancelado) gerado a partir de `sourceDocumentId` com o tipo informado. */
+  findActiveBySource(scope: SalesScope, sourceDocumentId: string, kind: SalesDocumentKind, tx?: Tx): Promise<SalesDocument | null>;
+  list(scope: SalesScope, query: SalesListQuery, tx?: Tx): Promise<SalesListResult>;
+  update(tx: Tx, scope: SalesScope, id: string, patch: SalesDocumentPatch, actorId: string): Promise<Change<SalesDocument>>;
+  transition(tx: Tx, scope: SalesScope, id: string, to: SalesDocumentStatus, actorId: string, reason?: string): Promise<Change<SalesDocument>>;
+  listEvents(scope: SalesScope, id: string, tx?: Tx): Promise<SalesDocumentEvent[]>;
+  getSettings(scope: SalesScope, tx?: Tx): Promise<SalesSettings>;
+  saveSettings(tx: Tx, scope: SalesScope, patch: SalesSettingsPatch, actorId: string): Promise<Change<SalesSettings>>;
+}

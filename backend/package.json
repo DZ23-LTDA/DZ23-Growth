@@ -7,6 +7,8 @@
     "node": ">=22"
   },
   "scripts": {
+    "simulador:bcb": "tsx scripts/simuladores/bcb-sgs-simulador.ts",
+    "fiscal:tabelas:importar": "node dist/scripts/importar-tabelas-fiscais.js",
     "dev": "tsx watch api/src/main.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

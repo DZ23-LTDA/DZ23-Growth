@@ -13,6 +13,10 @@ import {
   oauthSnapshot,
   selfServiceSnapshot,
   resolveIntegrationDetailStatus,
+  PROVIDER_INTEGRATION_CARDS,
+  PROVIDER_INTEGRATION_MODE_LABELS,
+  providerIntegrationCard,
+  providerIntegrationMode,
 } from "./integration-status";
 
 describe("resolveIntegrationDetailStatus", () => {
@@ -168,5 +172,40 @@ describe("textos do cartão", () => {
     expect(describeConnectedBy(undefined)).toBe("Sem registro");
     expect(describeConnectedBy("  ")).toBe("Sem registro");
     expect(describeConnectedBy("Maria")).toBe("Maria");
+  });
+});
+
+// F2-D2: cartões das integrações de provedor da plataforma (porta + adaptador + simulador). O estado
+// vem só do servidor; sem informação, nada é anunciado como pronto.
+describe("cartões de integração de provedor", () => {
+  it("tem o cartão Índices de reajuste (Banco Central), público e sem credencial", () => {
+    const card = providerIntegrationCard("indices-reajuste");
+    expect(card).toMatchObject({
+      id: "indices-reajuste",
+      name: "Índices de reajuste (Banco Central)",
+      requiresCredential: false,
+    });
+    expect(card?.description).toMatch(/IPCA, IGP-M e INPC/u);
+    expect(PROVIDER_INTEGRATION_CARDS.map((item) => item.id)).toContain("indices-reajuste");
+    expect(providerIntegrationCard("nao-existe")).toBeUndefined();
+  });
+
+  it("estado vem do servidor: real → Pronto; simulador → só teste; none → Desligado", () => {
+    const card = providerIntegrationCard("indices-reajuste")!;
+    expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "bcb", mode: "real" })).toBe("real");
+    expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "simulador", mode: "simulador" })).toBe("simulador");
+    expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "none", mode: "desligado" })).toBe("desligado");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.real).toBe("Pronto");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.sem_credencial).toBe("Pronto, aguardando credencial");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.simulador).toBe("Simulador local (só teste)");
+    expect(PROVIDER_INTEGRATION_MODE_LABELS.desligado).toBe("Desligado");
+  });
+
+  it("sem informação do servidor ou de outro cartão: não anuncia pronto", () => {
+    const card = providerIntegrationCard("indices-reajuste")!;
+    expect(providerIntegrationMode(card, undefined)).toBe("desligado");
+    expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "serasa", mode: "real" })).toBe("desligado");
+    const paid = { ...card, id: "pago", requiresCredential: true };
+    expect(providerIntegrationMode(paid, undefined)).toBe("sem_credencial");
   });
 });

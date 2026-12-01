@@ -1,0 +1,51 @@
+import { companiesRouteAccess } from './f2-companies.js';
+import { fiscalReferenceRouteAccess } from './f2-tabelas-fiscais.js';
+import { partiesRouteAccess } from './f2-pessoas.js';
+import { catalogRouteAccess } from './f2-catalogo.js';
+import type { RouteAccessDecision } from './builders.js';
+
+/**
+ * F2-A1: inventário de rotas por fragmento.
+ *
+ * Cada área nova da F2 declara as suas rotas num arquivo próprio `route-inventory/f2-<area>.ts`:
+ *
+ *   import { deny } from './builders.js';
+ *   import type { RouteAccessFragment } from './index.js';
+ *   export const partiesRouteAccess: RouteAccessFragment = {
+ *     name: 'f2-parties',
+ *     routes: { 'GET /api/parties': deny([['customers', 'view']]) },
+ *   };
+ *
+ * e acrescenta UMA linha em `ROUTE_ACCESS_FRAGMENTS` (arquivo de junção, editado pelo coordenador).
+ * Rota repetida (entre fragmentos ou contra o inventário herdado) lança na carga do módulo, então
+ * a API nem sobe com duas decisões para a mesma rota.
+ */
+export type RouteAccessFragment = {
+  readonly name: string;
+  readonly routes: Readonly<Record<string, RouteAccessDecision>>;
+};
+
+/** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess]);
+
+/**
+ * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.
+ * Lança `ROUTE_ACCESS_DUPLICATE: <rota>` quando a rota já tem decisão e
+ * `ROUTE_ACCESS_DUPLICATE_FRAGMENT: <nome>` quando dois fragmentos têm o mesmo nome.
+ */
+export function mergeRouteAccessFragments(
+  base: Record<string, RouteAccessDecision>,
+  fragments: readonly RouteAccessFragment[],
+): Record<string, RouteAccessDecision> {
+  const merged: Record<string, RouteAccessDecision> = { ...base };
+  const names = new Set<string>();
+  for (const fragment of fragments) {
+    if (names.has(fragment.name)) throw new Error(`ROUTE_ACCESS_DUPLICATE_FRAGMENT: ${fragment.name}`);
+    names.add(fragment.name);
+    for (const [route, decision] of Object.entries(fragment.routes)) {
+      if (Object.hasOwn(merged, route)) throw new Error(`ROUTE_ACCESS_DUPLICATE: ${route}`);
+      merged[route] = decision;
+    }
+  }
+  return merged;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ import {
   type BusinessTypeId,
   type OperationalOnboardingPayload,
 } from "@/services/operational-onboarding.service";
+import { AdditionalCompanyApiClient, type AdditionalCompanyPayload } from "@/services/additional-company.service";
 import type { CnpjLookupResult, CnpjTaxRegimeHint } from "@/types/publicApis";
 import { BRANCH_SUBTYPES } from "../../backend/shared/src/business-branch";
 import { formatCnpj, normalizeCnpj } from "../../backend/shared/src/cnpj";
@@ -40,6 +41,10 @@ import { formatCnpj, normalizeCnpj } from "../../backend/shared/src/cnpj";
  * é só uma ajuda, todos os campos seguem editáveis, o botão "Continuar" nunca espera a consulta e,
  * sem sugestão, o ramo é escolhido na mão com a mesma prévia. O ramo só muda ordem e destaque
  * (DEC-63): nada é desligado e dá para trocar depois em Configurações.
+ *
+ * F2-H1 (`?modo=nova-empresa`): o mesmo cadastro cria OUTRA empresa no mesmo login
+ * (`POST /api/companies/additional`, que já grava configurações e plano operacional dela), troca a
+ * sessão para ela (`switchTenant`) e termina no Início dela. Nada da empresa atual é alterado.
  */
 
 const STEPS = ["Sua empresa", "Seu ramo", "Pronto"] as const;
@@ -94,6 +99,14 @@ const TAX_REGIME_TEXT: Record<Exclude<CnpjTaxRegimeHint, null>, string> = {
   nao_optante: "Regime sugerido: fora do Simples (Lucro Presumido ou Real) — confirme com seu contador",
 };
 
+/** Chave de repetição do cadastro de empresa nova: uma por tela, a mesma em toda nova tentativa. */
+function newCompanyIdempotencyKey(): string {
+  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `nova-empresa-${random}`;
+}
+
 /** Horário padrão enviado ao plano operacional; o dono ajusta depois em Configurações. */
 const DEFAULT_HOURS = "Seg-Sex 09h-18h";
 
@@ -147,10 +160,13 @@ function clip(value: string, max: number): string {
 }
 
 export function OnboardingPage() {
-  usePageTitle("Configuração inicial");
+  const [searchParams] = useSearchParams();
+  const newCompanyMode = searchParams.get("modo") === "nova-empresa";
+  usePageTitle(newCompanyMode ? "Adicionar empresa" : "Configuração inicial");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { tenant } = useTenant();
+  const { tenant, switchTenant } = useTenant();
+  const idempotencyKeyRef = useRef<string>(newCompanyIdempotencyKey());
   const onboardingRequired = useAuthStore((state) => state.onboardingRequired);
   const setOnboardingState = useAuthStore((state) => state.setOnboardingState);
 
@@ -159,7 +175,8 @@ export function OnboardingPage() {
   const [company, setCompany] = useState<CompanyForm>({
     cnpj: "",
     legalName: "",
-    name: tenant.company.name ?? "",
+    // Empresa nova: o nome da empresa atual não serve.
+    name: newCompanyMode ? "" : tenant.company.name ?? "",
     phone: "",
     cep: "",
     address: "",
@@ -327,8 +344,61 @@ export function OnboardingPage() {
     };
   }
 
+  function buildAdditionalCompanyPayload(selected: BranchChoice): AdditionalCompanyPayload {
+    const patch = buildSettingsPatch(selected);
+    const tradeName = clip(company.name, 240);
+    const legalName = company.legalName.trim() ? clip(company.legalName, 240) : tradeName;
+    const payload: AdditionalCompanyPayload = {
+      legalName,
+      ...(legalName !== tradeName ? { tradeName } : {}),
+      businessBranch: selected.branch,
+      ...(selected.subtype ? { businessSubtype: selected.subtype } : {}),
+      branchSource: selected.source,
+      idempotencyKey: idempotencyKeyRef.current,
+    };
+    for (const key of ["cnpj", "phone", "address", "postalCode", "city", "state", "municipalityCode", "cnae", "legalNature", "registrationStatus"] as const) {
+      const value = patch[key];
+      if (typeof value === "string" && value) payload[key] = value;
+    }
+    return payload;
+  }
+
+  async function createNewCompany(selected: BranchChoice) {
+    if (!runtime.USE_REST_API) {
+      setError("Adicionar empresa precisa de conexão com o DZ23. Confira a conexão e tente de novo.");
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    let companyId: string;
+    try {
+      ({ companyId } = await AdditionalCompanyApiClient.create(buildAdditionalCompanyPayload(selected)));
+    } catch (failure) {
+      const reason = failure instanceof Error && failure.message.trim() ? failure.message.trim() : "Tente de novo; se continuar, confira a conexão.";
+      setError(`Não foi possível criar a empresa. ${reason}`);
+      savingRef.current = false;
+      setSaving(false);
+      return;
+    }
+    try {
+      // A troca reemite a sessão na empresa nova e leva ao Início dela (TenantProvider).
+      await switchTenant(companyId);
+      toast.success("Empresa criada", { description: "Você já está nela. O Início mostra os primeiros passos para o ramo." });
+    } catch {
+      setError("A empresa foi criada, mas não deu para entrar nela agora. Escolha-a no seletor de empresas, no topo da tela.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
   async function finish() {
     if (savingRef.current || !choice) return;
+    if (newCompanyMode) {
+      await createNewCompany(choice);
+      return;
+    }
     const companyId = tenant.company.id;
     if (!companyId) {
       setError("Não foi possível identificar a empresa ativa. Entre de novo e tente outra vez.");
@@ -369,7 +439,11 @@ export function OnboardingPage() {
       <div className="mx-auto max-w-3xl">
         <div className="mb-4 flex items-center justify-between gap-3">
           <AppLogo variant="full" size={32} />
-          {!onboardingRequired ? (
+          {newCompanyMode ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => navigate("/dashboard")}>
+              Cancelar
+            </Button>
+          ) : !onboardingRequired ? (
             <Button type="button" variant="ghost" size="sm" onClick={() => navigate("/dashboard")}>
               Pular configuração
             </Button>
@@ -379,8 +453,10 @@ export function OnboardingPage() {
         </div>
 
         <PageHeader
-          title="Configuração inicial"
-          description="Três passos rápidos. Tudo pode ser mudado depois em Configurações."
+          title={newCompanyMode ? "Adicionar empresa" : "Configuração inicial"}
+          description={newCompanyMode
+            ? "Outra empresa no mesmo login, em três passos. Você vira o dono dela e entra nela no fim."
+            : "Três passos rápidos. Tudo pode ser mudado depois em Configurações."}
         />
 
         <ol aria-label="Etapas do cadastro" className="mb-4 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
@@ -620,7 +696,7 @@ export function OnboardingPage() {
             ) : null}
             {step === 2 ? (
               <Button type="button" onClick={() => void finish()} disabled={saving}>
-                {saving ? "Salvando…" : "Concluir e ir para o Início"}
+                {saving ? "Salvando…" : newCompanyMode ? "Criar empresa e ir para o Início" : "Concluir e ir para o Início"}
               </Button>
             ) : null}
           </div>

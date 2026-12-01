@@ -1,0 +1,548 @@
+import { createHash } from 'node:crypto';
+
+import { sql } from 'drizzle-orm';
+
+import { formatFiscalCode, normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
+import {
+  PRICE_ADJUSTMENT_MAX_ITEMS,
+  PRICE_ADJUSTMENT_TOKEN_TTL_MS,
+  PriceAdjustmentError,
+  buildPriceAdjustmentRows,
+  priceRowsHash,
+  signPriceAdjustmentToken,
+  verifyPriceAdjustmentToken,
+} from '../routes/catalog/price-adjustment.js';
+import { DrizzleCatalogRepository } from './catalog.repository.js';
+import { CatalogError } from './catalog.errors.js';
+import { mergeCatalogPatch } from './catalog-prepare.js';
+import { CATALOG_LIMITS, validateCatalogItem } from './catalog-rules.js';
+import { InMemoryCatalogRepository } from './in-memory-catalog.repository.js';
+
+import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
+import type { AuditEvent } from '../audit-trail/audit-trail.service.js';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { PriceAdjustmentRequest, PriceAdjustmentRow } from '../routes/catalog/price-adjustment.js';
+import type { InMemoryCatalogTransaction } from './in-memory-catalog.repository.js';
+import type {
+  CatalogCategory,
+  CatalogCategoryInput,
+  CatalogFiscal,
+  CatalogFiscalInput,
+  CatalogIssue,
+  CatalogItem,
+  CatalogItemInput,
+  CatalogItemPatch,
+  CatalogListQuery,
+  CatalogListResult,
+  CatalogPriceWriter,
+  CatalogRepository,
+  CatalogScope,
+} from './catalog.types.js';
+
+/**
+ * F2-B4: serviço do catálogo atrás da API (`/api/catalog/*`).
+ *
+ * - Cada escrita roda numa transação do escopo da empresa, com o evento da trilha na MESMA
+ *   transação (falha da trilha desfaz a escrita).
+ * - Códigos fiscais (NCM, CEST, NBS, cClassTrib) são conferidos contra as tabelas oficiais da A5:
+ *   fora da tabela → 422 FISCAL_CODE_UNKNOWN; fora de vigência hoje → 422 FISCAL_CODE_EXPIRED;
+ *   tabela do tipo ainda não carregada → aceito com aviso FISCAL_CODES_UNVERIFIED. Na edição só o
+ *   código que mudou é reconferido (o que já estava gravado não trava outra alteração).
+ * - Criação idempotente: a `idempotencyKey` vira o id do item (hash de empresa + pessoa + chave);
+ *   repetir devolve o mesmo item, e duas requisições ao mesmo tempo esbarram na chave primária.
+ * - Reajuste em lote: prévia assinada (sem estado no servidor) e aplicação que trava as linhas,
+ *   confere o hash dos preços e grava num UPDATE só; a chave de idempotência da aplicação fica
+ *   registrada no próprio evento da trilha (`catalog.price_adjustment`, record_id = hash da chave).
+ *
+ * Quem pode o quê (perfil de acesso) é decidido na rota, antes de chegar aqui.
+ */
+
+/** Transação + repositório + registro de reajustes: Postgres ou memória, com o mesmo contrato. */
+export interface CatalogBackend<Tx = unknown> {
+  readonly repository: CatalogRepository<Tx> & CatalogPriceWriter<Tx>;
+  readonly ledger: PriceAdjustmentLedger<Tx>;
+  transaction<T>(scope: CatalogScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Transação de banco para gravar a trilha junto; `undefined` em memória (grava direto, antes do fim). */
+  auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+}
+
+/** Idempotência da aplicação do reajuste. */
+export interface PriceAdjustmentLedger<Tx = unknown> {
+  /** Serializa a chave na transação e devolve o resultado já aplicado com ela (ou null). */
+  claim(tx: Tx, scope: CatalogScope, keyHash: string): Promise<{ updated: number } | null>;
+  /** Depois de confirmar a transação (memória). No Postgres o evento da trilha já é o registro. */
+  remember(scope: CatalogScope, keyHash: string, result: { updated: number }): void;
+}
+
+export const PRICE_ADJUSTMENT_AUDIT = { action: 'catalog.price_adjustment', resource: 'catalog_price_adjustments' } as const;
+
+export function postgresCatalogBackend(database: DatabaseService, repository = new DrizzleCatalogRepository(database)): CatalogBackend<DatabaseTransaction> {
+  return {
+    repository,
+    ledger: {
+      async claim(tx, scope, keyHash) {
+        await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${PRICE_ADJUSTMENT_AUDIT.action}:${scope.tenantId}:${scope.companyId}:${keyHash}`}, 0))`);
+        const found = await tx.execute(sql`
+          SELECT changes -> 'updatedCount' ->> 1 AS updated
+            FROM public.audit_trail
+           WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+             AND resource = ${PRICE_ADJUSTMENT_AUDIT.resource} AND record_id = ${keyHash} AND action = ${PRICE_ADJUSTMENT_AUDIT.action}
+           LIMIT 1
+        `);
+        const row = found.rows[0] as { updated?: unknown } | undefined;
+        if (!row) return null;
+        const updated = Number(row.updated ?? 0);
+        return { updated: Number.isSafeInteger(updated) ? updated : 0 };
+      },
+      remember() {},
+    },
+    transaction: (scope, work) => database.withTenantScope(scope, work),
+    auditTransaction: (tx) => tx,
+  };
+}
+
+export function inMemoryCatalogBackend(repository = new InMemoryCatalogRepository()): CatalogBackend<InMemoryCatalogTransaction> {
+  const applied = new Map<string, { updated: number }>();
+  const key = (scope: CatalogScope, keyHash: string) => JSON.stringify([scope.tenantId, scope.companyId, keyHash]);
+  return {
+    repository,
+    ledger: {
+      async claim(_tx, scope, keyHash) {
+        return applied.get(key(scope, keyHash)) ?? null;
+      },
+      remember(scope, keyHash, result) {
+        applied.set(key(scope, keyHash), { ...result });
+      },
+    },
+    transaction: (_scope, work) => repository.transaction(work),
+    auditTransaction: () => undefined,
+  };
+}
+
+/** O que o catálogo usa das tabelas fiscais (FiscalReferenceService da A5 atende). */
+export interface CatalogFiscalChecker {
+  hasTable(scope: { tenantId: string }, type: FiscalCodeType): Promise<boolean>;
+  /** Código exato; lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
+  lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string }): Promise<{ code: string; description: string; valid: boolean }>;
+}
+
+export type CatalogWarningCode = CatalogIssue['code'] | 'FISCAL_CODES_UNVERIFIED';
+
+export interface CatalogWarning {
+  code: CatalogWarningCode;
+  severity: 'warning';
+  field?: string;
+  message: string;
+}
+
+export type CatalogApiErrorCode = 'FISCAL_CODE_UNKNOWN' | 'FISCAL_CODE_EXPIRED' | 'CATALOG_FISCAL_UNAVAILABLE';
+
+/** Erro do serviço com status HTTP (`{ code, message }` com próxima ação; `details` para a tela). */
+export class CatalogApiError extends Error {
+  readonly expose = true;
+
+  constructor(readonly code: CatalogApiErrorCode, message: string, readonly statusCode: number, readonly details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'CatalogApiError';
+  }
+}
+
+export type CatalogAuditWriter<Tx> = (events: readonly AuditEvent[], tx: Tx) => Promise<void>;
+
+export interface CatalogContext<Tx> {
+  scope: CatalogScope;
+  actorId: string;
+  audit: CatalogAuditWriter<Tx>;
+}
+
+export interface CatalogItemResult {
+  item: CatalogItem;
+  warnings: CatalogWarning[];
+}
+
+export interface PriceAdjustmentPreview {
+  previewToken: string;
+  rows: PriceAdjustmentRow[];
+  count: number;
+  expiresAt: string;
+}
+
+type FiscalField = 'ncm' | 'cest' | 'nbs' | 'cClassTrib';
+
+const FISCAL_FIELDS: ReadonlyArray<{ field: FiscalField; type: FiscalCodeType; label: string }> = [
+  { field: 'ncm', type: 'ncm', label: 'NCM' },
+  { field: 'cest', type: 'cest', label: 'CEST' },
+  { field: 'nbs', type: 'nbs', label: 'NBS' },
+  { field: 'cClassTrib', type: 'cclasstrib', label: 'cClassTrib' },
+];
+
+const UNVERIFIED_MESSAGE = 'A tabela oficial deste código ainda não foi carregada: conferimos só o formato. Revise quando a tabela estiver disponível.';
+
+export interface CatalogServiceOptions<Tx> {
+  backend: CatalogBackend<Tx>;
+  fiscal: CatalogFiscalChecker;
+  /** Segredo do servidor para assinar a prévia do reajuste (derivado de JWT_SECRET no plugin). */
+  tokenSecret: string;
+  now?: () => number;
+}
+
+export class CatalogService<Tx> {
+  private readonly backend: CatalogBackend<Tx>;
+  private readonly fiscal: CatalogFiscalChecker;
+  private readonly tokenSecret: string;
+  private readonly now: () => number;
+
+  constructor(options: CatalogServiceOptions<Tx>) {
+    this.backend = options.backend;
+    this.fiscal = options.fiscal;
+    this.tokenSecret = options.tokenSecret;
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  private get repository(): CatalogRepository<Tx> & CatalogPriceWriter<Tx> {
+    return this.backend.repository;
+  }
+
+  list(scope: CatalogScope, query: CatalogListQuery): Promise<CatalogListResult> {
+    return this.repository.list(scope, query);
+  }
+
+  async get(scope: CatalogScope, id: string): Promise<CatalogItem> {
+    const item = await this.repository.get(scope, id);
+    if (!item) throw new CatalogError('CATALOG_ITEM_NOT_FOUND');
+    return item;
+  }
+
+  /** Avisos do item gravado: regras (NCM_MISSING…) e códigos não conferidos (tabela vazia). */
+  async warningsFor(scope: CatalogScope, item: CatalogItem): Promise<CatalogWarning[]> {
+    const rules = validateCatalogItem(mergeCatalogPatch(item, {}))
+      .filter((issue) => issue.severity === 'warning')
+      .map((issue) => ({ code: issue.code, severity: 'warning' as const, ...(issue.field ? { field: issue.field } : {}), message: issue.message }));
+    const unverified: CatalogWarning[] = [];
+    for (const { field, type } of FISCAL_FIELDS) {
+      const code = item.fiscal[field];
+      if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
+      if (!(await this.hasTable(scope, type))) {
+        unverified.push({ code: 'FISCAL_CODES_UNVERIFIED', severity: 'warning', field: `fiscal.${field}`, message: UNVERIFIED_MESSAGE });
+      }
+    }
+    return [...rules, ...unverified];
+  }
+
+  async create(ctx: CatalogContext<Tx>, input: CatalogItemInput, idempotencyKey: string): Promise<CatalogItemResult & { replayed: boolean }> {
+    const id = idempotentItemId('catalog.item.create', ctx, idempotencyKey);
+    const existing = await this.repository.get(ctx.scope, id);
+    if (existing) return { item: existing, warnings: await this.warningsFor(ctx.scope, existing), replayed: true };
+    const normalized = { ...input, fiscal: normalizeFiscalInput(input.fiscal) };
+    await this.assertFiscalCodes(ctx.scope, normalized.fiscal, undefined);
+    let item: CatalogItem;
+    try {
+      item = await this.backend.transaction(ctx.scope, async (tx) => {
+        const created = await this.repository.create(tx, ctx.scope, normalized, ctx.actorId, { id });
+        await ctx.audit([itemEvent('catalog.item.create', created, `Item cadastrado: ${created.name} (código ${created.sku}).`, undefined, created)], tx);
+        return created;
+      });
+    } catch (error) {
+      // Mesma chave ao mesmo tempo: a outra requisição gravou primeiro (chave primária).
+      const raced = await this.repository.get(ctx.scope, id).catch(() => null);
+      if (raced) return { item: raced, warnings: await this.warningsFor(ctx.scope, raced), replayed: true };
+      throw error;
+    }
+    return { item, warnings: await this.warningsFor(ctx.scope, item), replayed: false };
+  }
+
+  async update(ctx: CatalogContext<Tx>, id: string, patch: CatalogItemPatch): Promise<CatalogItemResult> {
+    const current = await this.get(ctx.scope, id);
+    const normalized: CatalogItemPatch = patch.fiscal === undefined ? patch : { ...patch, fiscal: normalizeFiscalInput(patch.fiscal) };
+    if (normalized.fiscal !== undefined) await this.assertFiscalCodes(ctx.scope, normalized.fiscal, current.fiscal);
+    const { after } = await this.backend.transaction(ctx.scope, async (tx) => {
+      const changed = await this.repository.update(tx, ctx.scope, id, normalized, ctx.actorId);
+      await ctx.audit([itemEvent('catalog.item.update', changed.after, `Item alterado: ${changed.after.name} (código ${changed.after.sku}).`, changed.before, changed.after)], tx);
+      return changed;
+    });
+    return { item: after, warnings: await this.warningsFor(ctx.scope, after) };
+  }
+
+  async remove(ctx: CatalogContext<Tx>, id: string): Promise<void> {
+    const current = await this.get(ctx.scope, id);
+    await this.backend.transaction(ctx.scope, async (tx) => {
+      await this.repository.softDelete(tx, ctx.scope, id, ctx.actorId);
+      await ctx.audit([itemEvent('catalog.item.delete', current, `Item excluído: ${current.name} (código ${current.sku}).`, current, undefined)], tx);
+    });
+  }
+
+  /**
+   * Cópia do item com nome "(cópia)", SKU livre (`-COPIA`, `-COPIA-2`…) no item e nas variações e
+   * sem código de barras (GTIN é de um produto só). Com chave, repetir devolve a mesma cópia.
+   */
+  async duplicate(ctx: CatalogContext<Tx>, sourceId: string, idempotencyKey?: string): Promise<CatalogItemResult & { replayed: boolean }> {
+    const source = await this.get(ctx.scope, sourceId);
+    const id = idempotencyKey === undefined ? undefined : idempotentItemId(`catalog.item.duplicate:${source.id}`, ctx, idempotencyKey);
+    if (id !== undefined) {
+      const existing = await this.repository.get(ctx.scope, id);
+      if (existing) return { item: existing, warnings: await this.warningsFor(ctx.scope, existing), replayed: true };
+    }
+    const input = mergeCatalogPatch(source, {});
+    const copy: CatalogItemInput = {
+      ...input,
+      name: copyName(source.name),
+      sku: await this.freeSku(ctx.scope, source.sku, new Set()),
+      variants: [],
+      isDemo: false,
+    };
+    delete copy.gtin;
+    delete copy.importBatchId;
+    const taken = new Set<string>([copy.sku.toLowerCase()]);
+    for (const variant of source.variants) {
+      const sku = await this.freeSku(ctx.scope, variant.sku, taken);
+      taken.add(sku.toLowerCase());
+      copy.variants!.push({
+        attributes: { ...variant.attributes },
+        sku,
+        ...(variant.salePriceCents === undefined ? {} : { salePriceCents: variant.salePriceCents }),
+        ...(variant.costPriceCents === undefined ? {} : { costPriceCents: variant.costPriceCents }),
+        active: variant.active,
+      });
+    }
+    try {
+      const item = await this.backend.transaction(ctx.scope, async (tx) => {
+        const created = await this.repository.create(tx, ctx.scope, copy, ctx.actorId, id === undefined ? {} : { id });
+        await ctx.audit([itemEvent('catalog.item.duplicate', created, `Item duplicado de ${source.name} (código ${source.sku}): ${created.name} (código ${created.sku}).`, undefined, created)], tx);
+        return created;
+      });
+      return { item, warnings: await this.warningsFor(ctx.scope, item), replayed: false };
+    } catch (error) {
+      if (id !== undefined) {
+        const raced = await this.repository.get(ctx.scope, id).catch(() => null);
+        if (raced) return { item: raced, warnings: await this.warningsFor(ctx.scope, raced), replayed: true };
+      }
+      throw error;
+    }
+  }
+
+  listCategories(scope: CatalogScope): Promise<CatalogCategory[]> {
+    return this.repository.listCategories(scope);
+  }
+
+  createCategory(ctx: CatalogContext<Tx>, input: CatalogCategoryInput): Promise<CatalogCategory> {
+    return this.backend.transaction(ctx.scope, async (tx) => {
+      const category = await this.repository.createCategory(tx, ctx.scope, input, ctx.actorId);
+      await ctx.audit([categoryEvent('catalog.category.create', category, `Categoria criada: ${category.name}.`, undefined, category)], tx);
+      return category;
+    });
+  }
+
+  updateCategory(ctx: CatalogContext<Tx>, id: string, patch: Partial<CatalogCategoryInput>): Promise<CatalogCategory> {
+    return this.backend.transaction(ctx.scope, async (tx) => {
+      const { before, after } = await this.repository.updateCategory(tx, ctx.scope, id, patch, ctx.actorId);
+      await ctx.audit([categoryEvent('catalog.category.update', after, `Categoria alterada: ${after.name}.`, before, after)], tx);
+      return after;
+    });
+  }
+
+  async deleteCategory(ctx: CatalogContext<Tx>, id: string): Promise<void> {
+    const category = (await this.repository.listCategories(ctx.scope)).find((candidate) => candidate.id === id);
+    if (!category) throw new CatalogError('CATEGORY_NOT_FOUND');
+    await this.backend.transaction(ctx.scope, async (tx) => {
+      await this.repository.softDeleteCategory(tx, ctx.scope, id, ctx.actorId);
+      await ctx.audit([categoryEvent('catalog.category.delete', category, `Categoria excluída: ${category.name}.`, category, undefined)], tx);
+    });
+  }
+
+  /** Prévia: nada muda; devolve as linhas (antes/depois) e o token que a aplicação exige. */
+  async previewPriceAdjustment(ctx: Omit<CatalogContext<Tx>, 'audit'>, request: PriceAdjustmentRequest): Promise<PriceAdjustmentPreview> {
+    const targets = await this.backend.transaction(ctx.scope, (tx) => this.repository.listPriceTargets(tx, ctx.scope, request.filter, { limit: PRICE_ADJUSTMENT_MAX_ITEMS + 1 }));
+    const rows = buildPriceAdjustmentRows(targets, request);
+    const expiresAt = this.now() + PRICE_ADJUSTMENT_TOKEN_TTL_MS;
+    const previewToken = signPriceAdjustmentToken({
+      tenantId: ctx.scope.tenantId,
+      companyId: ctx.scope.companyId,
+      actorId: ctx.actorId,
+      filter: request.filter,
+      mode: request.mode,
+      value: request.value,
+      rounding: request.rounding,
+      hash: priceRowsHash(rows),
+      count: rows.length,
+      expiresAt,
+    }, this.tokenSecret);
+    return { previewToken, rows, count: rows.length, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  /**
+   * Aplica a prévia. A mesma `idempotencyKey` devolve o mesmo resultado sem reaplicar; preço que
+   * mudou desde a prévia → 409 PRICE_ADJUSTMENT_STALE e nada muda (a transação é desfeita).
+   */
+  async applyPriceAdjustment(ctx: CatalogContext<Tx>, input: { previewToken: string; idempotencyKey: string }): Promise<{ updated: number }> {
+    const keyHash = createHash('sha256').update(`${PRICE_ADJUSTMENT_AUDIT.action}\u0000${ctx.scope.tenantId}\u0000${ctx.scope.companyId}\u0000${input.idempotencyKey}`).digest('hex');
+    const outcome = await this.backend.transaction(ctx.scope, async (tx) => {
+      const previous = await this.backend.ledger.claim(tx, ctx.scope, keyHash);
+      if (previous) return { result: previous, replayed: true };
+      const payload = verifyPriceAdjustmentToken(input.previewToken, this.tokenSecret, { ...ctx.scope, actorId: ctx.actorId }, this.now());
+      const targets = await this.repository.listPriceTargets(tx, ctx.scope, payload.filter, { limit: PRICE_ADJUSTMENT_MAX_ITEMS + 1, lock: true });
+      const adjustable = targets.filter((target) => !(target.type === 'kit' && target.kitPricing === 'soma'));
+      if (priceRowsHash(adjustable.map((target) => ({ id: target.id, beforeCents: target.salePriceCents }))) !== payload.hash) {
+        throw new PriceAdjustmentError('PRICE_ADJUSTMENT_STALE');
+      }
+      const changes = buildPriceAdjustmentRows(targets, payload).filter((row) => row.afterCents !== row.beforeCents);
+      const updated = await this.repository.applySalePrices(tx, ctx.scope, changes, ctx.actorId);
+      if (updated !== changes.length) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_STALE');
+      const filterSummary = {
+        ...(payload.filter.categoryId ? { categoryId: payload.filter.categoryId } : {}),
+        ...(payload.filter.type ? { type: payload.filter.type } : {}),
+        ...(payload.filter.itemIds ? { selectedItems: payload.filter.itemIds.length } : {}),
+      };
+      await ctx.audit([{
+        action: PRICE_ADJUSTMENT_AUDIT.action,
+        resource: PRICE_ADJUSTMENT_AUDIT.resource,
+        recordId: keyHash,
+        summary: `Reajuste de preço em lote: ${updated} ${updated === 1 ? 'item' : 'itens'} (${describeRule(payload)}).`,
+        after: { updatedCount: updated, mode: payload.mode, value: payload.value, rounding: payload.rounding, filter: filterSummary },
+      }], tx);
+      return { result: { updated }, replayed: false };
+    });
+    if (!outcome.replayed) this.backend.ledger.remember(ctx.scope, keyHash, outcome.result);
+    return { updated: outcome.result.updated };
+  }
+
+  private async hasTable(scope: CatalogScope, type: FiscalCodeType): Promise<boolean> {
+    try {
+      return await this.fiscal.hasTable({ tenantId: scope.tenantId }, type);
+    } catch {
+      throw fiscalUnavailable();
+    }
+  }
+
+  /**
+   * Confere na tabela oficial cada código que veio (e, na edição, que mudou). Formato errado não é
+   * consultado: a regra do catálogo recusa com FISCAL_FORMAT_INVALID.
+   */
+  private async assertFiscalCodes(scope: CatalogScope, fiscal: CatalogFiscalInput | undefined, before: CatalogFiscal | undefined): Promise<void> {
+    if (!fiscal) return;
+    const problems: Array<{ field: string; code: string; reason: 'not_found' | 'expired'; label: string; type: FiscalCodeType }> = [];
+    for (const { field, type, label } of FISCAL_FIELDS) {
+      const code = fiscal[field];
+      if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
+      if (before && before[field] === code) continue;
+      if (!(await this.hasTable(scope, type))) continue;
+      let found: { valid: boolean } | null;
+      try {
+        found = await this.fiscal.lookup({ tenantId: scope.tenantId }, { type, code });
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code !== 'FISCAL_CODE_NOT_FOUND') throw fiscalUnavailable();
+        found = null;
+      }
+      if (!found) problems.push({ field: `fiscal.${field}`, code, reason: 'not_found', label, type });
+      else if (!found.valid) problems.push({ field: `fiscal.${field}`, code, reason: 'expired', label, type });
+    }
+    if (problems.length === 0) return;
+    const fields = problems.map(({ field, code, reason }) => ({ field, code, reason }));
+    const unknown = problems.find((problem) => problem.reason === 'not_found');
+    if (unknown) {
+      throw new CatalogApiError(
+        'FISCAL_CODE_UNKNOWN',
+        `O ${unknown.label} ${formatFiscalCode(unknown.type, unknown.code)} não está na tabela oficial. Confira os dígitos ou busque o código pela descrição.`,
+        422,
+        { fields },
+      );
+    }
+    const expired = problems[0]!;
+    throw new CatalogApiError(
+      'FISCAL_CODE_EXPIRED',
+      `O ${expired.label} ${formatFiscalCode(expired.type, expired.code)} não vale mais na tabela oficial. Escolha o código atual (busque pela descrição).`,
+      422,
+      { fields },
+    );
+  }
+
+  /** `base-COPIA`, `base-COPIA-2`…: primeiro SKU livre na empresa (e fora de `taken`), até 60 caracteres. */
+  private async freeSku(scope: CatalogScope, base: string, taken: ReadonlySet<string>): Promise<string> {
+    for (let attempt = 1; attempt <= 100; attempt += 1) {
+      const suffix = attempt === 1 ? '-COPIA' : `-COPIA-${attempt}`;
+      const candidate = `${base.slice(0, CATALOG_LIMITS.sku - suffix.length)}${suffix}`;
+      if (taken.has(candidate.toLowerCase())) continue;
+      if (!(await this.repository.findBySku(scope, candidate))) return candidate;
+    }
+    throw new CatalogError('SKU_DUPLICATE', { details: { field: 'sku' } });
+  }
+}
+
+/** Id do item criado com chave: hash de ação + empresa + pessoa + chave, no formato de UUID (v5). */
+export function idempotentItemId(purpose: string, ctx: { scope: CatalogScope; actorId: string }, idempotencyKey: string): string {
+  const bytes = createHash('sha256').update(`${purpose}\u0000${ctx.scope.tenantId}\u0000${ctx.scope.companyId}\u0000${ctx.actorId}\u0000${idempotencyKey}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Máscara oficial aceita na entrada; o catálogo grava só os dígitos. Formato errado segue como veio. */
+function normalizeFiscalInput(fiscal: CatalogFiscalInput | undefined): CatalogFiscalInput {
+  if (!fiscal) return {};
+  const result: CatalogFiscalInput = { ...fiscal };
+  for (const { field, type } of FISCAL_FIELDS) {
+    const value = fiscal[field];
+    if (typeof value !== 'string') continue;
+    result[field] = normalizeFiscalCode(type, value) ?? value;
+  }
+  return result;
+}
+
+function copyName(name: string): string {
+  const suffix = ' (cópia)';
+  return `${name.slice(0, CATALOG_LIMITS.name - suffix.length)}${suffix}`;
+}
+
+function describeRule(rule: { mode: string; value: number; rounding: string }): string {
+  const value = rule.mode === 'percentual' ? `${(rule.value / 100).toFixed(2).replace('.', ',')} %` : `${rule.value} centavos`;
+  return `${rule.mode} ${value}, arredondamento ${rule.rounding}`;
+}
+
+function fiscalUnavailable(): CatalogApiError {
+  return new CatalogApiError('CATALOG_FISCAL_UNAVAILABLE', 'Não foi possível conferir o código fiscal agora. Tente de novo em instantes.', 503);
+}
+
+/** Retrato do item para a trilha: só o que ajuda a entender a mudança (sem descrição longa). */
+function itemSnapshot(item: CatalogItem): Record<string, unknown> {
+  return {
+    type: item.type,
+    format: item.format,
+    name: item.name,
+    sku: item.sku,
+    unit: item.unit,
+    salePriceCents: item.salePriceCents,
+    costPriceCents: item.costPriceCents ?? null,
+    categoryId: item.categoryId ?? null,
+    active: item.active,
+    ncm: item.fiscal.ncm ?? null,
+    cest: item.fiscal.cest ?? null,
+    nbs: item.fiscal.nbs ?? null,
+    cClassTrib: item.fiscal.cClassTrib ?? null,
+    serviceCodeLc116: item.fiscal.serviceCodeLc116 ?? null,
+    variants: item.variants.length,
+    kitComponents: item.kit?.components.length ?? 0,
+  };
+}
+
+function itemEvent(action: string, item: CatalogItem, summary: string, before: CatalogItem | undefined, after: CatalogItem | undefined): AuditEvent {
+  return {
+    action,
+    resource: 'catalog_items',
+    recordId: item.id,
+    summary,
+    ...(before ? { before: itemSnapshot(before) } : {}),
+    ...(after ? { after: itemSnapshot(after) } : {}),
+  };
+}
+
+function categoryEvent(action: string, category: CatalogCategory, summary: string, before: CatalogCategory | undefined, after: CatalogCategory | undefined): AuditEvent {
+  const snapshot = (value: CatalogCategory) => ({ name: value.name, parentId: value.parentId ?? null });
+  return {
+    action,
+    resource: 'catalog_categories',
+    recordId: category.id,
+    summary,
+    ...(before ? { before: snapshot(before) } : {}),
+    ...(after ? { after: snapshot(after) } : {}),
+  };
+}

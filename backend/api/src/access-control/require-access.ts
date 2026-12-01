@@ -49,6 +49,11 @@ const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   settings: 'as configurações',
   users: 'usuários e perfis',
   audit: 'a auditoria',
+  suppliers: 'fornecedores',
+  commissions: 'comissões',
+  credit_checks: 'a consulta de crédito',
+  data_imports: 'a importação de dados',
+  privacy_requests: 'os pedidos de privacidade',
 };
 
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {

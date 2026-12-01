@@ -4,7 +4,9 @@
  * O servidor é quem decide o acesso; o navegador só usa estes nomes para saber qual
  * recurso cada tela exige e esconder o que o servidor já nega.
  *
- * F1-A1 criou os recursos, as ações e os dois tipos; a F1-C1 completou com concessão,
+ * F1-A1 criou os recursos, as ações e os dois tipos; a F2-A2 acrescentou no fim fornecedores,
+ * comissões, consulta de crédito, importação de dados e pedidos de privacidade (LGPD do titular);
+ * a F1-C1 completou com concessão,
  * escopos, acesso efetivo e as chaves dos perfis prontos. O conteúdo de cada perfil pronto
  * (a matriz de permissões) fica só no servidor, em backend/api/src/access-control/presets.ts.
  */
@@ -29,6 +31,12 @@ export const ACCESS_RESOURCES = [
   "settings",
   "users",
   "audit",
+  // F2-A2: sempre no fim (ordem estável; o CHECK do banco e a matriz da tela seguem esta ordem).
+  "suppliers",
+  "commissions",
+  "credit_checks",
+  "data_imports",
+  "privacy_requests",
 ] as const;
 
 export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as const;

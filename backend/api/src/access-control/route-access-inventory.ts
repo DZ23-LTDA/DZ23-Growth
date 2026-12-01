@@ -1,8 +1,11 @@
+import { byRecord, deny, filter, reason } from './route-inventory/builders.js';
+import { ROUTE_ACCESS_FRAGMENTS, mergeRouteAccessFragments } from './route-inventory/index.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from './workspace-resource-map.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
 
+import type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
-import type { AccessAction, AccessResource } from './access.types.js';
+import type { AccessAction } from './access.types.js';
 
 /**
  * F1-FIX14: inventário de TODAS as rotas registradas na API (menos HEAD/OPTIONS) e de como cada uma
@@ -25,16 +28,7 @@ import type { AccessAction, AccessResource } from './access.types.js';
  *   - `member`: todo membro ativo da empresa; `reason` diz por que não é dado de negócio.
  *   - `role`: guarda por papel (dono/administrador) ou RBAC de cobrança, não pelo perfil; `reason`.
  */
-export type RouteAccessCheck = readonly [AccessResource, AccessAction];
-
-export type RouteAccessDecision =
-  | { kind: 'profile'; checks: readonly RouteAccessCheck[]; probe: 'deny' | 'filter' | 'record'; note?: string }
-  | { kind: 'public' | 'self' | 'platform' | 'internal' | 'api-key' | 'member' | 'role'; reason: string };
-
-const deny = (checks: readonly RouteAccessCheck[], note?: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'deny', ...(note ? { note } : {}) });
-const filter = (checks: readonly RouteAccessCheck[], note: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'filter', note });
-const byRecord = (checks: readonly RouteAccessCheck[], note: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'record', note });
-const reason = (kind: Exclude<RouteAccessDecision['kind'], 'profile'>, text: string): RouteAccessDecision => ({ kind, reason: text });
+export type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 
 const SELF = 'Só a conta do próprio usuário (nada da empresa).';
 const PLATFORM = 'Painel da plataforma: RBAC platform:read/admin (sessão forte), fora do perfil de uma empresa.';
@@ -416,7 +410,8 @@ const PLATFORM_PATHS = [
   'GET /api/platform/settings', 'POST /api/platform/settings',
 ];
 
-export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision>> = Object.freeze({
+/** Inventário herdado da F1 (428 rotas, congelado em tests/fixtures/route-access-inventory-f1.json). */
+const F1_ROUTE_ACCESS_INVENTORY: Record<string, RouteAccessDecision> = {
   ...workspaceRecordRoutes(),
   ...INBOX_ROUTES,
   ...POS_ROUTES,
@@ -425,7 +420,15 @@ export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision
   ...OTHER_PROFILE_ROUTES,
   ...NOT_PROFILE_ROUTES,
   ...Object.fromEntries(PLATFORM_PATHS.map((key) => [key, reason('platform', PLATFORM)])),
-});
+};
+
+/**
+ * F2-A1: rotas novas entram por fragmento (`route-inventory/f2-<area>.ts`, listado em
+ * `ROUTE_ACCESS_FRAGMENTS`); rota repetida lança na carga do módulo.
+ */
+export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision>> = Object.freeze(
+  mergeRouteAccessFragments(F1_ROUTE_ACCESS_INVENTORY, ROUTE_ACCESS_FRAGMENTS),
+);
 
 /** Rotas que a F1-FIX14 passou a decidir pelo perfil (método e caminho do Fastify). */
 export const FIX14_ACCESS_CHECKED_ROUTES: readonly (readonly [string, string])[] = [

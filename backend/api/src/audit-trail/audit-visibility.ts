@@ -48,6 +48,11 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   settings: 'Configurações',
   users: 'Usuários e perfis',
   audit: 'Auditoria',
+  suppliers: 'Fornecedores',
+  commissions: 'Comissões',
+  credit_checks: 'Consulta de crédito',
+  data_imports: 'Importação de dados',
+  privacy_requests: 'Pedidos de privacidade',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */

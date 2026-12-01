@@ -17,7 +17,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
  * dz23_f1_c3, como dz23_app:
  *   - provision_company_access_presets grava os 8 perfis e as 90 concessões de presets.ts, é
  *     idempotente e funciona dentro e fora de SAVEPOINT;
- *   - recusa empresa diferente do escopo da transação; PUBLIC não executa;
+ *   - recusa empresa que não é do inquilino informado (F2-A2: não lê mais a sessão); PUBLIC não executa;
  *   - contorno da auditoria do FIX1: UPDATE updated_at e depois INSERT de concessão em perfil pronto
  *     é recusado; escopo de perfil pronto também; o app não cria perfil marcado como pronto;
  *   - empresa criada pelo provisionamento (checkout) e pelo dono inicial da plataforma nasce com os
@@ -135,8 +135,13 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
     expect(await counts(companies.savepoint)).toEqual({ presets: 8, grants: totalGrants });
   });
 
-  it('empresa diferente do escopo da transação: recusa', async () => {
-    const error = await errorOf(asApp(companies.plain, () => provision(companies.other)));
+  // F2-A2 (20261202000100): a função deixou de ler dz23.tenant_id/company_id (o dz23_app define essas
+  // variáveis); agora confere que a empresa é do inquilino PASSADO. Caso entre inquilinos em
+  // f2-recursos-de-acesso.integration.test.ts.
+  it('empresa que não é do inquilino informado: recusa', async () => {
+    const error = await errorOf(asApp(companies.plain, () => app.query(
+      'SELECT dz23_private.provision_company_access_presets($1, $2) AS created', [randomUUID(), companies.other],
+    )));
     expect(error).toMatchObject({ code: '42501', message: 'ACCESS_PRESETS_SCOPE_MISMATCH' });
     expect(await counts(companies.other)).toEqual({ presets: 0, grants: 0 });
   });

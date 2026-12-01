@@ -51,6 +51,15 @@ const FORWARD_MIGRATIONS = [
   '20261201140000_workspace_search.sql', // F1-G1: search.test.ts
   '20261201150000_f1fix1_guardas.sql', // F1-FIX1: f1fix1-guardas-migration.test.ts
   '20261201160000_f1_provisionamento_presets.sql', // F1-C3: f1-provisionamento-presets-migration.test.ts
+  '20261202000100_f2_recursos_de_acesso.sql', // F2-A2: f2-recursos-de-acesso-migration.test.ts
+  '20261202000200_f2_sequencias_documentos.sql', // F2-A3: f2-sequencias-documentos-migration.test.ts
+  '20261202000300_f2_tabelas_fiscais_referencia.sql', // F2-A5: f2-tabelas-fiscais-migration.test.ts
+  '20261202000400_f2_pessoas.sql', // F2-B1: f2-pessoas-migration.test.ts
+  '20261202000500_f2_catalogo.sql', // F2-B2: f2-catalogo-migration.test.ts
+  '20261202000600_f2_precos_vendedores_regras.sql', // F2-C1: f2-precos-vendedores-regras-migration.test.ts
+  '20261202000700_f2_documentos_de_venda.sql', // F2-C2: f2-documentos-de-venda-migration.test.ts
+  '20261202000800_f2_contratos_recorrentes.sql', // F2-D1: f2-contratos-recorrentes-migration.test.ts
+  '20261202000900_f2_indices_de_reajuste.sql', // F2-D2: f2-indices-de-reajuste-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a
