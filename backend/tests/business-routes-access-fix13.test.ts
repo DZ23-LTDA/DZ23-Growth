@@ -412,9 +412,9 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
       }
       expect(problems.join('\n')).toBe('');
       // Nos grupos que conferem módulo/licença, o desligamento barra o dono em ao menos uma rota:
-      // a ordem acima foi provada com o módulo e a licença valendo. (As rotas do PDV desta lista
-      // não conferem módulo nem licença; lá só o perfil decide.)
-      for (const name of ['estoque', 'atendimento (inbox)', 'notas fiscais (leitura)', 'notas fiscais (gravação)']) expect(gate, name).toContain(name);
+      // a ordem acima foi provada com o módulo e a licença valendo. F1-FIX16: o PDV também confere
+      // módulo e licença em todas as rotas (pos-module-license-fix16.test.ts).
+      for (const name of ['estoque', 'atendimento (inbox)', 'PDV', 'notas fiscais (leitura)', 'notas fiscais (gravação)']) expect(gate, name).toContain(name);
     } finally {
       await context.close();
       vi.restoreAllMocks();

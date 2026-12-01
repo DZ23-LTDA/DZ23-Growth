@@ -14,6 +14,7 @@ import {
   handleCreateOperator,
   handleDeleteAdvanced,
 } from '../api/src/routes/pos/pos-advanced.handlers.js';
+import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
@@ -157,6 +158,8 @@ async function buildPosApp() {
   app.decorate('auditTrail', new AuditTrailService({ repository: store, nodeEnv: 'test' }));
   // F1-FIX13: as gravações do PDV decidem pelo perfil de acesso (dono do inquilino → perfil Dono).
   app.decorate('access', new AccessService(new InMemoryAccessStore()));
+  // F1-FIX16: o PDV confere o módulo ligado (e a licença) logo depois do perfil.
+  app.decorate('workspaceModuleAccess', new InMemoryWorkspaceModuleAccessService());
   app.addHook('onRequest', async (request) => {
     request.authenticated = true;
     request.actor = { id: 'user-caixa', role: 'tenant_owner', tenantId: tenant, companyId: company, companyIds: [company] } as FastifyRequest['actor'];

@@ -7,6 +7,7 @@ import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { listAllWorkspaceRecordItems, resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from '../workspace-records/index.js';
+import { requirePosModule } from './pos-module.js';
 import { posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -33,6 +34,7 @@ const resources = ['pos-suspended-sales', 'pos-quotes', 'pos-returns', 'pos-comm
 
 export async function handleGetPosAdvanced(request: FastifyRequest, app: FastifyInstance) {
   const scope = resolveScope(request, 'workspace:data:read');
+  await requirePosModule(app, scope);
   // F1-FIX3 item 7 (risco 2): cada lista só com o que o perfil vê (orçamento → vendas; o resto → PDV).
   const values = await Promise.all(resources.map(async (resource) => filterByAccess(
     request, resource, await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource }),
@@ -43,17 +45,18 @@ export async function handleGetPosAdvanced(request: FastifyRequest, app: Fastify
 
 // F1-FIX13: toda gravação do PDV avançado decide pelo perfil (mapa de registros: orçamento →
 // vendas; o resto → PDV) logo depois do RBAC, antes do corpo, da idempotência e do banco.
+// F1-FIX16: logo depois do perfil, o módulo PDV ligado e a licença com o PDV (requirePosModule).
 // F1-FIX15: todo registro novo nasce com `ownerId` = quem criou, e editar/retomar/pagar/excluir
 // decide também com o registro (requireRecord), para o perfil "só os seus".
 export async function handleCreateSuspended(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-suspended-sales', 'create'); const body = suspendedSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-suspended-sales', 'create'); await requirePosModule(app, scope); const body = suspendedSchema.parse(request.body);
   const { record, created } = await createIdempotent(request, app, scope, 'pos-suspended-sales', body.idempotencyKey, actor.id, { ...body, status: 'suspended' });
   if (created) await audit(request, app, scope, actor.id, { operator: body.operator, action: 'suspender_venda', reference: String(record.id) });
   return successResponse(record, request.id);
 }
 
 export async function handleResumeSuspended(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-suspended-sales', 'edit'); const { id } = posIdParamsSchema.parse(request.params);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-suspended-sales', 'edit'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
   const current = await requireRecord(app, scope, 'pos-suspended-sales', id, request, 'edit');
   const record = await auditedRecordWritesFor(request, app).update({ ...scope, resource: 'pos-suspended-sales', id, actorId: actor.id, data: { status: 'resumed', resumedAt: new Date().toISOString() } });
   await audit(request, app, scope, actor.id, { operator: text(current.operator) ?? actor.id, action: 'retomar_venda', reference: id });
@@ -61,7 +64,7 @@ export async function handleResumeSuspended(request: FastifyRequest, app: Fastif
 }
 
 export async function handleDeleteAdvanced(request: FastifyRequest, app: FastifyInstance, resource: WorkspaceRecordResource) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, resource, 'delete'); const { id } = posIdParamsSchema.parse(request.params);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, resource, 'delete'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
   await requireRecord(app, scope, resource, id, request, 'delete');
   if (!await auditedRecordWritesFor(request, app).delete({ ...scope, resource, id, actorId: actor.id })) throw notFound();
   await audit(request, app, scope, actor.id, { operator: actor.id, action: `${resource}_removed`, reference: id });
@@ -69,7 +72,7 @@ export async function handleDeleteAdvanced(request: FastifyRequest, app: Fastify
 }
 
 export async function handleCreateQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'create'); const body = quoteSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'create'); await requirePosModule(app, scope); const body = quoteSchema.parse(request.body);
   const sequence = (await app.workspaceRecords.list({ ...scope, resource: 'pos-quotes', page: 1, pageSize: 1 })).total + 1;
   const { record, created } = await createIdempotent(request, app, scope, 'pos-quotes', body.idempotencyKey, actor.id, { ...body, number: String(sequence).padStart(4, '0'), status: 'aberto' });
   if (created) await audit(request, app, scope, actor.id, { operator: body.vendor ?? actor.id, action: 'orcamento_criado', reference: String(record.number), amount: body.total });
@@ -77,7 +80,7 @@ export async function handleCreateQuote(request: FastifyRequest, app: FastifyIns
 }
 
 export async function handleUpdateQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'edit'); const { id } = posIdParamsSchema.parse(request.params); const body = quotePatchSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'edit'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params); const body = quotePatchSchema.parse(request.body);
   await requireRecord(app, scope, 'pos-quotes', id, request, 'edit');
   const record = await auditedRecordWritesFor(request, app).update({ ...scope, resource: 'pos-quotes', id, actorId: actor.id, data: { ...body, statusUpdatedAt: new Date().toISOString() } });
   if (!record) throw notFound();
@@ -86,7 +89,7 @@ export async function handleUpdateQuote(request: FastifyRequest, app: FastifyIns
 }
 
 export async function handleCreateReturn(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-returns', 'create'); const body = returnSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-returns', 'create'); await requirePosModule(app, scope); const body = returnSchema.parse(request.body);
   const repeated = await findIdempotent(app, scope, 'pos-returns', body.idempotencyKey); if (repeated) return successResponse(repeated, request.id);
   const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale) throw new WorkspaceRecordRouteError('POS_RETURN_SALE_NOT_FOUND', 'Venda concluída não encontrada para devolução.');
   const prior = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-returns' }); if (prior.some((item) => item.saleId === body.saleId)) throw new WorkspaceRecordRouteError('POS_RETURN_ALREADY_RECORDED', 'Esta venda já possui devolução ou troca registrada.', 409);
@@ -98,12 +101,12 @@ export async function handleCreateReturn(request: FastifyRequest, app: FastifyIn
 }
 
 export async function handleCreateCommissionRule(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commission-rules', 'create'); const body = commissionRuleSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commission-rules', 'create'); await requirePosModule(app, scope); const body = commissionRuleSchema.parse(request.body);
   return successResponse(await auditedRecordWritesFor(request, app).create({ ...scope, resource: 'pos-commission-rules', actorId: actor.id, data: { ...body, ownerId: actor.id } }), request.id);
 }
 
 export async function handleCreateCommission(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'create'); const body = commissionSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'create'); await requirePosModule(app, scope); const body = commissionSchema.parse(request.body);
   const repeated = await findIdempotent(app, scope, 'pos-commissions', body.idempotencyKey); if (repeated) return successResponse(repeated, request.id);
   const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale?.vendor) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_FOUND', 'Venda concluída com vendedor não encontrada.');
   const record = await createCommissionForSale(request, app, scope, sale, actor.id, body.idempotencyKey);
@@ -158,7 +161,7 @@ export function computeSaleCommission(sale: PosSale, rules: WorkspaceRecordData[
 }
 
 export async function handlePayCommission(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'edit'); const { id } = posIdParamsSchema.parse(request.params);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'edit'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
   await requireRecord(app, scope, 'pos-commissions', id, request, 'edit');
   const record = await auditedRecordWritesFor(request, app).update({ ...scope, resource: 'pos-commissions', id, actorId: actor.id, data: { paid: true, paidAt: new Date().toISOString() } });
   if (!record) throw notFound();
@@ -167,7 +170,7 @@ export async function handlePayCommission(request: FastifyRequest, app: FastifyI
 }
 
 export async function handleCreateOperator(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-operators', 'create'); const body = operatorSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-operators', 'create'); await requirePosModule(app, scope); const body = operatorSchema.parse(request.body);
   const operators = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-operators' });
   if (operators.some((item) => text(item.name)?.toLocaleLowerCase('pt-BR') === body.name.toLocaleLowerCase('pt-BR'))) throw new WorkspaceRecordRouteError('POS_OPERATOR_NAME_CONFLICT', 'Já existe um operador com este nome.', 409);
   for (const item of operators) { const pinHash = text(item.pinHash); if (pinHash && await argon2.verify(pinHash, body.pin)) throw new WorkspaceRecordRouteError('POS_OPERATOR_PIN_CONFLICT', 'Este PIN já pertence a outro operador.', 409); }
@@ -177,14 +180,14 @@ export async function handleCreateOperator(request: FastifyRequest, app: Fastify
 }
 
 export async function handleVerifyOperator(request: FastifyRequest, app: FastifyInstance) {
-  const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-operators', 'view'); const body = verifyOperatorSchema.parse(request.body);
+  const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-operators', 'view'); await requirePosModule(app, scope); const body = verifyOperatorSchema.parse(request.body);
   const records = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-operators' });
   for (const record of records) { const pinHash = text(record.pinHash); if (pinHash && await argon2.verify(pinHash, body.pin)) return successResponse({ valid: true, operator: publicOperator(record) }, request.id); }
   return successResponse({ valid: false }, request.id);
 }
 
 export async function handleCreateAudit(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-audit', 'create'); const body = auditSchema.parse(request.body);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-audit', 'create'); await requirePosModule(app, scope); const body = auditSchema.parse(request.body);
   return successResponse(await audit(request, app, scope, actor.id, body), request.id);
 }
 

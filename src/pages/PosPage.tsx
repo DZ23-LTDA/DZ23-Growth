@@ -47,6 +47,7 @@ import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useTenant } from "@/hooks/useTenant";
 import { runtime } from "@/config/runtime";
+import { ModuleOffGate } from "@/features/modules/ModuleOffGate";
 import type { Product } from "@/types/sofia";
 
 const METHODS = Object.keys(METHOD_LABEL) as PaymentMethod[];
@@ -97,7 +98,16 @@ export function PosCashMovementsMobileList({ movements }: { movements: CashMovem
   );
 }
 
+/** F1-FIX16: com o módulo PDV desligado na empresa, o servidor nega o caixa; a tela não é oferecida. */
 export function PosPage() {
+  return (
+    <ModuleOffGate moduleId="pos">
+      <PosScreen />
+    </ModuleOffGate>
+  );
+}
+
+function PosScreen() {
   usePageTitle("PDV");
   const { tenant } = useTenant();
   const companyName = tenant.company.name || tenant.company.branding.brandName || "Empresa";

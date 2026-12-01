@@ -3058,6 +3058,52 @@
           "200": {
             "description": "Default Response"
           },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3088,6 +3134,52 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -3336,6 +3428,52 @@
           "200": {
             "description": "Default Response"
           },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3366,6 +3504,52 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -3614,6 +3798,52 @@
           "200": {
             "description": "Default Response"
           },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3644,6 +3874,52 @@
         "responses": {
           "200": {
             "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não tem esta ação neste recurso (HTTP 403, código ACCESS_ACTION_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",

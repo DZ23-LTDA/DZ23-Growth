@@ -123,10 +123,25 @@ export const FIX13_ACCESS_CHECKED_ROUTES: readonly (readonly [string, string])[]
   ['PUT', '/api/whatsapp/channel-preference'],
 ];
 
+/**
+ * F1-FIX16 item 2: rotas genéricas de registro de recursos das famílias da FIX13 (estoque,
+ * documentos, WhatsApp) que negam com 403 ACCESS_ACTION_DENIED (requireWorkspaceAccess de
+ * `edit`/`delete`) e não declaravam o 403.
+ */
+export const FIX16_ACCESS_CHECKED_ROUTES: readonly (readonly [string, string])[] = [
+  ['PATCH', '/api/documents/:id'],
+  ['DELETE', '/api/documents/:id'],
+  ['PATCH', '/api/inventory/:id'],
+  ['DELETE', '/api/inventory/:id'],
+  ['PATCH', '/api/whatsapp/:id'],
+  ['DELETE', '/api/whatsapp/:id'],
+];
+
 const DOCUMENTED: ReadonlyMap<string, Readonly<Record<number, ErrorResponse>>> = new Map<string, Readonly<Record<number, ErrorResponse>>>([
   // F1-FIX14: automações, agentes, Sofia, arquivos, inteligência operacional e achados do inventário.
   ...FIX14_ACCESS_CHECKED_ROUTES.map(([method, url]): [string, Record<number, ErrorResponse>] => [`${method} ${url}`, { 403: ACCESS_DENIED }]),
   ...FIX13_ACCESS_CHECKED_ROUTES.map(([method, url]): [string, Record<number, ErrorResponse>] => [`${method} ${url}`, { 403: ACCESS_DENIED }]),
+  ...FIX16_ACCESS_CHECKED_ROUTES.map(([method, url]): [string, Record<number, ErrorResponse>] => [`${method} ${url}`, { 403: ACCESS_DENIED }]),
   ['PATCH /api/users/:id/membership', { 409: PRESET_MISSING }],
 ]);
 

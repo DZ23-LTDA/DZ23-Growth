@@ -1,10 +1,9 @@
 import { SignJWT } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 
-import { FIX13_ACCESS_CHECKED_ROUTES } from '../api/src/plugins/openapi-access-responses.js';
+import { FIX13_ACCESS_CHECKED_ROUTES, FIX16_ACCESS_CHECKED_ROUTES } from '../api/src/plugins/openapi-access-responses.js';
 import { enrichOpenApiRouteSchema } from '../api/src/plugins/openapi-metadata.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
-import { workspaceRecordResources } from '../api/src/workspace-records/workspace-records.types.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
@@ -30,11 +29,11 @@ const tenant = 'tenant_1';
 const company = 'company-1';
 const FAMILIES = ['/api/inventory/', '/api/inbox/', '/api/pos/', '/api/storage/documents', '/api/documents/', '/api/fiscal/', '/api/whatsapp/'];
 /**
- * Rotas genéricas de registro (`/api/<recurso>` e `/api/<recurso>/:id`, F1-C3/F1-FIX12) não são da
- * FIX13: `inventory`, `documents` e `whatsapp` também são recursos de registro e caem no mesmo
- * prefixo. Ficam de fora desta sonda (o 403 delas na OpenAPI é tratado pelo inventário da FIX14).
+ * Rotas genéricas de registro (`/api/<recurso>` e `/api/<recurso>/:id`, F1-C3/F1-FIX12):
+ * `inventory`, `documents` e `whatsapp` também são recursos de registro e caem no mesmo prefixo.
+ * F1-FIX16 item 2: elas deixaram de ficar de fora: a sonda também as cobre (PATCH e DELETE de
+ * `/:id` negam com 403 e precisam do 403 declarado).
  */
-const GENERIC_RECORD_ROUTES = new Set(workspaceRecordResources.flatMap((resource) => [`/api/${resource}`, `/api/${resource}/:id`]));
 const PARAM_VALUES: Record<string, string> = { channel: 'web_chat', kind: 'danfe' };
 const uuid = '33333333-3333-4333-8333-333333333333';
 const EMPTY_ACCESS: EffectiveAccess = { isOwner: false, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
@@ -83,7 +82,7 @@ describe('F1-FIX13: OpenAPI declara 403 do perfil e 409 do perfil pronto ausente
       vi.spyOn(context.app.access, 'forRequest').mockResolvedValue(EMPTY_ACCESS);
       const document = context.app.swagger() as { paths: Record<string, Record<string, Operation>> };
       const routes = [...new Set(context.app.routePolicyInventory
-        .filter((route) => route.method !== 'HEAD' && route.method !== 'OPTIONS' && !GENERIC_RECORD_ROUTES.has(route.path)
+        .filter((route) => route.method !== 'HEAD' && route.method !== 'OPTIONS'
           && FAMILIES.some((prefix) => route.path.startsWith(prefix)))
         .map((route) => `${route.method} ${route.path}`))].sort();
       const authorization = `Bearer ${await managerToken()}`;
@@ -105,7 +104,7 @@ describe('F1-FIX13: OpenAPI declara 403 do perfil e 409 do perfil pronto ausente
       });
       expect(undocumented, 'rotas que negam pelo perfil sem 403 na OpenAPI').toEqual([]);
       // E a lista da produção não sobra: toda entrada nega de fato.
-      const stale = FIX13_ACCESS_CHECKED_ROUTES.map(([method, url]) => `${method} ${url}`).filter((route) => !denying.includes(route));
+      const stale = [...FIX13_ACCESS_CHECKED_ROUTES, ...FIX16_ACCESS_CHECKED_ROUTES].map(([method, url]) => `${method} ${url}`).filter((route) => !denying.includes(route));
       expect(stale, 'entradas da lista que não negam pelo perfil').toEqual([]);
       const membership = document.paths['/api/users/{id}/membership']?.patch;
       expect(membership?.responses?.['409']?.description).toContain('ACCESS_PRESET_MISSING');

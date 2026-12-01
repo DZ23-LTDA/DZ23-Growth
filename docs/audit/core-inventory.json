@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "18931fa5428150f9ed2a6d5fb6cb756042136e9f",
+  "commit": "00c9a740fd6c3d46e738849ded615571d1ad96b6",
   "branch": "dz23/f1-nova-experiencia",
   "mode": "tracked",
-  "file_count": 2784,
+  "file_count": 2788,
   "excluded_count": 0,
   "files": [
     {
@@ -2404,7 +2404,7 @@
     },
     {
       "path": "backend/api/src/plugins/openapi-access-responses.ts",
-      "size": 6345
+      "size": 7027
     },
     {
       "path": "backend/api/src/plugins/openapi-metadata.ts",
@@ -2888,11 +2888,15 @@
     },
     {
       "path": "backend/api/src/routes/pos/pos-advanced.handlers.ts",
-      "size": 22878
+      "size": 23500
+    },
+    {
+      "path": "backend/api/src/routes/pos/pos-module.ts",
+      "size": 498
     },
     {
       "path": "backend/api/src/routes/pos/pos.handlers.ts",
-      "size": 9630
+      "size": 9969
     },
     {
       "path": "backend/api/src/routes/pos/pos.schemas.ts",
@@ -3748,7 +3752,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 770821
+      "size": 780943
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -4164,7 +4168,7 @@
     },
     {
       "path": "backend/tests/audit-other-writers.test.ts",
-      "size": 15374
+      "size": 15387
     },
     {
       "path": "backend/tests/audit-record-history.test.ts",
@@ -4412,11 +4416,11 @@
     },
     {
       "path": "backend/tests/business-routes-access-fix13.integration.test.ts",
-      "size": 14513
+      "size": 24065
     },
     {
       "path": "backend/tests/business-routes-access-fix13.test.ts",
-      "size": 32174
+      "size": 32195
     },
     {
       "path": "backend/tests/business-routes-access-fix14.integration.test.ts",
@@ -4816,7 +4820,7 @@
     },
     {
       "path": "backend/tests/helpers/entitlements.ts",
-      "size": 2286
+      "size": 2761
     },
     {
       "path": "backend/tests/helpers/env.ts",
@@ -5204,7 +5208,7 @@
     },
     {
       "path": "backend/tests/openapi-access-responses-fix13.test.ts",
-      "size": 7547
+      "size": 7377
     },
     {
       "path": "backend/tests/openapi-access-responses-fix14.test.ts",
@@ -5317,6 +5321,10 @@
     {
       "path": "backend/tests/pos-finance-ledger.service.test.ts",
       "size": 5979
+    },
+    {
+      "path": "backend/tests/pos-module-license-fix16.test.ts",
+      "size": 13877
     },
     {
       "path": "backend/tests/postgres-integration-ci-contract.test.ts",
@@ -6116,7 +6124,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 260614
+      "size": 261618
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -9211,6 +9219,14 @@
       "size": 2356
     },
     {
+      "path": "src/features/modules/ModuleOffGate.test.tsx",
+      "size": 1964
+    },
+    {
+      "path": "src/features/modules/ModuleOffGate.tsx",
+      "size": 937
+    },
+    {
       "path": "src/features/modules/workspaceModulesApi.test.ts",
       "size": 1998
     },
@@ -9804,7 +9820,7 @@
     },
     {
       "path": "src/pages/PosPage.tsx",
-      "size": 51612
+      "size": 51904
     },
     {
       "path": "src/pages/PricingPage.tsx",
