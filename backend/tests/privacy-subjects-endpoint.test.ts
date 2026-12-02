@@ -1,0 +1,363 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { lgpdTitularRouteAccess } from '../api/src/access-control/route-inventory/f2-lgpd-titular.js';
+import { inMemoryPartiesStore } from '../api/src/parties/index.js';
+import { registerPrivacySubjectsRoutes } from '../api/src/plugins/privacy-subjects.js';
+import { inMemoryPrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
+import {
+  ACCESS_TEST_COMPANY,
+  ACCESS_TEST_TENANT,
+  EMPTY_ACCESS,
+  accessTestMemberData,
+  errorCode,
+  sendAs,
+} from './helpers/access-members.js';
+import { buildTestApp } from './helpers/app.js';
+
+import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
+import type { InMemoryAuditTrailStore } from '../api/src/audit-trail/in-memory-audit-trail.repository.js';
+import type { ContractSnapshot, ReceivableSnapshot } from '../api/src/privacy/subject-requests/index.js';
+
+/*
+ * F2-H3: API da LGPD do titular no app de teste (pessoas e pedidos em memória; o Postgres real está em
+ * privacy-subjects.integration.test.ts). Pipeline de produção: sessão → empresa da sessão → RBAC →
+ * perfil (privacy_requests.<ação>) ANTES do corpo → zod → serviço numa transação → auditoria na
+ * transação. Atendente registra e acompanha pedidos, mas não exporta nem anonimiza (approve).
+ *
+ * Junção: o app de teste ainda não liga as rotas (app.ts é do coordenador); o teste as registra no
+ * app montado, antes do ready, exatamente como o trecho de junção fará.
+ */
+const SCOPE = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
+
+function preset(key: PresetProfileKey): EffectiveAccess {
+  const profile = PRESET_PROFILES[key];
+  return {
+    profileId: `preset:${key}`, profileName: profile.name, isOwner: profile.isOwner,
+    grants: profile.grants.map((grant) => ({ resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })),
+    scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+  };
+}
+
+const PROFILES: Record<string, EffectiveAccess> = {
+  'dono-1': preset('dono'),
+  'admin-1': preset('administrador'),
+  'atendente-1': preset('atendente'),
+  'vendedor-1': preset('vendedor'),
+  'leitura-1': preset('somente_leitura'),
+  'financeiro-1': preset('financeiro'),
+  // Aprova pedidos de privacidade mas não vê clientes: não exporta nem anonimiza quem não vê.
+  'contador-1': { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create', 'approve'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } },
+};
+
+type Fixture = Awaited<ReturnType<typeof buildFixture>>;
+type AppOptions = NonNullable<Parameters<typeof buildTestApp>[1]>;
+const closers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  while (closers.length) await closers.pop()!();
+});
+
+async function buildFixture(options: { profiles?: Record<string, EffectiveAccess> } = {}) {
+  const partiesStore = inMemoryPartiesStore();
+  const receivables = new Map<string, ReceivableSnapshot[]>();
+  const contracts = new Map<string, ContractSnapshot[]>();
+  const clock = { now: new Date('2026-12-10T12:00:00.000Z') };
+  const store = inMemoryPrivacySubjectsStore({
+    parties: partiesStore.repository,
+    receivables: async (_scope, partyId) => receivables.get(partyId) ?? [],
+    contracts: async (_scope, partyId) => contracts.get(partyId) ?? [],
+  });
+  const privacySubjects = { store, now: () => new Date(clock.now) };
+  // Depois da junção, `buildTestApp` liga as rotas com `privacySubjects`; antes, o teste as liga aqui.
+  const appOptions = { ...accessTestMemberData(), parties: { store: partiesStore } } as AppOptions;
+  Object.assign(appOptions, { privacySubjects });
+  const context = await buildTestApp({}, appOptions);
+  closers.push(() => context.close());
+  if (!context.app.hasRoute({ method: 'POST', url: REQUESTS })) await registerPrivacySubjectsRoutes(context.app, privacySubjects);
+  await context.app.ready();
+  const profiles = options.profiles ?? PROFILES;
+  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => {
+    const profile = profiles[request.actor?.id ?? ''];
+    if (!profile) throw new Error(`perfil de teste ausente para ${request.actor?.id ?? '(sem ator)'}`);
+    return profile;
+  });
+  const maria = await partiesStore.repository.create(undefined, SCOPE, {
+    kind: 'pf', roles: ['customer'], name: 'Maria Titular Souza', document: { kind: 'cpf', value: '52998224725' },
+    email: 'maria@exemplo.test', phone: '1133334444', birthDate: '1990-05-01', notes: 'prefere contato por e-mail', tags: ['vip'],
+    addresses: [{ kind: 'principal', street: 'Rua das Flores', number: '10', city: 'Campinas', state: 'SP', postalCode: '13010000' }],
+    contacts: [{ name: 'Pedro Parente', phone: '11999990000' }],
+  }, 'dono-1');
+  const outra = await partiesStore.repository.create(undefined, SCOPE, {
+    kind: 'pf', roles: ['customer'], name: 'Outra Pessoa Lima', document: { kind: 'cpf', value: '11144477735' },
+    addresses: [{ kind: 'principal', street: 'Avenida Secreta', number: '99', city: 'Santos', state: 'SP' }],
+  }, 'dono-1');
+  const fixture = { context, app: context.app, store, partiesStore, receivables, contracts, clock, maria, outra };
+  return fixture;
+}
+
+type Body = { success: boolean; data: any; error: { code: string; message: string; details: Record<string, unknown> } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
+const body = (response: { body: string }) => JSON.parse(response.body) as Body;
+
+const REQUESTS = '/api/privacy/subject-requests';
+let keySeq = 0;
+const key = () => `chave-lgpd-${(keySeq += 1)}-${Date.now()}`;
+
+async function openRequest(fixture: Fixture, payload: Record<string, unknown> = {}, actor = 'atendente-1') {
+  const response = await sendAs(fixture.app, actor, {
+    method: 'POST', url: REQUESTS,
+    payload: { requesterName: 'Maria Titular Souza', channel: 'email', type: 'anonimizacao', partyId: fixture.maria.id, ...payload },
+  });
+  return response;
+}
+
+// O app de teste usa a trilha em memória (padrão de buildTestApp).
+const auditOf = (fixture: Fixture, action: string) => (fixture.context.auditTrail as InMemoryAuditTrailStore).rows.filter((row) => row.action === action);
+
+describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', () => {
+  it('sem sessão: 401', async () => {
+    const fixture = await buildFixture();
+    const response = await fixture.app.inject({ method: 'POST', url: REQUESTS, payload: { requesterName: 'x', channel: 'email', type: 'acesso' } });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('perfil vazio: 403 antes de validar o corpo', async () => {
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'atendente-1': EMPTY_ACCESS } });
+    const response = await sendAs(fixture.app, 'atendente-1', { method: 'POST', url: REQUESTS, payload: { corpo: 'inválido' } });
+    expect(response.statusCode).toBe(403);
+    const list = await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: REQUESTS });
+    expect(list.statusCode).toBe(403);
+  });
+
+  it('atendente registra: protocolo sequencial por empresa, prazo de 15 dias, auditoria sem dado pessoal', async () => {
+    const fixture = await buildFixture();
+    const first = await openRequest(fixture);
+    expect(first.statusCode).toBe(201);
+    const second = await openRequest(fixture, { type: 'acesso', requesterName: 'Outra Pessoa Lima', partyId: fixture.outra.id });
+    expect(second.statusCode).toBe(201);
+    const a = body(first).data;
+    const b = body(second).data;
+    expect(a.protocol).toBe('LGPD-2026-000001');
+    expect(b.protocol).toBe('LGPD-2026-000002');
+    expect(a).toMatchObject({ status: 'aberto', type: 'anonimizacao', channel: 'email', partyId: fixture.maria.id, openedAt: '2026-12-10T12:00:00.000Z', dueAt: '2026-12-25T12:00:00.000Z', createdBy: 'atendente-1' });
+    const events = auditOf(fixture, 'privacy.subject.request');
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ resource: 'privacy_requests', recordId: a.id });
+    expect(JSON.stringify(events)).not.toMatch(/Maria|Outra Pessoa|52998224725/u);
+  });
+
+  it('a mesma idempotencyKey devolve o mesmo pedido (200) sem novo protocolo', async () => {
+    const fixture = await buildFixture();
+    const idempotencyKey = key();
+    const first = await openRequest(fixture, { idempotencyKey });
+    const again = await openRequest(fixture, { idempotencyKey });
+    expect(first.statusCode).toBe(201);
+    expect(again.statusCode).toBe(200);
+    expect(body(again).data.id).toBe(body(first).data.id);
+    expect(auditOf(fixture, 'privacy.subject.request')).toHaveLength(1);
+  });
+
+  it('F2-FIX9: repetir a chave de outra pessoa sem ver o titular → 403 (o replay não devolve o pedido sem reautorizar)', async () => {
+    const fixture = await buildFixture();
+    const idempotencyKey = key();
+    expect((await openRequest(fixture, { idempotencyKey, details: 'cliente pediu por telefone' })).statusCode).toBe(201);
+    // contador-1 registra pedidos de privacidade, mas não vê clientes.
+    const replay = await openRequest(fixture, { idempotencyKey }, 'contador-1');
+    expect(replay.statusCode).toBe(403);
+    expect(replay.body).not.toContain('cliente pediu por telefone');
+  });
+
+  it('pessoa de outro id (inexistente) → 404; tipo fora da lista → 400', async () => {
+    const fixture = await buildFixture();
+    expect(errorCode((await openRequest(fixture, { partyId: '00000000-0000-4000-8000-000000000000' })).body)).toBe('PARTY_NOT_FOUND');
+    const invalid = await openRequest(fixture, { type: 'apagar_tudo' });
+    expect(invalid.statusCode).toBe(400);
+  });
+
+  it('lista com filtros: vencendo em até 3 dias destaca só os próximos do prazo; vendedor sem privacy_requests: 403', async () => {
+    const fixture = await buildFixture();
+    fixture.clock.now = new Date('2026-11-27T12:00:00.000Z');
+    const old = body(await openRequest(fixture)).data;
+    fixture.clock.now = new Date('2026-12-10T12:00:00.000Z');
+    const fresh = body(await openRequest(fixture, { type: 'acesso' })).data;
+    const all = body(await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: REQUESTS })).data;
+    expect(all.total).toBe(2);
+    const oldItem = all.items.find((item: { id: string }) => item.id === old.id);
+    expect(oldItem).toMatchObject({ daysToDue: 2, dueSoon: true });
+    expect(all.items.find((item: { id: string }) => item.id === fresh.id)).toMatchObject({ daysToDue: 15, dueSoon: false });
+    const soon = body(await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `${REQUESTS}?dueWithinDays=3` })).data;
+    expect(soon.items.map((item: { id: string }) => item.id)).toEqual([old.id]);
+    const byType = body(await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `${REQUESTS}?type=acesso` })).data;
+    expect(byType.items.map((item: { id: string }) => item.id)).toEqual([fresh.id]);
+    expect((await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: REQUESTS })).statusCode).toBe(403);
+  });
+
+  it('"só os seus" em privacy_requests: lista só os pedidos que a pessoa registrou', async () => {
+    const ownOnly: EffectiveAccess = { profileId: 'custom', profileName: 'Personalizado', isOwner: false, grants: [{ resource: 'privacy_requests', actions: ['view', 'create'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+    const fixture = await buildFixture({ profiles: { ...PROFILES, 'vendedor-1': ownOnly } });
+    await openRequest(fixture, { type: 'acesso', partyId: undefined });
+    const mine = body(await openRequest(fixture, { type: 'acesso', partyId: undefined }, 'vendedor-1')).data;
+    const list = body(await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: REQUESTS })).data;
+    expect(list.items.map((item: { id: string }) => item.id)).toEqual([mine.id]);
+    expect(list.total).toBe(1);
+    expect(body(await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: REQUESTS })).data.total).toBe(2);
+  });
+
+  it('concluir e recusar exigem privacy_requests.approve; fechado não reabre (409)', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture, { type: 'acesso' })).data;
+    const denied = await sendAs(fixture.app, 'atendente-1', { method: 'POST', url: `${REQUESTS}/${request.id}/complete`, payload: { response: 'Dados enviados.' } });
+    expect(denied.statusCode).toBe(403);
+    const done = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `${REQUESTS}/${request.id}/complete`, payload: { response: 'Dados enviados por e-mail.' } });
+    expect(done.statusCode).toBe(200);
+    expect(body(done).data).toMatchObject({ status: 'concluido', response: 'Dados enviados por e-mail.', completedBy: 'admin-1', completedAt: '2026-12-10T12:00:00.000Z' });
+    const again = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `${REQUESTS}/${request.id}/refuse`, payload: { reason: 'tarde demais' } });
+    expect(again.statusCode).toBe(409);
+    expect(errorCode(again.body)).toBe('PRIVACY_REQUEST_CLOSED');
+
+    const other = body(await openRequest(fixture, { type: 'correcao' })).data;
+    const refused = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `${REQUESTS}/${other.id}/refuse`, payload: { reason: 'Titular não confirmou a identidade.' } });
+    expect(body(refused).data).toMatchObject({ status: 'recusado', response: 'Titular não confirmou a identidade.' });
+    expect(auditOf(fixture, 'privacy.subject.complete')).toHaveLength(1);
+    expect(auditOf(fixture, 'privacy.subject.refuse')).toHaveLength(1);
+    expect(JSON.stringify(auditOf(fixture, 'privacy.subject.refuse'))).not.toMatch(/identidade/u);
+  });
+});
+
+describe('F2-H3: exportação (GET /api/parties/:id/personal-data)', () => {
+  it('approve + ver a pessoa: JSON com endereços e contatos dela, nada da outra pessoa; auditoria sem dado pessoal', async () => {
+    const fixture = await buildFixture();
+    const response = await sendAs(fixture.app, 'admin-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` });
+    expect(response.statusCode).toBe(200);
+    const data = body(response).data;
+    expect(data.subject).toMatchObject({ id: fixture.maria.id, name: 'Maria Titular Souza', email: 'maria@exemplo.test', birthDate: '1990-05-01' });
+    expect(data.addresses).toEqual([expect.objectContaining({ street: 'Rua das Flores', city: 'Campinas' })]);
+    expect(data.contacts).toEqual([expect.objectContaining({ name: 'Pedro Parente' })]);
+    expect(response.body).not.toMatch(/Outra Pessoa|Avenida Secreta|11144477735/u);
+    const events = auditOf(fixture, 'privacy.subject.export');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ resource: 'privacy_requests', recordId: fixture.maria.id });
+    expect(JSON.stringify(events)).not.toMatch(/Maria|Rua das Flores|52998224725/u);
+  });
+
+  it('atendente (sem approve) e quem aprova mas não vê clientes: 403; inexistente: 404', async () => {
+    const fixture = await buildFixture();
+    expect((await sendAs(fixture.app, 'atendente-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` })).statusCode).toBe(403);
+    expect((await sendAs(fixture.app, 'contador-1', { method: 'GET', url: `/api/parties/${fixture.maria.id}/personal-data` })).statusCode).toBe(403);
+    expect((await sendAs(fixture.app, 'admin-1', { method: 'GET', url: '/api/parties/00000000-0000-4000-8000-000000000000/personal-data' })).statusCode).toBe(404);
+  });
+});
+
+describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
+  it('atendente registra o pedido mas não anonimiza (403)', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const response = await sendAs(fixture.app, 'atendente-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(403);
+    expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
+  });
+
+  it('sem confirm: true → 400; pedido de outro tipo → 422; pedido de outra pessoa → 422', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture)).data;
+    const noConfirm = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id } });
+    expect(noConfirm.statusCode).toBe(400);
+    expect(errorCode(noConfirm.body)).toBe('PRIVACY_CONFIRMATION_REQUIRED');
+    const access = body(await openRequest(fixture, { type: 'acesso' })).data;
+    const wrongType = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: access.id, confirm: true } });
+    expect(errorCode(wrongType.body)).toBe('PRIVACY_REQUEST_TYPE_MISMATCH');
+    const wrongParty = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.outra.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(wrongParty.statusCode).toBe(422);
+    expect(errorCode(wrongParty.body)).toBe('PRIVACY_REQUEST_PARTY_MISMATCH');
+  });
+
+  it('com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES e nada muda', async () => {
+    const fixture = await buildFixture();
+    fixture.receivables.set(fixture.maria.id, [{ id: 't-1', status: 'aberta', dueDate: '2026-12-20', createdAt: null }]);
+    const request = body(await openRequest(fixture)).data;
+    const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(409);
+    expect(body(response).error).toMatchObject({ code: 'PARTY_HAS_OPEN_RECEIVABLES', message: expect.stringMatching(/Há valores em aberto/u) });
+    expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
+    expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
+  });
+
+  it('F2-FIX12: com contrato recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS com os números em details e nada muda', async () => {
+    const fixture = await buildFixture();
+    fixture.contracts.set(fixture.maria.id, [
+      { id: 'c-1', number: 15, status: 'suspenso', deleted: false, billings: 0, lastBillingDate: null },
+      { id: 'c-2', number: 12, status: 'ativo', deleted: false, billings: 2, lastBillingDate: '2026-11-05' },
+      { id: 'c-3', number: 3, status: 'encerrado', deleted: false, billings: 9, lastBillingDate: '2026-01-05' },
+    ]);
+    const request = body(await openRequest(fixture)).data;
+    const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(409);
+    expect(body(response).error).toMatchObject({
+      code: 'PARTY_HAS_ACTIVE_CONTRACTS',
+      message: 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.',
+      details: { contracts: [12, 15] },
+    });
+    expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
+    expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
+  });
+
+  it('sem título: apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; some da busca pelo nome antigo; pedido concluído com a base legal', async () => {
+    const fixture = await buildFixture();
+    fixture.receivables.set(fixture.maria.id, [{ id: 't-pago', status: 'paga', dueDate: '2026-06-01', createdAt: null }]);
+    const request = body(await openRequest(fixture)).data;
+    const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(200);
+    const data = body(response).data;
+    expect(data.party).toMatchObject({ id: fixture.maria.id, name: 'Titular anonimizado LGPD-2026-000001', retentionUntil: '2031-12-31' });
+    expect(data.request).toMatchObject({ status: 'concluido', legalBasis: expect.stringMatching(/art\. 16, I/u) });
+    expect(data.request.response).toMatch(/Caixa de entrada e memória da Sofia/u);
+    expect(data.retention).toEqual({ count: 1 });
+
+    const party = await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id);
+    expect(party).toMatchObject({ name: 'Titular anonimizado LGPD-2026-000001', addresses: [], contacts: [], tags: [], active: false });
+    for (const field of ['email', 'phone', 'mobile', 'birthDate', 'notes', 'document', 'tradeName']) expect(party, field).not.toHaveProperty(field);
+
+    const search = body(await sendAs(fixture.app, 'admin-1', { method: 'GET', url: '/api/parties?role=customer&q=Maria%20Titular' })).data;
+    expect(search.items).toEqual([]);
+    const outra = body(await sendAs(fixture.app, 'admin-1', { method: 'GET', url: '/api/parties?role=customer&q=Outra%20Pessoa' })).data;
+    expect(outra.items).toHaveLength(1);
+
+    // O mínimo legal guardado: nome e documento do título pago, com a retenção.
+    expect(fixture.store.memory.retention).toEqual([expect.objectContaining({
+      source: 'receivable', sourceId: 't-pago', retainedName: 'Maria Titular Souza', retainedDocument: { kind: 'cpf', value: '52998224725' }, retentionUntil: '2031-12-31', requestId: request.id,
+    })]);
+
+    const events = auditOf(fixture, 'privacy.subject.anonymize');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ resource: 'privacy_requests', recordId: request.id });
+    expect(JSON.stringify(events)).not.toMatch(/Maria|52998224725|Rua das Flores/u);
+
+    // Anonimizar de novo: pedido já fechado.
+    const again = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(again.statusCode).toBe(409);
+  });
+
+  it('pedido sem pessoa (registrado antes do cadastro) passa a apontar para a pessoa anonimizada', async () => {
+    const fixture = await buildFixture();
+    const request = body(await openRequest(fixture, { partyId: undefined })).data;
+    expect(request.partyId).toBeNull();
+    const response = await sendAs(fixture.app, 'dono-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(200);
+    expect(body(response).data.request.partyId).toBe(fixture.maria.id);
+  });
+});
+
+describe('F2-H3: fragmento do inventário', () => {
+  it('cada rota registrada tem decisão no fragmento f2-lgpd-titular, com privacy_requests', async () => {
+    const fixture = await buildFixture();
+    const registered = fixture.app.routePolicyInventory
+      .filter((route) => route.path.startsWith('/api/privacy/subject-requests') || /\/api\/parties\/:id\/(personal-data|anonymize)$/u.test(route.path))
+      .map((route) => `${route.method} ${route.path}`)
+      .filter((route) => !route.startsWith('HEAD '));
+    expect(new Set(registered)).toEqual(new Set(Object.keys(lgpdTitularRouteAccess.routes)));
+    for (const decision of Object.values(lgpdTitularRouteAccess.routes)) {
+      expect(JSON.stringify(decision)).toContain('privacy_requests');
+    }
+  });
+});

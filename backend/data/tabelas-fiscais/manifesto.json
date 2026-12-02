@@ -1,0 +1,127 @@
+{
+  "formato": "dz23-tabelas-fiscais/1",
+  "colunas": [
+    "code",
+    "description",
+    "valid_from",
+    "valid_to"
+  ],
+  "csv": "UTF-8, separador ;, aspas RFC 4180, cabeçalho na 1a linha, gzip sem data (determinístico)",
+  "data_referencia": "2026-12-01",
+  "conversor": {
+    "arquivo": "referencia/tabelas-fiscais/converter_originais.py (pasta de trabalho DZ23, fora do repositório; cópia em evidencias/F02/A5)",
+    "sha256": "bafdbb26cb3d3ae82859db6cf976ac25a7b92e004ab3d9071e161172cd255844"
+  },
+  "tabelas": [
+    {
+      "tipo": "ncm",
+      "arquivo": "ncm.csv.gz",
+      "sha256": "01c9439900f0193c632304ca4ea1b5eccbdf8c15582e334cde9338456260f953",
+      "bytes": 244354,
+      "bytes_descompactado": 3112901,
+      "linhas": 10516,
+      "codigos_distintos": 10516,
+      "source": "Siscomex / Receita Federal — Nomenclatura Comum do Mercosul (NCM), tabela oficial vigente (JSON público)",
+      "source_version": "NCM vigente em 01/12/2026 — Resolução Gecex nº 926/2026",
+      "vigencia": "Data_Inicio/Data_Fim de cada código, como publicado (31/12/9999 = sem fim)",
+      "origem": {
+        "url": "https://portalunico.siscomex.gov.br/classif/api/publico/nomenclatura/download/json?perfil=PUBLICO",
+        "arquivo_original": "ncm-siscomex.json",
+        "baixado_em": "2026-12-01",
+        "sha256": "7cfb1e78cb9a0b1e576563a1197dc38b893a6f871dd415cfc7dff0cd126c16de",
+        "bytes": 3149568
+      },
+      "conversao": "Só os códigos de 8 dígitos (subitens). Descrição = posição (4 dígitos) › desdobramentos › subitem, sem tags HTML nem travessões iniciais; capítulo (2 dígitos) fora.",
+      "detalhes": {
+        "ato": "Resolução Gecex nº 926/2026",
+        "vigencia": "Vigente em 01/12/2026"
+      }
+    },
+    {
+      "tipo": "cest",
+      "arquivo": "cest.csv.gz",
+      "sha256": "1a57573c0cd03ae0169d85923d2570db574b64013adca4052ebc509c9646a198",
+      "bytes": 26878,
+      "bytes_descompactado": 125305,
+      "linhas": 1043,
+      "codigos_distintos": 1043,
+      "source": "CONFAZ — Convênio ICMS 142/18, Anexos II a XXVI (tabela CEST), texto consolidado publicado",
+      "source_version": "Convênio ICMS 142/18, redação vigente no texto consolidado do CONFAZ em 01/12/2026",
+      "vigencia": "A tabela consolidada não traz data por item: valid_from = data de referência da conversão (redação vigente naquele dia)",
+      "origem": {
+        "url": "https://www.confaz.fazenda.gov.br/legislacao/convenios/2018/CV142_18",
+        "arquivo_original": "cest-confaz-cv142_18.html",
+        "baixado_em": "2026-12-01",
+        "sha256": "ae6540b124d1be3653d8ec46ce98be0de93c07d8cd457f1107d0cafe90f0d23a",
+        "bytes": 931597
+      },
+      "conversao": "Tabelas ITEM|CEST|NCM/SH|DESCRIÇÃO. Fica fora: linha em redação anterior (classe \"verde\" do CONFAZ) e item com descrição REVOGADO. Mesmo CEST em mais de um anexo com descrições diferentes: descrições juntadas com \" / \". A coluna NCM/SH não é gravada.",
+      "detalhes": {
+        "tabelas_anexos": 26,
+        "revogados_excluidos": 10,
+        "so_redacao_anterior_excluidos": 1,
+        "codigos_com_descricoes_diferentes_entre_anexos": 17
+      }
+    },
+    {
+      "tipo": "nbs",
+      "arquivo": "nbs.csv.gz",
+      "sha256": "4478c87ffbb57a3f32ed579940e444d01f7a914cb7ddb7421a62a84fe6b6c59b",
+      "bytes": 13406,
+      "bytes_descompactado": 85514,
+      "linhas": 917,
+      "codigos_distintos": 917,
+      "source": "NFS-e Nacional (Receita Federal/CGNFS-e) — Anexo B, Lista NBS 2.0 (aba LISTA.NBS_v2.0), via repositório público LMPrado-DZ23/open_notas_br",
+      "source_version": "Anexo B NBS v1.01 de 22/01/2026 (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4)",
+      "vigencia": "A lista não traz data por código: valid_from = data da versão do Anexo B (2026-01-22)",
+      "origem": {
+        "url": "https://raw.githubusercontent.com/LMPrado-DZ23/open_notas_br/c78d6ff997e223860effcb16a3aef5bbeb2a54e4/sources/oficiais/anexo-b-nbs2-v1.01-20260122.xlsx",
+        "arquivo_original": "anexo-b-nbs2-v1.01-20260122.xlsx",
+        "baixado_em": "2026-12-01",
+        "sha256": "1c07fd27ea447adca6c55efef3bb1de1efd97dfe4bac019389844dad9d86fd35",
+        "bytes": 84980
+      },
+      "conversao": "Só códigos de 9 dígitos com a máscara 1.0101.11.00 (nível de subitem); posições e subposições ficam fora.",
+      "detalhes": {
+        "aba": "LISTA.NBS_v2.0",
+        "sem_descricao_excluidos": [
+          "9.9999.99.99"
+        ]
+      }
+    },
+    {
+      "tipo": "cclasstrib",
+      "arquivo": "cclasstrib.csv.gz",
+      "sha256": "f0424c7dcd616888bceb31a38154c1225a51e28e907886f0e6654080d346ec7e",
+      "bytes": 4391,
+      "bytes_descompactado": 15408,
+      "linhas": 168,
+      "codigos_distintos": 155,
+      "source": "Receita Federal/SERPRO — Calculadora RTC (regime regular), tabela CLASSIFICACAO_TRIBUTARIA (cClassTrib do IBS/CBS), extraída pelo repositório público LMPrado-DZ23/open_notas_br",
+      "source_version": "classificacoes_ibscbs.json (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4, 168 classificações, 155 códigos)",
+      "vigencia": "inicio_vigencia/fim_vigencia de cada classificação, como publicado",
+      "origem": {
+        "url": "https://raw.githubusercontent.com/LMPrado-DZ23/open_notas_br/c78d6ff997e223860effcb16a3aef5bbeb2a54e4/app/tax/data/classificacoes_ibscbs.json",
+        "arquivo_original": "classificacoes_ibscbs.json",
+        "baixado_em": "2026-12-01",
+        "sha256": "699c24d59f866638607dd1e452392fcb2d24869352a93ab6ca7b54497533521b",
+        "bytes": 53465
+      },
+      "conversao": "Uma linha por (código, início de vigência); o mesmo código pode ter descrições diferentes em vigências diferentes.",
+      "detalhes": {
+        "fonte_declarada": "calculadora-rtc-regime-regular — CLASSIFICACAO_TRIBUTARIA",
+        "total_declarado": 168
+      }
+    }
+  ],
+  "originais_nao_convertidos": [
+    {
+      "arquivo_original": "ibge_municipios.json",
+      "url": "https://raw.githubusercontent.com/LMPrado-DZ23/open_notas_br/c78d6ff997e223860effcb16a3aef5bbeb2a54e4/data/ibge_municipios.json",
+      "baixado_em": "2026-12-01",
+      "sha256": "5aef13b81a086a83539132dad93c195960b5ab90745f75e00fb144aef8a08628",
+      "bytes": 457508,
+      "motivo": "Municípios do IBGE não são tabela da A5 (NCM/CEST/NBS/cClassTrib); baixado a pedido do coordenador para A4/B1, sem uso nesta tarefa."
+    }
+  ]
+}

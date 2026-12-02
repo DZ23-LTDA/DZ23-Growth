@@ -1,9 +1,11 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PosRepository } from '../api/src/pos/pos.repository.js';
 import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosFinanceLedgerService } from '../api/src/finance/index.js';
 import type { DatabaseService } from '../api/src/database/index.js';
+import type { PosCatalogPort } from '../api/src/pos/pos-catalog.port.js';
 
 type Kind = 'read' | 'write';
 
@@ -31,10 +33,18 @@ class FakeClient {
   readonly writes: unknown[][] = [];
   readonly values: unknown[] = [];
   readonly rawResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
+  /** F2-FIX13: SQL cru executado na transação (texto e parâmetros). */
+  readonly executed: Array<{ sql: string; params: unknown[] }> = [];
   select() { return new Query(this, 'read'); }
   insert() { return new Query(this, 'write'); }
   update() { return new Query(this, 'write'); }
-  execute() { return Promise.resolve(this.rawResults.shift() ?? { rows: [] }); }
+  execute(query?: Parameters<PgDialect['sqlToQuery']>[0]) {
+    if (query) {
+      const compiled = new PgDialect().sqlToQuery(query);
+      this.executed.push({ sql: compiled.sql, params: compiled.params });
+    }
+    return Promise.resolve(this.rawResults.shift() ?? { rows: [] });
+  }
   next(kind: Kind) { return (kind === 'read' ? this.reads : this.writes).shift() ?? []; }
 }
 
@@ -46,7 +56,13 @@ function repository(fake: FakeClient) {
       run: <T>(handler: (input: { client: FakeClient }) => Promise<T>) => handler({ client: fake }),
     }),
   } as unknown as DatabaseService;
-  return new PosRepository(database);
+  // F2-F1: o PDV confere os itens no catálogo novo; aqui um catálogo que conhece o produto do teste.
+  const catalog: PosCatalogPort<unknown> = {
+    getSellable: async (_scope, productId) => productId === 'product-id'
+      ? { id: productId, itemId: productId, name: 'Produto', unitPriceCents: 5000, isService: false }
+      : null,
+  };
+  return new PosRepository(database, catalog);
 }
 
 const now = new Date('2026-07-30T10:00:00.000Z');
@@ -171,6 +187,9 @@ describe('PosRepository database contract', () => {
     })).resolves.toMatchObject({ id: saleRow.id, total: 100, status: 'concluida' });
     expect(inventory).toHaveBeenCalledWith(expect.objectContaining({ ...scope, items: expect.any(Array) }));
     expect(finance).toHaveBeenCalledWith(expect.objectContaining({ ...scope, total: 100 }));
+    // F2-FIX13: a pendência da venda para Vendas (espelho + comissão) nasce na MESMA transação.
+    const pending = fake.executed.find((query) => query.sql.includes('INSERT INTO public.pos_sale_sales_sync'));
+    expect(pending?.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, 'espelhar', 'actor-id']));
     expect(fake.values).toEqual(expect.arrayContaining([
       expect.objectContaining({ ...scope, idempotencyKey: 'idempotency-key' }),
       expect.objectContaining({ ...scope, status: 'concluida', total: '100.00' }),
@@ -179,6 +198,17 @@ describe('PosRepository database contract', () => {
     ]));
     inventory.mockRestore();
     finance.mockRestore();
+  });
+
+  it('F2-F1: produto fora do catálogo → 422 POS_PRODUCT_NOT_FOUND antes de qualquer gravação', async () => {
+    const fake = new FakeClient();
+    fake.reads.push([], [openRegister]);
+    await expect(repository(fake).finalizeSale(scope, {
+      idempotencyKey: 'idempotency-key-2', actorId: 'actor-id', discount: 0, subtotal: 10, total: 10,
+      items: [{ productId: 'sumiu', name: 'Sumiu', unitPrice: 10, quantity: 1 }],
+      payments: [{ method: 'dinheiro', amount: 10 }],
+    })).rejects.toMatchObject({ code: 'POS_PRODUCT_NOT_FOUND', statusCode: 422 });
+    expect(fake.values).toEqual([]);
   });
 
   it('cancels a completed sale with immutable inventory and finance reversals', async () => {
@@ -206,6 +236,9 @@ describe('PosRepository database contract', () => {
       ...scope, saleId: saleRow.id, items: [{ productId: 'product-id', name: 'Produto', unitPrice: 50, quantity: 2 }],
     }));
     expect(finance).toHaveBeenCalledWith(expect.objectContaining({ ...scope, saleId: saleRow.id, total: 100 }));
+    // F2-FIX13: a pendência do cancelamento do espelho em Vendas nasce na MESMA transação.
+    const pending = fake.executed.find((query) => query.sql.includes('INSERT INTO public.pos_sale_sales_sync'));
+    expect(pending?.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, saleRow.id, 'cancelar']));
     expect(fake.values).toEqual(expect.arrayContaining([
       expect.objectContaining({ status: 'cancelada', cancelReason: 'Lançamento incorreto' }),
       expect.arrayContaining([

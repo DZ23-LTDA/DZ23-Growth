@@ -110,6 +110,23 @@ export const envSchema = z.object({
   // F1-J2: só fora de produção e só para URL de loopback (stub local do teste ponta a ponta). O https
   // continua obrigatório; a recusa de endereço não público vale para todo o resto.
   CNPJ_LOOKUP_ALLOW_LOOPBACK: booleanString.default(() => false),
+  // F2-D2: índices de reajuste (IPCA, IGP-M, INPC) do SGS do Banco Central. `bcb` é o padrão (API
+  // pública, sem credencial, só https); `simulador` é o simulador local no mesmo contrato (só URL de
+  // loopback e nunca em produção); `none` desliga (só o cache vale).
+  INDEX_RATES_PROVIDER: z.enum(['bcb', 'simulador', 'none']).default('bcb'),
+  BCB_SGS_BASE_URL: z.string().url().default('https://api.bcb.gov.br'),
+  // F2-B5: consulta de crédito. `none` é o padrão ("pronta, aguardando credencial": a API responde 503
+  // CREDIT_PROVIDER_NOT_CONFIGURED); `simulador` é o simulador local no mesmo contrato (só URL de
+  // loopback e nunca em produção); `serasa` é a API real (só https, com id e segredo de verdade).
+  CREDIT_PROVIDER: z.enum(['none', 'simulador', 'serasa']).default('none'),
+  SERASA_BASE_URL: z.string().url().default('https://api.serasaexperian.com.br'),
+  SERASA_CLIENT_ID: optionalNonEmptyString,
+  SERASA_CLIENT_SECRET: optionalNonEmptyString,
+  // Custo estimado de uma consulta, em centavos, mostrado antes da confirmação; vazio = "custo do contrato".
+  CREDIT_CHECK_COST_HINT_CENTS: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().int().min(0).max(100_000_000).optional(),
+  ),
   EVOLUTION_API_URL: optionalNonEmptyString,
   EVOLUTION_URL: z.string().url(),
   EVOLUTION_API_KEY: optionalNonEmptyString,
@@ -254,6 +271,40 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     if (!isLoopbackUrl(value.CNPJ_LOOKUP_BASE_URL)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['CNPJ_LOOKUP_ALLOW_LOOPBACK'], message: 'CNPJ_LOOKUP_ALLOW_LOOPBACK_REQUIRES_LOOPBACK_URL' });
     }
+  }
+  if (value.INDEX_RATES_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['INDEX_RATES_PROVIDER'], message: 'INDEX_RATES_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use INDEX_RATES_PROVIDER=bcb (ou none).' });
+    }
+    if (!isLoopbackUrl(value.BCB_SGS_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'INDEX_RATES_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  } else if (value.INDEX_RATES_PROVIDER === 'bcb') {
+    const bcbUrl = new URL(value.BCB_SGS_BASE_URL);
+    if (bcbUrl.protocol !== 'https:') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_MUST_USE_HTTPS: o SGS do Banco Central só é consultado por https.' });
+    }
+    // F2-FIX15: em produção, só o host oficial (sem porta e sem usuário/senha) — índice de reajuste
+    // vindo de outro servidor mudaria o valor cobrado nos contratos.
+    if (value.NODE_ENV === 'production'
+      && (bcbUrl.hostname !== 'api.bcb.gov.br' || bcbUrl.port !== '' || bcbUrl.username !== '' || bcbUrl.password !== '')) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_HOST_NOT_ALLOWED: em produção o SGS do Banco Central é só https://api.bcb.gov.br.' });
+    }
+  }
+  if (value.CREDIT_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['CREDIT_PROVIDER'], message: 'CREDIT_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use CREDIT_PROVIDER=serasa (com a credencial) ou none.' });
+    }
+    if (!isLoopbackUrl(value.SERASA_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['SERASA_BASE_URL'], message: 'CREDIT_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador da Serasa roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  } else if (value.CREDIT_PROVIDER === 'serasa') {
+    if (new URL(value.SERASA_BASE_URL).protocol !== 'https:') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['SERASA_BASE_URL'], message: 'SERASA_BASE_URL_MUST_USE_HTTPS: a Serasa só é consultada por https.' });
+    }
+    // F2-FIX6: credencial ausente (ou placeholder) NÃO derruba a subida. A API sobe e a consulta
+    // responde 503 CREDIT_PROVIDER_NOT_CONFIGURED ("pronta, aguardando credencial"); ver
+    // createCreditCheckProvider/hasSerasaCredential em credit/index.ts.
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

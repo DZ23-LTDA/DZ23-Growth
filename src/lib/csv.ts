@@ -17,12 +17,17 @@ export function parseCsv(value: string): Record<string, string>[] {
     .map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index]?.trim() ?? ""])));
 }
 
+/** Texto CSV (; e CRLF, sem BOM) com proteção contra fórmula de planilha em cada célula. */
+export function toCsvText(rows: Record<string, unknown>[]): string {
+  const headers = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
+  return [headers, ...rows.map((row) => headers.map((header) => scalar(row[header])))]
+    .map((row) => row.map((cell) => escapeCell(neutralizeFormula(cell))).join(";"))
+    .join("\r\n");
+}
+
 export function downloadCsv(filename: string, rows: Record<string, unknown>[]): void {
   if (!rows.length) throw new Error("CSV_EMPTY");
-  const headers = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
-  const body = [headers, ...rows.map((row) => headers.map((header) => scalar(row[header])))]
-    .map((row) => row.map(escapeCell).join(";"))
-    .join("\r\n");
+  const body = toCsvText(rows);
   const blob = new Blob(["\uFEFF", body], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -72,6 +77,13 @@ function scalar(value: unknown): string {
   if (Array.isArray(value)) return value.join("|");
   if (typeof value === "boolean") return value ? "sim" : "não";
   return value == null ? "" : String(value);
+}
+
+/** F2-FIX5: célula que começa com = + - @ tab ou CR vira texto no Excel (apóstrofo), salvo número puro. */
+function neutralizeFormula(value: string): string {
+  if (!/^[=+\-@\t\r]/.test(value)) return value;
+  if (/^-?\d+([.,]\d+)*$/.test(value)) return value;
+  return `'${value}`;
 }
 
 function escapeCell(value: string): string {

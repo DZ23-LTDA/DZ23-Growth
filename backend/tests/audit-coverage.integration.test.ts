@@ -128,9 +128,10 @@ describeWithDatabase('trilha de auditoria na mesma transação da mudança (F1-D
     return rows;
   }
 
+  // F2-I3: contacts saiu de workspace_records (410); o mesmo cadastro genérico com tarefas, mesmas asserções.
   it('cadastro: record.create grava junto; evento recusado pelo banco desfaz o cadastro', async () => {
     const { accessToken } = await signIn();
-    const created = await call(accessToken, 'POST', '/api/contacts', { name: 'Cliente Auditado D3', apiToken: 'segredo-d3' });
+    const created = await call(accessToken, 'POST', '/api/tasks', { name: 'Cliente Auditado D3', apiToken: 'segredo-d3' });
     expect(created.statusCode, created.body).toBe(200);
     const id = created.json().data.id as string;
     const rows = await events(companyA, 'record.create', id);
@@ -140,19 +141,19 @@ describeWithDatabase('trilha de auditoria na mesma transação da mudança (F1-D
 
     store.forge = true;
     try {
-      const refused = await call(accessToken, 'POST', '/api/contacts', { name: 'Cliente Que Nao Pode Ficar D3' });
+      const refused = await call(accessToken, 'POST', '/api/tasks', { name: 'Cliente Que Nao Pode Ficar D3' });
       expect(refused.statusCode).toBe(503);
       expect(refused.json()).toMatchObject({ code: 'AUDIT_WRITE_FAILED' });
-      const edit = await call(accessToken, 'PATCH', `/api/contacts/${id}`, { name: 'Nome Que Nao Pode Ficar' });
+      const edit = await call(accessToken, 'PATCH', `/api/tasks/${id}`, { name: 'Nome Que Nao Pode Ficar' });
       expect(edit.statusCode).toBe(503);
     } finally {
       store.forge = false;
     }
-    const { rows: contacts } = await fixtures.query<{ name: string }>(
-      "SELECT data->>'name' AS name FROM workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'contacts' AND deleted_at IS NULL ORDER BY name",
+    const { rows: tasks } = await fixtures.query<{ name: string }>(
+      "SELECT data->>'name' AS name FROM workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'tasks' AND deleted_at IS NULL ORDER BY name",
       [tenantA, companyA],
     );
-    expect(contacts.map((row) => row.name)).toEqual(['Cliente Auditado D3']);
+    expect(tasks.map((row) => row.name)).toEqual(['Cliente Auditado D3']);
   }, 60_000);
 
   it('configurações (repositório Drizzle): company.settings.update grava junto; evento recusado desfaz a gravação', async () => {

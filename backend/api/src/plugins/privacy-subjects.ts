@@ -1,0 +1,292 @@
+import { z } from 'zod';
+
+import { decideAccess } from '../access-control/access-policy.js';
+import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
+import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
+import { successResponse } from '../core/responses.js';
+import {
+  PrivacySubjectsService,
+  SUBJECT_REQUEST_CHANNELS,
+  SUBJECT_REQUEST_STATUSES,
+  SUBJECT_REQUEST_TYPES,
+  drizzlePrivacySubjectsStore,
+} from '../privacy/subject-requests/index.js';
+import { decidePartyView } from '../routes/parties/party-access.js';
+import { requireAuthentication, requirePermission } from '../security/index.js';
+import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
+import type { AuditSink } from '../audit-trail/index.js';
+import type { PrivacyContext, PrivacyParty, PrivacySubjectsStore, SubjectScope } from '../privacy/subject-requests/index.js';
+
+/**
+ * F2-H3: LGPD do titular (cliente, fornecedor ou transportadora).
+ *   POST /api/privacy/subject-requests                 { requesterName, channel, type, partyId?, details?, idempotencyKey? } → 201 (200 na repetição)
+ *   GET  /api/privacy/subject-requests?status=&type=&partyId=&dueWithinDays=&page=&pageSize=
+ *   POST /api/privacy/subject-requests/:id/complete    { response }
+ *   POST /api/privacy/subject-requests/:id/refuse      { reason }
+ *   GET  /api/parties/:id/personal-data                → JSON com os dados pessoais do titular
+ *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_RECEIVABLES com título em aberto
+ * Acesso (fragmento `f2-lgpd-titular`): `privacy_requests.create|view|approve`, decidido ANTES do corpo
+ * (anonimizar e exportar = approve); exportar, anonimizar e registrar com pessoa exigem ver a pessoa
+ * (view em customers/suppliers pelos papéis, "só os seus" pelo dono), reconferido na transação.
+ * Pedidos com `privacy_requests` "só os seus" listam só os que a pessoa registrou.
+ * Junção: `app.ts` chama `registerPrivacySubjectsRoutes(app)` depois do banco, do controle de acesso e
+ * da trilha (usa `app.auditTrail`); o app de teste passa `{ store: inMemoryPrivacySubjectsStore(...) }`.
+ */
+export type PrivacySubjectsPluginDependencies = {
+  /** Sem ele: Postgres (`app.database`, RLS por empresa). */
+  store?: PrivacySubjectsStore<unknown>;
+  /** Sem ela: a trilha da app. Sem nenhuma, toda escrita responde 503 (falha fechada). */
+  audit?: AuditSink;
+  /** Relógio (testes). */
+  now?: () => Date;
+};
+
+const companyQuerySchema = z.object({ companyId: z.string().trim().min(1).max(200).optional() }).strict();
+const idParamsSchema = z.object({ id: z.string().max(100) }).strict();
+const text = (max: number) => z.string().trim().min(1).max(max);
+
+const openBodySchema = z.object({
+  requesterName: text(200),
+  channel: z.enum(SUBJECT_REQUEST_CHANNELS),
+  type: z.enum(SUBJECT_REQUEST_TYPES),
+  partyId: z.string().trim().max(100).optional(),
+  details: text(5000).optional(),
+  idempotencyKey: z.string().trim().min(8).max(200).optional(),
+}).strict();
+
+const listQuerySchema = z.object({
+  companyId: z.string().trim().min(1).max(200).optional(),
+  status: z.enum(SUBJECT_REQUEST_STATUSES).optional(),
+  type: z.enum(SUBJECT_REQUEST_TYPES).optional(),
+  partyId: z.string().trim().max(100).optional(),
+  dueWithinDays: z.coerce.number().int().min(0).max(30).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+}).strict();
+
+const completeBodySchema = z.object({ response: text(10_000) }).strict();
+const refuseBodySchema = z.object({ reason: text(10_000) }).strict();
+const anonymizeBodySchema = z.object({ requestId: z.string().trim().min(1).max(100), confirm: z.boolean().optional() }).strict();
+
+function queryObject(request: FastifyRequest): Record<string, unknown> {
+  return typeof request.query === 'object' && request.query !== null ? request.query as Record<string, unknown> : {};
+}
+
+/** Empresa ATIVA da sessão (`?companyId` de outra: 403) + RBAC grosso. */
+function sessionScope(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): SubjectScope {
+  requireAuthentication(request);
+  const requested = queryObject(request).companyId;
+  const companyId = typeof requested === 'string' && requested.trim() !== '' ? requested.trim() : undefined;
+  const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
+  requirePermission(request, permission, { ...scope, scope: 'company' });
+  return scope;
+}
+
+/** `preValidation`: sessão, empresa, RBAC e `privacy_requests.<ação>` antes de qualquer leitura do corpo. */
+function privacyAccessFirst(action: Extract<AccessAction, 'view' | 'create' | 'approve'>, permission: 'workspace:data:read' | 'workspace:data:write') {
+  return async (request: FastifyRequest): Promise<void> => {
+    sessionScope(request, permission);
+    await requireAccess(request, { resource: 'privacy_requests', action });
+  };
+}
+
+async function effectiveAccess(request: FastifyRequest): Promise<EffectiveAccess> {
+  const service = request.server.access;
+  if (!service) throw new Error('ACCESS_SERVICE_NOT_REGISTERED');
+  return service.forRequest(request);
+}
+
+/** Quem pede vê a pessoa (pelos papéis e pelo dono); senão 403. */
+function enforcePartyView(actorId: string, access: EffectiveAccess, party: PrivacyParty): void {
+  const view = decidePartyView(actorId, access, { roles: party.roles, ownerId: party.ownerId });
+  if (!view.allowed) throw new AccessDeniedError(view.code, accessDeniedMessage(view.code, view.target));
+}
+
+function errorEnvelope(status: number, codes: readonly string[], description: string) {
+  return {
+    description: `${description} (HTTP ${status}).`,
+    type: 'object',
+    additionalProperties: true,
+    properties: {
+      success: { type: 'boolean', enum: [false] },
+      data: { nullable: true },
+      error: {
+        type: 'object',
+        required: ['code', 'message'],
+        additionalProperties: true,
+        properties: {
+          code: { type: 'string', enum: [...codes] },
+          message: { type: 'string' },
+          details: { type: 'object', additionalProperties: true },
+        },
+      },
+      requestId: { type: 'string' },
+      timestamp: { type: 'string', format: 'date-time' },
+    },
+  } as const;
+}
+
+const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRIVACY_CONFIRMATION_REQUIRED'], 'Pedido inválido, ou anonimização sem confirm: true');
+const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa');
+const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND'], 'Pessoa ou pedido não encontrado (ou de outra empresa)');
+const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, chave reusada, título em aberto ou cadastro já anonimizado');
+const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH'], 'O pedido não é de anonimização/eliminação ou é de outra pessoa');
+const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi gravado');
+
+const security = [{ bearerAuth: [] }];
+// Sem `format: uuid`: id fora do formato responde 404 (como o inexistente), não 400 antes do perfil.
+const params = (what: string) => ({ type: 'object', properties: { id: { type: 'string', description: `UUID ${what}` } } } as const);
+
+export const openSubjectRequestRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Registra um pedido do titular (LGPD art. 18) — protocolo LGPD-AAAA-000123 e prazo de 15 dias',
+  description: 'Corpo: { requesterName, channel, type, partyId?, details?, idempotencyKey? }. A mesma idempotencyKey devolve o mesmo pedido (200). Exige privacy_requests.create; com partyId, ver a pessoa.',
+  body: {
+    type: 'object',
+    properties: {
+      requesterName: { type: 'string', description: 'Quem pediu (1 a 200).' },
+      channel: { type: 'string', enum: [...SUBJECT_REQUEST_CHANNELS] },
+      type: { type: 'string', enum: [...SUBJECT_REQUEST_TYPES] },
+      partyId: { type: 'string', description: 'UUID da pessoa (opcional: pode ser ligado na anonimização).' },
+      details: { type: 'string', description: 'Detalhes do pedido (até 5000).' },
+      idempotencyKey: { type: 'string', description: '8 a 200 caracteres.' },
+    },
+  },
+  response: { 200: ok('Pedido já registrado com esta chave'), 201: ok('Pedido registrado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
+} as const;
+
+export const listSubjectRequestsRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Fila de pedidos do titular, com dias até o prazo e destaque dos que vencem em até 3 dias',
+  description: 'Filtros: status, type, partyId, dueWithinDays (0 a 30; só em aberto com prazo até agora + N dias, inclui vencidos), page, pageSize. Exige privacy_requests.view.',
+  response: { 200: ok('{ items, total, page, pageSize } — cada item com daysToDue e dueSoon'), 400: E400, 401: E401, 403: E403 },
+} as const;
+
+export const completeSubjectRequestRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Conclui o pedido do titular com a resposta',
+  params: params('do pedido'),
+  body: { type: 'object', properties: { response: { type: 'string', description: 'Resposta dada ao titular (1 a 10000).' } } },
+  response: { 200: ok('Pedido concluído'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
+} as const;
+
+export const refuseSubjectRequestRouteSchema = {
+  tags: ['privacy'], security,
+  summary: 'Recusa o pedido do titular com o motivo',
+  params: params('do pedido'),
+  body: { type: 'object', properties: { reason: { type: 'string', description: 'Motivo da recusa (1 a 10000).' } } },
+  response: { 200: ok('Pedido recusado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 503: E503 },
+} as const;
+
+export const partyPersonalDataRouteSchema = {
+  tags: ['privacy', 'parties'], security,
+  summary: 'Exporta os dados pessoais do titular (JSON, LGPD art. 18, II e V)',
+  description: 'Cadastro, endereços, contatos, resumo de vendas e títulos, contratos, oportunidades, consultas de crédito (resumo), linhas de importação, pedidos e a contagem da trilha. Exige privacy_requests.approve e ver a pessoa.',
+  params: params('da pessoa'),
+  response: { 200: ok('Dados pessoais do titular'), 401: E401, 403: E403, 404: E404, 503: E503 },
+} as const;
+
+export const anonymizePartyRouteSchema = {
+  tags: ['privacy', 'parties'], security,
+  summary: 'Anonimiza o titular pelo pedido (irreversível), guardando o mínimo que a lei exige',
+  description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES. '
+    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Exige privacy_requests.approve e ver a pessoa.',
+  params: params('da pessoa'),
+  body: { type: 'object', properties: { requestId: { type: 'string' }, confirm: { type: 'boolean', description: 'Precisa ser true: não dá para desfazer.' } } },
+  response: { 200: ok('{ party, request, erased, retained, retention, cleared }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
+} as const;
+
+export async function registerPrivacySubjectsRoutes(app: FastifyInstance, dependencies: PrivacySubjectsPluginDependencies = {}): Promise<void> {
+  const service = new PrivacySubjectsService(dependencies.store ?? drizzlePrivacySubjectsStore(app.database), dependencies.now);
+  const sink = (): AuditSink | undefined => dependencies.audit ?? auditSinkOf(app);
+
+  async function contextFor(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): Promise<PrivacyContext> {
+    const scope = sessionScope(request, permission);
+    const actorId = requireAuthentication(request).id;
+    const access = await effectiveAccess(request);
+    return {
+      scope,
+      actorId,
+      authorizeParty: (party) => enforcePartyView(actorId, access, party),
+      audit: async (event, transaction) => {
+        const target = sink();
+        if (!target) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+        await recordAuditMaybeInForeignTransaction(target, request, event, transaction);
+      },
+    };
+  }
+
+  app.post('/api/privacy/subject-requests', { schema: openSubjectRequestRouteSchema, preValidation: privacyAccessFirst('create', 'workspace:data:write') },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      const command = openBodySchema.parse(request.body);
+      const result = await service.open(context, {
+        requesterName: command.requesterName,
+        channel: command.channel,
+        type: command.type,
+        ...(command.partyId ? { partyId: command.partyId } : {}),
+        ...(command.details ? { details: command.details } : {}),
+        ...(command.idempotencyKey ? { idempotencyKey: command.idempotencyKey } : {}),
+      });
+      return reply.status(result.replayed ? 200 : 201).send(successResponse(result.request, request.id));
+    });
+
+  app.get('/api/privacy/subject-requests', { schema: listSubjectRequestsRouteSchema, preValidation: privacyAccessFirst('view', 'workspace:data:read') },
+    async (request: FastifyRequest) => {
+      const scope = sessionScope(request, 'workspace:data:read');
+      const actorId = requireAuthentication(request).id;
+      const { companyId: _companyId, ...query } = listQuerySchema.parse(queryObject(request));
+      const access = await effectiveAccess(request);
+      // "Só os seus": a concessão não vale para pedido de outra pessoa → lista só os que ela registrou.
+      const ownOnly = !decideAccess(actorId, access, { resource: 'privacy_requests', action: 'view', record: { ownerId: `${actorId}:outra-pessoa` } }).allowed;
+      const result = await service.list(scope, {
+        ...(ownOnly ? { createdBy: actorId } : {}),
+        page: query.page,
+        pageSize: query.pageSize,
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.type ? { type: query.type } : {}),
+        ...(query.partyId ? { partyId: query.partyId } : {}),
+        ...(query.dueWithinDays !== undefined ? { dueWithinDays: query.dueWithinDays } : {}),
+      });
+      return successResponse(result, request.id);
+    });
+
+  for (const [suffix, status, schema, bodySchema] of [
+    ['complete', 'concluido', completeSubjectRequestRouteSchema, completeBodySchema],
+    ['refuse', 'recusado', refuseSubjectRequestRouteSchema, refuseBodySchema],
+  ] as const) {
+    app.post(`/api/privacy/subject-requests/:id/${suffix}`, { schema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+      async (request: FastifyRequest) => {
+        companyQuerySchema.parse(queryObject(request));
+        const context = await contextFor(request, 'workspace:data:write');
+        const { id } = idParamsSchema.parse(request.params);
+        const body = bodySchema.parse(request.body) as { response?: string; reason?: string };
+        const closed = await service.close(context, id, status, (body.response ?? body.reason)!);
+        return successResponse(closed, request.id);
+      });
+  }
+
+  app.get('/api/parties/:id/personal-data', { schema: partyPersonalDataRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:read') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:read');
+      const { id } = idParamsSchema.parse(request.params);
+      return successResponse(await service.exportPersonalData(context, id), request.id);
+    });
+
+  app.post('/api/parties/:id/anonymize', { schema: anonymizePartyRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:write') },
+    async (request: FastifyRequest) => {
+      companyQuerySchema.parse(queryObject(request));
+      const context = await contextFor(request, 'workspace:data:write');
+      const { id } = idParamsSchema.parse(request.params);
+      const body = anonymizeBodySchema.parse(request.body);
+      const result = await service.anonymize(context, id, { requestId: body.requestId, ...(body.confirm !== undefined ? { confirm: body.confirm } : {}) });
+      return successResponse(result, request.id);
+    });
+}

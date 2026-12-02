@@ -21,7 +21,7 @@ export function ForgotPasswordPage() {
             await AuthApiClient.requestPasswordReset({ email });
             toast.success("Se o e-mail existir, enviaremos instrucoes.");
           } catch {
-            toast.error("Nao foi possivel solicitar a redefinicao agora.");
+            toast.error("Não foi possível solicitar a redefinicao agora.");
           } finally {
             setSubmitting(false);
           }

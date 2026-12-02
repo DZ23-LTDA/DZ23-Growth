@@ -46,19 +46,53 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     }
   });
 
-  it("todo tipo disponível na F1 abre um formulário existente: tela do registro com ?novo=1", () => {
+  it("todo tipo disponível na F2 abre um formulário existente: tela do registro com ?novo=1", () => {
     const visible = new Map(menuEntries().map((entry) => [entry.id, entry]));
     const available = NEW_RECORD_TYPES.filter((type) => isAvailable(type.availableFrom));
     expect(available.map((type) => type.id)).toEqual([
-      "cliente", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa", "compra", "contrato",
+      "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa",
+      "compra", "contrato", "venda", "orcamento",
     ]);
+    // Venda, orçamento e contrato abrem o formulário único de vendas (teste próprio abaixo).
+    const salesForm = new Set(["venda", "orcamento", "contrato"]);
     for (const type of available) {
       const entry = visible.get(type.moduleId);
       expect(entry, type.id).toBeDefined();
+      if (salesForm.has(type.id)) continue;
       const href = newRecordHref(type.id);
       expect(href.startsWith(`${entry!.path}?`), href).toBe(true);
       expect(new URL(href, "http://x").searchParams.get("novo")).toBe("1");
     }
+  });
+
+  it("F2-J1: N F abre o cadastro de fornecedor e N L a oportunidade no Funil", () => {
+    const fornecedor = NEW_RECORD_TYPES.find((type) => type.id === "fornecedor")!;
+    expect(fornecedor).toMatchObject({ moduleId: "fornecedores", access: { resource: "suppliers", action: "create" } });
+    expect(newRecordHref("fornecedor")).toBe("/dashboard/fornecedores?novo=1");
+    const oportunidade = NEW_RECORD_TYPES.find((type) => type.id === "oportunidade")!;
+    expect(oportunidade).toMatchObject({ moduleId: "funil", access: { resource: "sales", action: "create" } });
+    expect(newRecordHref("oportunidade")).toBe("/dashboard/funil?novo=1");
+  });
+
+  it("F2-J1: N K abre o formulário único no modo contrato (Contratos saiu do menu)", () => {
+    const contrato = NEW_RECORD_TYPES.find((type) => type.id === "contrato")!;
+    expect(contrato).toMatchObject({ moduleId: "vendas", access: { resource: "contracts", action: "create" } });
+    expect(newRecordHref("contrato")).toBe("/dashboard/vendas/novo?novo=contrato");
+    expect(newRecordHref("contrato", "/dashboard/vendas")).toBe("/dashboard/vendas/novo?novo=contrato");
+  });
+
+  it("F2-J1: o menu Novo lista Novo fornecedor, Nova venda e Novo orçamento (N F, N V, N O) para quem pode criar", () => {
+    const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true);
+    const byId = new Map(listed.map((type) => [type.id, type]));
+    expect(byId.get("fornecedor")).toMatchObject({ label: "Novo fornecedor", keys: ["n", "f"] });
+    expect(byId.get("venda")).toMatchObject({ label: "Nova venda", keys: ["n", "v"] });
+    expect(byId.get("orcamento")).toMatchObject({ label: "Novo orçamento", keys: ["n", "o"] });
+
+    const semCriar = availableNewRecordTypes(
+      BRANCH_PROFILES.comercio.newRecordOrder,
+      (resource) => resource !== "suppliers" && resource !== "sales",
+    ).map((type) => type.id);
+    for (const id of ["fornecedor", "venda", "orcamento", "oportunidade"]) expect(semCriar).not.toContain(id);
   });
 
   it("variantes do mesmo formulário: serviço, receita e despesa dizem qual abrir", () => {
@@ -68,15 +102,21 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     expect(newRecordHref("despesa")).toBe("/dashboard/financeiro?novo=1&tipo=pagar");
   });
 
-  it("venda, orçamento, transferência, nota e fornecedor ainda não aparecem (sem formulário nesta fase)", () => {
-    for (const id of ["venda", "orcamento", "transferencia", "nota", "fornecedor"] as const) {
+  it("F2-G5: N V e N O abrem o formulário único de vendas já no tipo certo (de qualquer lugar)", () => {
+    expect(newRecordHref("venda")).toBe("/dashboard/vendas/novo?novo=venda");
+    expect(newRecordHref("orcamento")).toBe("/dashboard/vendas/novo?novo=orcamento");
+    // A paleta passa o caminho do módulo; mesmo assim o destino é o formulário.
+    expect(newRecordHref("venda", "/dashboard/vendas")).toBe("/dashboard/vendas/novo?novo=venda");
+  });
+
+  it("transferência e nota ainda não aparecem (sem formulário nesta fase)", () => {
+    for (const id of ["transferencia", "nota"] as const) {
       const type = NEW_RECORD_TYPES.find((item) => item.id === id)!;
       expect(isAvailable(type.availableFrom), id).toBe(false);
     }
     const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true).map((type) => type.id);
-    expect(listed).not.toContain("venda");
+    expect(listed).not.toContain("transferencia");
     expect(listed).not.toContain("nota");
-    expect(listed).not.toContain("fornecedor");
   });
 
   it("todo tipo pede a ação create de um recurso que existe", () => {

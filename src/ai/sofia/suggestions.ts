@@ -5,7 +5,6 @@
  */
 import type { InboxThread } from "@/stores/inboxStore";
 import type { Client, Task } from "@/types/sofia";
-import type { PipelineDeal } from "@/types/domain";
 import type { Invoice, KnowledgeArticle } from "@/types/entities";
 
 export type RiskLevel = "baixo" | "médio" | "alto";
@@ -25,10 +24,21 @@ export interface SofiaSuggestions {
   commercialRisk: { level: RiskLevel; reason: string };
 }
 
+/**
+ * F2-I4: oportunidade do funil novo (`/api/crm`, C7). A probabilidade é a da etapa, em pontos-base
+ * (5000 = 50%); `updatedAt` é a última mudança da oportunidade.
+ */
+export interface SuggestionDeal {
+  title: string;
+  notes?: string;
+  updatedAt?: string;
+  probabilityBp: number;
+}
+
 export interface SuggestionContext {
   thread?: InboxThread;
   client?: Client;
-  deal?: PipelineDeal;
+  deal?: SuggestionDeal;
   tasks: Task[];
   invoices: Invoice[];
   articles: KnowledgeArticle[];
@@ -69,7 +79,7 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
     .find((m) => m.author === "customer")?.body ?? "";
 
   const kbArticle = matchArticle(
-    `${lastCustomerMsg} ${deal?.company ?? ""} ${deal?.notes ?? ""}`,
+    `${lastCustomerMsg} ${deal?.title ?? ""} ${deal?.notes ?? ""}`,
     articles,
   );
 
@@ -90,10 +100,10 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
   if (overdue.length > 0) {
     risk = { level: "alto", reason: `${overdue.length} fatura(s) vencida(s) para este cliente.` };
   } else if (deal) {
-    const lastEv = deal.events?.[0]?.at ?? deal.lastInteraction;
-    const stale = lastEv ? Date.now() - new Date(lastEv).getTime() > 7 * D : false;
+    const probability = Math.round(deal.probabilityBp / 100);
+    const stale = deal.updatedAt ? Date.now() - new Date(deal.updatedAt).getTime() > 7 * D : false;
     if (stale) risk = { level: "médio", reason: "Oportunidade sem movimento há mais de 7 dias." };
-    else if (deal.probability < 30) risk = { level: "médio", reason: `Probabilidade baixa (${deal.probability}%).` };
+    else if (probability < 30) risk = { level: "médio", reason: `Probabilidade baixa (${probability}%).` };
   } else if (thread && thread.status !== "Resolvida" && new Date(thread.slaDueAt).getTime() < Date.now()) {
     risk = { level: "alto", reason: "SLA da conversa está atrasado." };
   }
@@ -101,7 +111,7 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
   // Próxima ação
   let nextAction = "Responder ao cliente com material da KB.";
   if (risk.level === "alto") nextAction = "Priorizar contato imediato — há risco comercial alto.";
-  else if (deal && deal.probability >= 60) nextAction = "Enviar proposta comercial para fechar oportunidade.";
+  else if (deal && deal.probabilityBp >= 6000) nextAction = "Enviar proposta comercial para fechar oportunidade.";
   else if (!client) nextAction = "Vincular contato para enriquecer o contexto.";
   else if (!deal) nextAction = "Registrar oportunidade no funil.";
 

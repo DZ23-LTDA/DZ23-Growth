@@ -72,7 +72,51 @@ import type { WorkspaceModuleAccess } from '../../api/src/workspace-records/inde
 import type { InMemoryUserRepositoryData } from '../../api/src/users/index.js';
 import type { BillingService } from '../../api/src/billing/index.js';
 
+import { inMemoryPartiesStore, pricingPartyDefaults, InMemoryPartiesRepository } from '../../api/src/parties/index.js';
+import { inMemoryPricingApiBackend } from '../../api/src/pricing/index.js';
+import type { PricingPluginDependencies } from '../../api/src/plugins/pricing.js';
+import { inMemoryCommissionStore } from '../../api/src/commissions/index.js';
+import { InMemoryPricingRepository } from '../../api/src/pricing/index.js';
+import type { CommissionsPluginDependencies } from '../../api/src/plugins/commissions.js';
+import { InMemoryCatalogRepository } from '../../api/src/catalog/index.js';
+import { inMemorySalesStore } from '../../api/src/sales/sales.service.js';
+import type { SalesPluginDependencies } from '../../api/src/plugins/sales.js';
+import { inMemoryContractsStore } from '../../api/src/recurring-contracts/contracts.service.js';
+import type { RecurringContractsPluginDependencies } from '../../api/src/plugins/recurring-contracts.js';
+import { inMemoryImportBackend } from '../../api/src/imports/import.backend.js';
+import type { ImportsPluginDependencies } from '../../api/src/plugins/imports.js';
+import { RecordingCommissionsPort, RecordingReceivablesPort } from './sales-test-ports.js';
+import type { PartiesPluginDependencies } from '../../api/src/plugins/parties.js';
+import { creditChecksForTestApp } from './credit-checks.js';
+import type { CreditChecksPluginDependencies } from '../../api/src/plugins/credit-checks.js';
+import { inMemoryCrmStore } from '../../api/src/crm/index.js';
+import type { CrmPluginDependencies } from '../../api/src/plugins/crm.js';
+import { inMemoryPrivacySubjectsStore } from '../../api/src/privacy/subject-requests/index.js';
+import type { PrivacySubjectsPluginDependencies } from '../../api/src/plugins/privacy-subjects.js';
+import { InMemoryQuoteShareLinks, SimulatedQuoteEmailSender } from '../../api/src/sales/quote-share.service.js';
+import type { SalesQuoteSharePluginDependencies } from '../../api/src/plugins/sales-quote-share.js';
+
 export type BuildTestAppOptions = {
+  /** F2-B3: dependências da API de pessoas (padrão: em memória). */
+  parties?: PartiesPluginDependencies;
+  /** F2-B5: dependências da consulta de crédito (padrão: em memória sobre as pessoas do app de teste, sem provedor). */
+  creditChecks?: CreditChecksPluginDependencies;
+  /** F2-C3: dependências da API de preços (padrão: em memória, ligada às pessoas em memória). */
+  pricing?: PricingPluginDependencies;
+  /** F2-C6: dependências da API de comissões (padrão: em memória). */
+  commissions?: CommissionsPluginDependencies;
+  /** F2-C4: dependências da API de vendas (padrão: em memória, com portas que só registram). */
+  sales?: Partial<SalesPluginDependencies>;
+  /** F2-D3: dependências da API de contratos recorrentes (padrão: em memória, sem índice no cache). */
+  recurringContracts?: RecurringContractsPluginDependencies;
+  /** F2-E1: dependências da importação por planilha (padrão: em memória, sobre as pessoas do app de teste). */
+  imports?: ImportsPluginDependencies;
+  /** F2-C7: dependências do funil (padrão: em memória, com as mesmas vendas em memória). */
+  crm?: Partial<CrmPluginDependencies>;
+  /** F2-H3: dependências da LGPD do titular (padrão: em memória, sobre as pessoas do app de teste). */
+  privacySubjects?: PrivacySubjectsPluginDependencies;
+  /** F2-C9: dependências do orçamento por link (padrão: em memória, simulador de e-mail). */
+  quoteShare?: SalesQuoteSharePluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -212,6 +256,15 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   const operationalOnboardingWriter = options.operationalOnboardingWriter ?? new InMemoryOperationalOnboardingWriter();
   const operationalOnboarding = new OperationalOnboardingService(operationalOnboardingWriter);
   const auditTrail = options.auditTrailRepository ?? new InMemoryAuditTrailStore();
+  const partiesRepository = new InMemoryPartiesRepository();
+  const pricingBackend = inMemoryPricingApiBackend({ parties: partiesRepository });
+  const partiesDependencies = options.parties ?? { store: inMemoryPartiesStore(partiesRepository, pricingPartyDefaults(pricingBackend.memory.pricing)) };
+  const salesDependencies = options.sales ?? {
+    receivables: new RecordingReceivablesPort(),
+    commissions: new RecordingCommissionsPort(),
+    store: inMemorySalesStore(),
+    lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
+  };
   const app = await buildApp(
     config,
     database,
@@ -244,6 +297,20 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.moduleAccess ?? new InMemoryWorkspaceModuleAccessService(new Set(['trace', 'fiscal'])),
     undefined,
     auditTrail,
+    partiesDependencies,
+    options.creditChecks ?? creditChecksForTestApp(partiesDependencies),
+    options.pricing ?? { backend: pricingBackend },
+    options.commissions ?? { store: inMemoryCommissionStore({ pricing: new InMemoryPricingRepository() }), receivables: { statusForSale: async () => [] } },
+    salesDependencies,
+    options.recurringContracts ?? {
+      store: inMemoryContractsStore(),
+      lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
+      indexProjection: { latestAccumulated12m: async () => null },
+    },
+    options.imports ?? { backend: inMemoryImportBackend({ parties: partiesRepository, catalog: new InMemoryCatalogRepository() }) },
+    options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
+    options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
+    options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
   );
 
   return {

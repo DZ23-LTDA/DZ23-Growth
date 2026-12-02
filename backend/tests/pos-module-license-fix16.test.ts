@@ -119,10 +119,8 @@ const posRoutes: Route[] = [
   { method: 'PATCH', url: `/api/pos/advanced/quotes/${id}`, payload: { status: 'cancelado' } },
   { method: 'DELETE', url: `/api/pos/advanced/quotes/${id}` },
   { method: 'POST', url: '/api/pos/advanced/returns', payload: { saleId: id, operator: 'Caixa', refundMethod: 'dinheiro', reason: 'defeito', idempotencyKey: 'devolucao-0001' } },
-  { method: 'POST', url: '/api/pos/advanced/commission-rules', payload: { vendor: 'Ana', percent: 5, scope: 'geral' } },
-  { method: 'DELETE', url: `/api/pos/advanced/commission-rules/${id}` },
+  // F2-I3: regra e pagamento de comissão antigos saíram (410 antes do módulo, legacy-resources-moved.test.ts).
   { method: 'POST', url: '/api/pos/advanced/commissions', payload: { saleId: id, idempotencyKey: 'comissao-0001' } },
-  { method: 'POST', url: `/api/pos/advanced/commissions/${id}/pay` },
   { method: 'POST', url: '/api/pos/advanced/operators', payload: { name: 'Ana', pin: '1234', role: 'operador' } },
   { method: 'POST', url: '/api/pos/advanced/operators/verify', payload: { pin: '1234' } },
   { method: 'DELETE', url: `/api/pos/advanced/operators/${id}` },

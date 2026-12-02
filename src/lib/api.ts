@@ -24,7 +24,7 @@ import {
   getAccessToken,
   getTenantId,
   notifyUnauthorized,
-  tryRefreshAccessToken,
+  tryRefreshAccessTokenOutcome,
 } from "@/lib/http/authBridge";
 import {
   ApiError,
@@ -98,6 +98,17 @@ function buildUrl(path: string, query?: RequestOptions["query"]): string {
   return url.toString();
 }
 
+/** F2-FIX5: o token de acesso só acompanha pedidos para a origem da própria API. */
+export function isApiOrigin(url: string): boolean {
+  const fallback = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+  try {
+    const apiOrigin = new URL(runtime.API_URL || fallback, fallback).origin;
+    return new URL(url, fallback).origin === apiOrigin;
+  } catch {
+    return false;
+  }
+}
+
 function makeRequestId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -110,10 +121,13 @@ async function buildHeaders(
   hasBody: boolean,
   opts: RequestOptions,
   requestId: string,
+  url: string,
 ): Promise<Headers> {
   const headers = new Headers(opts.headers as HeadersInit | undefined);
 
-  if (hasBody && !headers.has("Content-Type")) {
+  // F2-G7: com FormData o navegador monta "multipart/form-data; boundary=..." sozinho.
+  const isFormData = typeof FormData !== "undefined" && opts.body instanceof FormData;
+  if (hasBody && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (!headers.has("Accept")) headers.set("Accept", "application/json");
@@ -129,7 +143,7 @@ async function buildHeaders(
     headers.set("Idempotency-Key", opts.idempotencyKey);
   }
 
-  if (!opts.skipAuth && !headers.has("Authorization")) {
+  if (!opts.skipAuth && !headers.has("Authorization") && isApiOrigin(url)) {
     const token = await getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
@@ -190,6 +204,12 @@ interface ServerErrorShape {
   requestId?: string;
 }
 
+/** F2-FIX14: segundos do `Retry-After` de um 429 (quem tenta de novo espera isso, com teto). */
+function retryAfterDetail(res: Response): { retryAfterSeconds?: number } {
+  const value = Number(res.headers.get("Retry-After"));
+  return Number.isFinite(value) && value > 0 ? { retryAfterSeconds: value } : {};
+}
+
 function normalizeServerError(
   res: Response,
   body: unknown,
@@ -228,6 +248,7 @@ function normalizeServerError(
       ...(raw.details ?? {}),
       ...(envelopeError?.details ?? {}),
       ...(serverCode ? { serverCode } : {}),
+      ...(status === 429 ? retryAfterDetail(res) : {}),
     },
   };
 }
@@ -285,7 +306,7 @@ async function performOnce(
 
   try {
     const hasBody = opts.body !== undefined && opts.body !== null;
-    const headers = await buildHeaders(method, hasBody, opts, requestId);
+    const headers = await buildHeaders(method, hasBody, opts, requestId, url);
     const body = hasBody
       ? typeof opts.body === "string" || opts.body instanceof FormData
         ? (opts.body as BodyInit)
@@ -384,8 +405,21 @@ export async function apiRequest<T = unknown>(
     // ---- 401: try refresh exactly once, then bail. -----------------------
     if (res.status === 401 && !refreshedOnce && !options.skipAuth) {
       refreshedOnce = true;
-      const newToken = await tryRefreshAccessToken();
-      if (newToken) continue; // retry with fresh token
+      const refresh = await tryRefreshAccessTokenOutcome();
+      if (refresh.token) continue; // retry with fresh token
+      // F2-FIX14: renovação negada por limite (429) não é sessão vencida — nada de logout: a tela
+      // recebe "rate_limited" e a pessoa tenta de novo em instantes, ainda logada.
+      if (refresh.error instanceof ApiError && refresh.error.code === "rate_limited") {
+        const limited = new ApiError({
+          code: "rate_limited",
+          message: "Muitas renovações de sessão ao mesmo tempo. Aguarde alguns segundos e tente de novo.",
+          httpStatus: 429,
+          requestId,
+          details: { ...(refresh.error.details ?? {}), during: "auth_refresh" },
+        });
+        handleGlobalError(limited, options, method);
+        throw limited;
+      }
       // fall through to normal error handling
     }
 

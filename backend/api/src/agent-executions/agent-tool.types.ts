@@ -131,6 +131,13 @@ export type AgentToolOperationListQuery = {
   requestedBy?: string;
   after?: AgentToolOperationCursor;
   limit: number;
+  /**
+   * F2-H2: relógio do serviço. Com ele, o estado considera o prazo de aprovação ainda não gravado:
+   * `expired` inclui as pendentes com `expiresAt <= now` (a lista as normaliza e grava) e
+   * `pending_approval` deixa essas de fora (não gastam a página nem o cursor). Sem ele, só o
+   * estado gravado.
+   */
+  now?: Date;
 };
 
 export interface AgentToolRepository {

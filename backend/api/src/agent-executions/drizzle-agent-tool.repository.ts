@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gte, isNull, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
 
 import { agentToolAuditEvents, agentToolGrants, agentToolKillSwitches, agentToolLimits, agentToolOperations } from './agent-execution.schema.js';
 
@@ -24,7 +24,7 @@ export class DrizzleAgentToolRepository implements AgentToolRepository {
   // _queue): estado e "só as que pedi" no WHERE, cursor (criação, id) exclusivo, LIMIT.
   async listOperations(scope: AgentToolScope, query: AgentToolOperationListQuery) {
     const conditions = [eq(agentToolOperations.tenantId, scope.tenantId), eq(agentToolOperations.companyId, scope.companyId)];
-    if (query.status) conditions.push(eq(agentToolOperations.status, query.status));
+    if (query.status) conditions.push(statusCondition(query.status, query.now));
     if (query.requestedBy) conditions.push(eq(agentToolOperations.requestedBy, query.requestedBy));
     if (query.after) conditions.push(or(lt(agentToolOperations.createdAt, query.after.createdAt), and(eq(agentToolOperations.createdAt, query.after.createdAt), lt(agentToolOperations.id, query.after.id)))!);
     const rows = await this.database.withTenantScope(scope, (tx) => tx.select().from(agentToolOperations).where(and(...conditions)).orderBy(desc(agentToolOperations.createdAt), desc(agentToolOperations.id)).limit(query.limit));
@@ -38,5 +38,19 @@ function grantToRow(value: AgentToolGrant) { return { ...value, revokedBy: value
 function grantFromRow(row: typeof agentToolGrants.$inferSelect): AgentToolGrant { return { id: row.id, tenantId: row.tenantId, companyId: row.companyId, agentId: row.agentId, toolName: row.toolName, enabled: row.enabled, grantedBy: row.grantedBy, grantedAt: row.grantedAt, ...(row.revokedBy ? { revokedBy: row.revokedBy } : {}), ...(row.revokedAt ? { revokedAt: row.revokedAt } : {}) }; }
 function limitsFromRow(row: typeof agentToolLimits.$inferSelect): AgentToolLimits { return { tenantId: row.tenantId, companyId: row.companyId, ...(row.agentId ? { agentId: row.agentId } : {}), executionsPerHour: row.executionsPerHour, costUnitsPerHour: row.costUnitsPerHour, concurrentTools: row.concurrentTools }; }
 function operationToRow(value: AgentToolOperation) { return { ...value, payloadEnvelope: value.payloadEnvelope as never, outputEnvelope: value.outputEnvelope as never, outputHash: value.outputHash ?? null, approvedBy: value.approvedBy ?? null, approvedAt: value.approvedAt ?? null, expiresAt: value.expiresAt ?? null, errorCode: value.errorCode ?? null, startedAt: value.startedAt ?? null, completedAt: value.completedAt ?? null }; }
+/**
+ * F2-H2: filtro de estado com o prazo de aprovação ainda não gravado. Com o relógio do serviço,
+ * "expiradas" inclui as pendentes vencidas e "aguardando aprovação" as exclui (o mesmo critério da
+ * normalização: vencida quando `expires_at <= now`; pendente sem prazo segue pendente).
+ */
+function statusCondition(status: AgentToolOperationStatus, now: Date | undefined) {
+  const stored = eq(agentToolOperations.status, status);
+  if (!now) return stored;
+  const pending = eq(agentToolOperations.status, 'pending_approval');
+  if (status === 'expired') return or(stored, and(pending, isNotNull(agentToolOperations.expiresAt), lte(agentToolOperations.expiresAt, now)))!;
+  if (status === 'pending_approval') return and(pending, or(isNull(agentToolOperations.expiresAt), gt(agentToolOperations.expiresAt, now)))!;
+  return stored;
+}
+
 function operationFromRow(row: typeof agentToolOperations.$inferSelect): AgentToolOperation { return { id: row.id, tenantId: row.tenantId, companyId: row.companyId, agentId: row.agentId, toolName: row.toolName, requestedBy: row.requestedBy, requestId: row.requestId, idempotencyKey: row.idempotencyKey, approvalClass: row.approvalClass as AgentToolOperation['approvalClass'], status: row.status as AgentToolOperationStatus, explanation: row.explanation, payloadHash: row.payloadHash, payloadEnvelope: row.payloadEnvelope, costUnits: row.costUnits, createdAt: row.createdAt, ...(row.outputHash ? { outputHash: row.outputHash } : {}), ...(row.outputEnvelope ? { outputEnvelope: row.outputEnvelope } : {}), ...(row.approvedBy ? { approvedBy: row.approvedBy } : {}), ...(row.approvedAt ? { approvedAt: row.approvedAt } : {}), ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}), ...(row.errorCode ? { errorCode: row.errorCode } : {}), ...(row.startedAt ? { startedAt: row.startedAt } : {}), ...(row.completedAt ? { completedAt: row.completedAt } : {}) }; }
 function auditToRow(value: AgentToolAuditEvent) { return { ...value, operationId: value.operationId ?? null, agentId: value.agentId ?? null, contentHash: value.contentHash ?? null, errorCode: value.errorCode ?? null }; }

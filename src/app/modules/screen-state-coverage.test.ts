@@ -42,6 +42,17 @@ const EMPTY_OBJECTS: ReadonlyArray<readonly [RegExp, unknown]> = [
   [/\/api\/profile$/u, { name: "", email: "ana@empresa-a.test", phone: "", language: "pt-BR", timezone: "America/Sao_Paulo" }],
   // Empresa nova: nenhum caixa aberto ainda.
   [/\/api\/pos\/register\/current/u, null],
+  // F2-J1: empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7), sem oportunidades.
+  [/\/api\/crm\/pipelines$/u, {
+    items: [{
+      id: "p-padrao", name: "Funil de vendas", isDefault: true, position: 0, createdAt: "", updatedAt: "",
+      stages: [
+        { id: "s-novo", pipelineId: "p-padrao", name: "Novo lead", position: 0, probabilityBp: 1000, kind: "aberta", createdAt: "", updatedAt: "" },
+        { id: "s-ganho", pipelineId: "p-padrao", name: "Fechado ganho", position: 1, probabilityBp: 10000, kind: "ganha", createdAt: "", updatedAt: "" },
+        { id: "s-perdido", pipelineId: "p-padrao", name: "Perdido", position: 2, probabilityBp: 0, kind: "perdida", createdAt: "", updatedAt: "" },
+      ],
+    }],
+  }],
 ];
 
 /**
@@ -141,10 +152,17 @@ interface Screen {
   load: () => Promise<ComponentType>;
 }
 
+/**
+ * F2-I4: entradas do registro que só redirecionam para outra tela coberta aqui. "Contratos" leva a
+ * Vendas › Contratos (`src/pages/ContractsPage.test.tsx` confere o destino); a tela de Vendas é
+ * coberta pela entrada "vendas".
+ */
+const REDIRECT_ONLY: ReadonlySet<string> = new Set(["contratos"]);
+
 /** Telas do registro (o Início é da F4) mais as telas próprias de Configurações. */
 const SCREENS: Screen[] = [
   ...menuEntries()
-    .filter((entry) => entry.id !== "inicio")
+    .filter((entry) => entry.id !== "inicio" && !REDIRECT_ONLY.has(entry.id))
     .map((entry) => ({ id: entry.id, path: entry.path, load: () => entry.page().then((m) => m.default) })),
   {
     id: "configuracoes/usuarios-e-perfis",

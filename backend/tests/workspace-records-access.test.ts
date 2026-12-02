@@ -58,6 +58,9 @@ const actors: Record<string, TestActor> = {
   financeiroCc1: { id: 'user-fin-cc1', companyRole: 'operator', tenantRole: 'operator' },
   semPerfil: { id: 'user-sem-perfil', companyRole: 'operator', tenantRole: 'operator' },
   configSoEdita: { id: 'user-config-so-edita', companyRole: 'operator', tenantRole: 'operator' },
+  // F2-I3: oportunidades (deals) saíram de workspace_records; o "só os seus" é provado com tarefas.
+  tarefasProprias: { id: 'user-tarefas-proprias', companyRole: 'operator', tenantRole: 'operator' },
+  tarefasProprias2: { id: 'user-tarefas-proprias-2', companyRole: 'operator', tenantRole: 'operator' },
 };
 
 class MemoryWorkspaceRecords {
@@ -146,6 +149,9 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
   access.addMember(scopeA, { userId: actors.semPerfil!.id, companyRole: 'operator', accessProfileId: null });
   const settingsEditOnly = access.addProfile(scopeA, { name: 'Edita configurações sem ver', grants: [{ resource: 'settings', actions: ['edit'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
   access.addMember(scopeA, { userId: actors.configSoEdita!.id, companyRole: 'operator', accessProfileId: settingsEditOnly });
+  const tasksOwnOnly = access.addProfile(scopeA, { name: 'Tarefas só as suas', grants: [{ resource: 'tasks', actions: ['view', 'create', 'edit'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+  access.addMember(scopeA, { userId: actors.tarefasProprias!.id, companyRole: 'operator', accessProfileId: tasksOwnOnly });
+  access.addMember(scopeA, { userId: actors.tarefasProprias2!.id, companyRole: 'operator', accessProfileId: tasksOwnOnly });
 
   const app = Fastify();
   apps.push(app);
@@ -180,7 +186,8 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
     } as unknown as FastifyRequest['membershipContext'];
   });
   await registerErrorHandlerPlugin(app);
-  for (const resource of ['contacts', 'deals', 'finance', 'finance-cost-centers', 'modules'] as const) {
+  // F2-I3: contacts e deals saíram de workspace_records (410); tarefas no lugar, mesmas regras.
+  for (const resource of ['tasks', 'finance', 'finance-cost-centers', 'modules'] as const) {
     app.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, app, resource));
     app.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, app, resource));
     app.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, app, resource));
@@ -216,16 +223,16 @@ function financeEntry(id: number, bankAccountId: string | undefined, extra: Reco
 }
 
 describe('F1-C3: ação exigida por operação', () => {
-  it('vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED com mensagem clara e nada apagado', async () => {
+  it('vendedor DELETE /api/tasks/:id → 403 ACCESS_ACTION_DENIED com mensagem clara e nada apagado', async () => {
     const { app, records } = await buildFixture();
-    const id = records.seed('contacts', { name: 'Maria' });
-    const response = await call(app, 'vendedor', 'DELETE', `/api/contacts/${id}`);
+    const id = records.seed('tasks', { name: 'Maria' });
+    const response = await call(app, 'vendedor', 'DELETE', `/api/tasks/${id}`);
     expect(response.status).toBe(403);
     expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-    expect(response.body.error?.message).toBe('Você não tem permissão para excluir clientes.');
+    expect(response.body.error?.message).toBe('Você não tem permissão para excluir tarefas.');
     expect(records.rows.some((row) => row.id === id)).toBe(true);
-    // Editar cliente o vendedor pode.
-    expect((await call(app, 'vendedor', 'PATCH', `/api/contacts/${id}`, { name: 'Maria Silva' })).status).toBe(200);
+    // Editar tarefa o vendedor pode.
+    expect((await call(app, 'vendedor', 'PATCH', `/api/tasks/${id}`, { name: 'Maria Silva' })).status).toBe(200);
   });
 
   it('sem `view` no recurso: lista e detalhe negados (403), não lista vazia', async () => {
@@ -340,30 +347,30 @@ describe('F1-C3: criar e editar não saem do escopo', () => {
 });
 
 describe('F1-C3: vendedor só com as próprias vendas (ownOnly)', () => {
-  it('lista só as oportunidades dele; o dono do registro novo é sempre quem criou', async () => {
+  it('lista só as tarefas dele (perfil com tarefas "só as suas"); o dono do registro novo é sempre quem criou', async () => {
     const { app, records } = await buildFixture();
-    records.seed('deals', { id: uuid(1), title: 'Minha', ownerId: actors.vendedor!.id });
-    records.seed('deals', { id: uuid(2), title: 'Do colega', ownerId: actors.vendedor2!.id });
-    records.seed('deals', { id: uuid(3), title: 'Antiga sem dono' });
-    const list = await call(app, 'vendedor', 'GET', '/api/deals');
+    records.seed('tasks', { id: uuid(1), title: 'Minha', ownerId: actors.tarefasProprias!.id });
+    records.seed('tasks', { id: uuid(2), title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
+    records.seed('tasks', { id: uuid(3), title: 'Antiga sem dono' });
+    const list = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
     expect(list.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(1)]);
     expect(list.body.data.total).toBe(1);
 
-    const created = await call(app, 'vendedor', 'POST', '/api/deals', { title: 'Nova', ownerId: actors.vendedor2!.id });
+    const created = await call(app, 'tarefasProprias', 'POST', '/api/tasks', { title: 'Nova', ownerId: actors.tarefasProprias2!.id });
     expect(created.status).toBe(200);
-    expect(created.body.data.ownerId).toBe(actors.vendedor!.id);
+    expect(created.body.data.ownerId).toBe(actors.tarefasProprias!.id);
   });
 
   it('editar a do colega → 403 ACCESS_OWN_ONLY; a própria → 200; passar a própria para o colega → 403', async () => {
     const { app, records } = await buildFixture();
-    const mine = records.seed('deals', { title: 'Minha', ownerId: actors.vendedor!.id });
-    const other = records.seed('deals', { title: 'Do colega', ownerId: actors.vendedor2!.id });
-    const denied = await call(app, 'vendedor', 'PATCH', `/api/deals/${other}`, { title: 'Roubada' });
+    const mine = records.seed('tasks', { title: 'Minha', ownerId: actors.tarefasProprias!.id });
+    const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
+    const denied = await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${other}`, { title: 'Roubada' });
     expect(denied.status).toBe(403);
     expect(denied.body.error?.code).toBe('ACCESS_OWN_ONLY');
-    expect((await call(app, 'vendedor', 'GET', `/api/deals/${other}`)).status).toBe(403);
-    expect((await call(app, 'vendedor', 'PATCH', `/api/deals/${mine}`, { title: 'Minha editada' })).status).toBe(200);
-    expect((await call(app, 'vendedor', 'PATCH', `/api/deals/${mine}`, { ownerId: actors.vendedor2!.id })).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${mine}`, { title: 'Minha editada' })).status).toBe(200);
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${mine}`, { ownerId: actors.tarefasProprias2!.id })).status).toBe(403);
   });
 });
 
@@ -379,11 +386,11 @@ describe('F1-C3: catálogo do financeiro e membro sem perfil', () => {
 
   it('membro sem access_profile_id usa o perfil pronto do papel (operator → atendente)', async () => {
     const { app, records } = await buildFixture();
-    const contact = records.seed('contacts', { name: 'Ana' });
+    const contact = records.seed('tasks', { name: 'Ana' });
     records.seed('finance', financeEntry(1, 'ba1'));
-    expect((await call(app, 'semPerfil', 'GET', `/api/contacts/${contact}`)).status).toBe(200);
+    expect((await call(app, 'semPerfil', 'GET', `/api/tasks/${contact}`)).status).toBe(200);
     expect((await call(app, 'semPerfil', 'GET', '/api/finance')).status).toBe(403);
-    expect((await call(app, 'semPerfil', 'DELETE', `/api/contacts/${contact}`)).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'DELETE', `/api/tasks/${contact}`)).status).toBe(403);
   });
 });
 
@@ -531,12 +538,12 @@ describe('F1-FIX12: sem permissão é sempre 403, antes de validar estado ou cha
 describe('F1-C3: empresa do pedido é a da sessão (risco 1)', () => {
   it('?companyId= de outra empresa do mesmo inquilino → 403, mesmo com vínculo nela', async () => {
     const { app, records } = await buildFixture();
-    records.seed('contacts', { name: 'Cliente da B' }, companyB);
-    const response = await call(app, 'dono', 'GET', `/api/contacts?companyId=${companyB}`);
+    records.seed('tasks', { name: 'Cliente da B' }, companyB);
+    const response = await call(app, 'dono', 'GET', `/api/tasks?companyId=${companyB}`);
     expect(response.status).toBe(403);
     expect(response.body.error?.code).toBe('WORKSPACE_RECORD_COMPANY_DENIED');
     expect(JSON.stringify(response.body)).not.toContain('Cliente da B');
-    expect((await call(app, 'dono', 'GET', `/api/contacts?companyId=${companyA}`)).status).toBe(200);
+    expect((await call(app, 'dono', 'GET', `/api/tasks?companyId=${companyA}`)).status).toBe(200);
   });
 });
 

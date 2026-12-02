@@ -32,7 +32,7 @@ import '../api/src/plugins/access-profiles.js';
  * inquilino (o seed da F0 vive no banco principal, que esta tarefa não toca). Perfis lidos do
  * banco (access_profiles/grants/scopes + company_memberships.access_profile_id), registros pelo
  * WorkspaceRecordsRepository de verdade:
- *   - vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED;
+ *   - vendedor DELETE /api/tasks/:id → 403 ACCESS_ACTION_DENIED (F2-I3: era contacts, que saiu);
  *   - financeiro restrito a ba1 lista só ba1, com total certo (risco 2) e sem o lançamento sem
  *     conta (risco 3, 403 no detalhe, nunca 500);
  *   - PATCH ba1 → ba2 → 403;
@@ -59,7 +59,7 @@ const memberships: Record<UserKey, { companyId: string; role: string }> = {
   financeiroB: { companyId: companyB, role: 'financial' },
 };
 const records = {
-  contact: randomUUID(), ba1: randomUUID(), ba2: randomUUID(), legacy: randomUUID(), contactB: randomUUID(), financeB: randomUUID(),
+  contact: randomUUID(), task: randomUUID(), taskB: randomUUID(), ba1: randomUUID(), ba2: randomUUID(), legacy: randomUUID(), contactB: randomUUID(), financeB: randomUUID(),
   moduleCalendar: randomUUID(), moduleLayout: randomUUID(), moduleB: randomUUID(),
 };
 
@@ -155,10 +155,12 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
       [id, tenantId, companyId, resource, JSON.stringify(data), users.dono],
     );
     await insert(records.contact, companyA, 'contacts', { name: 'Cliente A' });
+    await insert(records.task, companyA, 'tasks', { title: 'Tarefa da A' });
     await insert(records.ba1, companyA, 'finance', finance('ba1', 100));
     await insert(records.ba2, companyA, 'finance', finance('ba2', 200));
     await insert(records.legacy, companyA, 'finance', finance(null, 300));
     await insert(records.contactB, companyB, 'contacts', { name: 'Cliente B' });
+    await insert(records.taskB, companyB, 'tasks', { title: 'Tarefa exclusiva B' });
     await insert(records.financeB, companyB, 'finance', finance('ba1', 999));
     // F1-FIX11: estado de módulo (com configurações) e layout na A; estado de módulo na B.
     await insert(records.moduleCalendar, companyA, 'modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: { segredo: 'x' } });
@@ -193,7 +195,8 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
       } as unknown as FastifyRequest['membershipContext'];
     });
     await registerErrorHandlerPlugin(instance);
-    for (const resource of ['contacts', 'finance', 'modules'] as const) {
+    // F2-I3: contacts saiu (410); tarefas no lugar, para as mesmas regras de registro genérico.
+    for (const resource of ['tasks', 'finance', 'modules'] as const) {
       instance.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, instance, resource));
       instance.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, instance, resource));
       instance.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, instance, resource));
@@ -228,11 +231,12 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([records.financeB]);
   });
 
-  it('vendedor DELETE /api/contacts/:id → 403 ACCESS_ACTION_DENIED e o cliente continua lá', async () => {
-    const response = await call('vendedor', 'DELETE', `/api/contacts/${records.contact}`);
+  // F2-I3: contacts saiu de workspace_records (410); a mesma regra com tarefas (vendedor não exclui tarefa).
+  it('vendedor DELETE /api/tasks/:id → 403 ACCESS_ACTION_DENIED e a tarefa continua lá', async () => {
+    const response = await call('vendedor', 'DELETE', `/api/tasks/${records.task}`);
     expect(response.status).toBe(403);
     expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-    const { rows } = await admin.query('SELECT deleted_at FROM workspace_records WHERE id = $1', [records.contact]);
+    const { rows } = await admin.query('SELECT deleted_at FROM workspace_records WHERE id = $1', [records.task]);
     expect(rows).toEqual([{ deleted_at: null }]);
   });
 
@@ -261,10 +265,10 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
   });
 
   it('?companyId= da B na sessão da A → 403 (risco 1), sem dado da B', async () => {
-    const response = await call('dono', 'GET', `/api/contacts?companyId=${companyB}`);
+    const response = await call('dono', 'GET', `/api/tasks?companyId=${companyB}`);
     expect(response.status).toBe(403);
     expect(response.body.error?.code).toBe('WORKSPACE_RECORD_COMPANY_DENIED');
-    expect(JSON.stringify(response.body)).not.toContain('Cliente B');
+    expect(JSON.stringify(response.body)).not.toContain('Tarefa exclusiva B');
   });
 
   it('F1-FIX11: vendedor e financeiro (sem configurações) leem só o estado dos módulos da A; gravar segue negado', async () => {

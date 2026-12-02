@@ -7,6 +7,7 @@ const listTeam = vi.fn();
 const startConversation = vi.fn();
 const sendMessage = vi.fn();
 const updateAppointment = vi.fn();
+const createOpportunity = vi.fn();
 let calendarItems: Array<Record<string, unknown>> = [];
 
 // F1-FIX9: `?novo=1` só abre para quem pode criar; aqui, perfil com acesso total.
@@ -22,9 +23,11 @@ vi.mock("@/stores/modulesStore", () => ({ useModulesStore: (selector: (state: { 
 vi.mock("@/features/modules/workspaceModulesApi", () => ({ useEffectiveModuleActiveMap: () => ({ crm: true, inbox: true, whatsapp: true }) }));
 vi.mock("@/stores/whatsappStore", () => ({ useWhatsappStore: (selector: (state: { startConversation: ReturnType<typeof vi.fn>; sendMessage: ReturnType<typeof vi.fn> }) => unknown) => selector({ startConversation, sendMessage }) }));
 vi.mock("@/services/hooks/useEntityCrud", () => ({ useEntityCrud: () => ({ items: calendarItems, create: vi.fn(), update: updateAppointment, remove: vi.fn() }) }));
-vi.mock("@/services/hooks/useContacts", () => ({ useContacts: () => ({ data: [{ id: "contact-1", name: "Cliente Teste", phone: "+5561999990000" }] }) }));
-vi.mock("@/services/hooks/useProducts", () => ({ useProducts: () => ({ data: [] }) }));
-vi.mock("@/services/hooks/usePipeline", () => ({ useDeals: () => ({ data: [{ id: "new", deals: [] }] }), useCreateDeal: () => ({ mutate: vi.fn() }) }));
+// F2-I4: cliente, serviço e oportunidade vêm de pessoas, catálogo e funil novos.
+vi.mock("@/features/parties/lookups", () => ({ usePartyClients: () => ({ data: [{ id: "contact-1", name: "Cliente Teste", phone: "+5561999990000", status: "Ativo", tags: [], createdAt: "" }] }) }));
+vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: () => ({ data: [] }) }));
+vi.mock("@/features/crm/lookups", () => ({ useOpportunityOptions: () => ({ data: [] }) }));
+vi.mock("@/features/crm/api", () => ({ createOpportunity: (...args: unknown[]) => createOpportunity(...args) }));
 vi.mock("@/services/hooks/useHolidays", () => ({ useHolidays: () => ({ data: [] }) }));
 // F1-B7: a lista da agenda (a mesma consulta do useEntityCrud) decide o estado da tela.
 vi.mock("@/services/hooks", () => ({ useCalendarHooks: { useList: () => ({ data: calendarItems, isSuccess: true }) }, useCreateTask: () => ({ mutate: vi.fn() }) }));

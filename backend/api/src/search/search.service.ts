@@ -2,11 +2,14 @@ import { performance } from 'node:perf_hooks';
 
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessResourceFor } from '../access-control/workspace-resource-map.js';
-import { SEARCH_TYPES, escapeLikePattern, parseSearchQuery } from './search-text.js';
+import { maskPartyCpf, partyDocumentSearchPolicy, shouldMaskPartyDocument } from '../routes/parties/party-access.js';
+import { SEARCH_CURRENT_PHASE, availableSearchTypes, escapeLikePattern, parseSearchQuery } from './search-text.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
+import type { MissionPhase } from '../../../shared/src/onboarding-missions.js';
+import type { PartyRole } from '../parties/parties.types.js';
 import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
 import type { SearchCandidate, SearchRepository, SearchTypeFilter } from './search.repository.js';
 import type { SearchType } from './search-text.js';
@@ -94,28 +97,41 @@ export type SearchInput = {
 };
 
 type TypeSource = {
-  /** Recurso de workspace_records; null nas tabelas próprias (notas e conversas). */
+  /** Recurso de workspace_records; null nas tabelas próprias (notas, conversas e o domínio novo da F2). */
   recordResource: WorkspaceRecordResource | null;
   /** Recursos de acesso que o tipo pode exigir (lançamento: a receber OU a pagar). */
   accessResources: readonly AccessResource[];
+  /** Tela de destino e o parâmetro que abre o registro nela. */
   href: string;
+  param: 'registro' | 'documento' | 'contrato';
   untitled: string;
 };
 
+/**
+ * F2-I1: cliente, fornecedor, produto, venda, contrato e oportunidade vêm do domínio novo (tabelas
+ * próprias, dono em `owner_id`); cada tipo decide pelo recurso de acesso dele, com o dono como registro.
+ * As telas novas abrem o registro por `?registro=` (pessoas, catálogo, funil), `?documento=` (vendas) e
+ * `?contrato=` (contratos, dentro de Vendas).
+ */
 const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
-  customer: { recordResource: 'contacts', accessResources: ['customers'], href: '/dashboard/contatos', untitled: 'Cliente sem nome' },
-  product: { recordResource: 'products', accessResources: ['products'], href: '/dashboard/produtos', untitled: 'Produto sem nome' },
-  sale: { recordResource: 'deals', accessResources: ['sales'], href: '/dashboard/vendas', untitled: 'Oportunidade sem título' },
+  customer: { recordResource: null, accessResources: ['customers'], href: '/dashboard/contatos', param: 'registro', untitled: 'Cliente sem nome' },
+  supplier: { recordResource: null, accessResources: ['suppliers'], href: '/dashboard/fornecedores', param: 'registro', untitled: 'Fornecedor sem nome' },
+  product: { recordResource: null, accessResources: ['products'], href: '/dashboard/produtos', param: 'registro', untitled: 'Produto sem nome' },
+  sale: { recordResource: null, accessResources: ['sales'], href: '/dashboard/vendas', param: 'documento', untitled: 'Documento de venda' },
+  contract: { recordResource: null, accessResources: ['contracts'], href: '/dashboard/vendas', param: 'contrato', untitled: 'Contrato' },
+  opportunity: { recordResource: null, accessResources: ['sales'], href: '/dashboard/funil', param: 'registro', untitled: 'Oportunidade sem título' },
   finance: {
-    recordResource: 'finance', accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', untitled: 'Lançamento sem descrição',
+    recordResource: 'finance', accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', param: 'registro', untitled: 'Lançamento sem descrição',
   },
-  purchase: { recordResource: 'purchases', accessResources: ['purchases'], href: '/dashboard/compras', untitled: 'Compra sem número' },
-  contract: { recordResource: 'contracts', accessResources: ['contracts'], href: '/dashboard/contratos', untitled: 'Contrato sem título' },
-  document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', untitled: 'Documento sem título' },
-  task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', untitled: 'Tarefa sem título' },
-  fiscal_document: { recordResource: null, accessResources: ['fiscal'], href: '/dashboard/fiscal', untitled: 'Nota fiscal' },
-  conversation: { recordResource: null, accessResources: ['inbox'], href: '/dashboard/mensagens', untitled: 'Conversa' },
+  purchase: { recordResource: 'purchases', accessResources: ['purchases'], href: '/dashboard/compras', param: 'registro', untitled: 'Compra sem número' },
+  document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', param: 'registro', untitled: 'Documento sem título' },
+  task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', param: 'registro', untitled: 'Tarefa sem título' },
+  fiscal_document: { recordResource: null, accessResources: ['fiscal'], href: '/dashboard/fiscal', param: 'registro', untitled: 'Nota fiscal' },
+  conversation: { recordResource: null, accessResources: ['inbox'], href: '/dashboard/mensagens', param: 'registro', untitled: 'Conversa' },
 });
+
+/** Tipos de pessoa: levam a política de CPF ao banco e mascaram o CPF de quem não se pode editar. */
+const PARTY_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['customer', 'supplier']);
 
 /** Tipos guardados em workspace_records que seguem a unidade de negócio do usuário. */
 const UNIT_SCOPED_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['task', 'purchase']);
@@ -124,17 +140,21 @@ export type SearchServiceDependencies = {
   repository: SearchRepository;
   access: SearchAccessPort;
   now?: () => number;
+  /** Fase atual ("nada anunciado sem funcionar"): tipo de fase futura não é consultado. Padrão: a do produto. */
+  phase?: MissionPhase;
 };
 
 export class SearchService {
   private readonly repository: SearchRepository;
   private readonly access: SearchAccessPort;
   private readonly now: () => number;
+  private readonly available: readonly SearchType[];
 
   constructor(dependencies: SearchServiceDependencies) {
     this.repository = dependencies.repository;
     this.access = dependencies.access;
     this.now = dependencies.now ?? (() => performance.now());
+    this.available = availableSearchTypes(dependencies.phase ?? SEARCH_CURRENT_PHASE);
   }
 
   async search(input: SearchInput): Promise<SearchResponse> {
@@ -150,7 +170,7 @@ export class SearchService {
     });
     if (!access) return done([]);
 
-    const requested = input.types ? SEARCH_TYPES.filter((type) => input.types!.includes(type)) : [...SEARCH_TYPES];
+    const requested = input.types ? this.available.filter((type) => input.types!.includes(type)) : [...this.available];
     const filters = requested
       .filter((type) => canViewType(input.actorId, access, type))
       .map((type) => filterFor(type, input, access));
@@ -172,7 +192,7 @@ export class SearchService {
       const bucket = perType.get(candidate.type) ?? [];
       if (bucket.length >= SEARCH_RESULTS_PER_TYPE) continue;
       if (!canViewRecord(input.actorId, access, candidate)) continue;
-      bucket.push(toResult(candidate));
+      bucket.push(toResult(candidate, input.actorId, access));
       perType.set(candidate.type, bucket);
     }
     return done(requested.flatMap((type) => perType.get(type) ?? []));
@@ -197,6 +217,7 @@ function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess
     }
   }
   if (UNIT_SCOPED_TYPES.has(type)) filter.businessUnitIds = [...new Set(input.businessUnitIds)].sort();
+  if (PARTY_TYPES.has(type)) filter.documentSearch = partyDocumentSearchPolicy(input.actorId, access);
   return filter;
 }
 
@@ -244,33 +265,86 @@ export function recordTarget(candidate: Pick<SearchCandidate, 'data'>): NonNulla
   };
 }
 
-function toResult(candidate: SearchCandidate): SearchResult {
+function toResult(candidate: SearchCandidate, actorId: string, access: EffectiveAccess): SearchResult {
   const source = TYPE_SOURCES[candidate.type];
-  const { title, subtitle } = describe(candidate.type, candidate.data);
+  const data = PARTY_TYPES.has(candidate.type) ? withPartyDocument(candidate, actorId, access) : candidate.data;
+  const { title, subtitle } = describe(candidate.type, data);
   return {
     type: candidate.type,
     id: candidate.id,
     title: title ?? source.untitled,
     subtitle: subtitle ?? null,
-    href: `${source.href}?registro=${encodeURIComponent(candidate.id)}`,
+    href: `${source.href}?${source.param}=${encodeURIComponent(candidate.id)}`,
     ...(candidate.data.__demo === true ? { isDemo: true as const } : {}),
   };
 }
 
+const PARTY_ROLES: ReadonlySet<string> = new Set<PartyRole>(['customer', 'supplier', 'carrier']);
+
+/**
+ * Documento da pessoa para o subtítulo (F2-I1): CNPJ formatado; CPF por inteiro só para quem edita
+ * a pessoa, mascarado (`***.456.789-**`) para os demais — o mesmo critério da ficha (F2-B3).
+ */
+function withPartyDocument(candidate: SearchCandidate, actorId: string, access: EffectiveAccess): Record<string, unknown> {
+  const data = candidate.data;
+  const kind = data.documentKind;
+  const value = typeof data.documentValue === 'string' ? data.documentValue : '';
+  if ((kind !== 'cpf' && kind !== 'cnpj') || value === '') return data;
+  if (kind === 'cnpj') {
+    return { ...data, document: `${value.slice(0, 2)}.${value.slice(2, 5)}.${value.slice(5, 8)}/${value.slice(8, 12)}-${value.slice(12, 14)}` };
+  }
+  const roles = Array.isArray(data.roles) ? data.roles.filter((role): role is PartyRole => typeof role === 'string' && PARTY_ROLES.has(role)) : [];
+  const ownerId = typeof data.ownerId === 'string' ? data.ownerId : '';
+  const masked = shouldMaskPartyDocument(actorId, access, { roles, ownerId, document: { kind: 'cpf', value } });
+  return { ...data, document: masked ? maskPartyCpf(value) : `${value.slice(0, 3)}.${value.slice(3, 6)}.${value.slice(6, 9)}-${value.slice(9, 11)}` };
+}
+
+const SALES_KIND_TITLE: Readonly<Record<string, string>> = Object.freeze({ orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' });
+
+const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  rascunho: 'Rascunho', enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado', expirado: 'Expirado', convertido: 'Convertido',
+  aberto: 'Aberto', faturado: 'Faturado', cancelado: 'Cancelado', confirmada: 'Confirmada', cancelada: 'Cancelada',
+  ativo: 'Ativo', suspenso: 'Suspenso', encerrado: 'Encerrado',
+});
+
+/** "Orçamento nº 12 · João da Silva" (sem pessoa: só "Orçamento nº 12"). */
+function numbered(label: string | undefined, number: string | undefined, partyName: string | undefined): string | undefined {
+  if (!label || !number) return undefined;
+  return partyName ? `${label} nº ${number} · ${partyName}` : `${label} nº ${number}`;
+}
+
 function describe(type: SearchType, data: Record<string, unknown>): { title: string | undefined; subtitle: string | undefined } {
   const field = (name: string) => text(data[name]);
+  const status = () => {
+    const value = field('status');
+    return value === undefined ? undefined : STATUS_LABELS[value] ?? value;
+  };
   switch (type) {
-    case 'customer': {
+    case 'customer':
+    case 'supplier': {
       const name = field('name');
       return {
-        title: name ?? field('company'),
-        subtitle: (name ? field('company') : undefined) ?? field('email') ?? field('phone') ?? field('cnpj') ?? field('cpf') ?? field('document'),
+        title: name ?? field('tradeName') ?? field('company'),
+        subtitle: (name ? field('tradeName') ?? field('company') : undefined) ?? field('email') ?? field('phone')
+          ?? field('cnpj') ?? field('cpf') ?? field('document'),
       };
     }
-    case 'product':
-      return { title: field('name') ?? field('title'), subtitle: field('sku') };
-    case 'sale':
-      return { title: field('title') ?? field('name'), subtitle: field('company') };
+    case 'product': {
+      const sku = field('sku');
+      const service = field('itemType') === 'servico' ? 'Serviço' : undefined;
+      return { title: field('name') ?? field('title'), subtitle: sku && service ? `${sku} · ${service}` : sku ?? service };
+    }
+    case 'sale': {
+      const kind = field('kind');
+      const title = numbered(kind ? SALES_KIND_TITLE[kind] : undefined, field('number'), field('partyName'));
+      return { title: title ?? field('title') ?? field('name'), subtitle: title ? status() : field('company') };
+    }
+    case 'contract': {
+      const title = numbered('Contrato', field('number'), field('partyName'));
+      return { title: title ?? field('title') ?? field('name'), subtitle: status() };
+    }
+    case 'opportunity':
+      return { title: field('title'), subtitle: field('partyName') ?? field('contactName') };
     case 'finance':
       return {
         title: field('description') ?? field('title') ?? field('name'),

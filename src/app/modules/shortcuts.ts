@@ -1,4 +1,6 @@
 import { openNewRecord } from "@/features/new-record/openNewRecord";
+import { salesFormHref } from "@/features/sales/openSalesForm";
+import type { SalesFormKind } from "@/features/sales/sales-form.schema";
 
 import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
 import { MODULE_REGISTRY } from "./registry";
@@ -66,11 +68,10 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
     label: "Novo cliente", keys: ["n", "c"], access: { resource: "customers", action: "create" },
     availableFrom: "F1", moduleId: "clientes", keywords: ["contato", "cadastrar"],
   },
-  // Fornecedor ainda não tem cadastro próprio: hoje é um nome livre dentro da compra. Entra
-  // quando o cadastro de fornecedor existir.
+  // F2-J1: cadastro próprio de fornecedor (pessoas, F2-G1), com o recurso `suppliers`.
   fornecedor: {
-    label: "Novo fornecedor", keys: ["n", "f"], access: { resource: "purchases", action: "create" },
-    availableFrom: "F2", moduleId: "compras", keywords: ["cadastrar"],
+    label: "Novo fornecedor", keys: ["n", "f"], access: { resource: "suppliers", action: "create" },
+    availableFrom: "F2", moduleId: "fornecedores", keywords: ["cadastrar", "transportadora"],
   },
   produto: {
     label: "Novo produto", keys: ["n", "p"], access: { resource: "products", action: "create" },
@@ -90,7 +91,8 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   },
   oportunidade: {
     label: "Nova oportunidade", keys: ["n", "l"], access: { resource: "sales", action: "create" },
-    availableFrom: "F1", moduleId: "vendas", keywords: ["negocio", "venda"],
+    // F2-J1: a oportunidade mora no Funil (`/dashboard/funil?novo=1`).
+    availableFrom: "F2", moduleId: "funil", keywords: ["negocio", "venda", "lead"],
   },
   receita: {
     label: "Nova receita", keys: ["n", "r"], access: { resource: "finance_receivables", action: "create" },
@@ -106,7 +108,8 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   },
   contrato: {
     label: "Novo contrato", keys: ["n", "k"], access: { resource: "contracts", action: "create" },
-    availableFrom: "F1", moduleId: "contratos", keywords: ["acordo"],
+    // F2-J1: Contratos saiu do menu (é aba de Vendas); N K abre o formulário único no modo contrato.
+    availableFrom: "F1", moduleId: "vendas", keywords: ["acordo", "recorrente", "assinatura"],
   },
   venda: {
     label: "Nova venda", keys: ["n", "v"], access: { resource: "sales", action: "create" },
@@ -144,8 +147,21 @@ export function newRecordTypeByKey(key: string): NewRecordType | undefined {
   return NEW_RECORD_TYPES.find((type) => type.keys[1] === letter);
 }
 
+/**
+ * F2-G5: venda e orçamento abrem o formulário único da G3 (`/dashboard/vendas/novo?novo=...`), não a
+ * lista de vendas. F2-J1: o contrato (N K) vai direto ao mesmo formulário no modo contrato
+ * (`/dashboard/vendas/novo?novo=contrato`), sem passar pelo redirecionamento de `/dashboard/contratos`.
+ */
+const SALES_FORM_KIND: Partial<Record<NewRecordId, SalesFormKind>> = {
+  venda: "venda",
+  orcamento: "orcamento",
+  contrato: "recorrente",
+};
+
 /** Caminho da tela com o formulário aberto (`/dashboard/financeiro?novo=1&tipo=pagar`). */
 export function newRecordHref(id: NewRecordId, path?: string): string {
+  const salesKind = SALES_FORM_KIND[id];
+  if (salesKind) return salesFormHref(salesKind);
   const type = newRecordType(id);
   const base = path ?? MODULE_REGISTRY.find((entry) => entry.id === type.moduleId)!.path;
   const params = new URLSearchParams({ [NEW_RECORD_QUERY.open]: "1" });

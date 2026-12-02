@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAuthStore } from "@/stores/authStore";
 import { expectNoAxeViolations } from "@/test/axe";
+import type { User } from "@/types/auth";
 import type { Tenant } from "@/types/tenant";
 
 import { CompanySwitcher } from "./CompanySwitcher";
-import { NEW_COMPANY_FLOW_AVAILABLE, NEW_COMPANY_ONBOARDING_PATH } from "./company-switcher-model";
+import { NEW_COMPANY_FLOW_AVAILABLE, NEW_COMPANY_ONBOARDING_PATH, canAddCompany } from "./company-switcher-model";
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
@@ -41,6 +43,13 @@ function makeTenant(id: string, name: string, businessBranch: string | null = nu
   };
 }
 
+/** Papel do inquilino como o servidor manda no /me (effectiveRole → user.backendRole). */
+function setBackendRole(role: string | null) {
+  useAuthStore.setState({
+    user: role ? ({ id: "u1", name: "Dona", email: "dona@example.com", role: "admin", backendRole: role } as User) : null,
+  });
+}
+
 function LocationProbe() {
   const location = useLocation();
   return <p data-testid="local">{`${location.pathname}${location.search}`}</p>;
@@ -63,6 +72,7 @@ beforeEach(() => {
   toastError.mockReset();
   tenants = [makeTenant("empresa-a", "Alfa Comércio", "comercio"), makeTenant("empresa-b", "Beta Serviços", "servicos")];
   current = tenants[0];
+  setBackendRole(null);
 });
 
 describe("CompanySwitcher (F1-E2)", () => {
@@ -163,15 +173,48 @@ describe("CompanySwitcher (F1-E2)", () => {
     expect(screen.getByText("Nenhuma empresa com esse nome.")).toBeInTheDocument();
   });
 
-  it("\"Adicionar empresa\" não é anunciado enquanto o fluxo de nova empresa não existe", async () => {
+  it("F2-H1: dono do inquilino vê \"Adicionar empresa\" e vai ao cadastro em modo nova empresa", async () => {
+    setBackendRole("tenant_owner");
     const user = userEvent.setup();
     renderSwitcher();
     await user.click(screen.getByRole("button", { name: /Empresa atual/u }));
-    await screen.findAllByRole("button");
+    await user.click(await screen.findByRole("button", { name: "Adicionar empresa" }));
 
-    expect(NEW_COMPANY_FLOW_AVAILABLE).toBe(false);
-    expect(screen.queryByRole("button", { name: "Adicionar empresa" })).toBeNull();
+    expect(NEW_COMPANY_FLOW_AVAILABLE).toBe(true);
     expect(NEW_COMPANY_ONBOARDING_PATH).toBe("/onboarding?modo=nova-empresa");
+    expect(screen.getByTestId("local")).toHaveTextContent("/onboarding?modo=nova-empresa");
+  });
+
+  it("F2-H1: administrador do inquilino e dono da plataforma também veem o botão", async () => {
+    for (const role of ["tenant_admin", "platform_owner"]) {
+      setBackendRole(role);
+      const user = userEvent.setup();
+      const { unmount } = renderSwitcher();
+      await user.click(screen.getByRole("button", { name: /Empresa atual/u }));
+      expect(await screen.findByRole("button", { name: "Adicionar empresa" })).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("F2-H1: operador (e dono só da empresa) não vê \"Adicionar empresa\"", async () => {
+    for (const role of ["operator", "company_owner", null]) {
+      setBackendRole(role);
+      const user = userEvent.setup();
+      const { unmount } = renderSwitcher();
+      await user.click(screen.getByRole("button", { name: /Empresa atual/u }));
+      await screen.findByRole("list", { name: "Suas empresas" });
+      expect(screen.queryByRole("button", { name: "Adicionar empresa" })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("F2-H1: quem pode adicionar empresa (papel do inquilino vindo do servidor)", () => {
+    expect(canAddCompany("tenant_owner")).toBe(true);
+    expect(canAddCompany("tenant_admin")).toBe(true);
+    expect(canAddCompany("platform_owner")).toBe(true);
+    for (const role of ["company_owner", "company_admin", "manager", "operator", "viewer", "", null, undefined]) {
+      expect(canAddCompany(role)).toBe(false);
+    }
   });
 
   it("sem violações de acessibilidade com a lista aberta", async () => {

@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
+import { crmAgentOpportunities } from '../api/src/agent-executions/agent-commercial.js';
 import { createBuiltinAgentToolRegistry } from '../api/src/agent-executions/builtin-agent-tools.js';
+import { InMemoryCrmRepository, inMemoryCrmStore } from '../api/src/crm/index.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 
 import type { AgentToolContext } from '../api/src/agent-executions/agent-tool.types.js';
@@ -79,8 +81,12 @@ function setup() {
     hasDecorator: (name: string) => name === 'auditTrail',
     auditTrail: audit,
   } as unknown as FastifyInstance;
-  const registry = createBuiltinAgentToolRegistry(app, {} as DatabaseService, { records: records as never });
-  return { records, store, registry };
+  // F2-I2: o negócio é a oportunidade do funil (em memória) e o cliente da minuta é uma pessoa.
+  const crm = new InMemoryCrmRepository();
+  const opportunities = crmAgentOpportunities(inMemoryCrmStore(crm), { parties: { get: async () => null }, pricing: { getSalesperson: async () => null } }, () => audit);
+  const parties = { get: async (_scope: unknown, id: string) => (id === 'c1' ? { id: 'c1', roles: ['customer' as const] } : null) };
+  const registry = createBuiltinAgentToolRegistry(app, {} as DatabaseService, { records: records as never, opportunities, parties });
+  return { records, store, registry, crm };
 }
 
 function context(signal: AbortSignal = new AbortController().signal): AgentToolContext {
@@ -121,18 +127,28 @@ describe('F1-FIX6 item 2: ferramentas internas de agente na trilha, como ator "a
     await registry.get('documents.create_draft').execute(context(), { title: 'Proposta', kind: 'proposal', content: 'Texto' });
     expect(store.rows.map((row) => [row.action, row.resource, row.actorKind])).toEqual([
       ['record.create', 'finance', 'agent'],
-      ['record.create', 'contracts', 'agent'],
+      // F2-I2: a minuta é documento do cliente (o recurso antigo `contracts` não é mais gravado).
+      ['record.create', 'documents', 'agent'],
       ['record.create', 'documents', 'agent'],
     ]);
   });
 
-  it('deals.apply_discount grava record.update com o desconto em `changes`', async () => {
-    const { registry, store, records } = setup();
-    const deal = await records.create({ tenantId: 'tenant-agente', companyId: 'company-agente', resource: 'deals', data: { title: 'Oportunidade X', discountPercent: 0 } });
-    await registry.get('deals.apply_discount').execute(context(), { dealId: String(deal.id), discountPercent: 10, reason: 'cliente antigo' });
+  it('deals.apply_discount grava crm.opportunity.update (oportunidade do funil) como agente, com o valor antes e depois', async () => {
+    const { registry, store, crm } = setup();
+    const scope = { tenantId: 'tenant-agente', companyId: 'company-agente' };
+    const pipelineId = '00000000-0000-4000-8000-000000000001';
+    const stageId = '00000000-0000-4000-8000-000000000011';
+    const dealId = '00000000-0000-4000-8000-0000000000a1';
+    await crm.transaction(async (tx) => {
+      await crm.insertPipeline(tx, scope, { id: pipelineId, name: 'Funil', isDefault: true, position: 0, stages: [{ id: stageId, pipelineId, name: 'Proposta', position: 0, probabilityBp: 6000, kind: 'aberta' }] }, 'dono');
+      await crm.insertOpportunity(tx, scope, { id: dealId, pipelineId, stageId, title: 'Oportunidade X', valueCents: 10_000, ownerId: 'dono', status: 'aberta', position: 0 }, 'dono');
+    });
+    await registry.get('deals.apply_discount').execute(context(), { dealId, discountPercent: 10, reason: 'cliente antigo' });
     expect(store.rows).toHaveLength(1);
-    expect(store.rows[0]).toMatchObject({ action: 'record.update', resource: 'deals', actorKind: 'agent', recordId: deal.id });
-    expect(store.rows[0]!.changes).toMatchObject({ discountPercent: [0, 10] });
+    expect(store.rows[0]).toMatchObject({ action: 'crm.opportunity.update', resource: 'crm_opportunities', actorKind: 'agent', actorId: 'agent-financeiro', recordId: dealId });
+    // F2-FIX14: a trilha guarda o antes/depois do valor (o que o agente mudou), não só que mudou.
+    expect(store.rows[0]!.changes).toMatchObject({ valueCents: [10_000, 9_000] });
+    expect((await crm.getOpportunity(scope, dealId))?.valueCents).toBe(9_000);
   });
 
   it('tarefa criada e desfeita por cancelamento: a criação e a exclusão vão para a trilha', async () => {

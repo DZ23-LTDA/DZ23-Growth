@@ -19,19 +19,11 @@ vi.mock("@/lib/api", () => ({
 }));
 
 // A tela de clientes de verdade, com os dados falsos (o formulário vira um diálogo simples).
+// F2-G1: a tela de clientes usa o domínio de pessoas; o formulário é o `PartyForm`.
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
-vi.mock("@/services/hooks/useContacts", () => ({
-  useContacts: () => ({ data: [], isLoading: false }),
-  useCreateContact: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useDeleteContact: () => ({ mutate: vi.fn() }),
-}));
-vi.mock("@/services/hooks", () => ({
-  useDeals: () => ({ data: [] }),
-  useTasks: () => ({ data: [] }),
-}));
-vi.mock("@/components/forms/ClientFormDialog", () => ({
-  ClientFormDialog: (props: { open: boolean; client: { name: string } | null }) =>
-    props.open ? <div role="dialog" aria-label={props.client ? `Editar ${props.client.name}` : "Novo cliente"} /> : null,
+vi.mock("@/features/parties/PartyForm", () => ({
+  PartyForm: (props: { open: boolean; party: { name: string } | null }) =>
+    props.open ? <div role="dialog" aria-label={props.party ? `Editar ${props.party.name}` : "Novo cliente"} /> : null,
 }));
 
 // F1-D3 (a pedido): dispensar e trazer de volta só para quem tem settings.edit (o servidor já nega).

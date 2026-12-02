@@ -49,9 +49,9 @@ import {
   useIssueFiscalDocument,
   useRefreshFiscalDocument,
 } from "@/services/hooks/useFiscal";
-import { useContacts } from "@/services/hooks/useContacts";
+import { usePartyClients } from "@/features/parties/lookups";
 import { usePosSales } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale } from "@/stores/posStore";
 import type { FiscalDocType, FiscalDocument } from "@/types/fiscal";
 import { NfseIssueCard } from "@/components/fiscal/NfseIssueCard";
@@ -151,8 +151,9 @@ export function FiscalPage() {
   const canIssue = can("fiscal", "create");
   // F1-FIX9: listas auxiliares só para quem as vê (um 403 abria o aviso global "Acesso restrito").
   const { data: salesData = [] } = usePosSales({ enabled: can("pos") });
-  const { data: clients = [] } = useContacts({ enabled: can("customers") });
-  const { data: products = [] } = useProducts({ enabled: can("products") });
+  // F2-I4: cliente e produto da nota vêm de pessoas e do catálogo novos.
+  const { data: clients = [] } = usePartyClients("customer", { enabled: can("customers") });
+  const { data: products = [] } = useCatalogProducts({ enabled: can("products") });
   const companyQuery = useQuery({
     queryKey: ["company-settings", tenant.company.id],
     queryFn: () => CompanySettingsApiClient.get(tenant.company.id),
@@ -493,10 +494,10 @@ export function FiscalPage() {
                           <TableCell><Badge variant={/erro|error|rejeit|deneg/i.test(document.status) ? "destructive" : "outline"}>{statusLabel(document.status)}</Badge></TableCell>
                           <TableCell className="text-xs">{new Date(document.updatedAt).toLocaleString()}</TableCell>
                           <TableCell className="space-x-1 text-right">
-                            {view.xmlUrl && <Button asChild size="icon" variant="ghost" title="XML oficial"><a href={view.xmlUrl} target="_blank" rel="noopener noreferrer"><Download className="h-4 w-4" /></a></Button>}
-                            {view.danfeUrl && <Button asChild size="icon" variant="ghost" title="DANFE oficial"><a href={view.danfeUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /></a></Button>}
-                            <Button size="icon" variant="ghost" title="Consultar no provedor fiscal" onClick={() => void refresh(document)}><RefreshCw className="h-4 w-4" /></Button>
-                            {isAuthorized(document.status) && <Button size="icon" variant="ghost" title="Solicitar cancelamento" onClick={() => setCancelTarget(document)}><Ban className="h-4 w-4 text-destructive" /></Button>}
+                            {view.xmlUrl && <Button asChild size="icon" variant="ghost" title="XML oficial"><a aria-label="Baixar XML oficial" href={view.xmlUrl} target="_blank" rel="noopener noreferrer"><Download className="h-4 w-4" /></a></Button>}
+                            {view.danfeUrl && <Button asChild size="icon" variant="ghost" title="DANFE oficial"><a aria-label="Abrir DANFE oficial" href={view.danfeUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /></a></Button>}
+                            <Button size="icon" variant="ghost" title="Consultar no provedor fiscal" aria-label="Consultar no provedor fiscal" onClick={() => void refresh(document)}><RefreshCw className="h-4 w-4" /></Button>
+                            {isAuthorized(document.status) && <Button size="icon" variant="ghost" title="Solicitar cancelamento" aria-label="Solicitar cancelamento da nota" onClick={() => setCancelTarget(document)}><Ban className="h-4 w-4 text-destructive" /></Button>}
                           </TableCell>
                         </TableRow>
                       );

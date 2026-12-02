@@ -1,0 +1,3 @@
+Nome do cliente,Razão Social,CNPJ,CPF,RG,Optante pelo SIMPLES,Inscrição Estadual,Indicador de inscrição estadual,Inscrição Suframa,Inscrição Municipal,E-mail,Telefone,Celular,Data de nascimento / Fundação,CEP,Endereço,Número,Complemento,Bairro,Cidade,Estado,Código do cliente,Observações
+Ana Azul Sintética,,,31415926590,123456,,,,,,ana@exemplo.test,1130000001,(47) 99999-0001,15/03/1990,89010000,Rua Fictícia,10,,Centro,Blumenau,SC,CLI-1,Cliente de teste
+Padaria Azul,Padaria Azul Fictícia Ltda,27182818000129,,,Sim,,Contribuinte isento,,,padaria@exemplo.test,4730000002,,01/02/2010,89010001,Av. Exemplo,200,Loja 1,Centro,Blumenau,SC,CLI-2,

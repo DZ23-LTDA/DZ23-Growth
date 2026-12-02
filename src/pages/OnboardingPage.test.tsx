@@ -21,6 +21,8 @@ const createDeploymentPlan = vi.fn();
 const reviewDeploymentPlan = vi.fn();
 const updateSettings = vi.fn();
 const lookupCnpj = vi.fn();
+const createAdditionalCompany = vi.fn();
+const switchTenant = vi.fn<(companyId: string) => Promise<void>>();
 
 vi.mock("react-router", async () => {
   const actual = await vi.importActual<typeof import("react-router")>("react-router");
@@ -36,6 +38,7 @@ vi.mock("@/hooks/useTenant", () => ({
     tenant: {
       company: { id: "company-1", name: "Empresa Original" },
     },
+    switchTenant: (companyId: string) => switchTenant(companyId),
   }),
 }));
 
@@ -50,6 +53,12 @@ vi.mock("@/services/operational-onboarding.service", () => ({
 vi.mock("@/services/company-settings.service", () => ({
   CompanySettingsApiClient: {
     update: (...args: unknown[]) => updateSettings(...args),
+  },
+}));
+
+vi.mock("@/services/additional-company.service", () => ({
+  AdditionalCompanyApiClient: {
+    create: (...args: unknown[]) => createAdditionalCompany(...args),
   },
 }));
 
@@ -123,11 +132,11 @@ function minimercado(overrides: Partial<CnpjLookupResult> = {}): CnpjLookupResul
   };
 }
 
-function renderPage() {
+function renderPage(initialEntry = "/onboarding") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <OnboardingPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -555,5 +564,104 @@ describe("OnboardingPage (F1-F1)", () => {
     const summary = await screen.findByRole("heading", { name: "Pronto" });
     expect(within(summary.closest("section") as HTMLElement).getByText(/Serviços/)).toBeInTheDocument();
     await expectNoAxeViolations(container);
+  });
+});
+
+describe("OnboardingPage em modo nova empresa (F2-H1)", () => {
+  const NEW_COMPANY = "/onboarding?modo=nova-empresa";
+
+  async function createCompany() {
+    const button = await screen.findByRole("button", { name: "Criar empresa e ir para o Início" });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    lookupCnpj.mockResolvedValue(minimercado());
+    createAdditionalCompany.mockResolvedValue({ companyId: "company-nova" });
+    switchTenant.mockResolvedValue();
+    act(() => {
+      useAuthStore.getState().clear();
+    });
+  });
+
+  it("cria a empresa nova no mesmo login, troca a sessão para ela e termina no Início dela", async () => {
+    renderPage(NEW_COMPANY);
+    expect(screen.getByRole("heading", { name: "Adicionar empresa", level: 1 })).toBeInTheDocument();
+    // O nome da empresa atual não vem preenchido: é outra empresa.
+    expect(screen.getByLabelText("Nome da empresa *")).toHaveValue("");
+    typeCnpj("11.222.333/0001-81");
+    searchCnpj();
+    await waitFor(() => expect(screen.getByLabelText("Razão social")).toHaveValue("Mercadinho Bom Preço Ltda"));
+    continueStep();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar" }));
+    await createCompany();
+
+    await waitFor(() => expect(switchTenant).toHaveBeenCalledWith("company-nova"));
+    expect(createAdditionalCompany).toHaveBeenCalledTimes(1);
+    const payload = createAdditionalCompany.mock.calls[0]![0] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      legalName: "Mercadinho Bom Preço Ltda",
+      tradeName: "Mercadinho Bom Preço",
+      cnpj: "11.222.333/0001-81",
+      businessBranch: "comercio",
+      businessSubtype: "alimentacao_varejo",
+      branchSource: "cnae",
+      cnae: "4712100",
+      postalCode: "01001000",
+      city: "São Paulo",
+      state: "SP",
+      municipalityCode: "3550308",
+    });
+    expect(String(payload.idempotencyKey)).toMatch(/^nova-empresa-[\w-]{8,}$/u);
+    // Nada da empresa ATUAL é alterado: nem configurações nem plano operacional dela.
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(createDeploymentPlan).not.toHaveBeenCalled();
+    expect(completeOperationalOnboarding).not.toHaveBeenCalled();
+    // A troca (switchTenant) já leva ao Início da empresa nova; a tela não navega por conta própria.
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("sem CNPJ: a razão social vem do nome, e repetir depois de uma falha usa a MESMA chave", async () => {
+    createAdditionalCompany.mockRejectedValueOnce(new Error("rede caiu"));
+    renderPage(NEW_COMPANY);
+    fireEvent.click(screen.getByLabelText(/Ainda não tenho CNPJ/u));
+    fireEvent.change(screen.getByLabelText("Nome da empresa *"), { target: { value: "Ateliê da Ana" } });
+    continueStep();
+    chooseManualBranch(/^Serviços$/);
+    continueStep();
+    await createCompany();
+    expect(await screen.findByText(/Não foi possível criar a empresa/u)).toBeInTheDocument();
+    expect(switchTenant).not.toHaveBeenCalled();
+
+    await createCompany();
+    await waitFor(() => expect(switchTenant).toHaveBeenCalledWith("company-nova"));
+    const [first, second] = createAdditionalCompany.mock.calls.map((call) => call[0] as Record<string, unknown>);
+    expect(first).toMatchObject({ legalName: "Ateliê da Ana", businessBranch: "servicos", branchSource: "manual" });
+    expect(first).not.toHaveProperty("cnpj");
+    expect(second!.idempotencyKey).toBe(first!.idempotencyKey);
+  });
+
+  it("CNPJ já cadastrado: mostra a mensagem do servidor e não troca de empresa", async () => {
+    createAdditionalCompany.mockRejectedValue(new Error("Este CNPJ já está cadastrado em outra empresa desta conta. Troque para ela no seletor de empresas ou confira o número."));
+    renderPage(NEW_COMPANY);
+    typeCnpj("11222333000181");
+    searchCnpj();
+    await screen.findByText(/Dados encontrados/);
+    continueStep();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar" }));
+    await createCompany();
+    expect(await screen.findByText(/já está cadastrado em outra empresa desta conta/u)).toBeInTheDocument();
+    expect(switchTenant).not.toHaveBeenCalled();
+  });
+
+  it("dá para desistir e voltar, e não há violações de acessibilidade", async () => {
+    const { container } = renderPage(NEW_COMPANY);
+    await expectNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(navigate).toHaveBeenCalledWith("/dashboard");
+    expect(createAdditionalCompany).not.toHaveBeenCalled();
   });
 });

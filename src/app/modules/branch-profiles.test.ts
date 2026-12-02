@@ -16,23 +16,38 @@ import { MISSION_IDS } from "./missions";
 
 const ALL_KEYS: readonly BranchProfileKey[] = [...BUSINESS_BRANCHES, "nao_definido"];
 
-/** Conjuntos de missões da tarefa F2, escritos à mão para o teste não copiar o código. */
+/**
+ * Conjuntos de missões, escritos à mão para o teste não copiar o código. F2-J1: com a fase em F2,
+ * orçamento e venda (F2-I1) entram nos ramos que vendem.
+ */
 const COMUM = ["empresa", "equipe", "primeiro_cliente", "whatsapp"];
 const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
-  comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa"],
-  servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso"],
-  industria: [...COMUM, "primeiro_produto", "primeira_compra"],
-  misto: [...COMUM, "primeiro_produto", "primeiro_servico", "primeira_venda_caixa"],
+  comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"],
+  servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso", "primeiro_orcamento", "primeira_venda"],
+  industria: [...COMUM, "primeiro_produto", "primeira_compra", "primeira_venda"],
+  misto: [...COMUM, "primeiro_produto", "primeiro_servico", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"],
   // Sem ramo confirmado só sobram as missões comuns (a missão "empresa" pede o ramo).
   nao_definido: [...COMUM],
 };
 
-/** Começo do menu combinado para cada ramo (plano F1, tarefa A5). */
+/**
+ * Começo do menu combinado para cada ramo (plano F1, tarefa A5). F2-J1: Fornecedores vem logo
+ * depois de Compras; em serviços e no misto o Funil entra depois de Vendas (Contratos virou aba de Vendas).
+ */
 const MENU_START: Record<BusinessBranchOnly, string[]> = {
-  comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "financeiro", "notas"],
-  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "contratos", "financeiro", "notas"],
-  industria: ["inicio", "produtos", "estoque", "compras", "vendas", "financeiro", "notas"],
-  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "financeiro", "notas"],
+  comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas"],
+  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas"],
+  industria: ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas"],
+  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas"],
+};
+
+/** Destaques ("Para o seu ramo") combinados no plano F2, tarefa J1. */
+const HIGHLIGHTS: Record<BusinessBranchOnly, string[]> = {
+  comercio: ["caixa", "vendas", "produtos", "estoque"],
+  // O plano pedia Contratos; Contratos virou aba de Vendas e saiu do menu, então Atendimento fica.
+  servicos: ["agenda", "vendas", "clientes", "atendimento"],
+  industria: ["produtos", "estoque", "compras", "vendas"],
+  misto: ["vendas", "caixa", "agenda", "produtos"],
 };
 type BusinessBranchOnly = (typeof BUSINESS_BRANCHES)[number];
 
@@ -53,6 +68,15 @@ describe("perfil do ramo (DEC-63: o ramo nunca esconde item do menu)", () => {
   it.each(Object.keys(MENU_START) as BusinessBranchOnly[])("ramo %s: o menu começa pela ordem combinada", (branch) => {
     const start = MENU_START[branch];
     expect(BRANCH_PROFILES[branch].menuOrder.slice(0, start.length)).toEqual(start);
+  });
+
+  it.each(Object.keys(HIGHLIGHTS) as BusinessBranchOnly[])("ramo %s: destaques combinados (F2-J1)", (branch) => {
+    expect(BRANCH_PROFILES[branch].highlighted).toEqual(HIGHLIGHTS[branch]);
+  });
+
+  it.each(ALL_KEYS)("ramo %s: Fornecedores, Funil e Comissões estão no menu (DEC-63: nada bloqueado por ramo)", (key) => {
+    expect(BRANCH_PROFILES[key].menuOrder).toEqual(expect.arrayContaining(["fornecedores", "funil", "comissoes"]));
+    expect(BRANCH_PROFILES[key].menuOrder).not.toContain("contratos");
   });
 
   it("sem ramo definido, o menu segue a ordem do registro", () => {

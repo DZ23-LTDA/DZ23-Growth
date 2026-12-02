@@ -148,9 +148,12 @@ describe('FiscalProductImportService', () => {
 
     expect(first).toMatchObject({ created: 1, replayed: false });
     expect(replay).toMatchObject({ created: 1, replayed: true });
-    const catalog = repository.catalog.get(`${context.tenantId}:${context.companyId}`);
-    expect(catalog?.size).toBe(1);
-    expect(catalog?.get('sku-1')?.stock).toBe(2);
+    // F2-I2: o item vive no catálogo novo; o estoque entra pela nota uma vez só.
+    const scope = { tenantId: context.tenantId, companyId: context.companyId };
+    const catalog = await repository.catalogRepository.list(scope, { page: 1, pageSize: 50 });
+    expect(catalog.total).toBe(1);
+    expect(catalog.items[0]?.sku).toBe('SKU-1');
+    expect(repository.stockOf(scope, catalog.items[0]!.id)).toBe(2);
   });
 
   it('keeps received invoice imports scoped to the selected business unit', async () => {
@@ -190,8 +193,13 @@ describe('FiscalProductImportService', () => {
     await service.importByAccessKey(context, { apiKey: 'token-a' }, request);
     await service.importByAccessKey(companyB, { apiKey: 'token-b' }, request);
 
-    expect(repository.catalog.get(`${context.tenantId}:${context.companyId}`)?.get('sku-1')?.stock).toBe(2);
-    expect(repository.catalog.get(`${companyB.tenantId}:${companyB.companyId}`)?.get('sku-1')?.stock).toBe(2);
+    // F2-I2: cada empresa tem o seu item no catálogo novo, com a sua entrada de estoque.
+    for (const company of [context, companyB]) {
+      const scope = { tenantId: company.tenantId, companyId: company.companyId };
+      const catalog = await repository.catalogRepository.list(scope, { page: 1, pageSize: 50 });
+      expect(catalog.items.map((item) => item.sku)).toEqual(['SKU-1']);
+      expect(repository.stockOf(scope, catalog.items[0]!.id)).toBe(2);
+    }
   });
 });
 

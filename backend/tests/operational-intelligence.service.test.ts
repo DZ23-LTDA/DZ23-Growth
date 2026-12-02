@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
 import { agentToolOperations } from '../api/src/agent-executions/agent-execution.schema.js';
+import { crmOpportunities } from '../api/src/crm/crm.schema.js';
 import { sofiaConversationLog } from '../api/src/ai/sofia/orchestrator/sofia-orchestrator.schema.js';
 import { documentAuditEvents } from '../api/src/documents/document.schema.js';
 import { workspaceRecords } from '../api/src/workspace-records/workspace-records.schema.js';
@@ -17,7 +18,7 @@ const owner = operationalVisibilityFor('dono', { profileId: 'p', profileName: 'D
 
 type CapturedCondition = { table: unknown; condition: unknown };
 
-function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: Record<string, unknown>[]; activity?: Record<string, unknown>[]; documents?: Record<string, unknown>[]; conversations?: Record<string, unknown>[] }, captured: CapturedCondition[] = []) {
+function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: Record<string, unknown>[]; activity?: Record<string, unknown>[]; documents?: Record<string, unknown>[]; conversations?: Record<string, unknown>[]; opportunities?: Record<string, unknown>[] }, captured: CapturedCondition[] = []) {
   const client = {
     select: () => ({
       from: (table: unknown) => ({
@@ -26,7 +27,7 @@ function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: 
           return ({
           orderBy: () => ({
             limit: () => ({
-              execute: async () => table === workspaceRecords ? (rows.records ?? []) : table === agentToolOperations ? (rows.operations ?? []) : table === workspaceActivityEvents ? (rows.activity ?? []) : table === documentAuditEvents ? (rows.documents ?? []) : table === sofiaConversationLog ? (rows.conversations ?? []) : [],
+              execute: async () => table === workspaceRecords ? (rows.records ?? []) : table === agentToolOperations ? (rows.operations ?? []) : table === workspaceActivityEvents ? (rows.activity ?? []) : table === documentAuditEvents ? (rows.documents ?? []) : table === sofiaConversationLog ? (rows.conversations ?? []) : table === crmOpportunities ? (rows.opportunities ?? []) : [],
             }),
           }),
         });
@@ -49,11 +50,13 @@ describe('OperationalIntelligenceService', () => {
     await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' }, owner);
 
     const dialect = new PgDialect();
-    const timelineQueries = captured.slice(0, 4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
-    const recommendationQueries = captured.slice(4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+    // F2-H6: a linha do tempo também consulta eventos de venda (C4) e do funil (C7): 6 consultas.
+    const timelineQueries = captured.slice(0, 6).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+    const recommendationQueries = captured.slice(6).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
 
-    expect(timelineQueries).toHaveLength(4);
-    expect(recommendationQueries).toHaveLength(2);
+    expect(timelineQueries).toHaveLength(6);
+    // F2-I2: registros (só tarefas e financeiro), ações da Sofia, funil e contratos recorrentes.
+    expect(recommendationQueries).toHaveLength(4);
     for (const query of timelineQueries) {
       expect(query.sql).toMatch(/tenant_id.*company_id/u);
       expect(query.params).toEqual(expect.arrayContaining(['tenant-a', 'company-a']));
@@ -68,7 +71,7 @@ describe('OperationalIntelligenceService', () => {
 
   it('keeps timeline tenant-scoped and combines workspace with Sofia activity', async () => {
     const service = new OperationalIntelligenceService(databaseWith({
-      activity: [{ id: 'event-1', resource: 'contacts', recordId: 'contact-1', action: 'updated', actorId: 'user-1', snapshot: { name: 'Maria', status: 'active' }, occurredAt: new Date('2026-07-27T10:00:00Z') }],
+      activity: [{ id: 'event-1', resource: 'tasks', recordId: 'task-1', action: 'updated', actorId: 'user-1', snapshot: { name: 'Maria', status: 'active' }, occurredAt: new Date('2026-07-27T10:00:00Z') }],
       operations: [{ id: 'operation-1', toolName: 'send_message', status: 'completed', requestedBy: 'user-1', createdAt: new Date('2026-07-27T11:00:00Z') }],
     }) as never);
 
@@ -83,18 +86,18 @@ describe('OperationalIntelligenceService', () => {
       records: [
         { id: 'task-1', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-20' }, updatedAt: new Date('2026-07-20') },
         { id: 'invoice-1', resource: 'finance', data: { status: 'overdue' }, updatedAt: new Date('2026-07-26') },
-        { id: 'deal-1', resource: 'deals', data: { status: 'open' }, updatedAt: new Date('2026-07-01') },
-        { id: 'stock-1', resource: 'products', data: { stock: 2, minStock: 5 }, updatedAt: new Date('2026-07-26') },
         { id: 'deleted', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-01' }, deletedAt: new Date('2026-07-25'), updatedAt: new Date('2026-07-25') },
       ],
       operations: [{ id: 'approval-1', status: 'pending_approval' }],
+      // F2-I2: o negócio parado vem do funil (C7), não de workspace_records 'deals'; estoque mínimo sai até a F5.
+      opportunities: [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'aberta', isDemo: false, deletedAt: null, ownerId: 'vendedor-1', updatedAt: new Date('2026-07-01') }],
     }) as never);
 
     const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' }, owner);
-    expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up', 'inventory']);
+    expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up']);
     expect(result.find((item) => item.kind === 'approval')).toMatchObject({ requiresApproval: true, count: 1 });
     expect(result.find((item) => item.kind === 'task')).toMatchObject({ count: 1 });
-    expect(result.find((item) => item.kind === 'follow_up')).toMatchObject({ href: '/dashboard/vendas', count: 1 });
+    expect(result.find((item) => item.kind === 'follow_up')).toMatchObject({ href: '/dashboard/funil', count: 1 });
   });
 
   it('adds document audit trails without crossing the requested scope', async () => {

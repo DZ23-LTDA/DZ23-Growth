@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
+import type { PartyDocumentSearchPolicy, PartyEditReach } from '../parties/index.js';
 import type { SearchType } from './search-text.js';
 
 /**
@@ -19,6 +20,11 @@ export type SearchTypeFilter = {
   costCenterIds?: string[];
   /** Unidades de negócio do usuário (tarefas e compras), como na listagem de registros. */
   businessUnitIds?: string[];
+  /**
+   * F2-I1 (cliente e fornecedor): onde o CPF pode casar — o mesmo critério da lista de pessoas
+   * (F2-FIX2): quem não edita a pessoa não a acha pelo CPF (a máscara não vira oráculo).
+   */
+  documentSearch?: PartyDocumentSearchPolicy;
 };
 
 export type SearchRepositoryInput = {
@@ -49,14 +55,14 @@ export interface SearchRepository {
 export const SEARCH_CANDIDATE_FACTOR = 4;
 const MAX_CANDIDATES_PER_TYPE = 50;
 
-/** Recurso de workspace_records de cada tipo guardado ali. */
+/**
+ * Recurso de workspace_records de cada tipo que ainda mora ali. F2-I1: cliente, fornecedor, produto,
+ * venda, contrato e oportunidade saíram (domínio novo: parties, catalog_items, sales_documents,
+ * sales_contracts e crm_opportunities); nenhum deles lê contacts, products, deals ou contracts.
+ */
 const WORKSPACE_RESOURCE: Readonly<Partial<Record<SearchType, string>>> = Object.freeze({
-  customer: 'contacts',
-  product: 'products',
-  sale: 'deals',
   finance: 'finance',
   purchase: 'purchases',
-  contract: 'contracts',
   document: 'documents',
   task: 'tasks',
 });
@@ -81,8 +87,7 @@ export class PostgresSearchRepository implements SearchRepository {
       const term = (normalized.rows[0] as { term?: unknown } | undefined)?.term;
       if (typeof term !== 'string' || term === '') return { rows: [] };
       const patterns: SearchPatterns = { term: `%${term}%`, compact: input.compact ? `%${input.compact}%` : null };
-      const branches = input.types.map((filter) => branchFor(filter, input, patterns, limit));
-      return transaction.execute(sql.join(branches, sql` UNION ALL `));
+      return transaction.execute(buildSearchQuery(input, patterns, limit));
     });
     return (result.rows as Array<{ type: SearchType; id: string; data: Record<string, unknown> | null; created_by: string | null }>)
       .map((row) => ({ type: row.type, id: row.id, data: row.data ?? {}, createdBy: row.created_by }));
@@ -90,7 +95,12 @@ export class PostgresSearchRepository implements SearchRepository {
 }
 
 /** Padrões do LIKE já prontos: termo normalizado pelo banco (curingas escapados) e forma compacta. */
-type SearchPatterns = { term: string; compact: string | null };
+export type SearchPatterns = { term: string; compact: string | null };
+
+/** A consulta inteira: um ramo por tipo pedido, unidos (cada ramo já com o seu LIMIT). */
+export function buildSearchQuery(input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  return sql.join(input.types.map((filter) => branchFor(filter, input, patterns, limit)), sql` UNION ALL `);
+}
 
 function matches(column: SQL, patterns: SearchPatterns): SQL {
   return patterns.compact
@@ -99,9 +109,162 @@ function matches(column: SQL, patterns: SearchPatterns): SQL {
 }
 
 function branchFor(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
-  if (filter.type === 'fiscal_document') return fiscalBranch(filter, input, patterns, limit);
-  if (filter.type === 'conversation') return conversationBranch(filter, input, patterns, limit);
-  return workspaceBranch(filter, input, patterns, limit);
+  switch (filter.type) {
+    case 'fiscal_document': return fiscalBranch(filter, input, patterns, limit);
+    case 'conversation': return conversationBranch(filter, input, patterns, limit);
+    case 'customer':
+    case 'supplier': return partyBranch(filter, input, patterns, limit);
+    case 'product': return catalogBranch(filter, input, patterns, limit);
+    case 'sale': return salesBranch(filter, input, patterns, limit);
+    case 'contract': return contractBranch(filter, input, patterns, limit);
+    case 'opportunity': return opportunityBranch(filter, input, patterns, limit);
+    default: return workspaceBranch(filter, input, patterns, limit);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F2-I1: domínio novo. Cada ramo lê a tabela própria (RLS por empresa + filtro explícito), sem
+ * apagados, com o dono (`owner_id`) para o acesso por registro e `is_demo` como `__demo`.
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * Pessoas por papel: cliente = `customer`; fornecedor = `supplier` ou `carrier` (os dois são do
+ * recurso `suppliers`). Pessoa anonimizada (LGPD) não devolve contato nem documento (já apagados
+ * pela H3; aqui de novo, falha fechada) e o texto de busca dela só tem o nome anonimizado.
+ */
+function partyBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`p.tenant_id = ${input.tenantId}`,
+    sql`p.company_id = ${input.companyId}`,
+    sql`p.deleted_at IS NULL`,
+    filter.type === 'customer' ? sql`'customer' = ANY(p.roles)` : sql`p.roles && ARRAY['supplier', 'carrier']::text[]`,
+    matches(sql`p.search_text`, patterns),
+  ];
+  if (filter.documentSearch !== undefined) {
+    conditions.push(sql`(${partyDocumentAllowed(filter.documentSearch)} OR ${matches(PARTY_TEXT_WITHOUT_DOCUMENT, patterns)})`);
+  }
+  if (filter.ownerId !== undefined) conditions.push(sql`p.owner_id = ${filter.ownerId}`);
+  const personal = (column: SQL) => sql`CASE WHEN p.anonymized_at IS NULL THEN ${column} END`;
+  return sql`(SELECT ${filter.type}::text AS type, p.id::text AS id,
+      jsonb_build_object(
+        'name', p.name,
+        'tradeName', ${personal(sql`p.trade_name`)},
+        'email', ${personal(sql`p.email`)},
+        'phone', ${personal(sql`COALESCE(p.mobile, p.phone)`)},
+        'documentKind', ${personal(sql`p.document_kind`)},
+        'documentValue', ${personal(sql`p.document_value`)},
+        'roles', to_jsonb(p.roles),
+        'ownerId', p.owner_id,
+        '__demo', p.is_demo) AS data,
+      p.created_by AS created_by
+    FROM public.parties p
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY p.updated_at DESC, p.id
+    LIMIT ${limit})`;
+}
+
+/** Mesmo `documentSearchAllowedSql` da lista de pessoas (F2-FIX2), sobre o apelido `p`. */
+function partyDocumentAllowed(policy: PartyDocumentSearchPolicy): SQL {
+  const reach = (value: PartyEditReach): SQL => (value === 'all' ? sql`true` : value === 'own' ? sql`p.owner_id = ${policy.actorId}` : sql`false`);
+  return sql`(p.document_kind IS DISTINCT FROM 'cpf' OR (
+    pg_catalog.cardinality(p.roles) > 0
+    AND (NOT ('customer' = ANY(p.roles)) OR ${reach(policy.customers)})
+    AND (NOT (p.roles && ARRAY['supplier', 'carrier']::text[]) OR ${reach(policy.suppliers)})
+  ))`;
+}
+
+/** Texto de busca da pessoa SEM o documento (a mesma regra de dz23_private.party_search_text). */
+const PARTY_TEXT_WITHOUT_DOCUMENT = sql`pg_catalog.left(pg_catalog.concat_ws(' ',
+  NULLIF(dz23_private.search_normalize(pg_catalog.concat_ws(' ', p.name, p.trade_name, p.email, p.phone, p.mobile)), ''),
+  NULLIF(dz23_private.search_compact(p.phone), ''),
+  NULLIF(dz23_private.search_compact(p.mobile), '')), 4000)`;
+
+function catalogBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`i.tenant_id = ${input.tenantId}`,
+    sql`i.company_id = ${input.companyId}`,
+    sql`i.deleted_at IS NULL`,
+    matches(sql`i.search_text`, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`i.owner_id = ${filter.ownerId}`);
+  return sql`(SELECT 'product'::text AS type, i.id::text AS id,
+      jsonb_build_object('name', i.name, 'sku', i.sku, 'itemType', i.type, 'ownerId', i.owner_id, '__demo', i.is_demo) AS data,
+      i.created_by AS created_by
+    FROM public.catalog_items i
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY i.updated_at DESC, i.id
+    LIMIT ${limit})`;
+}
+
+/**
+ * Documento de venda e contrato de pessoa anonimizada: além do texto de busca gravado, a linha
+ * precisa casar só com "tipo número nome-atual" — assim nem observação antiga nem um texto de busca
+ * ainda não recalculado entregam o nome do titular (LGPD; o nome atual é o anonimizado).
+ */
+function anonymizedPartySafe(label: SQL, number: SQL, patterns: SearchPatterns): SQL {
+  return sql`(pp.anonymized_at IS NULL OR ${matches(sql`dz23_private.search_normalize(pg_catalog.concat_ws(' ', ${label}, ${number}::text, pp.name))`, patterns)})`;
+}
+
+const SALES_KIND_LABEL = sql`CASE d.kind WHEN 'orcamento' THEN 'orçamento' WHEN 'pedido' THEN 'pedido' ELSE 'venda' END`;
+
+function salesBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`d.tenant_id = ${input.tenantId}`,
+    sql`d.company_id = ${input.companyId}`,
+    sql`d.deleted_at IS NULL`,
+    matches(sql`d.search_text`, patterns),
+    anonymizedPartySafe(SALES_KIND_LABEL, sql`d.number`, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`d.owner_id = ${filter.ownerId}`);
+  return sql`(SELECT 'sale'::text AS type, d.id::text AS id,
+      jsonb_build_object('kind', d.kind, 'number', d.number, 'status', d.status, 'partyName', pp.name,
+        'ownerId', d.owner_id, '__demo', d.is_demo) AS data,
+      d.created_by AS created_by
+    FROM public.sales_documents d
+    LEFT JOIN public.parties pp ON pp.tenant_id = d.tenant_id AND pp.company_id = d.company_id AND pp.id = d.party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY d.updated_at DESC, d.id
+    LIMIT ${limit})`;
+}
+
+function contractBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`k.tenant_id = ${input.tenantId}`,
+    sql`k.company_id = ${input.companyId}`,
+    sql`k.deleted_at IS NULL`,
+    matches(sql`k.search_text`, patterns),
+    anonymizedPartySafe(sql`'contrato'`, sql`k.number`, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`k.owner_id = ${filter.ownerId}`);
+  return sql`(SELECT 'contract'::text AS type, k.id::text AS id,
+      jsonb_build_object('number', k.number, 'status', k.status, 'partyName', pp.name, 'ownerId', k.owner_id) AS data,
+      k.created_by AS created_by
+    FROM public.sales_contracts k
+    LEFT JOIN public.parties pp ON pp.tenant_id = k.tenant_id AND pp.company_id = k.company_id AND pp.id = k.party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY k.updated_at DESC, k.id
+    LIMIT ${limit})`;
+}
+
+/** Oportunidade do funil (recurso `sales`): título, pessoa (nome atual) e contato só de quem não foi anonimizado. */
+function opportunityBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`o.tenant_id = ${input.tenantId}`,
+    sql`o.company_id = ${input.companyId}`,
+    sql`o.deleted_at IS NULL`,
+    matches(sql`o.search_text`, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`o.owner_id = ${filter.ownerId}`);
+  return sql`(SELECT 'opportunity'::text AS type, o.id::text AS id,
+      jsonb_build_object('title', o.title, 'partyName', pp.name,
+        'contactName', CASE WHEN pp.anonymized_at IS NULL THEN o.contact_name END,
+        'status', o.status, 'ownerId', o.owner_id, '__demo', o.is_demo) AS data,
+      o.created_by AS created_by
+    FROM public.crm_opportunities o
+    LEFT JOIN public.parties pp ON pp.tenant_id = o.tenant_id AND pp.company_id = o.company_id AND pp.id = o.party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY o.updated_at DESC, o.id
+    LIMIT ${limit})`;
 }
 
 function workspaceBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {

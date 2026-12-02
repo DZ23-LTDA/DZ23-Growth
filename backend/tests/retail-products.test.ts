@@ -1,33 +1,36 @@
 import { describe, expect, it } from 'vitest';
 
-import { crossesMinimumStock, effectiveCatalogPrice, expandInventoryStockItems } from '../api/src/inventory/inventory-stock.service.js';
+import { crossesMinimumStock, expandInventoryStockItems } from '../api/src/inventory/inventory-stock.service.js';
 import { validateWorkspaceDomainRecord } from '../api/src/workspace-records/workspace-records.validation.js';
 
-describe('retail product contracts', () => {
-  it('validates variants, kits and bounded promotions', () => {
-    expect(validateWorkspaceDomainRecord('products', { name:'Camiseta azul M', sku:'CAM-AZ-M', price:79.9, stock:4, retailKind:'variant', parentProductId:'4f851b63-15dd-45dc-a2e7-8ae3d3690ac5', variantLabel:'Azul / M' }, 'create')).toMatchObject({retailKind:'variant'});
-    expect(validateWorkspaceDomainRecord('products', { name:'Kit presente', sku:'KIT-1', price:120, stock:0, retailKind:'kit', kitItems:[{productId:'4f851b63-15dd-45dc-a2e7-8ae3d3690ac5',quantity:2}], promotion:{label:'Semana do cliente',price:99,startsAt:'2026-08-01T00:00:00-03:00',endsAt:'2026-08-08T00:00:00-03:00',status:'ativa'} }, 'create')).toMatchObject({retailKind:'kit'});
-    expect(() => validateWorkspaceDomainRecord('products', { retailKind:'kit', kitItems:[] }, 'create')).toThrow();
+import type { StockProductRow } from '../api/src/inventory/inventory-stock.service.js';
+
+/*
+ * F2-I3: o produto saiu de workspace_records (catálogo novo, B2/B4). O esquema antigo de produto
+ * (variação por `parentProductId`, kit por `kitItems`, promoção) saiu com ele: variação, kit e preço
+ * são do catálogo (`catalog_item_variants`, `catalog_kit_components`, `sale_price`). Os cálculos do
+ * estoque continuam valendo sobre o catálogo.
+ */
+describe('contratos de varejo sobre o catálogo novo', () => {
+  it('a API de registros não valida mais produto (recurso movido; o corpo nem é lido, a rota responde 410)', () => {
+    const legacy = { name: 'Camiseta azul M', sku: 'CAM-AZ-M', price: 79.9, stock: 4, retailKind: 'variant', variantLabel: 'Azul / M' };
+    expect(validateWorkspaceDomainRecord('products', legacy, 'create')).toBe(legacy);
   });
 
-  it('uses only a currently active promotion', () => {
-    const product = { price:100,promotion:{status:'ativa',price:80,startsAt:'2026-08-01T00:00:00Z',endsAt:'2026-08-10T00:00:00Z'} };
-    expect(effectiveCatalogPrice(product, new Date('2026-08-05T12:00:00Z'))).toBe(80);
-    expect(effectiveCatalogPrice(product, new Date('2026-08-10T00:00:00Z'))).toBe(100);
-  });
-
-  it('expands kit quantities into physical components for the stock ledger', () => {
+  it('expande o kit em componentes físicos para o razão de estoque', () => {
+    const row = (id: string, type: StockProductRow['type'], priceCents: number, name: string): StockProductRow => ({ id, itemId: id, type, name, priceCents });
     const products = new Map([
-      ['kit', { id:'kit', data:{ name:'Kit',price:50,stock:0,retailKind:'kit',kitItems:[{productId:'a',quantity:2},{productId:'b',quantity:1}] } }],
-      ['a', { id:'a', data:{ name:'Item A',price:10,stock:20,retailKind:'simple' } }],
-      ['b', { id:'b', data:{ name:'Item B',price:30,stock:10,retailKind:'variant' } }],
+      ['kit', row('kit', 'kit', 5000, 'Kit')],
+      ['a', row('a', 'produto', 1000, 'Item A')],
+      ['b', row('b', 'produto', 3000, 'Item B')],
     ]);
-    expect(expandInventoryStockItems(products, [{productId:'kit',name:'Kit',unitPrice:50,quantity:3}])).toEqual([
-      expect.objectContaining({productId:'a',quantity:6}), expect.objectContaining({productId:'b',quantity:3}),
+    const components = new Map([['kit', [{ productId: 'a', quantity: 2 }, { productId: 'b', quantity: 1 }]]]);
+    expect(expandInventoryStockItems(products, components, [{ productId: 'kit', name: 'Kit', unitPrice: 50, quantity: 3 }])).toEqual([
+      expect.objectContaining({ productId: 'a', quantity: 6 }), expect.objectContaining({ productId: 'b', quantity: 3 }),
     ]);
   });
 
-  it('emits rupture only on the first crossing of the configured minimum', () => {
+  it('avisa a ruptura só na primeira passagem pelo mínimo configurado', () => {
     expect(crossesMinimumStock(6, 5, 5)).toBe(true);
     expect(crossesMinimumStock(5, 4, 5)).toBe(false);
     expect(crossesMinimumStock(10, 9, undefined)).toBe(false);

@@ -4,6 +4,7 @@ import { MISSIONS_CURRENT_PHASE } from "../../../backend/shared/src/onboarding-m
 import {
   COMMON_MISSIONS,
   MISSION_AVAILABLE_FROM,
+  MISSION_MODULE,
   MISSION_CATALOG,
   MISSION_IDS,
   MISSION_SETS,
@@ -15,13 +16,23 @@ import { CURRENT_PHASE, isAvailable } from "./types";
 
 describe("catálogo de missões (F1-F2)", () => {
   it("os ids e os conjuntos vêm da fonte única compartilhada com o servidor", () => {
-    expect(MISSION_IDS).toHaveLength(9);
+    // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2).
+    expect(MISSION_IDS).toHaveLength(11);
     expect(COMMON_MISSIONS).toEqual(["empresa", "equipe", "primeiro_cliente", "whatsapp"]);
-    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa"]);
+    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"]);
+    for (const id of MISSION_IDS) expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
   });
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
+    // F2-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F2");
+  });
+
+  it("F2-J1: orçamento e venda já valem", () => {
+    for (const id of ["primeiro_orcamento", "primeira_venda"] as const) {
+      expect(isAvailable(MISSION_AVAILABLE_FROM[id]), id).toBe(true);
+    }
   });
 
   it("toda missão tem título, um 'por que importa' de uma frase e um destino", () => {
@@ -36,7 +47,8 @@ describe("catálogo de missões (F1-F2)", () => {
   });
 
   it("nada anunciado sem funcionar: o destino é uma tela do registro que já funciona nesta fase", () => {
-    for (const id of MISSION_IDS) {
+    // Missão de fase futura (F2-I1: orçamento e venda) nem aparece antes da virada; as demais apontam tela pronta.
+    for (const id of MISSION_IDS.filter((mission) => isAvailable(MISSION_AVAILABLE_FROM[mission]))) {
       const url = new URL(missionHref(id), "https://dz23.local");
       const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname);
       expect(module, `${id} → ${url.pathname}`).toBeDefined();
@@ -55,6 +67,17 @@ describe("catálogo de missões (F1-F2)", () => {
     expect(missionHref("empresa")).toBe("/dashboard/configuracoes?section=empresa");
     expect(missionHref("equipe")).toBe("/dashboard/configuracoes?section=equipe");
     expect(missionHref("whatsapp")).toBe("/dashboard/configuracoes?section=whatsapp");
+    // F2-I1: o formulário único de venda (G3) abre no tipo certo.
+    expect(missionHref("primeiro_orcamento")).toBe("/dashboard/vendas?novo=orcamento");
+    expect(missionHref("primeira_venda")).toBe("/dashboard/vendas?novo=venda");
+  });
+
+  it("F2-I1: as missões da F2 apontam a página Vendas, que existe no registro", () => {
+    for (const id of ["primeiro_orcamento", "primeira_venda"] as const) {
+      const url = new URL(missionHref(id), "https://dz23.local");
+      expect(MODULE_REGISTRY.find((entry) => entry.path === url.pathname), id).toBeDefined();
+      expect(MISSION_AVAILABLE_FROM[id]).toBe("F2");
+    }
   });
 });
 

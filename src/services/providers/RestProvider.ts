@@ -34,8 +34,7 @@ import type {
   PaginationParams,
   SearchParams,
 } from "@/services/types";
-import type { Client, Product, Task, WhatsappInstance } from "@/types/sofia";
-import type { PipelineDeal } from "@/types/domain";
+import type { Task, WhatsappInstance } from "@/types/sofia";
 import type { Company } from "@/types/tenant";
 import type { Appointment } from "@/stores/calendarStore";
 import type { InventoryMovement } from "@/stores/inventoryStore";
@@ -43,7 +42,6 @@ import type { Invoice } from "@/stores/financeStore";
 import type { BusinessModule } from "@/stores/modulesStore";
 import type { Automation } from "@/stores/automationsStore";
 import type { SofiaDocument } from "@/stores/documentsStore";
-import type { Contract } from "@/stores/contractsStore";
 import type { Agent } from "@/stores/agentsStore";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 import type { PurchaseOrder } from "@/stores/purchasesStore";
@@ -53,7 +51,7 @@ import type { FinancialDocument } from "@/stores/financialDocumentsStore";
 export type ApiWhatsappInstance = WhatsappInstance & { id: string };
 
 export interface RestServiceOptions {
-  /** Base resource path (without leading slash) — e.g. "contacts". */
+  /** Base resource path (without leading slash) — e.g. "tasks". */
   resource: string;
   /** Domain key used to derive the reactive queryKey for `useAll()`. */
   domain: DomainKey;
@@ -171,21 +169,25 @@ function unwrapEnvelope<T = unknown>(payload: T): unknown {
 }
 
 /**
+ * F2-I4: cliente, produto, oportunidade e contrato saíram do JSON genérico (`workspace_records`) e
+ * respondem 410 depois da I3. Eles vêm dos domínios novos (`src/features/{parties,catalog,crm,sales}`),
+ * nunca daqui; `src/test/legacy-front-sweep.test.ts` reprova a volta.
+ */
+export type MovedDomainKey = "contacts" | "products" | "crm" | "contracts";
+export type RestDomainKey = Exclude<DomainKey, MovedDomainKey>;
+
+/**
  * Domain -> resource path mapping. Kept centralized so tests / future
  * integrations have a single source of truth.
  */
-export const REST_RESOURCES: Record<DomainKey, string> = {
-  contacts: "contacts",
-  products: "products",
+export const REST_RESOURCES: Record<RestDomainKey, string> = {
   tasks: "tasks",
-  crm: "deals",
   finance: "finance",
   inventory: "inventory",
   calendar: "calendar",
   whatsapp: "whatsapp",
   automations: "automations",
   documents: "documents",
-  contracts: "contracts",
   agents: "agents",
   knowledge: "knowledge",
   purchases: "purchases",
@@ -196,15 +198,12 @@ export const REST_RESOURCES: Record<DomainKey, string> = {
   financialDocuments: "financial-documents",
 };
 
-function build<T extends { id: string }>(domain: DomainKey): ICrudService<T> {
+function build<T extends { id: string }>(domain: RestDomainKey): ICrudService<T> {
   return createRestCrudService<T>({ resource: REST_RESOURCES[domain], domain });
 }
 
 export interface RestProviderShape {
-  contacts: ICrudService<Client>;
-  products: ICrudService<Product>;
   tasks: ICrudService<Task>;
-  crm: ICrudService<PipelineDeal>;
   finance: ICrudService<Invoice>;
   inventory: ICrudService<InventoryMovement>;
   calendar: ICrudService<Appointment>;
@@ -215,17 +214,13 @@ export interface RestProviderShape {
   automations: ICrudService<Automation>;
   knowledge: ICrudService<KnowledgeArticle>;
   agents: ICrudService<Agent>;
-  contracts: ICrudService<Contract>;
   documents: ICrudService<SofiaDocument>;
   purchases: ICrudService<PurchaseOrder>;
   financialDocuments: ICrudService<FinancialDocument>;
 }
 
 export const RestProvider: RestProviderShape = {
-  contacts: build<Client>("contacts"),
-  products: build<Product>("products"),
   tasks: build<Task>("tasks"),
-  crm: build<PipelineDeal>("crm"),
   finance: build<Invoice>("finance"),
   inventory: build<InventoryMovement>("inventory"),
   calendar: build<Appointment>("calendar"),
@@ -236,7 +231,6 @@ export const RestProvider: RestProviderShape = {
   automations: build<Automation>("automations"),
   knowledge: build<KnowledgeArticle>("knowledge"),
   agents: build<Agent>("agents"),
-  contracts: build<Contract>("contracts"),
   documents: build<SofiaDocument>("documents"),
   purchases: build<PurchaseOrder>("purchases"),
   financialDocuments: build<FinancialDocument>("financialDocuments"),

@@ -1,8 +1,21 @@
 import type { WorkspaceRecordResource } from '../workspace-records/index.js';
 
-export const dashboardResources = ['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules'] as const satisfies readonly WorkspaceRecordResource[];
+/**
+ * F2-I2: os datasets comerciais do Início vêm do domínio novo, não de `workspace_records`:
+ * `customers` (pessoas com papel cliente), `opportunities` (funil) e `sales` (vendas confirmadas, C8).
+ * Os demais continuam sendo recursos de registro.
+ */
+export const dashboardCommercialResources = ['customers', 'opportunities', 'sales'] as const;
+export const dashboardWorkspaceResources = ['finance', 'tasks', 'automations', 'whatsapp', 'modules'] as const satisfies readonly WorkspaceRecordResource[];
+export const dashboardResources = [...dashboardCommercialResources, ...dashboardWorkspaceResources] as const;
 
+export type DashboardCommercialResource = typeof dashboardCommercialResources[number];
+export type DashboardWorkspaceResource = typeof dashboardWorkspaceResources[number];
 export type DashboardResource = typeof dashboardResources[number];
+
+export function isDashboardCommercialResource(resource: DashboardResource): resource is DashboardCommercialResource {
+  return (dashboardCommercialResources as readonly string[]).includes(resource);
+}
 export type DashboardAvailability = 'available' | 'partial' | 'unavailable';
 
 export type DashboardQuery = {
@@ -133,14 +146,14 @@ export type DashboardSummary = {
   availability: DashboardAvailability;
   period: { from: string; to: string; timezone: string };
   definitions: {
-    contactsCreated: 'contacts whose createdAt is inside the requested period';
-    openDeals: 'current deals whose canonical status is not won, lost or closed';
+    contactsCreated: 'customers (parties with the customer role) whose createdAt is inside the requested period';
+    openDeals: 'current pipeline opportunities whose status is open (aberta)';
     revenueReceived: 'incoming finance records with canonical received status and a valid payment timestamp inside the requested period';
     receivablesOpen: 'current finance records with canonical open or overdue status';
     tasksOpen: 'current tasks whose canonical status is not done or closed';
     automationsConfigured: 'current configured automation records';
     attention: 'verified overdue tasks, overdue receivables and failed automation runs; critical task age is 7 days, critical receivable age is 30 days or value is at least BRL 10000';
-    commercialJourney: 'period volumes by canonical source; proposals are current pipeline stock and cross-stage conversion is null when record linkage cannot prove a cohort conversion';
+    commercialJourney: 'period volumes by canonical source; proposals are open opportunities in a Proposta stage (current stock); sales are confirmed sales documents issued in the period (same source as the sales report); cross-stage conversion is null when record linkage cannot prove a cohort conversion';
     financeOverview: 'realized and projected net movement derived from explicit direction, canonical status and valid due or payment timestamps; it is not bank balance, accounting revenue, profit or margin';
     serviceOverview: 'inbox_thread records only; awaiting team means the latest valid message is from the customer';
     operationOverview: 'current task obligations plus optional modules explicitly enabled for the company';

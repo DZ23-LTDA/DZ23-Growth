@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { POS_QUOTE_PRODUCT_ID, posQuotesDomain } from './helpers/pos-quotes-domain.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -53,9 +54,12 @@ async function token(actorId: Member): Promise<string> {
 type Stored = WorkspaceRecordData & { id: string; resource: string };
 
 async function appWithRecords() {
+  // F2-F2: os orçamentos do PDV são documentos do domínio de vendas (em memória aqui).
+  const domain = await posQuotesDomain({ tenantId: tenant, companyId: company });
   const context = await buildTestApp({}, {
     billing: cobrancaComPlano('business', tenant, company),
     moduleAccess: new InMemoryWorkspaceModuleAccessService(new Set(['pos', 'inventory'])),
+    sales: domain.salesOption,
     usersFallbackData: {
       users: memberIds.map((id) => ({
         id, email: `${id}@exemplo.test`, status: 'active' as const, profile: { displayName: id },
@@ -105,7 +109,9 @@ async function appWithRecords() {
     store.set(id, { ...data, id, resource });
     return id;
   }
-  return Object.assign(context, { store, spies, seed });
+  /** Documento de venda (orçamento do PDV) gravado no domínio. */
+  const quoteDoc = (id: string) => domain.store.repository.get({ tenantId: tenant, companyId: company }, id);
+  return Object.assign(context, { store, spies, seed, domain, quoteDoc });
 }
 
 async function send(app: FastifyInstance, actor: Member, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) {
@@ -117,7 +123,7 @@ async function send(app: FastifyInstance, actor: Member, method: 'GET' | 'POST' 
 }
 
 function quotePayload(key: string) {
-  return { validUntil: '2026-12-31', items: [{ productId: 'produto-1', name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: key };
+  return { validUntil: '2026-12-31', items: [{ productId: POS_QUOTE_PRODUCT_ID, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: key };
 }
 
 describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', () => {
@@ -128,60 +134,66 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
   });
 
   it('orçamento: nasce com o dono; vendedor não altera o de outro vendedor (403 ACCESS_OWN_ONLY) e não o vê na lista', async () => {
+    // F2-F2: o orçamento é documento de venda (origem pdv); o dono é o do domínio; nada vai para pos-quotes.
     const context = await appWithRecords();
     contexts.push(context);
+    const saleId = randomUUID();
+    vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([{ id: saleId, status: 'concluida' }] as never);
     const created = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1'));
     expect(created.statusCode, created.body).toBe(200);
     const quoteId = created.json().data.id as string;
-    expect(context.store.get(quoteId)?.ownerId).toBe('vendedor-1');
+    expect((await context.quoteDoc(quoteId))?.ownerId).toBe('vendedor-1');
+    const other = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1-b'))).json().data.id as string;
 
-    const updatesBefore = context.spies.update.mock.calls.length;
     const foreign = await send(context.app, 'vendedor-2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(foreign.statusCode, foreign.body).toBe(403);
     expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
-    expect(context.spies.update.mock.calls.length).toBe(updatesBefore);
-    expect(context.store.get(quoteId)?.status).toBe('aberto');
+    expect(context.spies.update).not.toHaveBeenCalled();
+    expect((await context.quoteDoc(quoteId))?.status).toBe('enviado');
 
-    const own = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'convertido' });
+    const own = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'convertido', convertedSaleId: saleId });
     expect(own.statusCode, own.body).toBe(200);
-    expect(context.store.get(quoteId)?.status).toBe('convertido');
+    expect((await context.quoteDoc(quoteId))?.status).toBe('convertido');
     // Administrador (vendas sem "só os seus") altera o de qualquer um.
-    const admin = await send(context.app, 'admin-1', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'expirado' });
+    const admin = await send(context.app, 'admin-1', 'PATCH', `/api/pos/advanced/quotes/${other}`, { status: 'cancelado' });
     expect(admin.statusCode, admin.body).toBe(200);
+    expect((await context.quoteDoc(other))?.status).toBe('recusado');
 
     const listOwn = await send(context.app, 'vendedor-1', 'GET', '/api/pos/advanced');
     expect(listOwn.statusCode, listOwn.body).toBe(200);
-    expect(listOwn.json().data.quotes.map((item: { id: string }) => item.id)).toEqual([quoteId]);
+    expect(listOwn.json().data.quotes.map((item: { id: string }) => item.id).sort()).toEqual([quoteId, other].sort());
     const listOther = await send(context.app, 'vendedor-2', 'GET', '/api/pos/advanced');
     expect(listOther.statusCode, listOther.body).toBe(200);
     expect(listOther.json().data.quotes).toEqual([]);
+    expect(context.spies.create.mock.calls.filter(([input]) => input.resource === 'pos-quotes')).toEqual([]);
   });
 
-  it('orçamento antigo sem dono: "só os seus" não altera (falha fechada); administrador altera', async () => {
+  it('orçamento antigo sem dono (migrado pela E3, dono = sistema): "só os seus" não altera (falha fechada); administrador altera', async () => {
     const context = await appWithRecords();
     contexts.push(context);
-    const legacy = context.seed('pos-quotes', { number: '0001', status: 'aberto', total: 5 });
-    const denied = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${legacy}`, { status: 'cancelado' });
+    // A E3 grava o antigo sem criador com o dono `system:migracao-f2-e3`.
+    const legacy = await context.app.posQuotes.create({
+      scope: { tenantId: tenant, companyId: company }, actorId: 'system:migracao-f2-e3', canApprove: true,
+      audit: async () => undefined, authorize: () => undefined,
+    }, { ...quotePayload('orcamento-migrado'), discount: 0 });
+    const denied = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${legacy.quote.id}`, { status: 'cancelado' });
     expect(denied.statusCode, denied.body).toBe(403);
     expect(denied.json().error.code).toBe('ACCESS_OWN_ONLY');
-    expect(context.spies.update).not.toHaveBeenCalled();
-    const allowed = await send(context.app, 'admin-1', 'PATCH', `/api/pos/advanced/quotes/${legacy}`, { status: 'cancelado' });
+    expect((await context.quoteDoc(legacy.quote.id))?.status).toBe('enviado');
+    const allowed = await send(context.app, 'admin-1', 'PATCH', `/api/pos/advanced/quotes/${legacy.quote.id}`, { status: 'cancelado' });
     expect(allowed.statusCode, allowed.body).toBe(200);
   });
 
-  it('PDV "só os seus": retomar, pagar comissão e excluir registro de outro operador → 403 ACCESS_OWN_ONLY, nada muda', async () => {
+  // F2-I3: pagar comissão e excluir regra antigas saíram (410 para qualquer perfil, legacy-resources-moved.test.ts).
+  it('PDV "só os seus": retomar e excluir registro de outro operador → 403 ACCESS_OWN_ONLY, nada muda', async () => {
     const context = await appWithRecords();
     contexts.push(context);
     const suspended = context.seed('pos-suspended-sales', { status: 'suspended', operator: 'Caixa 2', ownerId: 'caixa-2' });
-    const commission = context.seed('pos-commissions', { saleId: randomUUID(), vendor: 'Caixa 2', amount: 3, paid: false, ownerId: 'caixa-2' });
-    const rule = context.seed('pos-commission-rules', { vendor: 'Caixa 2', percent: 5, scope: 'geral', ownerId: 'caixa-2' });
     const operator = context.seed('pos-operators', { name: 'Caixa 2', role: 'operador', ownerId: 'caixa-2' });
 
     const attempts: Array<['POST' | 'DELETE', string]> = [
       ['POST', `/api/pos/advanced/suspended/${suspended}/resume`],
       ['DELETE', `/api/pos/advanced/suspended/${suspended}`],
-      ['POST', `/api/pos/advanced/commissions/${commission}/pay`],
-      ['DELETE', `/api/pos/advanced/commission-rules/${rule}`],
       ['DELETE', `/api/pos/advanced/operators/${operator}`],
     ];
     for (const [method, url] of attempts) {
@@ -192,15 +204,13 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     expect(context.spies.update).not.toHaveBeenCalled();
     expect(context.spies.delete).not.toHaveBeenCalled();
     expect(context.store.get(suspended)?.status).toBe('suspended');
-    expect(context.store.get(commission)?.paid).toBe(false);
 
     // O dono do registro faz o mesmo (200).
     for (const [method, url] of attempts) {
       const response = await send(context.app, 'caixa-2', method, url);
       expect(response.statusCode, `${method} ${url}: ${response.body}`).toBe(200);
     }
-    expect(context.spies.delete).toHaveBeenCalledTimes(3);
-    expect(context.store.get(commission)?.paid).toBe(true);
+    expect(context.spies.delete).toHaveBeenCalledTimes(2);
   });
 
   it('PDV "só os seus": o que cria nasce seu, aparece só para si e pode retomar', async () => {
@@ -235,5 +245,6 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     const response = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', { ...quotePayload('orcamento-com-dono'), ownerId: 'vendedor-2' });
     expect(response.statusCode, response.body).toBe(400);
     expect(context.spies.create).not.toHaveBeenCalled();
+    expect((await context.domain.store.repository.list({ tenantId: tenant, companyId: company }, {})).total).toBe(0);
   });
 });

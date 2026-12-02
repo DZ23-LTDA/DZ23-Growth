@@ -209,7 +209,7 @@ export const useWhatsappStore = create<State>()(
           set((state) => ({
             conversations: options?.silent ? state.conversations : [],
             loading: false,
-            error: options?.silent ? state.error : "Nao foi possivel carregar conversas reais do WhatsApp.",
+            error: options?.silent ? state.error : "Não foi possível carregar conversas reais do WhatsApp.",
           }));
         }
       },

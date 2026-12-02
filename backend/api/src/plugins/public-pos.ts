@@ -1,4 +1,6 @@
 import { PosRepository } from '../pos/index.js';
+import { createPostgresPosQuotesFacade } from '../pos/pos-quotes.facade.js';
+import { createPostgresPosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { InventoryStockService } from '../inventory/index.js';
 import { handleCreateInventoryMovement, handleListInventoryMovements } from '../routes/inventory/index.js';
 import {
@@ -18,8 +20,10 @@ import {
   handleDeleteAdvanced,
   handleCreateQuote,
   handleUpdateQuote,
+  handleDeleteQuote,
   handleCreateReturn,
   handleCreateCommissionRule,
+  handleDeleteCommissionRule,
   handleCreateCommission,
   handlePayCommission,
   handleCreateOperator,
@@ -29,20 +33,36 @@ import {
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
+import type { PosQuotesFacade } from '../pos/pos-quotes.facade.js';
+import type { PosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { unitScopedPolicy, unitScopedRouteOptions } from './public-workspace-records.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     pos: PosRepository;
     inventoryStock: InventoryStockService;
+    /** F2-F1: venda do PDV → domínio de vendas (documento `pdv`) e comissão da C6. */
+    posSales: PosSalesBridge<unknown>;
+    /** F2-F2: orçamentos do PDV = documentos de venda `orcamento` origem `pdv` (fachada do domínio). */
+    posQuotes: PosQuotesFacade<unknown>;
   }
 }
+
+export type PosPluginDependencies = {
+  /** Ponte do PDV para o domínio de vendas. Padrão: Postgres (`createPostgresPosSalesBridge`). */
+  sales?: PosSalesBridge<unknown>;
+  /** Orçamentos do PDV no domínio de vendas. Padrão: Postgres (`createPostgresPosQuotesFacade`). */
+  quotes?: PosQuotesFacade<unknown>;
+};
 
 export async function registerPublicPosRoutes(
   app: FastifyInstance,
   config: ConfigService,
+  dependencies: PosPluginDependencies = {},
 ): Promise<void> {
   app.decorate('pos', new PosRepository(app.database));
+  app.decorate('posSales', dependencies.sales ?? createPostgresPosSalesBridge(app.database));
+  app.decorate('posQuotes', dependencies.quotes ?? (createPostgresPosQuotesFacade(app.database) as unknown as PosQuotesFacade<unknown>));
   app.decorate('inventoryStock', new InventoryStockService(app.database));
 
   for (const policy of [
@@ -97,10 +117,10 @@ export async function registerPublicPosRoutes(
   app.delete('/api/pos/advanced/suspended/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/suspended/:id', config), async (request) => handleDeleteAdvanced(request, app, 'pos-suspended-sales'));
   app.post('/api/pos/advanced/quotes', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/quotes', config), async (request) => handleCreateQuote(request, app));
   app.patch('/api/pos/advanced/quotes/:id', unitScopedRouteOptions(app, 'PATCH', '/api/pos/advanced/quotes/:id', config), async (request) => handleUpdateQuote(request, app));
-  app.delete('/api/pos/advanced/quotes/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/quotes/:id', config), async (request) => handleDeleteAdvanced(request, app, 'pos-quotes'));
+  app.delete('/api/pos/advanced/quotes/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/quotes/:id', config), async (request) => handleDeleteQuote(request, app));
   app.post('/api/pos/advanced/returns', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/returns', config), async (request) => handleCreateReturn(request, app));
   app.post('/api/pos/advanced/commission-rules', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commission-rules', config), async (request) => handleCreateCommissionRule(request, app));
-  app.delete('/api/pos/advanced/commission-rules/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/commission-rules/:id', config), async (request) => handleDeleteAdvanced(request, app, 'pos-commission-rules'));
+  app.delete('/api/pos/advanced/commission-rules/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/commission-rules/:id', config), async (request) => handleDeleteCommissionRule(request, app));
   app.post('/api/pos/advanced/commissions', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commissions', config), async (request) => handleCreateCommission(request, app));
   app.post('/api/pos/advanced/commissions/:id/pay', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commissions/:id/pay', config), async (request) => handlePayCommission(request, app));
   app.post('/api/pos/advanced/operators', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/operators', config), async (request) => handleCreateOperator(request, app));

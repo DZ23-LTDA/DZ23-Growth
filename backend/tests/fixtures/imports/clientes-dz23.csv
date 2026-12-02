@@ -1,0 +1,5 @@
+﻿Nome;Tipo de pessoa;CPF/CNPJ;Nome fantasia;Inscrição estadual;E-mail;Telefone;Celular;Data de nascimento;CEP;Endereço;Número;Complemento;Bairro;Cidade;UF;Observações;Etiquetas;Limite de crédito;Prazo de pagamento (dias)
+Maria Teste Sintética;Física;271.828.006-91;;;maria@exemplo.test;;(11) 90000-0001;15/03/1990;01001-000;Praça Exemplo;100;;Centro;São Paulo;SP;Cliente de teste;vip, varejo;1.500,00;30
+Oficina Fictícia Ltda;Jurídica;31.415.010/0001-11;Oficina Fictícia;ISENTO;contato@oficina.test;(11) 3000-0000;;;;Rua Exemplo;200;Sala 2;Centro;Campinas;SP;;;;
+"Pedro ""Pé"" Sintético";Física;;;;;;;;;;;;;;;"Linha 1
+Linha 2";;;

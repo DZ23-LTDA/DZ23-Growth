@@ -8,6 +8,8 @@ import {
   Package,
   Receipt,
   ShoppingCart,
+  Target,
+  Truck,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -67,7 +69,8 @@ export function buildGoToItems(visible: readonly ModuleEntry[], term: string): M
 export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: string; icon: LucideIcon }>> = {
   customer: { label: "Cliente", icon: Users },
   product: { label: "Produto", icon: Package },
-  sale: { label: "Oportunidade", icon: KanbanSquare },
+  // F2-I4: `sale` é o documento de venda (`/dashboard/vendas?documento=`); a oportunidade é do funil.
+  sale: { label: "Venda", icon: KanbanSquare },
   finance: { label: "Lançamento", icon: CreditCard },
   purchase: { label: "Compra", icon: ShoppingCart },
   contract: { label: "Contrato", icon: FileSignature },
@@ -75,6 +78,8 @@ export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: stri
   task: { label: "Tarefa", icon: ListChecks },
   fiscal_document: { label: "Nota fiscal", icon: Receipt },
   conversation: { label: "Conversa", icon: MessageSquare },
+  supplier: { label: "Fornecedor", icon: Truck },
+  opportunity: { label: "Oportunidade", icon: Target },
 };
 
 export function searchTypeLabel(type: string): { label: string; icon: LucideIcon } {

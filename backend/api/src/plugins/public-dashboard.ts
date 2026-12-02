@@ -7,7 +7,8 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { filterByAccess, workspaceListAccess } from '../access-control/require-access.js';
 import { projectModuleStates } from '../workspace-records/module-state-projection.js';
-import { dashboardResources } from '../dashboard/dashboard.types.js';
+import { dashboardResources, isDashboardCommercialResource } from '../dashboard/dashboard.types.js';
+import { createDashboardCommercialSource, dashboardCommercialReach, postgresDashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
 import { membershipRoleToActorRole } from '../security/rbac/membership-actor-role.js';
@@ -15,6 +16,8 @@ import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { MembershipContext, MembershipRole } from '../membership/index.js';
 import type { DashboardAccess, DashboardResource } from '../dashboard/index.js';
+import type { DashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
+import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { ActorRole } from '../security/index.js';
 
 const insightQuerySchema = z.object({
@@ -33,9 +36,25 @@ const querySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 }).strict();
 
-export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService): Promise<void> {
+export type DashboardPluginDependencies = {
+  /**
+   * F2-I2: leitores do domínio comercial novo (pessoas, funil, vendas). O que faltar: Postgres
+   * (`app.database`, RLS por empresa). App de teste: os repositórios em memória das pessoas, do funil e
+   * das vendas (junção em `app.ts`).
+   */
+  commercial?: Partial<DashboardCommercialReaders>;
+};
+
+export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService, dependencies: DashboardPluginDependencies = {}): Promise<void> {
   const onDatasetError = (event: Record<string, unknown>) => {
     app.log.warn({ event: 'dashboard.dataset_unavailable', ...event }, 'Dashboard dataset could not be loaded');
+  };
+  // F2-I2: clientes, funil e vendas vêm do domínio novo; os leitores são resolvidos na primeira leitura
+  // (o banco e os repositórios já estão no ar quando a rota roda).
+  let commercialReaders: DashboardCommercialReaders | undefined;
+  const commercial = () => {
+    commercialReaders ??= { ...postgresDashboardCommercialReaders(app.database), ...dependencies.commercial };
+    return createDashboardCommercialSource(commercialReaders);
   };
   // F1-C3 (risco 2): o Início só soma e conta o que o perfil de acesso enxerga. Cada requisição
   // lê os registros já filtrados (ownOnly, conta bancária, centro de custo) e o conjunto de
@@ -43,10 +62,16 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
   // F1-FIX12 item 8: o card de módulos usa a mesma projeção de `GET /api/modules` (F1-FIX11): quem
   // não vê configurações recebe só o estado de cada módulo, nunca PERMISSION_DENIED.
   const dashboardFor = (request: FastifyRequest) => new DashboardService({
-    listAll: async (input) => {
-      const records = await app.workspaceRecords.listAll(input);
-      if (input.resource === 'modules' && (await workspaceListAccess(request, 'modules')).mode === 'denied') return projectModuleStates(records);
-      return filterByAccess(request, input.resource, records);
+    listAll: async ({ resource, tenantId, companyId, from, to, timezone }) => {
+      if (isDashboardCommercialResource(resource)) {
+        // F2-I2: mesmo alcance das telas (clientes / vendas): "só os seus" filtra no repositório.
+        const reach = dashboardCommercialReach(actorIdOf(request), await effectiveAccess(request), resource);
+        if (reach.mode === 'denied') throw Object.assign(new Error('Sem acesso ao dataset.'), { code: 'PERMISSION_DENIED' });
+        return commercial().load({ tenantId, companyId, resource, reach, from, to, timezone });
+      }
+      const records = await app.workspaceRecords.listAll({ tenantId, companyId, resource });
+      if (resource === 'modules' && (await workspaceListAccess(request, 'modules')).mode === 'denied') return projectModuleStates(records);
+      return filterByAccess(request, resource, records);
     },
   }, () => new Date(), onDatasetError);
   app.get('/api/dashboard/summary', {
@@ -107,19 +132,32 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
 
 /** F1-C3: datasets que o perfil de acesso da empresa deixa ver (o mesmo critério das listas). */
 export async function dashboardAccessForProfile(request: FastifyRequest): Promise<DashboardAccess> {
+  const access = await effectiveAccess(request);
+  const actorId = actorIdOf(request);
   // F1-FIX12 item 8: o estado dos módulos é de todo membro ativo (projeção no `listAll` acima).
-  const visible = await Promise.all(dashboardResources.map(async (resource) => (
-    resource !== 'modules' && (await workspaceListAccess(request, resource)).mode === 'denied' ? undefined : resource
-  )));
+  const visible = await Promise.all(dashboardResources.map(async (resource) => {
+    if (isDashboardCommercialResource(resource)) return dashboardCommercialReach(actorId, access, resource).mode === 'denied' ? undefined : resource;
+    return resource !== 'modules' && (await workspaceListAccess(request, resource)).mode === 'denied' ? undefined : resource;
+  }));
   return new Set(visible.filter((resource): resource is DashboardResource => resource !== undefined));
 }
 
-const allDashboardResources = new Set<DashboardResource>(['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules']);
+function actorIdOf(request: FastifyRequest): string {
+  return request.actor?.id ?? '';
+}
+
+async function effectiveAccess(request: FastifyRequest): Promise<EffectiveAccess> {
+  const service = request.server.access;
+  if (!service) throw new Error('ACCESS_SERVICE_NOT_REGISTERED');
+  return service.forRequest(request);
+}
+
+const allDashboardResources = new Set<DashboardResource>(dashboardResources);
 const dashboardResourcesByRole: Partial<Record<MembershipRole, readonly DashboardResource[]>> = {
-  manager: ['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules'],
-  operator: ['contacts', 'deals', 'tasks', 'automations', 'whatsapp', 'modules'],
+  manager: [...dashboardResources],
+  operator: ['customers', 'opportunities', 'sales', 'tasks', 'automations', 'whatsapp', 'modules'],
   accountant: ['finance', 'tasks', 'automations'],
-  lawyer: ['contacts', 'tasks'],
+  lawyer: ['customers', 'tasks'],
   viewer: ['tasks'],
 };
 
@@ -149,7 +187,7 @@ function assertTimezone(timezone: string): void {
 }
 
 const errorResponse = { type: 'object', additionalProperties: true };
-const resourceSchema = { type: 'string', enum: ['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules'] };
+const resourceSchema = { type: 'string', enum: [...dashboardResources] };
 const metricSchema = { type: 'object', required: ['key', 'value', 'previousValue', 'changePercent', 'trend', 'unit', 'status', 'source', 'sourceUpdatedAt'], properties: { key: { type: 'string', enum: ['contacts_created', 'open_deals', 'revenue_received', 'receivables_open', 'tasks_open', 'automations_configured'] }, value: { type: ['number', 'null'] }, previousValue: { type: ['number', 'null'] }, changePercent: { type: ['number', 'null'] }, trend: { type: 'string', enum: ['up', 'down', 'flat'] }, unit: { type: 'string', enum: ['count', 'BRL'] }, status: { type: 'string', enum: ['available', 'unavailable'] }, source: resourceSchema, sourceUpdatedAt: { type: ['string', 'null'], format: 'date-time' } }, additionalProperties: false };
 const attentionSchema = { type: 'object', required: ['id', 'kind', 'severity', 'title', 'description', 'dueAt', 'responsible', 'impact', 'impactAmount', 'actionLabel', 'actionHref', 'source', 'sourceId'], properties: { id: { type: 'string' }, kind: { type: 'string', enum: ['overdue_task', 'overdue_receivable', 'failed_automation'] }, severity: { type: 'string', enum: ['critical', 'high', 'medium'] }, title: { type: 'string' }, description: { type: 'string' }, dueAt: { type: ['string', 'null'], format: 'date-time' }, responsible: { type: ['string', 'null'] }, impact: { type: 'string' }, impactAmount: { type: ['number', 'null'] }, actionLabel: { type: 'string' }, actionHref: { type: 'string' }, source: { type: 'string', enum: ['tasks', 'finance', 'automations'] }, sourceId: { type: 'string' } }, additionalProperties: false };
 const availabilitySchema = { type: 'string', enum: ['available', 'unavailable'] };

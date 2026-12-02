@@ -1,0 +1,81 @@
+import { isOpenReceivableStatus } from './party-anonymizer.js';
+
+import type {
+  ExportAddress,
+  ExportContact,
+  ExportContract,
+  ExportCreditCheck,
+  ExportOpportunity,
+  ExportPrivacyRequest,
+  ExportReceivable,
+  ExportSale,
+  ExportSubject,
+  PartyPersonalDataSource,
+} from './subject-requests.types.js';
+
+/**
+ * F2-H3: exportação dos dados pessoais do titular (LGPD art. 18, II e V — acesso e portabilidade),
+ * em JSON estruturado e legível por máquina. Função pura sobre o que o repositório leu SÓ da pessoa
+ * pedida (`PartyPersonalDataSource`): cadastro, endereços, contatos, resumo de vendas e títulos,
+ * contratos, oportunidades, consultas de crédito (só o resumo — nunca o relatório bruto do provedor),
+ * linhas de importação ligadas, pedidos de privacidade e a contagem de eventos da trilha de auditoria.
+ */
+export const PERSONAL_DATA_EXPORT_FORMAT = 'dz23.lgpd.titular.v1';
+
+export interface PartyPersonalDataExport {
+  format: typeof PERSONAL_DATA_EXPORT_FORMAT;
+  exportedAt: string;
+  legalNotice: string;
+  subject: ExportSubject;
+  addresses: ExportAddress[];
+  contacts: ExportContact[];
+  sales: { count: number; totalCents: number; documents: ExportSale[] };
+  receivables: { count: number; openCount: number; items: ExportReceivable[] };
+  contracts: ExportContract[];
+  opportunities: ExportOpportunity[];
+  creditChecks: { count: number; items: ExportCreditCheck[] };
+  importRows: { count: number };
+  privacyRequests: ExportPrivacyRequest[];
+  auditEvents: { count: number };
+}
+
+const CANCELLED_SALE_STATUSES: ReadonlySet<string> = new Set(['cancelada', 'cancelado', 'recusado', 'expirado']);
+
+export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados por esta empresa (LGPD art. 18, II e V). '
+  + 'Vendas, pedidos e contas a receber são guardados por 5 anos por obrigação fiscal e contábil (LGPD art. 16, I). '
+  + 'A trilha de auditoria aparece só como contagem.';
+
+export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {
+  const sales = source.sales.map((sale) => ({ ...sale }));
+  const confirmedTotal = sales
+    // F2-FIX9: status normalizado (caixa/espaço), como no anonimizador: cancelada não infla o total.
+    .filter((sale) => sale.kind === 'venda' && !CANCELLED_SALE_STATUSES.has(sale.status.trim().toLowerCase()))
+    .reduce((sum, sale) => sum + sale.totalCents, 0);
+  const receivables = source.receivables.map((receivable) => ({ ...receivable }));
+  return {
+    format: PERSONAL_DATA_EXPORT_FORMAT,
+    exportedAt: now.toISOString(),
+    legalNotice: PERSONAL_DATA_EXPORT_NOTICE,
+    subject: { ...source.party, roles: [...source.party.roles], tags: [...source.party.tags], document: source.party.document ? { ...source.party.document } : null },
+    addresses: source.addresses.map((address) => ({ ...address })),
+    contacts: source.contacts.map((contact) => ({ ...contact })),
+    sales: { count: sales.length, totalCents: confirmedTotal, documents: sales },
+    receivables: { count: receivables.length, openCount: receivables.filter((receivable) => isOpenReceivableStatus(receivable.status)).length, items: receivables },
+    contracts: source.contracts.map((contract) => ({ ...contract })),
+    opportunities: source.opportunities.map((opportunity) => ({ ...opportunity })),
+    creditChecks: {
+      count: source.creditChecks.length,
+      items: source.creditChecks.map((check) => ({
+        checkedAt: check.checkedAt,
+        provider: check.provider,
+        riskBand: check.riskBand,
+        score: check.score,
+        recommendation: check.recommendation,
+        legalBasis: check.legalBasis,
+      })),
+    },
+    importRows: { count: source.importRows },
+    privacyRequests: source.privacyRequests.map((request) => ({ ...request })),
+    auditEvents: { count: source.auditEvents },
+  };
+}

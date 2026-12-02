@@ -19,7 +19,7 @@ function summary(): DashboardSummaryDto {
     revenue: [],
     attention: { items: [], total: 0 },
     commercialJourney: [
-      { key: "sales", count: 3, value: 900, conversionFromPrevious: null, basis: "period", status: "available", source: "deals", href: "/dashboard/vendas" },
+      { key: "sales", count: 3, value: 900, conversionFromPrevious: null, basis: "period", status: "available", source: "sales", href: "/dashboard/vendas" },
     ],
     financeOverview: {
       status: "available", received: 500, receivableForecast: 0, receivableOverdue: 0,

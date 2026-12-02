@@ -38,6 +38,11 @@ export const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   settings: "Configurações",
   users: "Usuários e perfis",
   audit: "Histórico de alterações",
+  suppliers: "Fornecedores",
+  commissions: "Comissões",
+  credit_checks: "Consulta de crédito",
+  data_imports: "Importação de dados",
+  privacy_requests: "Pedidos de privacidade (LGPD)",
 };
 
 export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {

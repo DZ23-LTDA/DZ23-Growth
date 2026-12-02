@@ -1,5 +1,5 @@
 import { isBusinessBranch, type BusinessBranch } from "../../../backend/shared/src/business-branch";
-import { COMMON_MISSIONS, MISSION_SETS, type MissionId } from "./missions";
+import { missionSetFor, type MissionId } from "./missions";
 import { menuEntries } from "./registry";
 import { NEW_RECORD_IDS, type NewRecordId } from "./shortcuts";
 import type { ModuleEntry, ModuleId } from "./types";
@@ -53,7 +53,10 @@ export interface BranchProfile {
   newRecordOrder: NewRecordId[];
   /** Cartões do Início, em ordem (F4). */
   homeCards: HomeCardId[];
-  /** Missões de primeiro uso (F2). */
+  /**
+   * Missões de primeiro uso (F2): as do ramo que já valem na fase atual (F2-I1: `primeiro_orcamento`
+   * e `primeira_venda` entram quando a fase vira F2, igual ao servidor).
+   */
   missionSet: MissionId[];
   terms: Record<TermKey, string>;
   /** Modelos de documento sugeridos ao ramo. */
@@ -94,49 +97,50 @@ const TERMS_MISTO: Record<TermKey, string> = {
 export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> = {
   comercio: {
     branch: "comercio",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas"]),
     highlighted: ["caixa", "vendas", "produtos", "estoque"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
-    missionSet: [...MISSION_SETS.comercio],
+    missionSet: missionSetFor("comercio"),
     terms: TERMS_PRODUTO,
     templates: ["Recibo de venda", "Termo de troca e devolução", "Pedido de compra ao fornecedor"],
   },
   servicos: {
     branch: "servicos",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "contratos", "financeiro", "notas"]),
-    highlighted: ["agenda", "atendimento", "clientes", "contratos"],
+    // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque.
+    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas"]),
+    highlighted: ["agenda", "vendas", "clientes", "atendimento"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),
     homeCards: ["agenda_hoje", "atendimentos_abertos", "a_receber", "a_pagar", "caixa_hoje", "vendas_mes"],
-    missionSet: [...MISSION_SETS.servicos],
+    missionSet: missionSetFor("servicos"),
     terms: TERMS_SERVICO,
     templates: ["Contrato de prestação de serviço", "Orçamento de serviço", "Termo de garantia do serviço"],
   },
   industria: {
     branch: "industria",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "vendas", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas"]),
     highlighted: ["produtos", "estoque", "compras", "vendas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "produto", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["estoque_baixo", "a_pagar", "a_receber", "vendas_mes", "caixa_hoje"],
-    missionSet: [...MISSION_SETS.industria],
+    missionSet: missionSetFor("industria"),
     terms: TERMS_PRODUTO,
     templates: ["Pedido de compra de matéria-prima", "Ficha técnica do produto", "Pedido de venda"],
   },
   misto: {
     branch: "misto",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas"]),
     highlighted: ["vendas", "caixa", "agenda", "produtos"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "cliente", "compromisso", "produto", "servico", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "agenda_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
-    missionSet: [...MISSION_SETS.misto],
+    missionSet: missionSetFor("misto"),
     terms: TERMS_MISTO,
     templates: ["Recibo de venda", "Contrato de prestação de serviço", "Orçamento de produtos e serviços"],
   },
@@ -146,7 +150,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
     highlighted: [],
     newRecordOrder: [...NEW_RECORD_IDS],
     homeCards: [...HOME_CARD_IDS],
-    missionSet: [...COMMON_MISSIONS],
+    missionSet: missionSetFor(undefined),
     terms: TERMS_MISTO,
     templates: ["Recibo de venda", "Contrato de prestação de serviço"],
   },

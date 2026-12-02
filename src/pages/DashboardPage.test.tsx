@@ -70,12 +70,12 @@ function summary(availability: "available" | "partial" = "available"): Dashboard
     datasets: [],
     metrics: [
       { key: "revenue_received", value: 2500, previousValue: 2000, changePercent: 25, trend: "up", unit: "BRL", status: "available", source: "finance" },
-      { key: "open_deals", value: 7, previousValue: 5, changePercent: 40, trend: "up", unit: "count", status: "available", source: "deals" },
+      { key: "open_deals", value: 7, previousValue: 5, changePercent: 40, trend: "up", unit: "count", status: "available", source: "opportunities" },
     ],
     revenue: [],
     attention: { items: [], total: 0 },
     commercialJourney: [
-      { key: "contacts", count: 12, value: null, conversionFromPrevious: null, basis: "period", status: "available", source: "contacts", href: "/dashboard/contatos" },
+      { key: "contacts", count: 12, value: null, conversionFromPrevious: null, basis: "period", status: "available", source: "customers", href: "/dashboard/contatos" },
       { key: "conversations", count: null, value: null, conversionFromPrevious: null, basis: "period", status: "unavailable", source: "whatsapp", href: "/dashboard/mensagens" },
     ],
     financeOverview: {
@@ -293,6 +293,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
       const next = await screen.findByRole("region", { name: "Próximo passo" });
       expect(within(next).getByRole("link", { name: "Novo compromisso" })).toHaveAttribute("href", "/dashboard/agenda?novo=1");
     });
+  });
+
+  // F2-I4: "Novo contato" e "Nova oportunidade" abrem o cadastro novo (ficha de pessoas e funil), não
+  // os formulários antigos que gravavam em `contacts`/`deals` (410 depois da I3).
+  it("ações rápidas de contato e oportunidade levam aos formulários novos", async () => {
+    state.allow = ["tasks", "customers", "sales", "reports"];
+    renderPage();
+    const contato = await screen.findAllByRole("link", { name: /Novo contato/u });
+    expect(contato[0]).toHaveAttribute("href", "/dashboard/contatos?novo=1");
+    const oportunidade = screen.getAllByRole("link", { name: /Nova oportunidade/u });
+    for (const link of oportunidade) expect(link).toHaveAttribute("href", "/dashboard/funil?novo=1");
   });
 
   // F1-FIX6 item 6: o título da aba é "Início", não "Dashboard".

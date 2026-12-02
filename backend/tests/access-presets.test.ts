@@ -11,11 +11,14 @@ import {
   type AccessResource,
   PRESET_PROFILE_KEYS,
 } from '../shared/src/access-control.js';
+import { F1_ACCESS_RESOURCES } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: perfis prontos (presets) do controle de acesso fino. As listas abaixo são as do plano
  * (Parte C, Tarefa C1) e são a fonte única: a migração 20261201110000 grava exatamente estas
  * concessões (conferido em access-profiles-migration.test.ts).
+ * F2-A2: a F2 acrescentou recursos no fim; aqui vale a parte da F1 da matriz (a da F2 está em
+ * access-presets-f2.test.ts).
  */
 const ALL = [...ACCESS_ACTIONS];
 const VCE: AccessAction[] = ['view', 'create', 'edit'];
@@ -25,14 +28,16 @@ const V: AccessAction[] = ['view'];
 type Expected = Partial<Record<AccessResource, { actions: AccessAction[]; ownOnly?: boolean }>>;
 
 function grantsOf(key: (typeof PRESET_PROFILE_KEYS)[number]): Expected {
-  return Object.fromEntries(PRESET_PROFILES[key].grants.map((grant) => [
+  return Object.fromEntries(PRESET_PROFILES[key].grants
+    .filter((grant) => F1_ACCESS_RESOURCES.includes(grant.resource))
+    .map((grant) => [
     grant.resource,
     grant.ownOnly ? { actions: grant.actions, ownOnly: true } : { actions: grant.actions },
   ]));
 }
 
 function everything(): Expected {
-  return Object.fromEntries(ACCESS_RESOURCES.map((resource) => [resource, { actions: ALL }]));
+  return Object.fromEntries(F1_ACCESS_RESOURCES.map((resource) => [resource, { actions: ALL }]));
 }
 
 describe('vocabulário compartilhado (F1-C1)', () => {
@@ -113,7 +118,7 @@ describe('perfis prontos com exatamente as listas do plano (F1-C1)', () => {
   });
 
   it('somente leitura: ver tudo, exceto configurações, usuários e auditoria', () => {
-    const expected = Object.fromEntries(ACCESS_RESOURCES
+    const expected = Object.fromEntries(F1_ACCESS_RESOURCES
       .filter((resource) => !['settings', 'users', 'audit'].includes(resource))
       .map((resource) => [resource, { actions: V }]));
     expect(grantsOf('somente_leitura')).toEqual(expected);

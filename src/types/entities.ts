@@ -6,7 +6,6 @@
 
 export type { Agent, AgentType } from "@/stores/agentsStore";
 export type { Automation } from "@/stores/automationsStore";
-export type { Contract, ContractStatus } from "@/stores/contractsStore";
 export type { SofiaDocument } from "@/stores/documentsStore";
 export type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 export type { PurchaseOrder, PurchaseStatus } from "@/stores/purchasesStore";

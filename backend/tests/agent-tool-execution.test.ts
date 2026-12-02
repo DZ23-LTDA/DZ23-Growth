@@ -82,7 +82,9 @@ describe('F5 agent tool safety boundary', () => {
     await enable(service, 'internal.nested');
     await expect(service.request({ tenantId: 'tenant-a', companyId: 'company-a', agentId: agentA.id, toolName: 'internal.nested', payload: { customer: { name: 'Ana', address: { city: 'Recife' } } }, actorId: 'owner', requestId: 'nested', idempotencyKey: 'tenant-a:nested:1' })).resolves.toMatchObject({ status: 'completed' });
     expect(nestedEffect).toHaveBeenCalledWith(expect.anything(), { customer: { name: 'Ana', address: { city: 'Recife' } } });
-    expect(JSON.stringify(repository.operations)).not.toMatch(/Ana|Recife/u);
+    // Procura o valor em claro como aparece em JSON (entre aspas) ou no rótulo: o texto cifrado em base64
+    // pode conter "Ana" por acaso e deixava o teste instável no CI.
+    expect(JSON.stringify(repository.operations)).not.toMatch(/\\"Ana\\"|\\"Recife\\"|"Ana"|"Recife"|Ana:Recife/u);
     expect(repository.operations[0]?.outputHash).toMatch(/^[0-9a-f]{64}$/u);
   });
 

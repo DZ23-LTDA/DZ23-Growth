@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
  * F1-FIX9 — Compras para quem não vê produtos (Contador, Financeiro): a lista de produtos (usada só
  * no formulário) não é pedida. Um 403 dela abria o aviso global "Acesso restrito" por cima da tela.
  */
-const calls = vi.hoisted(() => ({ products: [] as boolean[], contacts: [] as boolean[] }));
+const calls = vi.hoisted(() => ({ products: [] as boolean[], contacts: [] as boolean[], roles: [] as string[] }));
 
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
@@ -24,19 +24,21 @@ vi.mock("@/services/hooks", () => ({
     useRemove: () => ({ mutate: vi.fn() }),
   },
 }));
-vi.mock("@/services/hooks/useContacts", () => ({
-  useContacts: (options: { enabled?: boolean } = {}) => {
+// F2-I4: o fornecedor vinculado vem do cadastro de fornecedores (`/api/parties?role=supplier`) e o
+// produto do catálogo novo.
+vi.mock("@/features/parties/lookups", () => ({
+  usePartyClients: (role: string, options: { enabled?: boolean } = {}) => {
+    calls.roles.push(role);
     calls.contacts.push(options.enabled !== false);
     return { data: [] };
   },
 }));
 vi.mock("@/services/hooks/useFinance", () => ({ useCreateFinanceItem: () => ({ mutateAsync: vi.fn() }) }));
-vi.mock("@/services/hooks/useProducts", () => ({
-  useProducts: (options: { enabled?: boolean } = {}) => {
+vi.mock("@/features/catalog/lookups", () => ({
+  useCatalogProducts: (options: { enabled?: boolean } = {}) => {
     calls.products.push(options.enabled !== false);
     return { data: [] };
   },
-  useUpdateProduct: () => ({ mutate: vi.fn() }),
 }));
 vi.mock("@/services/hooks/useInventory", () => ({ useRegisterMovement: () => ({ mutate: vi.fn() }) }));
 
@@ -47,6 +49,7 @@ describe("Compras respeita o perfil (F1-FIX9)", () => {
     render(<MemoryRouter initialEntries={["/dashboard/compras"]}><PurchasesPage /></MemoryRouter>);
     expect(calls.products.some(Boolean)).toBe(false);
     expect(calls.contacts.some(Boolean)).toBe(true);
+    expect(new Set(calls.roles)).toEqual(new Set(["supplier"]));
     expect(screen.getAllByText("Moinho Sul").length).toBeGreaterThan(0);
   });
 });

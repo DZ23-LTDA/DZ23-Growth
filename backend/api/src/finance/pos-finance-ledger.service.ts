@@ -24,7 +24,7 @@ export class PosFinanceLedgerService {
     if (await effectExists(input.db, input, input.effectKey)) return;
     assertAllocation(input.payments, input.total);
     const now = new Date();
-    const customer = await resolveCustomerName(input.db, input);
+    const { name: customer, partyId } = await resolveCustomer(input.db, input);
 
     for (const [paymentIndex, payment] of input.payments.entries()) {
       const ledgerId = randomUUID();
@@ -34,6 +34,8 @@ export class PosFinanceLedgerService {
       const financeStatus = receivable ? 'aberta' : 'paga';
       const data = {
         customer,
+        // F2-F1: o título do PDV fica ligado à pessoa (ficha do cliente e valor em aberto do limite).
+        ...(partyId ? { partyId } : {}),
         description: `Venda PDV ${input.saleId.slice(0, 8)} · ${payment.method}`,
         amount: payment.amount,
         status: financeStatus,
@@ -127,21 +129,31 @@ export class PosFinanceLedgerService {
   }
 }
 
-async function resolveCustomerName(db: ScopedDatabaseClient, input: FinanceEffectInput): Promise<string> {
-  if (!input.clientId) return 'Consumidor final';
+/**
+ * F2-F1: o nome do cliente no título vem do cadastro de pessoas (`parties`, B1). Os contatos antigos
+ * foram copiados com o MESMO id (E3), então o `clientId` do PDV continua valendo. Sem cliente:
+ * "Consumidor final"; id que não é pessoa desta empresa: "Cliente não localizado" (sem vínculo).
+ */
+async function resolveCustomer(db: ScopedDatabaseClient, input: FinanceEffectInput): Promise<{ name: string; partyId?: string }> {
+  if (!input.clientId) return { name: 'Consumidor final' };
+  if (!UUID_PATTERN.test(input.clientId)) return { name: 'Cliente não localizado' };
   const result = await db.execute(sql`
-    SELECT data->>'name' AS customer_name
-    FROM workspace_records
+    SELECT id::text AS party_id, name AS customer_name
+    FROM public.parties
     WHERE tenant_id = ${input.tenantId}
       AND company_id = ${input.companyId}
-      AND resource = 'contacts'
-      AND id::text = ${input.clientId}
+      AND id = ${input.clientId}::uuid
       AND deleted_at IS NULL
     LIMIT 1
   `);
-  const name = result.rows[0]?.customer_name;
-  return typeof name === 'string' && name.trim() ? name.trim() : 'Cliente não localizado';
+  const row = result.rows[0];
+  const name = row?.customer_name;
+  if (typeof name !== 'string' || !name.trim()) return { name: 'Cliente não localizado' };
+  const partyId = row?.party_id;
+  return typeof partyId === 'string' ? { name: name.trim(), partyId } : { name: name.trim() };
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 async function effectExists(db: ScopedDatabaseClient, scope: PosScope, effectKey: string): Promise<boolean> {
   const result = await db.execute(sql`

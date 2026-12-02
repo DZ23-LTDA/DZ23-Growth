@@ -1,0 +1,734 @@
+import { randomUUID } from 'node:crypto';
+
+import { sql } from 'drizzle-orm';
+
+import { formatBRL } from '../../../shared/src/money.js';
+import { adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
+import { todayInBrazil } from '../sales/sales.service.js';
+import { addDays } from '../sales/sales-totals.js';
+import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/scheduler-lease.js';
+import {
+  ADJUSTMENT_NOTICE_DAYS,
+  RECURRING_BILLING_ACTOR,
+  WorkspaceTaskNotices,
+  adjustmentIndexWindow,
+  adjustmentPendingFor,
+  adjustmentProposalDate,
+  billingGenerationDate,
+  bpToPercentText,
+  monthLabel,
+  percentLabel,
+  postgresAdjustmentLocks,
+  repriceContract,
+} from './adjustment.service.js';
+import { contractAmountCents, postgresContractsStore } from './contracts.service.js';
+import { MAX_GENERATE_DAYS_BEFORE } from './contracts.types.js';
+
+import type { AuditEvent } from '../audit-trail/index.js';
+import type { DatabaseClient } from '../database/connection/client.js';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { IndexCode } from '../integrations/index-rates/index-rate.port.js';
+import type { SalesContext, SalesDocumentCommand, SalesService } from '../sales/sales.service.js';
+import type { AdjustmentLocks, ContractNotice, ContractNoticePort } from './adjustment.service.js';
+import type { ContractsScope } from './contracts.repository.js';
+import type { ContractsStore } from './contracts.service.js';
+import type { ContractAdjustmentRecord, ContractDiscount, ContractItemInput, ContractPatch, RecurringContract } from './contracts.types.js';
+
+/**
+ * F2-D4: gerador de cobranças recorrentes (`RecurringBillingJob.run({ now, tenantId?, companyId? })`).
+ *
+ * Para cada empresa com cobrança a gerar (lease por empresa, `scheduler_leases`), cada contrato
+ * `ativo` cuja próxima data ≤ hoje + antecedência gera, NUMA transação: a linha em
+ * `sales_contract_billings` (uma por competência — UNIQUE no banco), a venda confirmada
+ * (`origin: 'contrato'`, `contractId`) pela C4 — que gera recebíveis e comissões pelas portas —, o
+ * vínculo cobrança → venda, a próxima data (ou o encerramento ao atingir o fim) e a trilha. Se a
+ * venda falhar, nada fica: nem a competência, nem número, nem título.
+ *
+ * Duas execuções ao mesmo tempo (dois processos, ou o lease expirado): a linha do contrato é travada
+ * e reconferida (mesma situação, mesma próxima data, mesmo `updatedAt`); quem chega depois vê o
+ * contrato já andado e só segue para a próxima competência — nunca duas cobranças da mesma.
+ *
+ * F2-FIX12 (LGPD): pessoa do contrato anonimizada → a competência NÃO é gerada (nem cobrança, venda ou
+ * título); é falha do contrato (`PARTY_ANONYMIZED`), com aviso único e registro. A anonimização já recusa
+ * pessoa com contrato ativo ou suspenso; isto é a defesa a mais. A conferência trava a pessoa (FOR SHARE)
+ * na transação da competência: corre em fila com a anonimização (que trava a pessoa FOR UPDATE).
+ *
+ * Reajuste: 15 dias antes da GERAÇÃO da cobrança do aniversário cria `proposto` (percentual fixo ou
+ * acumulado do índice) e um aviso na caixa de tarefas; na geração aplica o `proposto` (vira
+ * `aplicado`, as linhas do contrato ficam repreçadas). Sem índice (ou sem aviso a tempo) → `adiado`,
+ * cobra o valor atual, avisa ("Reajuste adiado: índice de <mês> ainda não publicado") e reavalia na
+ * competência seguinte. Recusado → valor antigo.
+ */
+
+export const RECURRING_BILLING_LEASE_PREFIX = 'recurring-billing';
+/** Teto de competências geradas por contrato numa execução (contrato muito atrasado anda aos poucos). */
+export const MAX_BILLINGS_PER_CONTRACT_RUN = 36;
+/** Até quando procurar empresas: antecedência máxima de geração + aviso do reajuste. */
+export const DUE_HORIZON_DAYS = MAX_GENERATE_DAYS_BEFORE + ADJUSTMENT_NOTICE_DAYS;
+
+export interface ContractBillingSaleInput {
+  /** Contrato com as linhas e o desconto JÁ reajustados para esta competência. */
+  contract: RecurringContract;
+  competence: string;
+  dueDate: string;
+  issueDate: string;
+  amountCents: number;
+  idempotencyKey: string;
+}
+
+/** A venda da cobrança, na transação do gerador (em produção: `SalesService.createConfirmedSaleInTransaction`). */
+export interface ContractBillingSalePort<Tx> {
+  createSale(tx: Tx, scope: ContractsScope, input: ContractBillingSaleInput): Promise<{ id: string; number: number; totalCents: number }>;
+}
+
+/** Acumulado de 12 meses do índice (D2, `IndexRatesService.accumulated12m`). */
+export interface BillingIndexRates {
+  accumulated12m(index: IndexCode, endingCompetence: string): Promise<{ percent: string; months: string[] } | { missing: string[]; providerError?: string }>;
+}
+
+export interface BillingLeaseExecution {
+  fencingToken: string;
+  holderId: string;
+  /** Renova o lease; lança se outra instância tomou (a execução para no próximo contrato). */
+  checkpoint(): Promise<void>;
+}
+
+/** Lease por empresa (`SchedulerLeaseCoordinator` da F0). */
+export interface BillingLease {
+  run<T>(key: string, task: (lease: BillingLeaseExecution) => Promise<T>): Promise<{ acquired: false } | { acquired: true; value: T }>;
+}
+
+/** Empresas com contrato ativo cuja próxima cobrança vence até `until` (só ids). */
+export interface DueCompaniesSource {
+  list(until: string, tenantId?: string): Promise<ContractsScope[]>;
+}
+
+export type BillingError = { contractId?: string; competence?: string; code: string };
+
+export interface BillingRunSummary {
+  runDate: string;
+  startedAt: string;
+  finishedAt: string;
+  status: 'concluida' | 'parcial' | 'falhou';
+  holderId: string;
+  fencingToken: string;
+  contractsSeen: number;
+  billingsGenerated: number;
+  adjustmentsProposed: number;
+  adjustmentsApplied: number;
+  adjustmentsDeferred: number;
+  contractsEnded: number;
+  failures: number;
+  errors: BillingError[];
+}
+
+/** F2-FIX12: a pessoa do contrato está anonimizada (LGPD)? Na transação da competência. */
+export interface BillingPartyGuard<Tx> {
+  isAnonymized(tx: Tx, scope: ContractsScope, partyId: string): Promise<boolean>;
+}
+
+export interface BillingRunsStore<Tx> {
+  record(tx: Tx, scope: ContractsScope, run: BillingRunSummary): Promise<void>;
+}
+
+export type BillingAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
+
+export interface CompanyBillingResult extends ContractsScope {
+  acquired: boolean;
+  contracts: number;
+  generated: number;
+  proposed: number;
+  applied: number;
+  deferred: number;
+  ended: number;
+  failures: number;
+  errors: BillingError[];
+}
+
+export interface RecurringBillingRunResult {
+  runDate: string;
+  companies: CompanyBillingResult[];
+}
+
+export type RecurringBillingJobOptions<Tx> = {
+  store: ContractsStore<Tx>;
+  locks: AdjustmentLocks<Tx>;
+  sales: ContractBillingSalePort<Tx>;
+  notices: ContractNoticePort<Tx>;
+  runs: BillingRunsStore<Tx>;
+  /** F2-FIX12: pessoa anonimizada não é cobrada. */
+  parties: BillingPartyGuard<Tx>;
+  indexRates: (scope: ContractsScope) => BillingIndexRates;
+  companies: DueCompaniesSource;
+  lease: BillingLease;
+  /** Trilha; todo evento do gerador sai com `actorId: system:contratos` e `actorKind: system`. */
+  audit: BillingAuditWriter;
+  /** Hoje (AAAA-MM-DD, Brasília) do instante informado. */
+  today?: (now: Date) => string;
+};
+
+/** Outra execução andou o contrato entre a leitura e a trava: só segue para a próxima competência. */
+class BillingRaceError extends Error {
+  constructor() {
+    super('BILLING_RACE');
+    this.name = 'BillingRaceError';
+  }
+}
+
+/** A venda saiu com total diferente da cobrança: desfaz tudo (nunca título com valor diferente). */
+class BillingAmountMismatchError extends Error {
+  readonly code = 'BILLING_AMOUNT_MISMATCH';
+
+  constructor() {
+    super('BILLING_AMOUNT_MISMATCH');
+    this.name = 'BillingAmountMismatchError';
+  }
+}
+
+/** F2-FIX12: a pessoa do contrato foi anonimizada (LGPD): nada é gerado. */
+class BillingPartyAnonymizedError extends Error {
+  readonly code = 'PARTY_ANONYMIZED';
+
+  constructor() {
+    super('PARTY_ANONYMIZED');
+    this.name = 'BillingPartyAnonymizedError';
+  }
+}
+
+type Tally = Omit<CompanyBillingResult, keyof ContractsScope | 'acquired'>;
+
+const FAILURE_REASONS: Record<string, string> = {
+  CREDIT_LIMIT_EXCEEDED: 'o cliente passou do limite de crédito (ou está com crédito bloqueado)',
+  SALES_DISCOUNT_APPROVAL_REQUIRED: 'o desconto do contrato passa da alçada de quem aprova descontos',
+  SALES_ITEM_INACTIVE: 'um item do contrato está inativo no catálogo',
+  SALES_ITEM_NOT_FOUND: 'um item do contrato não existe mais no catálogo',
+  SALES_PARTY_NOT_CUSTOMER: 'a pessoa do contrato não é mais um cliente ativo',
+  SALES_SALESPERSON_NOT_FOUND: 'o vendedor do contrato está inativo',
+  SALES_FINANCE_REF_UNKNOWN: 'a categoria, o centro de custo ou a conta do contrato não existe mais',
+  PARTY_ANONYMIZED: 'o cliente do contrato foi anonimizado (LGPD) e não pode mais ser cobrado — encerre o contrato',
+};
+
+/** Evento do gerador: quem age é o sistema (nunca a pessoa dona do contrato). */
+export function systemAudit(audit: BillingAuditWriter): BillingAuditWriter {
+  return (event, transaction) => audit({ ...event, actorId: RECURRING_BILLING_ACTOR, actorKind: 'system' }, transaction);
+}
+
+export class RecurringBillingJob<Tx = unknown> {
+  private readonly options: RecurringBillingJobOptions<Tx>;
+  private readonly audit: BillingAuditWriter;
+  private readonly today: (now: Date) => string;
+
+  constructor(options: RecurringBillingJobOptions<Tx>) {
+    this.options = options;
+    this.audit = systemAudit(options.audit);
+    this.today = options.today ?? ((now) => todayInBrazil(now));
+  }
+
+  async run(input: { now: Date; tenantId?: string; companyId?: string }): Promise<RecurringBillingRunResult> {
+    if (input.companyId !== undefined && input.tenantId === undefined) throw new Error('RECURRING_BILLING_TENANT_REQUIRED');
+    const today = this.today(input.now);
+    const scopes = input.tenantId !== undefined && input.companyId !== undefined
+      ? [{ tenantId: input.tenantId, companyId: input.companyId }]
+      : await this.options.companies.list(addDays(today, DUE_HORIZON_DAYS), input.tenantId);
+    const companies: CompanyBillingResult[] = [];
+    for (const scope of scopes) companies.push(await this.runCompany(scope, input.now, today));
+    return { runDate: today, companies };
+  }
+
+  private async runCompany(scope: ContractsScope, now: Date, today: string): Promise<CompanyBillingResult> {
+    const tally: Tally = { contracts: 0, generated: 0, proposed: 0, applied: 0, deferred: 0, ended: 0, failures: 0, errors: [] };
+    const startedAt = new Date();
+    try {
+      const outcome = await this.options.lease.run(`${RECURRING_BILLING_LEASE_PREFIX}:${scope.tenantId}:${scope.companyId}`, async (lease) => {
+        const contracts = await this.options.store.repository.list(scope, { status: 'ativo' });
+        for (const summary of contracts) {
+          await lease.checkpoint();
+          tally.contracts += 1;
+          // F2-FIX9: erro num contrato (ex.: leitura) é falha isolada dele; os demais da empresa seguem
+          // e a execução é registrada. (A perda do lease em `checkpoint` continua abortando a empresa.)
+          try {
+            await this.processContract(scope, summary.id, now, today, tally);
+          } catch (error) {
+            tally.failures += 1;
+            tally.errors.push({ contractId: summary.id, code: errorCode(error, 'CONTRACT_FAILED') });
+          }
+        }
+        await this.recordRun(scope, lease, startedAt, today, tally);
+      });
+      if (!outcome.acquired) return { ...scope, acquired: false, ...tally };
+    } catch (error) {
+      tally.failures += 1;
+      tally.errors.push({ code: errorCode(error, 'COMPANY_RUN_FAILED') });
+    }
+    return { ...scope, acquired: true, ...tally };
+  }
+
+  private async recordRun(scope: ContractsScope, lease: BillingLeaseExecution, startedAt: Date, today: string, tally: Tally): Promise<void> {
+    const productive = tally.generated + tally.proposed + tally.applied + tally.deferred + tally.ended;
+    const run: BillingRunSummary = {
+      runDate: today,
+      startedAt: startedAt.toISOString(),
+      finishedAt: new Date().toISOString(),
+      status: tally.failures === 0 ? 'concluida' : productive > 0 ? 'parcial' : 'falhou',
+      holderId: lease.holderId,
+      fencingToken: lease.fencingToken,
+      contractsSeen: tally.contracts,
+      billingsGenerated: tally.generated,
+      adjustmentsProposed: tally.proposed,
+      adjustmentsApplied: tally.applied,
+      adjustmentsDeferred: tally.deferred,
+      contractsEnded: tally.ended,
+      failures: tally.failures,
+      errors: tally.errors.slice(0, 200),
+    };
+    try {
+      await this.options.store.transaction(scope, (tx) => this.options.runs.record(tx, scope, run));
+    } catch (error) {
+      // O registro da execução não desfaz cobrança já gerada; o erro volta no resultado.
+      tally.errors.push({ code: errorCode(error, 'RUN_RECORD_FAILED') });
+    }
+  }
+
+  /** Proposta de reajuste (quando é hora) e as competências vencidas, uma transação por competência. */
+  private async processContract(scope: ContractsScope, id: string, now: Date, today: string, tally: Tally): Promise<void> {
+    for (let attempt = 0; attempt < MAX_BILLINGS_PER_CONTRACT_RUN; attempt += 1) {
+      const contract = await this.options.store.repository.get(scope, id);
+      if (!contract || contract.status !== 'ativo' || !contract.nextBillingDate || contract.billing.dayOfMonth === undefined) return;
+      const dueDate = contract.nextBillingDate;
+      const competence = competenceOf(dueDate);
+      try {
+        if (await this.propose(scope, contract, now, today)) tally.proposed += 1;
+      } catch (error) {
+        tally.failures += 1;
+        tally.errors.push({ contractId: id, competence, code: errorCode(error, 'ADJUSTMENT_PROPOSE_FAILED') });
+      }
+      if (billingGenerationDate(contract.billing, dueDate) > today) return;
+      try {
+        const effect = await this.generate(scope, contract, competence, now, today);
+        if (effect === 'race') continue;
+        tally.generated += 1;
+        if (effect.applied) tally.applied += 1;
+        if (effect.deferred) tally.deferred += 1;
+        if (effect.ended) tally.ended += 1;
+        // FIX9: o aviso vai DEPOIS da cobrança confirmada, em transação própria. Se a caixa de tarefas
+        // falhar, a cobrança, a venda e o reajuste ficam; a falha do aviso vai para o registro da execução.
+        if (effect.notice) {
+          await this.sendNotice(scope, effect.notice).catch(() => {
+            tally.errors.push({ contractId: id, competence, code: 'NOTICE_FAILED' });
+          });
+        }
+      } catch (error) {
+        tally.failures += 1;
+        const code = errorCode(error, 'BILLING_FAILED');
+        tally.errors.push({ contractId: id, competence, code });
+        await this.reportFailure(scope, contract, competence, code).catch(() => {
+          tally.errors.push({ contractId: id, competence, code: 'NOTICE_FAILED' });
+        });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Cria o reajuste `proposto` da próxima cobrança quando chega o dia (15 dias antes da geração) e
+   * ainda há tempo de avisar (antes do dia da geração). Índice ausente: nada agora (a geração adia).
+   */
+  private async propose(scope: ContractsScope, contract: RecurringContract, now: Date, today: string): Promise<boolean> {
+    const adjustment = contract.adjustment;
+    const dueDate = contract.nextBillingDate!;
+    if (!adjustment) return false;
+    if (today < adjustmentProposalDate(contract.billing, dueDate) || today >= billingGenerationDate(contract.billing, dueDate)) return false;
+    const competence = competenceOf(dueDate);
+    const records = await this.options.store.repository.listAdjustments(scope, contract.id);
+    if (records.some((record) => record.competence === competence)) return false;
+    if (!adjustmentPendingFor(contract, competence, records, (value) => adjustmentDue(contract, value))) return false;
+
+    let percent: string;
+    if (adjustment.mode === 'percentual_fixo') {
+      percent = bpToPercentText(adjustment.percentBp);
+    } else {
+      const accumulated = await this.options.indexRates(scope).accumulated12m(adjustment.index, adjustmentIndexWindow(competence).ending);
+      if ('missing' in accumulated) return false;
+      percent = accumulated.percent;
+    }
+    const beforeCents = contractAmountCents(contract);
+    const afterCents = repriceContract(contract, percent).amountCents;
+    const deadline = addDays(billingGenerationDate(contract.billing, dueDate), -1);
+
+    return this.options.store.transaction(scope, async (tx) => {
+      const created = await this.options.store.repository.insertAdjustmentOnce(tx, scope, {
+        contractId: contract.id,
+        competence,
+        mode: adjustment.mode,
+        ...(adjustment.mode === 'indice' ? { index: adjustment.index } : {}),
+        accumulatedPercent: percent,
+        beforeCents,
+        afterCents,
+        status: 'proposto',
+        notifiedAt: now.toISOString(),
+        note: adjustment.mode === 'indice'
+          ? `Acumulado de 12 meses do ${adjustment.index.toUpperCase()} até ${monthLabel(adjustmentIndexWindow(competence).ending)}`
+          : 'Percentual fixo do contrato',
+      }, RECURRING_BILLING_ACTOR);
+      if (!created) return false;
+      await this.options.notices.notify(tx, scope, {
+        kind: 'reajuste_proposto',
+        contractId: contract.id,
+        contractNumber: contract.number,
+        competence,
+        ownerId: contract.ownerId,
+        title: `Reajuste proposto: contrato nº ${contract.number} (${monthLabel(competence)})`,
+        message: `Reajuste de ${percentLabel(percent)} proposto para o contrato nº ${contract.number} a partir de ${monthLabel(competence)}: `
+          + `de ${formatBRL(beforeCents)} para ${formatBRL(afterCents)}. Para recusar ou ajustar o percentual, abra o contrato até ${deadline}.`,
+      });
+      await this.audit({
+        action: 'contract.adjustment.propose',
+        resource: 'sales_contracts',
+        recordId: contract.id,
+        summary: `Contrato nº ${contract.number}: reajuste de ${percentLabel(percent)} proposto para ${monthLabel(competence)}`,
+        after: { competence, status: 'proposto', accumulatedPercent: created.accumulatedPercent, beforeCents, afterCents },
+        scope,
+      }, this.options.store.auditTransaction(tx));
+      return true;
+    });
+  }
+
+  /** Uma competência: reajuste, contrato (trava e reconfere), cobrança, venda, vínculo e trilha. */
+  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
+    const { store, locks, sales } = this.options;
+    const dueDate = contract.nextBillingDate!;
+    const records = await store.repository.listAdjustments(scope, contract.id);
+    const pending = adjustmentPendingFor(contract, competence, records, (value) => adjustmentDue(contract, value));
+    // Motivo do adiamento lido ANTES da transação (o provedor de índice pode demorar).
+    const deferReason = pending && !records.some((record) => record.competence === competence)
+      ? await this.deferReason(scope, contract, competence)
+      : undefined;
+
+    try {
+      return await store.transaction(scope, async (tx) => {
+        // F2-FIX12: antes de qualquer gravação — pessoa anonimizada não é cobrada (a transação não grava nada).
+        if (await this.options.parties.isAnonymized(tx, scope, contract.partyId)) throw new BillingPartyAnonymizedError();
+        let items: ContractItemInput[] = contract.items;
+        let discount: ContractDiscount = contract.discount;
+        let amountCents = contractAmountCents(contract);
+        let applied: ContractAdjustmentRecord | undefined;
+        let deferred: ContractAdjustmentRecord | undefined;
+        let notice: ContractNotice | undefined;
+
+        if (pending) {
+          await locks.lock(tx, scope, contract.id, { competence });
+          const current = (await store.repository.listAdjustments(scope, contract.id, tx)).find((record) => record.competence === competence);
+          if (current?.status === 'proposto') {
+            if (noticeTooLate(current, contract, dueDate)) {
+              deferred = await store.repository.updateAdjustment(tx, scope, current.id, {
+                status: 'adiado', note: 'Aviso dado com menos de 15 dias da geração: reajuste adiado para a competência seguinte',
+              }, RECURRING_BILLING_ACTOR);
+            } else {
+              const repriced = repriceContract(contract, current.accumulatedPercent!);
+              ({ items, discount, amountCents } = repriced);
+              applied = await store.repository.updateAdjustment(tx, scope, current.id, {
+                status: 'aplicado', afterCents: amountCents, decidedBy: current.decidedBy ?? RECURRING_BILLING_ACTOR, decidedAt: now.toISOString(),
+              }, RECURRING_BILLING_ACTOR);
+            }
+          } else if (!current) {
+            const adjustment = contract.adjustment!;
+            deferred = await store.repository.insertAdjustmentOnce(tx, scope, {
+              contractId: contract.id,
+              competence,
+              mode: adjustment.mode,
+              ...(adjustment.mode === 'indice' ? { index: adjustment.index } : {}),
+              beforeCents: amountCents,
+              status: 'adiado',
+              notifiedAt: now.toISOString(),
+              note: deferReason ?? 'Reajuste adiado para a competência seguinte',
+            }, RECURRING_BILLING_ACTOR) ?? undefined;
+            if (!deferred) throw new BillingRaceError();
+          }
+          if (deferred) {
+            notice = {
+              kind: 'reajuste_adiado',
+              contractId: contract.id,
+              contractNumber: contract.number,
+              competence,
+              ownerId: contract.ownerId,
+              title: `Reajuste adiado: contrato nº ${contract.number} (${monthLabel(competence)})`,
+              message: `${deferred.note ?? 'Reajuste adiado.'} A cobrança de ${monthLabel(competence)} sai pelo valor atual (${formatBRL(amountCents)}) e o reajuste é reavaliado na competência seguinte.`,
+            };
+          }
+        }
+
+        const [nextDate] = billingDates({ ...contract.billing, dayOfMonth: contract.billing.dayOfMonth!, alreadyGenerated: contract.billingsGenerated + 1 }, addDays(dueDate, 1), 1);
+        const patch: ContractPatch = {
+          billingsGenerated: contract.billingsGenerated + 1,
+          nextBillingDate: nextDate ?? null,
+          ...(nextDate ? {} : { status: 'encerrado' as const, endedOn: dueDate }),
+          ...(applied ? { items, discount } : {}),
+        };
+        const { before, after } = await store.repository.update(tx, scope, contract.id, patch, RECURRING_BILLING_ACTOR);
+        if (before.updatedAt !== contract.updatedAt || before.status !== 'ativo' || before.nextBillingDate !== dueDate) throw new BillingRaceError();
+
+        const billing = await store.repository.insertBillingOnce(tx, scope, { contractId: contract.id, competence, dueDate, amountCents }, RECURRING_BILLING_ACTOR);
+        if (!billing) throw new BillingRaceError();
+        const sale = await sales.createSale(tx, scope, {
+          contract: { ...contract, items: after.items, discount: after.discount },
+          competence,
+          dueDate,
+          issueDate: today,
+          amountCents,
+          idempotencyKey: `contrato:${contract.id}:${competence}`,
+        });
+        if (sale.totalCents !== amountCents) throw new BillingAmountMismatchError();
+        await store.repository.updateBilling(tx, scope, billing.id, { salesDocumentId: sale.id }, RECURRING_BILLING_ACTOR);
+
+        const auditTx = store.auditTransaction(tx);
+        if (applied) {
+          await this.audit({
+            action: 'contract.adjustment.apply',
+            resource: 'sales_contracts',
+            recordId: contract.id,
+            summary: `Contrato nº ${contract.number}: reajuste de ${percentLabel(applied.accumulatedPercent ?? '0')} aplicado em ${monthLabel(competence)}`,
+            before: { competence, status: 'proposto', amountCents: contractAmountCents(contract) },
+            after: { competence, status: 'aplicado', amountCents },
+            scope,
+          }, auditTx);
+        }
+        if (deferred) {
+          await this.audit({
+            action: 'contract.adjustment.defer',
+            resource: 'sales_contracts',
+            recordId: contract.id,
+            summary: `Contrato nº ${contract.number}: reajuste de ${monthLabel(competence)} adiado`,
+            after: { competence, status: 'adiado', note: deferred.note ?? null },
+            scope,
+          }, auditTx);
+        }
+        await this.audit({
+          action: 'contract.billing.generate',
+          resource: 'sales_contracts',
+          recordId: contract.id,
+          summary: `Contrato nº ${contract.number}: cobrança de ${monthLabel(competence)} gerada (venda nº ${sale.number})`,
+          after: { competence, dueDate, amountCents, saleId: sale.id, saleNumber: sale.number, nextBillingDate: nextDate ?? null },
+          scope,
+        }, auditTx);
+        if (!nextDate) {
+          await this.audit({
+            action: 'contract.end',
+            resource: 'sales_contracts',
+            recordId: contract.id,
+            summary: `Contrato nº ${contract.number} encerrado ao atingir o fim (última cobrança em ${dueDate})`,
+            before: { status: 'ativo' },
+            after: { status: 'encerrado', endedOn: dueDate },
+            scope,
+          }, auditTx);
+        }
+        return { applied: applied !== undefined, deferred: deferred !== undefined, ended: !nextDate, ...(notice ? { notice } : {}) };
+      });
+    } catch (error) {
+      if (error instanceof BillingRaceError) return 'race';
+      throw error;
+    }
+  }
+
+  /** "Reajuste adiado: índice de <mês> ainda não publicado" ou "sem o aviso de 15 dias". */
+  private async deferReason(scope: ContractsScope, contract: RecurringContract, competence: string): Promise<string> {
+    const adjustment = contract.adjustment;
+    const late = 'Reajuste adiado: não houve o aviso de 15 dias antes da geração desta cobrança.';
+    if (!adjustment || adjustment.mode === 'percentual_fixo') return late;
+    try {
+      const accumulated = await this.options.indexRates(scope).accumulated12m(adjustment.index, adjustmentIndexWindow(competence).ending);
+      if ('missing' in accumulated) {
+        const month = accumulated.missing[0] ?? adjustmentIndexWindow(competence).ending;
+        return `Reajuste adiado: índice de ${monthLabel(month)} ainda não publicado.`;
+      }
+      return late;
+    } catch {
+      return `Reajuste adiado: índice de ${monthLabel(adjustmentIndexWindow(competence).ending)} ainda não publicado.`;
+    }
+  }
+
+  /** Aviso (id determinístico: repetir não duplica) numa transação própria, fora da do dinheiro. */
+  private async sendNotice(scope: ContractsScope, notice: ContractNotice): Promise<void> {
+    await this.options.store.transaction(scope, async (tx) => { await this.options.notices.notify(tx, scope, notice); });
+  }
+
+  /** Aviso único (por contrato, competência e código) e trilha, numa transação própria. */
+  private async reportFailure(scope: ContractsScope, contract: RecurringContract, competence: string, code: string): Promise<void> {
+    const reason = FAILURE_REASONS[code] ?? 'houve um erro ao gerar a venda';
+    const notice: ContractNotice = {
+      kind: 'cobranca_falhou',
+      contractId: contract.id,
+      contractNumber: contract.number,
+      competence,
+      ownerId: contract.ownerId,
+      code,
+      title: `Cobrança não gerada: contrato nº ${contract.number} (${monthLabel(competence)})`,
+      message: `A cobrança de ${monthLabel(competence)} do contrato nº ${contract.number} não foi gerada porque ${reason}. `
+        + 'Corrija o contrato ou o cadastro; o gerador tenta de novo na próxima execução.',
+    };
+    await this.options.store.transaction(scope, async (tx) => {
+      if (!(await this.options.notices.notify(tx, scope, notice))) return;
+      await this.audit({
+        action: 'contract.billing.fail',
+        resource: 'sales_contracts',
+        recordId: contract.id,
+        summary: `Contrato nº ${contract.number}: cobrança de ${monthLabel(competence)} não gerada (${code})`,
+        after: { competence, code },
+        scope,
+      }, this.options.store.auditTransaction(tx));
+    });
+  }
+}
+
+/** Proposta avisada depois do dia da proposta (menos de 15 dias da geração): não aplica. */
+function noticeTooLate(record: ContractAdjustmentRecord, contract: RecurringContract, dueDate: string): boolean {
+  if (!record.notifiedAt) return true;
+  return todayInBrazil(new Date(record.notifiedAt)) > adjustmentProposalDate(contract.billing, dueDate);
+}
+
+/** Código do erro para o registro (só `A_Z0-9_`); o resto vira o código padrão, sem mensagem. */
+function errorCode(error: unknown, fallback: string): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,79}$/u.test(code) ? code : fallback;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Memória (testes)
+ * ---------------------------------------------------------------------------------------------- */
+
+export class InMemoryBillingRuns implements BillingRunsStore<unknown> {
+  readonly rows: Array<BillingRunSummary & ContractsScope> = [];
+
+  async record(_tx: unknown, scope: ContractsScope, run: BillingRunSummary): Promise<void> {
+    this.rows.push({ ...run, ...scope });
+  }
+}
+
+/** F2-FIX12: pessoas anonimizadas em memória (chave `tenant:empresa:pessoa`). */
+export class InMemoryBillingParties implements BillingPartyGuard<unknown> {
+  readonly anonymized = new Set<string>();
+
+  async isAnonymized(_tx: unknown, scope: ContractsScope, partyId: string): Promise<boolean> {
+    return this.anonymized.has(`${scope.tenantId}:${scope.companyId}:${partyId}`);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Postgres
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * F2-FIX12: a pessoa do contrato, na transação da competência (RLS da empresa + filtro explícito). FOR
+ * SHARE: espera a anonimização em curso (FOR UPDATE na mesma linha) e não deixa ela começar no meio.
+ * Pessoa que sumiu conta como anonimizada (falha fechada: não cobra quem não existe).
+ */
+export const postgresBillingParties: BillingPartyGuard<DatabaseTransaction> = {
+  async isAnonymized(tx, scope, partyId) {
+    const result = await tx.execute(sql`
+      SELECT anonymized_at IS NOT NULL AS anonymized FROM public.parties
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid
+       FOR SHARE
+    `);
+    const row = result.rows[0] as { anonymized: boolean } | undefined;
+    return row === undefined || row.anonymized === true;
+  },
+};
+
+export const postgresBillingRuns: BillingRunsStore<DatabaseTransaction> = {
+  async record(tx, scope, run) {
+    await tx.execute(sql`
+      INSERT INTO public.recurring_billing_runs (id, tenant_id, company_id, run_date, started_at, finished_at, status, holder_id, fencing_token,
+        contracts_seen, billings_generated, adjustments_proposed, adjustments_applied, adjustments_deferred, contracts_ended, failures, errors,
+        created_by, updated_by)
+      VALUES (${randomUUID()}::uuid, ${scope.tenantId}, ${scope.companyId}, ${run.runDate}::date, ${run.startedAt}::timestamptz, ${run.finishedAt}::timestamptz,
+        ${run.status}, ${run.holderId.slice(0, 200)}, ${run.fencingToken}::bigint, ${run.contractsSeen}, ${run.billingsGenerated}, ${run.adjustmentsProposed},
+        ${run.adjustmentsApplied}, ${run.adjustmentsDeferred}, ${run.contractsEnded}, ${run.failures}, ${JSON.stringify(run.errors)}::jsonb,
+        ${RECURRING_BILLING_ACTOR}, ${RECURRING_BILLING_ACTOR})
+    `);
+  },
+};
+
+/** Empresas com cobrança pela função SECURITY DEFINER (só dz23_scheduler executa; devolve só ids). */
+export function postgresDueCompanies(client: Pick<DatabaseClient, 'execute'>): DueCompaniesSource {
+  return {
+    async list(until, tenantId) {
+      const result = await client.execute(sql`SELECT tenant_id, company_id FROM dz23_private.recurring_billing_due_companies(${until}::date)`);
+      return (result.rows as Array<{ tenant_id: string; company_id: string }>)
+        .map((row) => ({ tenantId: String(row.tenant_id), companyId: String(row.company_id) }))
+        .filter((scope) => tenantId === undefined || scope.tenantId === tenantId);
+    },
+  };
+}
+
+/**
+ * A venda da cobrança pela C4, na transação do gerador. Quem "cria" a venda é o dono do contrato
+ * (para a venda ficar com o mesmo dono — "só os seus"); a trilha marca o sistema. Sem aprovação:
+ * desconto acima da alçada ou limite de crédito estourado recusam (falha fechada, com aviso).
+ */
+export function salesServiceBillingPort(sales: SalesService<DatabaseTransaction>, audit: BillingAuditWriter): ContractBillingSalePort<DatabaseTransaction> {
+  const systemWriter = systemAudit(audit);
+  return {
+    async createSale(tx, scope, input) {
+      const contract = input.contract;
+      const context: SalesContext = {
+        scope,
+        actorId: contract.ownerId,
+        canApprove: false,
+        audit: systemWriter,
+        authorize: () => undefined,
+      };
+      const command: SalesDocumentCommand & { idempotencyKey: string; origin: 'contrato' } = {
+        partyId: contract.partyId,
+        issueDate: input.issueDate,
+        items: contract.items.map((item) => ({
+          itemId: item.itemId,
+          ...(item.variantId ? { variantId: item.variantId } : {}),
+          description: item.description,
+          quantity: item.quantity,
+          unitPriceCents: item.unitPriceCents,
+          discountCents: item.discountCents,
+        })),
+        ...(contract.discount.value > 0 ? { discount: contract.discount } : {}),
+        installments: [{ number: 1, dueDate: input.dueDate, amountCents: input.amountCents, method: contract.billing.paymentMethod }],
+        notes: `Contrato nº ${contract.number} · competência ${monthLabel(input.competence)}`,
+        contractId: contract.id,
+        origin: 'contrato',
+        idempotencyKey: input.idempotencyKey,
+        ...(contract.salespersonId ? { salespersonId: contract.salespersonId } : {}),
+        ...(contract.financeCategoryId ? { financeCategoryId: contract.financeCategoryId } : {}),
+        ...(contract.costCenterId ? { costCenterId: contract.costCenterId } : {}),
+        ...(contract.bankAccountId ? { bankAccountId: contract.bankAccountId } : {}),
+      };
+      const sale = await sales.createConfirmedSaleInTransaction(tx, context, command);
+      return { id: sale.id, number: sale.number, totalCents: sale.totals.totalCents };
+    },
+  };
+}
+
+export type PostgresRecurringBillingJobOptions = {
+  database: DatabaseService;
+  sales: SalesService<DatabaseTransaction>;
+  audit: BillingAuditWriter;
+  indexRates: (scope: ContractsScope) => BillingIndexRates;
+  /** Sem ela: a função do banco pelo cliente do agendador (DATABASE_SCHEDULER_URL). */
+  companies?: DueCompaniesSource;
+  /** Sem ele: `SchedulerLeaseCoordinator` sobre `scheduler_leases`. */
+  lease?: BillingLease;
+  leaseMs?: number;
+};
+
+/** O gerador no Postgres: repositórios da D1, venda da C4, aviso em Tarefas, lease da F0. */
+export function postgresRecurringBillingJob(options: PostgresRecurringBillingJobOptions): RecurringBillingJob<DatabaseTransaction> {
+  const { database } = options;
+  return new RecurringBillingJob<DatabaseTransaction>({
+    store: postgresContractsStore(database),
+    locks: postgresAdjustmentLocks,
+    sales: salesServiceBillingPort(options.sales, options.audit),
+    notices: new WorkspaceTaskNotices(),
+    runs: postgresBillingRuns,
+    parties: postgresBillingParties,
+    indexRates: options.indexRates,
+    companies: options.companies ?? postgresDueCompanies(database.getSchedulerClient()),
+    lease: options.lease ?? new SchedulerLeaseCoordinator(new PostgresSchedulerLeaseStore(database), options.leaseMs ?? 10 * 60_000),
+    audit: options.audit,
+  });
+}

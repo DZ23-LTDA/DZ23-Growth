@@ -4,11 +4,13 @@ import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { InMemoryWorkspaceModuleAccessService, WorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { BillingService } from '../api/src/billing/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -36,6 +38,8 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const run = randomUUID().slice(0, 8);
 const tenantId = randomUUID();
 const companyId = randomUUID();
+// F2-F2: o orçamento do PDV é documento de venda e só aceita item do catálogo.
+const PRODUTO = randomUUID();
 const users = {
   dono: randomUUID(), financeiro: randomUUID(), contador: randomUUID(), vendedor: randomUUID(), vendedor2: randomUUID(), comprador: randomUUID(), atendente: randomUUID(),
 };
@@ -68,6 +72,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       { DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' },
       { moduleAccess, billing: cobrancaComPlano('business', tenantId, companyId) },
     );
+    // F2-F2: os orçamentos do PDV no domínio de vendas do Postgres real (dz23_app, RLS).
+    context.app.posQuotes = createPostgresPosQuotesFacade(context.app.database) as unknown as typeof context.app.posQuotes;
   }, 120_000);
 
   afterAll(async () => {
@@ -88,6 +94,11 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    await deleteSalesDocumentsOfTenant(admin, tenantId);
+    await admin.query('DELETE FROM document_sequences WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM parties WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
@@ -116,6 +127,7 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
         [randomUUID(), tenantId, companyId, users[key], role, profile.rows[0]!.id],
       );
     }
+    await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto', $4, 10.00, 'dono')", [PRODUTO, tenantId, companyId, `PROD-${run}`]);
   }
 
   /** Papel do token = papel do RBAC que o vínculo da empresa dá (coerente com o membership). */
@@ -158,9 +170,9 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   }
 
   it('estoque: comprador lê e grava (saldo no banco); os outros perfis recebem 403 sem gravar', async () => {
-    const product = await call('comprador', 'POST', '/api/products', { name: 'Produto FIX13', price: 10, stock: 0, active: true });
-    expect(product.statusCode, product.body).toBe(200);
-    const productId = product.json().data.id as string;
+    // F2-I3: o produto é do catálogo novo (/api/products responde 410); o saldo fica em inventory_item_stock.
+    const productId = randomUUID();
+    await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto FIX13', $4, 10, 'dono')", [productId, tenantId, companyId, `FIX13-${run}`]);
 
     const entry = await call('comprador', 'POST', '/api/inventory/movements', { productId, type: 'entrada', quantity: 4 });
     expect(entry.statusCode, entry.body).toBe(200);
@@ -179,8 +191,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       expect(write.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
     expect(await movementCount()).toBe(1);
-    const stock = await asApp<{ stock: string }>("SELECT data->>'stock' AS stock FROM workspace_records WHERE id = $1", [productId]);
-    expect(stock).toEqual([{ stock: '4' }]);
+    const stock = await asApp<{ stock: string }>('SELECT stock::text AS stock FROM inventory_item_stock WHERE product_id = $1', [productId]);
+    expect(stock).toEqual([{ stock: '4.000' }]);
   }, 120_000);
 
   it('atendimento: vendedor e atendente leem conversas; financeiro, contador e comprador recebem 403', async () => {
@@ -216,39 +228,41 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     await appClient.query('BEGIN');
     try {
       const movements = await appClient.query('SELECT id FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
-      const records = await appClient.query('SELECT id FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+      const records = await appClient.query('SELECT id FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
       expect(movements.rows).toEqual([]);
       expect(records.rows).toEqual([]);
     } finally {
       await appClient.query('ROLLBACK');
     }
     // Com o escopo, os mesmos dados aparecem (o vazio acima é da RLS, não de banco vazio).
-    expect((await asApp<{ id: string }>('SELECT id::text FROM workspace_records WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
+    expect((await asApp<{ id: string }>('SELECT id::text FROM inventory_item_stock WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
     expect((await asApp<{ id: string }>('SELECT id::text FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
   }, 120_000);
 
   it('PDV avançado (F1-FIX15 item 1): vendedor não altera nem vê o orçamento de outro vendedor', async () => {
+    // F2-F2: o orçamento é `sales_documents` orcamento/pdv (dono do domínio), não mais workspace_records.
     const created = await call('vendedor', 'POST', '/api/pos/advanced/quotes', {
-      validUntil: '2026-12-31', items: [{ productId: 'produto-1', name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}`,
+      validUntil: '2099-12-31', items: [{ productId: PRODUTO, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}`,
     });
     expect(created.statusCode, created.body).toBe(200);
     const quoteId = created.json().data.id as string;
     const stored = async () => asApp<{ status: string; owner: string }>(
-      "SELECT data->>'status' AS status, data->>'ownerId' AS owner FROM workspace_records WHERE id = $1", [quoteId],
+      "SELECT status, owner_id AS owner FROM sales_documents WHERE id = $1 AND kind = 'orcamento' AND origin = 'pdv'", [quoteId],
     );
-    expect(await stored()).toEqual([{ status: 'aberto', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'enviado', owner: users.vendedor }]);
+    expect((await asApp<{ n: string }>("SELECT count(*) AS n FROM workspace_records WHERE resource = 'pos-quotes'", []))[0]!.n).toBe('0');
 
     const foreign = await call('vendedor2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(foreign.statusCode, foreign.body).toBe(403);
     expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
-    expect(await stored()).toEqual([{ status: 'aberto', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'enviado', owner: users.vendedor }]);
     const otherList = await call('vendedor2', 'GET', '/api/pos/advanced');
     expect(otherList.statusCode, otherList.body).toBe(200);
     expect(otherList.body).not.toContain(quoteId);
 
-    const own = await call('vendedor', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'convertido' });
+    const own = await call('vendedor', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(own.statusCode, own.body).toBe(200);
-    expect(await stored()).toEqual([{ status: 'convertido', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'recusado', owner: users.vendedor }]);
     const ownList = await call('vendedor', 'GET', '/api/pos/advanced');
     expect(ownList.json().data.quotes.map((item: { id: string }) => item.id)).toEqual([quoteId]);
   }, 120_000);

@@ -147,15 +147,14 @@ export function TenantProvider({ children, navigateAfterSwitch = navigateWithHis
     if (runtime.USE_REST_API && storeTenant) setTenant(storeTenant);
   }, [storeTenant]);
 
-  // Ensure stores rehydrate against the active tenant on first mount —
-  // covers the case where the persisted lastTenantId differs from the
-  // default used at module-eval time.
+  // As stores por empresa acompanham a empresa da sessão: na montagem e, como o `dz23.auth` não
+  // guarda mais a empresa (F02-FIX4 item 2), também quando o `/me` a confirma depois. Na troca
+  // de empresa o `switchTenant` já trocou as stores antes, e aqui vira no-op.
+  const tenantCompanyId = tenant.company.id;
   useEffect(() => {
-    if (!tenant.company.id) return;
-    void switchTenantStores(tenant.company.id);
-    // run once
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!tenantCompanyId) return;
+    void switchTenantStores(tenantCompanyId);
+  }, [tenantCompanyId]);
 
   /**
    * F1-E2 — troca sem resíduo. Ordem:

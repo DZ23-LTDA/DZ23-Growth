@@ -34,30 +34,29 @@ describe('inventory Business Unit authorization', () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it('keeps product master data shared while projecting only the caller unit balance', async () => {
+  // F2-I3: /api/products saiu (410 RESOURCE_MOVED; o produto é do catálogo novo e o saldo da empresa
+  // fica em inventory_item_stock). A lista antiga não projeta mais saldo: não devolve dado nenhum.
+  it('the legacy product routes answer 410 for unit sessions without reading records or balances', async () => {
     const context = await scopedApp();
     const product = { id: productId, name: 'Produto canônico', price: 10, stock: 999 };
-    vi.spyOn(context.app.workspaceRecords, 'list').mockResolvedValue({ items: [product], total: 1, page: 1, pageSize: 50 });
-    vi.spyOn(context.app.workspaceRecords, 'get').mockResolvedValue(product);
-    const balances = vi.spyOn(context.app.inventoryStock, 'productBalances').mockImplementation(async ({ businessUnitIds }) => new Map([
-      [productId, businessUnitIds.includes(unitA) ? 7 : 2],
-    ]));
+    const list = vi.spyOn(context.app.workspaceRecords, 'list').mockResolvedValue({ items: [product], total: 1, page: 1, pageSize: 50 });
+    const get = vi.spyOn(context.app.workspaceRecords, 'get').mockResolvedValue(product);
+    const balances = vi.spyOn(context.app.inventoryStock, 'productBalances');
 
-    const [listA, readA, listB] = await Promise.all([
+    const responses = await Promise.all([
       context.app.inject({ method: 'GET', url: '/api/products', headers: auth(await token('manager-a', unitA)) }),
       context.app.inject({ method: 'GET', url: `/api/products/${productId}`, headers: auth(await token('manager-a', unitA)) }),
       context.app.inject({ method: 'GET', url: '/api/products', headers: auth(await token('manager-b', unitB)) }),
     ]);
 
-    expect(listA.statusCode, listA.body).toBe(200);
-    expect(readA.statusCode, readA.body).toBe(200);
-    expect(listB.statusCode, listB.body).toBe(200);
-    expect(listA.json().data.items[0]).toMatchObject({ name: 'Produto canônico', stock: 7 });
-    expect(readA.json().data).toMatchObject({ name: 'Produto canônico', stock: 7 });
-    expect(listB.json().data.items[0]).toMatchObject({ name: 'Produto canônico', stock: 2 });
-    // Só os dados: o requestId/timestamp são aleatórios e podem conter "999" por acaso (F1-J3).
-    expect(JSON.stringify([listA.json().data, readA.json().data, listB.json().data])).not.toContain('999');
-    expect(balances).toHaveBeenCalledTimes(3);
+    for (const response of responses) {
+      expect(response.statusCode, response.body).toBe(410);
+      expect(response.json()).toMatchObject({ data: null, error: { code: 'RESOURCE_MOVED', details: { movedTo: '/api/catalog/items' } } });
+      expect(response.body).not.toContain('Produto canônico');
+    }
+    expect(list).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(balances).not.toHaveBeenCalled();
   });
 
   it('scopes movement reads and writes and rejects forged or ambiguous units before database access', async () => {
@@ -113,17 +112,19 @@ describe('inventory Business Unit authorization', () => {
 
     const movements = await context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers });
     const mutation = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers, payload: { productId, type: 'entrada', quantity: 1 } });
-    const product = await context.app.inject({ method: 'GET', url: `/api/products/${productId}`, headers });
 
     expect(movements.statusCode).toBe(200);
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [] }));
     expect(mutation.statusCode).toBe(403);
     expect(mutation.json().error.code).toBe('INVENTORY_BUSINESS_UNIT_FORBIDDEN');
-    expect(product.json().data.stock).toBe(0);
+    // F2-I3: a leitura do produto antigo saiu (410); o saldo não é mais projetado por ali.
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('forbids direct stock mutation and nonzero opening stock for a unit-scoped session', async () => {
+  // F2-I3: o produto antigo saiu; saldo só muda por movimento (o catálogo não tem campo de saldo e o
+  // saldo da empresa em inventory_item_stock exige movimento na mesma transação). Gravar pela rota
+  // antiga responde 410 sem tocar o repositório.
+  it('forbids direct stock mutation through the legacy product routes (410, nothing written)', async () => {
     const context = await scopedApp();
     const headers = auth(await token('manager-a', unitA));
     vi.spyOn(context.app.workspaceRecords, 'get').mockResolvedValue({ id: productId, name: 'Produto', price: 10, stock: 7 });
@@ -133,10 +134,10 @@ describe('inventory Business Unit authorization', () => {
     const opening = await context.app.inject({ method: 'POST', url: '/api/products', headers, payload: { name: 'Novo', price: 10, stock: 4, active: true } });
     const patch = await context.app.inject({ method: 'PATCH', url: `/api/products/${productId}`, headers, payload: { stock: 99 } });
 
-    expect(opening.statusCode, opening.body).toBe(409);
-    expect(opening.json().error.code).toBe('PRODUCT_OPENING_STOCK_MOVEMENT_REQUIRED');
-    expect(patch.statusCode).toBe(409);
-    expect(patch.json().error.code).toBe('PRODUCT_STOCK_MOVEMENT_REQUIRED');
+    expect(opening.statusCode, opening.body).toBe(410);
+    expect(opening.json().error.code).toBe('RESOURCE_MOVED');
+    expect(patch.statusCode).toBe(410);
+    expect(patch.json().error.code).toBe('RESOURCE_MOVED');
     expect(create).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });

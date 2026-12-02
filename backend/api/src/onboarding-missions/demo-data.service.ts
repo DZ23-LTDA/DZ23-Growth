@@ -7,11 +7,14 @@ import type { DatabaseTransaction } from '../database/index.js';
 import type { DemoFixture } from './demo-fixtures.js';
 
 /**
- * Dados de demonstração (F1-F3). Regras:
+ * Dados de demonstração (F1-F3; F2-I1 no domínio novo). Regras:
  *   - só na empresa da sessão (o escopo vem do plugin; o repositório grava com RLS dessa empresa);
  *   - um lote por vez: `onboarding_state.demoBatchId` guarda o lote atual; carregar de novo é 409;
- *   - remover tira SÓ os registros com `data.__demo = true` E `data.__demoBatchId` = lote atual;
- *     registro real (sem `__demo`) nunca entra no filtro;
+ *   - F2-I1: pessoas, itens, oportunidades e 2 orçamentos vão para o domínio novo com `is_demo = true`
+ *     (ids do lote em `onboarding_state.demoRecords`); tarefas e compromissos seguem nos registros;
+ *     nenhuma venda e nenhum título;
+ *   - remover tira SÓ o lote atual: no domínio novo, os ids do lote com `is_demo = true`; nos
+ *     registros, `data.__demo = true` E `data.__demoBatchId` = lote atual; registro real nunca casa;
  *   - a trilha de auditoria é gravada pelo gancho `onWritten`, na mesma transação quando o
  *     repositório tem uma (se a trilha falhar, a carga/remoção é desfeita).
  */
@@ -20,7 +23,11 @@ export type DemoScope = { tenantId: string; companyId: string };
 export type DemoStatus = { loaded: boolean; records: number };
 
 export type DemoLoadResult = { batchId: string; created: number; branch: BusinessBranch | null };
-export type DemoRemoveResult = { batchId: string | null; removed: number };
+/**
+ * `kept` (F2-FIX16): pessoas e itens de demonstração que ficaram porque um registro real passou a usá-los
+ * (venda, contrato, oportunidade, título, tabela de preço, kit). Ausente = nenhum ficou.
+ */
+export type DemoRemoveResult = { batchId: string | null; removed: number; kept?: number };
 
 export type DemoLoadInput = {
   batchId: string;
@@ -81,8 +88,9 @@ export class DemoDataService {
     return result;
   }
 
-  async remove(scope: DemoScope & { actorId: string }, onWritten?: DemoWrittenHook<DemoRemoveResult>): Promise<{ removed: number }> {
+  /** `{ removed }` e, quando algo ficou por estar em uso por registro real, `kept` (F2-FIX16). */
+  async remove(scope: DemoScope & { actorId: string }, onWritten?: DemoWrittenHook<DemoRemoveResult>): Promise<{ removed: number; kept?: number }> {
     const result = await this.repository.remove(scope, onWritten);
-    return { removed: result.removed };
+    return { removed: result.removed, ...(result.kept ? { kept: result.kept } : {}) };
   }
 }

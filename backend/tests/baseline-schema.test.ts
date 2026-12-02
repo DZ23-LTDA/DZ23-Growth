@@ -51,6 +51,36 @@ const FORWARD_MIGRATIONS = [
   '20261201140000_workspace_search.sql', // F1-G1: search.test.ts
   '20261201150000_f1fix1_guardas.sql', // F1-FIX1: f1fix1-guardas-migration.test.ts
   '20261201160000_f1_provisionamento_presets.sql', // F1-C3: f1-provisionamento-presets-migration.test.ts
+  '20261202000100_f2_recursos_de_acesso.sql', // F2-A2: f2-recursos-de-acesso-migration.test.ts
+  '20261202000200_f2_sequencias_documentos.sql', // F2-A3: f2-sequencias-documentos-migration.test.ts
+  '20261202000300_f2_tabelas_fiscais_referencia.sql', // F2-A5: f2-tabelas-fiscais-migration.test.ts
+  '20261202000400_f2_pessoas.sql', // F2-B1: f2-pessoas-migration.test.ts
+  '20261202000500_f2_catalogo.sql', // F2-B2: f2-catalogo-migration.test.ts
+  '20261202000600_f2_precos_vendedores_regras.sql', // F2-C1: f2-precos-vendedores-regras-migration.test.ts
+  '20261202000700_f2_documentos_de_venda.sql', // F2-C2: f2-documentos-de-venda-migration.test.ts
+  '20261202000800_f2_contratos_recorrentes.sql', // F2-D1: f2-contratos-recorrentes-migration.test.ts
+  '20261202000900_f2_indices_de_reajuste.sql', // F2-D2: f2-indices-de-reajuste-migration.test.ts
+  '20261202000950_f2_referencias_precos_catalogo.sql', // F2-C3: f2-referencias-precos-catalogo-migration.test.ts
+  '20261202001000_f2_consultas_de_credito.sql', // F2-B5: f2-consultas-de-credito-migration.test.ts
+  '20261202001100_f2_vinculos_venda_receber.sql', // F2-C5: f2-vinculos-venda-receber-migration.test.ts
+  '20261202001200_f2_comissoes.sql', // F2-C6: f2-comissoes-migration.test.ts
+  '20261202001300_f2_funil.sql', // F2-C7: f2-funil-migration.test.ts
+  '20261202001400_f2_importacoes.sql', // F2-E1: f2-importacoes-migration.test.ts
+  '20261202001450_f2_contratos_guarda_de_estado.sql', // F2-D3: f2-contratos-guarda-de-estado-migration.test.ts
+  '20261202001500_f2_gerador_de_cobrancas.sql', // F2-D4: f2-gerador-de-cobrancas-migration.test.ts
+  '20261202001700_f2_lgpd_titular.sql', // F2-H3: f2-lgpd-titular-migration.test.ts
+  '20261202001800_f2_migra_registros_legados.sql', // F2-E3: f2-migra-registros-legados-migration.test.ts
+  '20261202001900_f2_link_de_orcamento.sql', // F2-C9: f2-link-de-orcamento-migration.test.ts
+  '20261202002600_f2_corte_recursos_legados.sql', // F2-I3: f2-corte-recursos-legados-migration.test.ts
+  '20261202002700_f2_lgpd_registros_legados.sql', // F2-FIX10: f2-fix10-privacy-legacy-migration.test.ts
+  '20261202002800_f2_lgpd_contratos_guarda.sql', // F2-FIX11: f2-fix11-privacy-contracts-migration.test.ts
+  '20261202002900_f2_lgpd_historico_etapas.sql', // F2-FIX12: f2-fix12-privacy-stage-history-migration.test.ts
+  '20261202003000_f2_fix13_lgpd_pdv_legado.sql', // F2-FIX13: f2-fix13-migration.test.ts
+  '20261202003100_f2_fix15_cadastros_integridade.sql', // F2-FIX15: f2-fix15-migration.test.ts
+  '20261202003200_f2_fix16_vendas_lgpd_demo_legado.sql', // F2-FIX16: f2-fix16-migration.test.ts
+  '20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql', // F2-FIX17: f2-fix17-migration.test.ts
+  '20261202003400_f2_fix18_vendedor_credito_guardas.sql', // F2-FIX18: f2-fix18-migration.test.ts
+  '20261202003500_f2_fix19_titulo_pessoa_da_empresa.sql', // F2-FIX19: f2-fix19-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

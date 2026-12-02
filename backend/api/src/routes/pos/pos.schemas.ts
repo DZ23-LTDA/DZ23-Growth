@@ -1,8 +1,31 @@
 import { z } from 'zod';
 
-const moneySchema = z.coerce.number().finite();
-const nonNegativeMoneySchema = moneySchema.min(0);
-const positiveMoneySchema = moneySchema.gt(0);
+import { isPosMoney } from '../../commissions/pos-commission.bridge.js';
+
+const POS_MONEY_MESSAGE = 'Valor em reais com no máximo 2 casas decimais.';
+
+/**
+ * F2-FIX17: o PDV principal (finalizar venda, abrir/fechar caixa e movimentos) segue a mesma regra do PDV
+ * avançado — no máximo 2 casas (tolerante ao ruído de float), mais casas → 400 em vez de arredondar depois.
+ *
+ * F2-FIX19 (parecer Codex da FIX17/18, achado 4): número ou texto numérico decimal ("10.50", como os
+ * formulários mandam). `z.coerce.number()` transformava null e '' em 0 e true em 1; agora null, vazio,
+ * booleano, objeto e texto fora do formato (vírgula, hexadecimal, expoente) → 400.
+ */
+const NUMERIC_TEXT = /^\s*-?\d+(?:\.\d+)?\s*$/u;
+const numericInput = z.union([
+  z.number(),
+  z.string().regex(NUMERIC_TEXT, { message: 'Informe um número (ex.: 10.50).' }).transform(Number),
+]);
+const nonNegativeMoneySchema = numericInput.pipe(z.number().finite().min(0).refine(isPosMoney, { message: POS_MONEY_MESSAGE }));
+const positiveMoneySchema = numericInput.pipe(z.number().finite().gt(0).refine(isPosMoney, { message: POS_MONEY_MESSAGE }));
+
+/**
+ * F2-FIX13: dinheiro do PDV avançado (orçamento e venda suspensa) em reais, não negativo e com no máximo
+ * 2 casas (tolerante ao ruído de float). Mais casas: 400 em vez de arredondar em silêncio.
+ */
+export const posAdvancedMoneySchema = z.number().finite().nonnegative()
+  .refine(isPosMoney, { message: POS_MONEY_MESSAGE });
 
 export const posCompanyQuerySchema = z.object({
   companyId: z.string().trim().min(1).optional(),
@@ -36,14 +59,14 @@ export const saleItemSchema = z.object({
   productId: z.string().trim().min(1).max(160),
   name: z.string().trim().min(1).max(240),
   unitPrice: nonNegativeMoneySchema,
-  quantity: z.coerce.number().finite().gt(0),
+  quantity: numericInput.pipe(z.number().finite().gt(0)),
   discount: nonNegativeMoneySchema.optional(),
 }).strict();
 
 export const salePaymentSchema = z.object({
   method: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']),
   amount: positiveMoneySchema,
-  installments: z.coerce.number().int().min(1).max(120).optional(),
+  installments: numericInput.pipe(z.number().int().min(1).max(120)).optional(),
 }).strict();
 
 export const finalizeSaleBodySchema = z.object({

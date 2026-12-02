@@ -11,19 +11,27 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { TaskFormDialog } from "@/components/forms/TaskFormDialog";
-import { OpportunityFormDialog } from "@/components/forms/OpportunityFormDialog";
 import { SofiaSuggestionsPanel } from "@/components/inbox/SofiaSuggestionsPanel";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useDeals } from "@/services/hooks";
-import type { PipelineDeal } from "@/types/domain";
 import { ApiError } from "@/lib/api";
+import { useAccess } from "@/features/access/useAccess";
+import { usePartyClients } from "@/features/parties/lookups";
+import { useOpportunityOptions } from "@/features/crm/lookups";
+import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
+
+const brl = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
+const recordHref = (path: string, id: string) => `${path}?${new URLSearchParams({ [RECORD_PARAM]: id }).toString()}`;
 
 interface Props { thread: InboxThread }
 
 export function CustomerContextPanel({ thread }: Props) {
-  const { data: clients = [] } = useContacts();
-  const { data: dealsData = [] } = useDeals();
+  // F2-I4: cliente e oportunidade vêm de pessoas (`/api/parties`) e do funil (`/api/crm`), só
+  // para quem pode vê-los. O vínculo da conversa guarda o mesmo id (cópia com o mesmo id na E3).
+  const { can } = useAccess();
+  const canCustomers = can("customers", "view");
+  const canSales = can("sales", "view");
+  const { data: clients = [] } = usePartyClients("customer", { enabled: canCustomers });
+  const { data: allDeals = [] } = useOpportunityOptions({ enabled: canSales });
   const linkContact = useInboxStore((s) => s.linkContact);
   const linkDeal = useInboxStore((s) => s.linkDeal);
   const macros = useInboxStore((s) => s.macros);
@@ -31,7 +39,6 @@ export function CustomerContextPanel({ thread }: Props) {
   const removeMacro = useInboxStore((s) => s.removeMacro);
 
   const [taskOpen, setTaskOpen] = useState(false);
-  const [dealOpen, setDealOpen] = useState(false);
   const [macroOpen, setMacroOpen] = useState(false);
   const [mTitle, setMTitle] = useState("");
   const [mBody, setMBody] = useState("");
@@ -49,7 +56,6 @@ export function CustomerContextPanel({ thread }: Props) {
     }
   };
 
-  const allDeals = dealsData as PipelineDeal[];
   const linkedClient = clients.find((c) => c.id === thread.clientId);
   const linkedDeal = allDeals.find((d) => d.id === thread.dealId);
 
@@ -71,7 +77,7 @@ export function CustomerContextPanel({ thread }: Props) {
               value={thread.clientId ?? "none"}
               onValueChange={(v) => void persistLink(() => linkContact(thread.id, v === "none" ? undefined : v))}
             >
-              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Vincular contato" /></SelectTrigger>
+              <SelectTrigger className="h-8 text-xs" aria-label="Contato vinculado"><SelectValue placeholder="Vincular contato" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">— Não vinculado —</SelectItem>
                 {clients.map((c) => (
@@ -84,8 +90,8 @@ export function CustomerContextPanel({ thread }: Props) {
                 <p className="font-medium">{linkedClient.name}</p>
                 <p className="text-muted-foreground">{linkedClient.email ?? "—"}</p>
                 <p className="text-muted-foreground">{linkedClient.phone ?? "—"}</p>
-                <Link to="/contatos" className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
-                  Abrir contato <ExternalLink className="h-3 w-3" />
+                <Link to={recordHref("/dashboard/contatos", linkedClient.id)} className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
+                  Abrir ficha do cliente <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>
             )}
@@ -101,22 +107,22 @@ export function CustomerContextPanel({ thread }: Props) {
               value={thread.dealId ?? "none"}
               onValueChange={(v) => void persistLink(() => linkDeal(thread.id, v === "none" ? undefined : v))}
             >
-              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Vincular oportunidade" /></SelectTrigger>
+              <SelectTrigger className="h-8 text-xs" aria-label="Oportunidade vinculada"><SelectValue placeholder="Vincular oportunidade" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">— Não vinculado —</SelectItem>
                 {allDeals.map((d) => (
                   <SelectItem key={d.id} value={d.id}>
-                    {d.contact} — {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(d.value)}
+                    {d.title} — {brl(d.valueCents)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
             {linkedDeal && (
               <div className="mt-2 rounded-md border border-border p-2 text-xs">
-                <p className="font-medium">{linkedDeal.contact}</p>
-                <p className="text-muted-foreground">Prob. {linkedDeal.probability}% · {linkedDeal.priority}</p>
-                <Link to="/crm-kanban" className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
-                  Abrir funil <ExternalLink className="h-3 w-3" />
+                <p className="font-medium">{linkedDeal.title}</p>
+                <p className="text-muted-foreground">{brl(linkedDeal.valueCents)} · {linkedDeal.stageName} · {Math.round(linkedDeal.probabilityBp / 100)}%</p>
+                <Link to={recordHref("/dashboard/funil", linkedDeal.id)} className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
+                  Abrir no funil <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </Link>
               </div>
             )}
@@ -134,9 +140,14 @@ export function CustomerContextPanel({ thread }: Props) {
               <Button size="sm" variant="outline" className="justify-start" onClick={() => setTaskOpen(true)}>
                 <Plus className="mr-1 h-3.5 w-3.5" /> Criar tarefa
               </Button>
-              <Button size="sm" variant="outline" className="justify-start" onClick={() => setDealOpen(true)}>
-                <Plus className="mr-1 h-3.5 w-3.5" /> Criar oportunidade
-              </Button>
+              {/* F2-I4: a oportunidade nasce no formulário do funil novo (um formulário só). */}
+              {can("sales", "create") ? (
+                <Button size="sm" variant="outline" className="justify-start" asChild>
+                  <Link to="/dashboard/funil?novo=1">
+                    <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Criar oportunidade
+                  </Link>
+                </Button>
+              ) : null}
             </div>
           </section>
 
@@ -197,7 +208,6 @@ export function CustomerContextPanel({ thread }: Props) {
       </ScrollArea>
 
       <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} defaultClientId={thread.clientId} defaultDealId={thread.dealId} />
-      <OpportunityFormDialog open={dealOpen} onOpenChange={setDealOpen} />
     </aside>
   );
 }

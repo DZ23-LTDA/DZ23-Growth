@@ -49,12 +49,13 @@ describeWithDatabase('troca de empresa no servidor contra o PostgreSQL (F1-E1)',
     try {
       await cleanup(fixtures);
       await seed(fixtures);
+      // F2-I3: contacts saiu de workspace_records (410); o mesmo registro genérico com tarefas.
       await context.app.workspaceRecords.create({
-        tenantId: tenantA, companyId: companyA, resource: 'contacts', actorId: user,
+        tenantId: tenantA, companyId: companyA, resource: 'tasks', actorId: user,
         data: { name: 'Cliente Exclusivo da A', email: 'cliente-a@example.com' },
       });
       await context.app.workspaceRecords.create({
-        tenantId: tenantB, companyId: companyB, resource: 'contacts', actorId: user,
+        tenantId: tenantB, companyId: companyB, resource: 'tasks', actorId: user,
         data: { name: 'Cliente Exclusivo da B', email: 'cliente-b@example.com' },
       });
 
@@ -99,7 +100,7 @@ describeWithDatabase('troca de empresa no servidor contra o PostgreSQL (F1-E1)',
 
       const forged = await context.app.inject({
         method: 'GET',
-        url: `/api/contacts?companyId=${companyA}`,
+        url: `/api/tasks?companyId=${companyA}`,
         headers: { authorization: `Bearer ${body.accessToken}` },
       });
       expect(forged.statusCode).toBe(403);
@@ -261,7 +262,7 @@ async function me(context: Context, accessToken: string) {
 }
 
 async function listContacts(context: Context, accessToken: string) {
-  return context.app.inject({ method: 'GET', url: '/api/contacts', headers: { authorization: `Bearer ${accessToken}` } });
+  return context.app.inject({ method: 'GET', url: '/api/tasks', headers: { authorization: `Bearer ${accessToken}` } });
 }
 
 function names(body: { data: { items: Array<{ name?: string; data?: { name?: string } }> } }): string[] {

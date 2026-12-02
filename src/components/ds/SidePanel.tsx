@@ -10,6 +10,11 @@ export interface SidePanelProps {
   title: string;
   children: ReactNode;
   footer?: ReactNode;
+  /**
+   * F2-J1: id do campo que recebe o foco ao abrir (o campo principal do formulário). Sem ele, o
+   * Radix foca o primeiro elemento focável do painel.
+   */
+  initialFocusId?: string;
 }
 
 /**
@@ -21,7 +26,7 @@ export interface SidePanelProps {
  * `Dialog.Trigger`. Nesse caso o Radix tenta focar o `Trigger` (inexistente) e o foco se perde no
  * `body`. Por isso o elemento focado no momento da abertura é guardado e recebe o foco de volta.
  */
-export function SidePanel({ open, onOpenChange, title, children, footer }: SidePanelProps) {
+export function SidePanel({ open, onOpenChange, title, children, footer, initialFocusId }: SidePanelProps) {
   const returnFocusRef = useRef<HTMLElement | null>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -29,9 +34,19 @@ export function SidePanel({ open, onOpenChange, title, children, footer }: SideP
         <SheetOverlay />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          onOpenAutoFocus={() => {
+          onOpenAutoFocus={(event) => {
             const active = document.activeElement;
             returnFocusRef.current = active instanceof HTMLElement ? active : null;
+            const target = initialFocusId ? document.getElementById(initialFocusId) : null;
+            if (target) {
+              event.preventDefault();
+              target.focus();
+            }
+          }}
+          onEscapeKeyDown={(event) => {
+            // F2-J1: Esc dado num aviso aberto por cima ("Descartar edições?") é do aviso, não do painel.
+            const target = event.target;
+            if (target instanceof Element && target.closest('[role="alertdialog"]')) event.preventDefault();
           }}
           onCloseAutoFocus={(event) => {
             const target = returnFocusRef.current;

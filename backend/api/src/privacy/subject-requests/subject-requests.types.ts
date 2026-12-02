@@ -1,0 +1,341 @@
+import type { DatabaseTransaction } from '../../database/index.js';
+import type { PartyDocument, PartyKind, PartyRole, PartyScope } from '../../parties/index.js';
+
+/**
+ * F2-H3: LGPD do titular (cliente, fornecedor ou transportadora) — pedidos (LGPD art. 18), exportação
+ * dos dados pessoais e anonimização com guarda legal do mínimo (art. 16, I). Tabelas
+ * `privacy_subject_requests` e `privacy_retention_records` (migração 20261202001700_f2_lgpd_titular.sql).
+ *
+ * A LGPD do PRÓPRIO usuário do sistema continua em `plugins/public-privacy.ts` (`privacy_erasure_requests`).
+ */
+
+export const SUBJECT_REQUEST_TYPES = ['confirmacao', 'acesso', 'correcao', 'anonimizacao', 'portabilidade', 'eliminacao', 'revogacao_consentimento'] as const;
+export type SubjectRequestType = (typeof SUBJECT_REQUEST_TYPES)[number];
+
+export const SUBJECT_REQUEST_STATUSES = ['aberto', 'em_andamento', 'concluido', 'recusado'] as const;
+export type SubjectRequestStatus = (typeof SUBJECT_REQUEST_STATUSES)[number];
+
+export const SUBJECT_REQUEST_CHANNELS = ['email', 'telefone', 'whatsapp', 'presencial', 'carta', 'formulario', 'outro'] as const;
+export type SubjectRequestChannel = (typeof SUBJECT_REQUEST_CHANNELS)[number];
+
+/** Tipos de pedido que autorizam anonimizar o cadastro. */
+export const ANONYMIZING_REQUEST_TYPES: readonly SubjectRequestType[] = ['anonimizacao', 'eliminacao'];
+
+/** Prazo de resposta (dias corridos a partir da abertura; LGPD art. 19, II). O banco confere o mesmo. */
+export const SUBJECT_REQUEST_DUE_DAYS = 15;
+/** "Vencendo": em aberto com prazo em até 3 dias (inclui os já vencidos). */
+export const SUBJECT_REQUEST_DUE_SOON_DAYS = 3;
+/** Guarda fiscal e contábil (CTN art. 173 e 195, parágrafo único). */
+export const FISCAL_RETENTION_YEARS = 5;
+
+export const ANONYMIZATION_LEGAL_BASIS = 'LGPD art. 16, I — guarda para cumprimento de obrigação legal ou regulatória (fiscal e contábil, 5 anos)';
+
+export type SubjectScope = PartyScope;
+
+export interface SubjectRequest {
+  id: string;
+  protocol: string;
+  partyId: string | null;
+  requesterName: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  status: SubjectRequestStatus;
+  details: string | null;
+  openedAt: string;
+  dueAt: string;
+  response: string | null;
+  legalBasis: string | null;
+  completedAt: string | null;
+  completedBy: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Pedido na fila, com o prazo já calculado para a tela. */
+export interface SubjectRequestListItem extends SubjectRequest {
+  /** Dias até o prazo (negativo = vencido), arredondado para cima. */
+  daysToDue: number;
+  /** Em aberto e com prazo em até 3 dias (inclui vencidos). */
+  dueSoon: boolean;
+}
+
+export interface NewSubjectRequest {
+  id: string;
+  protocol: string;
+  partyId: string | null;
+  requesterName: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  details: string | null;
+  openedAt: Date;
+  dueAt: Date;
+  idempotencyKey: string | null;
+  actorId: string;
+}
+
+export interface SubjectRequestClose {
+  status: Extract<SubjectRequestStatus, 'concluido' | 'recusado'>;
+  response: string;
+  legalBasis?: string;
+  partyId?: string;
+  at: Date;
+  actorId: string;
+}
+
+export interface SubjectRequestListQuery {
+  status?: SubjectRequestStatus;
+  type?: SubjectRequestType;
+  partyId?: string;
+  /** "Só os seus": só os pedidos que esta pessoa registrou. */
+  createdBy?: string;
+  /** Só em aberto com prazo até agora + N dias (inclui vencidos). */
+  dueWithinDays?: number;
+  page: number;
+  pageSize: number;
+}
+
+/** O mínimo da pessoa que o pedido, a exportação e a anonimização precisam (inclui excluída e anonimizada). */
+export interface PrivacyParty {
+  id: string;
+  name: string;
+  roles: PartyRole[];
+  ownerId: string;
+  document: PartyDocument | null;
+  anonymizedAt: string | null;
+}
+
+export interface SaleSnapshot {
+  id: string;
+  kind: 'orcamento' | 'pedido' | 'venda';
+  status: string;
+  /** AAAA-MM-DD. */
+  issueDate: string;
+}
+
+export interface ReceivableSnapshot {
+  id: string;
+  /** Situação gravada no título (`paga`, `cancelada`, `aberta`, `vencida`, ...). */
+  status: string;
+  /** AAAA-MM-DD do vencimento, quando houver. */
+  dueDate: string | null;
+  /** ISO de criação, quando houver. */
+  createdAt: string | null;
+}
+
+/**
+ * F2-FIX11: contrato recorrente da pessoa (para o plano de guarda). `billings` = cobranças geradas
+ * (o maior entre o contador do contrato e as cobranças `gerada` da lista).
+ */
+export interface ContractSnapshot {
+  id: string;
+  /** Número do contrato (F2-FIX12: vai no 409 de contrato ativo, para a pessoa achar qual encerrar). */
+  number: number;
+  status: string;
+  deleted: boolean;
+  billings: number;
+  /** AAAA-MM-DD do vencimento da última cobrança gerada, quando houver. */
+  lastBillingDate: string | null;
+}
+
+export type RetentionSource = 'sales_document' | 'receivable' | 'sales_contract';
+
+export interface RetentionPlanItem {
+  source: RetentionSource;
+  sourceId: string;
+  retainedName: string;
+  retainedDocument: PartyDocument | null;
+  /** AAAA-MM-DD. */
+  retentionUntil: string;
+}
+
+export interface RetentionRecord extends RetentionPlanItem {
+  requestId: string;
+  partyId: string;
+  legalBasis: string;
+}
+
+/** O que a unidade de trabalho grava na anonimização (plano já validado). */
+export interface AnonymizationApply {
+  partyId: string;
+  /** F2-FIX11: nome antes da anonimização (para trocar no texto dos contratos com guarda). */
+  previousName: string;
+  previousDocument: PartyDocument | null;
+  /** F2-FIX11: contratos com guarda (o resto da pessoa é limpo). */
+  contracts: { retainedIds: string[] };
+  anonymizedName: string;
+  partyRetentionUntil: string | null;
+  retention: RetentionRecord[];
+  at: Date;
+  actorId: string;
+}
+
+export interface AnonymizationOutcome {
+  party: { id: string; name: string; anonymizedAt: string; retentionUntil: string | null };
+  /** Quanto foi apagado/limpo em cada lugar (sem dado pessoal). */
+  cleared: {
+    addresses: number;
+    contacts: number;
+    creditChecks: number;
+    importRows: number;
+    opportunities: number;
+    refreshedSearch: number;
+    /** F2-FIX10: linhas antigas (workspace_records, cópia da E3) da pessoa limpas. */
+    legacyRecords: number;
+    /** F2-FIX10: eventos de atividade dessas linhas com o retrato limpo. */
+    legacyActivityEvents: number;
+    /** F2-FIX11: contratos da pessoa com o texto limpo (sem guarda) ou com o nome trocado (com guarda). */
+    contracts: number;
+    /** F2-FIX11: motivos de perda livres trocados por "Motivo removido (LGPD)". */
+    lostReasons: number;
+    /** F2-FIX12: linhas do histórico de etapas com o motivo livre trocado por "Motivo removido (LGPD)". */
+    stageHistoryReasons: number;
+    /** F2-FIX13: documentos de venda da pessoa com as observações limpas (orçamento) ou trocadas (venda/pedido). */
+    salesDocuments: number;
+    /** F2-FIX13: reajustes dos contratos da pessoa com a observação apagada. */
+    contractAdjustments: number;
+    /** F2-FIX16: links públicos dos orçamentos da pessoa revogados e/ou com a decisão redigida (nome, comentário, IP). */
+    quoteLinks: number;
+    /** F2-FIX16: envios do link por e-mail com o destinatário mascarado trocado por "removido (LGPD)". */
+    quoteEmails: number;
+    /** F2-FIX16: eventos da decisão pelo link com o motivo (nome e comentário digitados) trocado pelo genérico. */
+    quoteDecisionEvents: number;
+  };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Exportação
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface ExportSubject {
+  id: string;
+  kind: PartyKind;
+  roles: PartyRole[];
+  name: string;
+  tradeName: string | null;
+  document: PartyDocument | null;
+  stateRegistration: string | null;
+  stateRegistrationUf: string | null;
+  municipalRegistration: string | null;
+  email: string | null;
+  phone: string | null;
+  mobile: string | null;
+  birthDate: string | null;
+  notes: string | null;
+  tags: string[];
+  active: boolean;
+  deleted: boolean;
+  anonymizedAt: string | null;
+  retentionUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExportAddress {
+  kind: string;
+  postalCode: string | null;
+  street: string | null;
+  number: string | null;
+  complement: string | null;
+  district: string | null;
+  city: string | null;
+  cityIbge: string | null;
+  state: string | null;
+  country: string;
+}
+
+export interface ExportContact { name: string; role: string | null; email: string | null; phone: string | null; isBilling: boolean }
+export interface ExportSale { id: string; kind: string; number: number; status: string; issueDate: string; totalCents: number }
+export interface ExportReceivable { id: string; description: string | null; amountCents: number | null; dueDate: string | null; status: string }
+export interface ExportContract { id: string; number: number; status: string; startDate: string | null }
+export interface ExportOpportunity { id: string; title: string; status: string; contactName: string | null; createdAt: string }
+export interface ExportCreditCheck { checkedAt: string; provider: string; riskBand: string; score: number | null; recommendation: string; legalBasis: string }
+export interface ExportPrivacyRequest { protocol: string; type: string; status: string; openedAt: string }
+
+/** Tudo o que a exportação lê do banco (só da pessoa pedida). */
+export interface PartyPersonalDataSource {
+  party: ExportSubject;
+  addresses: ExportAddress[];
+  contacts: ExportContact[];
+  sales: ExportSale[];
+  receivables: ExportReceivable[];
+  contracts: ExportContract[];
+  opportunities: ExportOpportunity[];
+  creditChecks: ExportCreditCheck[];
+  importRows: number;
+  privacyRequests: ExportPrivacyRequest[];
+  auditEvents: number;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Unidade de trabalho
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface PrivacySubjectsStore<Tx = unknown> {
+  /** Transação no escopo da empresa (RLS); o que falhar dentro desfaz tudo, auditoria junto. */
+  transaction<T>(scope: SubjectScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** Próximo número do protocolo do ano na empresa (trava a numeração até o fim da transação). */
+  nextProtocolNumber(tx: Tx, scope: SubjectScope, year: number): Promise<number>;
+  findByIdempotencyKey(tx: Tx | undefined, scope: SubjectScope, idempotencyKey: string): Promise<SubjectRequest | null>;
+  insertRequest(tx: Tx, scope: SubjectScope, request: NewSubjectRequest): Promise<SubjectRequest>;
+  /** `lock` = FOR UPDATE (dentro de transação). */
+  getRequest(tx: Tx | undefined, scope: SubjectScope, id: string, lock?: boolean): Promise<SubjectRequest | null>;
+  closeRequest(tx: Tx, scope: SubjectScope, id: string, close: SubjectRequestClose): Promise<SubjectRequest>;
+  listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }>;
+  getParty(tx: Tx | undefined, scope: SubjectScope, partyId: string, lock?: boolean): Promise<PrivacyParty | null>;
+  loadPersonalData(scope: SubjectScope, partyId: string): Promise<PartyPersonalDataSource | null>;
+  /** Vendas e títulos da pessoa (para o plano de guarda), na transação da anonimização. */
+  salesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]>;
+  receivablesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]>;
+  /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos), na transação da anonimização. */
+  contractsOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]>;
+  anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Erros
+ * ---------------------------------------------------------------------------------------------- */
+
+export type PrivacySubjectErrorCode =
+  | 'PRIVACY_REQUEST_NOT_FOUND'
+  | 'PRIVACY_REQUEST_CLOSED'
+  | 'PRIVACY_REQUEST_TYPE_MISMATCH'
+  | 'PRIVACY_REQUEST_PARTY_MISMATCH'
+  | 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED'
+  | 'PRIVACY_CONFIRMATION_REQUIRED'
+  | 'PRIVACY_PROTOCOL_EXHAUSTED'
+  | 'PARTY_NOT_FOUND'
+  | 'PARTY_HAS_OPEN_RECEIVABLES'
+  | 'PARTY_HAS_ACTIVE_CONTRACTS'
+  | 'PARTY_ALREADY_ANONYMIZED';
+
+/** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
+export class PrivacySubjectError extends Error {
+  readonly expose = true;
+
+  constructor(
+    readonly statusCode: number,
+    readonly code: PrivacySubjectErrorCode,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'PrivacySubjectError';
+  }
+}
+
+export const privacyErrors = {
+  requestNotFound: () => new PrivacySubjectError(404, 'PRIVACY_REQUEST_NOT_FOUND', 'Pedido do titular não encontrado. Confira o protocolo ou volte para a fila de pedidos.'),
+  requestClosed: () => new PrivacySubjectError(409, 'PRIVACY_REQUEST_CLOSED', 'Este pedido já foi concluído ou recusado. Registre um pedido novo, se for o caso.'),
+  typeMismatch: () => new PrivacySubjectError(422, 'PRIVACY_REQUEST_TYPE_MISMATCH', 'Só um pedido de anonimização ou de eliminação autoriza anonimizar o cadastro. Registre o pedido certo antes.'),
+  partyMismatch: () => new PrivacySubjectError(422, 'PRIVACY_REQUEST_PARTY_MISMATCH', 'Este pedido é de outra pessoa. Abra o pedido a partir do cadastro certo.'),
+  idempotencyReused: () => new PrivacySubjectError(409, 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'A chave de envio já foi usada em outro pedido. Gere uma chave nova e tente de novo.'),
+  confirmationRequired: () => new PrivacySubjectError(400, 'PRIVACY_CONFIRMATION_REQUIRED', 'Confirme a anonimização (confirm: true). Ela não pode ser desfeita.'),
+  protocolExhausted: () => new PrivacySubjectError(409, 'PRIVACY_PROTOCOL_EXHAUSTED', 'A numeração de protocolos do ano acabou. Fale com o suporte.'),
+  partyNotFound: () => new PrivacySubjectError(404, 'PARTY_NOT_FOUND', 'Cadastro não encontrado. Confira o endereço ou volte para a lista.'),
+  openReceivables: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_RECEIVABLES', 'Há valores em aberto. Quite ou cancele antes de anonimizar.', { openReceivables: count }),
+  /** F2-FIX12: contrato recorrente ativo ou suspenso ainda cobra a pessoa (o gerador D4 não pode cobrar anonimizado). */
+  activeContracts: (numbers: number[]) => new PrivacySubjectError(409, 'PARTY_HAS_ACTIVE_CONTRACTS', 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.', { contracts: numbers }),
+  alreadyAnonymized: () => new PrivacySubjectError(409, 'PARTY_ALREADY_ANONYMIZED', 'Este cadastro já foi anonimizado.'),
+} as const;

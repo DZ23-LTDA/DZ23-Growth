@@ -12,8 +12,10 @@ export {
   COMMON_MISSIONS,
   MISSION_AVAILABLE_FROM,
   MISSION_IDS,
+  MISSION_MODULE,
   MISSION_SETS,
   isMissionId,
+  missionSetFor,
 } from "../../../backend/shared/src/onboarding-missions";
 export type {
   MissionId,
@@ -96,6 +98,21 @@ export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> =
     actionLabel: "Conectar WhatsApp",
     path: "/dashboard/configuracoes",
     query: { section: "whatsapp" },
+  },
+  // F2-I1: valem a partir da F2 (o formulário único de orçamento e venda, G3); contam no domínio novo.
+  primeiro_orcamento: {
+    title: "Faça seu primeiro orçamento",
+    why: "O orçamento aprovado vira venda em um clique, sem digitar tudo de novo.",
+    actionLabel: "Criar orçamento",
+    path: "/dashboard/vendas",
+    query: { novo: "orcamento" },
+  },
+  primeira_venda: {
+    title: "Registre sua primeira venda",
+    why: "A venda registrada gera a conta a receber e aparece no cliente e nos relatórios.",
+    actionLabel: "Registrar venda",
+    path: "/dashboard/vendas",
+    query: { novo: "venda" },
   },
 };
 

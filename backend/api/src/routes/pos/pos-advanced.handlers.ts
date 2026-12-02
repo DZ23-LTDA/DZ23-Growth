@@ -1,46 +1,73 @@
 import argon2 from 'argon2';
 import { z } from 'zod';
 
-import { filterByAccess, requireWorkspaceAccess } from '../../access-control/require-access.js';
+import { AccessDeniedError, accessDeniedMessage, filterByAccess, requireAccess, requireWorkspaceAccess } from '../../access-control/require-access.js';
+import { ResourceMovedError, assertWorkspaceResourceNotMoved } from '../../workspace-records/moved-resources.js';
+import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { auditedRecordWritesFor } from '../../audit-trail/workspace-record-audit.js';
 import { successResponse } from '../../core/responses.js';
+import { canApproveSales, decideSalesRecord, salesFinanceScopes, salesListScope } from '../../sales/sales-access.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { listAllWorkspaceRecordItems, resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from '../workspace-records/index.js';
 import { requirePosModule } from './pos-module.js';
-import { posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
+import { posAdvancedMoneySchema, posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../workspace-records/index.js';
 import type { PosSale } from '../../pos/index.js';
+import type { PosSalesBridgeResult } from '../../pos/pos-sales.bridge.js';
+import type { SalesAuditWriter, SalesContext } from '../../sales/sales.service.js';
 
 const itemSchema = z.object({
   productId: z.string().min(1).max(200), name: z.string().min(1).max(500),
-  quantity: z.number().positive(), unitPrice: z.number().nonnegative(), discount: z.number().nonnegative().optional(),
+  quantity: z.number().positive(), unitPrice: posAdvancedMoneySchema, discount: posAdvancedMoneySchema.optional(),
 }).passthrough();
 const idempotencySchema = z.string().trim().min(8).max(200);
-const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: z.number().nonnegative().default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
-const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: z.number().nonnegative().default(0), total: z.number().nonnegative(), notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
+const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
+const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), total: posAdvancedMoneySchema, notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
 const quotePatchSchema = z.object({ status: z.enum(['aberto', 'convertido', 'expirado', 'cancelado']), convertedSaleId: z.string().max(200).optional() }).strict();
 const returnSchema = z.object({ saleId: z.string().uuid(), operator: z.string().trim().min(1).max(200), refundMethod: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']), reason: z.enum(['defeito', 'arrependimento', 'troca', 'outro']), notes: z.string().max(2_000).optional(), exchangeSaleId: z.string().uuid().optional(), idempotencyKey: idempotencySchema }).strict();
-const commissionRuleSchema = z.object({ vendor: z.string().trim().min(1).max(200), percent: z.number().positive().max(100), scope: z.enum(['geral', 'produto', 'servico']), productId: z.string().uuid().optional() }).strict();
 const commissionSchema = z.object({ saleId: z.string().uuid(), idempotencyKey: idempotencySchema }).strict();
 const operatorSchema = z.object({ name: z.string().trim().min(1).max(200), pin: z.string().regex(/^\d{4,8}$/u), role: z.enum(['operador', 'supervisor', 'gerente']) }).strict();
 const verifyOperatorSchema = z.object({ pin: z.string().regex(/^\d{4,8}$/u) }).strict();
 const auditActionSchema = z.enum(['abertura_caixa', 'fechamento_caixa', 'sangria', 'suprimento', 'venda_finalizada', 'cancelamento', 'desconto_manual', 'alteracao_preco', 'venda_sem_estoque', 'reimpressao', 'troca', 'devolucao', 'abertura_gaveta', 'fechamento_divergente', 'suspender_venda', 'retomar_venda', 'orcamento_criado', 'orcamento_convertido', 'comissao_paga']);
 const auditSchema = z.object({ operator: z.string().trim().min(1).max(200), action: auditActionSchema, reference: z.string().max(200).optional(), amount: z.number().optional(), details: z.string().max(2_000).optional() }).strict();
 
-const resources = ['pos-suspended-sales', 'pos-quotes', 'pos-returns', 'pos-commission-rules', 'pos-commissions', 'pos-operators', 'pos-audit'] as const satisfies readonly WorkspaceRecordResource[];
+// F2-F2: os orçamentos saíram desta lista: vêm do domínio de vendas (`app.posQuotes`).
+// F2-I3: regra e comissão antigas também saíram (motor único da C6: `/api/commission-rules` e
+// `/api/commissions`); as chaves `commissionRules`/`commissions` seguem no contrato, vazias.
+const resources = ['pos-suspended-sales', 'pos-returns', 'pos-operators', 'pos-audit'] as const satisfies readonly WorkspaceRecordResource[];
 
 export async function handleGetPosAdvanced(request: FastifyRequest, app: FastifyInstance) {
   const scope = resolveScope(request, 'workspace:data:read');
   await requirePosModule(app, scope);
   // F1-FIX3 item 7 (risco 2): cada lista só com o que o perfil vê (orçamento → vendas; o resto → PDV).
-  const values = await Promise.all(resources.map(async (resource) => filterByAccess(
-    request, resource, await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource }),
-  )));
+  const [values, quotes] = await Promise.all([
+    Promise.all(resources.map(async (resource) => filterByAccess(
+      request, resource, await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource }),
+    ))),
+    listPosQuotes(request, app, scope),
+  ]);
   const data = Object.fromEntries(resources.map((resource, index) => [keyFor(resource), values[index]!.filter((item) => resource !== 'pos-suspended-sales' || item.status === 'suspended').map((item) => resource === 'pos-operators' ? publicOperator(item) : item)]));
-  return successResponse(data, request.id);
+  return successResponse({ ...data, quotes, commissionRules: [], commissions: [] }, request.id);
+}
+
+/**
+ * F2-F2: orçamentos do PDV = documentos de venda `orcamento` origem `pdv` (`PosQuotesFacade`). Lista
+ * pelo perfil de vendas: sem `sales.view`, lista vazia (como as outras listas do avançado, falha
+ * fechada); "só os seus" filtra pelo dono no repositório (lista e total).
+ */
+async function listPosQuotes(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }) {
+  let reach: ReturnType<typeof salesListScope>;
+  try {
+    reach = salesListScope(request.actor?.id ?? '', await accessOf(request));
+  } catch (error) {
+    request.log?.error?.({ event: 'access_filter_failed', resource: 'sales', errorName: error instanceof Error ? error.name : typeof error, requestId: request.id }, 'filtro de acesso falhou: nenhum orçamento foi mostrado');
+    return [];
+  }
+  if (reach.mode === 'denied') return [];
+  return app.posQuotes.list({ tenantId: scope.tenantId, companyId: scope.companyId }, reach.mode === 'own' ? { ownerIds: [reach.ownerId] } : {});
 }
 
 // F1-FIX13: toda gravação do PDV avançado decide pelo perfil (mapa de registros: orçamento →
@@ -64,28 +91,82 @@ export async function handleResumeSuspended(request: FastifyRequest, app: Fastif
 }
 
 export async function handleDeleteAdvanced(request: FastifyRequest, app: FastifyInstance, resource: WorkspaceRecordResource) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, resource, 'delete'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
+  const actor = requireAuthentication(request);
+  // F2-I3: recurso movido (regra de comissão antiga) → 410 antes de qualquer outra coisa.
+  assertWorkspaceResourceNotMoved(resource);
+  const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, resource, 'delete'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
   await requireRecord(app, scope, resource, id, request, 'delete');
   if (!await auditedRecordWritesFor(request, app).delete({ ...scope, resource, id, actorId: actor.id })) throw notFound();
   await audit(request, app, scope, actor.id, { operator: actor.id, action: `${resource}_removed`, reference: id });
   return successResponse({ deleted: true, id }, request.id);
 }
 
+/*
+ * F2-F2: orçamentos do PDV pelo domínio de vendas. A rota do PDV vira fachada (`app.posQuotes`):
+ * mesmo contrato `Quote` do front, gravando e lendo `sales_documents` `orcamento` origem `pdv` com as
+ * transições, a trilha (`sales.*`, na transação do documento) e a idempotência do domínio. Nenhuma
+ * gravação em `workspace_records` `pos-quotes`; o registro do caixa (`pos-audit`) continua.
+ * Ordem: sessão → RBAC → perfil (orçamento → vendas) antes do corpo → módulo PDV → zod → domínio;
+ * lido o documento, o dono decide ("só os seus": 403 ACCESS_OWN_ONLY, como antes).
+ */
 export async function handleCreateQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'create'); await requirePosModule(app, scope); const body = quoteSchema.parse(request.body);
-  const sequence = (await app.workspaceRecords.list({ ...scope, resource: 'pos-quotes', page: 1, pageSize: 1 })).total + 1;
-  const { record, created } = await createIdempotent(request, app, scope, 'pos-quotes', body.idempotencyKey, actor.id, { ...body, number: String(sequence).padStart(4, '0'), status: 'aberto' });
-  if (created) await audit(request, app, scope, actor.id, { operator: body.vendor ?? actor.id, action: 'orcamento_criado', reference: String(record.number), amount: body.total });
-  return successResponse(record, request.id);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'create' }); await requirePosModule(app, scope); const body = quoteSchema.parse(request.body);
+  const { quote, created } = await app.posQuotes.create(await quoteContext(request, app, scope, actor.id), body);
+  if (created) await audit(request, app, scope, actor.id, { operator: body.vendor ?? actor.id, action: 'orcamento_criado', reference: quote.number, amount: quote.total });
+  return successResponse(quote, request.id);
 }
 
 export async function handleUpdateQuote(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-quotes', 'edit'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params); const body = quotePatchSchema.parse(request.body);
-  await requireRecord(app, scope, 'pos-quotes', id, request, 'edit');
-  const record = await auditedRecordWritesFor(request, app).update({ ...scope, resource: 'pos-quotes', id, actorId: actor.id, data: { ...body, statusUpdatedAt: new Date().toISOString() } });
-  if (!record) throw notFound();
-  await audit(request, app, scope, actor.id, { operator: actor.id, action: `orcamento_${body.status}`, reference: text(record.number) ?? id, amount: number(record.total) });
-  return successResponse(record, request.id);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'edit' }); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params); const body = quotePatchSchema.parse(request.body);
+  const context = await quoteContext(request, app, scope, actor.id);
+  if (body.status === 'convertido' && body.convertedSaleId) {
+    // A venda do caixa que converteu: concluída, desta empresa (e das unidades de quem pede).
+    const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.convertedSaleId && item.status === 'concluida');
+    if (!sale) {
+      // Sem a venda, decide primeiro pelo orçamento (404/403 vêm antes do 422 da venda).
+      await assertQuoteEditable(app, context, id);
+      throw new WorkspaceRecordRouteError('POS_QUOTE_SALE_NOT_FOUND', 'Venda concluída do caixa não encontrada para converter o orçamento. Finalize a venda no caixa e tente de novo.', 422);
+    }
+  }
+  const { quote, changed } = await app.posQuotes.setStatus(context, id, body);
+  if (changed) await audit(request, app, scope, actor.id, { operator: actor.id, action: `orcamento_${body.status}`, reference: quote.number, amount: quote.total, ...(body.convertedSaleId ? { details: `Venda do caixa ${body.convertedSaleId}` } : {}) });
+  return successResponse(quote, request.id);
+}
+
+/** F2-F2: "Excluir" no PDV não apaga — o orçamento vira `recusado` e continua no histórico de Vendas. */
+export async function handleDeleteQuote(request: FastifyRequest, app: FastifyInstance) {
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'delete' }); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
+  const { quote, changed } = await app.posQuotes.cancel(await quoteContext(request, app, scope, actor.id), id);
+  if (changed) await audit(request, app, scope, actor.id, { operator: actor.id, action: 'orcamento_excluido', reference: quote.number, amount: quote.total });
+  return successResponse({ deleted: true, id, status: quote.status }, request.id);
+}
+
+/** Contexto do domínio de vendas para o PDV: quem age é o usuário (dono = ele ou o vendedor dele). */
+async function quoteContext(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }, actorId: string): Promise<SalesContext> {
+  const access = await accessOf(request);
+  return {
+    scope: { tenantId: scope.tenantId, companyId: scope.companyId },
+    actorId,
+    canApprove: canApproveSales(actorId, access),
+    financeScopes: salesFinanceScopes(access),
+    audit: salesAuditWriter(request, app),
+    authorize: (ownerId, action) => {
+      const decision = decideSalesRecord(actorId, access, ownerId, action);
+      if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'sales', action }));
+    },
+  };
+}
+
+async function assertQuoteEditable(app: FastifyInstance, context: SalesContext, id: string) {
+  const doc = await app.posQuotes.get(context.scope, id);
+  if (!doc) throw notFound();
+  context.authorize(doc.ownerId, 'edit');
+}
+
+async function accessOf(request: FastifyRequest) {
+  const service = request.server.access;
+  if (!service) throw new Error('ACCESS_SERVICE_NOT_REGISTERED');
+  return service.forRequest(request);
 }
 
 export async function handleCreateReturn(request: FastifyRequest, app: FastifyInstance) {
@@ -100,73 +181,75 @@ export async function handleCreateReturn(request: FastifyRequest, app: FastifyIn
   return successResponse(record, request.id);
 }
 
-export async function handleCreateCommissionRule(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commission-rules', 'create'); await requirePosModule(app, scope); const body = commissionRuleSchema.parse(request.body);
-  return successResponse(await auditedRecordWritesFor(request, app).create({ ...scope, resource: 'pos-commission-rules', actorId: actor.id, data: { ...body, ownerId: actor.id } }), request.id);
+/**
+ * F2-I3: a regra de comissão antiga do PDV (`workspace_records` `pos-commission-rules`) era gravada e o
+ * motor único da C6 a ignorava. Criar e excluir regra agora respondem 410 RESOURCE_MOVED com o
+ * destino (`/api/commission-rules`, regras e vendedores da C1), para qualquer perfil, sem ler o corpo.
+ */
+export async function handleCreateCommissionRule(request: FastifyRequest, _app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
+  throw new ResourceMovedError('pos-commission-rules');
+}
+
+export async function handleDeleteCommissionRule(request: FastifyRequest, _app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
+  throw new ResourceMovedError('pos-commission-rules');
 }
 
 export async function handleCreateCommission(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'create'); await requirePosModule(app, scope); const body = commissionSchema.parse(request.body);
-  const repeated = await findIdempotent(app, scope, 'pos-commissions', body.idempotencyKey); if (repeated) return successResponse(repeated, request.id);
-  const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale?.vendor) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_FOUND', 'Venda concluída com vendedor não encontrada.');
-  const record = await createCommissionForSale(request, app, scope, sale, actor.id, body.idempotencyKey);
-  if (!record) throw new WorkspaceRecordRouteError('POS_COMMISSION_RULE_NOT_FOUND', 'Nenhuma regra de comissão aplicável foi encontrada.', 409);
-  return successResponse(record, request.id);
+  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'pos', action: 'create' }); await requirePosModule(app, scope);
+  const body = commissionSchema.parse(request.body);
+  const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_FOUND', 'Venda concluída não encontrada.');
+  const result = await createCommissionForSale(request, app, scope, sale, actor.id);
+  if (!result.salesDocumentId) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_RECORDED', 'A venda tem item fora do catálogo e não foi para Vendas. Cadastre o item no catálogo e tente de novo.', 409);
+  if (!result.salespersonId) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALESPERSON_NOT_FOUND', 'O vendedor desta venda não está cadastrado (ou há dois com o mesmo nome). Cadastre o vendedor em Configurações › Vendas e tente de novo.', 409);
+  return successResponse({ saleId: sale.id, ...result }, request.id);
 }
 
-export async function createCommissionForSale(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }, sale: PosSale, actorId: string, idempotencyKey: string): Promise<WorkspaceRecordData | undefined> {
-  if (!sale.vendor) return undefined;
-  const repeated = await findIdempotent(app, scope, 'pos-commissions', idempotencyKey);
-  if (repeated) return repeated;
-  const prior = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-commissions' });
-  const existing = prior.find((item) => item.saleId === sale.id);
-  if (existing) return existing;
-  const [rules, products] = await Promise.all([
-    listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-commission-rules' }),
-    listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'products' }),
-  ]);
-  const computed = computeSaleCommission(sale, rules, products);
-  if (!computed) return undefined;
-  try {
-    return (await createIdempotent(request, app, scope, 'pos-commissions', idempotencyKey, actorId, { saleId: sale.id, idempotencyKey, vendor: sale.vendor, ...computed, paid: false })).record;
-  } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
-    const concurrent = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-commissions' });
-    return concurrent.find((item) => item.saleId === sale.id);
+/**
+ * F2-F1: a comissão da venda do PDV sai do motor único da C6. A venda do PDV vai para o domínio de
+ * vendas (documento `venda`, origem `pdv`, `PosSalesBridge`) e a C6 calcula com as regras e
+ * vendedores da C1, na mesma transação do documento. Idempotente pela venda do PDV (repetir devolve
+ * o mesmo documento, sem comissão em dobro). Vendedor digitado sem cadastro (ou ambíguo): venda
+ * gravada sem comissão e aviso no registro do caixa (`pos-audit`, ação `comissao_sem_vendedor`).
+ */
+export async function createCommissionForSale(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }, sale: PosSale, actorId: string): Promise<PosSalesBridgeResult> {
+  const result = await app.posSales.recordSale({ scope, sale, actorId, audit: salesAuditWriter(request, app) });
+  if (result.created && result.warning) {
+    await audit(request, app, scope, actorId, {
+      operator: sale.vendor ?? actorId,
+      action: 'comissao_sem_vendedor',
+      reference: sale.id,
+      details: result.warning === 'vendedor_ambiguo'
+        ? `Há mais de um vendedor cadastrado com o nome "${sale.vendor ?? ''}": a venda foi para Vendas sem comissão.`
+        : `O vendedor "${sale.vendor ?? ''}" não está cadastrado: a venda foi para Vendas sem comissão.`,
+    });
   }
+  return result;
 }
 
-export function computeSaleCommission(sale: PosSale, rules: WorkspaceRecordData[], products: WorkspaceRecordData[]): { base: number; percent: number; amount: number; breakdown: WorkspaceRecordData[] } | undefined {
-  if (!sale.vendor) return undefined;
-  const vendorRules = rules.filter((rule) => rule.vendor === sale.vendor && number(rule.percent));
-  if (vendorRules.length === 0) return undefined;
-  const productById = new Map(products.map((product) => [product.id, product]));
-  const factor = sale.subtotal > 0 ? Math.max(0, Math.min(1, sale.total / sale.subtotal)) : 1;
-  const breakdown = sale.items.flatMap((item) => {
-    const product = productById.get(item.productId);
-    const catalogScope = product?.catalogType === 'service' ? 'servico' : 'produto';
-    const rule = vendorRules.find((candidate) => candidate.productId === item.productId)
-      ?? vendorRules.find((candidate) => candidate.scope === catalogScope && !candidate.productId)
-      ?? vendorRules.find((candidate) => candidate.scope === 'geral');
-    const percent = number(rule?.percent);
-    if (!percent) return [];
-    const base = Number((Math.max(0, item.unitPrice * item.quantity - (item.discount ?? 0)) * factor).toFixed(2));
-    const amount = Number(((base * percent) / 100).toFixed(2));
-    return [{ productId: item.productId, name: item.name, scope: catalogScope, base, percent, amount }];
-  });
-  if (breakdown.length === 0) return undefined;
-  const base = Number(breakdown.reduce((sum, item) => sum + Number(item.base), 0).toFixed(2));
-  const amount = Number(breakdown.reduce((sum, item) => sum + Number(item.amount), 0).toFixed(2));
-  return { base, percent: base > 0 ? Number(((amount / base) * 100).toFixed(4)) : 0, amount, breakdown };
+/** F2-F1: venda cancelada no caixa → espelho em Vendas cancelado e comissão estornada (C6). */
+export async function cancelSaleInSalesDomain(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }, sale: PosSale, actorId: string) {
+  return app.posSales.cancelSale({ scope, saleId: sale.id, reason: sale.cancelReason ?? 'cancelada no PDV', actorId, audit: salesAuditWriter(request, app) });
 }
 
-export async function handlePayCommission(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-commissions', 'edit'); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params);
-  await requireRecord(app, scope, 'pos-commissions', id, request, 'edit');
-  const record = await auditedRecordWritesFor(request, app).update({ ...scope, resource: 'pos-commissions', id, actorId: actor.id, data: { paid: true, paidAt: new Date().toISOString() } });
-  if (!record) throw notFound();
-  await audit(request, app, scope, actor.id, { operator: actor.id, action: 'comissao_paga', reference: id, amount: number(record.amount) });
-  return successResponse(record, request.id);
+/** Trilha do domínio de vendas na transação do documento, com quem operou o caixa (sem trilha: falha fechada). */
+function salesAuditWriter(request: FastifyRequest, app: FastifyInstance): SalesAuditWriter {
+  const sink = auditSinkOf(app);
+  return async (event, transaction) => {
+    if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+    await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
+  };
+}
+
+/**
+ * F2-I3: pagar comissão antiga (`workspace_records` `pos-commissions`) saiu: a comissão da venda do
+ * PDV é do motor da C6 e o pagamento é o pagamento de comissões (`/api/commissions/payouts`, com
+ * `commissions.approve`). 410 RESOURCE_MOVED para qualquer perfil, sem tocar no registro antigo.
+ */
+export async function handlePayCommission(request: FastifyRequest, _app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
+  throw new ResourceMovedError('pos-commissions');
 }
 
 export async function handleCreateOperator(request: FastifyRequest, app: FastifyInstance) {
@@ -219,9 +302,8 @@ async function requireRecord(app: FastifyInstance, scope: { tenantId: string; co
 // F1-FIX5 item 2.7: toda escrita do PDV em workspace_records grava a trilha na mesma transação.
 async function audit(request: FastifyRequest, app: FastifyInstance, scope: { tenantId: string; companyId: string }, actorId: string, data: WorkspaceRecordData) { return auditedRecordWritesFor(request, app).create({ ...scope, resource: 'pos-audit', actorId, data: { ...data, actorId, ownerId: actorId } }); }
 function publicOperator(record: WorkspaceRecordData) { const { pinHash: _pinHash, ...safe } = record; return safe; }
-function keyFor(resource: typeof resources[number]) { return ({ 'pos-suspended-sales': 'suspended', 'pos-quotes': 'quotes', 'pos-returns': 'returns', 'pos-commission-rules': 'commissionRules', 'pos-commissions': 'commissions', 'pos-operators': 'operators', 'pos-audit': 'audit' } as const)[resource]; }
+function keyFor(resource: typeof resources[number]) { return ({ 'pos-suspended-sales': 'suspended', 'pos-returns': 'returns', 'pos-operators': 'operators', 'pos-audit': 'audit' } as const)[resource]; }
 function notFound() { return new WorkspaceRecordRouteError('POS_ADVANCED_RECORD_NOT_FOUND', 'Registro do PDV avançado não encontrado.'); }
 function text(value: unknown) { return typeof value === 'string' ? value : undefined; }
-function number(value: unknown) { return typeof value === 'number' ? value : undefined; }
 function isUniqueViolation(error: unknown) { if (!error || typeof error !== 'object') return false; const value = error as { code?: unknown; cause?: { code?: unknown } }; return value.code === '23505' || value.cause?.code === '23505'; }
 function assertRecordBusinessUnitAccess(request: FastifyRequest | undefined, _resource: WorkspaceRecordResource, record: WorkspaceRecordData) { if (!request || record.businessUnitId === undefined || record.businessUnitId === null) return; const ids = [...new Set(request.authContext?.businessUnitIds ?? [])]; if (typeof record.businessUnitId !== 'string' || !ids.includes(record.businessUnitId)) throw new WorkspaceRecordRouteError('POS_ADVANCED_BUSINESS_UNIT_FORBIDDEN', 'Você não possui acesso a esta unidade.', 403); }

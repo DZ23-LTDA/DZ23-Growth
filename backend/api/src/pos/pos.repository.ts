@@ -5,6 +5,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { computeExpectedCashAmount } from './pos.domain.js';
 import { PosError } from './pos.errors.js';
 import { buildPosOutboxDiagnostic, buildPosOutboxEffectKey } from './pos.integration-outbox.js';
+import { DrizzlePosCatalogPort, resolvePosSaleItems } from './pos-catalog.port.js';
 import { InventoryStockService } from '../inventory/index.js';
 import { PosFinanceLedgerService } from '../finance/index.js';
 import {
@@ -41,14 +42,22 @@ import type {
   PosSaleRow,
 } from './pos.schema.js';
 import type { PosOutboxDiagnostic } from './pos.integration-outbox.js';
+import type { PosCatalogPort } from './pos-catalog.port.js';
+import { posSalesSyncTaskId } from './pos-sales-sync.js';
+
+import type { PosSalesSyncAction, PosSalesSyncPending, PosSalesSyncStore } from './pos-sales-sync.js';
 
 type ScopedDatabaseClient = DatabaseClient | DatabaseTransaction;
 
-export class PosRepository {
+export class PosRepository implements PosSalesSyncStore {
   private readonly inventory = new InventoryStockService();
   private readonly finance = new PosFinanceLedgerService();
 
-  constructor(private readonly database: DatabaseService) {}
+  /** F2-F1: o PDV vende o que está no catálogo novo (lido na transação da venda). */
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly catalog: PosCatalogPort<ScopedDatabaseClient> = new DrizzlePosCatalogPort(),
+  ) {}
 
   async getCurrentRegister(scope: PosScope): Promise<PosCashRegister | null> {
     const row = await this.database.withTenantScope(scope, async (db) => this.getLatestRegisterRow(db, scope));
@@ -196,6 +205,10 @@ export class PosRepository {
         throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
       }
       const saleBusinessUnitId = register.businessUnitId ?? input.businessUnitId;
+      // F2-F1: cada item tem que estar ativo no catálogo da empresa (422 POS_PRODUCT_NOT_FOUND, nada
+      // gravado); o nome gravado é o do catálogo, o preço é o cobrado no caixa.
+      const items: PosSaleItem[] = (await resolvePosSaleItems(this.catalog, scope, input.items, db))
+        .map(({ sellable: _sellable, ...item }) => item);
       const idempotencyRows = await db.insert(posFinalizeIdempotency).values({
         id: randomUUID(),
         tenantId: scope.tenantId,
@@ -234,7 +247,7 @@ export class PosRepository {
         updatedAt: now,
       }).execute();
 
-      await db.insert(posSaleItems).values(input.items.map((item) => ({
+      await db.insert(posSaleItems).values(items.map((item) => ({
         id: randomUUID(),
         tenantId: scope.tenantId,
         companyId: scope.companyId,
@@ -285,7 +298,7 @@ export class PosRepository {
         ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
         saleId,
         effectKey: inventoryEffectKey,
-        items: input.items,
+        items,
         actorId: input.actorId,
         reason: 'Venda PDV',
       });
@@ -323,6 +336,10 @@ export class PosRepository {
           processedAt: now,
         },
       ]).execute();
+
+      // F2-FIX13: a venda vai para Vendas (espelho + comissão) depois do commit; a pendência nasce aqui,
+      // na transação da venda — se o passo de depois falhar, ela fica e é refeita (pos-sales-sync.ts).
+      await this.registerSalesSync(db, scope, { saleId, action: 'espelhar', actorId: input.actorId, businessUnitId: saleBusinessUnitId });
 
       await db.update(posFinalizeIdempotency).set({ saleId }).where(and(
         eq(posFinalizeIdempotency.id, idempotencyRows[0].id),
@@ -467,6 +484,9 @@ export class PosRepository {
         },
       ]).execute();
 
+      // F2-FIX13: o cancelamento do espelho em Vendas (e o estorno da comissão) fica pendente aqui.
+      await this.registerSalesSync(db, scope, { saleId: sale.id, action: 'cancelar', actorId: input.actorId, businessUnitId: sale.businessUnitId });
+
       const updated = await this.getSaleById(db, scope, required(rows).id);
       if (!updated) {
         throw new PosError('POS_SALE_WRITE_FAILED', 'POS sale could not be loaded after cancellation.', 500);
@@ -533,6 +553,100 @@ export class PosRepository {
 
       return toCashMovement(row);
     });
+  }
+
+  /* ----------------------------------------------------------------------------------------------
+   * F2-FIX13: pendência da venda do PDV para Vendas (pos_sale_sales_sync)
+   * -------------------------------------------------------------------------------------------- */
+
+  private async registerSalesSync(
+    db: ScopedDatabaseClient,
+    scope: PosScope,
+    input: { saleId: string; action: PosSalesSyncAction; actorId: string; businessUnitId?: string | null | undefined },
+  ): Promise<void> {
+    await db.execute(sql`
+      INSERT INTO public.pos_sale_sales_sync (tenant_id, company_id, business_unit_id, sale_id, action, created_by, updated_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.businessUnitId ?? null}::uuid, ${input.saleId}::uuid, ${input.action}, ${input.actorId}, ${input.actorId})
+      ON CONFLICT (tenant_id, company_id, sale_id, action) DO NOTHING
+    `);
+  }
+
+  /** Pendências da empresa (das unidades de quem pede), as mais antigas primeiro. */
+  async listPendingSalesSync(scope: PosScope, limit: number): Promise<PosSalesSyncPending[]> {
+    const result = await this.database.withTenantScope(scope, async (db) => db.execute(sql`
+      SELECT sale_id::text AS sale_id, action
+        FROM public.pos_sale_sales_sync
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND status = 'pendente'
+         AND ${visibleUnitSql(scope)}
+       ORDER BY created_at, CASE action WHEN 'espelhar' THEN 0 ELSE 1 END, sale_id
+       LIMIT ${Math.max(1, Math.min(100, Math.trunc(limit)))}
+    `));
+    return (result.rows as Array<{ sale_id: string; action: PosSalesSyncAction }>).map((row) => ({ saleId: row.sale_id, action: row.action }));
+  }
+
+  /** Feita: a pendência fecha e a tarefa aberta por uma falha anterior vira concluída. */
+  async completeSalesSync(scope: PosScope, item: PosSalesSyncPending & { actorId: string }): Promise<void> {
+    const taskId = posSalesSyncTaskId(scope, item.saleId, item.action);
+    await this.database.withTenantScope(scope, async (db) => {
+      await db.execute(sql`
+        UPDATE public.pos_sale_sales_sync
+           SET status = 'feito', processed_at = now(), updated_at = now(), updated_by = ${item.actorId}
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+           AND sale_id = ${item.saleId}::uuid AND action = ${item.action} AND status = 'pendente'
+      `);
+      await db.execute(sql`
+        UPDATE public.workspace_records
+           SET data = data || '{"status":"done"}'::jsonb, updated_at = now(), updated_by = ${item.actorId}
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+           AND id = ${taskId}::uuid AND resource = 'tasks' AND deleted_at IS NULL AND data ->> 'status' = 'open'
+      `);
+    });
+  }
+
+  /**
+   * Falhou: a pendência fica, conta a tentativa e guarda só o código do erro; abre UMA tarefa (id HKDF
+   * da venda e da ação) para quem opera. Na tarefa vai só o número curto da venda e o código.
+   */
+  async failSalesSync(scope: PosScope, item: PosSalesSyncPending & { actorId: string; code: string }): Promise<void> {
+    const taskId = posSalesSyncTaskId(scope, item.saleId, item.action);
+    const code = item.code.slice(0, 100);
+    const short = item.saleId.slice(0, 8);
+    const cancel = item.action === 'cancelar';
+    const now = new Date();
+    const data = {
+      type: 'pdv_vendas_pendente',
+      title: cancel ? `Cancelamento da venda ${short} do PDV não chegou a Vendas` : `Venda ${short} do PDV não chegou a Vendas`,
+      description: (cancel
+        ? 'O cancelamento foi gravado no caixa, mas o espelho em Vendas ainda não foi cancelado e a comissão ainda não foi estornada.'
+        : 'A venda foi gravada no caixa, mas ainda não está em Vendas e a comissão ainda não foi calculada.')
+        + ` O sistema tenta de novo na próxima venda, no próximo cancelamento e no fechamento do caixa. Código: ${code}. Se continuar, chame o suporte.`,
+      status: 'open',
+      priority: 'alta',
+      source: 'pdv',
+      ownerId: item.actorId,
+      saleId: item.saleId,
+      action: item.action,
+      code,
+    };
+    await this.database.withTenantScope(scope, async (db) => {
+      await db.execute(sql`
+        UPDATE public.pos_sale_sales_sync
+           SET attempts = attempts + 1, last_error_code = ${code}, updated_at = now(), updated_by = ${item.actorId}
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+           AND sale_id = ${item.saleId}::uuid AND action = ${item.action} AND status = 'pendente'
+      `);
+      await db.execute(sql`
+        INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at)
+        VALUES (${taskId}::uuid, ${scope.tenantId}, ${scope.companyId}, 'tasks', ${JSON.stringify(data)}::jsonb, ${item.actorId}, ${item.actorId}, ${now}, ${now})
+        ON CONFLICT (id) DO NOTHING
+      `);
+    });
+  }
+
+  /** A venda como esta unidade vê (para o reprocesso). */
+  async getSaleForSync(scope: PosScope, saleId: string): Promise<PosSale | null> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(saleId)) return null;
+    return (await this.database.withTenantScope(scope, async (db) => this.getSaleById(db, scope, saleId))) ?? null;
   }
 
   async getIntegrationOutboxStatus(scope: PosScope): Promise<PosOutboxDiagnostic> {
@@ -878,4 +992,12 @@ function visibleUnitCondition(
   const ids = [...new Set(scope.businessUnitIds ?? [])];
   if (ids.length > 0) return or(isNull(column), inArray(column, ids));
   return isNull(column);
+}
+
+/** F2-FIX13: a mesma regra de `visibleUnitCondition` em SQL cru (coluna business_unit_id). */
+function visibleUnitSql(scope: PosScope) {
+  if (scope.businessUnitId) return sql`(business_unit_id IS NULL OR business_unit_id = ${scope.businessUnitId}::uuid)`;
+  const ids = [...new Set(scope.businessUnitIds ?? [])];
+  if (ids.length > 0) return sql`(business_unit_id IS NULL OR business_unit_id::text IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)}))`;
+  return sql`business_unit_id IS NULL`;
 }

@@ -8,6 +8,11 @@ import { HttpAuthBridge } from "@/components/system/HttpAuthBridge";
 import { WorkspaceProvider } from "@/providers/WorkspaceProvider";
 import { SubscriptionProvider } from "@/features/billing/SubscriptionProvider";
 import { queryClient } from "@/lib/query-client";
+import { installSessionCacheGuard } from "@/lib/session-cache-guard";
+
+// F02-FIX4 item 1: fim de sessão (saída, 401, renovação recusada, troca de usuário) esvazia o
+// cache do React Query e os rascunhos. Ligado uma vez, junto do cliente que o app usa.
+installSessionCacheGuard(queryClient);
 
 export interface AppProvidersProps {
   children: ReactNode;

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { InMemoryCatalogRepository } from '../api/src/catalog/in-memory-catalog.repository.js';
+import { InMemoryPartiesRepository } from '../api/src/parties/in-memory-parties.repository.js';
+import type { CommercialContextReaders } from '../api/src/commercial-context/commercial-context.js';
 import { SofiaEnterpriseActionsService, SofiaEnterpriseService as SofiaEnterpriseServiceReal } from '../api/src/ai/sofia/index.js';
 import {
   allowedSofiaMemoryModules,
@@ -75,9 +78,10 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
   });
 
   it('a Sofia não consulta memória nem registros fora do acesso, e a resposta não os devolve', async () => {
+    // F2-I2: cliente e produto vêm do domínio novo (pessoas e catálogo); o recurso antigo não é lido.
     const records: Record<string, WorkspaceRecordData[]> = {
-      contacts: [{ id: 'c1', resource: 'contacts', name: 'Cliente Alfa' } as unknown as WorkspaceRecordData],
-      products: [{ id: 'p1', resource: 'products', name: 'Produto Alfa' } as unknown as WorkspaceRecordData],
+      contacts: [{ id: 'c1', resource: 'contacts', name: 'Cliente antigo' } as unknown as WorkspaceRecordData],
+      products: [{ id: 'p1', resource: 'products', name: 'Produto antigo' } as unknown as WorkspaceRecordData],
       finance: [{ id: 'f1', resource: 'finance', description: 'Cobrança secreta', direction: 'receber' } as unknown as WorkspaceRecordData],
     };
     const workspace = {
@@ -103,7 +107,7 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
       ConfigService.fromEnv(validEnv()), orchestrator, memory,
       { async generate(input) { prompts.push(JSON.stringify(input.messages)); return { provider: 'deepseek', text: 'Resposta.' }; } },
       undefined,
-      new SofiaEnterpriseActionsService(workspace, undefined, async () => access),
+      new SofiaEnterpriseActionsService(workspace, undefined, async () => access, undefined, await commercialReaders()),
     );
     const event: NormalizedWhatsAppInboundEvent = {
       provider: 'web_chat' as never, channel: 'web' as never, channelKey: 'company-1', contactWaId: 'financeiro-1',
@@ -117,8 +121,22 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
     expect(visible).toContain('Memória do módulo customers');
     expect(visible).toContain('Cliente Alfa');
     expect(visible).not.toContain('Produto Alfa');
+    expect(visible).not.toContain('antigo');
   });
 });
+
+/** F2-I2: pessoas e catálogo em memória (a pergunta inteira vira busca; aqui a busca é ignorada). */
+async function commercialReaders(): Promise<CommercialContextReaders> {
+  const scope = { tenantId: route.tenantId, companyId: route.companyId ?? '' };
+  const parties = new InMemoryPartiesRepository();
+  await parties.create(undefined, scope, { kind: 'pj', roles: ['customer'], name: 'Cliente Alfa' }, 'dono');
+  const catalog = new InMemoryCatalogRepository();
+  await catalog.transaction((tx) => catalog.create(tx, scope, { type: 'produto', format: 'simples', name: 'Produto Alfa', sku: 'ALFA-1', unit: 'UN', salePriceCents: 1000 }, 'dono'));
+  return {
+    parties: { list: (target, query) => parties.list(target, { ...query, search: undefined }) },
+    catalog: { list: (target, query) => catalog.list(target, { ...query, search: undefined }) },
+  };
+}
 
 describe('F1-FIX14: /api/sofia/chat exige ver a Sofia', () => {
   it('vendedor, financeiro e contador (sem a Sofia) recebem 403; o dono passa', async () => {

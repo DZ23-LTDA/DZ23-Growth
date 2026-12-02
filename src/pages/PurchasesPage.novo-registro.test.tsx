@@ -21,9 +21,9 @@ vi.mock("@/services/hooks", () => ({
     useRemove: () => ({ mutate: vi.fn() }),
   },
 }));
-vi.mock("@/services/hooks/useContacts", () => ({ useContacts: () => ({ data: [] }) }));
+vi.mock("@/features/parties/lookups", () => ({ usePartyClients: () => ({ data: [] }) }));
 vi.mock("@/services/hooks/useFinance", () => ({ useCreateFinanceItem: () => ({ mutateAsync: vi.fn() }) }));
-vi.mock("@/services/hooks/useProducts", () => ({ useProducts: () => ({ data: [] }), useUpdateProduct: () => ({ mutate: vi.fn() }) }));
+vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: () => ({ data: [] }) }));
 vi.mock("@/services/hooks/useInventory", () => ({ useRegisterMovement: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/components/common/EntityFormDialog", () => ({
   EntityFormDialog: (props: { open: boolean; title: string }) => (props.open ? <div role="dialog" aria-label={props.title} /> : null),

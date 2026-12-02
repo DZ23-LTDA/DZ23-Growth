@@ -197,7 +197,8 @@ describe('POST /api/auth/session/company (F1-E1)', () => {
     }
   });
 
-  it('depois da troca a lista de contatos é lida no escopo da B, nunca da A', async () => {
+  // F2-I3: contacts saiu de workspace_records (410); a mesma prova com a lista de tarefas.
+  it('depois da troca a lista de tarefas é lida no escopo da B, nunca da A', async () => {
     const context = await createContext();
     try {
       const scopes: Array<{ tenantId: string; companyId: string }> = [];
@@ -210,7 +211,7 @@ describe('POST /api/auth/session/company (F1-E1)', () => {
 
       const contacts = await context.app.inject({
         method: 'GET',
-        url: '/api/contacts',
+        url: '/api/tasks',
         headers: { authorization: `Bearer ${switched.accessToken}` },
       });
 

@@ -45,12 +45,14 @@ describe("Menu Novo (F1-G3)", () => {
     state.branch = "nao_definido";
   });
 
-  it("lista só os tipos com formulário funcionando na F1, com o atalho ao lado", async () => {
+  it("lista só os tipos com formulário funcionando na F2, com o atalho ao lado", async () => {
     renderMenu();
     const { menu } = await openMenu();
     const nomes = within(menu).getAllByRole("menuitem").map((item) => item.textContent);
+    // F2-J1: Novo fornecedor (N F), Nova venda (N V) e Novo orçamento (N O) entram na virada.
     expect(nomes).toEqual([
       "Novo clienteN C",
+      "Novo fornecedorN F",
       "Novo produtoN P",
       "Novo serviçoN S",
       "Nova tarefaN A",
@@ -60,8 +62,18 @@ describe("Menu Novo (F1-G3)", () => {
       "Nova despesaN D",
       "Nova compraN M",
       "Novo contratoN K",
+      "Nova vendaN V",
+      "Novo orçamentoN O",
     ]);
-    expect(within(menu).queryByRole("menuitem", { name: /venda|orçamento|transferência|nota fiscal|fornecedor/iu })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: /transferência|nota fiscal/iu })).toBeNull();
+  });
+
+  it("F2-J1: sem create em fornecedores e vendas, Novo fornecedor, Nova venda e Novo orçamento somem", async () => {
+    state.can = (resource, action) => !(action === "create" && (resource === "suppliers" || resource === "sales"));
+    renderMenu();
+    const { menu } = await openMenu();
+    expect(within(menu).queryByRole("menuitem", { name: /fornecedor|venda|orçamento|oportunidade/iu })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /Novo cliente/u })).toBeInTheDocument();
   });
 
   it("segue a ordem do ramo (serviços: compromisso, cliente, serviço…)", async () => {

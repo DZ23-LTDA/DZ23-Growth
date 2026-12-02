@@ -98,8 +98,22 @@ export interface CompleteOnboardingProfileResponse {
 
 const refreshRequests = new Map<string, Promise<TokenPairResponse>>();
 
+/** F2-FIX14: espera máxima antes da única nova tentativa de um refresh com 429. */
+export const REFRESH_RETRY_AFTER_CAP_MS = 10_000;
+const REFRESH_RETRY_DEFAULT_MS = 1_000;
+
+function isRateLimited(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === "rate_limited";
+}
+
+function refreshRetryDelayMs(error: ApiError): number {
+  const seconds = Number(error.details?.retryAfterSeconds);
+  const wanted = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : REFRESH_RETRY_DEFAULT_MS;
+  return Math.min(wanted, REFRESH_RETRY_AFTER_CAP_MS);
+}
+
 async function requestRefresh(input: RefreshRequest): Promise<TokenPairResponse> {
-  const execute = async () => {
+  const once = async () => {
     const raw = await api.post<unknown>("/api/auth/refresh", input, {
       skipAuth: true,
       skipTenant: true,
@@ -107,6 +121,18 @@ async function requestRefresh(input: RefreshRequest): Promise<TokenPairResponse>
       retry: false,
     });
     return unwrapEnvelope<TokenPairResponse>(raw);
+  };
+  // F2-FIX14: 429 no refresh (limite por sessão/IP) não é sessão vencida. Espera o Retry-After (até
+  // 10 s) e tenta de novo UMA vez; se continuar 429, devolve o erro "rate_limited" — quem chama não
+  // desloga por isso.
+  const execute = async () => {
+    try {
+      return await once();
+    } catch (error) {
+      if (!isRateLimited(error)) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, refreshRetryDelayMs(error)));
+      return once();
+    }
   };
 
   if (typeof navigator !== "undefined" && navigator.locks) {

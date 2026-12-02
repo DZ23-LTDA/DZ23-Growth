@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentToolService, InMemoryAgentExecutionRepository, InMemoryAgentToolRepository } from '../api/src/agent-executions/index.js';
 import { createBuiltinAgentToolRegistry } from '../api/src/agent-executions/builtin-agent-tools.js';
+import { opportunitiesOverRows } from './helpers/agent-opportunities.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { requireAuthentication } from '../api/src/security/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
@@ -108,7 +109,7 @@ async function setup(now: () => Date = () => new Date()) {
     hasDecorator: (name: string) => name === 'auditTrail',
     auditTrail: new AuditTrailService({ repository: new InMemoryAuditTrailStore(), nodeEnv: 'test' }),
   } as unknown as FastifyInstance;
-  const registry = createBuiltinAgentToolRegistry(fakeApp, {} as DatabaseService, { records: records as never });
+  const registry = createBuiltinAgentToolRegistry(fakeApp, {} as DatabaseService, { records: records as never, opportunities: opportunitiesOverRows(records) });
   const service = new AgentToolService(repository, new InMemoryAgentExecutionRepository([agent]), registry, 'agent-tools-test-secret-with-more-than-32-characters', now);
   for (const toolName of ['deals.apply_discount', 'tasks.create', 'finance.create_receivable']) {
     await service.setGrant({ ...scope, agentId: agent.id, toolName, enabled: true, actorId: 'dono-1', requestId: 'grant' });

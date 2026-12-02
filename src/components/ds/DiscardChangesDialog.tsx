@@ -10,6 +10,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { buttonVariants } from "@/components/ui/button.variants";
 
+/**
+ * F2-J1: Esc que o Radix já tratou neste aviso (ele fecha pelo `onOpenChange`). Os demais Esc com o
+ * foco no aviso fecham pelo `onKeyDown`: acontece quando o painel lateral por baixo se registra de
+ * novo como camada de cima e o Radix deixa de entregar o Esc ao aviso (no Chromium, ~metade das vezes).
+ */
+const escHandledByRadix = new WeakSet<Event>();
+
 export interface DiscardChangesDialogProps {
   open: boolean;
   /** "Continuar editando", Esc ou clique fora: mantém o formulário como está. */
@@ -35,7 +42,16 @@ export function DiscardChangesDialog({
 }: DiscardChangesDialogProps) {
   return (
     <AlertDialog open={open} onOpenChange={(next) => { if (!next) onKeepEditing(); }}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        onEscapeKeyDown={(event) => {
+          if (!event.defaultPrevented) escHandledByRadix.add(event);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || escHandledByRadix.has(event.nativeEvent)) return;
+          event.preventDefault();
+          onKeepEditing();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

@@ -7,8 +7,10 @@ import { Slider } from "@/components/ui/slider";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useDeals, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { useAccess } from "@/features/access/useAccess";
+import { usePartyClients } from "@/features/parties/lookups";
+import { opportunitiesToColumns, useOpportunityOptions } from "@/features/crm/lookups";
 import {
   BAND_META,
   computeSnapshot,
@@ -20,7 +22,6 @@ import { AlertTriangle, Heart, Info, RefreshCcw, Search } from "lucide-react";
 import type { Invoice } from "@/stores/financeStore";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { Task } from "@/types/sofia";
-import type { PipelineColumn, PipelineDeal } from "@/types/domain";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useHealthScoreSettings } from "@/features/health-score/healthScoreSettingsApi";
 import { toast } from "sonner";
@@ -101,52 +102,22 @@ function normalizeThreads(rows: unknown[] | undefined): InboxThread[] {
   });
 }
 
-function normalizeColumns(rows: unknown[] | undefined): PipelineColumn[] {
-  const grouped = ((rows ?? []) as RecordLike[]).reduce<Record<string, PipelineDeal[]>>((acc, row) => {
-    const title = asString(row.stage) || asString(row.columnTitle) || asString(row.status) || "Sem etapa";
-    acc[title] ??= [];
-    acc[title].push({
-      id: row.id,
-      company: asString(row.company) || asString(row.name) || "Empresa",
-      contact: asString(row.contact) || asString(row.customer) || "Contato",
-      phone: asString(row.phone),
-      value: asNumber(row.value) || asNumber(row.amount) || asNumber(row.total),
-      source: asString(row.source) || "DZ23",
-      probability: asNumber(row.probability),
-      owner: asString(row.owner),
-      priority: "Media" as PipelineDeal["priority"],
-      lastInteraction:
-        asString(row.lastInteraction) ||
-        asString(row.updatedAt) ||
-        asString(row.createdAt) ||
-        new Date().toISOString(),
-      clientId: asString(row.clientId) || asString(row.contactId) || undefined,
-    } as PipelineDeal);
-    return acc;
-  }, {});
-
-  return Object.entries(grouped).map(([title, deals]) => ({
-    id: title,
-    title,
-    accent: "bg-primary",
-    deals,
-  }));
-}
-
 export function HealthScorePage() {
   usePageTitle("Health Score");
 
-  const { data: contactsData } = useContacts();
+  // F2-I4: clientes e oportunidades vêm de pessoas (`/api/parties`) e do funil (`/api/crm`).
+  const { can } = useAccess();
+  const { data: contactsData } = usePartyClients("customer", { enabled: can("customers", "view") });
   const { data: tasksData } = useTasks();
   const { data: financeData } = useFinance();
   const { data: whatsappData } = useWhatsapp();
-  const { data: dealsData } = useDeals();
+  const { data: opportunities } = useOpportunityOptions({ enabled: can("sales", "view") });
 
   const clients = useMemo(() => normalizeContacts(contactsData as unknown[] | undefined), [contactsData]);
   const tasks = useMemo(() => normalizeTasks(tasksData as unknown[] | undefined), [tasksData]);
   const invoices = useMemo(() => normalizeInvoices(financeData as unknown[] | undefined), [financeData]);
   const threads = useMemo(() => normalizeThreads(whatsappData as unknown[] | undefined), [whatsappData]);
-  const columns = useMemo(() => normalizeColumns(dealsData as unknown[] | undefined), [dealsData]);
+  const columns = useMemo(() => opportunitiesToColumns(opportunities ?? []), [opportunities]);
 
   const settings = useHealthScoreSettings();
   const { config, overrides, setWeight, setOverride, resetConfig } = settings;
@@ -238,7 +209,7 @@ export function HealthScorePage() {
           <CardContent className="p-4">
             <p className="text-xs text-muted-foreground">Media geral</p>
             <p className="text-2xl font-semibold">{avg}</p>
-            <Progress value={avg} className="mt-2 h-1.5" />
+            <Progress value={avg} aria-label={`Média geral: ${avg} de 100`} className="mt-2 h-1.5" />
           </CardContent>
         </Card>
         {(Object.keys(BAND_META) as HealthBand[]).map((band) => (
@@ -292,7 +263,7 @@ export function HealthScorePage() {
                     <p className="text-[10px] text-muted-foreground">/ 100</p>
                   </div>
                 </div>
-                <Progress value={snapshot.score} className="mt-2 h-1.5" />
+                <Progress value={snapshot.score} aria-label={`Pontuação de ${snapshot.contactName}: ${snapshot.score} de 100`} className="mt-2 h-1.5" />
                 <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
                   {snapshot.factors.map((factor) => (
                     <div key={factor.key} className="rounded bg-muted/40 p-2">
@@ -340,6 +311,7 @@ export function HealthScorePage() {
                   <span className="tabular-nums text-muted-foreground">{Math.round(value * 100)}%</span>
                 </div>
                 <Slider
+                  thumbAriaLabel={`Peso de ${key}`}
                   value={[Math.round(value * 100)]}
                   max={100}
                   step={5}

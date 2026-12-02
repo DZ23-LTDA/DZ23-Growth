@@ -194,9 +194,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [user]);
 
+  // A sessão salva só é renovada na montagem. Depois disso, login e troca de empresa gravam uma
+  // sessão nova no store, e renovar aqui de novo seria um refresh que ninguém pediu (e com a
+  // sessão já substituída). Por isso o efeito usa a sessão lida na primeira renderização.
+  const [mountSessionId] = useState(() => persisted.sessionId);
+
   useEffect(() => {
     let cancelled = false;
-    const persistedSessionId = persisted.sessionId;
+    const persistedSessionId = mountSessionId;
     if (!runtime.USE_REST_API || !persistedSessionId) {
       useAuthStore.getState().markReady();
       return;
@@ -248,7 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Pedido de uma montagem que saiu não serve para a próxima (token de outra hora).
       finishSessionBootstrap(request);
     };
-  }, [persisted.sessionId]);
+  }, [mountSessionId]);
 
   const beginInteractiveAuthOperation = () => {
     const operation = ++authOperationRef.current;
@@ -405,6 +410,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       if (operation !== authOperationRef.current) return null;
+      // F2-FIX14: limite de renovações (429) não encerra a sessão — o erro "rate_limited" vai para a tela.
+      if (error instanceof ApiError && error.code === "rate_limited") throw error;
       useAuthStore.getState().clear();
       setUser(null);
       setSession(null);

@@ -13,6 +13,8 @@ export interface InventoryMovement {
   quantity: number;
   reason?: string;
   reference?: string;
+  /** Saldo do item depois da movimentação (o servidor grava; F2-I4 usa como saldo atual). */
+  resultingStock?: number;
   createdAt: string;
 }
 

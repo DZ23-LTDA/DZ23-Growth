@@ -55,11 +55,11 @@ export function bandOf(score: number, t = DEFAULT_HEALTH_CONFIG.thresholds): Hea
 }
 
 export const BAND_META: Record<HealthBand, { label: string; color: string }> = {
-  critical: { label: "Crítico", color: "bg-red-500/15 text-red-600 border-red-500/30" },
-  "at-risk": { label: "Em risco", color: "bg-amber-500/15 text-amber-600 border-amber-500/30" },
-  neutral: { label: "Neutro", color: "bg-slate-500/15 text-slate-600 border-slate-500/30" },
-  healthy: { label: "Saudável", color: "bg-emerald-500/15 text-emerald-600 border-emerald-500/30" },
-  promoter: { label: "Promotor", color: "bg-sky-500/15 text-sky-600 border-sky-500/30" },
+  critical: { label: "Crítico", color: "bg-red-500/15 text-red-800 dark:text-red-200 border-red-500/30" },
+  "at-risk": { label: "Em risco", color: "bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/30" },
+  neutral: { label: "Neutro", color: "bg-slate-500/15 text-slate-800 dark:text-slate-200 border-slate-500/30" },
+  healthy: { label: "Saudável", color: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/30" },
+  promoter: { label: "Promotor", color: "bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/30" },
 };
 
 export const useHealthScoreStore = create<State>()(
@@ -134,7 +134,8 @@ export function computeSnapshot(
   const clientDeals = (ctx?.columns ?? []).flatMap((c) =>
     c.deals.filter((d) => d.clientId === clientId).map((d) => ({ deal: d, column: c })),
   );
-  const hasWonColumn = clientDeals.some((d) => /ganho|fechad|won/i.test(d.column.title));
+  // F2-I4: a coluna da etapa ganha do funil novo tem id `ganha:<nome>` (nome livre da etapa).
+  const hasWonColumn = clientDeals.some((d) => d.column.id.startsWith("ganha:") || /ganho|fechad|won/i.test(d.column.title));
   const clientThreads = ctx?.threads.filter((t) => t.clientId === clientId) ?? [];
   const recentThread = clientThreads.some(
     (t) => now - new Date(t.updatedAt).getTime() < 30 * DAY,

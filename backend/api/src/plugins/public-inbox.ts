@@ -16,6 +16,8 @@ import type { AccessAction } from '../access-control/access.types.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
+import { postgresCommercialContextReaders, searchCommercialContext } from '../commercial-context/commercial-context.js';
+import type { CommercialContextReaders } from '../commercial-context/commercial-context.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -967,6 +969,8 @@ function qualitySamples(
  * Registros da empresa que dão contexto à análise da conversa. F1-FIX3 item 7 (risco 2): só os que o
  * perfil de quem pede pode ver (filterByAccess, falha fechada); a contagem do contexto sai da
  * mesma lista filtrada.
+ * F2-I2: o domínio `sales` lê clientes de `parties` e oportunidades do funil (domínio novo), nunca
+ * `workspace_records` (contacts/deals), com a regra das telas ("só os seus", CPF só para quem edita).
  */
 export async function searchWorkspaceContext(
   app: FastifyInstance,
@@ -974,19 +978,33 @@ export async function searchWorkspaceContext(
   scope: { tenantId: string; companyId: string },
   searchQuery: string,
   domains: readonly string[],
+  commercialReaders?: CommercialContextReaders,
 ) {
   const map = {
-    sales: ['contacts', 'deals'], finance: ['finance', 'financial-documents'], fiscal: ['financial-documents'],
+    finance: ['finance', 'financial-documents'], fiscal: ['financial-documents'],
     operations: ['tasks', 'projects'],
   } as const;
-  const resources = domains.flatMap((domain) => map[domain as keyof typeof map] ?? []);
+  const domain = domains[0] ?? 'unknown';
+  const commercial = domains.includes('sales') ? await salesContext() : [];
+  async function salesContext() {
+    // Sem controle de acesso na requisição (ou falha ao obtê-lo): nada (falha fechada).
+    const service = request.server?.access;
+    if (!service) return [];
+    const access = await service.forRequest(request);
+    const items = await searchCommercialContext(commercialReaders ?? postgresCommercialContextReaders(app.database), {
+      scope, actorId: requireAuthentication(request).id, access,
+      kinds: ['customers', 'opportunities'], query: searchQuery, limit: 5,
+    });
+    return items.map((item) => ({ domain, recordId: item.id, label: item.label.slice(0, 200) }));
+  }
+  const resources = domains.flatMap((entry) => map[entry as keyof typeof map] ?? []);
   const rows = await Promise.all(resources.map(async (resource) => {
     const result = await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 });
-    return { domain: domains[0] ?? 'unknown', resource, items: await filterByAccess(request, resource, result.items) };
+    return { domain, resource, items: await filterByAccess(request, resource, result.items) };
   }));
-  return rows.flatMap(({ domain, resource, items }) => items.map((item) => ({
-    domain, recordId: String(item.id ?? ''), label: String(item.name ?? item.title ?? item.description ?? resource).slice(0, 200),
-  }))).filter((item) => item.recordId).slice(0, 10);
+  return [...commercial, ...rows.flatMap(({ domain: rowDomain, resource, items }) => items.map((item) => ({
+    domain: rowDomain, recordId: String(item.id ?? ''), label: String(item.name ?? item.title ?? item.description ?? resource).slice(0, 200),
+  })))].filter((item) => item.recordId).slice(0, 10);
 }
 function policy(
   method: string,

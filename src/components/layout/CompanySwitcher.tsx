@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useTenant } from "@/hooks/useTenant";
+import { useAuthStore } from "@/stores/authStore";
 import { cn } from "@/lib/utils";
 import type { Tenant } from "@/types/tenant";
 
@@ -14,6 +15,7 @@ import {
   COMPANY_SEARCH_THRESHOLD,
   NEW_COMPANY_FLOW_AVAILABLE,
   NEW_COMPANY_ONBOARDING_PATH,
+  canAddCompany,
   companyBranchLabel,
   filterCompanies,
   membershipRoleLabel,
@@ -39,7 +41,8 @@ function failureReason(error: unknown): string {
  *
  * A troca em si (sessão nova no servidor, cache e stores limpos, painéis fechados, ida para o
  * Início) é do `TenantProvider.switchTenant`; aqui só se escolhe a empresa. Mostra o ramo de
- * cada uma, busca por nome quando há mais de 7 e leva ao cadastro de uma empresa nova.
+ * cada uma, busca por nome quando há mais de 7 e leva ao cadastro de uma empresa nova (F2-H1: só
+ * para dono ou administrador do inquilino; os outros não veem o botão).
  */
 export function CompanySwitcher() {
   const { tenant, tenants, switchTenant } = useTenant();
@@ -48,6 +51,8 @@ export function CompanySwitcher() {
   const [query, setQuery] = useState("");
   const [pendingId, setPendingId] = useState<string | null>(null);
   const titleId = useId();
+  const backendRole = useAuthStore((state) => state.user?.backendRole);
+  const showAddCompany = NEW_COMPANY_FLOW_AVAILABLE && canAddCompany(backendRole);
 
   const searchable = tenants.length > COMPANY_SEARCH_THRESHOLD;
   const visible = searchable ? filterCompanies(tenants, query) : tenants;
@@ -147,7 +152,7 @@ export function CompanySwitcher() {
             })}
           </ul>
         )}
-        {NEW_COMPANY_FLOW_AVAILABLE ? <div className="mt-2 border-t pt-2">
+        {showAddCompany ? <div className="mt-2 border-t pt-2">
           <button
             type="button"
             onClick={addCompany}

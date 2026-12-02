@@ -1,8 +1,12 @@
+import { byRecord, deny, filter, reason } from './route-inventory/builders.js';
+import { ROUTE_ACCESS_FRAGMENTS, mergeRouteAccessFragments } from './route-inventory/index.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from './workspace-resource-map.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
+import { isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 
+import type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
-import type { AccessAction, AccessResource } from './access.types.js';
+import type { AccessAction } from './access.types.js';
 
 /**
  * F1-FIX14: inventário de TODAS as rotas registradas na API (menos HEAD/OPTIONS) e de como cada uma
@@ -25,16 +29,7 @@ import type { AccessAction, AccessResource } from './access.types.js';
  *   - `member`: todo membro ativo da empresa; `reason` diz por que não é dado de negócio.
  *   - `role`: guarda por papel (dono/administrador) ou RBAC de cobrança, não pelo perfil; `reason`.
  */
-export type RouteAccessCheck = readonly [AccessResource, AccessAction];
-
-export type RouteAccessDecision =
-  | { kind: 'profile'; checks: readonly RouteAccessCheck[]; probe: 'deny' | 'filter' | 'record'; note?: string }
-  | { kind: 'public' | 'self' | 'platform' | 'internal' | 'api-key' | 'member' | 'role'; reason: string };
-
-const deny = (checks: readonly RouteAccessCheck[], note?: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'deny', ...(note ? { note } : {}) });
-const filter = (checks: readonly RouteAccessCheck[], note: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'filter', note });
-const byRecord = (checks: readonly RouteAccessCheck[], note: string): RouteAccessDecision => ({ kind: 'profile', checks, probe: 'record', note });
-const reason = (kind: Exclude<RouteAccessDecision['kind'], 'profile'>, text: string): RouteAccessDecision => ({ kind, reason: text });
+export type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 
 const SELF = 'Só a conta do próprio usuário (nada da empresa).';
 const PLATFORM = 'Painel da plataforma: RBAC platform:read/admin (sessão forte), fora do perfil de uma empresa.';
@@ -45,11 +40,22 @@ const LOOKUP = 'Consulta de dado público (CEP, CNPJ, feriados, código de barra
 const INTEGRATION_ADMIN = 'Só dono/administrador (requireIntegrationScope: papel da empresa ou do inquilino) gravam; não lê registro de negócio.';
 const WHATSAPP_ADMIN = 'Conexão do canal: só dono/administrador (papel), em whatsapp-connection.handlers; não lê registro de negócio.';
 const BILLING = 'Assinatura da empresa: RBAC billing:manage (dono), não o perfil.';
+/** F2-I3: rota de recurso que saiu de workspace_records (410 RESOURCE_MOVED para qualquer perfil). */
+const MOVED_RESOURCE = 'F2: recurso movido; responde 410 sem dado';
 
 /** Rotas de registro de workspace (`/api/<recurso>` e `/api/<recurso>/:id`), geradas do mapa da C2. */
 function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
   const routes: Record<string, RouteAccessDecision> = {};
   for (const resource of workspaceRecordResources) {
+    // F2-I3: recurso movido (contacts, products, deals, contracts, pos-quotes, pos-commission-rules,
+    // pos-commissions): toda rota genérica responde 410 RESOURCE_MOVED para qualquer perfil, sem dado.
+    if (isMovedWorkspaceResource(resource)) {
+      const movedBase = `/api/${resource}`;
+      for (const route of [`GET ${movedBase}`, `GET ${movedBase}/:id`, `POST ${movedBase}`, `PATCH ${movedBase}/:id`, `DELETE ${movedBase}/:id`]) {
+        routes[route] = reason('member', MOVED_RESOURCE);
+      }
+      continue;
+    }
     if (resource.startsWith('pos-')) continue;
     const base = `/api/${resource}`;
     const detail = `${base}/:id`;
@@ -155,10 +161,10 @@ const POS_ROUTES: Record<string, RouteAccessDecision> = {
   'PATCH /api/pos/advanced/quotes/:id': deny([['sales', 'edit']], 'F1-FIX13'),
   'DELETE /api/pos/advanced/quotes/:id': deny([['sales', 'delete']], 'F1-FIX13'),
   'POST /api/pos/advanced/returns': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/advanced/commission-rules': deny([['pos', 'create']], 'F1-FIX13'),
-  'DELETE /api/pos/advanced/commission-rules/:id': deny([['pos', 'delete']], 'F1-FIX13'),
+  'POST /api/pos/advanced/commission-rules': reason('member', MOVED_RESOURCE),
+  'DELETE /api/pos/advanced/commission-rules/:id': reason('member', MOVED_RESOURCE),
   'POST /api/pos/advanced/commissions': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/advanced/commissions/:id/pay': deny([['pos', 'edit']], 'F1-FIX13'),
+  'POST /api/pos/advanced/commissions/:id/pay': reason('member', MOVED_RESOURCE),
   'POST /api/pos/advanced/operators': deny([['pos', 'create']], 'F1-FIX13'),
   'POST /api/pos/advanced/operators/verify': deny([['pos', 'view']], 'F1-FIX13'),
   'DELETE /api/pos/advanced/operators/:id': deny([['pos', 'delete']], 'F1-FIX13'),
@@ -416,7 +422,8 @@ const PLATFORM_PATHS = [
   'GET /api/platform/settings', 'POST /api/platform/settings',
 ];
 
-export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision>> = Object.freeze({
+/** Inventário herdado da F1 (428 rotas, congelado em tests/fixtures/route-access-inventory-f1.json). */
+const F1_ROUTE_ACCESS_INVENTORY: Record<string, RouteAccessDecision> = {
   ...workspaceRecordRoutes(),
   ...INBOX_ROUTES,
   ...POS_ROUTES,
@@ -425,7 +432,15 @@ export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision
   ...OTHER_PROFILE_ROUTES,
   ...NOT_PROFILE_ROUTES,
   ...Object.fromEntries(PLATFORM_PATHS.map((key) => [key, reason('platform', PLATFORM)])),
-});
+};
+
+/**
+ * F2-A1: rotas novas entram por fragmento (`route-inventory/f2-<area>.ts`, listado em
+ * `ROUTE_ACCESS_FRAGMENTS`); rota repetida lança na carga do módulo.
+ */
+export const ROUTE_ACCESS_INVENTORY: Readonly<Record<string, RouteAccessDecision>> = Object.freeze(
+  mergeRouteAccessFragments(F1_ROUTE_ACCESS_INVENTORY, ROUTE_ACCESS_FRAGMENTS),
+);
 
 /** Rotas que a F1-FIX14 passou a decidir pelo perfil (método e caminho do Fastify). */
 export const FIX14_ACCESS_CHECKED_ROUTES: readonly (readonly [string, string])[] = [

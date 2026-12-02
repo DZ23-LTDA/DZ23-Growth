@@ -172,3 +172,63 @@ export function describeScope(scope: IntegrationScope | undefined): string {
 export function describeConnectedBy(connectedBy: string | undefined): string {
   return connectedBy?.trim() ? connectedBy.trim() : "Sem registro";
 }
+
+// F2-D2: integrações de PROVEDOR da plataforma (porta + adaptador + simulador local + teste de
+// contrato). Não são conectadas pela empresa: o servidor diz em que modo o provedor está, e só
+// ele. Sem essa informação, nada aparece como pronto ("nada anunciado sem funcionar").
+export type ProviderIntegrationMode = "real" | "simulador" | "sem_credencial" | "desligado";
+
+export interface ProviderIntegrationCard {
+  id: string;
+  name: string;
+  provider: string;
+  description: string;
+  /** Provedor pago/privado: sem a credencial plugada, fica "Pronto, aguardando credencial". */
+  requiresCredential: boolean;
+}
+
+/** O que o backend devolve (index-rates/index.ts → indexRatesIntegrationStatus; credit/index.ts → creditCheckIntegrationStatus). */
+export interface ProviderIntegrationServerStatus {
+  id: string;
+  provider: string;
+  mode: ProviderIntegrationMode;
+}
+
+export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
+  {
+    id: "indices-reajuste",
+    name: "Índices de reajuste (Banco Central)",
+    provider: "Banco Central do Brasil — SGS",
+    description:
+      "IPCA, IGP-M e INPC mensais para o reajuste de contratos recorrentes. Serviço público, sem credencial. Mês ainda não publicado adia o reajuste com aviso; nunca vira zero.",
+    requiresCredential: false,
+  },
+  // F2-B5: provedor pago; sem a credencial plugada pela dona fica "Pronto, aguardando credencial".
+  {
+    id: "consulta-credito",
+    name: "Consulta de crédito (Serasa)",
+    provider: "Serasa Experian — Relatório Avançado PF/PJ",
+    description:
+      "Score, negativações, protestos, ações e falência do cliente ou fornecedor, com recomendação de aprovar, analisar ou recusar. Consulta paga: nada é cobrado sem você confirmar o custo, e uma consulta de menos de 30 dias é reaproveitada.",
+    requiresCredential: true,
+  },
+];
+
+export const PROVIDER_INTEGRATION_MODE_LABELS: Record<ProviderIntegrationMode, string> = {
+  real: "Pronto",
+  simulador: "Simulador local (só teste)",
+  sem_credencial: "Pronto, aguardando credencial",
+  desligado: "Desligado",
+};
+
+export function providerIntegrationCard(id: string): ProviderIntegrationCard | undefined {
+  return PROVIDER_INTEGRATION_CARDS.find((card) => card.id === id);
+}
+
+export function providerIntegrationMode(
+  card: ProviderIntegrationCard,
+  server: ProviderIntegrationServerStatus | null | undefined,
+): ProviderIntegrationMode {
+  if (!server || server.id !== card.id) return card.requiresCredential ? "sem_credencial" : "desligado";
+  return server.mode;
+}

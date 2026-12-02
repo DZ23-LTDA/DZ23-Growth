@@ -29,6 +29,9 @@ import type { AccessScopes, EffectiveAccess, PresetProfileKey } from '../shared/
  *   - o app não envenena search_text (o gatilho recalcula em todo UPDATE);
  *   - carga de 50 mil registros e 50 buscas: p95 < 300 ms (medição gravada em SEARCH_P95_EVIDENCE_FILE).
  * A porta de acesso aqui é falsa (perfis prontos da C1); a real é da C3.
+ * F2-I1: cliente, produto e venda passaram ao domínio novo (parties, catalog_items, sales_documents):
+ * as mesmas asserções, com os dados gravados nas tabelas novas (os casos próprios da F2 estão em
+ * search-f2.integration.test.ts); o gatilho do search_text de workspace_records segue provado numa tarefa.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -116,6 +119,50 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     return id;
   }
 
+  /** F2-I1: pessoa (cliente) no domínio novo. */
+  async function party(companyId: string, key: string, values: { name: string; email?: string; phone?: string; cnpj?: string; demo?: boolean; ownerId?: string }) {
+    const id = randomUUID();
+    recordIds[key] = id;
+    await fixtures.query(
+      `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, email, phone, document_kind, document_value, owner_id, is_demo, created_by, updated_by)
+       VALUES ($1, $2, $3, 'pj', ARRAY['customer'], $4, $5, $6, CASE WHEN $7::text IS NULL THEN NULL ELSE 'cnpj' END, $7, $8, $9, $8, $8)`,
+      [id, tenantId, companyId, values.name, values.email ?? null, values.phone ?? null, values.cnpj ?? null, values.ownerId ?? users.dono, values.demo ?? false],
+    );
+    return id;
+  }
+
+  /** F2-I1: item do catálogo. */
+  async function catalogItem(companyId: string, key: string, name: string, sku: string) {
+    const id = randomUUID();
+    recordIds[key] = id;
+    await fixtures.query(
+      `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', $4, $5, 10.00, $6)`,
+      [id, tenantId, companyId, name, `${sku}-${run}`, users.dono],
+    );
+    return id;
+  }
+
+  /** F2-I1: orçamento com uma linha, do dono indicado (o vendedor "só os seus" vê só os dele). */
+  let quoteNumber = 0;
+  async function quote(companyId: string, key: string, partyKey: string, itemKey: string, ownerId: string) {
+    const id = randomUUID();
+    recordIds[key] = id;
+    quoteNumber += 1;
+    await withScope(companyId, async (client) => {
+      await client.query(
+        `INSERT INTO public.sales_documents (id, tenant_id, company_id, kind, number, status, party_id, issue_date, items_total, total, owner_id, created_by, updated_by)
+         VALUES ($1, $2, $3, 'orcamento', $4, 'rascunho', $5, '2026-12-02', 10.00, 10.00, $6, $6, $6)`,
+        [id, tenantId, companyId, quoteNumber, recordIds[partyKey], ownerId],
+      );
+      await client.query(
+        `INSERT INTO public.sales_document_items (tenant_id, company_id, document_id, position, item_id, description, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, 1, $4, 'Item', 1, 10.00, 10.00)`,
+        [tenantId, companyId, id, recordIds[itemKey]],
+      );
+    });
+    return id;
+  }
+
   async function seedInbox(companyId: string, contactId: string, name: string, phone: string, key: string) {
     await withScope(companyId, async (client) => {
       const queue = await client.query<{ id: string }>(
@@ -163,23 +210,25 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     );
 
     // Empresa A
-    await record(companyA, 'joao', 'contacts', { name: 'João da Silva', email: 'joao.silva@exemplo.com', phone: '(11) 97777-1234' });
-    await record(companyA, 'cnpj', 'contacts', { name: 'Padaria Pão Quente', cnpj: '12.345.678/0001-90' });
-    await record(companyA, 'demo', 'contacts', { name: 'Cliente Exemplo Joana', __demo: true, __demoBatchId: 'lote-g1' });
-    await record(companyA, 'produto', 'products', { name: 'Parafuso sextavado', sku: 'PAR-JOAO-01' });
-    await record(companyA, 'dealProprio', 'deals', { title: 'Venda para João (vendedor)', ownerId: users.vendedor }, users.vendedor);
-    await record(companyA, 'dealColega', 'deals', { title: 'Venda para João (colega)', ownerId: users.colega }, users.colega);
+    await party(companyA, 'joao', { name: 'João da Silva', email: 'joao.silva@exemplo.com', phone: '(11) 97777-1234' });
+    await party(companyA, 'cnpj', { name: 'Padaria Pão Quente', cnpj: '12345678000190' });
+    await party(companyA, 'demo', { name: 'Cliente Exemplo Joana', demo: true });
+    await catalogItem(companyA, 'produto', 'Parafuso sextavado', 'PAR-JOAO-01');
+    await record(companyA, 'tarefa', 'tasks', { title: 'Parafusar a prateleira' });
+    await quote(companyA, 'dealProprio', 'joao', 'produto', users.vendedor);
+    await quote(companyA, 'dealColega', 'joao', 'produto', users.colega);
     await record(companyA, 'finBa1', 'finance', { description: 'Recebimento João ba1', direction: 'receber', bankAccountId: 'ba1', costCenterId: 'cc1' });
     await record(companyA, 'finBa2', 'finance', { description: 'Recebimento João ba2', direction: 'receber', bankAccountId: 'ba2', costCenterId: 'cc1' });
     await record(companyA, 'finSemConta', 'finance', { description: 'Recebimento João antigo', direction: 'receber' });
-    await record(companyA, 'apagado', 'contacts', { name: 'João Apagado' });
-    await fixtures.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [recordIds.apagado]);
+    await party(companyA, 'apagado', { name: 'João Apagado' });
+    await fixtures.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [recordIds.apagado]);
     await seedInbox(companyA, contactA, 'João do WhatsApp', '+55 11 98888-7777', 'conversaA');
     await seedFiscal(companyA, 'notaA', '1001', '35261112345678000190550010000010011000010010');
 
     // Empresa B: os mesmos termos; nada disto pode aparecer para a A.
-    await record(companyB, 'joaoB', 'contacts', { name: 'João da Silva B', cnpj: '12.345.678/0001-90', email: 'segredo-b@exemplo.com' }, users.donoB);
-    await record(companyB, 'dealB', 'deals', { title: 'Venda João segredo B' }, users.donoB);
+    await party(companyB, 'joaoB', { name: 'João da Silva B', cnpj: '12345678000190', email: 'segredo-b@exemplo.com', ownerId: users.donoB });
+    await catalogItem(companyB, 'produtoB', 'Item segredo B', 'ITEM-B');
+    await quote(companyB, 'dealB', 'joaoB', 'produtoB', users.donoB);
     await record(companyB, 'finB', 'finance', { description: 'Recebimento João segredo B', direction: 'receber', bankAccountId: 'ba1' }, users.donoB);
     await seedInbox(companyB, randomUUID(), 'João segredo B', '+55 11 98888-7777', 'conversaB');
     await seedFiscal(companyB, 'notaB', '1001', '35261112345678000190550010000010011000010099');
@@ -240,13 +289,14 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
   });
 
   it('risco 2: a busca do dono da A nunca devolve registro da B, em nenhum tipo', async () => {
-    const idsB = [recordIds.joaoB, recordIds.dealB, recordIds.finB, recordIds.conversaB, recordIds.notaB];
+    const idsB = [recordIds.joaoB, recordIds.produtoB, recordIds.dealB, recordIds.finB, recordIds.conversaB, recordIds.notaB];
     for (const query of ['joao', 'segredo', '12345678000190', '1001', '98888-7777', 'recebimento']) {
       const found = (await searchAs(companyA, users.dono, query)).results.map((result) => result.id);
       for (const id of idsB) expect(found, `${query} -> ${id}`).not.toContain(id);
     }
     expect((await searchAs(companyA, users.dono, 'segredo')).results).toEqual([]);
     // E a B vê os dela (prova de que os dados existem e a busca funciona lá).
+    // (F2-I1: o orçamento da B é achado pelo nome da pessoa dele.)
     const fromB = ids((await searchAs(companyB, users.donoB, 'joao')).results);
     expect(fromB).toEqual(ids([{ id: recordIds.joaoB! }, { id: recordIds.dealB! }, { id: recordIds.finB! }, { id: recordIds.conversaB! }]));
   });
@@ -262,13 +312,13 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
       try {
         await client.query('BEGIN');
         await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
-        await client.query('UPDATE public.workspace_records SET search_text = $1 WHERE id = $2', ['envenenado segredo-b', recordIds.produto]);
-        const poisoned = await client.query<{ search_text: string }>('SELECT search_text FROM public.workspace_records WHERE id = $1', [recordIds.produto]);
+        await client.query('UPDATE public.workspace_records SET search_text = $1 WHERE id = $2', ['envenenado segredo-b', recordIds.tarefa]);
+        const poisoned = await client.query<{ search_text: string }>('SELECT search_text FROM public.workspace_records WHERE id = $1', [recordIds.tarefa]);
         expect(poisoned.rows[0]!.search_text).not.toContain('envenenado');
-        await client.query(`UPDATE public.workspace_records SET data = data || '{"name":"Arruela Ímpar"}'::jsonb WHERE id = $1`, [recordIds.produto]);
-        const edited = await client.query<{ search_text: string }>('SELECT search_text FROM public.workspace_records WHERE id = $1', [recordIds.produto]);
+        await client.query(`UPDATE public.workspace_records SET data = data || '{"title":"Arruela Ímpar"}'::jsonb WHERE id = $1`, [recordIds.tarefa]);
+        const edited = await client.query<{ search_text: string }>('SELECT search_text FROM public.workspace_records WHERE id = $1', [recordIds.tarefa]);
         expect(edited.rows[0]!.search_text).toContain('arruela impar');
-        expect(edited.rows[0]!.search_text).not.toContain('parafuso');
+        expect(edited.rows[0]!.search_text).not.toContain('parafusar');
         await client.query('COMMIT');
       } finally {
         client.release();
@@ -276,7 +326,7 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     } finally {
       await app.end();
     }
-    expect(ids((await searchAs(companyA, users.dono, 'arruela', ['product'])).results)).toEqual([recordIds.produto]);
+    expect(ids((await searchAs(companyA, users.dono, 'arruela', ['task'])).results)).toEqual([recordIds.tarefa]);
   });
 
   it('telefone novo do contato chega à busca da conversa', async () => {

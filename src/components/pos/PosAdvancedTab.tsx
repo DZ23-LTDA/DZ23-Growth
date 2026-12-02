@@ -24,19 +24,26 @@ import {
   usePosAdvancedActions,
 } from "@/services/hooks/usePosAdvanced";
 import { usePosSales } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
-import type { ReturnReason, AuditEntry } from "@/types/posAdvanced";
+import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
+import { PosQuotesPanel } from "./PosQuotesPanel";
+import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
+import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
+import { downloadCsv as downloadCsvFile } from "@/lib/csv";
 
 const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
 const dt = (s: string) => new Date(s).toLocaleString();
 
 export function PosAdvancedTab({
   onResumeSale,
+  onConvertQuote,
 }: {
   onResumeSale?: (items: SaleItem[], discount: number, vendor?: string) => void;
+  /** F2-F2: leva o orçamento ao carrinho para a venda ser finalizada pelo caixa. */
+  onConvertQuote?: (quote: Quote) => void;
 }) {
   const audit = useAuditLog();
   const suspended = useSuspended();
@@ -47,7 +54,7 @@ export function PosAdvancedTab({
   const operators = useOperators();
   const a = usePosAdvancedActions();
   const { data: sales = [] } = usePosSales();
-  const { data: products = [] } = useProducts();
+  const { data: products = [] } = useCatalogProducts();
 
   return (
     <Tabs defaultValue="suspended" className="w-full">
@@ -115,7 +122,7 @@ export function PosAdvancedTab({
       </TabsContent>
 
       <TabsContent value="quotes" className="mt-4">
-        <QuotesPanel sales={sales} />
+        <QuotesPanel sales={sales} onConvertQuote={onConvertQuote} />
       </TabsContent>
 
       <TabsContent value="returns" className="mt-4">
@@ -282,7 +289,7 @@ export function PosAdvancedTab({
 
 function RuleForm() {
   const a = usePosAdvancedActions();
-  const { data: products = [] } = useProducts();
+  const { data: products = [] } = useCatalogProducts();
   const [form, setForm] = useState<{ vendor: string; percent: number; scope: "geral" | "produto" | "servico"; productId?: string }>({ vendor: "", percent: 5, scope: "geral" });
   const eligible = products.filter((product) => form.scope === "servico" ? product.catalogType === "service" : product.catalogType !== "service");
   return (
@@ -337,59 +344,33 @@ function OperatorForm() {
   );
 }
 
-function QuotesPanel({ sales }: { sales: Sale[] }) {
+function QuotesPanel({ sales, onConvertQuote }: { sales: Sale[]; onConvertQuote?: (quote: Quote) => void }) {
+  // F2-FIX13: converter e cancelar orçamento pedem sales.edit no servidor (PATCH da rota do PDV).
+  const { can } = useAccess();
+  const canEditQuotes = can("sales", "edit");
   const quotes = useQuotes();
   const a = usePosAdvancedActions();
   return (
-    <Card>
-      <CardHeader><CardTitle className="text-base">Orçamentos</CardTitle></CardHeader>
-      <CardContent>
-        <p className="text-xs text-muted-foreground mb-3">
-          Crie orçamentos diretamente do carrinho na aba <strong>Venda</strong> usando "Salvar como orçamento". Aqui você acompanha e converte.
-        </p>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>#</TableHead>
-              <TableHead>Criado</TableHead>
-              <TableHead>Cliente</TableHead>
-              <TableHead>Total</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {quotes.map((q) => (
-              <TableRow key={q.id}>
-                <TableCell>{q.number}</TableCell>
-                <TableCell>{dt(q.createdAt)}</TableCell>
-                <TableCell>{q.clientName ?? "—"}</TableCell>
-                <TableCell>{fmt(q.total)}</TableCell>
-                <TableCell><Badge variant="outline">{q.status}</Badge></TableCell>
-                <TableCell className="text-right space-x-2">
-                  {q.status === "aberto" && (
-                    <Button size="sm" variant="outline" onClick={async () => {
-                      if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
-                      await a.updateQuote(q.id, { status: "convertido" });
-                      toast.success("Orçamento convertido — reserva local liberada");
-                    }}>Converter</Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={async () => {
-                    if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
-                    await a.removeQuote(q.id);
-                    toast.success("Orçamento removido — reserva local liberada");
-                  }}>Excluir</Button>
-
-                </TableCell>
-              </TableRow>
-            ))}
-            {quotes.length === 0 && (
-              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">Sem orçamentos. Total de vendas no histórico: {sales.length}</TableCell></TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <PosQuotesPanel
+      canConvert={canEditQuotes}
+      canCancel={canEditQuotes}
+      quotes={quotes}
+      salesCount={sales.length}
+      onConvert={(q) => {
+        // F2-F2: a venda é feita pelo caixa; o orçamento vira "convertido" quando ela é finalizada.
+        onConvertQuote?.(q);
+        toast.success(`Orçamento ${q.number} no carrinho: finalize a venda na aba Venda`);
+      }}
+      onCancel={async (q) => {
+        if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
+        try {
+          await a.updateQuote(q.id, { status: "cancelado" });
+          toast.success(`Orçamento ${q.number} cancelado (continua no histórico de Vendas)`);
+        } catch {
+          toast.error("Não foi possível cancelar o orçamento. Atualize a lista e tente de novo.");
+        }
+      }}
+    />
   );
 }
 
@@ -521,8 +502,7 @@ function ReturnsPanel({ sales }: { sales: Sale[] }) {
 }
 
 function todayStr() {
-  const d = new Date(); d.setHours(0, 0, 0, 0);
-  return d.toISOString().slice(0, 10);
+  return hojeLocal();
 }
 function inRange(iso: string, from: string, to: string) {
   const t = new Date(iso).getTime();
@@ -531,19 +511,19 @@ function inRange(iso: string, from: string, to: string) {
   return t >= f && t <= e;
 }
 
+/** F2-FIX5: CSV do PDV pelo mesmo util do sistema (; BOM e proteção contra fórmula). */
 function downloadCsv(name: string, rows: (string | number)[][]) {
-  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+  const [header = [], ...body] = rows;
+  const keys = header.map(String);
+  const records = body.map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index] ?? ""])));
+  if (records.length === 0) records.push(Object.fromEntries(keys.map((key) => [key, ""])));
+  downloadCsvFile(name, records);
 }
 
 function ReportsPanel({ sales }: { sales: Sale[] }) {
   const commissions = useCommissions();
   const today = todayStr();
-  const past = new Date(); past.setDate(past.getDate() - 30);
-  const [from, setFrom] = useState(past.toISOString().slice(0, 10));
+  const [from, setFrom] = useState(diasDepoisLocal(-30));
   const [to, setTo] = useState(today);
   const [vendorF, setVendorF] = useState("");
 
@@ -670,8 +650,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
   const reservationsById = useReservationsStore((s) => s.reservations);
   const reservations = useMemo(() => Object.values(reservationsById), [reservationsById]);
   const today = todayStr();
-  const past = new Date(); past.setDate(past.getDate() - 7);
-  const [from, setFrom] = useState(past.toISOString().slice(0, 10));
+  const [from, setFrom] = useState(diasDepoisLocal(-7));
   const [to, setTo] = useState(today);
   const [operator, setOperator] = useState("");
   const [saleId, setSaleId] = useState("");

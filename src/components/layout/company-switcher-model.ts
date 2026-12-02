@@ -15,10 +15,22 @@ export const COMPANY_SEARCH_THRESHOLD = 7;
 export const NEW_COMPANY_ONBOARDING_PATH = "/onboarding?modo=nova-empresa";
 
 /**
- * "Nada anunciado sem funcionar": o cadastro ainda não cria empresa no mesmo inquilino (falta o
- * endpoint de criação e a troca de sessão para ela). Fica escondido até a F1-N ligar o fluxo.
+ * F2-H1 (F1-N): o fluxo existe de ponta a ponta (`POST /api/companies/additional` + troca de sessão).
+ * O botão aparece só para quem o servidor deixa criar (`canAddCompany`).
  */
-export const NEW_COMPANY_FLOW_AVAILABLE = false;
+export const NEW_COMPANY_FLOW_AVAILABLE = true;
+
+/** Papéis do INQUILINO que criam empresa (o mesmo do servidor: create-additional-company.ts). */
+const ADD_COMPANY_ROLES: readonly string[] = ["tenant_owner", "tenant_admin", "platform_owner"];
+
+/**
+ * Quem vê "Adicionar empresa": o papel que o servidor manda no `/me` (`effectiveRole`, guardado em
+ * `user.backendRole`), que é o papel do inquilino quando a pessoa é dona ou administradora dele.
+ * Só esconde o botão de quem não pode; a decisão de verdade é do servidor (403).
+ */
+export function canAddCompany(backendRole: string | null | undefined): boolean {
+  return typeof backendRole === "string" && ADD_COMPANY_ROLES.includes(backendRole);
+}
 
 /** Nome do ramo para o dono ler; sem ramo (ou ramo desconhecido) diz isso, sem inventar. */
 export function companyBranchLabel(branch: string | null | undefined): string {

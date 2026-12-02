@@ -1,0 +1,126 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "@/lib/api";
+import type { FakeAccessOptions } from "@/test/access";
+import { apiError, apiMock, routeApi } from "@/test/parties";
+
+import { callsTo, newServer, salesRoutes, type FakeSalesServer } from "./g5-fake-server";
+import { makeDoc, makeSale, renderSalesPage } from "./g5-test-utils";
+import { SalesDocumentDetail } from "./SalesDocumentDetail";
+
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
+
+const mockedApi = apiMock(api);
+let server: FakeSalesServer;
+
+function renderDetail(id: string, extra: Partial<Parameters<typeof SalesDocumentDetail>[0]> = {}) {
+  const props = { documentId: id, onOpenChange: vi.fn(), onOpenDocument: vi.fn(), onEdit: vi.fn(), ...extra };
+  return { ...renderSalesPage(<SalesDocumentDetail {...props} />), props };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  accessState.options = {};
+  server = newServer({
+    docs: [
+      makeDoc(),
+      makeSale(),
+      makeDoc({ id: "pedido-1", kind: "pedido", number: 3, status: "aberto", validUntil: undefined }),
+      makeDoc({ id: "orc-convertido", number: 9, status: "convertido" }),
+      makeDoc({ id: "orc-desconto", number: 15, approvedDiscountBy: "gerente-1", discount: { type: "percentual", value: 1500 } }),
+    ],
+  });
+  routeApi(mockedApi, salesRoutes(server));
+});
+
+describe("SalesDocumentDetail (F2-G5)", () => {
+  it("orçamento aberto: converter, gerar pedido, enviar, editar e duplicar; sem cancelar", async () => {
+    renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    for (const name of ["Converter em venda", "Gerar pedido", "Enviar", "Editar", "Duplicar"]) {
+      expect(within(panel).getByRole("button", { name })).toBeInTheDocument();
+    }
+    expect(within(panel).queryByRole("button", { name: /Cancelar/u })).not.toBeInTheDocument();
+    expect(within(panel).getByText("Enviado")).toBeInTheDocument();
+    expect(within(panel).getByText("Válido até 17/12/2026")).toBeInTheDocument();
+  });
+
+  it("orçamento convertido: só duplicar, com explicação", async () => {
+    renderDetail("orc-convertido");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 9" });
+    expect(within(panel).queryByRole("button", { name: "Converter em venda" })).not.toBeInTheDocument();
+    expect(within(panel).getByText(/Este orçamento já virou venda ou pedido/u)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Duplicar" })).toBeInTheDocument();
+  });
+
+  it("pedido aberto: faturar e cancelar; faturar abre a venda criada", async () => {
+    const user = userEvent.setup();
+    const { props } = renderDetail("pedido-1");
+    const panel = await screen.findByRole("dialog", { name: "Pedido nº 3" });
+    expect(within(panel).getByRole("button", { name: "Cancelar pedido" })).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Faturar pedido" }));
+    await waitFor(() => expect(props.onOpenDocument).toHaveBeenCalledWith(expect.stringMatching(/^doc-venda-/u)));
+  });
+
+  it("venda: duplicar vira orçamento novo e abre a cópia", async () => {
+    const user = userEvent.setup();
+    const { props } = renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    expect(within(panel).queryByRole("button", { name: "Editar" })).not.toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Duplicar" }));
+    await waitFor(() => expect(props.onOpenDocument).toHaveBeenCalledWith(expect.stringMatching(/^doc-copia-/u)));
+    expect(callsTo(server, "POST", /\/duplicate$/u)[0]?.body).toMatchObject({ idempotencyKey: expect.any(String) });
+  });
+
+  it("desconto acima da alçada na conversão: mensagem 'Peça aprovação'", async () => {
+    accessState.options = { denyActions: [["sales", "approve"]] };
+    server.overrides.set("POST /api/sales/documents/doc-orc-1/convert", () => {
+      throw apiError(403, "SALES_DISCOUNT_APPROVAL_REQUIRED", "O desconto passa do limite do seu perfil.", { maxDiscountBp: 1000 });
+    });
+    const user = userEvent.setup();
+    renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await user.click(within(panel).getByRole("button", { name: "Converter em venda" }));
+    const alert = await within(panel).findByRole("alert");
+    expect(alert).toHaveTextContent("O desconto passa do limite do seu perfil.");
+    expect(alert).toHaveTextContent("Peça aprovação a quem aprova descontos (até 10 % você pode dar sozinho).");
+  });
+
+  it("desconto já aprovado aparece no detalhe", async () => {
+    renderDetail("orc-desconto");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 15" });
+    expect(within(panel).getByText("Desconto aprovado por quem aprova vendas.")).toBeInTheDocument();
+  });
+
+  it("sem sales.edit: nada de editar, converter nem cancelar", async () => {
+    accessState.options = { denyActions: [["sales", "edit"], ["sales", "create"]] };
+    renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    expect(within(panel).queryByRole("button", { name: "Converter em venda" })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Editar" })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Duplicar" })).not.toBeInTheDocument();
+  });
+
+  it("documento inexistente ou de outro vendedor (404): estado claro, sem botões", async () => {
+    renderDetail("nao-existe");
+    const panel = await screen.findByRole("dialog", { name: "Documento" });
+    expect(await within(panel).findByText("Documento não encontrado.")).toBeInTheDocument();
+  });
+
+  it("'Editar' chama onEdit com o id", async () => {
+    const user = userEvent.setup();
+    const { props } = renderDetail("doc-orc-1");
+    const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await user.click(within(panel).getByRole("button", { name: "Editar" }));
+    expect(props.onEdit).toHaveBeenCalledWith("doc-orc-1");
+  });
+});

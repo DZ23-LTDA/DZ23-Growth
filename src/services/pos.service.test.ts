@@ -75,3 +75,30 @@ describe("posService offline lifecycle", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 });
+
+/** F2-FIX5 itens 2 e 3: a chave de idempotência vem de quem conhece a operação. */
+describe("posService idempotência por operação", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    usePosStore.setState({ register, sales: [], movements: [], offlineMode: false });
+  });
+
+  it("finalizeSale reusa a chave recebida em vez de gerar uma nova a cada clique", async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { id: "sale-1" } });
+
+    await posService.finalizeSale(payload, { idempotencyKey: "sale_chave-estavel" });
+    await posService.finalizeSale(payload, { idempotencyKey: "sale_chave-estavel" });
+
+    expect(api.post).toHaveBeenNthCalledWith(1, "/api/pos/sales/finalize", payload, { idempotencyKey: "sale_chave-estavel" });
+    expect(api.post).toHaveBeenNthCalledWith(2, "/api/pos/sales/finalize", payload, { idempotencyKey: "sale_chave-estavel" });
+  });
+
+  it("sangria leva Idempotency-Key estável e não é reenviada sozinha pelo cliente HTTP", async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { id: "mov-1" } });
+    const input = { type: "sangria" as const, amount: 50, operator: "Caixa 1" };
+
+    await posService.registerCashMovement(input, { idempotencyKey: "cash_chave-1" });
+
+    expect(api.post).toHaveBeenCalledWith("/api/pos/cash-movements", input, { idempotencyKey: "cash_chave-1", retry: false });
+  });
+});

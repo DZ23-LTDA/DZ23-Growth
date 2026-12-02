@@ -17,6 +17,9 @@ type FactsRow = {
   has_contact: boolean;
   has_product: boolean;
   has_service: boolean;
+  has_quote: boolean;
+  has_sale: boolean;
+  disabled_modules: unknown;
   has_pos_sale: boolean;
   has_calendar_event: boolean;
   has_purchase: boolean;
@@ -27,8 +30,11 @@ type FactsRow = {
  * Leitura e gravação das missões (F1-F2), tudo dentro de `withTenantScope` (RLS por empresa; em
  * `pos_sales`, também pelas unidades de negócio do usuário).
  *
- * Registro de demonstração (`data.__demo` = true, gravado pela F3) nunca conta; apagado também não.
- * Cada fato é um EXISTS sobre índice (tenant, company, resource): não lê os registros.
+ * F2-I1: cliente (pessoa com papel de cliente), produto, serviço, orçamento e venda contam no domínio
+ * novo (`parties`, `catalog_items`, `sales_documents`); compromisso e compra seguem nos registros.
+ * Demonstração (`is_demo` no domínio novo, `data.__demo` nos registros) nunca conta; apagado também não.
+ * Cada fato é um EXISTS sobre índice (tenant, company, ...): não lê os registros. Os módulos
+ * desligados (`module_state` com `enabled: false`) tiram a missão do total no serviço.
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -50,7 +56,7 @@ export class PostgresMissionsRepository implements MissionsRepository {
           SELECT resource, data
           FROM public.workspace_records
           WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND deleted_at IS NULL
-            AND resource IN ('contacts', 'products', 'calendar', 'purchases')
+            AND resource IN ('calendar', 'purchases')
             AND COALESCE(data ->> '__demo', '') <> 'true'
         )
         SELECT
@@ -62,11 +68,25 @@ export class PostgresMissionsRepository implements MissionsRepository {
            OR EXISTS (SELECT 1 FROM public.auth_team_invitations i
              WHERE i.tenant_id = ${tenantId} AND i.company_id = ${companyId} AND i.status = 'pending'
                AND i.expires_at > now() AND i.consumed_at IS NULL AND i.revoked_at IS NULL)) AS pending_invite,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'contacts') AS has_contact,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'products'
-            AND COALESCE(r.data ->> 'catalogType', '') <> 'service') AS has_product,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'products'
-            AND r.data ->> 'catalogType' = 'service') AS has_service,
+          EXISTS (SELECT 1 FROM public.parties p
+            WHERE p.tenant_id = ${tenantId} AND p.company_id = ${companyId} AND p.deleted_at IS NULL
+              AND NOT p.is_demo AND 'customer' = ANY(p.roles)) AS has_contact,
+          EXISTS (SELECT 1 FROM public.catalog_items i
+            WHERE i.tenant_id = ${tenantId} AND i.company_id = ${companyId} AND i.deleted_at IS NULL
+              AND NOT i.is_demo AND i.type <> 'servico') AS has_product,
+          EXISTS (SELECT 1 FROM public.catalog_items i
+            WHERE i.tenant_id = ${tenantId} AND i.company_id = ${companyId} AND i.deleted_at IS NULL
+              AND NOT i.is_demo AND i.type = 'servico') AS has_service,
+          EXISTS (SELECT 1 FROM public.sales_documents d
+            WHERE d.tenant_id = ${tenantId} AND d.company_id = ${companyId} AND d.deleted_at IS NULL
+              AND NOT d.is_demo AND d.kind = 'orcamento') AS has_quote,
+          EXISTS (SELECT 1 FROM public.sales_documents d
+            WHERE d.tenant_id = ${tenantId} AND d.company_id = ${companyId} AND d.deleted_at IS NULL
+              AND NOT d.is_demo AND d.kind = 'venda' AND d.status = 'confirmada') AS has_sale,
+          (SELECT COALESCE(jsonb_agg(DISTINCT m.data ->> 'moduleId'), '[]'::jsonb) FROM public.workspace_records m
+            WHERE m.tenant_id = ${tenantId} AND m.company_id = ${companyId} AND m.deleted_at IS NULL
+              AND m.resource = 'modules' AND m.data ->> 'recordType' = 'module_state'
+              AND m.data -> 'enabled' = 'false'::jsonb AND m.data ->> 'moduleId' IS NOT NULL) AS disabled_modules,
           EXISTS (SELECT 1 FROM public.pos_sales p
             WHERE p.tenant_id = ${tenantId} AND p.company_id = ${companyId}
               AND p.status = 'concluida' AND p.deleted_at IS NULL) AS has_pos_sale,
@@ -90,12 +110,15 @@ export class PostgresMissionsRepository implements MissionsRepository {
     return {
       branch,
       dismissed: Array.isArray(row.dismissed) ? row.dismissed.filter((item): item is string => typeof item === 'string') : [],
+      disabledModules: Array.isArray(row.disabled_modules) ? row.disabled_modules.filter((item): item is string => typeof item === 'string') : [],
       facts: {
         companyComplete: branch !== undefined && filled(row.legal_name) && filled(row.city),
         hasTeam: Number(row.active_members ?? 0) > 1 || row.pending_invite === true,
         hasContact: row.has_contact === true,
         hasProduct: row.has_product === true,
         hasService: row.has_service === true,
+        hasQuote: row.has_quote === true,
+        hasSale: row.has_sale === true,
         hasPosSale: row.has_pos_sale === true,
         hasCalendarEvent: row.has_calendar_event === true,
         hasPurchase: row.has_purchase === true,

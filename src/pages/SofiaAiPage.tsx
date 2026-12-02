@@ -20,13 +20,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useProducts } from "@/services/hooks/useProducts";
 import { useCalendar, useCreateTask, useFinance, useTasks } from "@/services/hooks";
+import { useOpportunityOptions } from "@/features/crm/lookups";
+import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
 import type { Appointment } from "@/stores/calendarStore";
 import type { Invoice } from "@/stores/financeStore";
-import { useInventoryMeta } from "@/services/hooks/useInventory";
-import type { Product, Task } from "@/types/sofia";
+import type { Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAccess } from "@/features/access/useAccess";
 import { PageHeader } from "@/components/ds/PageHeader";
@@ -49,7 +48,7 @@ const useIgnored = create<{ ids: string[]; add: (id: string) => void }>()(
 );
 
 const KIND_META: Record<SuggestionKind, { label: string; tone: string }> = {
-  "lead-without-task": { label: "Lead sem tarefa", tone: "bg-blue-100 text-blue-700" },
+  "lead-without-task": { label: "Oportunidade sem tarefa", tone: "bg-blue-100 text-blue-700" },
   "low-stock": { label: "Estoque baixo", tone: "bg-amber-100 text-amber-700" },
   "overdue-invoice": { label: "Fatura vencida", tone: "bg-rose-100 text-rose-700" },
   "unconfirmed-appointment": { label: "Agendamento pendente", tone: "bg-violet-100 text-violet-700" },
@@ -68,23 +67,21 @@ export function SofiaAiPage() {
   });
   // F1-FIX9: só pede a fonte que o perfil vê; o servidor daria 403 e a tela inteira cairia.
   const { can } = useAccess();
-  const canCustomers = can("customers");
-  const canProducts = can("products");
+  // F2-I4: o "lead" é a oportunidade aberta do funil novo (`/api/crm`). Pessoas não têm mais status
+  // "Lead" e o catálogo não tem saldo de estoque (o estoque baixo volta com o estoque novo, F5).
+  const canSales = can("sales");
   const canTasks = can("tasks");
   const canFinance = can("finance_receivables") || can("finance_payables");
   const canCalendar = can("calendar");
   // F1-FIX12 item C: "Criar tarefa" só para quem pode criar tarefa (o servidor negaria com 403).
   const canCreateTask = can("tasks", "create");
-  const contactsQuery = useContacts({ enabled: canCustomers });
-  const productsQuery = useProducts({ enabled: canProducts });
+  const opportunitiesQuery = useOpportunityOptions({ enabled: canSales });
   const tasksQuery = useTasks({ enabled: canTasks });
   const financeQuery = useFinance({ enabled: canFinance });
-  const { data: contacts = [] } = contactsQuery;
-  const { data: productsData = [] } = productsQuery;
+  const { data: opportunities = [] } = opportunitiesQuery;
   const { data: tasksData = [] } = tasksQuery;
   const { data: invoicesData = [] } = financeQuery;
   const createTask = useCreateTask();
-  const products = productsData as Product[];
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
   const calendarQuery = useCalendar({ enabled: canCalendar });
@@ -94,14 +91,12 @@ export function SofiaAiPage() {
   // F1-FIX12: cada fonte entra com o MESMO `enabled` do hook; desligada não segura a tela.
   const sofiaQuery = combineQueries([
     { query: brainQuery, enabled: true },
-    { query: contactsQuery, enabled: canCustomers },
-    { query: productsQuery, enabled: canProducts },
+    { query: opportunitiesQuery, enabled: canSales },
     { query: tasksQuery, enabled: canTasks },
     { query: financeQuery, enabled: canFinance },
     { query: calendarQuery, enabled: canCalendar },
   ]);
   const appointments = appointmentsData as Appointment[];
-  const { data: meta = {} } = useInventoryMeta({ enabled: can("inventory") });
   const ignored = useIgnored((s) => s.ids);
   const ignore = useIgnored((s) => s.add);
 
@@ -109,26 +104,15 @@ export function SofiaAiPage() {
 
   const suggestions = useMemo<Suggestion[]>(() => {
     const out: Suggestion[] = [];
-    contacts.forEach((c) => {
-      if (c.status === "Lead" && !tasks.some((t) => t.clientId === c.id)) {
+    opportunities.forEach((o) => {
+      const followed = tasks.some((t) => t.dealId === o.id || (o.partyId !== undefined && t.clientId === o.partyId));
+      if (o.status === "aberta" && !followed) {
         out.push({
-          id: `lead-${c.id}`,
+          id: `lead-${o.id}`,
           kind: "lead-without-task",
-          title: c.name,
-          description: "Lead sem nenhuma tarefa de follow-up.",
-          refId: c.id,
-        });
-      }
-    });
-    products.forEach((p) => {
-      const min = meta[p.id]?.minStock ?? 0;
-      if (min > 0 && p.stock <= min) {
-        out.push({
-          id: `stock-${p.id}`,
-          kind: "low-stock",
-          title: p.name,
-          description: `Estoque atual ${p.stock} (mín. ${min}).`,
-          refId: p.id,
+          title: o.contactName || o.title,
+          description: `Oportunidade aberta (${o.stageName}) sem tarefa de acompanhamento.`,
+          refId: o.id,
         });
       }
     });
@@ -155,7 +139,7 @@ export function SofiaAiPage() {
       }
     });
     return out.filter((s) => !ignored.includes(s.id));
-  }, [contacts, products, tasks, invoices, appointments, meta, ignored]);
+  }, [opportunities, tasks, invoices, appointments, ignored]);
 
   const filtered = tab === "all" ? suggestions : suggestions.filter((s) => s.kind === tab);
 
@@ -171,14 +155,16 @@ export function SofiaAiPage() {
         owner: "Eu",
         priority: "Alta",
         status: "Pendente",
-        clientId: s.kind === "lead-without-task" ? s.refId : undefined,
+        ...(s.kind === "lead-without-task"
+          ? { dealId: s.refId, clientId: opportunities.find((o) => o.id === s.refId)?.partyId }
+          : {}),
       },
       {
         onSuccess: () => {
           toast.success("Tarefa criada");
           ignore(s.id);
         },
-        onError: () => toast.error("Nao foi possivel criar a tarefa"),
+        onError: () => toast.error("Não foi possível criar a tarefa"),
       },
     );
   };
@@ -190,7 +176,7 @@ export function SofiaAiPage() {
   };
 
   const handleDetail = (s: Suggestion) => {
-    if (s.kind === "lead-without-task") navigate("/dashboard/contatos");
+    if (s.kind === "lead-without-task") navigate(`/dashboard/funil?${new URLSearchParams({ [RECORD_PARAM]: s.refId }).toString()}`);
     else if (s.kind === "low-stock") navigate("/inventory");
     else if (s.kind === "overdue-invoice") navigate("/finance");
     else if (s.kind === "unconfirmed-appointment") navigate("/dashboard/agenda");

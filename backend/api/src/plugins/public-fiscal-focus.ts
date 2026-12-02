@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { normalizeCnpj } from '../../../shared/src/cnpj.js';
 import { requireAccess } from '../access-control/require-access.js';
+import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
 import {
@@ -184,10 +185,19 @@ export async function registerPublicFiscalFocusRoutes(
     logger: app.log,
   });
   const focusClient = new FocusNfeClient();
-  const productImport = new FiscalProductImportService(
-    new DrizzleFiscalProductImportRepository(app.database),
-    focusClient,
-  );
+  // F2-I2: a importação grava no catálogo novo com a trilha (`catalog.item.*`) na mesma transação,
+  // como quem pediu; sem trilha registrada, nada é gravado (falha fechada).
+  const productImportFor = (request: FastifyRequest) => {
+    const sink = auditSinkOf(app);
+    const hook = auditHook(request, sink);
+    return new FiscalProductImportService(
+      new DrizzleFiscalProductImportRepository(app.database, async (events, tx) => {
+        if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+        await hook(events, tx);
+      }),
+      focusClient,
+    );
+  };
   const mutationConfig = {
     rateLimit: {
       max: Math.min(config.get('RATE_LIMIT_MAX'), 20),
@@ -280,7 +290,7 @@ export async function registerPublicFiscalFocusRoutes(
         409,
       );
     }
-    return successResponse(await productImport.importByAccessKey(
+    return successResponse(await productImportFor(request).importByAccessKey(
       { ...scope, requestId: request.id },
       credential,
       { accessKey: body.accessKey, cnpj, ...(businessUnitId ? { businessUnitId } : {}) },

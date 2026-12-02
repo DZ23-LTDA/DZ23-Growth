@@ -1,4 +1,4 @@
-import { documentedErrorResponses } from './openapi-access-responses.js';
+import { documentedErrorResponses, hasAccessErrorContract } from './openapi-access-responses.js';
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
@@ -61,12 +61,15 @@ export function enrichOpenApiRouteSchema(
 /**
  * F1-FIX14: a resposta já escrita na rota vale, MENOS quando é genérica (sem descrição), como o
  * `403: { type: 'object' }` das automações: aí vale a declarada (403 ACCESS_ACTION_DENIED).
+ * F2-H5: no 403 do perfil, a da rota só vale se cumprir o contrato do erro de acesso (`code` e
+ * `message` obrigatórios e `enum` com `ACCESS_ACTION_DENIED`); senão vale a do inventário.
  */
 function mergeDeclaredResponses(declared: Record<number, unknown>, existing: Record<string, unknown>): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...declared, ...existing };
   for (const [status, response] of Object.entries(declared)) {
     const current = existing[status];
-    if (!isRecord(current) || !nonEmptyString(current.description)) merged[status] = response;
+    const keep = status === '403' ? hasAccessErrorContract(current) : isRecord(current) && nonEmptyString(current.description) !== undefined;
+    if (!keep) merged[status] = response;
   }
   return merged;
 }

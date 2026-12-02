@@ -15,12 +15,15 @@ import {
   PRESET_PROFILES,
   TENANT_ROLE_PRESETS,
 } from '../api/src/access-control/presets.js';
-import { ACCESS_ACTIONS, ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
+import { ACCESS_ACTIONS, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
+import { F1_ACCESS_RESOURCES, presetGrantCountsWithin, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: migração dos perfis de acesso por empresa. Teste estático (o efeito no banco real fica
  * na evidência evidencias/F01/C1, banco descartável dz23_f1_c1). As listas de recursos, ações,
  * perfis prontos e papéis vêm do código (presets.ts e backend/shared), nunca copiadas aqui.
+ * F2-A2: a F2 acrescentou recursos no fim de ACCESS_RESOURCES (migração 20261202000100); esta
+ * migração gravou só a parte da F1, então compara com a matriz restrita aos recursos da F1.
  */
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const name = '20261201110000_access_profiles.sql';
@@ -108,10 +111,10 @@ describe(`migração ${name} (F1-C1)`, () => {
     }
   });
 
-  it('o check de recurso é igual a ACCESS_RESOURCES e o de ações a ACCESS_ACTIONS', () => {
+  it('o check de recurso é igual aos recursos da F1 e o de ações a ACCESS_ACTIONS', () => {
     const resourceCheck = sql.match(/CONSTRAINT access_profile_grants_resource_check CHECK \(resource IN \(([^)]*)\)\)/u);
     expect(resourceCheck).not.toBeNull();
-    expect(quotedList(resourceCheck![1]!)).toEqual([...ACCESS_RESOURCES]);
+    expect(quotedList(resourceCheck![1]!)).toEqual([...F1_ACCESS_RESOURCES]);
 
     const actionsCheck = sql.match(/CONSTRAINT access_profile_grants_actions_check CHECK \(([^\n]*)\)/u);
     expect(actionsCheck).not.toBeNull();
@@ -164,13 +167,11 @@ describe(`migração ${name} (F1-C1)`, () => {
     expect(companies).toContain('FROM public.company_memberships AS membership');
   });
 
-  it('as concessões gravadas são exatamente as de presets.ts', () => {
+  it('as concessões gravadas são exatamente as de presets.ts nos recursos da F1', () => {
     const values = block('INSERT INTO public.access_profile_grants', ') AS preset_grant(preset_key, resource, actions, own_only)');
     const rows = [...values.matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1], resource: match[2], actions: quotedList(match[3]!), ownOnly: match[4] === 'true' }));
-    const expected = PRESET_PROFILE_KEYS.flatMap((key) => PRESET_PROFILES[key].grants
-      .map((grant) => ({ key, resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })));
-    expect(rows).toEqual(expected);
+    expect(rows).toEqual(presetGrantRowsWithin(F1_ACCESS_RESOURCES));
     expect(rows).toHaveLength(90);
   });
 
@@ -200,7 +201,7 @@ describe(`migração ${name} (F1-C1)`, () => {
     }
     const counts = block('DO $f1c1_check$', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].grants.length]));
+    expect(rows).toEqual(presetGrantCountsWithin(F1_ACCESS_RESOURCES));
   });
 
   it('tem down/ que desfaz na ordem inversa, como migrador, e libera a reaplicação', () => {

@@ -188,7 +188,8 @@ async function buildRecordsFixture() {
     } as unknown as FastifyRequest['membershipContext'];
   });
   await registerErrorHandlerPlugin(app);
-  for (const resource of ['contacts', 'tasks'] as const) {
+  // F2-I3: contacts saiu de workspace_records (410); o mesmo cadastro genérico com tarefas, mesmas asserções.
+  for (const resource of ['tasks'] as const) {
     app.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, app, resource));
     app.patch(`/api/${resource}/:id`, async (request) => handleUpdateWorkspaceRecord(request, app, resource));
     app.delete(`/api/${resource}/:id`, async (request) => handleDeleteWorkspaceRecord(request, app, resource));
@@ -207,7 +208,7 @@ async function send(app: FastifyInstance, method: 'POST' | 'PATCH' | 'DELETE', u
 describe('F1-D3: cadastros (record.create|update|delete) auditados na transação da mudança', () => {
   it('criar grava um record.create com ator, recurso, registro e só os campos do cadastro', async () => {
     const { app, store } = await buildRecordsFixture();
-    const created = await send(app, 'POST', '/api/contacts', { name: 'Maria', phone: '11999990000', apiToken: 'segredo-123' });
+    const created = await send(app, 'POST', '/api/tasks', { name: 'Maria', phone: '11999990000', apiToken: 'segredo-123' });
     expect(created.status).toBe(200);
     expect(store.rows).toHaveLength(1);
     const [event] = store.rows;
@@ -216,7 +217,7 @@ describe('F1-D3: cadastros (record.create|update|delete) auditados na transaçã
       companyId: companyA,
       actorId: 'user-dono',
       action: 'record.create',
-      resource: 'contacts',
+      resource: 'tasks',
       recordId: created.body.data.id,
     });
     expect(event!.changes).toMatchObject({ name: [null, 'Maria'], phone: ['[dado pessoal]', '[dado pessoal]'], apiToken: ['[oculto]', '[oculto]'] });
@@ -229,20 +230,20 @@ describe('F1-D3: cadastros (record.create|update|delete) auditados na transaçã
 
   it('editar grava um record.update com só os campos alterados no formato [antes, depois]', async () => {
     const { app, records, store } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Maria', phone: '11999990000', city: 'Santos' });
-    const updated = await send(app, 'PATCH', `/api/contacts/${id}`, { name: 'Maria Silva', city: 'Santos' });
+    const id = records.seed('tasks', { name: 'Maria', phone: '11999990000', city: 'Santos' });
+    const updated = await send(app, 'PATCH', `/api/tasks/${id}`, { name: 'Maria Silva', city: 'Santos' });
     expect(updated.status).toBe(200);
     expect(store.rows).toHaveLength(1);
-    expect(store.rows[0]).toMatchObject({ action: 'record.update', resource: 'contacts', recordId: id, actorId: 'user-dono' });
+    expect(store.rows[0]).toMatchObject({ action: 'record.update', resource: 'tasks', recordId: id, actorId: 'user-dono' });
     expect(store.rows[0]!.changes).toEqual({ name: ['Maria', 'Maria Silva'] });
   });
 
   it('excluir grava um record.delete com o registro excluído', async () => {
     const { app, records, store } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Maria' });
-    expect((await send(app, 'DELETE', `/api/contacts/${id}`)).status).toBe(200);
+    const id = records.seed('tasks', { name: 'Maria' });
+    expect((await send(app, 'DELETE', `/api/tasks/${id}`)).status).toBe(200);
     expect(store.rows).toHaveLength(1);
-    expect(store.rows[0]).toMatchObject({ action: 'record.delete', resource: 'contacts', recordId: id, actorId: 'user-dono' });
+    expect(store.rows[0]).toMatchObject({ action: 'record.delete', resource: 'tasks', recordId: id, actorId: 'user-dono' });
     expect(store.rows[0]!.changes).toMatchObject({ name: ['Maria', null] });
   });
 
@@ -259,14 +260,14 @@ describe('F1-D3: cadastros (record.create|update|delete) auditados na transaçã
 
   it('se a auditoria falhar, criar, editar e excluir falham e nada muda', async () => {
     const { app, records, store } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Maria' });
+    const id = records.seed('tasks', { name: 'Maria' });
     store.fail = true;
 
-    expect((await send(app, 'POST', '/api/contacts', { name: 'Novo' })).status).toBeGreaterThanOrEqual(500);
+    expect((await send(app, 'POST', '/api/tasks', { name: 'Novo' })).status).toBeGreaterThanOrEqual(500);
     expect(records.rows).toHaveLength(1);
-    expect((await send(app, 'PATCH', `/api/contacts/${id}`, { name: 'Outro nome' })).status).toBeGreaterThanOrEqual(500);
+    expect((await send(app, 'PATCH', `/api/tasks/${id}`, { name: 'Outro nome' })).status).toBeGreaterThanOrEqual(500);
     expect(records.rows[0]!.name).toBe('Maria');
-    expect((await send(app, 'DELETE', `/api/contacts/${id}`)).status).toBeGreaterThanOrEqual(500);
+    expect((await send(app, 'DELETE', `/api/tasks/${id}`)).status).toBeGreaterThanOrEqual(500);
     expect(records.rows).toHaveLength(1);
     expect(store.rows).toHaveLength(0);
   });
@@ -277,10 +278,10 @@ describe('F1-FIX5: a trilha registra QUE mudou e QUEM mudou, sem copiar dado pes
 
   it('criar e editar um cliente com e-mail, CPF e telefone: nenhum desses valores aparece na trilha', async () => {
     const { app, store } = await buildRecordsFixture();
-    const created = await send(app, 'POST', '/api/contacts', { name: 'Maria', ...personal, status: 'ativo' });
+    const created = await send(app, 'POST', '/api/tasks', { name: 'Maria', ...personal, status: 'ativo' });
     expect(created.status).toBe(200);
     const id = created.body.data.id as string;
-    const updated = await send(app, 'PATCH', `/api/contacts/${id}`, {
+    const updated = await send(app, 'PATCH', `/api/tasks/${id}`, {
       email: 'maria.nova@exemplo.test', cpf: '987.654.321-00', phone: '11 97777-6666', status: 'inativo',
     });
     expect(updated.status).toBe(200);
@@ -304,10 +305,10 @@ describe('F1-FIX5: a trilha registra QUE mudou e QUEM mudou, sem copiar dado pes
 
   it('na exclusão, só o nome e o id ficam (nunca o cadastro inteiro)', async () => {
     const { app, records, store } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Maria', ...personal, notes: 'paga sempre atrasado', amount: 10 });
-    expect((await send(app, 'DELETE', `/api/contacts/${id}`)).status).toBe(200);
+    const id = records.seed('tasks', { name: 'Maria', ...personal, notes: 'paga sempre atrasado', amount: 10 });
+    expect((await send(app, 'DELETE', `/api/tasks/${id}`)).status).toBe(200);
     expect(store.rows).toHaveLength(1);
-    expect(store.rows[0]).toMatchObject({ action: 'record.delete', recordId: id, summary: 'Excluiu um cliente: Maria' });
+    expect(store.rows[0]).toMatchObject({ action: 'record.delete', recordId: id, summary: 'Excluiu uma tarefa: Maria' });
     expect(store.rows[0]!.changes).toEqual({ id: [id, null], name: ['Maria', null] });
   });
 
@@ -322,7 +323,7 @@ describe('F1-FIX5: a trilha registra QUE mudou e QUEM mudou, sem copiar dado pes
 describe('F1-D3 (pedido do coordenador, F1-F3): marcas de demonstração só pelo servidor', () => {
   it('POST com __demo e __demoBatchId grava o registro SEM as marcas', async () => {
     const { app, records } = await buildRecordsFixture();
-    const created = await send(app, 'POST', '/api/contacts', { name: 'Cliente real', __demo: true, __demoBatchId: 'lote-falso' });
+    const created = await send(app, 'POST', '/api/tasks', { name: 'Cliente real', __demo: true, __demoBatchId: 'lote-falso' });
     expect(created.status).toBe(200);
     const row = records.rows.find((item) => item.id === created.body.data.id)!;
     expect(row).not.toHaveProperty('__demo');
@@ -332,8 +333,8 @@ describe('F1-D3 (pedido do coordenador, F1-F3): marcas de demonstração só pel
 
   it('registro real nunca vira demonstração pela edição', async () => {
     const { app, records } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Maria' });
-    expect((await send(app, 'PATCH', `/api/contacts/${id}`, { name: 'Maria S.', __demo: true, __demoBatchId: 'lote-falso' })).status).toBe(200);
+    const id = records.seed('tasks', { name: 'Maria' });
+    expect((await send(app, 'PATCH', `/api/tasks/${id}`, { name: 'Maria S.', __demo: true, __demoBatchId: 'lote-falso' })).status).toBe(200);
     const row = records.rows.find((item) => item.id === id)!;
     expect(row.name).toBe('Maria S.');
     expect(row).not.toHaveProperty('__demo');
@@ -342,8 +343,8 @@ describe('F1-D3 (pedido do coordenador, F1-F3): marcas de demonstração só pel
 
   it('edição de registro de demonstração mantém as marcas do servidor (valor do cliente ignorado)', async () => {
     const { app, records } = await buildRecordsFixture();
-    const id = records.seed('contacts', { name: 'Cliente demo', __demo: true, __demoBatchId: 'lote-1' });
-    expect((await send(app, 'PATCH', `/api/contacts/${id}`, { name: 'Cliente demo editado', __demo: false, __demoBatchId: 'outro' })).status).toBe(200);
+    const id = records.seed('tasks', { name: 'Cliente demo', __demo: true, __demoBatchId: 'lote-1' });
+    expect((await send(app, 'PATCH', `/api/tasks/${id}`, { name: 'Cliente demo editado', __demo: false, __demoBatchId: 'outro' })).status).toBe(200);
     const row = records.rows.find((item) => item.id === id)!;
     expect(row).toMatchObject({ name: 'Cliente demo editado', __demo: true, __demoBatchId: 'lote-1' });
   });

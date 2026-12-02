@@ -43,6 +43,7 @@
     "e2e:responsive": "playwright test -c playwright.responsive.config.ts",
     "e2e:menu-links": "playwright test -c playwright.menu-links.config.ts",
     "e2e:first-use": "playwright test -c playwright.first-use.config.ts",
+    "e2e:f2": "playwright test -c playwright.f2.config.ts",
     "test:rotas-principais": "node --test scripts/lib/rotas-principais.test.mjs",
     "test:barreira-rede": "node --test scripts/lib/barreira-rede.test.mjs scripts/lib/alvo-e2e.test.mjs scripts/lib/logger-fora-do-vite.test.mjs",
     "test:product-scope-config": "node --test scripts/product-scope.config.test.mjs",

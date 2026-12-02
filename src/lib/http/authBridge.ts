@@ -22,7 +22,13 @@ type UnauthorizedHandler = () => void;
 let tokenGetter: TokenGetter = () => null;
 let tenantGetter: TenantGetter = () => null;
 let refreshFn: RefreshFn | null = null;
-let refreshInFlight: Promise<string | null> | null = null;
+/** F2-FIX14: resultado da renovação — o token novo, ou o erro (ex.: 429 não é sessão vencida). */
+export interface RefreshOutcome {
+  token: string | null;
+  error?: unknown;
+}
+
+let refreshInFlight: Promise<RefreshOutcome> | null = null;
 let refreshGeneration = 0;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 
@@ -65,13 +71,18 @@ export function getTenantId(): string | null {
 }
 
 export async function tryRefreshAccessToken(): Promise<string | null> {
-  if (!refreshFn) return null;
+  return (await tryRefreshAccessTokenOutcome()).token;
+}
+
+/** Como `tryRefreshAccessToken`, mas devolve também o erro da renovação (uma renovação por vez). */
+export async function tryRefreshAccessTokenOutcome(): Promise<RefreshOutcome> {
+  if (!refreshFn) return { token: null };
   if (refreshInFlight) return refreshInFlight;
 
   const generation = refreshGeneration;
   const handler = refreshFn;
-  const request = handler()
-    .catch(() => null)
+  const request: Promise<RefreshOutcome> = handler()
+    .then((token): RefreshOutcome => ({ token }), (error: unknown): RefreshOutcome => ({ token: null, error }))
     .finally(() => {
       if (generation === refreshGeneration && refreshInFlight === request) {
         refreshInFlight = null;

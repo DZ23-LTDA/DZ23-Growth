@@ -9,6 +9,7 @@ import { registerSearchRoutes } from '../api/src/plugins/search.js';
 import {
   SEARCH_TYPES,
   SearchQueryError,
+  availableSearchTypes,
   compactSearchTerm,
   escapeLikePattern,
   parseSearchQuery,
@@ -104,7 +105,9 @@ function service(rows: SearchCandidate[] = ROWS, access: SearchAccessPort = port
   'u-leitura': accessFor('somente_leitura'),
 })) {
   const repository = new MemorySearchRepository(rows);
-  return { repository, search: new SearchService({ repository, access }) };
+  // F2-J1: este arquivo prova o acesso da F1-G1 com os tipos da F1; fornecedor e oportunidade (F2)
+  // têm o seu próprio arquivo (search-f2-sources.test.ts), com a fase explícita.
+  return { repository, search: new SearchService({ repository, access, phase: 'F1' }) };
 }
 
 function input(actorId: string, query = 'jo', extra: { types?: SearchType[]; businessUnitIds?: string[] } = {}) {
@@ -152,6 +155,8 @@ describe('consulta e tipos (F1-G1)', () => {
   it('tipos: lista fechada, vírgula, sem repetição; vazio quer dizer todos; desconhecido é 400', () => {
     expect(SEARCH_TYPES).toEqual([
       'customer', 'product', 'sale', 'finance', 'purchase', 'contract', 'document', 'task', 'fiscal_document', 'conversation',
+      // F2-I1: fornecedor e oportunidade (consultados só a partir da F2; ver search-f2-sources.test.ts).
+      'supplier', 'opportunity',
     ]);
     expect(parseSearchTypes(undefined)).toEqual([...SEARCH_TYPES]);
     expect(parseSearchTypes('')).toEqual([...SEARCH_TYPES]);
@@ -200,7 +205,8 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
   it('dono recebe todos os tipos, no formato { type, id, title, subtitle, href }', async () => {
     const { search } = service();
     const response = await search.search(input('u-dono'));
-    expect(new Set(response.results.map((result) => result.type))).toEqual(new Set(SEARCH_TYPES));
+    // F2-I1: "todos" = os tipos que já valem na fase atual (fornecedor e oportunidade só na F2).
+    expect(new Set(response.results.map((result) => result.type))).toEqual(new Set(availableSearchTypes('F1')));
     expect(response.results.find((result) => result.id === 'c1')).toEqual({
       type: 'customer', id: 'c1', title: 'João da Silva', subtitle: 'joao@exemplo.com', href: '/dashboard/contatos?registro=c1',
     });
@@ -213,10 +219,11 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const hrefs = Object.fromEntries((await search.search(input('u-dono'))).results.map((result) => [result.id, result.href]));
     expect(hrefs).toMatchObject({
       p1: '/dashboard/produtos?registro=p1',
-      'deal-proprio': '/dashboard/vendas?registro=deal-proprio',
+      // F2-I1: venda abre o documento na página Vendas; contrato abre dentro de Vendas.
+      'deal-proprio': '/dashboard/vendas?documento=deal-proprio',
       'f-ba1': '/dashboard/financeiro?registro=f-ba1',
       pc1: '/dashboard/compras?registro=pc1',
-      ct1: '/dashboard/contratos?registro=ct1',
+      ct1: '/dashboard/vendas?contrato=ct1',
       d1: '/dashboard/documentos?registro=d1',
       t1: '/dashboard/tarefas?registro=t1',
       nf1: '/dashboard/fiscal?registro=nf1',
@@ -268,7 +275,7 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const contador = new Set((await search.search(input('u-contador'))).results.map((result) => result.type));
     expect(contador).toEqual(new Set(['customer', 'finance', 'purchase', 'fiscal_document']));
     const leitura = new Set((await search.search(input('u-leitura'))).results.map((result) => result.type));
-    expect(leitura).toEqual(new Set(SEARCH_TYPES));
+    expect(leitura).toEqual(new Set(availableSearchTypes('F1')));
   });
 
   it('o serviço confere cada registro mesmo que o banco devolva algo fora do filtro (defesa em profundidade)', async () => {

@@ -3,6 +3,7 @@ import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
 import { PosError } from '../../pos/index.js';
+import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../../pos/pos-sales-sync.js';
 import {
   cancelSaleBodySchema,
   cashMovementBodySchema,
@@ -12,11 +13,12 @@ import {
   posCompanyQuerySchema,
   posIdParamsSchema,
 } from './pos.schemas.js';
-import { createCommissionForSale } from './pos-advanced.handlers.js';
+import { cancelSaleInSalesDomain, createCommissionForSale } from './pos-advanced.handlers.js';
 import { requirePosModule } from './pos-module.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
+import type { PosSalesSyncDeps } from '../../pos/pos-sales-sync.js';
 import type {
   PosCashMovement,
   PosCashRegister,
@@ -71,12 +73,15 @@ export async function handleCloseRegister(
   const { id } = posIdParamsSchema.parse(request.params);
   const body = closeRegisterBodySchema.parse(request.body);
 
-  return successResponse(await app.pos.closeRegister(scope, {
+  const register = await app.pos.closeRegister(scope, {
     registerId: id,
     informedAmount: body.informedAmount,
     ...(body.notes ? { notes: body.notes } : {}),
     actorId: actor.id,
-  }), request.id);
+  });
+  // F2-FIX13: o fechamento do caixa refaz o que ficou pendente para Vendas (espelho/comissão).
+  await reprocessPendingSalesSync(salesSyncDeps(request, app, scope, actor.id), scope, actor.id);
+  return successResponse(register, request.id);
 }
 
 export async function handleReopenRegister(
@@ -100,8 +105,10 @@ export async function handleListSales(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosSale[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  // F2-F1 (dívida da F1): sem `pos.view` → 403 ACCESS_ACTION_DENIED (era lista vazia), antes do módulo e do banco.
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
-  // F1-FIX3 item 7 (risco 2): sem ver o PDV inteiro, nenhuma venda (falha fechada).
+  // F1-FIX3 item 7 (risco 2): vê só as suas (venda do PDV não tem dono) → nenhuma venda (falha fechada).
   if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listSales(scope), request.id);
 }
@@ -138,10 +145,12 @@ export async function handleFinalizeSale(
     }
   }
 
-  try {
-    await createCommissionForSale(request, app, scope, sale, actor.id, `sale:${sale.id}`);
-  } catch (error) {
-    app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'automatic POS commission failed after sale commit');
+  // F2-F1: a venda vai para o domínio de vendas e a comissão sai da C6, depois do commit do caixa.
+  // F2-FIX13: a pendência nasceu na transação da venda; falhou → fica pendente, com tarefa para quem
+  // opera, e é refeita (idempotente). Deu certo → aproveita para refazer as pendências anteriores.
+  const sync = salesSyncDeps(request, app, scope, actor.id);
+  if (await syncSaleToSalesDomain(sync, scope, sale, 'espelhar', actor.id)) {
+    await reprocessPendingSalesSync(sync, scope, actor.id);
   }
 
   return successResponse(sale, request.id);
@@ -158,12 +167,19 @@ export async function handleCancelSale(
   const { id } = posIdParamsSchema.parse(request.params);
   const body = cancelSaleBodySchema.parse(request.body);
 
-  return successResponse(await app.pos.cancelSale(scope, {
+  const sale = await app.pos.cancelSale(scope, {
     id,
     reason: body.reason,
     operator: body.operator,
     actorId: actor.id,
-  }), request.id);
+  });
+  // F2-F1: espelho em Vendas cancelado e comissão estornada, depois do commit do caixa.
+  // F2-FIX13: com pendência gravada na transação do cancelamento (mesma regra da venda).
+  const sync = salesSyncDeps(request, app, scope, actor.id);
+  if (await syncSaleToSalesDomain(sync, scope, sale, 'cancelar', actor.id)) {
+    await reprocessPendingSalesSync(sync, scope, actor.id);
+  }
+  return successResponse(sale, request.id);
 }
 
 export async function handleListCashMovements(
@@ -171,6 +187,7 @@ export async function handleListCashMovements(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashMovement[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
   if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listCashMovements(scope), request.id);
@@ -205,6 +222,22 @@ export async function handleGetIntegrationOutboxStatus(
   await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
   return successResponse(await app.pos.getIntegrationOutboxStatus(scope), request.id);
+}
+
+/** F2-FIX13: como levar a venda do PDV para Vendas (espelho + comissão) ou cancelar o espelho. */
+function salesSyncDeps(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  scope: ReturnType<typeof resolvePosScope>,
+  actorId: string,
+): PosSalesSyncDeps {
+  return {
+    store: app.pos,
+    run: (sale, action) => (action === 'espelhar'
+      ? createCommissionForSale(request, app, scope, sale, actorId)
+      : cancelSaleInSalesDomain(request, app, scope, sale, actorId)),
+    log: { error: (payload, message) => app.log.error({ ...payload, requestId: request.id }, message) },
+  };
 }
 
 function resolvePosScope(

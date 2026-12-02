@@ -2,6 +2,7 @@ import { decideAccess } from '../../../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../../../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../../../audit-trail/audit-writer.js';
 import { auditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
+import { searchCommercialContext } from '../../../commercial-context/commercial-context.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
@@ -13,6 +14,7 @@ import type { SofiaEnterpriseIntent } from './sofia-enterprise.types.js';
 import type { WorkspaceRecordsRepository } from '../../../workspace-records/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../workspace-records/index.js';
 import type { AiMemoryModule } from '../../memory/index.js';
+import type { CommercialContextItem, CommercialContextKind, CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
 
 const maxWorkspaceRecords = 3;
 
@@ -90,26 +92,41 @@ type SofiaActionsLogger = {
   warn(payload: Record<string, unknown>, message: string): void;
 };
 
-const resourcesByIntent: Readonly<Record<SofiaEnterpriseIntent, WorkspaceRecordResource[]>> = {
-  sales: ['products', 'deals', 'contacts'],
-  support: ['tasks', 'contacts', 'knowledge'],
-  billing: ['finance', 'contracts'],
-  scheduling: ['calendar', 'contacts'],
-  contract: ['contracts', 'documents'],
-  finance: ['finance', 'reports'],
-  document: ['documents', 'contracts'],
-  operations: ['modules', 'automations', 'whatsapp', 'agents', 'companies', 'users', 'inventory'],
-  human_handoff: ['contacts', 'tasks'],
-  unknown: ['contacts', 'products', 'knowledge'],
+/**
+ * F2-I2: fonte do contexto por intenção. Clientes, produtos, oportunidades e contratos vêm do domínio
+ * novo (`{ commercial }`: parties, catálogo, funil, contratos recorrentes), nunca de `workspace_records`;
+ * o resto (tarefas, agenda, financeiro, documentos…) continua nos registros de workspace.
+ */
+type ContextSource = { commercial: CommercialContextKind } | { workspace: WorkspaceRecordResource };
+const customers: ContextSource = { commercial: 'customers' };
+const products: ContextSource = { commercial: 'products' };
+const opportunities: ContextSource = { commercial: 'opportunities' };
+const contracts: ContextSource = { commercial: 'contracts' };
+const workspace = (resource: WorkspaceRecordResource): ContextSource => ({ workspace: resource });
+
+const resourcesByIntent: Readonly<Record<SofiaEnterpriseIntent, ContextSource[]>> = {
+  sales: [products, opportunities, customers],
+  support: [workspace('tasks'), customers, workspace('knowledge')],
+  billing: [workspace('finance'), contracts],
+  scheduling: [workspace('calendar'), customers],
+  contract: [contracts, workspace('documents')],
+  finance: [workspace('finance'), workspace('reports')],
+  document: [workspace('documents'), contracts],
+  operations: (['modules', 'automations', 'whatsapp', 'agents', 'companies', 'users', 'inventory'] as const).map(workspace),
+  human_handoff: [customers, workspace('tasks')],
+  unknown: [customers, products, workspace('knowledge')],
+};
+
+const memoryModuleByCommercialKind: Readonly<Record<CommercialContextKind, AiMemoryModule>> = {
+  customers: 'customers',
+  products: 'products',
+  opportunities: 'customers',
+  contracts: 'contracts',
 };
 
 const memoryModuleByResource: Partial<Record<WorkspaceRecordResource, AiMemoryModule>> = {
-  contacts: 'customers',
-  products: 'products',
-  deals: 'customers',
   finance: 'financial',
   calendar: 'appointments',
-  contracts: 'contracts',
   documents: 'documents',
   tasks: 'support',
   knowledge: 'support',
@@ -172,6 +189,8 @@ export class SofiaEnterpriseActionsService {
     private readonly contextAccess?: SofiaContextAccessPort,
     /** F1-FIX5 item 2.7: trilha de auditoria (lida na hora da escrita; o plugin pode vir depois). */
     private readonly auditSink?: () => AuditSink | undefined,
+    /** F2-I2: leitores do domínio novo (pessoas, catálogo, funil, contratos). Sem eles, nada comercial no contexto. */
+    private readonly commercial?: CommercialContextReaders,
   ) {}
 
   /**
@@ -203,7 +222,7 @@ export class SofiaEnterpriseActionsService {
   }
 
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {
-    if (!this.workspaceRecords || !input.route.companyId || !this.contextAccess) {
+    if ((!this.workspaceRecords && !this.commercial) || !input.route.companyId || !this.contextAccess) {
       return [];
     }
     let access: EffectiveAccess | null;
@@ -218,7 +237,18 @@ export class SofiaEnterpriseActionsService {
     const resources = resourcesByIntent[input.intent] ?? resourcesByIntent.unknown;
     const items: SofiaContextItem[] = [];
 
-    for (const resource of resources) {
+    for (const source of resources) {
+      if ('commercial' in source) {
+        if (!this.commercial) continue;
+        const found = await searchCommercialContext(this.commercial, {
+          scope: { tenantId: input.route.tenantId, companyId: input.route.companyId },
+          actorId: SOFIA_CONTEXT_ACTOR_ID, access, kinds: [source.commercial], query, limit: maxWorkspaceRecords,
+        });
+        for (const item of found.slice(0, maxWorkspaceRecords)) items.push(toCommercialContextItem(input.route, item));
+        continue;
+      }
+      const resource = source.workspace;
+      if (!this.workspaceRecords) continue;
       try {
         const result = await this.workspaceRecords.list({
           tenantId: input.route.tenantId,
@@ -514,6 +544,26 @@ function toInboxMessage(input: SofiaEnterpriseInboxSyncInput): WorkspaceRecordDa
     ...(input.media && Object.values(input.media).some((value) => value !== undefined)
       ? { media: input.media }
       : {}),
+  };
+}
+
+/** F2-I2: item do domínio novo no contexto (resumo sem documento nem dado sensível). */
+function toCommercialContextItem(route: SofiaChannelRoute, item: CommercialContextItem): SofiaContextItem {
+  return {
+    content: `Cadastro ${item.kind}: ${JSON.stringify(redactRecord({ label: item.label, ...item.summary })).slice(0, 700)}`,
+    score: 0.74,
+    source: {
+      type: 'ai-memory',
+      tenantId: route.tenantId,
+      ...(route.companyId ? { companyId: route.companyId } : {}),
+      module: memoryModuleByCommercialKind[item.kind],
+      scope: 'company',
+      memoryDocumentId: `${item.kind}:${item.id}`,
+    },
+    metadata: {
+      origin: 'commercial-domain',
+      resource: item.kind,
+    },
   };
 }
 

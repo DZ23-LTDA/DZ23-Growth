@@ -4,10 +4,15 @@ import { installGlobalErrorLogging } from "@/lib/logger";
 import { scheduleServiceWorkerRegistration } from "@/pwa/scheduleServiceWorkerRegistration";
 import { applySearchIndexPolicy } from "@/app/search-index-policy";
 import { isAdminMasterHost } from "@/config/runtime";
+import { quoteTokenFromPath } from "@/app/quote-public-path";
 import "@/marketing.css";
 
+// F2-G9: o orçamento por link (/orcamento/<token>) tem raiz própria, sem o app autenticado
+// (nenhuma sessão, nenhum /api/auth/me) e sem instalar o service worker no aparelho do cliente.
+const isQuotePublicPage = quoteTokenFromPath(window.location.pathname) !== null;
+
 installGlobalErrorLogging();
-scheduleServiceWorkerRegistration();
+if (!isQuotePublicPage) scheduleServiceWorkerRegistration();
 const isPrerenderCapture =
   (window as Window & { __DZ23_PRERENDER_CAPTURE__?: boolean }).__DZ23_PRERENDER_CAPTURE__ === true;
 applySearchIndexPolicy(document, window.location.hostname, window.location.pathname, {
@@ -20,6 +25,7 @@ const isAdminMaster = isAdminMasterHost(window.location.hostname);
 
 void (isAdminMaster
   ? import("./AdminMasterRoot")
+  : isQuotePublicPage ? import("./QuotePublicRoot")
   : isMarketingHome ? import("./MarketingRoot") : import("./ApplicationRoot"))
   .then((module: { default: ComponentType }) => {
     const Root = module.default;

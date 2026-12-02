@@ -81,3 +81,12 @@ describe("apiRequest", () => {
     } satisfies Partial<ApiError>);
   });
 });
+
+describe("isApiOrigin (F2-FIX5)", () => {
+  it("token só vai para a origem da API", async () => {
+    const { isApiOrigin } = await import("./api");
+    const { API_URL } = await import("@/config/runtime");
+    expect(isApiOrigin(new URL("/api/me", API_URL || window.location.origin).toString())).toBe(true);
+    expect(isApiOrigin("https://evil.example.com/api/me")).toBe(false);
+  });
+});

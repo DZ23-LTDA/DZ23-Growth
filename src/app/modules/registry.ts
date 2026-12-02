@@ -16,7 +16,7 @@ import {
   ShieldEllipsis,
   ShoppingCart,
   Sparkles,
-  Users,
+  Users, Truck, Percent,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { isAvailable, type ModuleEntry } from "./types";
@@ -75,14 +75,27 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
   {
     id: "vendas", label: "Vendas", path: "/dashboard/vendas", icon: KanbanSquare, section: "vender",
     access: { resource: "sales", action: "view" },
-    page: named(() => import("@/pages/CrmKanbanPage"), "CrmKanbanPage"),
-    showInMenu: true, availableFrom: "F1", legacyPaths: ["crm"],
+    page: () => import("@/pages/SalesPage"),
+    showInMenu: true, availableFrom: "F1",
+  },
+  {
+    id: "funil", label: "Funil", path: "/dashboard/funil", icon: KanbanSquare, section: "vender",
+    access: { resource: "sales", action: "view" },
+    page: () => import("@/pages/FunnelPage"),
+    // F2-J1: o atalho antigo /crm e o Kanban antigo (/crm-kanban) levam ao Funil.
+    showInMenu: true, availableFrom: "F2", legacyPaths: ["crm", "crm-kanban", "dashboard/crm-kanban"],
   },
   {
     id: "produtos", label: "Produtos", path: "/dashboard/produtos", icon: Package, section: "vender",
     access: { resource: "products", action: "view" },
     page: named(() => import("@/pages/ProductsPage"), "ProductsPage"),
     showInMenu: true, availableFrom: "F1", legacyPaths: ["products"],
+  },
+  {
+    id: "comissoes", label: "Comissões", path: "/dashboard/comissoes", icon: Percent, section: "vender",
+    access: { resource: "commissions", action: "view" },
+    page: () => import("@/pages/CommissionsPage"),
+    showInMenu: true, availableFrom: "F2",
   },
 
   // ── Operação ──────────────────────────────────────────────────────────────
@@ -105,6 +118,12 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     showInMenu: true, availableFrom: "F1", legacyPaths: ["compras"],
   },
   {
+    id: "fornecedores", label: "Fornecedores", path: "/dashboard/fornecedores", icon: Truck, section: "operar",
+    access: { resource: "suppliers", action: "view" },
+    page: () => import("@/pages/SuppliersPage"),
+    showInMenu: true, availableFrom: "F2",
+  },
+  {
     id: "documentos", label: "Documentos", path: "/dashboard/documentos", icon: FileText, section: "operar",
     access: { resource: "documents", action: "view" },
     page: named(() => import("@/pages/DocumentsPage"), "DocumentsPage"),
@@ -114,7 +133,9 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     id: "contratos", label: "Contratos", path: "/dashboard/contratos", icon: FileSignature, section: "operar",
     access: { resource: "contracts", action: "view" },
     page: named(() => import("@/pages/ContractsPage"), "ContractsPage"),
-    showInMenu: true, availableFrom: "F1", legacyPaths: ["contratos"],
+    // F2-J1: os contratos moram na aba Contratos de Vendas (F2-I4); a tela só redireciona, então
+    // sai do menu e a rota fica para links, favoritos, busca (?registro=) e o atalho antigo.
+    showInMenu: false, availableFrom: "F1", legacyPaths: ["contratos"],
   },
 
   // ── Finanças ──────────────────────────────────────────────────────────────

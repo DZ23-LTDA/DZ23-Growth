@@ -10,8 +10,9 @@ import type { DashboardResource, DashboardSummaryDto } from "./dashboard.service
  */
 
 const RESOURCE_LABEL: Record<DashboardResource, string> = {
-  contacts: "Contatos",
-  deals: "Vendas",
+  customers: "Clientes",
+  opportunities: "Funil",
+  sales: "Vendas",
   finance: "Financeiro",
   tasks: "Tarefas",
   automations: "Automações",

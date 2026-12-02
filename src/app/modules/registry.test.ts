@@ -3,6 +3,7 @@ import type { RouteObject } from "react-router";
 import { describe, expect, it } from "vitest";
 import { ACCESS_RESOURCES } from "../../../backend/shared/src/access-control";
 import { AccessGate } from "@/features/access/AccessGate";
+import { LegacyPathRedirect } from "@/components/routing/LegacyRouteRedirects";
 import { CURRENT_PHASE, isAvailable } from "./types";
 import { MODULE_REGISTRY, menuEntries } from "./registry";
 import { buildModuleRoutes } from "./routes";
@@ -84,6 +85,9 @@ describe("registro único de módulos", () => {
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",
+      fornecedores: "suppliers",
+      comissoes: "commissions",
+      funil: "sales",
       relatorios: "reports",
       sofia: "sofia",
       aprovacoes: "sofia",
@@ -92,10 +96,40 @@ describe("registro único de módulos", () => {
   });
 
   it("compara fases pelo número, não pela string", () => {
-    expect(CURRENT_PHASE).toBe("F1");
+    // F2-J1: virada de fase — as telas da F2 entram no menu e nas rotas.
+    expect(CURRENT_PHASE).toBe("F2");
     expect(isAvailable("F1")).toBe(true);
+    expect(isAvailable("F2")).toBe(true);
+    expect(isAvailable("F3")).toBe(false);
     expect(isAvailable("F10")).toBe(false);
-    expect(isAvailable("F2")).toBe(false);
+  });
+
+  it("F2-J1: o menu tem Fornecedores, Funil e Comissões, cada um com rota guardada", () => {
+    const ids = menuEntries().map((entry) => entry.id);
+    expect(ids).toEqual(expect.arrayContaining(["fornecedores", "funil", "comissoes"]));
+    const routePaths = new Set(buildModuleRoutes(MODULE_REGISTRY).map((route) => route.path));
+    for (const path of ["dashboard/fornecedores", "dashboard/funil", "dashboard/comissoes"]) {
+      expect(routePaths.has(path), path).toBe(true);
+    }
+  });
+
+  it("F2-J1: Contratos sai do menu (mora na aba Contratos de Vendas), mas a rota antiga continua", () => {
+    expect(menuEntries().map((entry) => entry.id)).not.toContain("contratos");
+    const paths = buildModuleRoutes(MODULE_REGISTRY).map((route) => route.path);
+    expect(paths).toContain("dashboard/contratos");
+    expect(paths).toContain("contratos");
+  });
+
+  it("F2-J1: /crm, /crm-kanban e /dashboard/crm-kanban levam ao Funil", () => {
+    const routes = buildModuleRoutes(MODULE_REGISTRY);
+    for (const legacy of ["crm", "crm-kanban", "dashboard/crm-kanban"]) {
+      const route = routes.find((candidate) => candidate.path === legacy);
+      expect(route, legacy).toBeDefined();
+      const element = route!.element as ReactElement<{ from: string; to: string }>;
+      expect(element.type, legacy).toBe(LegacyPathRedirect);
+      expect(element.props, legacy).toEqual({ from: `/${legacy}`, to: "/dashboard/funil" });
+    }
+    expect(MODULE_REGISTRY.find((entry) => entry.id === "vendas")?.legacyPaths ?? []).not.toContain("crm");
   });
 
   it("deixa fora do menu e das rotas o que ainda não existe nesta fase", () => {
@@ -107,7 +141,8 @@ describe("registro único de módulos", () => {
 
   it("guarda cada rota gerada pelo AccessGate com o recurso do servidor (F1-C5)", () => {
     const routes = buildModuleRoutes(MODULE_REGISTRY);
-    for (const entry of MODULE_REGISTRY) {
+    // Módulo de fase futura (ex.: F2 antes da virada) ainda não gera rota; o teste acima cobre isso.
+    for (const entry of MODULE_REGISTRY.filter((candidate) => isAvailable(candidate.availableFrom))) {
       const route = routes.find((candidate) => candidate.path === routePathOf(entry.path)) as RouteObject;
       expect(route.handle).toMatchObject({ moduleId: entry.id, access: entry.access });
       const gate = findGate(route.element);

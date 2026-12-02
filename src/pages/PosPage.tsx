@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useRef, useState } from "react";
+import { cartTotals, formatBRL } from "@/lib/money";
+import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import {
   Minus, Plus, Trash2, ShoppingCart, Receipt, ArrowDownLeft, ArrowUpRight,
-  WifiOff, Ban, Eye, LayoutDashboard, History as HistoryIcon, ScanLine,
+  WifiOff, Ban, Eye, LayoutDashboard, History as HistoryIcon,
   Plug,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,8 +32,8 @@ import {
   useOpenRegister, useCloseRegister, useReopenRegister,
   useCashMovement, useFinalizeSale, useCancelSale,
 } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
-import { useContacts } from "@/services/hooks/useContacts";
+import { PosProductPicker } from "@/components/pos/PosProductPicker";
+import { usePartyClients } from "@/features/parties/lookups";
 import { effectiveProductPrice } from "@/lib/product-pricing";
 import type { CashMovement, PaymentMethod, SaleItem, Sale } from "@/services/pos.service";
 import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
@@ -40,7 +42,6 @@ import { FiscalIssueDialog } from "@/components/pos/FiscalIssueDialog";
 import { useFiscalDocuments, useFiscalReadiness } from "@/services/hooks/useFiscal";
 import { PosAdvancedTab } from "@/components/pos/PosAdvancedTab";
 import { usePosAdvancedActions } from "@/services/hooks/usePosAdvanced";
-import { PermissionConfirmDialog } from "@/components/pos/PermissionConfirmDialog";
 import { reservationsService } from "@/services/reservations.service";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { PageHeader } from "@/components/ds/PageHeader";
@@ -49,15 +50,18 @@ import { useTenant } from "@/hooks/useTenant";
 import { runtime } from "@/config/runtime";
 import { ModuleOffGate } from "@/features/modules/ModuleOffGate";
 import type { Product } from "@/types/sofia";
+import { diasDepoisLocal } from "@/lib/date-br";
+import { useAccess } from "@/features/access/useAccess";
+import { posRegisterAccess } from "./pos-register-access";
 
 const METHODS = Object.keys(METHOD_LABEL) as PaymentMethod[];
-const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
+const fmt = (n: number) => formatBRL(n);
 
 export function PosSalesMobileList({ sales, customerName, onView, onCancel }: {
   sales: Sale[];
   customerName: (sale: Sale) => string;
   onView: (sale: Sale) => void;
-  onCancel: (sale: Sale) => void;
+  onCancel?: (sale: Sale) => void;
 }) {
   return (
     <div className="space-y-3 md:hidden" data-testid="pos-sales-mobile-list">
@@ -74,7 +78,7 @@ export function PosSalesMobileList({ sales, customerName, onView, onCancel }: {
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             <Button size="sm" variant="outline" onClick={() => onView(sale)}><Eye className="mr-1 h-4 w-4" />Ver comprovante</Button>
-            <Button size="sm" variant="outline" disabled={sale.status !== "concluida"} onClick={() => onCancel(sale)}><Ban className="mr-1 h-4 w-4 text-destructive" />Cancelar venda</Button>
+            {onCancel ? <Button size="sm" variant="outline" disabled={sale.status !== "concluida"} onClick={() => onCancel(sale)}><Ban className="mr-1 h-4 w-4 text-destructive" />Cancelar venda</Button> : null}
           </div>
         </article>
       ))}
@@ -114,12 +118,17 @@ function PosScreen() {
 
   // F1-B7: o caixa atual decide o estado da tela. Enquanto ele não chega (ou se o servidor falha),
   // a tela NÃO mostra "Abrir caixa": abrir um segundo caixa por engano seria pior que esperar.
+  const { can } = useAccess();
   const registerQuery = usePosRegister();
   const { data: register } = registerQuery;
   const { data: sales = [] } = usePosSales();
   const { data: movements = [] } = usePosMovements();
-  const { data: products = [] } = useProducts();
-  const { data: contacts = [] } = useContacts();
+  // F2-I4: o caixa vende pelo catálogo novo (item ou variação, F2-F1) e escolhe o cliente no
+  // cadastro de pessoas; os recursos antigos `products`/`contacts` respondem 410 depois da I3.
+  // F2-FIX14: lista, busca e leitor de código ficam no PosProductPicker (catálogo maior que a lista
+  // carregada: aviso e busca no servidor).
+  const canViewProducts = can("products", "view");
+  const { data: contacts = [] } = usePartyClients("customer", { enabled: can("customers", "view") });
   const { data: offlineMode = false } = usePosOfflineMode();
   const { data: expectedCash = 0 } = usePosExpectedCash();
   const { data: dashboard } = usePosDashboard();
@@ -128,19 +137,24 @@ function PosScreen() {
   const closeM = useCloseRegister();
   const reopenM = useReopenRegister();
   const movementM = useCashMovement();
+  // F2-FIX5: cancelar venda pede pos.edit e sangria/suprimento pos.create (mesma regra do servidor).
+  const canCancelSale = can("pos", "edit");
+  const canMoveCash = can("pos", "create");
+  const registerAccess = posRegisterAccess(can);
   const finalizeM = useFinalizeSale();
   const cancelM = useCancelSale();
   const offlineM = useSetOfflineMode();
   const syncM = useSyncOffline();
 
   // Carrinho / venda
-  const [search, setSearch] = useState("");
-  const [barcode, setBarcode] = useState("");
   const [cart, setCart] = useState<SaleItem[]>([]);
   const [discount, setDiscount] = useState(0);
   const [clientId, setClientId] = useState<string>("none");
   const [vendor, setVendor] = useState("");
   const [observations, setObservations] = useState("");
+  // F2-F2: orçamento levado ao carrinho; ao finalizar a venda ele vira "convertido" com ela.
+  const [quoteInCart, setQuoteInCart] = useState<{ id: string; number: string } | null>(null);
+  const [tab, setTab] = useState("venda");
   const [payments, setPayments] = useState<{ method: PaymentMethod; amount: number; installments?: number }[]>([]);
 
   // Dialogs
@@ -158,46 +172,24 @@ function PosScreen() {
   const fiscalDocumentsQuery = useFiscalDocuments();
   const fiscalDocs = fiscalDocumentsQuery.data ?? [];
   const advanced = usePosAdvancedActions();
-  const [permission, setPermission] = useState<null | {
-    title: string; description?: string; role?: "supervisor" | "gerente"; action: AuditActionLite; onOk: (op: string) => void;
-  }>(null);
-  type AuditActionLite =
-    | "cancelamento" | "desconto_manual" | "fechamento_divergente"
-    | "venda_sem_estoque" | "abertura_gaveta" | "reimpressao";
 
-  const subtotal = cart.reduce((acc, i) => acc + i.unitPrice * i.quantity - (i.discount ?? 0), 0);
-  const total = Math.max(0, subtotal - discount);
-  const paid = payments.reduce((a, p) => a + p.amount, 0);
-  const change = Math.max(0, paid - total);
-
-  const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return products.filter(
-      (p) => p.active && (!q || p.name.toLowerCase().includes(q) || productCodes(p).some((code) => code.toLowerCase().includes(q))),
-    );
-  }, [products, search]);
+  // F2-FIX5: soma em centavos inteiros (3 × R$ 1,10 = R$ 3,30 exatos).
+  const totals = cartTotals({ items: cart, discount, payments });
+  const { subtotal, total, paid, change } = totals;
+  // F2-FIX5: uma chave por carrinho/pagamento e uma por movimento de caixa, reusadas nas novas tentativas.
+  const saleKeys = useRef(createIdempotencyKeeper("sale")).current;
+  const movementKeys = useRef(createIdempotencyKeeper("cash")).current;
 
   const customerOf = (s: Sale) =>
     s.clientId ? contacts.find((c) => c.id === s.clientId)?.name ?? "Consumidor" : "Consumidor";
 
-  const addToCart = (productId: string) => {
-    const p = products.find((x) => x.id === productId);
-    if (!p) return;
+  const addToCart = (p: Product) => {
+    const productId = p.id;
     setCart((c) => {
       const found = c.find((i) => i.productId === productId);
       if (found) return c.map((i) => (i.productId === productId ? { ...i, quantity: i.quantity + 1 } : i));
       return [...c, { productId, name: p.name, unitPrice: effectiveProductPrice(p), quantity: 1 }];
     });
-  };
-
-  const handleBarcode = (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = barcode.trim();
-    if (!code) return;
-    const p = products.find((x) => productCodes(x).some((candidate) => candidate.toLowerCase() === code.toLowerCase()) || x.id === code);
-    if (!p) { toast.error("Produto não encontrado"); return; }
-    addToCart(p.id);
-    setBarcode("");
   };
 
   const changeQty = (productId: string, delta: number) => {
@@ -224,7 +216,8 @@ function PosScreen() {
   };
 
   const finalize = () => {
-    if (paid < total) { toast.error("Pagamento insuficiente"); return; }
+    if (!totals.sufficient) { toast.error("Pagamento insuficiente"); return; }
+    if (finalizeM.isPending) return;
     if (!register || register.closedAt) { toast.error("Caixa não aberto"); return; }
     finalizeM.mutate(
       {
@@ -236,15 +229,28 @@ function PosScreen() {
         payments,
         vendor: vendor || undefined,
         observations: observations || undefined,
+        idempotencyKey: saleKeys.keyFor(JSON.stringify({ cart, discount, payments, clientId, vendor, observations })),
       },
       {
         onSuccess: (sale) => {
+          saleKeys.reset();
           if (!sale) { toast.error("Não foi possível registrar a venda"); return; }
           toast.success("Venda finalizada");
           advanced.log({ operator: register.operator, action: "venda_finalizada", reference: sale.id, amount: sale.total });
           if (sale.discount > 0) advanced.log({ operator: register.operator, action: "desconto_manual", reference: sale.id, amount: sale.discount });
           if (!runtime.USE_REST_API) void advanced.registerSaleCommission(sale);
           setReceipt(sale);
+          if (quoteInCart) {
+            const converting = quoteInCart;
+            setQuoteInCart(null);
+            if (!runtime.USE_REST_API) reservationsService.release(`quote:${converting.id}`);
+            advanced.updateQuote(converting.id, { status: "convertido", convertedSaleId: sale.id })
+              .then(() => {
+                advanced.log({ operator: register.operator, action: "orcamento_convertido", reference: converting.number, amount: sale.total });
+                toast.success(`Orçamento ${converting.number} convertido na venda`);
+              })
+              .catch(() => toast.error(`A venda foi feita, mas o orçamento ${converting.number} não foi marcado como convertido. Atualize a aba Avançado.`));
+          }
           setCart([]); setDiscount(0); setPayments([]);
           setClientId("none"); setVendor(""); setObservations("");
           setPayOpen(false);
@@ -254,6 +260,7 @@ function PosScreen() {
   };
 
   const submitClose = () => {
+    if (closeM.isPending) return;
     closeM.mutate(
       { informedAmount: closeForm.informed, notes: closeForm.notes || undefined },
       {
@@ -278,15 +285,18 @@ function PosScreen() {
   const submitMovement = () => {
     if (!moveOpen) return;
     if (moveForm.amount <= 0) { toast.error("Valor inválido"); return; }
+    if (movementM.isPending) return;
     movementM.mutate(
       {
         type: moveOpen,
         amount: moveForm.amount,
         reason: moveForm.reason || undefined,
         operator: register?.operator ?? "—",
+        idempotencyKey: movementKeys.keyFor(`${moveOpen}:${moveForm.amount}:${moveForm.reason}`),
       },
       {
         onSuccess: () => {
+          movementKeys.reset();
           advanced.log({
             operator: register?.operator ?? "—",
             action: moveOpen!,
@@ -329,7 +339,7 @@ function PosScreen() {
         <PageHeader
           title="PDV / Caixa"
           description="Abra o caixa para iniciar vendas."
-          actions={register?.closedAt ? (
+          actions={register?.closedAt && registerAccess.canReopen ? (
             <Button variant="outline" onClick={() => reopenM.mutate()}>
               Reabrir caixa anterior
             </Button>
@@ -378,6 +388,8 @@ function PosScreen() {
                 onChange={(e) => setOpenForm({ ...openForm, initialAmount: Number(e.target.value) })} />
             </div>
             <Button className="w-full"
+              disabled={!registerAccess.canOpen}
+              title={!registerAccess.canOpen ? "Seu perfil não abre caixa." : undefined}
               onClick={() => {
                 if (!openForm.operator.trim()) { toast.error("Informe o operador"); return; }
                 openM.mutate({ operator: openForm.operator, initial: openForm.initialAmount });
@@ -423,13 +435,13 @@ function PosScreen() {
             <Switch aria-label="Operação offline" checked={offlineMode} disabled={offlineM.isPending || syncM.isPending} onCheckedChange={changeOfflineMode} />
           </label>
           {pendingSync > 0 && <Button size="sm" variant="outline" disabled={offlineMode || syncM.isPending} onClick={() => syncM.mutate(undefined, { onSuccess: ({ synced }) => toast.success(`${synced} venda(s) sincronizada(s).`), onError: (error) => toast.error(error instanceof Error ? error.message : "Falha ao sincronizar vendas.") })}>Sincronizar {pendingSync}</Button>}
-          <Button size="sm" variant="outline" disabled={offlineMode} title={offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("suprimento"); setMoveForm({ amount: 0, reason: "" }); }}>
+          <Button size="sm" variant="outline" disabled={offlineMode || !canMoveCash} title={!canMoveCash ? "Seu perfil não registra movimentações de caixa." : offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("suprimento"); setMoveForm({ amount: 0, reason: "" }); }}>
             <ArrowDownLeft className="mr-1 h-3.5 w-3.5" /> Suprimento
           </Button>
-          <Button size="sm" variant="outline" disabled={offlineMode} title={offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("sangria"); setMoveForm({ amount: 0, reason: "" }); }}>
+          <Button size="sm" variant="outline" disabled={offlineMode || !canMoveCash} title={!canMoveCash ? "Seu perfil não registra movimentações de caixa." : offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("sangria"); setMoveForm({ amount: 0, reason: "" }); }}>
             <ArrowUpRight className="mr-1 h-3.5 w-3.5" /> Sangria
           </Button>
-          <Button variant="outline" disabled={offlineMode} title={offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
+          <Button variant="outline" disabled={offlineMode || !registerAccess.canClose} title={!registerAccess.canClose ? "Seu perfil não fecha o caixa." : offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
             Fechar caixa
           </Button>
         </>}
@@ -441,7 +453,7 @@ function PosScreen() {
         isEmpty={() => false}
         empty={{ title: "Caixa fechado" }}
       >
-      <Tabs defaultValue="venda">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="venda"><ShoppingCart className="mr-1 h-3.5 w-3.5" /> Venda</TabsTrigger>
           <TabsTrigger value="historico"><HistoryIcon className="mr-1 h-3.5 w-3.5" /> Histórico</TabsTrigger>
@@ -456,35 +468,8 @@ function PosScreen() {
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader><CardTitle className="text-base">Produtos</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                <form onSubmit={handleBarcode} className="flex gap-2">
-                  <div className="relative flex-1">
-                    <ScanLine className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input className="pl-8" placeholder="Código de barras / SKU (Enter)"
-                      value={barcode} onChange={(e) => setBarcode(e.target.value)} />
-                  </div>
-                  <Button type="submit" variant="outline">Adicionar</Button>
-                </form>
-                <Input placeholder="Buscar por nome ou SKU..." value={search}
-                  onChange={(e) => setSearch(e.target.value)} />
-                <div className="grid max-h-[420px] gap-2 overflow-y-auto sm:grid-cols-2">
-                  {filteredProducts.map((p) => (
-                    <button key={p.id} onClick={() => addToCart(p.id)}
-                      className="flex items-center justify-between rounded-md border p-3 text-left hover:bg-muted">
-                      <div>
-                        <p className="text-sm font-medium">{p.name}</p>
-                        <p className="text-xs text-muted-foreground">{p.sku}</p>
-                      </div>
-                      <span className="text-right text-sm font-semibold">
-                        {effectiveProductPrice(p) < p.price && <span className="mr-1 text-xs font-normal text-muted-foreground line-through">{fmt(p.price)}</span>}
-                        {fmt(effectiveProductPrice(p))}
-                      </span>
-                    </button>
-                  ))}
-                  {filteredProducts.length === 0 && (
-                    <p className="col-span-full py-6 text-center text-sm text-muted-foreground">Nenhum produto.</p>
-                  )}
-                </div>
+              <CardContent>
+                <PosProductPicker enabled={canViewProducts} onAdd={addToCart} />
               </CardContent>
             </Card>
 
@@ -495,6 +480,12 @@ function PosScreen() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
+                {quoteInCart && (
+                  <div role="status" className="flex items-center justify-between gap-2 rounded border border-primary/40 bg-primary/5 p-2 text-sm">
+                    <span>Convertendo o orçamento {quoteInCart.number}: finalize a venda para concluir.</span>
+                    <Button size="sm" variant="ghost" onClick={() => setQuoteInCart(null)}>Não converter</Button>
+                  </div>
+                )}
                 {cart.length === 0 ? (
                   <p className="py-4 text-center text-sm text-muted-foreground">Vazio</p>
                 ) : (
@@ -512,7 +503,7 @@ function PosScreen() {
                               <Plus className="h-3 w-3" />
                             </Button>
                             <Button size="icon" variant="ghost" className="h-6 w-6 text-rose-600"
-                              aria-label="Excluir" onClick={() => setCart((c) => c.filter((x) => x.productId !== i.productId))}>
+                              aria-label="Remover item do carrinho" onClick={() => setCart((c) => c.filter((x) => x.productId !== i.productId))}>
                               <Trash2 className="h-3 w-3" />
                             </Button>
                           </div>
@@ -539,7 +530,7 @@ function PosScreen() {
                 <div>
                   <Label>Cliente</Label>
                   <Select value={clientId} onValueChange={setClientId}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label="Cliente da venda"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">— Balcão / consumidor —</SelectItem>
                       {contacts.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
@@ -554,7 +545,7 @@ function PosScreen() {
                   <div>
                     <Label htmlFor="pospage-campo-6">Desconto geral</Label>
                     <Input id="pospage-campo-6" type="number" min={0} value={discount}
-                      onChange={(e) => setDiscount(Number(e.target.value))} />
+                      onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))} />
                   </div>
                 </div>
                 <div>
@@ -582,7 +573,7 @@ function PosScreen() {
                       vendor: vendor || undefined, items: cart, discount, observations: observations || undefined,
                     });
                     if (!runtime.USE_REST_API) reservationsService.reserve(`susp:${s.id}`, "suspended", cart.map((i) => ({ productId: i.productId, quantity: i.quantity })), `Venda suspensa por ${register.operator}`);
-                    setCart([]); setDiscount(0); setObservations("");
+                    setCart([]); setDiscount(0); setObservations(""); setQuoteInCart(null);
                     toast.success("Venda suspensa com segurança");
                   }}>Suspender venda</Button>
                   <Button
@@ -592,7 +583,7 @@ function PosScreen() {
                     onClick={async () => {
                     const client = contacts.find((c) => c.id === clientId);
                     const q = await advanced.addQuote({
-                      validUntil: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+                      validUntil: diasDepoisLocal(7),
                       clientId: clientId === "none" ? undefined : clientId,
                       clientName: client?.name,
                       vendor: vendor || undefined,
@@ -656,8 +647,8 @@ function PosScreen() {
                           <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Visualizar" onClick={() => setReceipt(s)}>
                             <Eye className="h-3.5 w-3.5" />
                           </Button>
-                          {s.status === "concluida" && (
-                            <Button size="icon" variant="ghost" className="h-7 w-7 text-rose-600" onClick={() => setCancelTarget(s)}>
+                          {s.status === "concluida" && canCancelSale && (
+                            <Button size="icon" variant="ghost" className="h-7 w-7 text-rose-600" aria-label="Cancelar venda" onClick={() => setCancelTarget(s)}>
                               <Ban className="h-3.5 w-3.5" />
                             </Button>
                           )}
@@ -665,7 +656,7 @@ function PosScreen() {
                       </TableRow>
                     ))}
                   </TableBody>
-                </Table></div><PosSalesMobileList sales={salesOfCurrent} customerName={customerOf} onView={setReceipt} onCancel={setCancelTarget} /></>
+                </Table></div><PosSalesMobileList sales={salesOfCurrent} customerName={customerOf} onView={setReceipt} onCancel={canCancelSale ? setCancelTarget : undefined} /></>
               )}
             </CardContent>
           </Card>
@@ -812,24 +803,19 @@ function PosScreen() {
               setDiscount(disc);
               if (vend) setVendor(vend);
             }}
+            onConvertQuote={(quote) => {
+              setCart(quote.items.map((item) => ({ ...item })));
+              setDiscount(quote.discount);
+              setVendor(quote.vendor ?? "");
+              setClientId(quote.clientId ?? "none");
+              setObservations(quote.notes ?? "");
+              setQuoteInCart({ id: quote.id, number: quote.number });
+              setTab("venda");
+            }}
           />
         </TabsContent>
       </Tabs>
       </ScreenBody>
-
-      <PermissionConfirmDialog
-        open={!!permission}
-        onOpenChange={(o) => { if (!o) setPermission(null); }}
-        title={permission?.title ?? ""}
-        description={permission?.description}
-        requireRole={permission?.role ?? "supervisor"}
-        onConfirm={(op) => {
-          if (!permission) return;
-          advanced.log({ operator: op, action: permission.action, details: permission.title });
-          permission.onOk(op);
-          setPermission(null);
-        }}
-      />
 
       {/* ===== Dialogs ===== */}
 
@@ -866,7 +852,7 @@ function PosScreen() {
                     onChange={(e) => setPayments((arr) => arr.map((x, i) => i === idx ? { ...x, installments: Number(e.target.value) } : x))} />
                 ) : <div className="col-span-2" />}
                 <Button variant="ghost" size="icon" className="col-span-1"
-                  aria-label="Excluir" onClick={() => setPayments((arr) => arr.filter((_, i) => i !== idx))}>
+                  aria-label="Remover forma de pagamento" onClick={() => setPayments((arr) => arr.filter((_, i) => i !== idx))}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </div>
@@ -927,7 +913,7 @@ function PosScreen() {
 
           <DialogFooter>
             <Button variant="ghost" onClick={() => setCloseOpen(false)}>Cancelar</Button>
-            <Button onClick={submitClose}>Fechar caixa</Button>
+            <Button onClick={submitClose} disabled={closeM.isPending}>Fechar caixa</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -949,7 +935,7 @@ function PosScreen() {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setMoveOpen(null)}>Cancelar</Button>
-            <Button onClick={submitMovement}>Registrar</Button>
+            <Button onClick={submitMovement} disabled={movementM.isPending}>Registrar</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1002,11 +988,6 @@ function PosScreen() {
       />
     </div>
   );
-}
-
-function productCodes(product: Product): string[] {
-  return [product.sku, product.skillFields?.barcode, product.skillFields?.ean]
-    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
 }
 
 function StatCard({ label, value }: { label: string; value: string }) {

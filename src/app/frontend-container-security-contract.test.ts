@@ -59,12 +59,17 @@ describe("frontend container security contract", () => {
   });
 
   it("shares only the HTTPS origin required by Google Identity", () => {
-    const policies = [...nginxConfig.matchAll(/Referrer-Policy\s+"([^"]+)"/gu)]
+    // F2-G9: a página pública do orçamento (/orcamento/<token>) não usa o login do Google e leva o
+    // token na URL; só ela tem no-referrer. O resto do app mantém a política do Google Identity.
+    const publicQuote = /location \^~ \/orcamento\/ \{[\s\S]*?\n {2}\}/u.exec(nginxConfig)?.[0] ?? "";
+    expect(publicQuote).toContain('Referrer-Policy "no-referrer"');
+    const rest = nginxConfig.replace(publicQuote, "");
+    const policies = [...rest.matchAll(/Referrer-Policy\s+"([^"]+)"/gu)]
       .map((match) => match[1]);
 
     expect(policies).not.toHaveLength(0);
     expect(new Set(policies)).toEqual(new Set(["strict-origin-when-cross-origin"]));
-    expect(nginxConfig).not.toContain('Referrer-Policy "no-referrer"');
+    expect(rest).not.toContain('Referrer-Policy "no-referrer"');
   });
 
   it("preserves the OAuth callback on the canonical application route", () => {

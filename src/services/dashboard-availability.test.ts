@@ -29,11 +29,11 @@ describe("buildAvailabilityNotice", () => {
   });
 
   it("names the areas so the owner knows what to ask for", () => {
-    const notice = buildAvailabilityNotice(summary([denied("finance"), denied("deals")]));
+    const notice = buildAvailabilityNotice(summary([denied("finance"), denied("sales")]));
 
     expect(notice?.detail).toContain("Financeiro");
     expect(notice?.detail).toContain("Vendas");
-    expect(notice?.deniedResources).toEqual(["finance", "deals"]);
+    expect(notice?.deniedResources).toEqual(["finance", "sales"]);
   });
 
   it("still reports a real loading fault as a fault", () => {

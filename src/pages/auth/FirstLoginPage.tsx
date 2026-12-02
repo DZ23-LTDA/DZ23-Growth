@@ -28,10 +28,10 @@ export function FirstLoginPage() {
         { token, password },
         { skipAuth: true, retry: false },
       );
-      toast.success("Senha criada. Faca login para entrar no seu workspace.");
+      toast.success("Senha criada. Faça login para entrar no DZ23.");
       navigate("/auth/login", { replace: true });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Nao foi possivel concluir o primeiro acesso.");
+      toast.error(error instanceof Error ? error.message : "Não foi possível concluir o primeiro acesso.");
     } finally {
       setBusy(false);
     }
@@ -40,7 +40,7 @@ export function FirstLoginPage() {
   return (
     <AuthShell
       title="Crie sua senha"
-      subtitle="Seu workspace foi ativado. Defina a senha do owner para acessar o DZ23."
+      subtitle="Sua empresa foi ativada. Crie a senha de quem administra para acessar o DZ23."
     >
       {!token ? (
         <div className="space-y-4 text-sm text-muted-foreground">

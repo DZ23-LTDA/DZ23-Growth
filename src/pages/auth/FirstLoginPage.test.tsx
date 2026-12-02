@@ -12,7 +12,7 @@ describe("FirstLoginPage", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Seu workspace foi ativado. Defina a senha do owner para acessar o DZ23.")).toBeInTheDocument();
+    expect(screen.getByText("Sua empresa foi ativada. Crie a senha de quem administra para acessar o DZ23.")).toBeInTheDocument();
     expect(screen.queryByText(/pagamento foi confirmado/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Criar senha e continuar" })).toBeInTheDocument();
   });

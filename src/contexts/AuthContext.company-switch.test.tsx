@@ -97,6 +97,19 @@ describe("AuthProvider depois da troca de empresa (F1-E2)", () => {
     expect(refreshMock).toHaveBeenLastCalledWith({ sessionId: "sess-b" });
   });
 
+  it("entrar e trocar de empresa não disparam renovação sozinhos (só a montagem renova a sessão salva)", async () => {
+    render(
+      <AuthProvider>
+        <Harness />
+      </AuthProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "entrar" }));
+    await waitFor(() => expect(screen.getByTestId("user")).toHaveTextContent("dona@teste.local"));
+    simulateCompanySwitch();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(refreshMock).not.toHaveBeenCalled();
+  });
+
   it("sair encerra a sessão NOVA no servidor", async () => {
     render(
       <AuthProvider>

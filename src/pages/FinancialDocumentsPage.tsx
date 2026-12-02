@@ -62,6 +62,7 @@ import {
 } from "@/stores/financialDocumentsStore";
 import { formatBRL } from "@/lib/credit-calculations";
 import { downloadFinancialDocumentPdf } from "@/services/financial-document-pdf.service";
+import { hojeLocal } from "@/lib/date-br";
 
 const TYPES: FinancialDocumentType[] = [
   "recibo",
@@ -72,7 +73,7 @@ const TYPES: FinancialDocumentType[] = [
 ];
 
 function emptyDoc(type: FinancialDocumentType): Partial<FinancialDocument> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = hojeLocal();
   return {
     type,
     number: `DOC-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,

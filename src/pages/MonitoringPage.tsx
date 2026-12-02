@@ -87,7 +87,7 @@ export function MonitoringPage() {
 
   const handleAdd = () => {
     if (!form.label.trim() || !form.endpoint.trim()) {
-      toast.error("Informe label e endpoint da integração.");
+      toast.error("Informe o nome e o endereço da integração.");
       return;
     }
     if (!backendRequired) {

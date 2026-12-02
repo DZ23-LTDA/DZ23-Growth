@@ -9,6 +9,7 @@ import {
   encodeAuditCursor,
   parseAuditExportQuery,
   parseAuditListQuery,
+  redactAnonymizedAuditEvent,
   restrictedAuditSummary,
 } from '../../audit-trail/index.js';
 import { successResponse } from '../../core/responses.js';
@@ -16,6 +17,7 @@ import { requireAuthentication } from '../../security/index.js';
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
+  AnonymizedSubjectResolver,
   AuditSink,
   AuditTrailCursor,
   AuditTrailEvent,
@@ -46,6 +48,11 @@ export type AuditTrailRouteDependencies = {
   authorizeRecord: (request: FastifyRequest, resource: string, recordId: string) => Promise<AuditTrailScope & { resource: string; id: string }>;
   /** F1-D3: nome de exibição de quem agiu (só o nome; null quando não há ou é o sistema). */
   actorNames: AuditActorNameResolver;
+  /**
+   * F2-FIX8 (LGPD): eventos ligados a pessoa anonimizada (H3). Eles saem com o resumo genérico e os
+   * valores pessoais de `changes` como "[anonimizado LGPD]" em TODA leitura (lista, histórico, CSV).
+   */
+  anonymizedSubjects: AnonymizedSubjectResolver;
 };
 
 /** Nome de cada ator pedido (`null` quando não há nome para mostrar). */
@@ -114,8 +121,9 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   const canSeeContent = await dependencies.access.contentVisibility(request);
   // Um a mais que o limite: diz se há próxima página sem uma consulta extra.
   const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
-  const items = page.slice(0, query.limit);
-  const nextCursor = page.length > query.limit ? encodeAuditCursor(items.at(-1)!.cursor) : null;
+  const listed = page.slice(0, query.limit);
+  const nextCursor = page.length > query.limit ? encodeAuditCursor(listed.at(-1)!.cursor) : null;
+  const items = await withoutAnonymizedSubjects(scope, listed, dependencies);
   const names = await dependencies.actorNames(items.map((item) => item.actorId));
   return successResponse({
     items: items.map((item) => {
@@ -137,12 +145,13 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
     typeof params.resource === 'string' ? params.resource : '',
     typeof params.recordId === 'string' ? params.recordId : '',
   );
-  const events = await dependencies.recordRepository.listByRecord(
-    { tenantId: target.tenantId, companyId: target.companyId },
+  const scope = { tenantId: target.tenantId, companyId: target.companyId };
+  const events = await withoutAnonymizedSubjects(scope, await dependencies.recordRepository.listByRecord(
+    scope,
     target.resource,
     target.id,
     AUDIT_RECORD_HISTORY_LIMIT,
-  );
+  ), dependencies);
   const names = await dependencies.actorNames(events.map((event) => event.actorId));
   return successResponse({
     items: events.map((event) => toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null)),
@@ -177,7 +186,21 @@ export async function handleExportAuditTrail(
   });
 
   const canSeeContent = await dependencies.access.contentVisibility(request);
-  return reply.send(Readable.from(csvChunks(scope, filters, dependencies.queryRepository, canSeeContent)));
+  return reply.send(Readable.from(csvChunks(scope, filters, dependencies, canSeeContent)));
+}
+
+/**
+ * F2-FIX8: troca os eventos ligados a pessoa anonimizada pela versão redigida (a linha no banco não
+ * muda). Erro ao resolver propaga: nada sai em vez de sair com o dado pessoal.
+ */
+async function withoutAnonymizedSubjects<T extends AuditTrailEvent>(
+  scope: AuditTrailScope,
+  events: readonly T[],
+  dependencies: Pick<AuditTrailRouteDependencies, 'anonymizedSubjects'>,
+): Promise<T[]> {
+  if (events.length === 0) return [];
+  const anonymized = await dependencies.anonymizedSubjects(scope, events);
+  return events.map((event) => (anonymized.has(event.id) ? redactAnonymizedAuditEvent(event) : event));
 }
 
 /** F1-FIX5: evento de área que o perfil não vê — sem conteúdo, com quem, quando, ação e área. */
@@ -198,14 +221,16 @@ async function authorizeAuditView(request: FastifyRequest, dependencies: AuditTr
 async function* csvChunks(
   scope: AuditTrailScope,
   filters: AuditTrailFilters,
-  repository: AuditTrailQueryRepository,
+  dependencies: Pick<AuditTrailRouteDependencies, 'queryRepository' | 'anonymizedSubjects'>,
   canSeeContent: (resource: string) => boolean,
 ): AsyncGenerator<string> {
   yield `${AUDIT_CSV_BOM}${AUDIT_CSV_HEADER}${AUDIT_CSV_LINE_END}`;
   let after: AuditTrailCursor | null = null;
   for (;;) {
-    const page: AuditTrailListedEvent[] = await repository.list(scope, filters, after, AUDIT_EXPORT_PAGE_SIZE);
-    if (page.length === 0) return;
+    const listed: AuditTrailListedEvent[] = await dependencies.queryRepository.list(scope, filters, after, AUDIT_EXPORT_PAGE_SIZE);
+    if (listed.length === 0) return;
+    // F2-FIX8: pessoa anonimizada sai redigida também no arquivo (o cursor segue o da página lida).
+    const page = await withoutAnonymizedSubjects(scope, listed, dependencies);
     // F1-FIX5: o CSV não tem `changes`; de área que o perfil não vê, sai sem registro e com resumo genérico.
     yield page.map((event) => {
       const visible = canSeeContent(event.resource);

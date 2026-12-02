@@ -47,9 +47,11 @@ import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftForm
 import { useDraftForm } from "@/features/drafts/useDraftForm";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { useEntityCrud } from "@/services/hooks/useEntityCrud";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useProducts } from "@/services/hooks/useProducts";
-import { useCreateDeal, useDeals } from "@/services/hooks/usePipeline";
+import { usePartyClients } from "@/features/parties/lookups";
+import { useCatalogProducts } from "@/features/catalog/lookups";
+import { useOpportunityOptions } from "@/features/crm/lookups";
+import { createOpportunity } from "@/features/crm/api";
+import { ApiError } from "@/lib/http/ApiError";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { runtime } from "@/config/runtime";
 import { TeamApiClient } from "@/services/team.service";
@@ -117,9 +119,13 @@ export function CalendarPage() {
   const appointmentsQuery = useCalendarHooks.useList();
   const { can } = useAccess();
   const canCreate = can("calendar", "create");
+  const canEdit = can("calendar", "edit");
+  const canDelete = can("calendar", "delete");
   const createTask = useCreateTask();
-  const { data: contactsData } = useContacts();
-  const { data: productsData } = useProducts();
+  // F2-I4: cliente, serviço e oportunidade vêm de pessoas (`/api/parties`), catálogo
+  // (`/api/catalog/items`) e funil (`/api/crm`), só para quem pode vê-los.
+  const { data: contactsData } = usePartyClients("customer", { enabled: can("customers", "view") });
+  const { data: productsData } = useCatalogProducts({ enabled: can("products", "view") });
   const contacts = useMemo(() => contactsData ?? [], [contactsData]);
   const products = useMemo(() => productsData ?? [], [productsData]);
   const localTeam = useTeamStore((s) => s.members);
@@ -127,8 +133,8 @@ export function CalendarPage() {
   const [teamLoading, setTeamLoading] = useState(runtime.USE_REST_API);
   const [teamError, setTeamError] = useState(false);
   const team = runtime.USE_REST_API ? apiTeam : localTeam;
-  const { data: columns = [] } = useDeals();
-  const createDeal = useCreateDeal();
+  const { data: opportunities = [] } = useOpportunityOptions({ enabled: can("sales", "view") });
+  const [creatingDealFor, setCreatingDealFor] = useState<string | null>(null);
   const activeModules = useEffectiveModuleActiveMap();
   const startConversation = useWhatsappStore((s) => s.startConversation);
   const sendMessage = useWhatsappStore((s) => s.sendMessage);
@@ -306,33 +312,25 @@ export function CalendarPage() {
       toast.error("Ative o módulo CRM para criar oportunidades");
       return;
     }
-    const firstCol = columns[0];
-    if (!firstCol) {
-      toast.error("Nenhum funil configurado");
-      return;
-    }
+    if (creatingDealFor) return;
     const client = contacts.find((c) => c.id === a.clientId);
-    createDeal.mutate({
-      columnId: firstCol.id,
-      data: {
-      company: client?.company ?? client?.name ?? a.title,
-      contact: client?.name ?? a.title,
-      phone: client?.phone ?? "",
-      value: 0,
-      source: "Agenda",
-      probability: 30,
-      owner: a.professional,
-      priority: "Média",
-      lastInteraction: new Date().toISOString(),
-      clientId: a.clientId,
-      tags: ["agenda"],
+    // Uma chave por agendamento: repetir o clique não cria uma segunda oportunidade (C7 idempotente).
+    setCreatingDealFor(a.id);
+    createOpportunity(
+      {
+        title: a.title,
+        ...(a.clientId ? { partyId: a.clientId } : {}),
+        ...(client ? { contactName: client.name } : {}),
+        notes: "Criada pela Agenda.",
       },
-    }, {
-      onSuccess: (deal) => {
-        update(a.id, { dealId: deal.id });
-        toast.success("Oportunidade criada e vinculada");
-      },
-    });
+      `agenda:${a.id}:oportunidade`,
+    )
+      .then((opportunity) => {
+        update(a.id, { dealId: opportunity.id });
+        toast.success("Oportunidade criada no funil e vinculada");
+      })
+      .catch((error: unknown) => toast.error(ApiError.from(error).message || "Não foi possível criar a oportunidade."))
+      .finally(() => setCreatingDealFor(null));
   };
 
   const owners = useMemo(
@@ -452,9 +450,7 @@ export function CalendarPage() {
                 const client = contacts.find((c) => c.id === a.clientId);
                 const product = products.find((p) => p.id === a.productId);
                 const apptHoliday = isHoliday(new Date(a.startAt), holidays);
-                const linkedDeal = a.dealId
-                  ? columns.flatMap((c) => c.deals).find((d) => d.id === a.dealId)
-                  : undefined;
+                const linkedDeal = a.dealId ? opportunities.find((d) => d.id === a.dealId) : undefined;
                 return (
                   <Card key={a.id}>
                     <CardHeader className="flex flex-row items-start justify-between gap-3 pb-3">
@@ -483,7 +479,7 @@ export function CalendarPage() {
                       <div className="text-sm text-muted-foreground">
                         {client && <>Cliente: {client.name} · </>}
                         {product && <>Serviço: {product.name}</>}
-                        {linkedDeal && <> · Oportunidade: {linkedDeal.company}</>}
+                        {linkedDeal && <> · Oportunidade: {linkedDeal.title}</>}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {inboxActive && (
@@ -497,7 +493,7 @@ export function CalendarPage() {
                         )}
                         <Button size="sm" variant="ghost" onClick={() => makeTask(a)}>Criar tarefa</Button>
                         {crmActive && !a.dealId && (
-                          <Button size="sm" variant="ghost" onClick={() => makeDeal(a)}>
+                          <Button size="sm" variant="ghost" disabled={creatingDealFor === a.id} onClick={() => makeDeal(a)}>
                             <Target className="mr-1 h-3.5 w-3.5" /> Oportunidade
                           </Button>
                         )}
@@ -509,10 +505,12 @@ export function CalendarPage() {
                             ))}
                           </SelectContent>
                         </Select>
-                        <Button size="sm" variant="ghost" onClick={() => { setEditing(a); setIsNew(false); }}>Editar</Button>
-                        <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => { remove(a.id); toast.success("Removido"); }}>
-                          Excluir
-                        </Button>
+                        {canEdit ? <Button size="sm" variant="ghost" onClick={() => { setEditing(a); setIsNew(false); }}>Editar</Button> : null}
+                        {canDelete ? (
+                          <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => { remove(a.id); toast.success("Removido"); }}>
+                            Excluir
+                          </Button>
+                        ) : null}
                       </div>
                     </CardContent>
                   </Card>
@@ -653,8 +651,8 @@ export function CalendarPage() {
                     <SelectTrigger><SelectValue placeholder="Selecionar" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">— Nenhuma —</SelectItem>
-                      {columns.flatMap((c) => c.deals).map((d) => (
-                        <SelectItem key={d.id} value={d.id}>{d.company}</SelectItem>
+                      {opportunities.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>{d.title} · {d.stageName}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
