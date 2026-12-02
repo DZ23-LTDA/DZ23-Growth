@@ -67,32 +67,81 @@ function fmt(scope: string) {
  * sai como `***` antes de registrar.
  */
 const QUOTE_LINK_TOKEN = /(\/orcamento\/|\/api\/public\/quotes\/)[A-Za-z0-9_-]{43}/gu;
-const REDACT_DEPTH = 4;
+/**
+ * F2-FIX17: a máscara vale em qualquer profundidade, em `Error.cause`, nos campos extras dos erros
+ * (`ApiError.details`) e em instâncias de classe — não só em objeto simples até o 4º nível. Proteções:
+ * ciclo (cada objeto é visto uma vez) e objeto gigante/profundo demais (passou do limite, o valor vira
+ * texto JSON já mascarado — perde a estrutura, nunca vaza o token).
+ */
+const REDACT_MAX_DEPTH = 64;
+const REDACT_MAX_NODES = 5000;
 
 function redactText(text: string): string {
   return text.replace(QUOTE_LINK_TOKEN, "$1***");
 }
 
-function redact(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") return redactText(value);
-  if (value instanceof Error) {
-    const message = redactText(value.message);
-    const stack = typeof value.stack === "string" ? redactText(value.stack) : value.stack;
-    if (message === value.message && stack === value.stack) return value;
-    const copy = new Error(message);
-    copy.name = value.name;
-    copy.stack = stack;
+/** Objetos que não são "dados" (DOM, eventos, binários, datas): seguem como estão. */
+function isOpaque(value: object): boolean {
+  return value instanceof Date || value instanceof RegExp || ArrayBuffer.isView(value) || value instanceof ArrayBuffer
+    || (typeof Node !== "undefined" && value instanceof Node) || (typeof Event !== "undefined" && value instanceof Event)
+    || (typeof Window !== "undefined" && value instanceof Window);
+}
+
+function redact(root: unknown): unknown {
+  const seen = new Map<object, unknown>();
+  let nodes = 0;
+  const flatten = (value: unknown): string => redactText(safeStr(value));
+
+  const walk = (value: unknown, depth: number): unknown => {
+    if (typeof value === "string") return redactText(value);
+    if (value === null || typeof value !== "object") return value;
+    if (seen.has(value)) return seen.get(value);
+    if (isOpaque(value)) return value;
+    nodes += 1;
+    if (depth > REDACT_MAX_DEPTH || nodes > REDACT_MAX_NODES) return flatten(value);
+
+    // A cópia nasce antes de descer: uma volta (ciclo) aponta para a cópia, nunca para o original.
+    // Sem nenhuma mudança (e sem ciclo), o original segue (mesma referência).
+    if (Array.isArray(value)) {
+      const copy: unknown[] = [];
+      seen.set(value, copy);
+      value.forEach((item, index) => {
+        copy[index] = walk(item, depth + 1);
+      });
+      if (copy.every((item, index) => item === value[index])) {
+        seen.set(value, value);
+        return value;
+      }
+      return copy;
+    }
+
+    // Erro (inclusive ApiError e outras subclasses) e instância de classe: cópia com o MESMO protótipo.
+    // Em erro, message, stack e cause não são enumeráveis: entram à parte.
+    const source = value as Record<string, unknown>;
+    const copy = Object.create(Object.getPrototypeOf(value) as object | null) as Record<string, unknown>;
+    seen.set(value, copy);
+    const keys = new Set(Object.keys(source));
+    if (value instanceof Error) for (const key of ["name", "message", "stack", "cause"]) if (Object.prototype.hasOwnProperty.call(value, key)) keys.add(key);
+    let changed = false;
+    for (const key of keys) {
+      let before: unknown;
+      try {
+        before = source[key];
+      } catch {
+        before = undefined;
+      }
+      const after = walk(before, depth + 1);
+      if (after !== before) changed = true;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      Object.defineProperty(copy, key, { value: after, writable: true, configurable: true, enumerable: descriptor?.enumerable ?? true });
+    }
+    if (!changed) {
+      seen.set(value, value);
+      return value;
+    }
     return copy;
-  }
-  if (depth >= REDACT_DEPTH || value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    const mapped = value.map((item) => redact(item, depth + 1));
-    return mapped.some((item, index) => item !== value[index]) ? mapped : value;
-  }
-  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
-  const entries = Object.entries(value as Record<string, unknown>);
-  const mapped = entries.map(([key, item]) => [key, redact(item, depth + 1)] as const);
-  return mapped.some(([, item], index) => item !== entries[index]![1]) ? Object.fromEntries(mapped) : value;
+  };
+  return walk(root, 0);
 }
 
 function record(level: LogLevel, scope: string, args: unknown[]) {

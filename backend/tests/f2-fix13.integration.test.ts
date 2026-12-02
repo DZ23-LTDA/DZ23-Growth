@@ -8,6 +8,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 /*
  * F2-FIX13 no Postgres real (dz23_f2_fix13), como dz23_app:
@@ -53,14 +54,24 @@ describeWithDatabase('F2-FIX13: legado sem DELETE, donos das funções e observa
   });
 
   afterAll(async () => {
-    await cleanup().catch(() => undefined);
-    await database?.shutdown().catch(() => undefined);
-    await admin.end();
+    // F2-FIX17: falha da limpeza aparece (a suíte falha); a conexão fecha de qualquer jeito.
+    try {
+      await cleanup();
+    } finally {
+      try {
+        await database?.shutdown();
+      } finally {
+        await admin.end();
+      }
+    }
   });
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);
-    for (const table of ['sales_document_events', 'sales_document_installments', 'sales_document_items', 'sales_documents', 'catalog_items', 'parties']) {
+    // F2-FIX17: a venda confirmada é travada (SALE_LOCKED até para o dono); a limpeza engolia esse erro e
+    // deixava a venda no banco. Agora usa o ajudante comum (desliga os gatilhos só na própria transação).
+    await deleteSalesDocumentsOfTenant(admin, tenantId);
+    for (const table of ['catalog_items', 'parties']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     }
   }

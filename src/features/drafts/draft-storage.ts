@@ -115,7 +115,38 @@ export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sens
   }
 }
 
-export function loadDraft<T = unknown>(scope: DraftScope, formKey: string): StoredDraft<T> | null {
+export interface LoadDraftOptions {
+  /** Lista fechada do formulário (a mesma do `saveDraft`). */
+  savedFields?: readonly string[];
+  /** Campos do formulário que nunca vão para o rascunho (a mesma do `saveDraft`). */
+  sensitiveFields?: readonly string[];
+}
+
+/**
+ * F2-FIX17 (LGPD): rascunho gravado por versão antiga (antes da lista fechada da FIX13, ou com campo hoje
+ * proibido) passa pelo MESMO filtro do `saveDraft` ao ser lido. Se algo saiu, o storage é regravado só com
+ * o permitido (mesma data, o prazo de 7 dias não recomeça); se não sobrou nada, o rascunho é apagado.
+ */
+export function loadDraft<T = unknown>(scope: DraftScope, formKey: string, options: LoadDraftOptions = {}): StoredDraft<T> | null {
+  const draft = readDraft<T>(scope, formKey);
+  if (!draft) return null;
+  const store = storage();
+  const key = buildDraftKey(scope, formKey);
+  const values = stripNeverSavedFields(pickSavedFields(draft.values, options.savedFields), options.sensitiveFields ?? []);
+  if (JSON.stringify(values) === JSON.stringify(draft.values)) return draft;
+  try {
+    if (isPlainObject(values) && Object.keys(values).length === 0) {
+      store?.removeItem(key);
+      return null;
+    }
+    store?.setItem(key, JSON.stringify({ ...draft, values } satisfies StoredDraft<T>));
+  } catch {
+    // Storage bloqueado: o formulário recebe só o permitido do mesmo jeito.
+  }
+  return { ...draft, values };
+}
+
+function readDraft<T>(scope: DraftScope, formKey: string): StoredDraft<T> | null {
   const store = storage();
   if (!store) return null;
   const key = buildDraftKey(scope, formKey);

@@ -181,7 +181,7 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     stored.deleted = true;
   }
 
-  async isReferenced(scope: CatalogScope, id: string): Promise<boolean> {
+  async isReferenced(scope: CatalogScope, id: string, _tx?: InMemoryCatalogTransaction): Promise<boolean> {
     const checked = assertScope(scope);
     return this.usedInKit(checked, id) || this.referencedElsewhere(checked, id);
   }

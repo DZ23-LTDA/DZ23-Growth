@@ -181,14 +181,17 @@ test.describe("F2-J2 acesso do vendedor e do contador", () => {
       // Crédito: vê a situação, não o detalhe da consulta (pontuação, restrições).
       await openCustomer(page);
       const ficha = page.getByRole("dialog", { name: /CLIENTE APROVADO/u });
+      // F2-FIX17: a aba é obrigatória (antes um `if` deixava o teste passar sem ela) e a parte positiva é
+      // provada: o vendedor VÊ a situação, e só ela.
       const creditTab = ficha.getByRole("tab", { name: "Crédito" });
-      if (await creditTab.count()) {
-        await creditTab.click();
-        const panel = ficha.getByRole("tabpanel", { name: "Crédito" });
-        await expect(panel).not.toContainText(/pontuação 850/u);
-        await expect(panel.getByRole("list", { name: "Consultas de crédito anteriores" })).toHaveCount(0);
-      }
-      summary.vendedorUm = { errosDeTela: first.screenErrors, hostsDeFora: first.blocked, abaCreditoVisivel: await creditTab.count() > 0 };
+      await expect(creditTab).toHaveCount(1);
+      await creditTab.click();
+      const panel = ficha.getByRole("tabpanel", { name: "Crédito" });
+      await expect(panel).toContainText(/Situação:\s*(Sem consulta|Sem restrição|Atenção|Bloqueado)/u);
+      await expect(panel).toContainText("Seu perfil mostra só a situação.");
+      await expect(panel).not.toContainText(/pontuação 850/u);
+      await expect(panel.getByRole("list", { name: "Consultas de crédito anteriores" })).toHaveCount(0);
+      summary.vendedorUm = { errosDeTela: first.screenErrors, hostsDeFora: first.blocked, abaCreditoVisivel: true };
       evidence.push(...await closeSession(first, testInfo, "vendedor-um", company));
     });
 

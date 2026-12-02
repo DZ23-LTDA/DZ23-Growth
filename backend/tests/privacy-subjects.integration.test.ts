@@ -78,7 +78,8 @@ const FREE_REASON = 'A Maria Souza achou caro (529.982.247-25)';
 /** Tudo o que identifica a Maria em texto livre (nome, partes do nome, documento com e sem máscara, e-mail, telefone e endereço — F2-FIX13). */
 const MARIA_TRACES = /maria|souza|52998224725|529\.982\.247-25|maria@exemplo|titular@exemplo|3333-4444|99999-0000|flores/iu;
 /** F2-FIX13: texto livre das vendas da Maria (cópia com nome, documento, e-mail, telefone e endereço). */
-const SALE_NOTES = 'Entregar para Maria Souza na Rua das Flores, 10 — ligar (11) 3333-4444';
+// F2-FIX17: com complemento, bairro e cidade/UF do endereço da pessoa (saem também).
+const SALE_NOTES = 'Entregar para Maria Souza na Rua das Flores, 10 — ligar (11) 3333-4444 (Apto 42, Cambuí, Campinas/SP)';
 const SALE_FISCAL = 'CPF 529.982.247-25 — titular@exemplo.test';
 const MARIA_CPF = '52998224725';
 const OUTRA_CPF = '11144477735';
@@ -126,8 +127,8 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     await party(MARIA_B, companyB, 'Maria Titular Souza', MARIA_CPF);
     for (const id of [MARIA, OUTRA, MARIA_B]) {
       const company = id === MARIA_B ? companyB : companyA;
-      await admin.query(`INSERT INTO public.party_addresses (tenant_id, company_id, party_id, kind, street, number, city, state, created_by, updated_by)
-        VALUES ($1, $2, $3, 'principal', $4, '10', 'Campinas', 'SP', $5, $5)`, [tenantId, company, id, id === OUTRA ? 'Avenida Secreta' : 'Rua das Flores', owner]);
+      await admin.query(`INSERT INTO public.party_addresses (tenant_id, company_id, party_id, kind, street, number, complement, district, city, state, created_by, updated_by)
+        VALUES ($1, $2, $3, 'principal', $4, '10', 'Apto 42', 'Cambuí', 'Campinas', 'SP', $5, $5)`, [tenantId, company, id, id === OUTRA ? 'Avenida Secreta' : 'Rua das Flores', owner]);
       await admin.query(`INSERT INTO public.party_contacts (tenant_id, company_id, party_id, name, phone, created_by, updated_by)
         VALUES ($1, $2, $3, 'Pedro Parente', '11999990000', $4, $4)`, [tenantId, company, id, owner]);
     }
@@ -440,7 +441,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     expect(docs[saleId]).toEqual({
       id: saleId, status: 'confirmada',
       // "Maria Souza" = duas partes do nome: cada uma vira o genérico (regra da FIX11, uma passada só).
-      notes: `Entregar para ${anonymizedName} ${anonymizedName} na endereço removido — ligar telefone removido`,
+      notes: `Entregar para ${anonymizedName} ${anonymizedName} na endereço removido — ligar telefone removido (endereço removido, endereço removido, endereço removido)`,
       internal_notes: `${anonymizedName} pediu nota com o CPF`,
       fiscal_notes: 'CPF documento guardado no registro de guarda — e-mail removido',
     });

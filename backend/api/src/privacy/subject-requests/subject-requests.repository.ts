@@ -583,15 +583,24 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       { email: string | null; phone: string | null; mobile: string | null } | undefined;
     const contacts = (await tx.execute(sql`SELECT email, phone FROM public.party_contacts WHERE ${by(scope)} AND party_id = ${id}`)).rows as
       Array<{ email: string | null; phone: string | null }>;
-    const addresses = (await tx.execute(sql`SELECT street, number, postal_code FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}`)).rows as
-      Array<{ street: string | null; number: string | null; postal_code: string | null }>;
+    // F2-FIX17: o endereço inteiro (complemento, bairro, cidade, UF e código IBGE), não só rua, número e CEP.
+    const addresses = (await tx.execute(sql`
+      SELECT street, number, postal_code, complement, district, city, state, city_ibge
+        FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}
+    `)).rows as Array<{
+      street: string | null; number: string | null; postal_code: string | null; complement: string | null;
+      district: string | null; city: string | null; state: string | null; city_ibge: string | null;
+    }>;
     const present = (values: Array<string | null | undefined>) => values.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
     return {
       name: apply.previousName,
       document: apply.previousDocument,
       emails: present([party?.email, ...contacts.map((contact) => contact.email)]),
       phones: present([party?.phone, party?.mobile, ...contacts.map((contact) => contact.phone)]),
-      addresses: addresses.map((address) => ({ street: address.street, number: address.number, postalCode: address.postal_code })),
+      addresses: addresses.map((address) => ({
+        street: address.street, number: address.number, postalCode: address.postal_code, complement: address.complement,
+        district: address.district, city: address.city, state: address.state, cityIbge: address.city_ibge,
+      })),
     };
   }
 }

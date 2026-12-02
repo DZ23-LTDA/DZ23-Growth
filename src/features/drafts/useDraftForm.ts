@@ -128,7 +128,8 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   const build = (): InternalState<T> => {
     const base = initialRef.current;
     if (active && scope) {
-      const draft = loadDraft<Partial<T>>(scope, formKey);
+      // F2-FIX17: o rascunho antigo passa pelo mesmo filtro da gravação (e é regravado/apagado no storage).
+      const draft = loadDraft<Partial<T>>(scope, formKey, { savedFields: saved, sensitiveFields: sensitive });
       if (draft && isPlainObject(base)) {
         const values = { ...base, ...draft.values } as T;
         if (draftSignature(values) !== initialSignature) {

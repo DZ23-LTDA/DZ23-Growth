@@ -277,28 +277,41 @@ export class ImportService<Tx = unknown> {
       if (created.items.length === 0) break;
       const ids = created.items.map((row) => row.recordId).filter((value): value is string => value !== null);
       const alive = await writer.getMany(ctx.scope, ids);
-      const toRemove: string[] = [];
+      const candidates: Array<{ rowNumber: number; recordId: string }> = [];
       for (const row of created.items) {
         const existing = row.recordId ? alive.get(row.recordId) : undefined;
         if (!existing) continue;
         if (!options.canRemove(existing)) {
           keptReasons.push({ rowNumber: row.rowNumber, recordId: existing.id, reason: 'SEM_PERMISSAO', message: 'Você não pode excluir este cadastro: ficou como está. Peça a quem pode excluir.' });
-        } else if (await writer.isReferenced(ctx.scope, existing.id)) {
-          keptReasons.push({ rowNumber: row.rowNumber, recordId: existing.id, reason: 'EM_USO', message: writer.inUseMessage });
         } else {
-          toRemove.push(existing.id);
+          candidates.push({ rowNumber: row.rowNumber, recordId: existing.id });
         }
       }
-      if (toRemove.length > 0) {
-        await this.backend.transaction(ctx.scope, async (tx) => {
-          for (const recordId of toRemove) await writer.remove(tx, ctx.scope, recordId, ctx.actorId);
-          await this.backend.repository.updateBatch(tx, ctx.scope, id, {}, ctx.actorId);
+      if (candidates.length > 0) {
+        // F2-FIX17 (M-2): "em uso" é conferido DENTRO da transação que remove, com o registro travado pelo
+        // repositório. Antes a conferência rodava fora: uma venda gravada no meio derrubava o bloco inteiro
+        // (guarda do banco) ou deixava cadastro em uso excluído. O que entrou em uso fica, com o motivo.
+        const outcome = await this.backend.transaction(ctx.scope, async (tx) => {
+          const inUse: Array<{ rowNumber: number; recordId: string }> = [];
+          let count = 0;
+          for (const candidate of candidates) {
+            if (await writer.isReferenced(ctx.scope, candidate.recordId, tx)) {
+              inUse.push(candidate);
+              continue;
+            }
+            await writer.remove(tx, ctx.scope, candidate.recordId, ctx.actorId);
+            count += 1;
+          }
+          if (count > 0) await this.backend.repository.updateBatch(tx, ctx.scope, id, {}, ctx.actorId);
+          return { count, inUse };
         });
-        removed += toRemove.length;
+        for (const kept of outcome.inUse) keptReasons.push({ ...kept, reason: 'EM_USO', message: writer.inUseMessage });
+        removed += outcome.count;
       }
       if (created.items.length < IMPORT_LIMITS.blockSize) break;
     }
     const counts = await this.backend.repository.countRows(ctx.scope, id);
+    keptReasons.sort((left, right) => left.rowNumber - right.rowNumber);
     const result: ImportUndoResult = { removed, kept: keptReasons.length, keptReasons, updatedNotReverted: counts.atualizada };
     await this.backend.transaction(ctx.scope, async (tx) => {
       await this.backend.repository.updateBatch(tx, ctx.scope, id, { status: 'desfeita', undoResult: result }, ctx.actorId);

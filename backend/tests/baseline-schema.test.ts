@@ -78,6 +78,7 @@ const FORWARD_MIGRATIONS = [
   '20261202003000_f2_fix13_lgpd_pdv_legado.sql', // F2-FIX13: f2-fix13-migration.test.ts
   '20261202003100_f2_fix15_cadastros_integridade.sql', // F2-FIX15: f2-fix15-migration.test.ts
   '20261202003200_f2_fix16_vendas_lgpd_demo_legado.sql', // F2-FIX16: f2-fix16-migration.test.ts
+  '20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql', // F2-FIX17: f2-fix17-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

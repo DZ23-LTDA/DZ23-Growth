@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "8b843d4039d2a8cdcf5c3ac38fc679bd557fcced",
+  "commit": "cd876d665f529e3e59f75d0788b8d93d8e050afb",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
-  "file_count": 3429,
+  "file_count": 3447,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 21345
+      "size": 21380
     },
     {
       "path": ".gitignore",
@@ -1464,7 +1464,7 @@
     },
     {
       "path": "backend/api/src/catalog/catalog.repository.ts",
-      "size": 45206
+      "size": 45838
     },
     {
       "path": "backend/api/src/catalog/catalog.schema.ts",
@@ -1476,11 +1476,11 @@
     },
     {
       "path": "backend/api/src/catalog/catalog.types.ts",
-      "size": 9146
+      "size": 9355
     },
     {
       "path": "backend/api/src/catalog/in-memory-catalog.repository.ts",
-      "size": 20937
+      "size": 20971
     },
     {
       "path": "backend/api/src/catalog/in-memory-item-references.ts",
@@ -2011,6 +2011,14 @@
       "size": 24586
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261202003100_f2_fix15_cadastros_integridade.sql",
+      "size": 13086
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261202003200_f2_fix16_vendas_lgpd_demo_legado.sql",
+      "size": 26856
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261201100000_company_branch.sql",
       "size": 1756
     },
@@ -2137,6 +2145,14 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261202003000_f2_fix13_lgpd_pdv_legado.sql",
       "size": 7580
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202003100_f2_fix15_cadastros_integridade.sql",
+      "size": 1832
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202003200_f2_fix16_vendas_lgpd_demo_legado.sql",
+      "size": 5930
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -2360,7 +2376,7 @@
     },
     {
       "path": "backend/api/src/imports/import.backend.ts",
-      "size": 8591
+      "size": 8681
     },
     {
       "path": "backend/api/src/imports/import.repository.ts",
@@ -2368,7 +2384,7 @@
     },
     {
       "path": "backend/api/src/imports/import.service.ts",
-      "size": 32864
+      "size": 33653
     },
     {
       "path": "backend/api/src/imports/import.types.ts",
@@ -2428,7 +2444,7 @@
     },
     {
       "path": "backend/api/src/imports/targets/target.ts",
-      "size": 6749
+      "size": 6972
     },
     {
       "path": "backend/api/src/imports/templates.ts",
@@ -2585,6 +2601,10 @@
     {
       "path": "backend/api/src/inventory/inventory-stock.service.ts",
       "size": 25948
+    },
+    {
+      "path": "backend/api/src/legacy-migration-report/legacy-migration-report.ts",
+      "size": 5493
     },
     {
       "path": "backend/api/src/main.ts",
@@ -2840,7 +2860,7 @@
     },
     {
       "path": "backend/api/src/parties/parties.repository.ts",
-      "size": 38120
+      "size": 39259
     },
     {
       "path": "backend/api/src/parties/parties.schema.ts",
@@ -2997,6 +3017,10 @@
     {
       "path": "backend/api/src/plugins/internal-routes.ts",
       "size": 6076
+    },
+    {
+      "path": "backend/api/src/plugins/legacy-migration-report.ts",
+      "size": 2972
     },
     {
       "path": "backend/api/src/plugins/logger.ts",
@@ -3328,7 +3352,7 @@
     },
     {
       "path": "backend/api/src/privacy/subject-requests/party-anonymizer.ts",
-      "size": 19003
+      "size": 20520
     },
     {
       "path": "backend/api/src/privacy/subject-requests/party-personal-data.export.ts",
@@ -3336,7 +3360,7 @@
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.repository.ts",
-      "size": 48173
+      "size": 48641
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.service.ts",
@@ -3728,7 +3752,7 @@
     },
     {
       "path": "backend/api/src/routes/pos/pos.schemas.ts",
-      "size": 3973
+      "size": 4352
     },
     {
       "path": "backend/api/src/routes/pricing/pricing.handlers.ts",
@@ -5380,7 +5404,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 35168
+      "size": 35269
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -5984,7 +6008,7 @@
     },
     {
       "path": "backend/tests/f2-fix13.integration.test.ts",
-      "size": 8540
+      "size": 8933
     },
     {
       "path": "backend/tests/f2-fix14-auth-refresh-limite.test.ts",
@@ -5992,7 +6016,47 @@
     },
     {
       "path": "backend/tests/f2-fix14-catalogo-codigo.integration.test.ts",
-      "size": 4310
+      "size": 4440
+    },
+    {
+      "path": "backend/tests/f2-fix15-bcb-host.test.ts",
+      "size": 1901
+    },
+    {
+      "path": "backend/tests/f2-fix15-cadastros.integration.test.ts",
+      "size": 16369
+    },
+    {
+      "path": "backend/tests/f2-fix15-catalogo.test.ts",
+      "size": 4876
+    },
+    {
+      "path": "backend/tests/f2-fix15-dockerfile-tabelas-fiscais.test.ts",
+      "size": 3114
+    },
+    {
+      "path": "backend/tests/f2-fix15-importacao-ncm.test.ts",
+      "size": 4819
+    },
+    {
+      "path": "backend/tests/f2-fix15-migration.test.ts",
+      "size": 5261
+    },
+    {
+      "path": "backend/tests/f2-fix15-pessoa-em-uso.test.ts",
+      "size": 3335
+    },
+    {
+      "path": "backend/tests/f2-fix16-migration.test.ts",
+      "size": 7966
+    },
+    {
+      "path": "backend/tests/f2-fix16-sales.test.ts",
+      "size": 14200
+    },
+    {
+      "path": "backend/tests/f2-fix16.integration.test.ts",
+      "size": 20432
     },
     {
       "path": "backend/tests/f2-fix3.integration.test.ts",
@@ -6832,7 +6896,7 @@
     },
     {
       "path": "backend/tests/party-anonymizer.test.ts",
-      "size": 23013
+      "size": 24228
     },
     {
       "path": "backend/tests/party-receivables.test.ts",
@@ -7004,7 +7068,7 @@
     },
     {
       "path": "backend/tests/privacy-subjects.integration.test.ts",
-      "size": 44730
+      "size": 44955
     },
     {
       "path": "backend/tests/product-stock-integrity.test.ts",
@@ -8232,7 +8296,7 @@
     },
     {
       "path": "e2e/f2-acesso-vendedor.spec.ts",
-      "size": 12675
+      "size": 13003
     },
     {
       "path": "e2e/f2-catalogo.spec.ts",
@@ -11212,7 +11276,7 @@
     },
     {
       "path": "src/features/drafts/draft-storage.ts",
-      "size": 6489
+      "size": 7896
     },
     {
       "path": "src/features/drafts/useDraftForm.test.tsx",
@@ -11220,7 +11284,7 @@
     },
     {
       "path": "src/features/drafts/useDraftForm.ts",
-      "size": 10340
+      "size": 10504
     },
     {
       "path": "src/features/health-score/healthScoreSettingsApi.test.ts",
@@ -11265,6 +11329,14 @@
     {
       "path": "src/features/imports/ImportWizard.tsx",
       "size": 30656
+    },
+    {
+      "path": "src/features/imports/LegacyMigrationNotice.test.tsx",
+      "size": 3453
+    },
+    {
+      "path": "src/features/imports/LegacyMigrationNotice.tsx",
+      "size": 4586
     },
     {
       "path": "src/features/imports/api.test.ts",
@@ -11992,7 +12064,7 @@
     },
     {
       "path": "src/lib/logger.ts",
-      "size": 6599
+      "size": 8668
     },
     {
       "path": "src/lib/money.test.ts",

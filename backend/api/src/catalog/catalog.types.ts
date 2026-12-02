@@ -266,7 +266,11 @@ export interface CatalogRepository<Tx> {
   lock(tx: Tx, scope: CatalogScope, id: string): Promise<CatalogItem>;
   softDelete(tx: Tx, scope: CatalogScope, id: string, actorId: string): Promise<void>;
   /** Componente de kit ativo ou item usado em tabela de preço, venda ou contrato (tabelas futuras toleradas). */
-  isReferenced(scope: CatalogScope, id: string): Promise<boolean>;
+  /**
+   * F2-FIX17: com `tx`, roda na transação de quem chama e trava o item vivo antes (FOR UPDATE) — a mesma
+   * conferência da exclusão, sem corrida com quem grava uma venda no meio.
+   */
+  isReferenced(scope: CatalogScope, id: string, tx?: Tx): Promise<boolean>;
   listCategories(scope: CatalogScope): Promise<CatalogCategory[]>;
   createCategory(tx: Tx, scope: CatalogScope, input: CatalogCategoryInput, actorId: string): Promise<CatalogCategory>;
   updateCategory(tx: Tx, scope: CatalogScope, id: string, patch: Partial<CatalogCategoryInput>, actorId: string): Promise<{ before: CatalogCategory; after: CatalogCategory }>;

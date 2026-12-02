@@ -2,16 +2,22 @@ import { z } from 'zod';
 
 import { isPosMoney } from '../../commissions/pos-commission.bridge.js';
 
+const POS_MONEY_MESSAGE = 'Valor em reais com no máximo 2 casas decimais.';
+
+/**
+ * F2-FIX17: o PDV principal (finalizar venda, abrir/fechar caixa e movimentos) segue a mesma regra do PDV
+ * avançado — no máximo 2 casas (tolerante ao ruído de float), mais casas → 400 em vez de arredondar depois.
+ */
 const moneySchema = z.coerce.number().finite();
-const nonNegativeMoneySchema = moneySchema.min(0);
-const positiveMoneySchema = moneySchema.gt(0);
+const nonNegativeMoneySchema = moneySchema.min(0).refine(isPosMoney, { message: POS_MONEY_MESSAGE });
+const positiveMoneySchema = moneySchema.gt(0).refine(isPosMoney, { message: POS_MONEY_MESSAGE });
 
 /**
  * F2-FIX13: dinheiro do PDV avançado (orçamento e venda suspensa) em reais, não negativo e com no máximo
  * 2 casas (tolerante ao ruído de float). Mais casas: 400 em vez de arredondar em silêncio.
  */
 export const posAdvancedMoneySchema = z.number().finite().nonnegative()
-  .refine(isPosMoney, { message: 'Valor em reais com no máximo 2 casas decimais.' });
+  .refine(isPosMoney, { message: POS_MONEY_MESSAGE });
 
 export const posCompanyQuerySchema = z.object({
   companyId: z.string().trim().min(1).optional(),

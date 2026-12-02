@@ -214,7 +214,26 @@ export interface PartyTraces {
   document: PartyDocument | null;
   emails?: readonly string[];
   phones?: readonly string[];
-  addresses?: ReadonlyArray<{ street?: string | null; number?: string | null; postalCode?: string | null }>;
+  /** F2-FIX17: o endereço inteiro (complemento, bairro, cidade com a UF junto e o código IBGE), não só rua, número e CEP. */
+  addresses?: ReadonlyArray<PartyAddressTraces>;
+}
+
+export interface PartyAddressTraces {
+  street?: string | null;
+  number?: string | null;
+  postalCode?: string | null;
+  complement?: string | null;
+  district?: string | null;
+  city?: string | null;
+  state?: string | null;
+  cityIbge?: string | null;
+}
+
+/** Texto do endereço como sequência de palavras (espaços flexíveis); curto demais (menos de 3 letras) não vira padrão. */
+function phrasePattern(value: string | null | undefined): string | null {
+  const words = value?.trim().split(/\s+/u).filter(Boolean) ?? [];
+  if (words.join(' ').length < 3) return null;
+  return words.map(escapeRegExp).join('\\s+');
 }
 
 /** Qualquer e-mail (o da pessoa, o do contato ou outro): no texto de um titular anonimizado, sai. */
@@ -271,6 +290,20 @@ export function redactPartyTraces(value: unknown, traces: PartyTraces, replaceme
     }
     const postal = digitsOf(address.postalCode);
     if (postal.length === 8) alternatives.push({ pattern: digitPattern(postal), by: REDACTED_ADDRESS_TEXT });
+    // F2-FIX17: complemento, bairro e cidade (com a UF colada: "Campinas/SP", "Campinas - SP", "Campinas, SP").
+    // A UF sozinha não sai (duas letras apagariam qualquer "SP" do texto).
+    for (const part of [address.complement, address.district]) {
+      const pattern = phrasePattern(part);
+      if (pattern) alternatives.push({ pattern, by: REDACTED_ADDRESS_TEXT });
+    }
+    const city = phrasePattern(address.city);
+    if (city) {
+      const state = address.state?.trim();
+      const tail = state && /^[A-Za-z]{2}$/u.test(state) ? `(?:\\s*[/,\\-–]\\s*${escapeRegExp(state)})?` : '';
+      alternatives.push({ pattern: city + tail, by: REDACTED_ADDRESS_TEXT });
+    }
+    const ibge = digitsOf(address.cityIbge);
+    if (ibge.length === 7) alternatives.push({ pattern: ibge, by: REDACTED_ADDRESS_TEXT });
   }
   for (const word of words) {
     if (word.length >= 3 && !NAME_CONNECTORS.has(word.toLocaleLowerCase('pt-BR'))) alternatives.push({ pattern: escapeRegExp(word), by: replacement });

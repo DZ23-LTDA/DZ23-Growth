@@ -336,6 +336,25 @@ describe('F2-FIX13: e-mail, telefone e endereço também saem do texto guardado;
     expect(redactPartyTraces('Maria ligou', { name: 'Maria Titular Souza', document: null }, replacement)).toBe(`${replacement} ligou`);
   });
 
+  it('F2-FIX17: endereço completo — complemento, bairro, cidade (com a UF junto) e código IBGE também saem', () => {
+    const full = {
+      ...traces,
+      addresses: [{
+        street: 'Rua das Flores', number: '10', postalCode: '13010-000',
+        complement: 'Apto 42 Bloco B', district: 'Jardim Botânico', city: 'Campinas', state: 'SP', cityIbge: '3509502',
+      }],
+    };
+    const text = 'Entregar no Apto 42 Bloco B, Jardim Botânico, Campinas/SP (IBGE 3509502). Ou em Campinas - SP, '
+      + 'jardim botânico. São Paulo fica; SP solto fica; bloco C fica.';
+    const redacted = redactPartyTraces(text, full, replacement) as string;
+    expect(redacted).not.toMatch(/apto 42|bloco b|jardim|bot[âa]nico|campinas|3509502/iu);
+    expect(redacted).toContain('endereço removido');
+    // O que não é do endereço da pessoa fica (outra cidade, UF sozinha, outro bloco).
+    expect(redacted).toContain('São Paulo fica; SP solto fica; bloco C fica.');
+    // Campo curto demais (1 caractere) não vira padrão (não apaga toda letra "A" do texto).
+    expect(redactPartyTraces('Casa A da esquina', { ...traces, addresses: [{ complement: 'A' }] }, replacement)).toBe('Casa A da esquina');
+  });
+
   it('orçamento (não fiscal, sem guarda): observações, internas e fiscais zeradas; a marca do PDV fica só com vendedor e venda, o nome digitado vira o genérico', () => {
     const marker = JSON.stringify({ pdvQuote: { vendor: 'Carla', clientName: 'Maria Souza', convertedSaleId: 'venda-1', note: 'Maria pediu desconto' } });
     expect(anonymizedSalesDocumentText({ kind: 'orcamento', notes: 'Maria volta sexta', internalNotes: marker, fiscalNotes: 'CPF 529.982.247-25' }, traces, replacement))

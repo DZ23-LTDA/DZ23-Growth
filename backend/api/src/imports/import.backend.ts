@@ -72,7 +72,7 @@ export function partiesImportWriter<Tx, PTx>(
       const found = await lookup.byIds(scope, ids);
       return new Map([...found].map(([id, match]) => [id, { id: match.id, ownerId: match.ownerId, roles: match.roles }]));
     },
-    isReferenced: (scope, id) => repository.isReferenced(scope, id),
+    isReferenced: (scope, id, tx) => repository.isReferenced(scope, id, tx === undefined ? undefined : pick(tx)),
     remove: (tx, scope, id, actorId) => repository.softDelete(pick(tx), scope, id, actorId),
   };
 }
@@ -107,7 +107,7 @@ export function catalogImportWriter<Tx, CTx>(
       const found = await lookup.byIds(scope, ids);
       return new Map([...found].map(([id, match]) => [id, { id: match.id, ownerId: match.ownerId }]));
     },
-    isReferenced: (scope, id) => repository.isReferenced(scope, id),
+    isReferenced: (scope, id, tx) => repository.isReferenced(scope, id, tx === undefined ? undefined : pick(tx)),
     remove: (tx, scope, id, actorId) => repository.softDelete(pick(tx), scope, id, actorId),
   };
 }

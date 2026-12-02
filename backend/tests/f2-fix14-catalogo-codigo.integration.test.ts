@@ -55,9 +55,16 @@ describeWithDatabase('F2-FIX14: código exato do catálogo no PostgreSQL', () =>
   });
 
   afterAll(async () => {
-    await cleanup().catch(() => undefined);
-    await database?.shutdown().catch(() => undefined);
-    await admin.end();
+    // F2-FIX17: falha da limpeza aparece (a suíte falha); a conexão fecha de qualquer jeito.
+    try {
+      await cleanup();
+    } finally {
+      try {
+        await database?.shutdown();
+      } finally {
+        await admin.end();
+      }
+    }
   });
 
   it('SKU sem caixa ou GTIN exato, do item ou da variação; parte do código não acha; B não acha o da A', async () => {

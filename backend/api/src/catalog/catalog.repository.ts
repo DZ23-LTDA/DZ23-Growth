@@ -249,10 +249,20 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
     `);
   }
 
-  async isReferenced(scope: CatalogScope, id: string): Promise<boolean> {
+  async isReferenced(scope: CatalogScope, id: string, transaction?: DatabaseTransaction): Promise<boolean> {
     const checked = assertScope(scope);
     if (!UUID_PATTERN.test(id)) return false;
-    return this.database.withTenantScope(checked, async (tx) => await this.usedInKit(tx, checked, id) || this.referencedElsewhere(tx, id));
+    const check = async (tx: DatabaseTransaction) => await this.usedInKit(tx, checked, id) || this.referencedElsewhere(tx, id);
+    if (!transaction) return this.database.withTenantScope(checked, check);
+    // F2-FIX17: na transação de quem chama (desfazer importação), trava o item vivo antes de conferir —
+    // a mesma ordem da exclusão (softDelete), então a resposta vale até o fim da transação.
+    const locked = await transaction.execute(sql`
+      SELECT id FROM public.catalog_items
+       WHERE tenant_id = ${checked.tenantId} AND company_id = ${checked.companyId} AND id = ${id}::uuid AND deleted_at IS NULL
+       FOR UPDATE
+    `);
+    if (locked.rows.length === 0) return false;
+    return check(transaction);
   }
 
   /**

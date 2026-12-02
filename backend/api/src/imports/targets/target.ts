@@ -74,7 +74,11 @@ export interface ImportTargetWriter<Tx> {
   update(tx: Tx, scope: ImportScope, existing: ExistingRecord, record: Record<string, unknown>, actorId: string): Promise<void>;
   /** Registros vivos (não excluídos) entre os ids pedidos. */
   getMany(scope: ImportScope, ids: readonly string[]): Promise<Map<string, ExistingRecord>>;
-  isReferenced(scope: ImportScope, id: string): Promise<boolean>;
+  /**
+   * Em uso (venda, contrato, kit...). F2-FIX17: no desfazer, chamado DENTRO da transação da remoção (`tx`),
+   * com o registro travado — o que entrou em uso entre a listagem e a remoção fica.
+   */
+  isReferenced(scope: ImportScope, id: string, tx?: Tx): Promise<boolean>;
   remove(tx: Tx, scope: ImportScope, id: string, actorId: string): Promise<void>;
 }
 
