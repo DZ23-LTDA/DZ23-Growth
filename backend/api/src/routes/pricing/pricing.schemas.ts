@@ -6,7 +6,12 @@ import {
   MAX_PRICE_LIST_ITEMS,
   PRICE_LIST_APPLIES_TO,
   PRICE_LIST_KINDS,
+  MAX_ADJUSTMENT_BP,
+  MAX_COMMISSION_BP,
+  MIN_ADJUSTMENT_BP_EXCLUSIVE,
 } from '../../pricing/pricing.types.js';
+import { MAX_MONEY_CENTS } from '../../../../shared/src/money.js';
+import { SALES_LIMITS } from '../../../../shared/src/sales.js';
 
 /**
  * F2-C3: validação (zod, estrita: campo desconhecido → 400) e documentação OpenAPI (esquema Fastify)
@@ -20,12 +25,20 @@ import {
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAAA-MM-DD.');
 const INT = z.number().int();
+/*
+ * F2-FIX6 (item 7): dinheiro e percentual com limite inferior E superior já no zod (400), iguais aos do
+ * domínio (C1/C4), que continua conferindo (422) para quem chama o serviço sem passar pela rota.
+ */
+const PRICE_CENTS = INT.min(0).max(MAX_MONEY_CENTS);
+const ADJUSTMENT_BP = INT.min(MIN_ADJUSTMENT_BP_EXCLUSIVE + 1).max(MAX_ADJUSTMENT_BP);
+const COMMISSION_BP = INT.min(0).max(MAX_COMMISSION_BP);
+const DISCOUNT_BP = INT.min(0).max(10_000);
 const idempotencyKey = z.string().trim().min(8).max(200);
 
 export const idParamsSchema = z.object({ id: UUID });
 export const activeQuerySchema = z.object({ active: z.enum(['true', 'false']).transform((value) => value === 'true').optional() }).strict();
 
-const priceListItem = z.object({ itemId: UUID, variantId: UUID.optional(), priceCents: INT }).strict();
+const priceListItem = z.object({ itemId: UUID, variantId: UUID.optional(), priceCents: PRICE_CENTS }).strict();
 /** Mais que o limite chega ao domínio para virar 422 PRICE_LIST_TOO_MANY_ITEMS com a próxima ação. */
 const priceListItems = z.array(priceListItem).max(MAX_PRICE_LIST_ITEMS + 1);
 
@@ -33,7 +46,7 @@ export const createPriceListBodySchema = z.object({
   idempotencyKey,
   name: z.string().max(500),
   kind: z.enum(PRICE_LIST_KINDS),
-  adjustmentBp: INT.optional(),
+  adjustmentBp: ADJUSTMENT_BP.optional(),
   appliesTo: z.enum(PRICE_LIST_APPLIES_TO).default('todos'),
   validFrom: DATE.optional(),
   validTo: DATE.optional(),
@@ -44,7 +57,7 @@ export const createPriceListBodySchema = z.object({
 export const updatePriceListBodySchema = z.object({
   name: z.string().max(500).optional(),
   kind: z.enum(PRICE_LIST_KINDS).optional(),
-  adjustmentBp: INT.nullable().optional(),
+  adjustmentBp: ADJUSTMENT_BP.nullable().optional(),
   appliesTo: z.enum(PRICE_LIST_APPLIES_TO).optional(),
   validFrom: DATE.nullable().optional(),
   validTo: DATE.nullable().optional(),
@@ -57,7 +70,7 @@ const salespersonFields = {
   name: z.string().max(500),
   userId: z.string().trim().min(1).max(200),
   email: z.string().max(254),
-  defaultCommissionBp: INT,
+  defaultCommissionBp: COMMISSION_BP,
   active: z.boolean(),
 };
 
@@ -84,7 +97,7 @@ export const createCommissionRuleBodySchema = z.object({
   scope: z.enum(COMMISSION_RULE_SCOPES),
   categoryId: UUID.optional(),
   itemId: UUID.optional(),
-  percentBp: INT,
+  percentBp: COMMISSION_BP,
   base: z.enum(COMMISSION_BASES).default('faturamento'),
   validFrom: DATE.optional(),
   validTo: DATE.optional(),
@@ -96,7 +109,7 @@ export const updateCommissionRuleBodySchema = z.object({
   scope: z.enum(COMMISSION_RULE_SCOPES).optional(),
   categoryId: UUID.nullable().optional(),
   itemId: UUID.nullable().optional(),
-  percentBp: INT.optional(),
+  percentBp: COMMISSION_BP.optional(),
   base: z.enum(COMMISSION_BASES).optional(),
   validFrom: DATE.nullable().optional(),
   validTo: DATE.nullable().optional(),
@@ -113,10 +126,10 @@ export const unitPriceQuerySchema = z.object({
 
 const sequenceNumber = INT.min(1).max(Number.MAX_SAFE_INTEGER);
 export const salesSettingsBodySchema = z.object({
-  maxDiscountBp: INT.optional(),
-  defaultValidityDays: INT.optional(),
-  defaultInstallments: INT.optional(),
-  defaultIntervalDays: INT.optional(),
+  maxDiscountBp: DISCOUNT_BP.optional(),
+  defaultValidityDays: INT.min(1).max(SALES_LIMITS.maxValidityDays).optional(),
+  defaultInstallments: INT.min(1).max(SALES_LIMITS.maxInstallments).optional(),
+  defaultIntervalDays: INT.min(0).max(SALES_LIMITS.maxIntervalDays).optional(),
   quoteFooter: z.string().max(10_000).nullable().optional(),
   nextNumbers: z.object({
     orcamento: sequenceNumber.optional(),
@@ -185,14 +198,14 @@ export const pricingRouteSchemas = {
   getPriceList: { tags, security, summary: 'Tabela de preço com os itens', params: idParam, description: LIST_ACCESS, response: read },
   createPriceList: {
     tags, security, summary: 'Cria tabela de preço (idempotente)',
-    description: 'Corpo { idempotencyKey, name, kind: percentual | fixa, adjustmentBp (só percentual; −1000 = −10 %), appliesTo: produtos | servicos | todos, validFrom?, validTo?, active?, items?: [{ itemId, variantId?, priceCents }] }. '
+    description: 'Corpo { idempotencyKey, name, kind: percentual | fixa, adjustmentBp (só percentual; inteiro de −9 999 a 100 000; −1000 = −10 %), appliesTo: produtos | servicos | todos, validFrom?, validTo?, active?, items?: [{ itemId, variantId?, priceCents (0 a 99 999 999 999 999) }] }. '
       + `Item e variação precisam existir no catálogo da empresa (a variação, DO item) → senão 422. ${LIST_WRITE}`,
     response: write,
   },
   updatePriceList: { tags, security, summary: 'Altera tabela de preço (null limpa)', params: idParam, description: LIST_WRITE, response: write },
   replacePriceListItems: {
     tags, security, summary: 'Troca os itens da tabela de preço em lote (até 5 000)', params: idParam,
-    description: `Corpo { items: [{ itemId, variantId?, priceCents }] }. Referência inexistente → 422 com o item. ${LIST_WRITE}`,
+    description: `Corpo { items: [{ itemId, variantId?, priceCents (0 a 99 999 999 999 999) }] }. Referência inexistente → 422 com o item. ${LIST_WRITE}`,
     response: write,
   },
   deletePriceList: { tags, security, summary: 'Exclui tabela de preço (exclusão lógica)', params: idParam, description: LIST_WRITE, response: write },
@@ -201,7 +214,7 @@ export const pricingRouteSchemas = {
   getSalesperson: { tags, security, summary: 'Vendedor', params: idParam, description: LIST_ACCESS, response: read },
   createSalesperson: {
     tags, security, summary: 'Cadastra vendedor (idempotente)',
-    description: `Corpo { idempotencyKey, name, userId? (membro ATIVO da empresa → senão 422 SALESPERSON_USER_NOT_MEMBER), email?, defaultCommissionBp?, active? }. ${LIST_WRITE}`,
+    description: `Corpo { idempotencyKey, name, userId? (membro ATIVO da empresa → senão 422 SALESPERSON_USER_NOT_MEMBER), email?, defaultCommissionBp? (0 a 10 000 = 0 a 100 %), active? }. ${LIST_WRITE}`,
     response: write,
   },
   updateSalesperson: { tags, security, summary: 'Altera vendedor (null limpa)', params: idParam, description: LIST_WRITE, response: write },
@@ -211,7 +224,7 @@ export const pricingRouteSchemas = {
   getCommissionRule: { tags, security, summary: 'Regra de comissão', params: idParam, description: RULE_READ, response: read },
   createCommissionRule: {
     tags, security, summary: 'Cria regra de comissão (idempotente)',
-    description: `Corpo { idempotencyKey, salespersonId (null = todos), scope: geral | categoria | item, categoryId?, itemId?, percentBp, base: faturamento | recebimento, validFrom?, validTo?, active? }. Item e categoria precisam existir no catálogo da empresa → senão 422. ${RULE_WRITE}`,
+    description: `Corpo { idempotencyKey, salespersonId (null = todos), scope: geral | categoria | item, categoryId?, itemId?, percentBp (0 a 10 000 = 0 a 100 %), base: faturamento | recebimento, validFrom?, validTo?, active? }. Item e categoria precisam existir no catálogo da empresa → senão 422. ${RULE_WRITE}`,
     response: write,
   },
   updateCommissionRule: { tags, security, summary: 'Altera regra de comissão (null limpa)', params: idParam, description: RULE_WRITE, response: write },
@@ -229,7 +242,7 @@ export const pricingRouteSchemas = {
   },
   updateSalesSettings: {
     tags, security, summary: 'Altera configurações de venda e a numeração (só para frente)',
-    description: 'Corpo { maxDiscountBp?, defaultValidityDays?, defaultInstallments?, defaultIntervalDays?, quoteFooter? (null limpa), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. Exige configurações: editar.',
+    description: 'Corpo { maxDiscountBp? (0 a 10 000), defaultValidityDays? (1 a 3 650), defaultInstallments? (1 a 120), defaultIntervalDays? (0 a 365), quoteFooter? (null limpa), nextNumbers?: { orcamento?, pedido?, venda?, contrato? } }. Número menor que o próximo → 409 SEQUENCE_CANNOT_GO_BACK. Exige configurações: editar.',
     response: write,
   },
 } as const;

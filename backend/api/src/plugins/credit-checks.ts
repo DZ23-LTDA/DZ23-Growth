@@ -153,7 +153,7 @@ export const listCreditChecksRouteSchema = {
   summary: 'Histórico das consultas de crédito da pessoa (mais nova primeiro)',
   description: 'Exige credit_checks.view e ver a pessoa. Só o resumo do relatório (score, faixa de risco, negativações, protestos, ações, falência, recomendação e base legal).',
   params,
-  response: { 200: ok('{ items }'), 401: E401, 403: E403, 404: E404 },
+  response: { 200: ok('{ items }'), 400: E400, 401: E401, 403: E403, 404: E404 },
 } as const;
 
 export async function registerCreditChecksRoutes(app: FastifyInstance, dependencies: CreditChecksPluginDependencies = {}): Promise<void> {

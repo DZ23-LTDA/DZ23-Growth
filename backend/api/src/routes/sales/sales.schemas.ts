@@ -127,9 +127,13 @@ export const duplicateSalesDocumentBodySchema = z.object({
 export const listSalesDocumentsQuerySchema = z.object({
   companyId: z.string().optional(),
   kind: z.enum(SALES_DOCUMENT_KINDS).optional(),
-  /** Um ou mais estados separados por vírgula. */
+  /** Um ou mais estados separados por vírgula. Vazio (`?status=`, só vírgulas): sem filtro (F2-FIX6). */
   status: z.string().max(200).optional()
-    .transform((value) => value === undefined ? undefined : value.split(',').map((part) => part.trim()).filter((part) => part.length > 0))
+    .transform((value) => {
+      if (value === undefined) return undefined;
+      const parts = value.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
+      return parts.length > 0 ? parts : undefined;
+    })
     .refine((values) => values === undefined || values.every((value) => ALL_STATUSES.includes(value)), 'Estado desconhecido.'),
   partyId: ID.optional(),
   salespersonId: ID.optional(),

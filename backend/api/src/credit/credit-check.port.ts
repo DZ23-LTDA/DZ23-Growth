@@ -76,7 +76,9 @@ function isCount(value: unknown, max = 1_000_000): value is number {
  *   - restrição (negativação, protesto ou ação judicial)     → analisar / medio (alto com score < 500)
  *   - sem score                                              → analisar / indisponivel
  *   - score abaixo de 500                                    → analisar / medio
- *   - sem restrição e score de 500 para cima                 → aprovar / baixo
+ *   - ação judicial ou falência desconhecida (null)          → analisar / medio (F2-FIX6: dado
+ *                                                              que falta nunca aprova)
+ *   - sem restrição, blocos completos e score de 500 para cima → aprovar / baixo
  */
 export function assessCredit(facts: {
   score: number | null;
@@ -91,6 +93,7 @@ export function assessCredit(facts: {
   if (restricted) return { riskBand: score !== null && score < 500 ? 'alto' : 'medio', recommendation: 'analisar' };
   if (score === null) return { riskBand: 'indisponivel', recommendation: 'analisar' };
   if (score < 500) return { riskBand: 'medio', recommendation: 'analisar' };
+  if (facts.lawsuitCount === null || facts.bankruptcy === null) return { riskBand: 'medio', recommendation: 'analisar' };
   return { riskBand: 'baixo', recommendation: 'aprovar' };
 }
 
@@ -99,16 +102,25 @@ export function creditStatusFor(recommendation: CreditRecommendation): 'ok' | 'a
   return recommendation === 'aprovar' ? 'ok' : recommendation === 'analisar' ? 'atencao' : 'bloqueado';
 }
 
-/** Confere o relatório que um adaptador montou (defesa: nada fora do formato chega ao banco). */
-export function isCreditReport(value: CreditReport): boolean {
-  return (CREDIT_PROVIDER_IDS as readonly string[]).includes(value.provider)
+/**
+ * Confere o relatório que um adaptador montou (defesa: nada fora do formato chega ao banco). Recebe
+ * `unknown` e nunca lança (F2-FIX6): o que não é relatório vira `false` e o serviço responde 502.
+ */
+export function isCreditReport(value: unknown): value is CreditReport {
+  if (!isPlainRecord(value)) return false;
+  const { negativeRecords, protests, lawsuits } = value;
+  return typeof value.provider === 'string' && (CREDIT_PROVIDER_IDS as readonly string[]).includes(value.provider)
     && typeof value.protocol === 'string' && value.protocol.length >= 1 && value.protocol.length <= 200
-    && !Number.isNaN(Date.parse(value.checkedAt))
+    && typeof value.checkedAt === 'string' && !Number.isNaN(Date.parse(value.checkedAt))
     && (value.score === null || isCount(value.score, 1000))
-    && (CREDIT_RISK_BANDS as readonly string[]).includes(value.riskBand)
-    && (CREDIT_RECOMMENDATIONS as readonly string[]).includes(value.recommendation)
-    && isCount(value.negativeRecords.count) && isCount(value.negativeRecords.totalCents, 99_999_999_999_999)
-    && isCount(value.protests.count) && isCount(value.protests.totalCents, 99_999_999_999_999)
-    && (value.lawsuits === null || isCount(value.lawsuits.count))
+    && typeof value.riskBand === 'string' && (CREDIT_RISK_BANDS as readonly string[]).includes(value.riskBand)
+    && typeof value.recommendation === 'string' && (CREDIT_RECOMMENDATIONS as readonly string[]).includes(value.recommendation)
+    && isPlainRecord(negativeRecords) && isCount(negativeRecords.count) && isCount(negativeRecords.totalCents, 99_999_999_999_999)
+    && isPlainRecord(protests) && isCount(protests.count) && isCount(protests.totalCents, 99_999_999_999_999)
+    && (lawsuits === null || (isPlainRecord(lawsuits) && isCount(lawsuits.count)))
     && (value.bankruptcy === null || typeof value.bankruptcy === 'boolean');
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

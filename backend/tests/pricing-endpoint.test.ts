@@ -180,9 +180,13 @@ describe('F2-C3: regras de comissão', () => {
     const seen = data(await send('vendedor-1', 'GET', '/api/commission-rules')).items.map((item: { id: string }) => item.id).sort();
     expect(seen).toEqual([forAll.id, mine.id].sort());
     expect((await send('vendedor-1', 'GET', `/api/commission-rules/${mine.id}`)).statusCode).toBe(200);
+    // F2-FIX6 (BAIXO): a regra do colega responde igual à inexistente (404), sem revelar que existe.
     const other = await send('vendedor-1', 'GET', `/api/commission-rules/${theirs.id}`);
-    expect(other.statusCode).toBe(403);
-    expect(errorCode(other.body)).toBe('ACCESS_OWN_ONLY');
+    const missing = await send('vendedor-1', 'GET', '/api/commission-rules/00000000-0000-4000-8000-0000000000ff');
+    expect(other.statusCode).toBe(404);
+    expect(errorCode(other.body)).toBe('COMMISSION_RULE_NOT_FOUND');
+    expect(missing.statusCode).toBe(404);
+    expect(JSON.parse(other.body).error.message).toBe(JSON.parse(missing.body).error.message);
     expect(data(await send('dono-1', 'GET', '/api/commission-rules')).items).toHaveLength(3);
     expect((await send('vendedor-1', 'POST', '/api/commission-rules', { idempotencyKey: key(), salespersonId: null, scope: 'geral', percentBp: 1 })).statusCode).toBe(403);
     // Financeiro aprova comissões: cria regra.
@@ -251,7 +255,7 @@ describe('F2-C3: configurações de venda e numeração', () => {
 
     expect((await send('vendedor-1', 'GET', '/api/sales/settings')).statusCode).toBe(403);
     expect((await send('vendedor-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 10000 })).statusCode).toBe(403);
-    expect(errorCode((await send('dono-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 20000 })).body)).toBe('SALES_SETTINGS_INVALID');
+    expect(errorCode((await send('dono-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 20000 })).body)).toBe('VALIDATION_ERROR'); // F2-FIX6: faixa já no zod (400)
   });
 });
 

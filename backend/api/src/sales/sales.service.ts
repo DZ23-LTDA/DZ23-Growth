@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
+import { and, eq, isNull } from 'drizzle-orm';
+
+import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
-import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
+import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
+import { parties as partiesTable } from '../parties/parties.schema.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { PricingError } from '../pricing/pricing.types.js';
 import { resolveUnitPrice } from '../pricing/resolve-price.js';
@@ -144,7 +147,16 @@ export interface SalesStore<Tx = unknown> {
   nextNumber(tx: Tx, scope: SalesScope, kind: SalesDocumentKind): Promise<number>;
   /** A transação do Postgres para a trilha gravar junto; na memória, nenhuma. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /**
+   * F2-FIX6 (limite de crédito): trava a linha da pessoa até o fim da transação da venda e relê o
+   * limite e a situação de crédito. Duas vendas do mesmo cliente ao mesmo tempo entram em fila: a
+   * segunda só lê o valor em aberto depois que a primeira gravou (ou desfez). `null`: pessoa sumiu.
+   * Sem ele (memória: as transações já são em série) vale o que foi lido antes da transação.
+   */
+  lockPartyCredit?(tx: Tx, scope: SalesScope, partyId: string): Promise<PartyCreditSnapshot | null>;
 }
+
+export type PartyCreditSnapshot = { creditLimitCents: number | null; creditStatus: Party['creditStatus'] };
 
 export function postgresSalesStore(database: DatabaseService, repository: SalesRepository<DatabaseTransaction> = new DrizzleSalesRepository(database)): SalesStore<DatabaseTransaction> {
   const sequences = new DocumentSequenceService(new DrizzleDocumentSequenceRepository());
@@ -153,6 +165,14 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
     transaction: (scope, work) => database.withTenantScope(scope, work),
     nextNumber: (tx, scope, kind) => sequences.next(tx, scope, kind),
     auditTransaction: (tx) => tx,
+    async lockPartyCredit(tx, scope, partyId) {
+      if (!isUuid(partyId)) return null;
+      const [row] = await tx.select({ creditLimit: partiesTable.creditLimit, creditStatus: partiesTable.creditStatus })
+        .from(partiesTable)
+        .where(and(eq(partiesTable.tenantId, scope.tenantId), eq(partiesTable.companyId, scope.companyId), eq(partiesTable.id, partyId), isNull(partiesTable.deletedAt)))
+        .for('update');
+      return row ? { creditLimitCents: numericToCents(row.creditLimit), creditStatus: row.creditStatus } : null;
+    },
   };
 }
 
@@ -332,7 +352,12 @@ type Prepared = {
 type CreditDecision = { overridden: false } | { overridden: true; details: Record<string, unknown> };
 
 const ACTIVE_CONVERSION = new Set(['rascunho', 'enviado', 'aprovado']);
-const NO_OVERRIDE: CreditDecision = { overridden: false };
+const CANCELLED_STATUSES = new Set<string>(SALES_CANCELLED_STATUSES);
+const CONFIRMED_SALE_FIELDS = new Set<string>(SALE_CONFIRMED_EDITABLE_FIELDS);
+
+function isCancelled(status: string): boolean {
+  return CANCELLED_STATUSES.has(status);
+}
 const KIND_LABEL: Record<SalesDocumentKind, string> = { orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' };
 
 export class SalesService<Tx = unknown> {
@@ -368,9 +393,10 @@ export class SalesService<Tx = unknown> {
 
   /**
    * Cria orçamento (rascunho), pedido (aberto) ou venda (já confirmada, com recebíveis). Idempotente
-   * por chave. Leituras de outros domínios (pessoa, item, preço, valor em aberto) acontecem ANTES de
-   * abrir a transação: dentro dela só o que grava, para nunca segurar uma conexão do pool esperando
-   * outra (concorrência alta sem travar o pool).
+   * por chave. Leituras de outros domínios (pessoa, item, preço) acontecem ANTES de abrir a
+   * transação: dentro dela só o que grava, para nunca segurar uma conexão do pool esperando outra
+   * (concorrência alta sem travar o pool). F2-FIX6: o limite de crédito é a exceção — conferido
+   * DENTRO da transação, com a pessoa travada e o valor em aberto lido pela própria transação.
    */
   async create(context: SalesContext, input: SalesDocumentCommand & { kind: SalesDocumentKind; idempotencyKey: string; origin?: SalesOrigin }): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -380,9 +406,8 @@ export class SalesService<Tx = unknown> {
     try {
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual' });
-      const credit = input.kind === 'venda' ? await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true) : NO_OVERRIDE;
       return await this.store.transaction(scope, async (tx) => {
-        if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, credit);
+        if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
         return this.insertOpen(tx, context, input.kind, prepared);
       });
     } catch (error) {
@@ -394,7 +419,8 @@ export class SalesService<Tx = unknown> {
 
   /**
    * Para contratos (D4), funil (C7) e PDV (F2): venda confirmada na transação de quem chama
-   * (idempotente por chave). As leituras de pessoa, item e valor em aberto usam conexões próprias.
+   * (idempotente por chave). As leituras de pessoa e item usam conexões próprias; o valor em aberto
+   * (limite de crédito) é lido nesta transação, com a pessoa travada (F2-FIX6).
    */
   async createConfirmedSaleInTransaction(tx: Tx, context: SalesContext, input: SalesDocumentCommand & { idempotencyKey: string; origin?: SalesOrigin; sourceDocumentId?: string }): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -406,8 +432,7 @@ export class SalesService<Tx = unknown> {
       const prepared = await this.prepareNew(context, 'venda', input, settings, {
         id, origin: input.origin ?? 'manual', ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),
       });
-      const credit = await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true);
-      return await this.confirmSale(tx, context, prepared, credit);
+      return await this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
     } catch (error) {
       throw translateSalesError(error);
     }
@@ -457,17 +482,34 @@ export class SalesService<Tx = unknown> {
       if (!seen) throw salesDocumentNotFound();
       context.authorize(seen.ownerId, 'edit');
       if (seen.kind !== 'orcamento') throw invalidTransition();
-      if (seen.status === 'convertido') return this.visibleReplay(context, await this.convertedTarget(scope, seen.id, input.to));
-      if (!ACTIVE_CONVERSION.has(seen.status)) throw invalidTransition();
+      if (seen.status === 'convertido') {
+        // F2-FIX6: com destino ativo, devolve o destino; com todos os destinos cancelados, converte de novo.
+        const active = await this.activeConversion(scope, seen.id, input.to);
+        if (active) return this.visibleReplay(context, active);
+      } else if (!ACTIVE_CONVERSION.has(seen.status)) {
+        throw invalidTransition();
+      }
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareFromSource(context, seen, input.to, input, settings, targetId);
-      const credit = input.to === 'venda' ? await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true) : NO_OVERRIDE;
 
       return await this.store.transaction(scope, async (tx) => {
         const source = await this.store.repository.lock(tx, scope, id);
         if (!source) throw salesDocumentNotFound();
         context.authorize(source.ownerId, 'edit');
-        if (source.status === 'convertido') return this.convertedTarget(scope, source.id, input.to, tx);
+        if (source.status === 'convertido') {
+          const active = await this.activeConversion(scope, source.id, input.to, tx);
+          if (active) return this.visibleReplay(context, active);
+          await context.audit({
+            action: 'sales.quote.reconvert',
+            resource: 'sales_documents',
+            recordId: source.id,
+            summary: `Orçamento nº ${source.number} convertido de novo em ${input.to === 'venda' ? 'venda' : 'pedido'} (o destino anterior foi cancelado)`,
+            before: { status: source.status },
+            after: { status: source.status, targetKind: input.to, targetId },
+            scope,
+          }, this.store.auditTransaction(tx));
+          return input.to === 'venda' ? this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true) : this.insertOpen(tx, context, 'pedido', prepared);
+        }
         if (source.updatedAt !== seen.updatedAt) throw documentChanged();
         if (source.status !== 'aprovado') {
           await this.store.repository.transition(tx, scope, source.id, 'aprovado', actorId, 'Aprovado na conversão em 1 clique');
@@ -482,7 +524,7 @@ export class SalesService<Tx = unknown> {
           after: { status: 'convertido', targetKind: input.to, targetId },
           scope,
         }, this.store.auditTransaction(tx));
-        return input.to === 'venda' ? this.confirmSale(tx, context, prepared, credit) : this.insertOpen(tx, context, 'pedido', prepared);
+        return input.to === 'venda' ? this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true) : this.insertOpen(tx, context, 'pedido', prepared);
       });
     } catch (error) {
       const winner = await this.raceWinner(error, async () => (await this.store.repository.get(scope, targetId))
@@ -503,17 +545,34 @@ export class SalesService<Tx = unknown> {
       if (!seen) throw salesDocumentNotFound();
       context.authorize(seen.ownerId, 'edit');
       if (seen.kind !== 'pedido') throw invalidTransition();
-      if (seen.status === 'faturado') return this.visibleReplay(context, await this.convertedTarget(scope, seen.id, 'venda'));
-      if (seen.status !== 'aberto') throw invalidTransition();
+      if (seen.status === 'faturado') {
+        // F2-FIX6: venda ativa → a mesma venda; venda cancelada → fatura de novo.
+        const active = await this.store.repository.findActiveBySource(scope, seen.id, 'venda');
+        if (active) return this.visibleReplay(context, active);
+      } else if (seen.status !== 'aberto') {
+        throw invalidTransition();
+      }
       const settings = await this.store.repository.getSettings(scope);
       const prepared = await this.prepareFromSource(context, seen, 'venda', input, settings, targetId);
-      const credit = await this.checkCredit(context, prepared.party, prepared.totalCents, input.overrideCreditLimit === true);
 
       return await this.store.transaction(scope, async (tx) => {
         const source = await this.store.repository.lock(tx, scope, id);
         if (!source) throw salesDocumentNotFound();
         context.authorize(source.ownerId, 'edit');
-        if (source.status === 'faturado') return this.convertedTarget(scope, source.id, 'venda', tx);
+        if (source.status === 'faturado') {
+          const active = await this.store.repository.findActiveBySource(scope, source.id, 'venda', tx);
+          if (active) return this.visibleReplay(context, active);
+          await context.audit({
+            action: 'sales.order.reinvoice',
+            resource: 'sales_documents',
+            recordId: source.id,
+            summary: `Pedido nº ${source.number} faturado de novo (a venda anterior foi cancelada)`,
+            before: { status: source.status },
+            after: { status: source.status, targetId },
+            scope,
+          }, this.store.auditTransaction(tx));
+          return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
+        }
         if (source.updatedAt !== seen.updatedAt) throw documentChanged();
         await this.store.repository.transition(tx, scope, source.id, 'faturado', actorId);
         await context.audit({
@@ -525,7 +584,7 @@ export class SalesService<Tx = unknown> {
           after: { status: 'faturado', targetId },
           scope,
         }, this.store.auditTransaction(tx));
-        return this.confirmSale(tx, context, prepared, credit);
+        return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
       });
     } catch (error) {
       const winner = await this.raceWinner(error, async () => (await this.store.repository.get(scope, targetId))
@@ -542,7 +601,8 @@ export class SalesService<Tx = unknown> {
         const current = await this.store.repository.lock(tx, scope, id);
         if (!current) throw salesDocumentNotFound();
         context.authorize(current.ownerId, 'edit');
-        if (current.kind !== 'orcamento') throw invalidTransition();
+        // F2-FIX6: `convertido` é final (o destino guarda a história); a tabela também recusa.
+        if (current.kind !== 'orcamento' || current.status === 'convertido') throw invalidTransition();
         const { before, after } = await this.store.repository.transition(tx, scope, id, status, actorId, reason);
         await context.audit({
           action: 'sales.quote.status',
@@ -563,6 +623,8 @@ export class SalesService<Tx = unknown> {
   /**
    * Cancela venda (contas em aberto canceladas, comissões estornadas) ou pedido. Venda com parcela
    * recebida: 409 SALE_HAS_PAYMENTS e nada muda. Orçamento não se cancela (é recusado).
+   * F2-FIX6: idempotente — cancelar o que já está cancelado devolve o documento como está (o cliente
+   * que perdeu a resposta por timeout repete e vê o cancelamento, sem 409 nem segundo efeito).
    */
   async cancel(context: SalesContext, id: string, input: { reason: string }): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -571,6 +633,7 @@ export class SalesService<Tx = unknown> {
       if (!seen) throw salesDocumentNotFound();
       context.authorize(seen.ownerId, 'edit');
       if (seen.kind === 'orcamento') throw invalidTransition();
+      if (isCancelled(seen.status)) return seen;
       if (seen.kind === 'venda') {
         // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
         const statuses = await this.receivables.statusForSale(scope, id);
@@ -580,6 +643,7 @@ export class SalesService<Tx = unknown> {
         const current = await this.store.repository.lock(tx, scope, id);
         if (!current) throw salesDocumentNotFound();
         context.authorize(current.ownerId, 'edit');
+        if (isCancelled(current.status)) return current;
         if (current.kind === 'pedido') {
           const { before, after } = await this.store.repository.transition(tx, scope, id, 'cancelado', actorId, input.reason);
           await context.audit({
@@ -674,8 +738,10 @@ export class SalesService<Tx = unknown> {
   }
 
   /** Venda confirmada: crédito, número, documento, recebíveis, comissão, estoque e trilha na MESMA transação. */
-  private async confirmSale(tx: Tx, context: SalesContext, prepared: Prepared, credit: CreditDecision): Promise<SalesDocument> {
+  private async confirmSale(tx: Tx, context: SalesContext, prepared: Prepared, overrideCreditLimit: boolean): Promise<SalesDocument> {
     const { scope, actorId } = context;
+    // F2-FIX6: o limite primeiro (trava a pessoa antes da numeração: ordem única de travas, sem impasse).
+    const credit = await this.checkCredit(tx, context, prepared.party, prepared.totalCents, overrideCreditLimit);
     const number = await this.store.nextNumber(tx, scope, 'venda');
     const sale = await this.store.repository.create(tx, scope, { ...prepared.draft, kind: 'venda', number, status: 'confirmada' }, actorId);
     await this.receivables.createForSale(tx, { sale, party: { id: prepared.party.id, name: prepared.party.name }, effectKey: `sale:${sale.id}:receivables` });
@@ -702,12 +768,20 @@ export class SalesService<Tx = unknown> {
     return sale;
   }
 
-  /** Limite de crédito e crédito bloqueado; liberar exige `overrideCreditLimit` E `sales.approve`. */
-  private async checkCredit(context: SalesContext, party: Party, totalCents: number, override: boolean): Promise<CreditDecision> {
-    const blocked = party.creditStatus === 'bloqueado';
-    const limitCents = party.creditLimitCents;
+  /**
+   * Limite de crédito e crédito bloqueado; liberar exige `overrideCreditLimit` E `sales.approve`.
+   * F2-FIX6: roda DENTRO da transação da venda. Cliente com limite (ou bloqueado) tem a linha travada
+   * (`lockPartyCredit`, SELECT ... FOR UPDATE) e limite, situação e valor em aberto relidos por esta
+   * transação: duas vendas simultâneas do mesmo cliente não furam o limite juntas. Cliente sem limite
+   * nem bloqueio não trava (o PDV do "consumidor" não entra em fila).
+   */
+  private async checkCredit(tx: Tx, context: SalesContext, party: Party, totalCents: number, override: boolean): Promise<CreditDecision> {
+    if (party.creditStatus !== 'bloqueado' && (party.creditLimitCents === null || party.creditLimitCents === undefined)) return { overridden: false };
+    const fresh = this.store.lockPartyCredit ? await this.store.lockPartyCredit(tx, context.scope, party.id) : null;
+    const blocked = (fresh?.creditStatus ?? party.creditStatus) === 'bloqueado';
+    const limitCents = fresh ? fresh.creditLimitCents : party.creditLimitCents;
     if (!blocked && (limitCents === null || limitCents === undefined)) return { overridden: false };
-    const openCents = await this.receivables.openAmountForParty(context.scope, party.id);
+    const openCents = await this.receivables.openAmountForParty(context.scope, party.id, tx);
     const exceeded = blocked || (limitCents !== null && limitCents !== undefined && openCents + totalCents > limitCents);
     if (!exceeded) return { overridden: false };
     const details: Record<string, unknown> = {
@@ -823,7 +897,7 @@ export class SalesService<Tx = unknown> {
     const { scope } = context;
     const patch: Record<string, unknown> = { ...command };
     const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
-    if (!editable) return patch as SalesDocumentPatch; // o repositório decide (SALE_LOCKED / só observações e vendedor)
+    if (!editable) return this.lockedPatch(scope, current, command);
     await this.assertFinanceRefs(context, {
       ...(typeof command.financeCategoryId === 'string' ? { financeCategoryId: command.financeCategoryId } : {}),
       ...(typeof command.costCenterId === 'string' ? { costCenterId: command.costCenterId } : {}),
@@ -858,6 +932,22 @@ export class SalesService<Tx = unknown> {
       patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
     }
     return withoutUndefined(patch) as SalesDocumentPatch;
+  }
+
+  /**
+   * F2-FIX6: documento travado. Só a venda confirmada aceita edição, e só de observações e vendedor
+   * (whitelist aqui, não só no repositório); o vendedor é conferido como na edição normal e o dono não
+   * muda (a venda já gerou recebíveis e comissão no nome dele). Qualquer outro campo, ou documento
+   * travado de outro tipo: 409 SALE_LOCKED, nada gravado.
+   */
+  private async lockedPatch(scope: SalesScope, current: SalesDocument, command: SalesPatchCommand): Promise<SalesDocumentPatch> {
+    const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
+    const confirmedSale = current.kind === 'venda' && current.status === 'confirmada';
+    if (!confirmedSale || fields.some((field) => !CONFIRMED_SALE_FIELDS.has(field))) throw new SalesError('SALE_LOCKED');
+    if (typeof command.salespersonId === 'string') await this.salesperson(scope, command.salespersonId);
+    const patch: Record<string, unknown> = {};
+    for (const field of fields) patch[field] = (command as Record<string, unknown>)[field];
+    return patch as SalesDocumentPatch;
   }
 
   /**
@@ -951,11 +1041,16 @@ export class SalesService<Tx = unknown> {
     return current;
   }
 
-  /** Destino ativo de um documento já convertido/faturado; sem ele (cancelado), a mudança não vale. */
-  private async convertedTarget(scope: SalesScope, sourceId: string, kind: SalesDocumentKind, tx?: Tx): Promise<SalesDocument> {
-    const existing = await this.store.repository.findActiveBySource(scope, sourceId, kind, tx);
-    if (!existing) throw invalidTransition();
-    return existing;
+  /**
+   * Destino ativo do orçamento convertido no tipo pedido. Destino ativo de OUTRO tipo (ex.: virou
+   * pedido e agora pedem venda): 409. Nenhum ativo (todos cancelados): `null` — pode converter de novo.
+   */
+  private async activeConversion(scope: SalesScope, sourceId: string, kind: 'venda' | 'pedido', tx?: Tx): Promise<SalesDocument | null> {
+    const same = await this.store.repository.findActiveBySource(scope, sourceId, kind, tx);
+    if (same) return same;
+    const other = await this.store.repository.findActiveBySource(scope, sourceId, kind === 'venda' ? 'pedido' : 'venda', tx);
+    if (other) throw invalidTransition();
+    return null;
   }
 
   /** Repetição com a mesma chave: devolve o documento, se quem pede ainda o vê. */

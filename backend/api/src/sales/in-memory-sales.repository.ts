@@ -127,7 +127,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
   async list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> {
     const key = scopeKey(scope);
     const { page, pageSize } = listPage(query);
-    const statuses = query.status === undefined ? null : new Set<string>(typeof query.status === 'string' ? [query.status] : query.status);
+    const statuses = query.status === undefined || query.status.length === 0 ? null : new Set<string>(typeof query.status === 'string' ? [query.status] : query.status);
     const owners = query.ownerIds === undefined ? null : new Set(query.ownerIds);
     const search = query.search?.trim() ?? '';
     const byNumber = /^\d{1,15}$/u.test(search);

@@ -32,12 +32,20 @@ export function createCreditCheckProvider(env: CreditEnv): CreditCheckProvider |
       clientSecret: env.SERASA_CLIENT_SECRET ?? SERASA_SIMULATOR_DEFAULT_CLIENT_SECRET,
     });
   }
+  // F2-FIX6: serasa sem credencial de verdade não lança (derrubaria a subida da API): fica sem
+  // provedor e a consulta responde 503 "pronta, aguardando credencial".
+  if (!hasSerasaCredential(env)) return null;
   return new SerasaAdapter({
     baseUrl: env.SERASA_BASE_URL,
     network: 'public',
-    clientId: env.SERASA_CLIENT_ID ?? '',
-    clientSecret: env.SERASA_CLIENT_SECRET ?? '',
+    clientId: env.SERASA_CLIENT_ID!,
+    clientSecret: env.SERASA_CLIENT_SECRET!,
   });
+}
+
+/** Id e segredo da Serasa preenchidos e que não são texto de exemplo (placeholder/replace-with). */
+export function hasSerasaCredential(env: Pick<AppEnv, 'SERASA_CLIENT_ID' | 'SERASA_CLIENT_SECRET'>): boolean {
+  return [env.SERASA_CLIENT_ID, env.SERASA_CLIENT_SECRET].every((secret) => typeof secret === 'string' && secret.length > 0 && !/placeholder|replace-with/iu.test(secret));
 }
 
 /**
@@ -51,7 +59,9 @@ export type CreditCheckIntegrationStatus = {
   mode: 'real' | 'simulador' | 'sem_credencial';
 };
 
-export function creditCheckIntegrationStatus(env: Pick<AppEnv, 'CREDIT_PROVIDER'>): CreditCheckIntegrationStatus {
-  const mode = env.CREDIT_PROVIDER === 'serasa' ? 'real' : env.CREDIT_PROVIDER === 'simulador' ? 'simulador' : 'sem_credencial';
+export function creditCheckIntegrationStatus(env: Pick<AppEnv, 'CREDIT_PROVIDER'> & Partial<Pick<AppEnv, 'SERASA_CLIENT_ID' | 'SERASA_CLIENT_SECRET'>>): CreditCheckIntegrationStatus {
+  const mode = env.CREDIT_PROVIDER === 'serasa'
+    ? (hasSerasaCredential({ SERASA_CLIENT_ID: env.SERASA_CLIENT_ID, SERASA_CLIENT_SECRET: env.SERASA_CLIENT_SECRET }) ? 'real' : 'sem_credencial')
+    : env.CREDIT_PROVIDER === 'simulador' ? 'simulador' : 'sem_credencial';
   return { id: 'consulta-credito', provider: env.CREDIT_PROVIDER, mode };
 }

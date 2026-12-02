@@ -48,6 +48,11 @@ export class InMemoryDocumentSequenceStore implements DocumentSequenceRepository
     return this.values.get(keyOf(scope, kind)) ?? null;
   }
 
+  async peekNext(tx: InMemorySequenceTransaction, scope: DocumentSequenceScope, kind: DocumentSequenceKind): Promise<number | null> {
+    this.assertOpen(tx);
+    return this.values.get(keyOf(scope, kind)) ?? null;
+  }
+
   async storeNext(tx: InMemorySequenceTransaction, scope: DocumentSequenceScope, kind: DocumentSequenceKind, nextValue: number): Promise<void> {
     this.assertOpen(tx);
     const key = keyOf(scope, kind);

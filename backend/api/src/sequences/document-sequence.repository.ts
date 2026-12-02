@@ -14,6 +14,11 @@ export interface DocumentSequenceRepository<Tx> {
   claimNext(tx: Tx, scope: DocumentSequenceScope, kind: DocumentSequenceKind): Promise<number>;
   /** Próximo número a emitir, com a linha travada até o fim de `tx`; `null` se o tipo nunca foi usado. */
   lockNext(tx: Tx, scope: DocumentSequenceScope, kind: DocumentSequenceKind): Promise<number | null>;
+  /**
+   * F2-FIX6 (item 9): próximo número a emitir SEM travar a linha (leitura de tela, ex.: GET das
+   * configurações de venda); `null` se o tipo nunca foi usado. Não serve para decidir gravação.
+   */
+  peekNext(tx: Tx, scope: DocumentSequenceScope, kind: DocumentSequenceKind): Promise<number | null>;
   /** Grava o próximo número a emitir (o serviço já conferiu que não volta). */
   storeNext(tx: Tx, scope: DocumentSequenceScope, kind: DocumentSequenceKind, nextValue: number): Promise<void>;
 }
@@ -40,6 +45,15 @@ export class DrizzleDocumentSequenceRepository implements DocumentSequenceReposi
       SELECT next_value::text AS next_value FROM public.document_sequences
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND kind = ${kind}
        FOR UPDATE
+    `);
+    const row = result.rows[0] as { next_value?: string } | undefined;
+    return row ? toSafeNumber(row.next_value) : null;
+  }
+
+  async peekNext(tx: DatabaseTransaction, scope: DocumentSequenceScope, kind: DocumentSequenceKind): Promise<number | null> {
+    const result = await tx.execute(sql`
+      SELECT next_value::text AS next_value FROM public.document_sequences
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND kind = ${kind}
     `);
     const row = result.rows[0] as { next_value?: string } | undefined;
     return row ? toSafeNumber(row.next_value) : null;

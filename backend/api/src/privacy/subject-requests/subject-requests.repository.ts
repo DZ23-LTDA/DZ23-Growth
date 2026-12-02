@@ -1,0 +1,700 @@
+import { sql } from 'drizzle-orm';
+
+import { MoneyError, toCents } from '../../../../shared/src/money.js';
+import { privacyErrors } from './subject-requests.types.js';
+
+import type { SQL } from 'drizzle-orm';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { Party, PartyDocument, PartyDocumentKind, PartyKind, PartyRole, PartiesRepository } from '../../parties/index.js';
+import type {
+  AnonymizationApply,
+  AnonymizationOutcome,
+  ExportReceivable,
+  NewSubjectRequest,
+  PartyPersonalDataSource,
+  PrivacyParty,
+  PrivacySubjectsStore,
+  ReceivableSnapshot,
+  RetentionRecord,
+  SaleSnapshot,
+  SubjectRequest,
+  SubjectRequestChannel,
+  SubjectRequestClose,
+  SubjectRequestListQuery,
+  SubjectRequestStatus,
+  SubjectRequestType,
+  SubjectScope,
+} from './subject-requests.types.js';
+
+/**
+ * F2-H3: unidade de trabalho da LGPD do titular — Postgres (RLS por empresa, SQL explícito sobre as
+ * tabelas das outras tarefas, sem importar os repositórios delas) e memória (app de teste) com o
+ * mesmo contrato.
+ *
+ * Onde a anonimização mexe (cada tabela F2 com dado pessoal, conferida nas migrações 20261202*):
+ *   - parties / party_addresses / party_contacts (B1): cadastro limpo, nome trocado, endereços e
+ *     contatos apagados (a busca acompanha pelo gatilho do search_text);
+ *   - credit_checks (B5): resumo do provedor apagado (função dz23_private.privacy_purge_party_traces);
+ *   - data_import_rows (E1): linha bruta, normalizada e erros esvaziados (mesma função);
+ *   - crm_opportunities (C7): contato e observações apagados; título com o nome vira genérico;
+ *   - sales_documents (C2) e sales_contracts (D1): nada apagado (guarda legal), só o search_text
+ *     recalculado para o nome antigo sumir da busca; nome e documento ficam em privacy_retention_records;
+ *   - títulos `finance` (C5, workspace_records): ficam como estão (guarda legal), com registro de guarda.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+type RequestRow = {
+  id: string;
+  protocol: string;
+  party_id: string | null;
+  requester_name: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  status: SubjectRequestStatus;
+  details: string | null;
+  opened_at: Date | string;
+  due_at: Date | string;
+  response: string | null;
+  legal_basis: string | null;
+  completed_at: Date | string | null;
+  completed_by: string | null;
+  created_by: string;
+  created_at: Date | string;
+  updated_at: Date | string;
+};
+
+const REQUEST_COLUMNS = sql.raw(`id::text AS id, protocol, party_id::text AS party_id, requester_name, channel, type, status, details,
+  opened_at, due_at, response, legal_basis, completed_at, completed_by, created_by, created_at, updated_at`);
+
+function iso(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  return value === null || value === undefined ? null : iso(value);
+}
+
+function dateOnly(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}/u.test(value) ? value.slice(0, 10) : null;
+}
+
+function toRequest(row: RequestRow): SubjectRequest {
+  return {
+    id: row.id,
+    protocol: row.protocol,
+    partyId: row.party_id,
+    requesterName: row.requester_name,
+    channel: row.channel,
+    type: row.type,
+    status: row.status,
+    details: row.details,
+    openedAt: iso(row.opened_at),
+    dueAt: iso(row.due_at),
+    response: row.response,
+    legalBasis: row.legal_basis,
+    completedAt: isoOrNull(row.completed_at),
+    completedBy: row.completed_by,
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+function documentOf(kind: string | null, value: string | null): PartyDocument | null {
+  return kind && value ? { kind: kind as PartyDocumentKind, value } : null;
+}
+
+function centsOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  try {
+    return toCents(value);
+  } catch (error) {
+    if (error instanceof MoneyError) return null;
+    throw error;
+  }
+}
+
+/** Empresa explícita em toda consulta (além do RLS da transação). */
+const by = (scope: SubjectScope): SQL => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
+
+/* ------------------------------------------------------------------------------------------------
+ * Postgres
+ * ---------------------------------------------------------------------------------------------- */
+
+export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<DatabaseTransaction> {
+  constructor(private readonly database: DatabaseService) {}
+
+  transaction<T>(scope: SubjectScope, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    return this.database.withTenantScope(scope, work);
+  }
+
+  auditTransaction(tx: DatabaseTransaction): DatabaseTransaction {
+    return tx;
+  }
+
+  private read<T>(tx: DatabaseTransaction | undefined, scope: SubjectScope, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+    return tx ? work(tx) : this.database.withTenantScope(scope, work);
+  }
+
+  async nextProtocolNumber(tx: DatabaseTransaction, scope: SubjectScope, year: number): Promise<number> {
+    // Fila por empresa e ano até o fim da transação: dois pedidos simultâneos nunca levam o mesmo
+    // número (e o UNIQUE do protocolo garante o mesmo se alguém furar a fila).
+    await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`privacy_subject_requests:${scope.tenantId}:${scope.companyId}:${year}`}, 0))`);
+    const result = await tx.execute(sql`
+      SELECT COALESCE(pg_catalog.max(pg_catalog.substr(protocol, 11)::integer), 0) + 1 AS next
+        FROM public.privacy_subject_requests
+       WHERE ${by(scope)} AND protocol LIKE ${`LGPD-${year}-%`}
+    `);
+    return Number((result.rows[0] as { next: number | string }).next);
+  }
+
+  async findByIdempotencyKey(tx: DatabaseTransaction | undefined, scope: SubjectScope, idempotencyKey: string): Promise<SubjectRequest | null> {
+    return this.read(tx, scope, async (inner) => {
+      const result = await inner.execute(sql`SELECT ${REQUEST_COLUMNS} FROM public.privacy_subject_requests WHERE ${by(scope)} AND idempotency_key = ${idempotencyKey}`);
+      const row = result.rows[0] as RequestRow | undefined;
+      return row ? toRequest(row) : null;
+    });
+  }
+
+  async insertRequest(tx: DatabaseTransaction, scope: SubjectScope, request: NewSubjectRequest): Promise<SubjectRequest> {
+    const result = await tx.execute(sql`
+      INSERT INTO public.privacy_subject_requests (
+        id, tenant_id, company_id, protocol, party_id, requester_name, channel, type, details,
+        opened_at, due_at, idempotency_key, created_by, updated_by
+      ) VALUES (
+        ${request.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${request.protocol}, ${request.partyId}::uuid,
+        ${request.requesterName}, ${request.channel}, ${request.type}, ${request.details},
+        ${request.openedAt.toISOString()}::timestamptz, ${request.dueAt.toISOString()}::timestamptz, ${request.idempotencyKey},
+        ${request.actorId}, ${request.actorId}
+      )
+      RETURNING ${REQUEST_COLUMNS}
+    `);
+    return toRequest(result.rows[0] as RequestRow);
+  }
+
+  async getRequest(tx: DatabaseTransaction | undefined, scope: SubjectScope, id: string, lock = false): Promise<SubjectRequest | null> {
+    if (!UUID.test(id)) return null;
+    return this.read(tx, scope, async (inner) => {
+      const result = await inner.execute(sql`
+        SELECT ${REQUEST_COLUMNS} FROM public.privacy_subject_requests
+         WHERE ${by(scope)} AND id = ${id}::uuid AND deleted_at IS NULL
+        ${lock ? sql`FOR UPDATE` : sql``}
+      `);
+      const row = result.rows[0] as RequestRow | undefined;
+      return row ? toRequest(row) : null;
+    });
+  }
+
+  async closeRequest(tx: DatabaseTransaction, scope: SubjectScope, id: string, close: SubjectRequestClose): Promise<SubjectRequest> {
+    const result = await tx.execute(sql`
+      UPDATE public.privacy_subject_requests
+         SET status = ${close.status}, response = ${close.response},
+             legal_basis = COALESCE(${close.legalBasis ?? null}::text, legal_basis),
+             party_id = COALESCE(party_id, ${close.partyId ?? null}::uuid),
+             completed_at = ${close.at.toISOString()}::timestamptz, completed_by = ${close.actorId}, updated_by = ${close.actorId}
+       WHERE ${by(scope)} AND id = ${id}::uuid AND status IN ('aberto', 'em_andamento')
+      RETURNING ${REQUEST_COLUMNS}
+    `);
+    const row = result.rows[0] as RequestRow | undefined;
+    if (!row) throw privacyErrors.requestClosed();
+    return toRequest(row);
+  }
+
+  async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {
+    const filters: SQL[] = [by(scope), sql`deleted_at IS NULL`];
+    if (query.status) filters.push(sql`status = ${query.status}`);
+    if (query.type) filters.push(sql`type = ${query.type}`);
+    if (query.partyId) {
+      if (!UUID.test(query.partyId)) return { items: [], total: 0 };
+      filters.push(sql`party_id = ${query.partyId}::uuid`);
+    }
+    if (query.createdBy) filters.push(sql`created_by = ${query.createdBy}`);
+    if (query.dueWithinDays !== undefined) {
+      const limit = new Date(now.getTime() + query.dueWithinDays * 86_400_000);
+      filters.push(sql`status IN ('aberto', 'em_andamento') AND due_at <= ${limit.toISOString()}::timestamptz`);
+    }
+    const where = sql.join(filters, sql` AND `);
+    const offset = (query.page - 1) * query.pageSize;
+    return this.database.withTenantScope(scope, async (tx) => {
+      const items = await tx.execute(sql`
+        SELECT ${REQUEST_COLUMNS} FROM public.privacy_subject_requests WHERE ${where}
+         ORDER BY CASE WHEN status IN ('aberto', 'em_andamento') THEN 0 ELSE 1 END, due_at, protocol
+         LIMIT ${query.pageSize} OFFSET ${offset}
+      `);
+      const total = await tx.execute(sql`SELECT pg_catalog.count(*)::integer AS total FROM public.privacy_subject_requests WHERE ${where}`);
+      return { items: (items.rows as RequestRow[]).map(toRequest), total: Number((total.rows[0] as { total: number }).total) };
+    });
+  }
+
+  async getParty(tx: DatabaseTransaction | undefined, scope: SubjectScope, partyId: string, lock = false): Promise<PrivacyParty | null> {
+    if (!UUID.test(partyId)) return null;
+    return this.read(tx, scope, async (inner) => {
+      const result = await inner.execute(sql`
+        SELECT id::text AS id, name, roles, owner_id, document_kind, document_value, anonymized_at
+          FROM public.parties WHERE ${by(scope)} AND id = ${partyId}::uuid
+        ${lock ? sql`FOR UPDATE` : sql``}
+      `);
+      const row = result.rows[0] as { id: string; name: string; roles: PartyRole[]; owner_id: string; document_kind: string | null; document_value: string | null; anonymized_at: Date | string | null } | undefined;
+      if (!row) return null;
+      return {
+        id: row.id,
+        name: row.name,
+        roles: [...row.roles],
+        ownerId: row.owner_id,
+        document: documentOf(row.document_kind, row.document_value),
+        anonymizedAt: isoOrNull(row.anonymized_at),
+      };
+    });
+  }
+
+  async loadPersonalData(scope: SubjectScope, partyId: string): Promise<PartyPersonalDataSource | null> {
+    if (!UUID.test(partyId)) return null;
+    return this.database.withTenantScope(scope, async (tx) => {
+      const partyResult = await tx.execute(sql`
+        SELECT id::text AS id, kind, roles, name, trade_name, document_kind, document_value, state_registration, state_registration_uf,
+               municipal_registration, email, phone, mobile, birth_date::text AS birth_date, notes, tags, active,
+               deleted_at IS NOT NULL AS deleted, anonymized_at, retention_until::text AS retention_until, created_at, updated_at
+          FROM public.parties WHERE ${by(scope)} AND id = ${partyId}::uuid
+      `);
+      const party = partyResult.rows[0] as {
+        id: string; kind: PartyKind; roles: PartyRole[]; name: string; trade_name: string | null; document_kind: string | null; document_value: string | null;
+        state_registration: string | null; state_registration_uf: string | null; municipal_registration: string | null; email: string | null; phone: string | null;
+        mobile: string | null; birth_date: string | null; notes: string | null; tags: string[]; active: boolean; deleted: boolean;
+        anonymized_at: Date | string | null; retention_until: string | null; created_at: Date | string; updated_at: Date | string;
+      } | undefined;
+      if (!party) return null;
+      const id = sql`${partyId}::uuid`;
+      const addresses = await tx.execute(sql`
+        SELECT kind, postal_code, street, number, complement, district, city, city_ibge, state, country
+          FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY "position", created_at
+      `);
+      const contacts = await tx.execute(sql`
+        SELECT name, role, email, phone, is_billing FROM public.party_contacts
+         WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY "position", created_at
+      `);
+      const sales = await tx.execute(sql`
+        SELECT id::text AS id, kind, number, status, issue_date::text AS issue_date, total::text AS total
+          FROM public.sales_documents WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY issue_date, kind, number
+      `);
+      const receivables = await tx.execute(sql`
+        SELECT id::text AS id, data ->> 'description' AS description, data -> 'amountCents' AS amount_cents, data ->> 'amount' AS amount,
+               data ->> 'dueAt' AS due_at, data ->> 'status' AS status
+          FROM public.workspace_records
+         WHERE ${by(scope)} AND resource = 'finance' AND deleted_at IS NULL
+           AND data ->> 'direction' = 'receber' AND data ->> 'partyId' = ${partyId}
+         ORDER BY data ->> 'dueAt', id
+      `);
+      const contracts = await tx.execute(sql`
+        SELECT id::text AS id, number, status, start_date::text AS start_date
+          FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY number
+      `);
+      const opportunities = await tx.execute(sql`
+        SELECT id::text AS id, title, status, contact_name, created_at
+          FROM public.crm_opportunities WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY created_at
+      `);
+      const credit = await tx.execute(sql`
+        SELECT checked_at, provider, risk_band, score, recommendation, legal_basis
+          FROM public.credit_checks WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY checked_at DESC
+      `);
+      const importRows = await tx.execute(sql`
+        SELECT pg_catalog.count(*)::integer AS total FROM public.data_import_rows WHERE ${by(scope)} AND record_id = ${id} AND deleted_at IS NULL
+      `);
+      const requests = await tx.execute(sql`
+        SELECT protocol, type, status, opened_at FROM public.privacy_subject_requests
+         WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY opened_at
+      `);
+      const audit = await tx.execute(sql`
+        SELECT pg_catalog.count(*)::integer AS total FROM public.audit_trail WHERE ${by(scope)} AND record_id = ${partyId}
+      `);
+      return {
+        party: {
+          id: party.id,
+          kind: party.kind,
+          roles: [...party.roles],
+          name: party.name,
+          tradeName: party.trade_name,
+          document: documentOf(party.document_kind, party.document_value),
+          stateRegistration: party.state_registration,
+          stateRegistrationUf: party.state_registration_uf,
+          municipalRegistration: party.municipal_registration,
+          email: party.email,
+          phone: party.phone,
+          mobile: party.mobile,
+          birthDate: party.birth_date,
+          notes: party.notes,
+          tags: [...party.tags],
+          active: party.active,
+          deleted: party.deleted,
+          anonymizedAt: isoOrNull(party.anonymized_at),
+          retentionUntil: party.retention_until,
+          createdAt: iso(party.created_at),
+          updatedAt: iso(party.updated_at),
+        },
+        addresses: (addresses.rows as Array<Record<string, string | null>>).map((row) => ({
+          kind: row.kind ?? 'principal',
+          postalCode: row.postal_code ?? null,
+          street: row.street ?? null,
+          number: row.number ?? null,
+          complement: row.complement ?? null,
+          district: row.district ?? null,
+          city: row.city ?? null,
+          cityIbge: row.city_ibge ?? null,
+          state: row.state ?? null,
+          country: row.country ?? 'BR',
+        })),
+        contacts: (contacts.rows as Array<{ name: string; role: string | null; email: string | null; phone: string | null; is_billing: boolean }>).map((row) => ({
+          name: row.name, role: row.role, email: row.email, phone: row.phone, isBilling: row.is_billing,
+        })),
+        sales: (sales.rows as Array<{ id: string; kind: string; number: number | string; status: string; issue_date: string; total: string }>).map((row) => ({
+          id: row.id, kind: row.kind, number: Number(row.number), status: row.status, issueDate: row.issue_date, totalCents: toCents(row.total),
+        })),
+        receivables: (receivables.rows as Array<{ id: string; description: string | null; amount_cents: unknown; amount: string | null; due_at: string | null; status: string | null }>).map((row): ExportReceivable => ({
+          id: row.id,
+          description: row.description,
+          amountCents: typeof row.amount_cents === 'number' && Number.isSafeInteger(row.amount_cents) ? row.amount_cents : centsOrNull(row.amount),
+          dueDate: dateOnly(row.due_at),
+          status: (row.status ?? '').trim().toLowerCase(),
+        })),
+        contracts: (contracts.rows as Array<{ id: string; number: number | string; status: string; start_date: string | null }>).map((row) => ({
+          id: row.id, number: Number(row.number), status: row.status, startDate: row.start_date,
+        })),
+        opportunities: (opportunities.rows as Array<{ id: string; title: string; status: string; contact_name: string | null; created_at: Date | string }>).map((row) => ({
+          id: row.id, title: row.title, status: row.status, contactName: row.contact_name, createdAt: iso(row.created_at),
+        })),
+        creditChecks: (credit.rows as Array<{ checked_at: Date | string; provider: string; risk_band: string; score: number | null; recommendation: string; legal_basis: string }>).map((row) => ({
+          checkedAt: iso(row.checked_at), provider: row.provider, riskBand: row.risk_band, score: row.score, recommendation: row.recommendation, legalBasis: row.legal_basis,
+        })),
+        importRows: Number((importRows.rows[0] as { total: number }).total),
+        privacyRequests: (requests.rows as Array<{ protocol: string; type: string; status: string; opened_at: Date | string }>).map((row) => ({
+          protocol: row.protocol, type: row.type, status: row.status, openedAt: iso(row.opened_at),
+        })),
+        auditEvents: Number((audit.rows[0] as { total: number }).total),
+      };
+    });
+  }
+
+  async salesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]> {
+    const result = await tx.execute(sql`
+      SELECT id::text AS id, kind, status, issue_date::text AS issue_date
+        FROM public.sales_documents WHERE ${by(scope)} AND party_id = ${partyId}::uuid ORDER BY issue_date, kind, number
+    `);
+    return (result.rows as Array<{ id: string; kind: SaleSnapshot['kind']; status: string; issue_date: string }>).map((row) => ({
+      id: row.id, kind: row.kind, status: row.status, issueDate: row.issue_date,
+    }));
+  }
+
+  async receivablesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]> {
+    // Na transação da anonimização (pessoa travada): o mesmo filtro do título da venda (C5).
+    const result = await tx.execute(sql`
+      SELECT id::text AS id, data ->> 'status' AS status, data ->> 'dueAt' AS due_at, data ->> 'createdAt' AS created_at, created_at AS row_created_at
+        FROM public.workspace_records
+       WHERE ${by(scope)} AND resource = 'finance' AND deleted_at IS NULL
+         AND data ->> 'direction' = 'receber' AND data ->> 'partyId' = ${partyId}
+       ORDER BY id
+    `);
+    return (result.rows as Array<{ id: string; status: string | null; due_at: string | null; created_at: string | null; row_created_at: Date | string }>).map((row) => ({
+      id: row.id,
+      status: row.status ?? '',
+      dueDate: dateOnly(row.due_at),
+      createdAt: row.created_at && /^\d{4}-\d{2}-\d{2}/u.test(row.created_at) ? row.created_at : iso(row.row_created_at),
+    }));
+  }
+
+  async anonymize(tx: DatabaseTransaction, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
+    const id = sql`${apply.partyId}::uuid`;
+    const previous = await tx.execute(sql`SELECT name FROM public.parties WHERE ${by(scope)} AND id = ${id}`);
+    const previousName = (previous.rows[0] as { name: string } | undefined)?.name ?? '';
+
+    const addresses = await tx.execute(sql`DELETE FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}`);
+    const contacts = await tx.execute(sql`DELETE FROM public.party_contacts WHERE ${by(scope)} AND party_id = ${id}`);
+    const updated = await tx.execute(sql`
+      UPDATE public.parties
+         SET name = ${apply.anonymizedName}, trade_name = NULL, document_kind = NULL, document_value = NULL,
+             state_registration = NULL, state_registration_uf = NULL, municipal_registration = NULL,
+             taxpayer_indicator = 'nao_contribuinte', email = NULL, phone = NULL, mobile = NULL, birth_date = NULL,
+             notes = NULL, tags = '{}'::text[], credit_limit = NULL, credit_status = 'sem_consulta', active = false,
+             anonymized_at = ${apply.at.toISOString()}::timestamptz, retention_until = ${apply.partyRetentionUntil}::date,
+             updated_by = ${apply.actorId}
+       WHERE ${by(scope)} AND id = ${id} AND anonymized_at IS NULL
+      RETURNING id::text AS id, name, anonymized_at, retention_until::text AS retention_until
+    `);
+    const party = updated.rows[0] as { id: string; name: string; anonymized_at: Date | string; retention_until: string | null } | undefined;
+    if (!party) throw privacyErrors.alreadyAnonymized();
+
+    for (const record of apply.retention) await insertRetention(tx, scope, record, apply.actorId);
+
+    const purge = await tx.execute(sql`
+      SELECT dz23_private.privacy_purge_party_traces(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.previousDocument?.value ?? null}::text) AS purged
+    `);
+    const purged = (purge.rows[0] as { purged: { creditChecks?: number; importRows?: number } | string }).purged;
+    const counts = typeof purged === 'string' ? JSON.parse(purged) as { creditChecks?: number; importRows?: number } : purged;
+
+    // Funil: contato e observações saem; título com o nome antigo vira genérico. O gatilho recalcula a busca.
+    const opportunities = await tx.execute(sql`
+      UPDATE public.crm_opportunities
+         SET contact_name = NULL, notes = NULL,
+             title = CASE WHEN ${previousName} <> '' AND pg_catalog.strpos(pg_catalog.lower(title), pg_catalog.lower(${previousName})) > 0
+                          THEN 'Oportunidade de titular anonimizado' ELSE title END,
+             updated_by = ${apply.actorId}
+       WHERE ${by(scope)} AND party_id = ${id}
+    `);
+    // Vendas e contratos: nada sai (guarda legal); a gravação só recalcula o search_text pelo gatilho,
+    // para o nome antigo sumir da busca (coluna permitida até em documento travado).
+    const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
+    const contracts = await tx.execute(sql`UPDATE public.sales_contracts SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
+
+    return {
+      party: { id: party.id, name: party.name, anonymizedAt: iso(party.anonymized_at), retentionUntil: party.retention_until },
+      cleared: {
+        addresses: rowCount(addresses),
+        contacts: rowCount(contacts),
+        creditChecks: Number(counts.creditChecks ?? 0),
+        importRows: Number(counts.importRows ?? 0),
+        opportunities: rowCount(opportunities),
+        refreshedSearch: rowCount(sales) + rowCount(contracts),
+      },
+    };
+  }
+}
+
+function rowCount(result: unknown): number {
+  const count = (result as { rowCount?: number | null }).rowCount;
+  return typeof count === 'number' ? count : 0;
+}
+
+async function insertRetention(tx: DatabaseTransaction, scope: SubjectScope, record: RetentionRecord, actorId: string): Promise<void> {
+  await tx.execute(sql`
+    INSERT INTO public.privacy_retention_records (
+      tenant_id, company_id, request_id, party_id, source, source_id, retained_name,
+      retained_document_kind, retained_document_value, retention_until, legal_basis, created_by, updated_by
+    ) VALUES (
+      ${scope.tenantId}, ${scope.companyId}, ${record.requestId}::uuid, ${record.partyId}::uuid, ${record.source}, ${record.sourceId},
+      ${record.retainedName}, ${record.retainedDocument?.kind ?? null}, ${record.retainedDocument?.value ?? null},
+      ${record.retentionUntil}::date, ${record.legalBasis}, ${actorId}, ${actorId}
+    )
+  `);
+}
+
+export function drizzlePrivacySubjectsStore(database: DatabaseService): DrizzlePrivacySubjectsStore {
+  return new DrizzlePrivacySubjectsStore(database);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Memória (app de teste)
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface InMemoryPrivacySubjectsOptions {
+  parties: PartiesRepository<unknown>;
+  /** Títulos da pessoa (padrão: nenhum). */
+  receivables?: (scope: SubjectScope, partyId: string) => Promise<ReceivableSnapshot[]>;
+  /** Vendas da pessoa (padrão: nenhuma). */
+  sales?: (scope: SubjectScope, partyId: string) => Promise<SaleSnapshot[]>;
+}
+
+type StoredRequest = { scopeKey: string; request: SubjectRequest; idempotencyKey: string | null };
+
+function scopeKey(scope: SubjectScope): string {
+  return JSON.stringify([scope.tenantId, scope.companyId]);
+}
+
+/**
+ * Pedidos e guarda em memória sobre as pessoas em memória. `tx` é ignorado; dentro de `transaction()`
+ * o que falhar desfaz pedidos e guarda (como o ROLLBACK). O cadastro anonimizado muda pelo próprio
+ * repositório de pessoas (fora do snapshot daqui: a anonimização só grava depois de validar tudo).
+ */
+export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknown> {
+  readonly memory: { requests: StoredRequest[]; retention: RetentionRecord[]; anonymized: Map<string, string> } = { requests: [], retention: [], anonymized: new Map() };
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly options: InMemoryPrivacySubjectsOptions) {}
+
+  transaction<T>(_scope: SubjectScope, work: (tx: unknown) => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const snapshot = structuredClone({ requests: this.memory.requests, retention: this.memory.retention });
+      try {
+        return await work({});
+      } catch (error) {
+        this.memory.requests.splice(0, this.memory.requests.length, ...snapshot.requests);
+        this.memory.retention.splice(0, this.memory.retention.length, ...snapshot.retention);
+        throw error;
+      }
+    };
+    const result = this.queue.then(run, run);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  auditTransaction(): undefined {
+    return undefined;
+  }
+
+  async nextProtocolNumber(_tx: unknown, scope: SubjectScope, year: number): Promise<number> {
+    const prefix = `LGPD-${year}-`;
+    return this.memory.requests.filter((row) => row.scopeKey === scopeKey(scope) && row.request.protocol.startsWith(prefix)).length + 1;
+  }
+
+  async findByIdempotencyKey(_tx: unknown, scope: SubjectScope, idempotencyKey: string): Promise<SubjectRequest | null> {
+    const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.idempotencyKey === idempotencyKey);
+    return row ? structuredClone(row.request) : null;
+  }
+
+  async insertRequest(_tx: unknown, scope: SubjectScope, request: NewSubjectRequest): Promise<SubjectRequest> {
+    if (request.idempotencyKey && this.memory.requests.some((item) => item.scopeKey === scopeKey(scope) && item.idempotencyKey === request.idempotencyKey)) {
+      throw Object.assign(new Error('duplicate key'), { code: '23505' });
+    }
+    const at = request.openedAt.toISOString();
+    const stored: SubjectRequest = {
+      id: request.id,
+      protocol: request.protocol,
+      partyId: request.partyId,
+      requesterName: request.requesterName,
+      channel: request.channel,
+      type: request.type,
+      status: 'aberto',
+      details: request.details,
+      openedAt: at,
+      dueAt: request.dueAt.toISOString(),
+      response: null,
+      legalBasis: null,
+      completedAt: null,
+      completedBy: null,
+      createdBy: request.actorId,
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.memory.requests.push({ scopeKey: scopeKey(scope), request: stored, idempotencyKey: request.idempotencyKey });
+    return structuredClone(stored);
+  }
+
+  async getRequest(_tx: unknown, scope: SubjectScope, id: string): Promise<SubjectRequest | null> {
+    const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.request.id === id);
+    return row ? structuredClone(row.request) : null;
+  }
+
+  async closeRequest(_tx: unknown, scope: SubjectScope, id: string, close: SubjectRequestClose): Promise<SubjectRequest> {
+    const row = this.memory.requests.find((item) => item.scopeKey === scopeKey(scope) && item.request.id === id);
+    if (!row || (row.request.status !== 'aberto' && row.request.status !== 'em_andamento')) throw privacyErrors.requestClosed();
+    row.request = {
+      ...row.request,
+      status: close.status,
+      response: close.response,
+      legalBasis: close.legalBasis ?? row.request.legalBasis,
+      partyId: row.request.partyId ?? close.partyId ?? null,
+      completedAt: close.at.toISOString(),
+      completedBy: close.actorId,
+      updatedAt: close.at.toISOString(),
+    };
+    return structuredClone(row.request);
+  }
+
+  async listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }> {
+    const limit = query.dueWithinDays === undefined ? undefined : now.getTime() + query.dueWithinDays * 86_400_000;
+    const matched = this.memory.requests
+      .filter((row) => row.scopeKey === scopeKey(scope))
+      .map((row) => row.request)
+      .filter((request) => (!query.status || request.status === query.status)
+        && (!query.type || request.type === query.type)
+        && (!query.partyId || request.partyId === query.partyId)
+        && (!query.createdBy || request.createdBy === query.createdBy)
+        && (limit === undefined || ((request.status === 'aberto' || request.status === 'em_andamento') && Date.parse(request.dueAt) <= limit)))
+      .sort((a, b) => Number(isClosed(a)) - Number(isClosed(b)) || a.dueAt.localeCompare(b.dueAt) || a.protocol.localeCompare(b.protocol));
+    const start = (query.page - 1) * query.pageSize;
+    return { items: structuredClone(matched.slice(start, start + query.pageSize)), total: matched.length };
+  }
+
+  async getParty(_tx: unknown, scope: SubjectScope, partyId: string): Promise<PrivacyParty | null> {
+    const party = await this.options.parties.get(scope, partyId);
+    if (!party) return null;
+    return { id: party.id, name: party.name, roles: [...party.roles], ownerId: party.ownerId, document: party.document ? { ...party.document } : null, anonymizedAt: this.memory.anonymized.get(party.id) ?? party.anonymizedAt ?? null };
+  }
+
+  async loadPersonalData(scope: SubjectScope, partyId: string): Promise<PartyPersonalDataSource | null> {
+    const party = await this.options.parties.get(scope, partyId);
+    if (!party) return null;
+    const receivables = await (this.options.receivables?.(scope, partyId) ?? Promise.resolve([]));
+    const sales = await (this.options.sales?.(scope, partyId) ?? Promise.resolve([]));
+    return {
+      party: exportSubjectOf(party, this.memory.anonymized.get(party.id) ?? null),
+      addresses: party.addresses.map((address) => ({
+        kind: address.kind, postalCode: address.postalCode ?? null, street: address.street ?? null, number: address.number ?? null,
+        complement: address.complement ?? null, district: address.district ?? null, city: address.city ?? null, cityIbge: address.cityIbge ?? null,
+        state: address.state ?? null, country: address.country,
+      })),
+      contacts: party.contacts.map((contact) => ({ name: contact.name, role: contact.role ?? null, email: contact.email ?? null, phone: contact.phone ?? null, isBilling: contact.isBilling })),
+      sales: sales.map((sale, index) => ({ id: sale.id, kind: sale.kind, number: index + 1, status: sale.status, issueDate: sale.issueDate, totalCents: 0 })),
+      receivables: receivables.map((receivable) => ({ id: receivable.id, description: null, amountCents: null, dueDate: receivable.dueDate, status: receivable.status })),
+      contracts: [],
+      opportunities: [],
+      creditChecks: [],
+      importRows: 0,
+      privacyRequests: this.memory.requests
+        .filter((row) => row.scopeKey === scopeKey(scope) && row.request.partyId === partyId)
+        .map((row) => ({ protocol: row.request.protocol, type: row.request.type, status: row.request.status, openedAt: row.request.openedAt })),
+      auditEvents: 0,
+    };
+  }
+
+  async salesOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]> {
+    return this.options.sales?.(scope, partyId) ?? [];
+  }
+
+  async receivablesOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]> {
+    return this.options.receivables?.(scope, partyId) ?? [];
+  }
+
+  async anonymize(_tx: unknown, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
+    if (this.memory.anonymized.has(apply.partyId)) throw privacyErrors.alreadyAnonymized();
+    const before = await this.options.parties.get(scope, apply.partyId);
+    if (!before) throw privacyErrors.partyNotFound();
+    await this.options.parties.update(undefined, scope, apply.partyId, {
+      name: apply.anonymizedName, tradeName: null, document: null, stateRegistration: null, stateRegistrationUf: null,
+      municipalRegistration: null, taxpayerIndicator: 'nao_contribuinte', email: null, phone: null, mobile: null, birthDate: null,
+      notes: null, tags: [], addresses: [], contacts: [], creditLimitCents: null, creditStatus: 'sem_consulta', active: false,
+    }, apply.actorId);
+    const at = apply.at.toISOString();
+    this.memory.anonymized.set(apply.partyId, at);
+    this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
+    return {
+      party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0 },
+    };
+  }
+}
+
+function isClosed(request: SubjectRequest): boolean {
+  return request.status === 'concluido' || request.status === 'recusado';
+}
+
+function exportSubjectOf(party: Party, anonymizedAt: string | null): PartyPersonalDataSource['party'] {
+  return {
+    id: party.id,
+    kind: party.kind,
+    roles: [...party.roles],
+    name: party.name,
+    tradeName: party.tradeName ?? null,
+    document: party.document ? { ...party.document } : null,
+    stateRegistration: party.stateRegistration ?? null,
+    stateRegistrationUf: party.stateRegistrationUf ?? null,
+    municipalRegistration: party.municipalRegistration ?? null,
+    email: party.email ?? null,
+    phone: party.phone ?? null,
+    mobile: party.mobile ?? null,
+    birthDate: party.birthDate ?? null,
+    notes: party.notes ?? null,
+    tags: [...party.tags],
+    active: party.active,
+    deleted: false,
+    anonymizedAt: anonymizedAt ?? party.anonymizedAt ?? null,
+    retentionUntil: party.retentionUntil ?? null,
+    createdAt: party.createdAt,
+    updatedAt: party.updatedAt,
+  };
+}
+
+export function inMemoryPrivacySubjectsStore(options: InMemoryPrivacySubjectsOptions): InMemoryPrivacySubjectsStore {
+  return new InMemoryPrivacySubjectsStore(options);
+}

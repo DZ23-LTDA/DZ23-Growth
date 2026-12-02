@@ -91,6 +91,8 @@ import { creditChecksForTestApp } from './credit-checks.js';
 import type { CreditChecksPluginDependencies } from '../../api/src/plugins/credit-checks.js';
 import { inMemoryCrmStore } from '../../api/src/crm/index.js';
 import type { CrmPluginDependencies } from '../../api/src/plugins/crm.js';
+import { inMemoryPrivacySubjectsStore } from '../../api/src/privacy/subject-requests/index.js';
+import type { PrivacySubjectsPluginDependencies } from '../../api/src/plugins/privacy-subjects.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -109,6 +111,8 @@ export type BuildTestAppOptions = {
   imports?: ImportsPluginDependencies;
   /** F2-C7: dependências do funil (padrão: em memória, com as mesmas vendas em memória). */
   crm?: Partial<CrmPluginDependencies>;
+  /** F2-H3: dependências da LGPD do titular (padrão: em memória, sobre as pessoas do app de teste). */
+  privacySubjects?: PrivacySubjectsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -301,6 +305,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     },
     options.imports ?? { backend: inMemoryImportBackend({ parties: partiesRepository, catalog: new InMemoryCatalogRepository() }) },
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
+    options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
   );
 
   return {

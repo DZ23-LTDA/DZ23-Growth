@@ -323,10 +323,13 @@ describeWithDatabase('F2-D1: contratos recorrentes no PostgreSQL', () => {
     const billings = await repository.listBillings(scopeA, contract.id);
     expect(billings.map((billing) => [billing.competence, billing.amountCents, billing.status])).toEqual([['2027-01', 41_342, 'gerada'], ['2027-02', 41_342, 'gerada']]);
 
-    const sale = randomUUID();
-    const linked = await inA((tx) => repository.updateBilling(tx, scopeA, billings[1]!.id, { salesDocumentId: sale }, actor));
-    expect(linked).toEqual(expect.objectContaining({ salesDocumentId: sale, status: 'gerada' }));
-    expect(await repository.listBillings(scopeA, contract.id)).toContainEqual(linked);
+    // F2-D4 (20261202001500): a cobrança só aponta para venda que existe na mesma empresa (FK composta
+    // sales_contract_billings_document_fkey); o vínculo com venda real está em recurring-billing.integration.test.ts.
+    const orphan = await errorOf(inA((tx) => repository.updateBilling(tx, scopeA, billings[1]!.id, { salesDocumentId: randomUUID() }, actor)));
+    expect(orphan.code ?? orphan.cause?.code).toBe('23503');
+    const cancelled = await inA((tx) => repository.updateBilling(tx, scopeA, billings[1]!.id, { status: 'cancelada' }, actor));
+    expect(cancelled).toEqual(expect.objectContaining({ status: 'cancelada' }));
+    expect(await repository.listBillings(scopeA, contract.id)).toContainEqual(cancelled);
 
     const adjustmentDuplicate = await asApp(companyA, () => errorOf(app.query(
       `INSERT INTO public.sales_contract_adjustments (tenant_id, company_id, contract_id, competence, mode, index_code, before_amount, status) VALUES ($1, $2, $3, '2028-01', 'indice', 'ipca', 1, 'adiado')`,

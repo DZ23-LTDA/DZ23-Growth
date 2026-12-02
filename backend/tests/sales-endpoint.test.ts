@@ -304,3 +304,43 @@ describe('F2-C4: auditoria na mesma transação', () => {
     expect(f.commissions.confirmed).toHaveLength(1); // a porta em memória não desfaz; no Postgres a transação desfaz tudo
   });
 });
+
+/*
+ * F2-FIX6 (auditoria DeepSeek da onda 3): `companyId` da query só pode ser a empresa da sessão
+ * (outra → 403 sem dizer nada dos documentos dela; texto enorme → 403); `?status=` vazio lista tudo;
+ * cancelar de novo devolve o documento já cancelado (200, sem 409).
+ */
+describe('F2-FIX6: empresa da query, filtro vazio e cancelamento repetido', () => {
+  it('companyId de outra empresa → 403 sem itens; o da sessão → 200; texto enorme → 403', async () => {
+    const f = await buildFixture();
+    await create(f, 'vendedor');
+    const other = await call(f.app, 'dono', 'GET', '/api/sales/documents?companyId=company-b');
+    expect(other.status).toBe(403);
+    expect(other.body.data).toBeFalsy();
+    expect((await call(f.app, 'dono', 'GET', `/api/sales/documents/${uuid(1)}?companyId=company-b`)).status).toBe(403);
+    const own = await call(f.app, 'dono', 'GET', `/api/sales/documents?companyId=${companyA}`);
+    expect(own.status).toBe(200);
+    expect(own.body.data.total).toBe(1);
+    expect((await call(f.app, 'dono', 'GET', `/api/sales/documents?companyId=${'x'.repeat(300)}`)).status).toBe(403);
+  });
+
+  it('?status= vazio (ou só vírgulas) não filtra: lista tudo', async () => {
+    const f = await buildFixture();
+    await create(f, 'vendedor');
+    await create(f, 'vendedor', { kind: 'pedido' });
+    for (const query of ['status=', 'status=,', 'status=%20,%20']) {
+      const response = await call(f.app, 'dono', 'GET', `/api/sales/documents?${query}`);
+      expect(response.status, query).toBe(200);
+      expect(response.body.data.total, query).toBe(2);
+    }
+  });
+
+  it('cancelar venda de novo → 200 com a venda já cancelada', async () => {
+    const f = await buildFixture();
+    const sale = await create(f, 'vendedor', { kind: 'venda' });
+    expect((await call(f.app, 'vendedor', 'POST', `/api/sales/documents/${sale.id}/cancel`, { reason: 'Desistiu' })).status).toBe(200);
+    const again = await call(f.app, 'vendedor', 'POST', `/api/sales/documents/${sale.id}/cancel`, { reason: 'Repetição' });
+    expect(again.status).toBe(200);
+    expect(again.body.data).toMatchObject({ id: sale.id, status: 'cancelada' });
+  });
+});

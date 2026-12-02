@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  ANONYMIZATION_LEGAL_BASIS,
+  PrivacySubjectError,
+  anonymizedPartyName,
+  buildPartyPersonalDataExport,
+  fiscalRetentionUntil,
+  formatSubjectProtocol,
+  isOpenReceivableStatus,
+  planPartyAnonymization,
+  subjectRequestDueAt,
+} from '../api/src/privacy/subject-requests/index.js';
+
+import type { AnonymizationInput, PartyPersonalDataSource } from '../api/src/privacy/subject-requests/index.js';
+
+/*
+ * F2-H3: regras puras da LGPD do titular — protocolo e prazo, plano de anonimização (o que apaga, o
+ * que a lei manda guardar e até quando) e montagem da exportação. O banco real fica em
+ * privacy-subjects.integration.test.ts; a API em privacy-subjects-endpoint.test.ts.
+ */
+const NOW = new Date('2026-12-10T15:00:00.000Z');
+const DOC = { kind: 'cpf' as const, value: '52998224725' };
+
+function input(overrides: Partial<AnonymizationInput> = {}): AnonymizationInput {
+  return {
+    party: { id: 'p-1', name: 'Maria da Silva', document: DOC, anonymizedAt: null },
+    protocol: 'LGPD-2026-000123',
+    sales: [],
+    receivables: [],
+    now: NOW,
+    ...overrides,
+  };
+}
+
+describe('protocolo e prazo do pedido', () => {
+  it('protocolo LGPD-AAAA-000123 com 6 dígitos', () => {
+    expect(formatSubjectProtocol(2026, 123)).toBe('LGPD-2026-000123');
+    expect(formatSubjectProtocol(2027, 1)).toBe('LGPD-2027-000001');
+    expect(() => formatSubjectProtocol(2026, 0)).toThrow();
+    expect(() => formatSubjectProtocol(2026, 1_000_000)).toThrow();
+  });
+
+  it('prazo = abertura + 15 dias corridos (LGPD art. 19, II)', () => {
+    expect(subjectRequestDueAt(new Date('2026-12-01T10:00:00.000Z')).toISOString()).toBe('2026-12-16T10:00:00.000Z');
+  });
+});
+
+describe('guarda fiscal e contábil', () => {
+  it('5 anos contados do primeiro dia do exercício seguinte: vai até 31/12 do 5º ano', () => {
+    expect(fiscalRetentionUntil('2026-03-10')).toBe('2031-12-31');
+    expect(fiscalRetentionUntil('2026-12-31')).toBe('2031-12-31');
+    expect(fiscalRetentionUntil('2027-01-01')).toBe('2032-12-31');
+  });
+
+  it('título em aberto: tudo que não é pago nem cancelado (situação vazia ou desconhecida conta como aberto — falha fechada)', () => {
+    expect(isOpenReceivableStatus('aberta')).toBe(true);
+    expect(isOpenReceivableStatus('vencida')).toBe(true);
+    expect(isOpenReceivableStatus('')).toBe(true);
+    expect(isOpenReceivableStatus('parcial')).toBe(true);
+    expect(isOpenReceivableStatus(' Paga ')).toBe(false);
+    expect(isOpenReceivableStatus('cancelada')).toBe(false);
+  });
+});
+
+describe('planPartyAnonymization', () => {
+  it('troca o nome por "Titular anonimizado <protocolo>" e lista o que apaga', () => {
+    const plan = planPartyAnonymization(input());
+    expect(anonymizedPartyName('LGPD-2026-000123')).toBe('Titular anonimizado LGPD-2026-000123');
+    expect(plan.anonymizedName).toBe('Titular anonimizado LGPD-2026-000123');
+    for (const item of ['endereços', 'contatos', 'e-mail', 'telefones', 'data de nascimento', 'observações', 'tags', 'documento no cadastro', 'consultas de crédito', 'linhas brutas de planilha importada', 'contato das oportunidades']) {
+      expect(plan.erased).toContain(item);
+    }
+    expect(plan.legalBasis).toBe(ANONYMIZATION_LEGAL_BASIS);
+    expect(plan.legalBasis).toMatch(/art\. 16, I/u);
+  });
+
+  it('sem venda nem título: nada guardado e sem data de retenção', () => {
+    const plan = planPartyAnonymization(input({ sales: [{ id: 'o-1', kind: 'orcamento', status: 'rascunho', issueDate: '2026-01-05' }] }));
+    expect(plan.retention).toEqual([]);
+    expect(plan.partyRetentionUntil).toBeNull();
+    expect(plan.retained).toEqual([]);
+  });
+
+  it('guarda nome e documento por venda/pedido e por título (não por orçamento), com retenção de cada um; a pessoa fica com a maior', () => {
+    const plan = planPartyAnonymization(input({
+      sales: [
+        { id: 'v-1', kind: 'venda', status: 'confirmada', issueDate: '2025-06-01' },
+        { id: 'v-2', kind: 'venda', status: 'cancelada', issueDate: '2026-02-01' },
+        { id: 'pd-1', kind: 'pedido', status: 'faturado', issueDate: '2024-11-30' },
+        { id: 'o-1', kind: 'orcamento', status: 'convertido', issueDate: '2024-01-01' },
+      ],
+      receivables: [
+        { id: 't-1', status: 'paga', dueDate: '2027-01-15', createdAt: '2026-02-01T10:00:00.000Z' },
+        { id: 't-2', status: 'cancelada', dueDate: null, createdAt: '2026-02-01T10:00:00.000Z' },
+        { id: 't-3', status: 'paga', dueDate: null, createdAt: null },
+      ],
+    }));
+    expect(plan.retention).toEqual([
+      { source: 'sales_document', sourceId: 'v-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2030-12-31' },
+      { source: 'sales_document', sourceId: 'v-2', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
+      { source: 'sales_document', sourceId: 'pd-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2029-12-31' },
+      { source: 'receivable', sourceId: 't-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2032-12-31' },
+      { source: 'receivable', sourceId: 't-2', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
+      // Sem data no título: conta do dia da anonimização (falha para o lado de guardar mais).
+      { source: 'receivable', sourceId: 't-3', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
+    ]);
+    expect(plan.partyRetentionUntil).toBe('2032-12-31');
+    expect(plan.retained.join(' ')).toMatch(/nome e documento/u);
+  });
+
+  it('pessoa sem documento: guarda só o nome', () => {
+    const plan = planPartyAnonymization(input({ party: { id: 'p-1', name: 'Sem Doc', document: null, anonymizedAt: null }, sales: [{ id: 'v-1', kind: 'venda', status: 'confirmada', issueDate: '2026-01-01' }] }));
+    expect(plan.retention[0]).toMatchObject({ retainedName: 'Sem Doc', retainedDocument: null });
+  });
+
+  it('com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES (nada é planejado)', () => {
+    const attempt = () => planPartyAnonymization(input({ receivables: [
+      { id: 't-1', status: 'paga', dueDate: '2026-01-01', createdAt: null },
+      { id: 't-2', status: 'vencida', dueDate: '2026-01-01', createdAt: null },
+    ] }));
+    expect(attempt).toThrow(PrivacySubjectError);
+    try {
+      attempt();
+    } catch (error) {
+      expect(error).toMatchObject({ statusCode: 409, code: 'PARTY_HAS_OPEN_RECEIVABLES', details: { openReceivables: 1 } });
+      expect((error as Error).message).toMatch(/Há valores em aberto/u);
+    }
+  });
+
+  it('pessoa já anonimizada: 409 PARTY_ALREADY_ANONYMIZED', () => {
+    expect(() => planPartyAnonymization(input({ party: { id: 'p-1', name: 'Titular anonimizado LGPD-2026-000001', document: null, anonymizedAt: '2026-12-01T00:00:00.000Z' } })))
+      .toThrow(expect.objectContaining({ statusCode: 409, code: 'PARTY_ALREADY_ANONYMIZED' }));
+  });
+});
+
+describe('buildPartyPersonalDataExport', () => {
+  const source: PartyPersonalDataSource = {
+    party: {
+      id: 'p-1', kind: 'pf', roles: ['customer'], name: 'Maria da Silva', tradeName: null, document: DOC,
+      stateRegistration: null, stateRegistrationUf: null, municipalRegistration: null, email: 'maria@exemplo.test',
+      phone: '1133334444', mobile: null, birthDate: '1990-05-01', notes: 'cliente desde 2020', tags: ['vip'],
+      active: true, deleted: false, anonymizedAt: null, retentionUntil: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z',
+    },
+    addresses: [{ kind: 'principal', postalCode: '01001000', street: 'Praça da Sé', number: '1', complement: null, district: 'Sé', city: 'São Paulo', cityIbge: '3550308', state: 'SP', country: 'BR' }],
+    contacts: [{ name: 'João (filho)', role: 'contato', email: null, phone: '11999990000', isBilling: false }],
+    sales: [{ id: 'v-1', kind: 'venda', number: 7, status: 'confirmada', issueDate: '2026-02-01', totalCents: 12_345 }],
+    receivables: [{ id: 't-1', description: 'Venda nº 7 · parcela 1/1', amountCents: 12_345, dueDate: '2026-03-01', status: 'paga' }],
+    contracts: [{ id: 'c-1', number: 3, status: 'ativo', startDate: '2026-01-01' }],
+    opportunities: [{ id: 'op-1', title: 'Renovação', status: 'aberta', contactName: 'João', createdAt: '2026-01-05T00:00:00.000Z' }],
+    creditChecks: [{ checkedAt: '2026-01-10T00:00:00.000Z', provider: 'simulador', riskBand: 'baixo', score: 830, recommendation: 'aprovar', legalBasis: 'protecao_credito_lgpd_art7_x' }],
+    importRows: 2,
+    privacyRequests: [{ protocol: 'LGPD-2026-000001', type: 'acesso', status: 'aberto', openedAt: '2026-12-01T00:00:00.000Z' }],
+    auditEvents: 5,
+  };
+
+  it('traz cadastro, endereços, contatos, resumo de vendas e títulos, consultas (resumo) e a contagem da trilha', () => {
+    const exported = buildPartyPersonalDataExport(source, NOW);
+    expect(exported.format).toBe('dz23.lgpd.titular.v1');
+    expect(exported.exportedAt).toBe(NOW.toISOString());
+    expect(exported.subject).toMatchObject({ name: 'Maria da Silva', document: DOC, email: 'maria@exemplo.test', birthDate: '1990-05-01' });
+    expect(exported.addresses).toHaveLength(1);
+    expect(exported.addresses[0]).toMatchObject({ street: 'Praça da Sé', city: 'São Paulo' });
+    expect(exported.contacts[0]).toMatchObject({ name: 'João (filho)' });
+    expect(exported.sales).toEqual({ count: 1, totalCents: 12_345, documents: source.sales });
+    expect(exported.receivables).toEqual({ count: 1, openCount: 0, items: source.receivables });
+    expect(exported.creditChecks).toEqual({ count: 1, items: source.creditChecks });
+    expect(exported.auditEvents).toEqual({ count: 5 });
+    expect(exported.importRows).toEqual({ count: 2 });
+    // Resumo de crédito: só o resumo (nada de protocolo do provedor nem relatório bruto).
+    expect(JSON.stringify(exported.creditChecks)).not.toMatch(/protocol|raw/u);
+    expect(exported.legalNotice).toMatch(/LGPD/u);
+  });
+
+  it('venda cancelada não soma no total; título em aberto conta', () => {
+    const exported = buildPartyPersonalDataExport({
+      ...source,
+      sales: [...source.sales, { id: 'v-2', kind: 'venda', number: 8, status: 'cancelada', issueDate: '2026-02-02', totalCents: 1_000 }],
+      receivables: [...source.receivables, { id: 't-2', description: 'Venda nº 8', amountCents: 1_000, dueDate: '2026-04-01', status: 'aberta' }],
+    }, NOW);
+    expect(exported.sales.totalCents).toBe(12_345);
+    expect(exported.sales.count).toBe(2);
+    expect(exported.receivables.openCount).toBe(1);
+  });
+});

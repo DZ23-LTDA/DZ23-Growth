@@ -49,10 +49,11 @@ describe('OperationalIntelligenceService', () => {
     await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' }, owner);
 
     const dialect = new PgDialect();
-    const timelineQueries = captured.slice(0, 4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
-    const recommendationQueries = captured.slice(4).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+    // F2-H6: a linha do tempo também consulta eventos de venda (C4) e do funil (C7): 6 consultas.
+    const timelineQueries = captured.slice(0, 6).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
+    const recommendationQueries = captured.slice(6).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
 
-    expect(timelineQueries).toHaveLength(4);
+    expect(timelineQueries).toHaveLength(6);
     expect(recommendationQueries).toHaveLength(2);
     for (const query of timelineQueries) {
       expect(query.sql).toMatch(/tenant_id.*company_id/u);

@@ -21,6 +21,7 @@
     "db:migration:run": "node dist/api/src/database/migration/runner.js",
     "db:seed": "node dist/api/src/database/seed/runner.js",
     "worker:omnichannel": "node dist/api/src/scheduler/omnichannel-outbox.main.js",
+    "worker:contratos": "node dist/api/src/scheduler/recurring-contracts.main.js",
     "env:validate:examples": "node dist/scripts/validate-env-examples.js",
     "security:secrets": "node dist/scripts/check-secrets.js",
     "security:rotation": "node dist/scripts/secret-rotation-ledger-check.js",

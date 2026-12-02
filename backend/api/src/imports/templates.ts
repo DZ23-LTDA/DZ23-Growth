@@ -1,4 +1,4 @@
-import type { ColumnMapEntry, ImportSource, ImportTarget } from './import.types.js';
+import type { ColumnMapEntry, ImportTarget } from './import.types.js';
 
 /**
  * F2-E1: modelo DZ23 de cada destino (colunas, rótulo, apelidos aceitos) e o mapeamento automático
@@ -87,13 +87,6 @@ export function autoColumnMap(target: ImportTarget, header: readonly string[]): 
     if (field) used.add(field);
     return { column, header: text, field };
   });
-}
-
-/** Modelo do DZ23 quando todo cabeçalho preenchido é rótulo do modelo; senão, planilha qualquer. */
-export function detectSource(target: ImportTarget, header: readonly string[]): ImportSource {
-  const labels = new Set(templateColumns(target).map((column) => normalizeHeader(column.label)));
-  const filled = header.map(normalizeHeader).filter((key) => key !== '');
-  return filled.length > 0 && filled.every((key) => labels.has(key)) ? 'dz23' : 'planilha';
 }
 
 /** Marca de ordem de bytes: o Excel só abre o CSV em UTF-8 (acentos certos) com ela no começo. */

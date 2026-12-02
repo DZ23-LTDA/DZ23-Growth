@@ -24,6 +24,7 @@ import {
   pricingAccessFirst,
 } from '../routes/pricing/pricing.handlers.js';
 import { pricingRouteSchemas } from '../routes/pricing/pricing.schemas.js';
+import { todayInBrazil } from '../sales/sales.service.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -73,7 +74,8 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
       });
       return membership?.status === 'active';
     }),
-    today: dependencies.today ?? (() => new Date().toISOString().slice(0, 10)),
+    // F2-FIX6 (BAIXO): "hoje" no fuso de Brasília (UTC daria o dia seguinte depois das 21h).
+    today: dependencies.today ?? (() => todayInBrazil()),
   };
   const s = pricingRouteSchemas;
   const a = pricingAccessFirst;

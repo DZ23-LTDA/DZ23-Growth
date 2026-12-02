@@ -5,7 +5,8 @@ import { parseSpreadsheet } from './parsers/index.js';
 import { catalogTarget } from './targets/catalog.target.js';
 import { partiesTarget } from './targets/parties.target.js';
 import { rowErrorMessage } from './targets/target.js';
-import { UTF8_BOM, autoColumnMap, detectSource, fieldLabel, templateColumns } from './templates.js';
+import { detectSource, getSourceDefinition, locateHeader, sourceAuxiliaryFields, sourceColumnMap } from './sources/index.js';
+import { UTF8_BOM, fieldLabel, templateColumns } from './templates.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -140,16 +141,20 @@ export class ImportService<Tx = unknown> {
   async preview(ctx: ImportContext<Tx>, input: ImportPreviewInput): Promise<ImportPreviewResult> {
     if (input.source !== undefined && !IMPORT_SOURCES.includes(input.source)) throw new ImportError('IMPORT_MAPPING_INVALID');
     const sheet = parseSpreadsheet(input.content);
-    const [headerRow, ...data] = sheet.rows;
+    // E2: modelo de outro ERP pode ter título/instrução acima do cabeçalho (procura nas 5 primeiras linhas).
+    const headerAt = locateHeader(sheet.rows, input.target, input.source);
+    const headerRow = sheet.rows[headerAt];
+    const data = sheet.rows.slice(headerAt + 1);
     const header = headerRow!.cells;
-    const columnMap = autoColumnMap(input.target, header);
-    const detectedSource = input.source ?? detectSource(input.target, header);
+    // E2: origem escolhida > origem detectada pelo cabeçalho > planilha qualquer (mapeamento manual).
+    const detectedSource = input.source ?? detectSource(header, input.target)?.source ?? 'planilha';
+    const columnMap = sourceColumnMap(detectedSource, input.target, header);
     const rows = data.map((row) => ({ rowNumber: row.rowNumber, raw: header.map((_, index) => row.cells[index] ?? ''), formulaColumns: row.formulaColumns, extra: row }));
     for (const row of rows) {
       // Célula além do cabeçalho: guardada também (sai no CSV de erros), sem campo.
       if (row.extra.cells.length > header.length) row.raw = [...row.extra.cells];
     }
-    const evaluated = await this.evaluate(ctx.scope, input.target, columnMap, rows);
+    const evaluated = await this.evaluate(ctx.scope, input.target, detectedSource, columnMap, rows);
     const fileSha256 = createHash('sha256').update(input.content).digest('hex');
     const fileName = safeFileName(input.fileName);
     const batchId = randomUUID();
@@ -201,7 +206,7 @@ export class ImportService<Tx = unknown> {
     const columnMap = this.mergeMapping(batch, entries);
     const rows: Array<{ rowNumber: number; raw: string[]; formulaColumns: number[] }> = [];
     for await (const row of this.allRows(ctx.scope, id)) rows.push({ rowNumber: row.rowNumber, raw: row.raw, formulaColumns: row.formulaColumns });
-    const evaluated = await this.evaluate(ctx.scope, batch.target, columnMap, rows);
+    const evaluated = await this.evaluate(ctx.scope, batch.target, batch.source, columnMap, rows);
 
     await this.backend.transaction(ctx.scope, async (tx) => {
       const locked = await this.backend.repository.lockBatch(tx, ctx.scope, id);
@@ -400,7 +405,9 @@ export class ImportService<Tx = unknown> {
   }
 
   private mergeMapping(batch: ImportBatch, entries: ReadonlyArray<{ column: number; field: string | null }>): ColumnMapEntry[] {
-    const fields = new Set(templateColumns(batch.target).map((column) => column.field));
+    // E2: além dos campos do modelo, os campos auxiliares da origem (ex.: CNPJ separado na Conta Azul).
+    const auxiliary = sourceAuxiliaryFields(batch.source, batch.target);
+    const fields = new Set([...templateColumns(batch.target).map((column) => column.field), ...auxiliary.map((column) => column.field)]);
     const map = batch.columnMap.map((entry) => ({ ...entry }));
     for (const entry of entries) {
       const current = map.find((item) => item.column === entry.column);
@@ -412,7 +419,8 @@ export class ImportService<Tx = unknown> {
     for (const entry of map) {
       if (entry.field === null) continue;
       if (seen.has(entry.field)) {
-        throw new ImportError('IMPORT_MAPPING_INVALID', `O campo ${fieldLabel(batch.target, entry.field)} está em mais de uma coluna. Deixe só uma.`);
+        const label = auxiliary.find((column) => column.field === entry.field)?.label ?? fieldLabel(batch.target, entry.field);
+        throw new ImportError('IMPORT_MAPPING_INVALID', `O campo ${label} está em mais de uma coluna. Deixe só uma.`);
       }
       seen.add(entry.field);
     }
@@ -423,10 +431,12 @@ export class ImportService<Tx = unknown> {
   private async evaluate(
     scope: ImportScope,
     target: ImportTarget,
+    source: ImportSource,
     columnMap: readonly ColumnMapEntry[],
     rows: ReadonlyArray<{ rowNumber: number; raw: string[]; formulaColumns: number[] }>,
   ): Promise<Evaluated> {
     const definition = TARGETS[target];
+    const transform = getSourceDefinition(source)?.transform;
     const mapped = columnMap.filter((entry) => entry.field !== null);
     const missing = templateColumns(target).filter((column) => column.required && !mapped.some((entry) => entry.field === column.field));
     const seen = new Map<string, number>();
@@ -445,7 +455,14 @@ export class ImportService<Tx = unknown> {
         }
         values.set(entry.field!, { value, column: entry.header });
       }
-      const outcome = definition.normalize(values);
+      let rowValues: ReadonlyMap<string, CellValue> = values;
+      if (transform) {
+        // E2: tradução da linha pela origem (junta colunas, traduz códigos), antes da regra do destino.
+        const translated = transform(Object.fromEntries(values), target);
+        errors.push(...translated.errors);
+        rowValues = new Map(Object.entries(translated.row));
+      }
+      const outcome = definition.normalize(rowValues);
       errors.push(...outcome.errors);
       let status: ImportRowStatus = errors.length > 0 ? 'invalida' : 'valida';
       if (outcome.key !== null) {

@@ -2,7 +2,9 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { agentToolOperations } from '../agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
+import { crmOpportunities, crmStageHistory } from '../crm/crm.schema.js';
 import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from '../documents/document.schema.js';
+import { salesDocumentEvents, salesDocuments } from '../sales/sales.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
@@ -24,6 +26,14 @@ export type TimelineEvent = {
   title: string;
   status?: string;
   actorId?: string;
+  /**
+   * F2-H6: dono do registro de origem (o mesmo que decide "só os seus"): `ownerId` do registro de
+   * workspace, do documento de venda ou da oportunidade; o dono do documento; quem pediu a ação da
+   * Sofia. Ausente quando a origem não tem dono (conversa) ou não existe mais.
+   */
+  ownerId?: string;
+  /** F2-H6: direção do título quando o evento é do financeiro (lida do registro, não do retrato). */
+  direction?: 'receber' | 'pagar';
   occurredAt: string;
 };
 export type NextBestAction = {
@@ -60,6 +70,13 @@ export type OperationalVisibility = {
   sofiaActions: boolean;
   /** F1-FIX17 item 3: ação da Sofia pedida por `requestedBy` ("só as suas": só as próprias). */
   sofiaAction(requestedBy: string): boolean;
+  /** F2-H6: vê algum documento de venda ou oportunidade (decide se as consultas de vendas e do funil rodam). */
+  sales: boolean;
+  /**
+   * F2-H6: evento de venda ou de oportunidade cujo dono é `ownerId` (recurso `sales`, como as telas
+   * de vendas e do funil). Dono desconhecido: "só os seus" não vê.
+   */
+  salesRecord(ownerId: string | undefined): boolean;
   /** Nada visível: nem consulta o banco. */
   nothing: boolean;
 };
@@ -80,7 +97,7 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
       return false;
     }
   };
-  const ownedBy = (resource: 'documents' | 'sofia') => (ownerId: string | undefined): boolean =>
+  const ownedBy = (resource: 'documents' | 'sofia' | 'sales') => (ownerId: string | undefined): boolean =>
     decideAccess(actorId, access, { resource, action: 'view', record: ownerId ? { ownerId } : {} }).allowed;
   const seesAll = (resource: 'inbox'): boolean => access?.isOwner === true || (can(resource) && Array.isArray(access?.grants)
     && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true));
@@ -92,6 +109,8 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
     conversations: seesAll('inbox'),
     sofiaActions: can('sofia'),
     sofiaAction: ownedBy('sofia'),
+    sales: can('sales'),
+    salesRecord: ownedBy('sales'),
     nothing: !anyView,
   };
 }
@@ -121,7 +140,10 @@ export class OperationalIntelligenceService {
     // F1-FIX17 item 3: o evento de conversa é identificado pelo id da conversa (nunca o telefone);
     // filtro que não é UUID (um telefone, por exemplo) não consulta conversas: não vira oráculo.
     const includeConversations = visibility.conversations && (!filter.resource || filter.resource === 'conversations') && recordIdIsUuid;
-    const [activity, operations, documentEvents, conversationEvents] = await Promise.all([
+    // F2-H6: domínio de vendas (C4) e funil (C7): mudança de estado do documento e de etapa da oportunidade.
+    const includeSales = visibility.sales && (!filter.resource || filter.resource === 'sales') && recordIdIsUuid;
+    const includeOpportunities = visibility.sales && (!filter.resource || filter.resource === 'opportunities') && recordIdIsUuid;
+    const [activity, operations, documentEvents, conversationEvents, salesEvents, opportunityEvents] = await Promise.all([
       includeActivity ? client.select().from(workspaceActivityEvents).where(and(...activityConditions)).orderBy(desc(workspaceActivityEvents.occurredAt)).limit(limit).execute() : [],
       client.select().from(agentToolOperations).where(and(
         eq(agentToolOperations.tenantId, scope.tenantId),
@@ -136,15 +158,50 @@ export class OperationalIntelligenceService {
         isNull(sofiaConversationLog.deletedAt),
         ...(filter.recordId ? [eq(sofiaConversationLog.id, filter.recordId)] : []),
       )).orderBy(desc(sofiaConversationLog.createdAt)).limit(limit).execute() : [],
+      includeSales ? client.select().from(salesDocumentEvents).where(and(
+        eq(salesDocumentEvents.tenantId, scope.tenantId), eq(salesDocumentEvents.companyId, scope.companyId),
+        ...(filter.recordId ? [eq(salesDocumentEvents.documentId, filter.recordId)] : []),
+      )).orderBy(desc(salesDocumentEvents.createdAt)).limit(limit).execute() : [],
+      includeOpportunities ? client.select().from(crmStageHistory).where(and(
+        eq(crmStageHistory.tenantId, scope.tenantId), eq(crmStageHistory.companyId, scope.companyId),
+        ...(filter.recordId ? [eq(crmStageHistory.opportunityId, filter.recordId)] : []),
+      )).orderBy(desc(crmStageHistory.createdAt)).limit(limit).execute() : [],
     ]);
     // F1-FIX18 item 4: o evento de documento decide pelo dono do documento, não por quem agiu.
-    const documentOwners = await this.documentOwners(client, scope, documentEvents);
+    // F2-H6: idem para o registro de workspace (dono e direção), a venda e a oportunidade: o retrato
+    // do evento não guarda dono nem direção; quem decide é o registro de origem.
+    const [documentOwners, sourceRecords, saleDocuments, opportunities] = await Promise.all([
+      this.documentOwners(client, scope, documentEvents),
+      this.workspaceSources(client, scope, activity),
+      this.salesDocumentsOf(client, scope, salesEvents),
+      this.opportunitiesOf(client, scope, opportunityEvents),
+    ]);
+
+    const workspaceEvents = activity.map((row) => {
+      const resource = String(row.resource ?? '');
+      // Registro de origem que sumiu (apagado de vez): fica o retrato, sem dono nem direção (falha fechada).
+      const accessData = sourceRecords.get(`${resource}:${String(row.recordId)}`) ?? object(row.snapshot);
+      return { row, resource, accessData };
+    }).filter(({ resource, accessData }) => visibility.record(resource, accessData))
+      .map(({ row, accessData }) => toWorkspaceEvent(row, accessData));
 
     return [
-      ...activity.filter((row) => visibility.record(String(row.resource ?? ''), object(row.snapshot))).map(toWorkspaceEvent),
+      ...workspaceEvents,
       ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.filter((row) => visibility.sofiaAction(String(row.requestedBy ?? ''))).map(toSofiaEvent)),
-      ...documentEvents.filter((row) => visibility.documentEvent(documentOwners.get(documentTargetKey(row)))).map(toDocumentEvent),
+      ...documentEvents.flatMap((row) => {
+        const ownerId = documentOwners.get(documentTargetKey(row));
+        return visibility.documentEvent(ownerId) ? [toDocumentEvent(row, ownerId)] : [];
+      }),
       ...conversationEvents.map(toConversationEvent),
+      // Venda ou oportunidade que não existe mais (ou apagada): o evento não aparece para ninguém.
+      ...salesEvents.flatMap((row) => {
+        const document = saleDocuments.get(String(row.documentId));
+        return document && visibility.salesRecord(document.ownerId) ? [toSalesEvent(row, document)] : [];
+      }),
+      ...opportunityEvents.flatMap((row) => {
+        const opportunity = opportunities.get(String(row.opportunityId));
+        return opportunity && visibility.salesRecord(opportunity.ownerId) ? [toOpportunityEvent(row, opportunity)] : [];
+      }),
     ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, limit);
     });
   }
@@ -227,20 +284,86 @@ export class OperationalIntelligenceService {
     return owners;
   }
 
+  /**
+   * F2-H6: dados atuais do registro de workspace de cada evento (chave `recurso:id`), para decidir
+   * pelo dono, pela direção e pelo escopo do título como as telas fazem. O registro apagado logicamente
+   * continua valendo (o dono não muda); o que não existe mais não entra no mapa.
+   */
+  private async workspaceSources(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, Record<string, unknown>>> {
+    const sources = new Map<string, Record<string, unknown>>();
+    const ids = [...new Set(events.map((row) => String(row.recordId)).filter(isUuid))];
+    if (ids.length === 0) return sources;
+    const rows = await client.select().from(workspaceRecords).where(and(
+      eq(workspaceRecords.tenantId, scope.tenantId), eq(workspaceRecords.companyId, scope.companyId), inArray(workspaceRecords.id, ids),
+    )).orderBy(desc(workspaceRecords.id)).limit(ids.length).execute();
+    for (const row of rows) {
+      if (ids.includes(String(row.id))) sources.set(`${String(row.resource)}:${String(row.id)}`, object(row.data));
+    }
+    return sources;
+  }
+
+  /** F2-H6: dono, tipo e número de cada documento de venda dos eventos (apagado fica de fora). */
+  private async salesDocumentsOf(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, SalesSource>> {
+    const documents = new Map<string, SalesSource>();
+    const ids = [...new Set(events.map((row) => String(row.documentId)).filter(isUuid))];
+    if (ids.length === 0) return documents;
+    const rows = await client.select().from(salesDocuments).where(and(
+      eq(salesDocuments.tenantId, scope.tenantId), eq(salesDocuments.companyId, scope.companyId),
+      inArray(salesDocuments.id, ids), isNull(salesDocuments.deletedAt),
+    )).orderBy(desc(salesDocuments.id)).limit(ids.length).execute();
+    for (const row of rows) {
+      if (!ids.includes(String(row.id)) || row.deletedAt || typeof row.ownerId !== 'string' || row.ownerId === '') continue;
+      documents.set(String(row.id), { ownerId: row.ownerId, kind: String(row.kind), number: String(row.number) });
+    }
+    return documents;
+  }
+
+  /** F2-H6: dono e título de cada oportunidade dos eventos do funil (apagada fica de fora). */
+  private async opportunitiesOf(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, OpportunitySource>> {
+    const opportunities = new Map<string, OpportunitySource>();
+    const ids = [...new Set(events.map((row) => String(row.opportunityId)).filter(isUuid))];
+    if (ids.length === 0) return opportunities;
+    const rows = await client.select().from(crmOpportunities).where(and(
+      eq(crmOpportunities.tenantId, scope.tenantId), eq(crmOpportunities.companyId, scope.companyId),
+      inArray(crmOpportunities.id, ids), isNull(crmOpportunities.deletedAt),
+    )).orderBy(desc(crmOpportunities.id)).limit(ids.length).execute();
+    for (const row of rows) {
+      if (!ids.includes(String(row.id)) || row.deletedAt || typeof row.ownerId !== 'string' || row.ownerId === '') continue;
+      opportunities.set(String(row.id), { ownerId: row.ownerId, title: firstText(row, ['title']) ?? 'Oportunidade' });
+    }
+    return opportunities;
+  }
+
   private client(transaction: DatabaseTransaction): SelectClient {
     return transaction as unknown as SelectClient;
   }
 }
 
-function toWorkspaceEvent(row: Record<string, unknown>): TimelineEvent {
+type SalesSource = { ownerId: string; kind: string; number: string };
+type OpportunitySource = { ownerId: string; title: string };
+
+/** Mesma regra de `accessResourceFor`: "pagar"/"out" é a pagar; qualquer outra direção é a receber. */
+const PAYABLE_DIRECTIONS: ReadonlySet<string> = new Set(['pagar', 'out']);
+
+function financeDirection(data: Record<string, unknown>): 'receber' | 'pagar' | undefined {
+  if (typeof data.direction !== 'string') return undefined;
+  return PAYABLE_DIRECTIONS.has(data.direction.trim().toLocaleLowerCase('pt-BR')) ? 'pagar' : 'receber';
+}
+
+function toWorkspaceEvent(row: Record<string, unknown>, accessData: Record<string, unknown>): TimelineEvent {
   const snapshot = object(row.snapshot);
   const resource = String(row.resource ?? 'workspace');
   const status = firstText(snapshot, ['status']);
+  const ownerId = firstText(accessData, ['ownerId']);
+  const direction = resource === 'finance' ? financeDirection(accessData) : undefined;
   return {
     id: String(row.id), source: 'workspace', resource, recordId: String(row.recordId), action: String(row.action),
     title: firstText(snapshot, ['name', 'title', 'number', 'contactName']) ?? resource,
     ...(status ? { status } : {}),
-    ...(row.actorId ? { actorId: String(row.actorId) } : {}), occurredAt: asDate(row.occurredAt).toISOString(),
+    ...(row.actorId ? { actorId: String(row.actorId) } : {}),
+    ...(ownerId ? { ownerId } : {}),
+    ...(direction ? { direction } : {}),
+    occurredAt: asDate(row.occurredAt).toISOString(),
   };
 }
 
@@ -248,7 +371,30 @@ function toSofiaEvent(row: Record<string, unknown>): TimelineEvent {
   return {
     id: `sofia:${String(row.id)}`, source: 'sofia', resource: 'sofia-actions', recordId: String(row.id),
     action: String(row.status), title: `Sofia · ${String(row.toolName)}`,
-    status: String(row.status), actorId: String(row.requestedBy), occurredAt: asDate(row.createdAt).toISOString(),
+    status: String(row.status), actorId: String(row.requestedBy), ownerId: String(row.requestedBy), occurredAt: asDate(row.createdAt).toISOString(),
+  };
+}
+
+const SALES_KIND_LABELS: Readonly<Record<string, string>> = Object.freeze({ orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' });
+
+function toSalesEvent(row: Record<string, unknown>, document: SalesSource): TimelineEvent {
+  return {
+    id: `sales:${String(row.id)}`, source: 'workspace', resource: 'sales', recordId: String(row.documentId),
+    action: row.fromStatus ? 'sales.status_changed' : 'sales.created',
+    title: `${SALES_KIND_LABELS[document.kind] ?? 'Documento de venda'} nº ${document.number}`,
+    status: String(row.toStatus),
+    ...(typeof row.createdBy === 'string' && row.createdBy ? { actorId: row.createdBy } : {}),
+    ownerId: document.ownerId, occurredAt: asDate(row.createdAt).toISOString(),
+  };
+}
+
+function toOpportunityEvent(row: Record<string, unknown>, opportunity: OpportunitySource): TimelineEvent {
+  return {
+    id: `opportunity:${String(row.id)}`, source: 'workspace', resource: 'opportunities', recordId: String(row.opportunityId),
+    action: row.fromStageId || row.fromStatus ? 'opportunity.stage_changed' : 'opportunity.created',
+    title: opportunity.title, status: String(row.toStatus),
+    ...(typeof row.createdBy === 'string' && row.createdBy ? { actorId: row.createdBy } : {}),
+    ownerId: opportunity.ownerId, occurredAt: asDate(row.createdAt).toISOString(),
   };
 }
 
@@ -256,12 +402,13 @@ function documentTargetKey(row: Record<string, unknown>): string {
   return `${String(row.targetType ?? 'document')}:${String(row.targetId)}`;
 }
 
-function toDocumentEvent(row: Record<string, unknown>): TimelineEvent {
+function toDocumentEvent(row: Record<string, unknown>, ownerId: string | undefined): TimelineEvent {
   const action = String(row.action);
   const targetType = String(row.targetType ?? 'document');
   return {
     id: `document:${String(row.id)}`, source: 'workspace', resource: 'documents', recordId: String(row.targetId),
-    action, title: documentTitle(action, targetType), actorId: String(row.actorId), occurredAt: asDate(row.occurredAt).toISOString(),
+    action, title: documentTitle(action, targetType), actorId: String(row.actorId),
+    ...(ownerId ? { ownerId } : {}), occurredAt: asDate(row.occurredAt).toISOString(),
   };
 }
 

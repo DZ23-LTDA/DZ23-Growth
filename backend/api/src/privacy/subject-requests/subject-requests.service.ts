@@ -1,0 +1,286 @@
+import { randomUUID } from 'node:crypto';
+
+import { anonymizationResponseText, planPartyAnonymization } from './party-anonymizer.js';
+import { buildPartyPersonalDataExport } from './party-personal-data.export.js';
+import {
+  ANONYMIZING_REQUEST_TYPES,
+  SUBJECT_REQUEST_DUE_DAYS,
+  SUBJECT_REQUEST_DUE_SOON_DAYS,
+  privacyErrors,
+} from './subject-requests.types.js';
+
+import type { AuditEvent } from '../../audit-trail/index.js';
+import type { DatabaseTransaction } from '../../database/index.js';
+import type { PartyPersonalDataExport } from './party-personal-data.export.js';
+import type {
+  AnonymizationOutcome,
+  PrivacyParty,
+  PrivacySubjectsStore,
+  SubjectRequest,
+  SubjectRequestChannel,
+  SubjectRequestListItem,
+  SubjectRequestListQuery,
+  SubjectRequestType,
+  SubjectScope,
+} from './subject-requests.types.js';
+
+/**
+ * F2-H3: serviço da LGPD do titular. Regras de negócio sobre a unidade de trabalho
+ * (`PrivacySubjectsStore`, Postgres ou memória); acesso por perfil é da rota, e o acesso à PESSOA
+ * (ver o cadastro) chega pronto em `authorizeParty` e é reconferido dentro da transação.
+ *
+ * Auditoria (na mesma transação; falha desfaz): `privacy.subject.request|complete|refuse|export|anonymize`,
+ * recurso `privacy_requests`, sem dado pessoal no resumo (só protocolo, tipo e contagens).
+ */
+
+const DAY_MS = 86_400_000;
+const SAO_PAULO_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+export function formatSubjectProtocol(year: number, sequence: number): string {
+  if (!Number.isInteger(year) || year < 2000 || year > 9999) throw new Error('PRIVACY_PROTOCOL_YEAR_INVALID');
+  if (!Number.isInteger(sequence) || sequence < 1 || sequence > 999_999) throw privacyErrors.protocolExhausted();
+  return `LGPD-${year}-${String(sequence).padStart(6, '0')}`;
+}
+
+export function subjectRequestDueAt(openedAt: Date): Date {
+  return new Date(openedAt.getTime() + SUBJECT_REQUEST_DUE_DAYS * DAY_MS);
+}
+
+/** Ano do protocolo no horário de Brasília (o pedido de 31/12 às 22h é do ano que termina). */
+export function protocolYear(now: Date): number {
+  return new Date(now.getTime() - SAO_PAULO_OFFSET_MS).getUTCFullYear();
+}
+
+export function withDueInfo(request: SubjectRequest, now: Date): SubjectRequestListItem {
+  const daysToDue = Math.ceil((Date.parse(request.dueAt) - now.getTime()) / DAY_MS);
+  const open = request.status === 'aberto' || request.status === 'em_andamento';
+  return { ...request, daysToDue, dueSoon: open && daysToDue <= SUBJECT_REQUEST_DUE_SOON_DAYS };
+}
+
+export type PrivacyAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
+
+export type PrivacyContext = {
+  scope: SubjectScope;
+  actorId: string;
+  audit: PrivacyAuditWriter;
+  /** Lança (403) quando quem pede não vê a pessoa. Reconferido na transação, com a pessoa travada. */
+  authorizeParty: (party: PrivacyParty) => void;
+};
+
+export interface OpenSubjectRequestCommand {
+  requesterName: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  partyId?: string;
+  details?: string;
+  idempotencyKey?: string;
+}
+
+export interface AnonymizationResult {
+  party: AnonymizationOutcome['party'];
+  request: SubjectRequest;
+  erased: string[];
+  retained: string[];
+  retention: { count: number };
+  cleared: AnonymizationOutcome['cleared'];
+}
+
+export class PrivacySubjectsService<Tx = unknown> {
+  constructor(
+    private readonly store: PrivacySubjectsStore<Tx>,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /** Registra o pedido. A mesma `idempotencyKey` devolve o mesmo pedido (`replayed: true`). */
+  async open(context: PrivacyContext, command: OpenSubjectRequestCommand): Promise<{ request: SubjectRequest; replayed: boolean }> {
+    const { scope, actorId } = context;
+    const key = command.idempotencyKey ?? null;
+    if (key) {
+      const replay = await this.store.findByIdempotencyKey(undefined, scope, key);
+      if (replay) return { request: this.assertReplay(replay, command), replayed: true };
+    }
+    if (command.partyId) {
+      const party = await this.store.getParty(undefined, scope, command.partyId);
+      if (!party) throw privacyErrors.partyNotFound();
+      context.authorizeParty(party);
+    }
+    try {
+      const request = await this.store.transaction(scope, async (tx) => {
+        if (command.partyId) {
+          const party = await this.store.getParty(tx, scope, command.partyId, true);
+          if (!party) throw privacyErrors.partyNotFound();
+          context.authorizeParty(party);
+        }
+        const openedAt = this.now();
+        const year = protocolYear(openedAt);
+        const protocol = formatSubjectProtocol(year, await this.store.nextProtocolNumber(tx, scope, year));
+        const created = await this.store.insertRequest(tx, scope, {
+          id: randomUUID(),
+          protocol,
+          partyId: command.partyId ?? null,
+          requesterName: command.requesterName,
+          channel: command.channel,
+          type: command.type,
+          details: command.details ?? null,
+          openedAt,
+          dueAt: subjectRequestDueAt(openedAt),
+          idempotencyKey: key,
+          actorId,
+        });
+        await context.audit({
+          action: 'privacy.subject.request',
+          resource: 'privacy_requests',
+          recordId: created.id,
+          summary: `Pedido do titular registrado: ${created.protocol} (${created.type})`,
+          scope,
+        }, this.store.auditTransaction(tx));
+        return created;
+      });
+      return { request, replayed: false };
+    } catch (error) {
+      // Corrida com a mesma chave: quem perdeu devolve o pedido de quem ganhou.
+      if (key && isUniqueViolation(error)) {
+        const replay = await this.store.findByIdempotencyKey(undefined, scope, key);
+        if (replay) return { request: this.assertReplay(replay, command), replayed: true };
+      }
+      throw error;
+    }
+  }
+
+  async list(scope: SubjectScope, query: SubjectRequestListQuery): Promise<{ items: SubjectRequestListItem[]; total: number; page: number; pageSize: number }> {
+    const now = this.now();
+    const { items, total } = await this.store.listRequests(scope, query, now);
+    return { items: items.map((item) => withDueInfo(item, now)), total, page: query.page, pageSize: query.pageSize };
+  }
+
+  async get(scope: SubjectScope, id: string): Promise<SubjectRequest | null> {
+    return this.store.getRequest(undefined, scope, id);
+  }
+
+  /** Conclui (`response`) ou recusa (`reason`) o pedido. Fechado não reabre (409). */
+  async close(context: PrivacyContext, id: string, status: 'concluido' | 'recusado', text: string): Promise<SubjectRequest> {
+    const { scope, actorId } = context;
+    return this.store.transaction(scope, async (tx) => {
+      const current = await this.store.getRequest(tx, scope, id, true);
+      if (!current) throw privacyErrors.requestNotFound();
+      if (current.status === 'concluido' || current.status === 'recusado') throw privacyErrors.requestClosed();
+      if (current.partyId) {
+        const party = await this.store.getParty(tx, scope, current.partyId);
+        if (party) context.authorizeParty(party);
+      }
+      const closed = await this.store.closeRequest(tx, scope, id, { status, response: text, at: this.now(), actorId });
+      await context.audit({
+        action: status === 'concluido' ? 'privacy.subject.complete' : 'privacy.subject.refuse',
+        resource: 'privacy_requests',
+        recordId: closed.id,
+        summary: status === 'concluido' ? `Pedido do titular concluído: ${closed.protocol}` : `Pedido do titular recusado: ${closed.protocol}`,
+        scope,
+      }, this.store.auditTransaction(tx));
+      return closed;
+    });
+  }
+
+  /** Exporta os dados pessoais da pessoa. A trilha registra quem exportou (sem os dados). */
+  async exportPersonalData(context: PrivacyContext, partyId: string): Promise<PartyPersonalDataExport> {
+    const { scope } = context;
+    const party = await this.store.getParty(undefined, scope, partyId);
+    if (!party) throw privacyErrors.partyNotFound();
+    context.authorizeParty(party);
+    const source = await this.store.loadPersonalData(scope, partyId);
+    if (!source) throw privacyErrors.partyNotFound();
+    const exported = buildPartyPersonalDataExport(source, this.now());
+    await this.store.transaction(scope, async (tx) => {
+      await context.audit({
+        action: 'privacy.subject.export',
+        resource: 'privacy_requests',
+        recordId: partyId,
+        summary: `Dados pessoais do titular exportados (${exported.addresses.length} endereço(s), ${exported.contacts.length} contato(s), ${exported.sales.count} documento(s) de venda)`,
+        scope,
+      }, this.store.auditTransaction(tx));
+    });
+    return exported;
+  }
+
+  /**
+   * Anonimiza a pessoa pelo pedido `requestId` (de anonimização ou eliminação, em aberto, da mesma
+   * pessoa ou ainda sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES. Tudo numa
+   * transação: cadastro, guarda legal, limpeza do rastro, pedido concluído e auditoria.
+   */
+  async anonymize(context: PrivacyContext, partyId: string, command: { requestId: string; confirm?: boolean }): Promise<AnonymizationResult> {
+    if (command.confirm !== true) throw privacyErrors.confirmationRequired();
+    const { scope, actorId } = context;
+    const party = await this.store.getParty(undefined, scope, partyId);
+    if (!party) throw privacyErrors.partyNotFound();
+    context.authorizeParty(party);
+
+    return this.store.transaction(scope, async (tx) => {
+      const request = await this.store.getRequest(tx, scope, command.requestId, true);
+      if (!request) throw privacyErrors.requestNotFound();
+      if (request.status === 'concluido' || request.status === 'recusado') throw privacyErrors.requestClosed();
+      if (!ANONYMIZING_REQUEST_TYPES.includes(request.type)) throw privacyErrors.typeMismatch();
+      if (request.partyId !== null && request.partyId !== partyId) throw privacyErrors.partyMismatch();
+
+      const locked = await this.store.getParty(tx, scope, partyId, true);
+      if (!locked) throw privacyErrors.partyNotFound();
+      context.authorizeParty(locked);
+      const at = this.now();
+      const plan = planPartyAnonymization({
+        party: { id: locked.id, name: locked.name, document: locked.document, anonymizedAt: locked.anonymizedAt },
+        protocol: request.protocol,
+        sales: await this.store.salesOf(tx, scope, partyId),
+        receivables: await this.store.receivablesOf(tx, scope, partyId),
+        now: at,
+      });
+      const outcome = await this.store.anonymize(tx, scope, {
+        partyId,
+        previousDocument: locked.document,
+        anonymizedName: plan.anonymizedName,
+        partyRetentionUntil: plan.partyRetentionUntil,
+        retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId, legalBasis: plan.legalBasis })),
+        at,
+        actorId,
+      });
+      const closed = await this.store.closeRequest(tx, scope, request.id, {
+        status: 'concluido',
+        response: anonymizationResponseText(plan),
+        legalBasis: plan.legalBasis,
+        ...(request.partyId === null ? { partyId } : {}),
+        at,
+        actorId,
+      });
+      await context.audit({
+        action: 'privacy.subject.anonymize',
+        resource: 'privacy_requests',
+        recordId: request.id,
+        summary: `Titular anonimizado pelo pedido ${request.protocol}: ${outcome.cleared.addresses} endereço(s), ${outcome.cleared.contacts} contato(s), `
+          + `${outcome.cleared.creditChecks} consulta(s) de crédito e ${outcome.cleared.importRows} linha(s) de importação limpos; ${plan.retention.length} registro(s) guardados por obrigação legal`,
+        after: { partyId, retentionUntil: plan.partyRetentionUntil, retainedRecords: plan.retention.length, cleared: outcome.cleared },
+        scope,
+      }, this.store.auditTransaction(tx));
+      return {
+        party: outcome.party,
+        request: closed,
+        erased: plan.erased,
+        retained: plan.retained,
+        retention: { count: plan.retention.length },
+        cleared: outcome.cleared,
+      };
+    });
+  }
+
+  private assertReplay(replay: SubjectRequest, command: OpenSubjectRequestCommand): SubjectRequest {
+    if (replay.type !== command.type || replay.channel !== command.channel || (replay.partyId ?? undefined) !== (command.partyId ?? undefined)) {
+      throw privacyErrors.idempotencyReused();
+    }
+    return replay;
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    if ((current as { code?: unknown }).code === '23505') return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}

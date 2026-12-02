@@ -470,7 +470,7 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
     const fixture = await buildFixture();
     const registered = [...new Set(fixture.app.routePolicyInventory
       // F2-B5 (/credit-checks) e F2-C8 (/:id/summary) têm fragmentos próprios (f2-credito, f2-relatorios-vendas).
-      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && route.method !== 'HEAD')
+      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && !route.path.endsWith('/:id/personal-data') && !route.path.endsWith('/:id/anonymize') && route.method !== 'HEAD')
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(partiesRouteAccess.routes).sort());
     expect(partiesRouteAccess.name).toBe('f2-pessoas');

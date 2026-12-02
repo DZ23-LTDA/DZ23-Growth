@@ -364,7 +364,9 @@ describe('F2-C4: cancelar, status, editar e duplicar', () => {
     expect(f.commissions.cancelled).toEqual([sale.id]);
     expect(f.inventory.cancelled).toEqual([sale.id]);
     expect(events.at(-1)?.action).toBe('sales.sale.cancel');
-    expect(await errorOf(f.service.cancel(context(), sale.id, { reason: 'De novo' }))).toMatchObject({ statusCode: 409, code: 'SALES_INVALID_TRANSITION' });
+    // F2-FIX6: repetir o cancelamento devolve a venda já cancelada (idempotente), sem novo efeito.
+    expect(await f.service.cancel(context(), sale.id, { reason: 'De novo' })).toMatchObject({ id: sale.id, status: 'cancelada' });
+    expect(f.commissions.cancelled).toEqual([sale.id]);
   });
 
   it('cancelar pedido não chama recebíveis; orçamento não se cancela (é recusado)', async () => {

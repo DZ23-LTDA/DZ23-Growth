@@ -460,7 +460,9 @@ export class PricingApiService<Tx = unknown> {
   }
 
   private async nextNumbers(tx: Tx, scope: PricingScope): Promise<Record<DocumentSequenceKind, number>> {
-    const entries = await Promise.all(DOCUMENT_SEQUENCE_KINDS.map(async (kind) => [kind, (await this.backend.sequences.lockNext(tx, scope, kind)) ?? 1] as const));
+    // F2-FIX6 (item 9): só exibição — leitura sem trava (`peekNext`), nunca `lockNext` (FOR UPDATE),
+    // para o GET das configurações não esperar nem segurar a emissão de documentos.
+    const entries = await Promise.all(DOCUMENT_SEQUENCE_KINDS.map(async (kind) => [kind, (await this.backend.sequences.peekNext(tx, scope, kind)) ?? 1] as const));
     return Object.fromEntries(entries) as Record<DocumentSequenceKind, number>;
   }
 

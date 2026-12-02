@@ -1,7 +1,8 @@
-import { AccessDeniedError, accessDeniedMessage, canViewAllOf, requireAccess, requireAnyAccess } from '../../access-control/require-access.js';
+import { canViewAllOf, requireAccess, requireAnyAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../../audit-trail/audit-writer.js';
 import { successResponse } from '../../core/responses.js';
-import { PricingApiError } from '../../pricing/pricing-api.service.js';
+import { PricingApiError, toPricingHttpError } from '../../pricing/pricing-api.service.js';
+import { PricingError } from '../../pricing/pricing.types.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
 import {
@@ -226,7 +227,8 @@ export async function handleGetCommissionRule(request: FastifyRequest, dependenc
   const rule: CommissionRule = await dependencies.service.getCommissionRule(session.scope, idOf(request));
   const own = await ownSalespeople(request, dependencies, session);
   if (own !== null && rule.salespersonId !== null && !own.includes(rule.salespersonId)) {
-    throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'commissions', action: 'view' }));
+    // F2-FIX6 (BAIXO): regra de outro vendedor responde como a inexistente (404), sem revelar que existe.
+    throw toPricingHttpError(new PricingError('COMMISSION_RULE_NOT_FOUND'));
   }
   return successResponse({ rule }, request.id);
 }

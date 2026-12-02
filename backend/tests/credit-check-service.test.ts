@@ -307,10 +307,10 @@ describe('ambiente da consulta de crédito', () => {
     expect(creditCheckIntegrationStatus(env)).toEqual({ id: 'consulta-credito', provider: 'simulador', mode: 'simulador' });
   });
 
-  it('serasa exige id e segredo de verdade (nada de placeholder) e https', () => {
-    expect(() => loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa' }))).toThrow('SERASA_CREDENTIALS_REQUIRED');
-    expect(() => loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa', SERASA_CLIENT_ID: 'id', SERASA_CLIENT_SECRET: 'replace-with-serasa-client-secret' })))
-      .toThrow('SERASA_CREDENTIALS_REQUIRED');
+  it('serasa só vira provedor com id e segredo de verdade (nada de placeholder) e https', () => {
+    // F2-FIX6: sem credencial (ou com placeholder) a API sobe sem provedor (503 "aguardando credencial").
+    expect(createCreditCheckProvider(loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa' })))).toBeNull();
+    expect(createCreditCheckProvider(loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa', SERASA_CLIENT_ID: 'id', SERASA_CLIENT_SECRET: 'replace-with-serasa-client-secret' })))).toBeNull();
     expect(() => loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa', SERASA_CLIENT_ID: 'id', SERASA_CLIENT_SECRET: 'segredo', SERASA_BASE_URL: 'http://api.serasaexperian.com.br' })))
       .toThrow('SERASA_BASE_URL_MUST_USE_HTTPS');
     const env = loadEnv(validEnv({ CREDIT_PROVIDER: 'serasa', SERASA_CLIENT_ID: 'id', SERASA_CLIENT_SECRET: 'segredo' }));

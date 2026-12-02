@@ -293,12 +293,9 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     if (new URL(value.SERASA_BASE_URL).protocol !== 'https:') {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['SERASA_BASE_URL'], message: 'SERASA_BASE_URL_MUST_USE_HTTPS: a Serasa só é consultada por https.' });
     }
-    for (const key of ['SERASA_CLIENT_ID', 'SERASA_CLIENT_SECRET'] as const) {
-      const secret = value[key];
-      if (!secret || /placeholder|replace-with/iu.test(secret)) {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `SERASA_CREDENTIALS_REQUIRED: com CREDIT_PROVIDER=serasa, ${key} precisa da credencial de verdade (plugada pela dona em credenciais/).` });
-      }
-    }
+    // F2-FIX6: credencial ausente (ou placeholder) NÃO derruba a subida. A API sobe e a consulta
+    // responde 503 CREDIT_PROVIDER_NOT_CONFIGURED ("pronta, aguardando credencial"); ver
+    // createCreditCheckProvider/hasSerasaCredential em credit/index.ts.
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

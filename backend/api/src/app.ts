@@ -123,9 +123,12 @@ import { registerCrmRoutes } from './plugins/crm.js';
 import type { CrmPluginDependencies } from './plugins/crm.js';
 import type { SalesPluginDependencies } from './plugins/sales.js';
 import { registerRecurringContractsRoutes } from './plugins/recurring-contracts.js';
+import { registerRecurringContractsAdjustmentsRoutes } from './plugins/recurring-contracts-adjustments.js';
 import type { RecurringContractsPluginDependencies } from './plugins/recurring-contracts.js';
 import { registerImportsRoutes } from './plugins/imports.js';
 import type { ImportsPluginDependencies } from './plugins/imports.js';
+import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
+import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -207,6 +210,8 @@ export async function buildApp(
   imports: ImportsPluginDependencies = {},
   // F2-C7: funil injetável (app de teste: em memória). Padrão: Postgres + as mesmas portas das vendas.
   crm: Partial<CrmPluginDependencies> = {},
+  // F2-H3: LGPD do titular injetável (app de teste: em memória sobre as pessoas em memória). Padrão: Postgres.
+  privacySubjects: PrivacySubjectsPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -328,8 +333,11 @@ export async function buildApp(
     ...(creditChecks.store ? { creditChecks: creditChecks.store } : {}),
   });
   await registerRecurringContractsRoutes(app, recurringContracts);
+  // F2-D4: reajustes do contrato (listar, recusar, editar percentual); mesmas dependências da D3.
+  await registerRecurringContractsAdjustmentsRoutes(app, recurringContracts);
   await registerCreditChecksRoutes(app, creditChecks);
   await registerImportsRoutes(app, imports);
+  await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { MoneyError, toCents } from '../../../shared/src/money.js';
+import { SALES_LIMITS } from '../../../shared/src/sales.js';
 import { SalesError } from '../sales/sales.errors.js';
 
 import type { SalesDocument, SalesInstallment } from '../../../shared/src/sales.js';
@@ -94,8 +95,8 @@ export interface SalesReceivablesStore<Tx> {
   insertReceivables(tx: Tx, scope: SalesScope, input: { saleId: string; effectKey: string; actorId: string; receivables: NewSaleReceivable[] }): Promise<void>;
   /** Regrava o `data` do título (cancelamento). */
   updateReceivable(tx: Tx, scope: SalesScope, id: string, data: Record<string, unknown>, actorId: string): Promise<void>;
-  /** Títulos a receber da pessoa ainda não apagados (todas as situações). */
-  receivablesForParty(scope: SalesScope, partyId: string): Promise<StoredReceivable[]>;
+  /** Títulos a receber da pessoa ainda não apagados (todas as situações); com `tx`, na transação de quem chama. */
+  receivablesForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<StoredReceivable[]>;
 }
 
 export interface SalesReceivablesOptions {
@@ -198,8 +199,8 @@ export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements Receiv
     });
   }
 
-  async openAmountForParty(scope: SalesScope, partyId: string): Promise<number> {
-    const records = await this.store.receivablesForParty(scope, partyId);
+  async openAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
+    const records = await this.store.receivablesForParty(scope, partyId, tx);
     const today = businessDate(this.now(), this.timeZone);
     let open = 0;
     for (const record of records) {
@@ -272,17 +273,35 @@ function storedStatus(data: Record<string, unknown>): string {
   return typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
 }
 
+/**
+ * F2-FIX6 (item 6): confere as parcelas ANTES de gravar, para nunca bater na unicidade "venda+parcela"
+ * (500): quantidade até o limite, números de 1 a N sem repetir nem pular (em qualquer ordem), data
+ * AAAA-MM-DD que existe, valor inteiro não negativo e soma igual ao total. Erro → 422.
+ */
 function assertInstallmentsMatch(sale: SalesDocument): void {
   const installments = Array.isArray(sale.installments) ? sale.installments : [];
+  if (installments.length > SALES_LIMITS.maxInstallments) throw new SalesError('SALES_INSTALLMENTS_INVALID');
+  const numbers = new Set<number>();
   let sum = 0;
   for (const installment of installments) {
-    if (!Number.isSafeInteger(installment.amountCents) || installment.amountCents < 0
-      || !Number.isInteger(installment.number) || installment.number < 1 || !/^\d{4}-\d{2}-\d{2}$/u.test(installment.dueDate)) {
+    if (!installment || typeof installment !== 'object'
+      || !Number.isSafeInteger(installment.amountCents) || installment.amountCents < 0
+      || !Number.isInteger(installment.number) || installment.number < 1 || installment.number > installments.length
+      || numbers.has(installment.number) || !isRealDate(installment.dueDate)) {
       throw new SalesError('SALES_INSTALLMENTS_INVALID');
     }
+    numbers.add(installment.number);
     sum += installment.amountCents;
   }
   if (sum !== sale.totals.totalCents) throw new SalesError('SALES_INSTALLMENTS_MISMATCH');
+}
+
+/** `AAAA-MM-DD` de um dia que existe (2027-02-30 não passa). */
+function isRealDate(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function moneyCents(value: unknown): number | undefined {
@@ -428,8 +447,8 @@ export class DrizzleSalesReceivablesStore implements SalesReceivablesStore<Datab
     `);
   }
 
-  async receivablesForParty(scope: SalesScope, partyId: string): Promise<StoredReceivable[]> {
-    return this.database.withTenantScope(scope, async (tx) => {
+  async receivablesForParty(scope: SalesScope, partyId: string, transaction?: DatabaseTransaction): Promise<StoredReceivable[]> {
+    const work = async (tx: DatabaseTransaction) => {
       const result = await tx.execute(sql`
         SELECT id::text AS id, data
         FROM public.workspace_records
@@ -444,7 +463,8 @@ export class DrizzleSalesReceivablesStore implements SalesReceivablesStore<Datab
         const row = raw as { id: string; data: unknown };
         return { id: row.id, data: asRecord(row.data), deleted: false };
       });
-    });
+    };
+    return transaction ? work(transaction) : this.database.withTenantScope(scope, work);
   }
 }
 
