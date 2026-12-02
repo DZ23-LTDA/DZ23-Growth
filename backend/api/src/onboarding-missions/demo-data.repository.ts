@@ -154,7 +154,9 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
   /**
    * F2-FIX16 (I-4): pessoa ou item de demonstração que um registro REAL (não demonstração, não excluído)
    * passou a usar fica — venda, pedido, orçamento, contrato, oportunidade, título do Financeiro (pessoa);
-   * linha de documento, item de contrato, tabela de preço ou kit (item). As linhas do lote são travadas
+   * linha de documento, item de contrato, tabela de preço ou kit (item). F2-FIX18: também saldo de
+   * estoque (inventory_item_stock, do item ou de variação dele — a linha não se exclui) e regra de
+   * comissão viva do item: são as outras FKs para catalog_items. As linhas do lote são travadas
    * (FOR UPDATE) antes da conferência: quem está gravando uma venda com elas segura a trava da FK
    * (FOR KEY SHARE) e a conferência espera o commit e enxerga a venda nova (sem corrida).
    */
@@ -180,7 +182,9 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
           AND NOT EXISTS (SELECT 1 FROM public.price_list_items p WHERE p.tenant_id = t.tenant_id AND p.company_id = t.company_id AND p.item_id = t.id)
           AND NOT EXISTS (SELECT 1 FROM public.catalog_kit_components k JOIN public.catalog_items kit ON kit.tenant_id = k.tenant_id AND kit.company_id = k.company_id AND kit.id = k.kit_item_id
                          WHERE k.tenant_id = t.tenant_id AND k.company_id = t.company_id AND k.component_item_id = t.id AND k.deleted_at IS NULL
-                           AND kit.deleted_at IS NULL AND NOT kit.is_demo)`;
+                           AND kit.deleted_at IS NULL AND NOT kit.is_demo)
+          AND NOT EXISTS (SELECT 1 FROM public.inventory_item_stock s WHERE s.tenant_id = t.tenant_id AND s.company_id = t.company_id AND s.item_id = t.id)
+          AND NOT EXISTS (SELECT 1 FROM public.commission_rules r WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.item_id = t.id AND r.deleted_at IS NULL)`;
     const removed = await transaction.execute(sql`
       UPDATE ${sql.raw(`public.${table}`)} AS t
       SET deleted_at = now(), updated_by = ${actorId}, updated_at = now()

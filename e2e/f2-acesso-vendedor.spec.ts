@@ -191,6 +191,8 @@ test.describe("F2-J2 acesso do vendedor e do contador", () => {
       await expect(panel).toContainText("Seu perfil mostra só a situação.");
       await expect(panel).not.toContainText(/pontuação 850/u);
       await expect(panel.getByRole("list", { name: "Consultas de crédito anteriores" })).toHaveCount(0);
+      // F2-FIX18: o perfil pronto do vendedor não tem credit_checks — nem o bloco do histórico aparece.
+      await expect(panel).not.toContainText("Consultas anteriores");
       summary.vendedorUm = { errosDeTela: first.screenErrors, hostsDeFora: first.blocked, abaCreditoVisivel: true };
       evidence.push(...await closeSession(first, testInfo, "vendedor-um", company));
     });

@@ -29,3 +29,32 @@ export function presetGrantCountsWithin(resources: readonly AccessResource[]): A
   const allowed = new Set<string>(resources);
   return PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].grants.filter((grant) => allowed.has(grant.resource)).length]);
 }
+
+/*
+ * F2-FIX18: concessões que SAÍRAM da matriz depois da 20261202000100 (decisão do coordenador: o vendedor
+ * vê só a situação de crédito, sem pontuação nem histórico). A migração antiga é imutável e continua com
+ * elas; a 20261202003400 as retira dos perfis prontos e do provisionamento. Cada uma estava no fim das
+ * concessões do seu perfil.
+ */
+export const REMOVED_AFTER_F2A2: readonly PresetGrantRow[] = [
+  { key: 'vendedor', resource: 'credit_checks', actions: ['view'], ownOnly: false },
+];
+
+/** Matriz como a 20261202000100 gravou: a atual mais o que saiu depois (no fim do perfil). */
+export function presetGrantRowsAtF2A2(resources: readonly AccessResource[]): PresetGrantRow[] {
+  const allowed = new Set<string>(resources);
+  const rows = presetGrantRowsWithin(resources);
+  for (const removed of REMOVED_AFTER_F2A2) {
+    if (!allowed.has(removed.resource)) continue;
+    const last = rows.map((row) => row.key).lastIndexOf(removed.key);
+    rows.splice(last + 1, 0, { ...removed, actions: [...removed.actions] });
+  }
+  return rows;
+}
+
+/** Contagem por perfil como a 20261202000100 gravou. */
+export function presetGrantCountsAtF2A2(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
+  const allowed = new Set<string>(resources);
+  return presetGrantCountsWithin(resources).map(([key, count]) => [key,
+    count + REMOVED_AFTER_F2A2.filter((removed) => removed.key === key && allowed.has(removed.resource)).length]);
+}

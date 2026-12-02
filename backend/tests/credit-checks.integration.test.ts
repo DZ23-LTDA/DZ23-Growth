@@ -28,7 +28,7 @@ import type { JwtClaimsPayload } from '../api/src/security/index.js';
  *   - 5 pedidos simultâneos com a mesma idempotencyKey: UMA linha e UM relatório pedido ao provedor;
  *   - outra chave em menos de 30 dias: reaproveita, sem novo pedido ao provedor;
  *   - prazo estourado: 504 e nada gravado;
- *   - vendedor não consulta (403) mas lê o histórico; empresa B não vê nem grava a consulta da A;
+ *   - vendedor não consulta (403) nem lê o histórico (F2-FIX18: vê só a situação); empresa B não vê nem grava a consulta da A;
  *   - dz23_app não altera nem apaga consulta; FK recusa pessoa de outra empresa.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
@@ -230,7 +230,7 @@ describeWithDatabase('F2-B5: consulta de crédito no PostgreSQL', () => {
     expect((await admin.query('SELECT credit_status FROM public.parties WHERE id = $1', [partyId])).rows).toEqual([{ credit_status: 'sem_consulta' }]);
   }, 30_000);
 
-  it('vendedor não consulta (403, nada pedido ao provedor) mas lê o histórico; atendente não lê', async () => {
+  it('vendedor não consulta (403, nada pedido ao provedor) nem lê o histórico (F2-FIX18), mas vê a situação; atendente não lê', async () => {
     const partyId = await customer('financeiroA', 7);
     const before = reportRequests();
     const denied = await ask('vendedorA', partyId);
@@ -238,8 +238,10 @@ describeWithDatabase('F2-B5: consulta de crédito no PostgreSQL', () => {
     expect(reportRequests()).toBe(before);
     expect((await ask('financeiroA', partyId)).statusCode).toBe(201);
     const history = await call('vendedorA', 'GET', `/api/parties/${partyId}/credit-checks`);
-    expect(history.statusCode).toBe(200);
-    expect(json(history).data.items).toHaveLength(1);
+    expect(history.statusCode).toBe(403);
+    const party = await call('vendedorA', 'GET', `/api/parties/${partyId}`);
+    expect(party.statusCode).toBe(200);
+    expect(json(party).data.creditStatus).toBe('ok');
     expect((await call('atendenteA', 'GET', `/api/parties/${partyId}/credit-checks`)).statusCode).toBe(403);
   });
 

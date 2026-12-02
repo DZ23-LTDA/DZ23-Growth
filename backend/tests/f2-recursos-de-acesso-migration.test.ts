@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantCountsWithin, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantCountsAtF2A2, presetGrantRowsAtF2A2 } from './helpers/access-matrix-history.js';
 
 /*
  * F2-A2: migração 20261202000100_f2_recursos_de_acesso.sql (teste estático; o efeito no banco fica em
@@ -15,6 +15,8 @@ import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantCountsWithin, pres
  *      current_setting('dz23.*') (o dz23_app define essas variáveis): confere que a empresa existe e é
  *      do inquilino passado e só cria o que falta (achado MÉDIO da F1).
  *   4. down/ apaga as concessões da F2, volta o CHECK e a função da F1.
+ * F2-FIX18: a matriz desta migração é a de então (com credit_checks no vendedor, que a 20261202003400
+ * retira): compara com presetGrantRowsAtF2A2, não com a matriz atual.
  */
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const name = '20261202000100_f2_recursos_de_acesso.sql';
@@ -74,7 +76,7 @@ describe(`migração ${name}`, () => {
     expect(backfill).toMatch(/INSERT INTO public\.access_profile_grants[\s\S]*ON CONFLICT \(profile_id, resource\) DO NOTHING;/u);
     expect(backfill).toContain('profile.is_system');
     const values = block(backfill, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(F2_ACCESS_RESOURCES));
+    expect(grantRows(values)).toEqual(presetGrantRowsAtF2A2(F2_ACCESS_RESOURCES));
   });
 
   it('a função de provisionamento: SECURITY DEFINER, search_path fixo, só dz23_app executa', () => {
@@ -100,7 +102,7 @@ describe(`migração ${name}`, () => {
     const names = [...presets.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
     expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(ACCESS_RESOURCES));
+    expect(grantRows(values)).toEqual(presetGrantRowsAtF2A2(ACCESS_RESOURCES));
   });
 
   it('a conferência final falha fechada (CHECK, contagens por perfil, função sem current_setting)', () => {
@@ -113,7 +115,7 @@ describe(`migração ${name}`, () => {
     }
     const counts = block(check, 'JOIN (VALUES', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(presetGrantCountsWithin(ACCESS_RESOURCES));
+    expect(rows).toEqual(presetGrantCountsAtF2A2(ACCESS_RESOURCES));
     expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...ACCESS_RESOURCES]);
   });
 

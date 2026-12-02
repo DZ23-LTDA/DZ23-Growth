@@ -25,8 +25,9 @@ import type { CreditCheckProvider, CreditReport } from '../api/src/credit/index.
  * F2-B5: POST e GET /api/parties/:id/credit-checks no app de teste (pessoas e consultas em memória;
  * o Postgres real está em credit-checks.integration.test.ts). Pipeline de produção: sessão → empresa
  * da sessão → RBAC → perfil (credit_checks.create|view) ANTES do corpo → zod → serviço numa transação
- * → auditoria na transação. Vendedor (só view) não consulta; atendente (sem credit_checks) não lê o
- * histórico; ninguém consulta pessoa que não pode ver.
+ * → auditoria na transação. Vendedor e atendente (sem credit_checks; o vendedor perdeu o view na F2-FIX18)
+ * não consultam nem leem o histórico — o vendedor vê só a situação na pessoa; ninguém consulta pessoa que
+ * não pode ver.
  */
 const SCOPE = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
 
@@ -213,10 +214,22 @@ describe('F2-B5: POST /api/parties/:id/credit-checks', () => {
 });
 
 describe('F2-B5: GET /api/parties/:id/credit-checks', () => {
-  it('vendedor (credit_checks view) lê o histórico da pessoa que vê', async () => {
+  it('F2-FIX18: vendedor (sem credit_checks) não lê o histórico (403), mas a situação de crédito continua vindo na pessoa', async () => {
     const fixture = await buildFixture();
     await post(fixture, 'financeiro-1', { confirmCost: true, idempotencyKey: key() });
     const response = await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: url(fixture.customer.id) });
+    expect(response.statusCode).toBe(403);
+    expect(errorCode(response.body)).toBe('ACCESS_ACTION_DENIED');
+    expect(response.body).not.toContain('aprovar');
+    const party = await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: `/api/parties/${fixture.customer.id}` });
+    expect(party.statusCode).toBe(200);
+    expect(body(party).data).toMatchObject({ id: fixture.customer.id, creditStatus: 'ok' });
+  });
+
+  it('quem tem credit_checks.view (financeiro) lê o histórico da pessoa que vê', async () => {
+    const fixture = await buildFixture();
+    await post(fixture, 'financeiro-1', { confirmCost: true, idempotencyKey: key() });
+    const response = await sendAs(fixture.app, 'financeiro-1', { method: 'GET', url: url(fixture.customer.id) });
     expect(response.statusCode).toBe(200);
     const items = body(response).data.items as Array<Record<string, unknown>>;
     expect(items).toHaveLength(1);

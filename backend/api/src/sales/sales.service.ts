@@ -1235,11 +1235,53 @@ function sameCreateRequest(doc: SalesDocument, input: SalesDocumentCommand & { k
       ? doc.discount.type === input.discount.type && doc.discount.value === input.discount.value
       : doc.discount.value === 0)
     && (input.freightCents ?? 0) === doc.freightCents
-    && (input.otherCostsCents ?? 0) === doc.otherCostsCents;
+    && (input.otherCostsCents ?? 0) === doc.otherCostsCents
+    && sameRestOfBody(doc, input, items);
   if (!same) {
     throw new SalesApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada com outros dados. Recarregue a tela e salve de novo.');
   }
   return doc;
+}
+
+/** Texto livre como o banco guarda: só espaço em branco vira ausente. */
+function storedText(value: string | undefined): string | undefined {
+  return value === undefined || value.trim().length === 0 ? undefined : value;
+}
+
+/** Referência (categoria, centro de custo, conta, natureza) como o banco guarda: aparada, vazia = ausente. */
+function storedReference(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+}
+
+/**
+ * F2-FIX18 (parecer Codex da FIX15/16, item 4): o resto do corpo também conta — parcelas, as três
+ * observações (observação diferente é corpo diferente: devolver o documento antigo calado engana),
+ * validade, entrega, referências financeiras, natureza da operação, oportunidade, contrato e a
+ * descrição informada de cada item. O que o servidor preenche sozinho quando não veio (validade do
+ * orçamento, parcelas padrão da venda, descrição tirada do catálogo) só é comparado quando veio.
+ */
+function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind: SalesDocumentKind }, items: SalesDocumentCommand['items']): boolean {
+  const sentInstallments = input.installments ?? [];
+  const installmentsDefaulted = input.kind === 'venda' && sentInstallments.length === 0;
+  return (input.validUntil === undefined ? input.kind === 'orcamento' || doc.validUntil === undefined : doc.validUntil === input.validUntil)
+    && doc.deliveryDate === input.deliveryDate
+    && storedReference(doc.financeCategoryId) === storedReference(input.financeCategoryId)
+    && storedReference(doc.costCenterId) === storedReference(input.costCenterId)
+    && storedReference(doc.bankAccountId) === storedReference(input.bankAccountId)
+    && storedText(doc.fiscalOperationNature) === storedText(input.fiscalOperationNature)
+    && storedText(doc.notes) === storedText(input.notes)
+    && storedText(doc.internalNotes) === storedText(input.internalNotes)
+    && storedText(doc.fiscalNotes) === storedText(input.fiscalNotes)
+    && sameId(doc.opportunityId, input.opportunityId)
+    && sameId(doc.contractId, input.contractId)
+    && items.every((item, index) => item.description === undefined || item.description.trim() === doc.items[index]!.description)
+    && (installmentsDefaulted || (doc.installments.length === sentInstallments.length
+      && sentInstallments.every((sent, index) => {
+        const stored = doc.installments[index]!;
+        return stored.number === sent.number && stored.dueDate === sent.dueDate
+          && stored.amountCents === sent.amountCents && stored.method === sent.method;
+      })));
 }
 
 function documentChanged(): SalesApiError {

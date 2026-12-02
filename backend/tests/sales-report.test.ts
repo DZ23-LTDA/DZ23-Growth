@@ -602,8 +602,9 @@ describe('F2-C8: API do relatório de vendas e do resumo do cliente', () => {
 
     const seller = await call(api.app, 'vendedor', 'GET', url);
     expect(seller.status).toBe(200);
-    expect(seller.body.data).toMatchObject({ salesCount: 1, totalSoldCents: 10000, openReceivablesCents: null, overdueReceivablesCents: null, lastCreditCheckAt: '2026-12-01T12:00:00.000Z' });
-    expect(seller.body.data.restricted).toEqual(['receivables']);
+    // F2-FIX18: o vendedor perdeu credit_checks — vê a situação (creditStatus), não a data da consulta.
+    expect(seller.body.data).toMatchObject({ salesCount: 1, totalSoldCents: 10000, openReceivablesCents: null, overdueReceivablesCents: null, creditStatus: 'ok', lastCreditCheckAt: null });
+    expect(seller.body.data.restricted).toEqual(['receivables', 'credit_checks']);
 
     const before = api.creditCalls.length;
     const attendant = await call(api.app, 'atendente', 'GET', url);

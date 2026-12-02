@@ -187,8 +187,8 @@ const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CRE
   'Documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason) ou venda com parcela recebida');
 const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
-  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS'],
-  'Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham');
+  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED'],
+  'Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 
 const security = [{ bearerAuth: [] }];
@@ -252,7 +252,7 @@ export const createSalesDocumentRouteSchema = {
 
 export const updateSalesDocumentRouteSchema = {
   tags, security,
-  summary: 'Altera um documento (null limpa o campo); venda confirmada só muda observações e vendedor',
+  summary: 'Altera um documento (null limpa o campo); venda confirmada só muda observações',
   params: id,
   body: documentBodyDoc,
   response: { 200: ok('O documento alterado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },

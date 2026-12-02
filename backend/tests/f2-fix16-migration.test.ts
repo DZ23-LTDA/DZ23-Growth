@@ -21,6 +21,30 @@ function block(text: string, start: string, end: string): string {
   return text.slice(from, to + end.length);
 }
 
+/**
+ * F2-FIX18 (item 9): posição de um trecho que TEM de existir. indexOf devolve -1 quando o trecho some,
+ * e "-1 < qualquer coisa" passaria calado numa comparação de ordem.
+ */
+function at(text: string, fragment: string): number {
+  const position = text.indexOf(fragment);
+  expect(position, `trecho ausente: ${fragment}`).toBeGreaterThanOrEqual(0);
+  return position;
+}
+
+/** `first` aparece antes de `second`, os dois presentes. */
+function expectBefore(text: string, first: string, second: string): void {
+  expect(at(text, first), `${first} antes de ${second}`).toBeLessThan(at(text, second));
+}
+
+describe('F2-FIX18: as comparações de ordem falham quando o trecho some', () => {
+  it('trecho ausente não passa calado (antes: indexOf -1 era "menor" que qualquer posição)', () => {
+    expect(() => expectBefore('abc', 'zzz', 'c')).toThrow(/trecho ausente: zzz/u);
+    expect(() => expectBefore('abc', 'a', 'zzz')).toThrow(/trecho ausente: zzz/u);
+    expect(() => expectBefore('abc', 'c', 'a')).toThrow();
+    expect(() => expectBefore('abc', 'a', 'c')).not.toThrow();
+  });
+});
+
 describe('F2-FIX16: migração 20261202003200', () => {
   it('padrão das migrações: lock_timeout, papel do migrador, search_path fixo, sem BEGIN/COMMIT, sem apagar dado', () => {
     expect(sql).toMatch(/^SET LOCAL lock_timeout = '5s';$/mu);
@@ -44,8 +68,8 @@ describe('F2-FIX16: migração 20261202003200', () => {
     expect(fn).toMatch(/LANGUAGE plpgsql SECURITY DEFINER\s+SET search_path TO 'pg_catalog'/u);
     expect(fn).toContain("p_tenant_id IS DISTINCT FROM pg_catalog.current_setting('dz23.tenant_id', true)");
     expect(fn).toContain('PRIVACY_PARTY_NOT_ANONYMIZED');
-    expect(fn.indexOf("set_config('dz23.privacy_quote_link_redaction', 'on', true)")).toBeLessThan(fn.indexOf('UPDATE public.quote_share_links'));
-    expect(fn.indexOf("set_config('dz23.privacy_quote_link_redaction', '', true)")).toBeGreaterThan(fn.indexOf('UPDATE public.quote_share_links'));
+    expectBefore(fn, "set_config('dz23.privacy_quote_link_redaction', 'on', true)", 'UPDATE public.quote_share_links');
+    expectBefore(fn, 'UPDATE public.quote_share_links', "set_config('dz23.privacy_quote_link_redaction', '', true)");
     expect(fn).toContain("recipient_masked = 'removido (LGPD)'");
     expect(fn).toContain("e.created_by LIKE 'cliente-link:%'");
     expect(sql).toContain('ALTER FUNCTION dz23_private.privacy_redact_quote_links(text, text, uuid) OWNER TO dz23_migrator;');
@@ -68,8 +92,8 @@ describe('F2-FIX16: migração 20261202003200', () => {
     expect(run).toContain('INSERT INTO public.legacy_migration_reports');
     expect(run).toMatch(/WHERE item\.value ->> 'reason' = 'erro_banco'/u);
     expect(run).toMatch(/RAISE EXCEPTION 'DZ23_F2_FIX16_LEGACY_DB_ERRORS'/u);
-    expect(sql.indexOf('ALTER TABLE public.workspace_records DISABLE TRIGGER trg_workspace_activity;'))
-      .toBeLessThan(sql.indexOf('ALTER TABLE public.workspace_records ENABLE TRIGGER trg_workspace_activity;'));
+    expectBefore(sql, 'ALTER TABLE public.workspace_records DISABLE TRIGGER trg_workspace_activity;',
+      'ALTER TABLE public.workspace_records ENABLE TRIGGER trg_workspace_activity;');
   });
 
   it('down: volta os guardas, remove função e tabela, sem apagar dado do legado', () => {

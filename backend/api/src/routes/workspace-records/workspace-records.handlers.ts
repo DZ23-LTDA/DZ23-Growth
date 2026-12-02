@@ -263,6 +263,7 @@ export async function handleCreateWorkspaceRecord(
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
+    if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
     throw error;
   }
   await publishWorkspaceAutomationEvent(app, {
@@ -351,6 +352,7 @@ export async function handleUpdateWorkspaceRecord(
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
+    if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
     throw error;
   }
 
@@ -1002,6 +1004,17 @@ function isLowStock(record: WorkspaceRecordData | undefined): boolean {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** F2-FIX18: o gatilho finance_party_alive (003400) recusou o título para pessoa excluída. */
+export function isPartyDeleted(error: unknown): boolean {
+  if (!isPostgresCode(error, '23503') || !error || typeof error !== 'object') return false;
+  const value = error as { message?: unknown; cause?: { message?: unknown } };
+  return value.message === 'PARTY_DELETED' || value.cause?.message === 'PARTY_DELETED';
+}
+
+function financePartyDeleted(): WorkspaceRecordRouteError {
+  return new WorkspaceRecordRouteError('FINANCE_PARTY_DELETED', 'A pessoa deste título foi excluída. Escolha outra pessoa.', 422);
 }
 
 function isPostgresCode(error: unknown, code: string): boolean {

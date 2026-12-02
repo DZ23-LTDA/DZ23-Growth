@@ -35,6 +35,12 @@ const f2Grants = PRESET_PROFILE_KEYS.reduce(
 const migrationPath = new URL('../api/src/database/migration/scripts/20261202000100_f2_recursos_de_acesso.sql', import.meta.url);
 const migrationSql = existsSync(migrationPath) ? readFileSync(migrationPath, 'utf8').replace(/\r\n/gu, '\n') : '';
 
+const fix18Path = new URL('../api/src/database/migration/scripts/20261202003400_f2_fix18_vendedor_credito_guardas.sql', import.meta.url);
+const fix18Sql = existsSync(fix18Path) ? readFileSync(fix18Path, 'utf8').replace(/\r\n/gu, '\n') : '';
+const fix18From = fix18Sql.indexOf('DELETE FROM public.access_profile_grants');
+/** O DELETE da F2-FIX18 (vendedor pronto sem credit_checks), como está na migração. */
+const fix18Removal = fix18From >= 0 ? fix18Sql.slice(fix18From, fix18Sql.indexOf(';', fix18From) + 1) : '';
+
 type PgError = { code?: string; message?: string };
 
 describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem confiar na sessão', () => {
@@ -185,6 +191,10 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
     try {
       await admin.query(backfill);
       await admin.query(backfill);
+      // F2-FIX18: a 20261202003400 tira credit_checks do vendedor pronto logo depois (o trecho da 000100 é
+      // a matriz de então); a sequência das duas dá a matriz atual de presets.ts.
+      expect(fix18Removal).toContain("profile.preset_key = 'vendedor'");
+      await admin.query(fix18Removal);
       await admin.query('COMMIT');
     } catch (error) {
       await admin.query('ROLLBACK');

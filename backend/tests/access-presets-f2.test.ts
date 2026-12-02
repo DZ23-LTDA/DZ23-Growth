@@ -25,9 +25,10 @@ const EXPECTED_F2: Readonly<Record<PresetProfileKey, Expected>> = {
     commissions: { actions: ['view', 'approve'] },
     credit_checks: { actions: ['view', 'create'] },
   },
+  // F2-FIX18 (decisão do coordenador; plano J2): o vendedor vê só a situação de crédito da pessoa, sem
+  // pontuação nem histórico — perde credit_checks (antes: view).
   vendedor: {
     commissions: { actions: ['view'], ownOnly: true },
-    credit_checks: { actions: ['view'] },
   },
   comprador: {
     suppliers: { actions: ['view', 'create', 'edit'] },
@@ -71,11 +72,12 @@ describe('F2-A2: recursos de acesso da F2', () => {
     expect(f2GrantsOf(key)).toEqual(EXPECTED_F2[key]);
   });
 
-  it('vendedor vê comissões só as suas; somente leitura nunca vê crédito nem pedidos de privacidade', () => {
+  it('vendedor vê comissões só as suas e não vê consulta de crédito; somente leitura nunca vê crédito nem pedidos de privacidade', () => {
     const vendedor = PRESET_PROFILES.vendedor.grants.find((grant) => grant.resource === 'commissions');
     expect(vendedor).toEqual({ resource: 'commissions', actions: ['view'], ownOnly: true });
     const readOnly = PRESET_PROFILES.somente_leitura.grants.map((grant) => grant.resource);
     expect(readOnly).not.toContain('credit_checks');
+    expect(PRESET_PROFILES.vendedor.grants.map((grant) => grant.resource)).not.toContain('credit_checks');
     expect(readOnly).not.toContain('privacy_requests');
     for (const grant of PRESET_PROFILES.somente_leitura.grants) expect(grant.actions).toEqual(['view']);
   });

@@ -41170,11 +41170,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41213,7 +41213,8 @@
                             "SALES_AMOUNT_INVALID",
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
-                            "SALES_TOO_MANY_ITEMS"
+                            "SALES_TOO_MANY_ITEMS",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -41515,7 +41516,7 @@
         }
       },
       "patch": {
-        "summary": "Altera um documento (null limpa o campo); venda confirmada só muda observações e vendedor",
+        "summary": "Altera um documento (null limpa o campo); venda confirmada só muda observações",
         "tags": [
           "sales"
         ],
@@ -41947,11 +41948,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41990,7 +41991,8 @@
                             "SALES_AMOUNT_INVALID",
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
-                            "SALES_TOO_MANY_ITEMS"
+                            "SALES_TOO_MANY_ITEMS",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -42432,11 +42434,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42475,7 +42477,8 @@
                             "SALES_AMOUNT_INVALID",
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
-                            "SALES_TOO_MANY_ITEMS"
+                            "SALES_TOO_MANY_ITEMS",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -42909,11 +42912,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42952,7 +42955,8 @@
                             "SALES_AMOUNT_INVALID",
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
-                            "SALES_TOO_MANY_ITEMS"
+                            "SALES_TOO_MANY_ITEMS",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {
@@ -44174,11 +44178,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham (HTTP 422).",
+                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44217,7 +44221,8 @@
                             "SALES_AMOUNT_INVALID",
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
-                            "SALES_TOO_MANY_ITEMS"
+                            "SALES_TOO_MANY_ITEMS",
+                            "IDEMPOTENCY_KEY_REUSED"
                           ]
                         },
                         "message": {

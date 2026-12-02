@@ -69,9 +69,9 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['inbox', VIEW_CREATE],
     ['tasks', VIEW_CREATE_EDIT],
     ['calendar', VIEW_CREATE_EDIT],
-    // F2-A2: comissões só as suas; vê o resultado da consulta de crédito, não consulta.
+    // F2-A2: comissões só as suas. F2-FIX18 (decisão do coordenador; plano J2): sem credit_checks — vê
+    // só a situação de crédito da pessoa (creditStatus, com customers.view), sem pontuação nem histórico.
     ['commissions', VIEW, true],
-    ['credit_checks', VIEW],
   ]),
   comprador: preset('Comprador', false, [
     ['purchases', VIEW_CREATE_EDIT],

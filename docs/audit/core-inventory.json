@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "cd876d665f529e3e59f75d0788b8d93d8e050afb",
+  "commit": "a67f78e324f0efde3aada950bf879ecf89842155",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
-  "file_count": 3447,
+  "file_count": 3456,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 21380
+      "size": 21415
     },
     {
       "path": ".gitignore",
@@ -308,7 +308,7 @@
     },
     {
       "path": "backend/api/src/access-control/presets.ts",
-      "size": 5610
+      "size": 5863
     },
     {
       "path": "backend/api/src/access-control/require-access.ts",
@@ -2019,6 +2019,10 @@
       "size": 26856
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql",
+      "size": 15000
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261201100000_company_branch.sql",
       "size": 1756
     },
@@ -2153,6 +2157,10 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261202003200_f2_fix16_vendas_lgpd_demo_legado.sql",
       "size": 5930
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql",
+      "size": 4248
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -2780,7 +2788,7 @@
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.repository.ts",
-      "size": 25258
+      "size": 25791
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.service.ts",
@@ -3776,7 +3784,7 @@
     },
     {
       "path": "backend/api/src/routes/sales/sales.schemas.ts",
-      "size": 15244
+      "size": 15600
     },
     {
       "path": "backend/api/src/routes/sofia/public-sofia.handlers.ts",
@@ -3832,7 +3840,7 @@
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.handlers.ts",
-      "size": 51660
+      "size": 52445
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.schemas.ts",
@@ -3904,7 +3912,7 @@
     },
     {
       "path": "backend/api/src/sales/sales.service.ts",
-      "size": 69842
+      "size": 72557
     },
     {
       "path": "backend/api/src/sales/sales.types.ts",
@@ -4748,7 +4756,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 2463942
+      "size": 2464601
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -5096,7 +5104,7 @@
     },
     {
       "path": "backend/tests/access-presets-f2.test.ts",
-      "size": 4882
+      "size": 5266
     },
     {
       "path": "backend/tests/access-presets.test.ts",
@@ -5404,7 +5412,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 35269
+      "size": 35367
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -5688,11 +5696,11 @@
     },
     {
       "path": "backend/tests/credit-checks-endpoint.test.ts",
-      "size": 18826
+      "size": 19726
     },
     {
       "path": "backend/tests/credit-checks.integration.test.ts",
-      "size": 16615
+      "size": 16798
     },
     {
       "path": "backend/tests/credit-serasa.contract.test.ts",
@@ -6048,7 +6056,7 @@
     },
     {
       "path": "backend/tests/f2-fix16-migration.test.ts",
-      "size": 7966
+      "size": 9112
     },
     {
       "path": "backend/tests/f2-fix16-sales.test.ts",
@@ -6057,6 +6065,26 @@
     {
       "path": "backend/tests/f2-fix16.integration.test.ts",
       "size": 20432
+    },
+    {
+      "path": "backend/tests/f2-fix17-importacao-desfazer.test.ts",
+      "size": 4814
+    },
+    {
+      "path": "backend/tests/f2-fix17-migration.test.ts",
+      "size": 4624
+    },
+    {
+      "path": "backend/tests/f2-fix17-pos-money.test.ts",
+      "size": 6616
+    },
+    {
+      "path": "backend/tests/f2-fix17-teardown.test.ts",
+      "size": 1183
+    },
+    {
+      "path": "backend/tests/f2-fix17.integration.test.ts",
+      "size": 14581
     },
     {
       "path": "backend/tests/f2-fix3.integration.test.ts",
@@ -6136,11 +6164,11 @@
     },
     {
       "path": "backend/tests/f2-recursos-de-acesso-migration.test.ts",
-      "size": 8302
+      "size": 8618
     },
     {
       "path": "backend/tests/f2-recursos-de-acesso.integration.test.ts",
-      "size": 12792
+      "size": 13620
     },
     {
       "path": "backend/tests/f2-referencias-precos-catalogo-migration.test.ts",
@@ -6308,7 +6336,7 @@
     },
     {
       "path": "backend/tests/helpers/access-matrix-history.ts",
-      "size": 1958
+      "size": 3437
     },
     {
       "path": "backend/tests/helpers/access-members.ts",
@@ -7380,7 +7408,7 @@
     },
     {
       "path": "backend/tests/sales-report.test.ts",
-      "size": 38576
+      "size": 39350
     },
     {
       "path": "backend/tests/sales-repository.test.ts",
@@ -7972,7 +8000,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 323950
+      "size": 325884
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -8296,7 +8324,7 @@
     },
     {
       "path": "e2e/f2-acesso-vendedor.spec.ts",
-      "size": 13003
+      "size": 13419
     },
     {
       "path": "e2e/f2-catalogo.spec.ts",
@@ -11271,6 +11299,10 @@
       "size": 2565
     },
     {
+      "path": "src/features/drafts/draft-legado-fix17.test.tsx",
+      "size": 4314
+    },
+    {
       "path": "src/features/drafts/draft-storage.test.ts",
       "size": 6045
     },
@@ -12057,6 +12089,10 @@
     {
       "path": "src/lib/logger.chunk-recovery.test.ts",
       "size": 1862
+    },
+    {
+      "path": "src/lib/logger.redact-fix17.test.ts",
+      "size": 4031
     },
     {
       "path": "src/lib/logger.redact.test.ts",
