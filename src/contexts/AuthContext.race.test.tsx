@@ -177,7 +177,7 @@ describe("AuthProvider bootstrap race", () => {
 
     await act(async () => resolveRefresh(oldTokens));
 
-    expect(meMock).toHaveBeenCalledWith("new-access-token");
+    // O login manual já traz o usuário; o `/me` da sessão antiga não pode ser usado.
     expect(meMock).not.toHaveBeenCalledWith("old-access-token");
     expect(useAuthStore.getState().accessToken).toBe("new-access-token");
     expect(screen.getByTestId("user")).toHaveTextContent("new@example.com");
