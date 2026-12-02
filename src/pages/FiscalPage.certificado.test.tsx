@@ -41,9 +41,10 @@ vi.mock("@/services/hooks/useFiscal", () => ({
   useRefreshFiscalDocument: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCancelFiscalDocument: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
-vi.mock("@/services/hooks/useContacts", () => ({ useContacts: (o?: { enabled?: boolean }) => record("contacts", o) }));
+// F2-I4: clientes e produtos vêm de pessoas e do catálogo novos.
+vi.mock("@/features/parties/lookups", () => ({ usePartyClients: (_role: string, o?: { enabled?: boolean }) => record("contacts", o) }));
 vi.mock("@/services/hooks/usePos", () => ({ usePosSales: (o?: { enabled?: boolean }) => record("pos", o) }));
-vi.mock("@/services/hooks/useProducts", () => ({ useProducts: (o?: { enabled?: boolean }) => record("products", o) }));
+vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: (o?: { enabled?: boolean }) => record("products", o) }));
 vi.mock("@/components/fiscal/NfseIssueCard", () => ({ NfseIssueCard: () => null }));
 vi.mock("@/components/fiscal/TransportIssueCard", () => ({ TransportIssueCard: () => null }));
 

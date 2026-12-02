@@ -9,12 +9,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { friendlyMessage } from "@/lib/http/errorMapper";
 import { agentExecutionService, type AgentToolDefinition, type AgentToolLimitSet, type AgentToolOperation } from "@/services/agent-execution.service";
-import { pipelineService } from "@/services/pipeline.service";
+import { listOpportunityOptions, type OpportunityOption } from "@/features/crm/lookups";
 import { automationRulesService, type AutomationRule } from "@/services/automation-rules.service";
 import { useTenant } from "@/hooks/useTenant";
 import { useAccess } from "@/features/access/useAccess";
 import type { Agent } from "@/types/entities";
-import type { PipelineDeal } from "@/types/domain";
 
 import { createAgentToolIdempotencyKey } from "./agent-idempotency";
 
@@ -28,6 +27,8 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
   const canConfigure = can("settings", "edit");
   const canDecide = can("sofia", "approve");
   const canExecute = can("sofia", "create");
+  // F2-I4: oportunidades do funil novo, só para quem vê vendas.
+  const canSales = can("sales", "view");
   const { tenant } = useTenant();
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [operations, setOperations] = useState<AgentToolOperation[]>([]);
@@ -36,7 +37,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
   const [description, setDescription] = useState("");
   const [to, setTo] = useState("");
   const [text, setText] = useState("");
-  const [dealOptions, setDealOptions] = useState<PipelineDeal[]>([]);
+  const [dealOptions, setDealOptions] = useState<OpportunityOption[]>([]);
   const [automationOptions, setAutomationOptions] = useState<AutomationRule[]>([]);
   const [dealId, setDealId] = useState("");
   const [discountPercent, setDiscountPercent] = useState("0");
@@ -60,12 +61,12 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
     if (!agent) return;
     const [nextTools, nextOperations, nextLimits, nextDeals, nextAutomations] = await Promise.all([
       agentExecutionService.toolsForAgent(agent.id), agentExecutionService.operations(), agentExecutionService.limits(agent.id),
-      pipelineService.listDeals().catch(() => []), automationRulesService.rules(tenant.company.id).catch(() => []),
+      (canSales ? listOpportunityOptions() : Promise.resolve([] as OpportunityOption[])).catch(() => [] as OpportunityOption[]), automationRulesService.rules(tenant.company.id).catch(() => []),
     ]);
     setTools(nextTools); setOperations(nextOperations); setLimits(nextLimits);
     setDealOptions(nextDeals);
     setAutomationOptions(nextAutomations);
-  }, [agent, tenant.company.id]);
+  }, [agent, canSales, tenant.company.id]);
 
   useEffect(() => { if (agent) void refresh().catch((cause) => setError(friendlyMessage(cause))); }, [agent, refresh]);
 
@@ -152,7 +153,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
             <div><Label htmlFor="agent-whatsapp-to">WhatsApp com DDI</Label><Input id="agent-whatsapp-to" value={to} placeholder="5511999999999" onChange={(event) => setTo(event.target.value)} /></div>
             <div><Label htmlFor="agent-whatsapp-text">Mensagem</Label><Textarea id="agent-whatsapp-text" value={text} maxLength={4000} onChange={(event) => setText(event.target.value)} /></div>
           </> : selected === "deals.apply_discount" ? <>
-            <div><Label>Oportunidade</Label><Select value={dealId} onValueChange={setDealId}><SelectTrigger><SelectValue placeholder="Selecione a oportunidade" /></SelectTrigger><SelectContent>{dealOptions.map((deal) => <SelectItem key={deal.id} value={deal.id}>{deal.company} · {deal.contact} · {deal.value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</SelectItem>)}</SelectContent></Select></div>
+            <div><Label>Oportunidade</Label><Select value={dealId} onValueChange={setDealId}><SelectTrigger><SelectValue placeholder="Selecione a oportunidade" /></SelectTrigger><SelectContent>{dealOptions.map((deal) => <SelectItem key={deal.id} value={deal.id}>{deal.title} · {deal.stageName} · {(deal.valueCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</SelectItem>)}</SelectContent></Select></div>
             <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="agent-discount">Desconto (%)</Label><Input id="agent-discount" type="number" min={0} max={30} step={0.01} value={discountPercent} onChange={(event) => setDiscountPercent(event.target.value)} /></div><div><Label htmlFor="agent-discount-reason">Justificativa</Label><Input id="agent-discount-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div></div>
           </> : selected === "finance.create_receivable" ? <>
             <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="agent-customer-id">Código do cliente</Label><Input id="agent-customer-id" value={customerId} maxLength={160} onChange={(event) => setCustomerId(event.target.value)} /></div><div><Label htmlFor="agent-customer-name">Nome do cliente</Label><Input id="agent-customer-name" value={customerName} maxLength={160} onChange={(event) => setCustomerName(event.target.value)} /></div></div>

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { createSalesReceivablesAdapter } from '../api/src/finance/sales-receivables.adapter.js';
+import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosRepository } from '../api/src/pos/index.js';
 import { withPosLedgerReceivables } from '../api/src/pos/pos-ledger-receivables.js';
 import { postgresSalesStore } from '../api/src/sales/sales.service.js';
@@ -65,15 +66,11 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
     await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'servico', 'Corte masculino', $4, 60.00, 'dono')`, [CORTE, tenantId, companyA, `CORTE-${randomUUID()}`]);
     await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, format, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'com_variacao', 'Pomada', $4, 40.00, 'dono')`, [POMADA, tenantId, companyA, `POM-${randomUUID()}`]);
     await admin.query(`INSERT INTO public.catalog_item_variants (id, tenant_id, company_id, item_id, attributes, sku) VALUES ($1, $2, $3, $4, '{"cor":"azul"}'::jsonb, $5)`, [POMADA_AZUL, tenantId, companyA, POMADA, `POM-AZ-${randomUUID()}`]);
-    // O estoque do PDV ainda é o do cadastro antigo (F5): os produtos antigos têm o mesmo id (E3).
-    // Aqui como serviço (sem saldo), para o teste não depender do razão de estoque da F5.
-    for (const [id, name, price, type] of [[CORTE, 'Corte antigo', 60, 'service'], [POMADA_AZUL, 'Pomada antiga', 40, 'service']] as const) {
-      await admin.query(
-        `INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
-         VALUES ($1, $2, $3, 'products', $4::jsonb, 'dono', 'dono')`,
-        [id, tenantId, companyA, JSON.stringify({ name, price, catalogType: type })],
-      );
-    }
+    // F2-I3: o saldo do PDV é o do catálogo novo (inventory_item_stock); o produto antigo não existe mais
+    // para o estoque. A pomada (variação de produto) recebe uma entrada; o corte é serviço (sem saldo).
+    await new InventoryStockService(database).recordManualMovement({
+      ...scopeA, productId: POMADA_AZUL, type: 'entrada', quantity: 50, actorId: 'user-estoque', idempotencyKey: `f1-entrada-${randomUUID()}`,
+    });
     await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [LUCAS, tenantId, companyA]);
     await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento')`, [tenantId, companyA, LUCAS]);
     await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, item_id, percent_bp, base) VALUES ($1, $2, $3, 'item', $4, 5000, 'recebimento')`, [tenantId, companyA, LUCAS, CORTE]);
@@ -81,6 +78,8 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
   });
 
   afterAll(async () => {
+    // F2-I3: movimentos de estoque têm RLS por empresa para todo papel; a limpeza final roda no escopo da A.
+    await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [tenantId, companyA]).catch(() => undefined);
     await cleanup().catch(() => undefined);
     await database?.shutdown().catch(() => undefined);
     await admin.end();
@@ -96,7 +95,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
       ],
     });
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
-    for (const table of ['pos_sale_integration_outbox', 'pos_finance_ledger_entries', 'pos_cash_movements', 'pos_sale_payments', 'pos_sale_items', 'pos_sales', 'pos_finalize_idempotency', 'pos_cash_registers', 'inventory_stock_movements', 'inventory_stock_balances']) {
+    for (const table of ['pos_sale_integration_outbox', 'pos_finance_ledger_entries', 'pos_cash_movements', 'pos_sale_payments', 'pos_sale_items', 'inventory_stock_movements', 'pos_sales', 'pos_finalize_idempotency', 'pos_cash_registers', 'inventory_stock_balances', 'inventory_item_stock']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
     }
     await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);

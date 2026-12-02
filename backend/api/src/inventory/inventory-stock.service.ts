@@ -7,10 +7,29 @@ import type { DatabaseClient, DatabaseTransaction } from '../database/connection
 import type { DatabaseService } from '../database/index.js';
 import type { PosSaleItem, PosScope } from '../pos/pos.types.js';
 
-export type ProductStockRow = {
+/**
+ * F2-I3: o estoque lê o CATÁLOGO NOVO (`catalog_items` / `catalog_item_variants` / `catalog_kit_components`)
+ * e o saldo da empresa fica em `inventory_item_stock` (um por item ou variação; antes em
+ * `workspace_records.products.data.stock`, copiado pela migração 20261202002600 para o item de mesmo
+ * id). O PDV vende item criado só no catálogo novo: serviço sem saldo; produto (ou variação) com o
+ * saldo que as entradas registraram — sem linha de saldo, o saldo é zero. Kit não tem saldo próprio:
+ * baixa os componentes. Toda mudança de saldo grava movimento em `inventory_stock_movements` na mesma
+ * transação (o gatilho adiado `trg_inventory_item_stock_ledger` recusa saldo sem movimento).
+ */
+export type StockProductRow = {
+  /** Id que o PDV vende (item ou variação). */
   id: string;
-  data: Record<string, unknown>;
+  itemId: string;
+  variantId?: string;
+  type: 'produto' | 'servico' | 'kit';
+  name: string;
+  /** Preço de venda do catálogo em centavos (variação sem preço usa o do item). */
+  priceCents: number;
 };
+
+export type KitComponent = { productId: string; quantity: number };
+
+type StockLevel = { stock: number; minStock?: number };
 
 type ScopedDatabaseClient = DatabaseClient | DatabaseTransaction;
 
@@ -42,38 +61,40 @@ export type InventoryMovementView = {
   createdAt: string;
 };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 export class InventoryStockService {
   constructor(private readonly database?: DatabaseService) {}
 
   async decrementForPosSale(input: StockEffectInput): Promise<PosInventoryEffect> {
     if (await effectExists(input.db, input, input.effectKey)) return { items: [], lowStockProductIds: [] };
     const items = consolidateItems(input.items);
-    const preview = await loadProducts(input.db, input, items.map((item) => item.productId));
-    const plannedIds = new Set(items.map((item) => item.productId));
-    for (const item of items) for (const component of kitComponents(preview.get(item.productId)?.data)) plannedIds.add(component.productId);
-    const products = await lockProducts(input.db, input, [...plannedIds]);
-    const stockItems = expandInventoryStockItems(products, items);
+    const products = await loadCatalogProducts(input.db, input, items.map((item) => item.productId));
+    const components = await loadKitComponents(input.db, input, kitIdsOf(products, items));
+    const missing = [...new Set([...components.values()].flat().map((component) => component.productId))].filter((id) => !products.has(id));
+    if (missing.length > 0) for (const [id, row] of await loadCatalogProducts(input.db, input, missing)) products.set(id, row);
+    const stockItems = expandInventoryStockItems(products, components, items);
+    const physical = stockItems.filter((item) => requiredProduct(products, item.productId).type === 'produto');
+    const levels = await lockStock(input.db, input, physical.map((item) => requiredProduct(products, item.productId)), input.actorId);
     const lowStockProductIds: string[] = [];
 
-    for (const item of stockItems) {
-      const product = requiredProduct(products, item.productId);
-      if (product.data.catalogType === 'service') continue;
-      const previousStock = stockValue(product);
+    for (const item of physical) {
+      const level = requiredLevel(levels, item.productId);
+      const previousStock = level.stock;
       if (previousStock < item.quantity) {
         throw new PosError(
           'POS_INSUFFICIENT_STOCK',
-          `Insufficient stock for product ${product.id}.`,
+          `Insufficient stock for product ${item.productId}.`,
           409,
         );
       }
       const resultingStock = normalizeQuantity(previousStock - item.quantity);
-      const minimumStock = minimumStockValue(product);
-      if (crossesMinimumStock(previousStock, resultingStock, minimumStock)) {
-        lowStockProductIds.push(product.id);
+      if (crossesMinimumStock(previousStock, resultingStock, level.minStock)) {
+        lowStockProductIds.push(item.productId);
       }
-      await persistStock(input.db, input, product.id, resultingStock);
+      await persistStock(input.db, input, item.productId, resultingStock, input.actorId);
       await insertMovement(input.db, input, {
-        productId: product.id,
+        productId: item.productId,
         movementType: 'pos_sale',
         quantity: -item.quantity,
         previousStock,
@@ -83,20 +104,24 @@ export class InventoryStockService {
     return { items: stockItems, lowStockProductIds: [...new Set(lowStockProductIds)] };
   }
 
+  /**
+   * Devolve ao saldo o que a venda baixou. `items` são os itens FÍSICOS gravados no efeito da venda
+   * (componentes do kit já expandidos); serviço e item sem cadastro físico não voltam.
+   */
   async reversePosSale(input: StockEffectInput & { originalEffectKey: string }): Promise<void> {
     if (await effectExists(input.db, input, input.effectKey)) return;
     if (!await effectExists(input.db, input, input.originalEffectKey)) return;
     const items = consolidateItems(input.items);
-    const products = await lockProducts(input.db, input, items.map((item) => item.productId));
+    const products = await loadCatalogProducts(input.db, input, items.map((item) => item.productId));
+    const physical = items.filter((item) => requiredProduct(products, item.productId).type === 'produto');
+    const levels = await lockStock(input.db, input, physical.map((item) => requiredProduct(products, item.productId)), input.actorId);
 
-    for (const item of items) {
-      const product = requiredProduct(products, item.productId);
-      if (product.data.catalogType === 'service') continue;
-      const previousStock = stockValue(product);
+    for (const item of physical) {
+      const previousStock = requiredLevel(levels, item.productId).stock;
       const resultingStock = normalizeQuantity(previousStock + item.quantity);
-      await persistStock(input.db, input, product.id, resultingStock);
+      await persistStock(input.db, input, item.productId, resultingStock, input.actorId);
       await insertMovement(input.db, input, {
-        productId: product.id,
+        productId: item.productId,
         movementType: 'pos_reversal',
         quantity: item.quantity,
         previousStock,
@@ -121,12 +146,13 @@ export class InventoryStockService {
       const existing = await movementByEffect(db, input, effectKey);
       if (existing) return existing;
 
-      const products = await lockProducts(db, input, [input.productId]);
+      const products = await loadCatalogProducts(db, input, [input.productId]);
       const product = requiredProduct(products, input.productId);
-      if (product.data.catalogType === 'service') {
-        throw new PosError('INVENTORY_SERVICE_ITEM_UNSUPPORTED', 'Services do not have physical stock.', 409);
+      if (product.type !== 'produto') {
+        throw new PosError('INVENTORY_SERVICE_ITEM_UNSUPPORTED', 'Services and kits do not have their own physical stock.', 409);
       }
-      const previousStock = stockValue(product);
+      const levels = await lockStock(db, input, [product], input.actorId);
+      const previousStock = requiredLevel(levels, product.id).stock;
       const businessUnitId = input.businessUnitId;
       const previousUnitStock = businessUnitId
         ? await lockUnitBalance(db, { ...input, businessUnitId }, product.id, input.actorId)
@@ -147,7 +173,7 @@ export class InventoryStockService {
       if (businessUnitId) {
         await persistUnitBalance(db, { ...input, businessUnitId }, product.id, resultingUnitStock, input.actorId);
       }
-      await persistStock(db, input, product.id, resultingStock);
+      await persistStock(db, input, product.id, resultingStock, input.actorId);
       return insertMovement(db, {
         db,
         ...input,
@@ -219,31 +245,38 @@ export class InventoryStockService {
   }
 }
 
-export function expandInventoryStockItems(products: Map<string, ProductStockRow>, saleItems: PosSaleItem[]): PosSaleItem[] {
+/**
+ * Kits viram os componentes físicos (quantidade do kit × quantidade do componente); serviço e
+ * produto passam como estão. Confere o preço do carrinho com o do catálogo (1 centavo de folga).
+ */
+export function expandInventoryStockItems(
+  products: Map<string, StockProductRow>,
+  components: Map<string, KitComponent[]>,
+  saleItems: PosSaleItem[],
+): PosSaleItem[] {
   const expanded: PosSaleItem[] = [];
   for (const item of saleItems) {
     const product = requiredProduct(products, item.productId);
     assertCatalogIdentity(product, item);
-    const components = kitComponents(product.data);
-    if (product.data.retailKind !== 'kit') { expanded.push(item); continue; }
-    if (components.length === 0) throw new PosError('POS_KIT_COMPONENTS_REQUIRED', `Kit ${product.id} has no components.`, 409);
-    for (const component of components) {
+    if (product.type !== 'kit') { expanded.push(item); continue; }
+    const parts = components.get(product.id) ?? [];
+    if (parts.length === 0) throw new PosError('POS_KIT_COMPONENTS_REQUIRED', `Kit ${product.id} has no components.`, 409);
+    for (const component of parts) {
       const componentProduct = requiredProduct(products, component.productId);
-      if (componentProduct.data.catalogType === 'service' || componentProduct.data.retailKind === 'kit') throw new PosError('POS_KIT_COMPONENT_INVALID', `Kit ${product.id} contains an invalid component.`, 409);
-      expanded.push({ productId: component.productId, name: String(componentProduct.data.name ?? component.productId), unitPrice: finiteNumber(componentProduct.data.price) ?? 0, quantity: normalizeQuantity(item.quantity * component.quantity) });
+      if (componentProduct.type !== 'produto') throw new PosError('POS_KIT_COMPONENT_INVALID', `Kit ${product.id} contains an invalid component.`, 409);
+      expanded.push({
+        productId: componentProduct.id,
+        name: componentProduct.name,
+        unitPrice: componentProduct.priceCents / 100,
+        quantity: normalizeQuantity(item.quantity * component.quantity),
+      });
     }
   }
   return consolidateItems(expanded);
 }
 
-function kitComponents(data: Record<string, unknown> | undefined): Array<{ productId: string; quantity: number }> {
-  if (!data || data.retailKind !== 'kit' || !Array.isArray(data.kitItems)) return [];
-  return data.kitItems.flatMap((value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-    const item = value as Record<string, unknown>;
-    const quantity = finiteNumber(item.quantity);
-    return typeof item.productId === 'string' && quantity !== undefined && quantity > 0 ? [{ productId: item.productId, quantity }] : [];
-  });
+function kitIdsOf(products: Map<string, StockProductRow>, items: PosSaleItem[]): string[] {
+  return [...new Set(items.map((item) => products.get(item.productId)).filter((product): product is StockProductRow => product?.type === 'kit').map((product) => product.id))];
 }
 
 function consolidateItems(items: PosSaleItem[]): PosSaleItem[] {
@@ -257,89 +290,118 @@ function consolidateItems(items: PosSaleItem[]): PosSaleItem[] {
   return [...grouped.values()].sort((left, right) => left.productId.localeCompare(right.productId));
 }
 
-async function lockProducts(
-  db: ScopedDatabaseClient,
-  scope: PosScope,
-  productIds: string[],
-): Promise<Map<string, ProductStockRow>> {
-  if (productIds.length === 0) return new Map();
+/** Item (ou variação) do catálogo, não excluído, desta empresa. Id que não é UUID nunca acha nada. */
+async function loadCatalogProducts(db: ScopedDatabaseClient, scope: PosScope, productIds: string[]): Promise<Map<string, StockProductRow>> {
+  const ids = [...new Set(productIds)].filter((id) => UUID_PATTERN.test(id));
+  if (ids.length === 0) return new Map();
+  const list = sql.join(ids.map((id) => sql`${id}`), sql`, `);
   const result = await db.execute(sql`
-    SELECT id, data
-    FROM workspace_records
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND resource = 'products'
-      AND deleted_at IS NULL
-      AND id::text IN (${sql.join(productIds.map((id) => sql`${id}`), sql`, `)})
-    ORDER BY id
-    FOR UPDATE
+    SELECT i.id::text AS id, i.id::text AS item_id, NULL::text AS variant_id, i.type, i.name, i.sale_price::text AS price
+      FROM public.catalog_items i
+     WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId}
+       AND i.deleted_at IS NULL AND i.id::text IN (${list})
+    UNION ALL
+    SELECT v.id::text AS id, v.item_id::text AS item_id, v.id::text AS variant_id, i.type, i.name,
+           COALESCE(v.sale_price, i.sale_price)::text AS price
+      FROM public.catalog_item_variants v
+      JOIN public.catalog_items i ON i.id = v.item_id AND i.tenant_id = v.tenant_id AND i.company_id = v.company_id
+     WHERE v.tenant_id = ${scope.tenantId} AND v.company_id = ${scope.companyId}
+       AND v.deleted_at IS NULL AND i.deleted_at IS NULL AND v.id::text IN (${list})
   `);
-  return new Map((result.rows as ProductStockRow[]).map((row) => [row.id, row]));
+  return new Map((result.rows as Array<Record<string, unknown>>).map((row) => {
+    const product: StockProductRow = {
+      id: String(row.id),
+      itemId: String(row.item_id),
+      ...(typeof row.variant_id === 'string' && row.variant_id ? { variantId: row.variant_id } : {}),
+      type: row.type === 'servico' ? 'servico' : row.type === 'kit' ? 'kit' : 'produto',
+      name: String(row.name),
+      priceCents: numericCents(row.price),
+    };
+    return [product.id, product];
+  }));
 }
 
-async function loadProducts(db: ScopedDatabaseClient, scope: PosScope, productIds: string[]): Promise<Map<string, ProductStockRow>> {
-  if (productIds.length === 0) return new Map();
+async function loadKitComponents(db: ScopedDatabaseClient, scope: PosScope, kitIds: string[]): Promise<Map<string, KitComponent[]>> {
+  if (kitIds.length === 0) return new Map();
   const result = await db.execute(sql`
-    SELECT id, data FROM workspace_records
-    WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-      AND resource = 'products' AND deleted_at IS NULL
-      AND id::text IN (${sql.join(productIds.map((id) => sql`${id}`), sql`, `)})
+    SELECT kit_item_id::text AS kit_id, COALESCE(component_variant_id, component_item_id)::text AS product_id, quantity::text AS quantity
+      FROM public.catalog_kit_components
+     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND deleted_at IS NULL
+       AND kit_item_id::text IN (${sql.join(kitIds.map((id) => sql`${id}`), sql`, `)})
+     ORDER BY kit_item_id, position, id
   `);
-  return new Map((result.rows as ProductStockRow[]).map((row) => [row.id, row]));
+  const components = new Map<string, KitComponent[]>();
+  for (const row of result.rows as Array<Record<string, unknown>>) {
+    const quantity = finiteNumber(row.quantity);
+    if (quantity === undefined || quantity <= 0) continue;
+    const kitId = String(row.kit_id);
+    components.set(kitId, [...(components.get(kitId) ?? []), { productId: String(row.product_id), quantity }]);
+  }
+  return components;
 }
 
-function requiredProduct(products: Map<string, ProductStockRow>, productId: string): ProductStockRow {
+/**
+ * Trava o saldo da empresa dos produtos (cria a linha zerada de quem ainda não tem — item novo do
+ * catálogo) e devolve saldo e mínimo. Ordem fixa por id (sem impasse entre vendas simultâneas).
+ */
+async function lockStock(db: ScopedDatabaseClient, scope: PosScope, products: StockProductRow[], actorId: string): Promise<Map<string, StockLevel>> {
+  const unique = [...new Map(products.map((product) => [product.id, product])).values()].sort((left, right) => left.id.localeCompare(right.id));
+  if (unique.length === 0) return new Map();
+  await db.execute(sql`
+    INSERT INTO public.inventory_item_stock (tenant_id, company_id, product_id, item_id, variant_id, stock, created_by, updated_by)
+    VALUES ${sql.join(unique.map((product) => sql`(${scope.tenantId}, ${scope.companyId}, ${product.id}::uuid, ${product.itemId}::uuid, ${product.variantId ?? null}::uuid, 0, ${actorId}, ${actorId})`), sql`, `)}
+    ON CONFLICT (tenant_id, company_id, product_id) DO NOTHING
+  `);
+  const result = await db.execute(sql`
+    SELECT product_id::text AS product_id, stock::text AS stock, min_stock::text AS min_stock
+      FROM public.inventory_item_stock
+     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
+       AND product_id::text IN (${sql.join(unique.map((product) => sql`${product.id}`), sql`, `)})
+     ORDER BY product_id
+     FOR UPDATE
+  `);
+  return new Map((result.rows as Array<Record<string, unknown>>).map((row) => {
+    const stock = finiteNumber(row.stock);
+    if (stock === undefined || stock < 0) {
+      throw new PosError('POS_PRODUCT_STOCK_INVALID', `Product ${String(row.product_id)} has invalid stock.`, 409);
+    }
+    const minimum = finiteNumber(row.min_stock);
+    return [String(row.product_id), {
+      stock: normalizeQuantity(stock),
+      ...(minimum !== undefined && minimum > 0 ? { minStock: normalizeQuantity(minimum) } : {}),
+    }];
+  }));
+}
+
+function requiredProduct(products: Map<string, StockProductRow>, productId: string): StockProductRow {
   const product = products.get(productId);
   if (!product) throw new PosError('POS_PRODUCT_NOT_FOUND', `Product ${productId} was not found.`, 404);
   return product;
 }
 
-function assertCatalogIdentity(product: ProductStockRow, item: PosSaleItem): void {
-  const price = effectiveCatalogPrice(product.data, new Date());
-  if (price === undefined || Math.abs(price - item.unitPrice) > 0.01) {
+function requiredLevel(levels: Map<string, StockLevel>, productId: string): StockLevel {
+  const level = levels.get(productId);
+  if (!level) throw new PosError('POS_PRODUCT_STOCK_INVALID', `Product ${productId} has invalid stock.`, 409);
+  return level;
+}
+
+function assertCatalogIdentity(product: StockProductRow, item: PosSaleItem): void {
+  if (!Number.isFinite(item.unitPrice) || Math.abs(Math.round(item.unitPrice * 100) - product.priceCents) > 1) {
     throw new PosError('POS_PRODUCT_PRICE_MISMATCH', `Product ${product.id} price changed. Refresh the cart.`, 409);
   }
-}
-
-export function effectiveCatalogPrice(product: Record<string, unknown>, now: Date): number | undefined {
-  const regular = finiteNumber(product.price);
-  const promotion = product.promotion;
-  if (!promotion || typeof promotion !== 'object' || Array.isArray(promotion)) return regular;
-  const data = promotion as Record<string, unknown>;
-  if (data.status !== 'ativa') return regular;
-  const startsAt = typeof data.startsAt === 'string' ? Date.parse(data.startsAt) : Number.NaN;
-  const endsAt = typeof data.endsAt === 'string' ? Date.parse(data.endsAt) : Number.NaN;
-  const promotional = finiteNumber(data.price);
-  return Number.isFinite(startsAt) && Number.isFinite(endsAt) && now.getTime() >= startsAt && now.getTime() < endsAt && promotional !== undefined ? promotional : regular;
-}
-
-function stockValue(product: ProductStockRow): number {
-  const stock = finiteNumber(product.data.stock);
-  if (stock === undefined || stock < 0) {
-    throw new PosError('POS_PRODUCT_STOCK_INVALID', `Product ${product.id} has invalid stock.`, 409);
-  }
-  return normalizeQuantity(stock);
-}
-
-function minimumStockValue(product: ProductStockRow): number | undefined {
-  const minimum = finiteNumber(product.data.minStock ?? product.data.minimumStock);
-  return minimum !== undefined && minimum > 0 ? normalizeQuantity(minimum) : undefined;
 }
 
 export function crossesMinimumStock(previousStock: number, resultingStock: number, minimumStock: number | undefined): boolean {
   return minimumStock !== undefined && minimumStock > 0 && previousStock > minimumStock && resultingStock <= minimumStock;
 }
 
-async function persistStock(db: ScopedDatabaseClient, scope: PosScope, productId: string, stock: number): Promise<void> {
+async function persistStock(db: ScopedDatabaseClient, scope: PosScope, productId: string, stock: number, actorId: string): Promise<void> {
   await db.execute(sql`
-    UPDATE workspace_records
-    SET data = jsonb_set(data, '{stock}', to_jsonb(${stock}::numeric), true),
-        updated_at = now()
-    WHERE id::text = ${productId}
-      AND tenant_id = ${scope.tenantId}
+    UPDATE public.inventory_item_stock
+    SET stock = ${stock}, updated_by = ${actorId}, updated_at = now()
+    WHERE tenant_id = ${scope.tenantId}
       AND company_id = ${scope.companyId}
-      AND resource = 'products'
-      AND deleted_at IS NULL
+      AND product_id::text = ${productId}
   `);
 }
 
@@ -462,8 +524,18 @@ async function effectExists(
 }
 
 function finiteNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
   const number = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(number) ? number : undefined;
+}
+
+/** `numeric(14,2)` em texto → centavos (sem float). */
+function numericCents(value: unknown): number {
+  const text = typeof value === 'string' ? value.trim() : typeof value === 'number' ? value.toFixed(2) : '';
+  const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/u.exec(text);
+  if (!match) return 0;
+  const cents = Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0'));
+  return match[1] === '-' ? -cents : cents;
 }
 
 function normalizeQuantity(value: number): number {

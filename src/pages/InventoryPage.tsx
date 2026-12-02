@@ -45,7 +45,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useProducts } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import {
   useInventoryMovements,
   useInventoryMeta,
@@ -55,7 +55,14 @@ import {
   useAdjust,
   useSetProductMeta,
 } from "@/services/hooks/useInventory";
-import type { InventoryMeta, InventoryMovement, MovementType } from "@/services/inventory.service";
+import {
+  INVENTORY_META_MOVED_MESSAGE,
+  STOCKED_CATALOG_TYPES,
+  stockBalancesFromMovements,
+  type InventoryMeta,
+  type InventoryMovement,
+  type MovementType,
+} from "@/services/inventory.service";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import type { Product } from "@/types/sofia";
 
@@ -125,14 +132,24 @@ export function InventoryMovementMobileList({ movements, productName }: {
 
 export function InventoryPage() {
   usePageTitle("Estoque");
-  const productsQuery = useProducts();
-  const { data: products = [], isLoading: loadingProducts } = productsQuery;
+  // F2-I4: os itens vêm do catálogo novo (produtos e kits) e o saldo é o da movimentação mais
+  // recente de cada um (`resultingStock`). O recurso antigo `products` responde 410 depois da I3.
+  const productsQuery = useCatalogProducts({ type: [...STOCKED_CATALOG_TYPES] });
   const { data: movements = [], isLoading: loadingMovs } = useInventoryMovements();
+  const balances = useMemo(() => stockBalancesFromMovements(movements), [movements]);
+  const products = useMemo(
+    () => (productsQuery.data ?? []).map((product) => ({ ...product, stock: balances[product.id] ?? 0 })),
+    [productsQuery.data, balances],
+  );
+  const loadingProducts = productsQuery.isLoading;
   const lowStockQuery = useLowStock();
   const metaQuery = useInventoryMeta();
   const lowStockData = useMemo(() => lowStockQuery.data ?? [], [lowStockQuery.data]);
   const meta = useMemo(() => metaQuery.data ?? {}, [metaQuery.data]);
-  const inventoryMetaBlocked = metaQuery.isError || lowStockQuery.isError;
+  // F2-I4: estoque mínimo e fornecedor não estão no catálogo (voltam com o estoque novo, F5); a
+  // configuração fica travada com o motivo na tela, em vez de um formulário que não grava.
+  const inventoryMetaBlocked = true;
+  const inventoryMetaError = metaQuery.isError || lowStockQuery.isError;
   const entryM = useEntry();
   const outputM = useOutput();
   const adjustM = useAdjust();
@@ -228,7 +245,12 @@ export function InventoryPage() {
           action: { label: "Ir para Produtos", to: "/dashboard/produtos" },
         }}
       >
-      {inventoryMetaBlocked && (
+      <Alert>
+        <Settings2 className="h-4 w-4" />
+        <AlertTitle>Configuração do estoque</AlertTitle>
+        <AlertDescription>{INVENTORY_META_MOVED_MESSAGE}</AlertDescription>
+      </Alert>
+      {inventoryMetaError && (
         <Alert className="border-amber-200 bg-amber-50 text-amber-900">
           <AlertTriangle className="h-4 w-4" />
           <AlertTitle>Não foi possível carregar as configurações de estoque</AlertTitle>
@@ -292,7 +314,7 @@ export function InventoryPage() {
               />
             </div>
             <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="h-9 w-40">
+              <SelectTrigger className="h-9 w-40" aria-label="Filtrar por categoria">
                 <SelectValue placeholder="Categoria" />
               </SelectTrigger>
               <SelectContent>
@@ -305,7 +327,7 @@ export function InventoryPage() {
               </SelectContent>
             </Select>
             <Select value={status} onValueChange={(v) => setStatus(v as typeof status)}>
-              <SelectTrigger className="h-9 w-40">
+              <SelectTrigger className="h-9 w-40" aria-label="Filtrar por situação do estoque">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

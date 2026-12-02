@@ -70,26 +70,6 @@ const healthScoreSettingsSchema = z.object({
   overrides: z.record(z.string().trim().min(1).max(160), z.number().finite().min(0).max(100))
     .refine((value) => Object.keys(value).length <= 10_000, 'Too many health score overrides.'),
 }).strict();
-const productInventoryMetadataSchema = z.object({
-  name: shortText.optional(),
-  category: z.string().trim().max(160).optional(),
-  price: money.optional(),
-  stock: z.coerce.number().finite().min(0).max(1_000_000_000).optional(),
-  sku: z.string().trim().max(160).optional(),
-  description: z.string().trim().max(10_000).optional(),
-  imageUrl: z.string().url().refine((value) => new URL(value).protocol === 'https:', 'Product image URL must use HTTPS.').optional(),
-  active: z.boolean().optional(),
-  catalogType: z.enum(['product', 'service']).optional(),
-  skillFields: z.record(z.string(), z.string().max(10_000)).optional(),
-  minStock: z.coerce.number().finite().min(0).max(1_000_000_000).optional(),
-  cost: money.optional(),
-  supplier: z.string().trim().max(160).optional(),
-  retailKind: z.enum(['simple', 'variant', 'kit']).optional(),
-  parentProductId: z.string().trim().uuid().nullable().optional(),
-  variantLabel: z.string().trim().min(1).max(160).nullable().optional(),
-  kitItems: z.array(z.object({ productId: z.string().trim().uuid(), quantity: z.coerce.number().finite().gt(0).max(1_000_000) }).strict()).min(1).max(100).nullable().optional(),
-  promotion: z.object({ label: z.string().trim().min(1).max(160), price: money, startsAt: isoDateTime, endsAt: isoDateTime, status: z.enum(['ativa', 'inativa']) }).strict().nullable().optional(),
-}).strict();
 const domainSchemas = {
   'projects': z.object({
     name: shortText,
@@ -122,7 +102,7 @@ const domainSchemas = {
     origin: z.enum(['manual', 'crm', 'inbox', 'tarefa', 'modulo']).optional(),
     notes: z.string().trim().max(5_000).optional(),
   }).strict(),
-  'products': productInventoryMetadataSchema,
+  // F2-I3: 'products' saiu (catálogo novo, `/api/catalog/items`); a rota antiga responde 410 sem ler o corpo.
   'finance-categories': z.object({ name: shortText }).strict(),
   'finance-cost-centers': z.object({ name: shortText }).strict(),
   'health-score-settings': healthScoreSettingsSchema,

@@ -1879,58 +1879,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -1951,58 +1899,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -2037,58 +1933,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -2119,58 +1963,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -2203,58 +1995,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -2278,58 +2018,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -2350,58 +2038,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -2436,58 +2072,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -2519,58 +2103,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -2601,58 +2133,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -3475,58 +2955,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3547,58 +2975,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -3633,58 +3009,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3716,58 +3040,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -3798,58 +3070,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -7066,58 +6286,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -7138,58 +6306,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -7224,58 +6340,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste registro (sem a ação, registro de outro dono com \"só os seus\" ou fora do escopo); registro que o perfil não vê pode responder 404 (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -7307,58 +6371,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -7389,58 +6401,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -10994,6 +9954,423 @@
                 }
               }
             }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-quotes": {
+      "get": {
+        "summary": "Read /api/pos-quotes",
+        "tags": [
+          "pos-quotes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit to /api/pos-quotes",
+        "tags": [
+          "pos-quotes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-quotes/{id}": {
+      "get": {
+        "summary": "Read /api/pos-quotes/:id",
+        "tags": [
+          "pos-quotes"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update /api/pos-quotes/:id",
+        "tags": [
+          "pos-quotes"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete from /api/pos-quotes/:id",
+        "tags": [
+          "pos-quotes"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-commission-rules": {
+      "get": {
+        "summary": "Read /api/pos-commission-rules",
+        "tags": [
+          "pos-commission-rules"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit to /api/pos-commission-rules",
+        "tags": [
+          "pos-commission-rules"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-commission-rules/{id}": {
+      "get": {
+        "summary": "Read /api/pos-commission-rules/:id",
+        "tags": [
+          "pos-commission-rules"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update /api/pos-commission-rules/:id",
+        "tags": [
+          "pos-commission-rules"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete from /api/pos-commission-rules/:id",
+        "tags": [
+          "pos-commission-rules"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-commissions": {
+      "get": {
+        "summary": "Read /api/pos-commissions",
+        "tags": [
+          "pos-commissions"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit to /api/pos-commissions",
+        "tags": [
+          "pos-commissions"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos-commissions/{id}": {
+      "get": {
+        "summary": "Read /api/pos-commissions/:id",
+        "tags": [
+          "pos-commissions"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update /api/pos-commissions/:id",
+        "tags": [
+          "pos-commissions"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete from /api/pos-commissions/:id",
+        "tags": [
+          "pos-commissions"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -20004,58 +19381,6 @@
           "200": {
             "description": "Default Response"
           },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {
@@ -20088,58 +19413,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",
@@ -20248,58 +19521,6 @@
         "responses": {
           "200": {
             "description": "Default Response"
-          },
-          "403": {
-            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "ACCESS_ACTION_DENIED",
-                            "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object"
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
           },
           "default": {
             "description": "Error response normalized by the global API error handler.",

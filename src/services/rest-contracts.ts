@@ -19,45 +19,6 @@ import {
 // Fields marked `.passthrough()` keep extra server fields around without
 // tripping the parser during backend evolution.
 
-const ContactContractSchema = z
-  .object({
-    id: z.string(),
-    name: z.string().optional(),
-    email: z.string().optional(),
-    phone: z.string().optional(),
-  })
-  .passthrough();
-
-const ProductContractSchema = z
-  .object({
-    id: z.string(),
-    name: z.string().optional(),
-    sku: z.string().optional(),
-    price: z.number().optional(),
-    stock: z.number().optional(),
-    minStock: z.number().nonnegative().optional(),
-    cost: z.number().nonnegative().optional(),
-    supplier: z.string().optional(),
-    active: z.boolean().optional(),
-    retailKind: z.enum(["simple", "variant", "kit"]).optional(),
-    parentProductId: z.string().nullable().optional(),
-    variantLabel: z.string().nullable().optional(),
-    kitItems: z.array(z.object({ productId: z.string(), quantity: z.number().positive() })).nullable().optional(),
-    promotion: z.object({ label: z.string(), price: z.number().nonnegative(), startsAt: z.string(), endsAt: z.string(), status: z.enum(["ativa", "inativa"]) }).nullable().optional(),
-  })
-  .passthrough();
-
-const DealContractSchema = z
-  .object({
-    id: z.string(),
-    company: z.string().optional(),
-    contact: z.string().optional(),
-    value: z.number().optional(),
-    stage: z.string().optional(),
-    columnId: z.string().optional(),
-  })
-  .passthrough();
-
 const FinanceContractSchema = z
   .object({
     id: z.string(),
@@ -77,14 +38,6 @@ const InventoryMovementContractSchema = z
     type: z.string().optional(),
     quantity: z.number().optional(),
     createdAt: z.string().optional(),
-  })
-  .passthrough();
-
-const ContractContractSchema = z
-  .object({
-    id: z.string(),
-    title: z.string().optional(),
-    status: z.string().optional(),
   })
   .passthrough();
 
@@ -147,15 +100,12 @@ export const WORKSPACE_RESOURCES = [
 
 export type WorkspaceResource = (typeof WORKSPACE_RESOURCES)[number];
 
+// F2-I4: contacts, products, crm (deals) e contracts não passam mais por aqui (domínios novos).
 export const REST_SCHEMAS: Partial<Record<DomainKey, z.ZodTypeAny>> = {
   users: UserSchema.passthrough(),
   companies: CompanySchema.passthrough(),
-  contacts: ContactContractSchema,
-  products: ProductContractSchema,
-  crm: DealContractSchema,
   finance: FinanceContractSchema,
   inventory: InventoryMovementContractSchema,
-  contracts: ContractContractSchema,
   documents: DocumentContractSchema,
   // memberships schema is exposed for services that need it directly
 };

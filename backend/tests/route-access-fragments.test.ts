@@ -16,7 +16,7 @@ import type { RouteAccessFragment } from '../api/src/access-control/route-invent
  * (`route-inventory/f2-<area>.ts`), para que várias tarefas da F2 acrescentem rotas sem editar o
  * mesmo arquivo. Este teste prova que:
  *   (a) duas decisões para a mesma rota (fragmento × fragmento ou fragmento × base) lançam erro;
- *   (b) a parte herdada da F1 continua exatamente igual (mesmas 428 chaves, mesmas decisões);
+ *   (b) a parte herdada da F1 continua exatamente igual (mesmas 443 chaves, mesmas decisões);
  *   (c) cada fragmento tem nome único e bem formado.
  */
 type InventoryBaseline = { count: number; sha256: string; keys: string[] };
@@ -76,9 +76,9 @@ describe('F2-A1: mesclagem de fragmentos', () => {
 });
 
 describe('F2-A1: inventário final = herança da F1 + fragmentos', () => {
-  it('(b) a parte herdada da F1 é idêntica à linha de base (428 chaves, mesmas decisões)', async () => {
+  it('(b) a parte herdada da F1 é idêntica à linha de base (443 chaves, mesmas decisões)', async () => {
     const baseline = await readBaseline();
-    expect(baseline.count).toBe(428);
+    expect(baseline.count).toBe(443);
     expect(baseline.keys).toHaveLength(baseline.count);
 
     const fragmentKeys = new Set(ROUTE_ACCESS_FRAGMENTS.flatMap((item) => Object.keys(item.routes)));

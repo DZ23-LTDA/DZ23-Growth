@@ -1,5 +1,6 @@
 import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
+import { isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
@@ -32,6 +33,7 @@ import {
   handleSaveWorkspacePreferences,
   handleSaveWorkspaceRecents,
   handleUpdateWorkspaceRecord,
+  gateMovedResource,
 } from '../routes/workspace-records/index.js';
 
 import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
@@ -88,7 +90,12 @@ export async function registerPublicWorkspaceRecordRoutes(
   );
 
   for (const resource of workspaceRecordResources) {
-    if (resource.startsWith('pos-')) continue;
+    if (resource.startsWith('pos-')) {
+      // F2-I3: orçamento, regra e comissão do PDV saíram de workspace_records; as rotas genéricas
+      // (que não existiam) respondem 410 RESOURCE_MOVED com o destino, como as dos outros movidos.
+      if (isMovedWorkspaceResource(resource)) registerMovedResourceRoutes(app, resource, config);
+      continue;
+    }
     const basePath = `/api/${resource}`;
     const detailPath = `${basePath}/:id`;
 
@@ -344,6 +351,24 @@ const protectedMembershipRoles = new Set<MembershipRole>([
   'platform_owner',
   'system',
 ]);
+
+/**
+ * F2-I3: rotas genéricas de um recurso movido sem rota própria (`pos-*`): as cinco formas de sempre,
+ * todas com 410 RESOURCE_MOVED (`gateMovedResource`), sem ler consulta, corpo ou banco.
+ */
+function registerMovedResourceRoutes(app: FastifyInstance, resource: string, config: ConfigService): void {
+  const basePath = `/api/${resource}`;
+  const detailPath = `${basePath}/:id`;
+  const moved = async (request: FastifyRequest): Promise<never> => {
+    gateMovedResource(request, resource);
+    throw new Error('F2-I3: recurso movido sem 410');
+  };
+  app.get(basePath, moved);
+  app.get(detailPath, moved);
+  app.post(basePath, { config: rateLimitConfig(config) }, moved);
+  app.patch(detailPath, { config: rateLimitConfig(config) }, moved);
+  app.delete(detailPath, { config: rateLimitConfig(config) }, moved);
+}
 
 function rateLimitConfig(config: ConfigService) {
   return {

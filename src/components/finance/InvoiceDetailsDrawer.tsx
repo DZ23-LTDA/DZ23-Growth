@@ -12,10 +12,12 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmptyState } from "@/components/common/EmptyState";
 import type { Invoice, InvoiceStatus } from "@/stores/financeStore";
-import type { PipelineDeal } from "@/types/domain";
-import type { Contract } from "@/types/entities";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useContracts, useCreateTask, useDeals } from "@/services/hooks";
+import { Link } from "react-router";
+import { useCreateTask } from "@/services/hooks";
+import { usePartyClients } from "@/features/parties/lookups";
+import { useContracts } from "@/features/sales/hooks";
+import { useOpportunityOptions } from "@/features/crm/lookups";
+import { saleDocumentHref, saleOriginOf } from "@/features/sales-reports/api";
 import { useUpdateFinanceItem } from "@/services/hooks/useFinance";
 import { useFinanceMeta } from "@/services/finance.service";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
@@ -44,11 +46,16 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
   // um 403 delas (Financeiro e Contador não veem contratos nem vendas) abria o aviso global
   // "Acesso restrito" por cima da tela.
   const { can } = useAccess();
-  const { data: clients = [] } = useContacts({ enabled: can("customers") });
-  const { data: contractsData = [] } = useContracts({ enabled: activeModules.contracts === true && can("contracts") });
-  const contracts = contractsData as Contract[];
-  const { data: dealsData = [] } = useDeals({ enabled: can("sales") });
-  const deals = dealsData as PipelineDeal[];
+  // F2-I4: cliente, contrato e oportunidade vêm dos domínios novos (pessoas, vendas, funil). O
+  // vínculo guarda o mesmo id (os registros antigos foram copiados com o mesmo id na E3).
+  const { data: clients = [] } = usePartyClients("customer", { enabled: can("customers") });
+  const { data: contracts = [] } = useContracts({}, { enabled: activeModules.contracts === true && can("contracts") });
+  const { data: deals = [] } = useOpportunityOptions({ enabled: can("sales") });
+  const clientName = (id: string) => clients.find((c) => c.id === id)?.name;
+  const contractLabel = (c: { number: number; partyId: string }) => {
+    const name = clientName(c.partyId);
+    return name ? `Contrato nº ${c.number} · ${name}` : `Contrato nº ${c.number}`;
+  };
   const createTask = useCreateTask();
 
   const [notes, setNotes] = useState(invoice?.notes ?? "");
@@ -68,6 +75,13 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
   );
 
   if (!invoice) return null;
+  // F2-I4 (pendência da G8): título que nasceu da venda leva ao detalhe da venda.
+  const saleOrigin = saleOriginOf(invoice as unknown as Record<string, unknown>);
+  const saleLink = saleOrigin ? (
+    <Link to={saleDocumentHref(saleOrigin.saleId)} className="font-medium text-primary underline underline-offset-4">
+      {saleOrigin.saleNumber != null ? `Venda nº ${saleOrigin.saleNumber}` : "Ver a venda"}
+    </Link>
+  ) : null;
 
   const patch = (p: Partial<Invoice>) => {
     updateInvoice.mutate({ id: invoice.id, patch: p });
@@ -131,6 +145,7 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
           <span>
             {invoice.customer} · {brl(invoice.amount)} · vence {new Date(invoice.dueAt).toLocaleDateString("pt-BR")}
           </span>
+          {saleLink}
         </div>
 
         <Tabs defaultValue="details" className="mt-4">
@@ -184,6 +199,11 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
           </TabsContent>
 
           <TabsContent value="links" className="space-y-4 pt-4">
+            {saleLink ? (
+              <Row label={<span className="flex items-center gap-1"><Handshake className="h-3 w-3" /> Venda</span>}>
+                <p className="text-sm">Este título veio da venda. {saleLink}</p>
+              </Row>
+            ) : null}
             <Row label={<span className="flex items-center gap-1"><User className="h-3 w-3" /> Cliente / Contato</span>}>
               <Select
                 value={invoice.clientId ?? ""}
@@ -201,33 +221,36 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
             <Row label={<span className="flex items-center gap-1"><FileText className="h-3 w-3" /> Contrato</span>}>
               <Select
                 value={invoice.contractId ?? ""}
-                onValueChange={(v) => link("contractId", v, contracts.find((c) => c.id === v)?.title ?? "contrato")}
+                onValueChange={(v) => {
+                  const c = contracts.find((x) => x.id === v);
+                  link("contractId", v, c ? `Contrato nº ${c.number}` : "contrato");
+                }}
               >
                 <SelectTrigger><SelectValue placeholder="Sem contrato" /></SelectTrigger>
                 <SelectContent>
                   {contracts.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.title} · {c.clientName}</SelectItem>
+                    <SelectItem key={c.id} value={c.id}>{contractLabel(c)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {linkedContract && <p className="mt-1 text-xs text-muted-foreground">Status: {linkedContract.status}</p>}
+              {linkedContract && <p className="mt-1 text-xs text-muted-foreground">{contractLabel(linkedContract)} · Status: {linkedContract.status}</p>}
             </Row>
             <Row label={<span className="flex items-center gap-1"><Handshake className="h-3 w-3" /> Oportunidade</span>}>
               <Select
                 value={invoice.dealId ?? ""}
                 onValueChange={(v) => {
                   const d = deals.find((x) => x.id === v);
-                  link("dealId", v, d ? `${d.company} · ${d.contact}` : "oportunidade");
+                  link("dealId", v, d ? d.title : "oportunidade");
                 }}
               >
                 <SelectTrigger><SelectValue placeholder="Sem oportunidade" /></SelectTrigger>
                 <SelectContent>
                   {deals.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>{d.company} · {d.contact}</SelectItem>
+                    <SelectItem key={d.id} value={d.id}>{d.title} · {d.stageName}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {linkedDeal && <p className="mt-1 text-xs text-muted-foreground">{brl(linkedDeal.value)} · Prob. {linkedDeal.probability}%</p>}
+              {linkedDeal && <p className="mt-1 text-xs text-muted-foreground">{linkedDeal.title} · {brl(linkedDeal.valueCents / 100)} · {linkedDeal.stageName}</p>}
             </Row>
           </TabsContent>
 

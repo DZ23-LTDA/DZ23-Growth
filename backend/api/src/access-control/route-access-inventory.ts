@@ -2,6 +2,7 @@ import { byRecord, deny, filter, reason } from './route-inventory/builders.js';
 import { ROUTE_ACCESS_FRAGMENTS, mergeRouteAccessFragments } from './route-inventory/index.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from './workspace-resource-map.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
+import { isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 
 import type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
@@ -39,11 +40,22 @@ const LOOKUP = 'Consulta de dado público (CEP, CNPJ, feriados, código de barra
 const INTEGRATION_ADMIN = 'Só dono/administrador (requireIntegrationScope: papel da empresa ou do inquilino) gravam; não lê registro de negócio.';
 const WHATSAPP_ADMIN = 'Conexão do canal: só dono/administrador (papel), em whatsapp-connection.handlers; não lê registro de negócio.';
 const BILLING = 'Assinatura da empresa: RBAC billing:manage (dono), não o perfil.';
+/** F2-I3: rota de recurso que saiu de workspace_records (410 RESOURCE_MOVED para qualquer perfil). */
+const MOVED_RESOURCE = 'F2: recurso movido; responde 410 sem dado';
 
 /** Rotas de registro de workspace (`/api/<recurso>` e `/api/<recurso>/:id`), geradas do mapa da C2. */
 function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
   const routes: Record<string, RouteAccessDecision> = {};
   for (const resource of workspaceRecordResources) {
+    // F2-I3: recurso movido (contacts, products, deals, contracts, pos-quotes, pos-commission-rules,
+    // pos-commissions): toda rota genérica responde 410 RESOURCE_MOVED para qualquer perfil, sem dado.
+    if (isMovedWorkspaceResource(resource)) {
+      const movedBase = `/api/${resource}`;
+      for (const route of [`GET ${movedBase}`, `GET ${movedBase}/:id`, `POST ${movedBase}`, `PATCH ${movedBase}/:id`, `DELETE ${movedBase}/:id`]) {
+        routes[route] = reason('member', MOVED_RESOURCE);
+      }
+      continue;
+    }
     if (resource.startsWith('pos-')) continue;
     const base = `/api/${resource}`;
     const detail = `${base}/:id`;
@@ -149,10 +161,10 @@ const POS_ROUTES: Record<string, RouteAccessDecision> = {
   'PATCH /api/pos/advanced/quotes/:id': deny([['sales', 'edit']], 'F1-FIX13'),
   'DELETE /api/pos/advanced/quotes/:id': deny([['sales', 'delete']], 'F1-FIX13'),
   'POST /api/pos/advanced/returns': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/advanced/commission-rules': deny([['pos', 'create']], 'F1-FIX13'),
-  'DELETE /api/pos/advanced/commission-rules/:id': deny([['pos', 'delete']], 'F1-FIX13'),
+  'POST /api/pos/advanced/commission-rules': reason('member', MOVED_RESOURCE),
+  'DELETE /api/pos/advanced/commission-rules/:id': reason('member', MOVED_RESOURCE),
   'POST /api/pos/advanced/commissions': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/advanced/commissions/:id/pay': deny([['pos', 'edit']], 'F1-FIX13'),
+  'POST /api/pos/advanced/commissions/:id/pay': reason('member', MOVED_RESOURCE),
   'POST /api/pos/advanced/operators': deny([['pos', 'create']], 'F1-FIX13'),
   'POST /api/pos/advanced/operators/verify': deny([['pos', 'view']], 'F1-FIX13'),
   'DELETE /api/pos/advanced/operators/:id': deny([['pos', 'delete']], 'F1-FIX13'),

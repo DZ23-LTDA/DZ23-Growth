@@ -1,7 +1,7 @@
 /**
  * Generic factory that builds the canonical {useList, useCreate, useUpdate,
  * useDelete} quartet for an entity backed by an `ICrudService<T>`. Mirrors the
- * hand-written `useContacts`/`useProducts` pattern so every entity gets the
+ * hand-written entity hook pattern so every entity gets the
  * same tenant-scoped TanStack Query behavior with zero boilerplate.
  *
  * Pages MUST consume these hooks instead of touching Zustand stores directly.

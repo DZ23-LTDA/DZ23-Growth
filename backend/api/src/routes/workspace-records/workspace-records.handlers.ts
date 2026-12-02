@@ -13,6 +13,7 @@ import {
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
+import { assertWorkspaceResourceNotMoved } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
 import { AccessDeniedError, filterByAccess, requireAccess, requireAnyAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
 import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
@@ -62,6 +63,8 @@ export async function handleListWorkspaceRecords(
   app: FastifyInstance,
   resourceOverride?: WorkspaceRecordResource,
 ): Promise<SuccessResponse<WorkspaceRecordListResult>> {
+  // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
+  gateMovedResource(request, resourceOverride);
   const query = workspaceRecordListQuerySchema.parse(request.query);
   const resource = resourceOverride ?? parseWorkspaceRecordResource(
     workspaceRecordParamsSchema.parse(request.params).resource,
@@ -138,6 +141,8 @@ export async function handleGetWorkspaceRecord(
   app: FastifyInstance,
   resourceOverride?: WorkspaceRecordResource,
 ): Promise<SuccessResponse<WorkspaceRecordData>> {
+  // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
+  gateMovedResource(request, resourceOverride);
   const { id } = workspaceRecordIdParamsSchema.parse({
     ...asObject(request.params),
     resource: resourceOverride ?? asObject(request.params).resource,
@@ -213,6 +218,8 @@ export async function handleCreateWorkspaceRecord(
   app: FastifyInstance,
   resourceOverride?: WorkspaceRecordResource,
 ): Promise<SuccessResponse<WorkspaceRecordData>> {
+  // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
+  gateMovedResource(request, resourceOverride);
   const actor = requireAuthentication(request);
   const query = workspaceRecordWriteQuerySchema.parse(request.query);
   const resource = resourceOverride ?? parseWorkspaceRecordResource(
@@ -275,6 +282,8 @@ export async function handleUpdateWorkspaceRecord(
   app: FastifyInstance,
   resourceOverride?: WorkspaceRecordResource,
 ): Promise<SuccessResponse<WorkspaceRecordData>> {
+  // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
+  gateMovedResource(request, resourceOverride);
   const actor = requireAuthentication(request);
   const { id } = workspaceRecordIdParamsSchema.parse({
     ...asObject(request.params),
@@ -370,6 +379,8 @@ export async function handleDeleteWorkspaceRecord(
   app: FastifyInstance,
   resourceOverride?: WorkspaceRecordResource,
 ): Promise<SuccessResponse<{ deleted: true; id: string }>> {
+  // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
+  gateMovedResource(request, resourceOverride);
   const actor = requireAuthentication(request);
   const { id } = workspaceRecordIdParamsSchema.parse({
     ...asObject(request.params),
@@ -889,6 +900,17 @@ export async function handleSaveWorkspacePreferences(
   }
 
   return saveWorkspacePatch(request, app, { preferences: preferences as Record<string, unknown> });
+}
+
+/**
+ * F2-I3: os recursos que viraram domínio próprio (contacts, products, deals, contracts, pos-quotes,
+ * pos-commission-rules, pos-commissions) respondem 410 RESOURCE_MOVED com o destino, para qualquer
+ * perfil, depois da sessão e antes de consulta, corpo, módulo, acesso ou banco — sem devolver dado.
+ */
+export function gateMovedResource(request: FastifyRequest, resourceOverride?: string): void {
+  requireAuthentication(request);
+  const raw = resourceOverride ?? asObject(request.params).resource;
+  if (typeof raw === 'string') assertWorkspaceResourceNotMoved(raw);
 }
 
 function asObject(value: unknown): Record<string, unknown> {

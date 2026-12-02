@@ -178,14 +178,15 @@ async function buildPosApp() {
 }
 
 describe('F1-FIX5 item 2.7: PDV na trilha', () => {
-  it('regra de comissão: criar e excluir gravam record.create e record.delete', async () => {
-    const { app, store } = await buildPosApp();
+  // F2-I3: a regra antiga do PDV saiu (410 com o destino); nada vai para o registro nem para a trilha.
+  it('regra de comissão antiga: criar e excluir respondem 410 e nada é gravado nem auditado', async () => {
+    const { app, records, store } = await buildPosApp();
     const created = await app.inject({ method: 'POST', url: '/api/pos/advanced/commission-rules', payload: { vendor: 'Ana', percent: 5, scope: 'geral' } });
-    expect(created.statusCode, created.body).toBe(200);
-    const id = created.json().data.id as string;
-    expect(store.rows.find((row) => row.action === 'record.create' && row.resource === 'pos-commission-rules')).toMatchObject({ recordId: id, actorId: 'user-caixa' });
-    expect((await app.inject({ method: 'DELETE', url: `/api/pos/advanced/commission-rules/${id}` })).statusCode).toBe(200);
-    expect(store.rows.find((row) => row.action === 'record.delete' && row.resource === 'pos-commission-rules')).toMatchObject({ recordId: id });
+    expect(created.statusCode, created.body).toBe(410);
+    expect(created.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { movedTo: '/api/commission-rules' } });
+    expect((await app.inject({ method: 'DELETE', url: '/api/pos/advanced/commission-rules/44444444-4444-4444-8444-444444444444' })).statusCode).toBe(410);
+    expect(records.rows).toHaveLength(0);
+    expect(store.rows).toHaveLength(0);
   });
 
   it('operador: o PIN (hash) nunca vai para a trilha', async () => {
@@ -197,10 +198,11 @@ describe('F1-FIX5 item 2.7: PDV na trilha', () => {
     expect(JSON.stringify(store.rows)).not.toMatch(/argon2/u);
   });
 
-  it('se a trilha falhar, a regra não é gravada', async () => {
+  // F2-I3: a mesma prova com o operador (a regra de comissão antiga não grava mais nada).
+  it('se a trilha falhar, o operador não é gravado', async () => {
     const { app, records, store } = await buildPosApp();
     store.fail = true;
-    const created = await app.inject({ method: 'POST', url: '/api/pos/advanced/commission-rules', payload: { vendor: 'Ana', percent: 5, scope: 'geral' } });
+    const created = await app.inject({ method: 'POST', url: '/api/pos/advanced/operators', payload: { name: 'Bia', pin: '482913', role: 'operador' } });
     expect(created.statusCode).toBeGreaterThanOrEqual(500);
     expect(records.rows).toHaveLength(0);
   });

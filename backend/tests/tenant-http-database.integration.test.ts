@@ -8,6 +8,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import { buildTestApp } from './helpers/app.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
+import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.js';
 
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
@@ -34,6 +35,9 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       DATABASE_CONNECTION_TIMEOUT: '5000',
       DATABASE_STATEMENT_TIMEOUT: '5000',
     }, { moduleAccess });
+    // F2-F2: os orçamentos do PDV são documentos de venda. O app de teste liga a fachada à API de vendas
+    // em memória; aqui o PDV inteiro é o do Postgres (o catálogo onde o produto foi copiado, RLS).
+    context.app.posQuotes = createPostgresPosQuotesFacade(context.app.database) as unknown as typeof context.app.posQuotes;
     const fixtures = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
 
     try {
@@ -51,45 +55,40 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
         actorId: scopeA.userId,
         data: { recordType: 'module_state', moduleId: 'calendar', enabled: true },
       });
-      const createA = await context.app.inject({
-        method: 'POST',
-        url: '/api/products',
-        headers: headersA,
-        payload: { name: 'Produto privado A', price: 100, stock: 5, active: true },
-      });
-      const createB = await context.app.inject({
-        method: 'POST',
-        url: '/api/products',
-        headers: headersB,
-        payload: { name: 'Produto privado B', price: 200, stock: 7, active: true },
-      });
-      expect(createA.statusCode, createA.body).toBe(200);
-      expect(createB.statusCode, createB.body).toBe(200);
-
-      const recordA = createA.json().data as { id: string };
-      const recordB = createB.json().data as { id: string };
-      // F2-F1: o PDV vende o que está no catálogo novo; o produto antigo é copiado com o MESMO id (E3).
+      // F2-I3: produto é do catálogo novo (/api/products responde 410 sem dado) e o saldo da empresa
+      // fica em inventory_item_stock; a abertura de saldo é uma entrada de estoque (com movimento).
+      const recordA = { id: randomUUID() };
+      const recordB = { id: randomUUID() };
       await fixtures.query(
         `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto privado A', $4, 100.00, $5)`,
         [recordA.id, scopeA.tenantId, scopeA.companyId, `SKU-${recordA.id}`, scopeA.userId],
       );
-      const [listA, listB, crossRead, crossUpdate, crossDelete, forgedScope] = await Promise.all([
+      await fixtures.query(
+        `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto privado B', $4, 200.00, $5)`,
+        [recordB.id, scopeB.tenantId, scopeB.companyId, `SKU-${recordB.id}`, scopeB.userId],
+      );
+      const openA = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'inventory-open-a-0001' }, payload: { productId: recordA.id, type: 'entrada', quantity: 5 } });
+      const openB = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'inventory-open-b-0001' }, payload: { productId: recordB.id, type: 'entrada', quantity: 7 } });
+      expect(openA.statusCode, openA.body).toBe(200);
+      expect(openB.statusCode, openB.body).toBe(200);
+      const stockOf = async (scope: typeof scopeA, productId: string) => Number((await context.database.withTenantScope(scope, async (db) => db.execute(sql`
+        SELECT stock::text AS stock FROM inventory_item_stock WHERE product_id = ${productId}::uuid
+      `))).rows[0]?.stock ?? Number.NaN);
+      // As rotas antigas não devolvem dado de nenhuma empresa (410), nem a forjada.
+      const legacyRoutes = await Promise.all([
         context.app.inject({ method: 'GET', url: '/api/products', headers: headersA }),
-        context.app.inject({ method: 'GET', url: '/api/products', headers: headersB }),
         context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersB }),
         context.app.inject({ method: 'PATCH', url: `/api/products/${recordA.id}`, headers: headersB, payload: { name: 'Ataque B' } }),
         context.app.inject({ method: 'DELETE', url: `/api/products/${recordA.id}`, headers: headersB }),
         context.app.inject({ method: 'GET', url: `/api/products?companyId=${scopeB.companyId}`, headers: headersA }),
       ]);
-
-      expect(listA.statusCode, listA.body).toBe(200);
-      expect(listB.statusCode, listB.body).toBe(200);
-      expect(listA.json().data.items).toEqual([expect.objectContaining({ name: 'Produto privado A' })]);
-      expect(listB.json().data.items).toEqual([expect.objectContaining({ name: 'Produto privado B' })]);
-      expect(crossRead.statusCode).toBe(404);
-      expect(crossUpdate.statusCode).toBe(404);
-      expect(crossDelete.statusCode).toBe(404);
-      expect(forgedScope.statusCode).toBe(403);
+      for (const response of legacyRoutes) {
+        expect(response.statusCode, response.body).toBe(410);
+        expect(response.body).not.toContain('Produto privado');
+      }
+      // A empresa B não mexe no saldo da A (o item da A não existe para ela).
+      const crossOpen = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'inventory-cross-open-b' }, payload: { productId: recordA.id, type: 'entrada', quantity: 1 } });
+      expect(crossOpen.statusCode).toBe(404);
       const manualMovementPayload = { productId: recordA.id, type: 'entrada', quantity: 2, reason: 'Reposição controlada' };
       const [manualMovement, repeatedManualMovement] = await Promise.all([
         context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'inventory-entry-a-0001' }, payload: manualMovementPayload }),
@@ -100,8 +99,7 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       expect(repeatedManualMovement.json().data.id).toBe(manualMovement.json().data.id);
       const crossInventory = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'inventory-cross-b-0001' }, payload: manualMovementPayload });
       expect(crossInventory.statusCode).toBe(404);
-      const productAfterEntry = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
-      expect(productAfterEntry.json().data.stock).toBe(7);
+      expect(await stockOf(scopeA, recordA.id)).toBe(7);
 
       const operator = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/operators', headers: headersA, payload: { name: 'Supervisora A', pin: '4826', role: 'supervisor' } });
       expect(operator.statusCode, operator.body).toBe(200);
@@ -124,21 +122,24 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       const crossResume = await context.app.inject({ method: 'POST', url: `/api/pos/advanced/suspended/${suspended.json().data.id}/resume`, headers: headersB });
       expect(crossResume.statusCode).toBe(404);
 
-      const quote = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/quotes', headers: headersA, payload: { validUntil: '2026-08-10', items: suspendedPayload.items, discount: 0, total: 100, idempotencyKey: 'quote-a-00000001' } });
+      // F2-F2: validade no futuro (o domínio recusa validade antes da emissão); a empresa B não mexe no
+      // orçamento da A; converter exige a venda concluída do caixa (abaixo, depois da venda).
+      const quote = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/quotes', headers: headersA, payload: { validUntil: '2099-12-31', items: suspendedPayload.items, discount: 0, total: 100, idempotencyKey: 'quote-a-00000001' } });
       expect(quote.statusCode, quote.body).toBe(200);
-      const converted = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersA, payload: { status: 'convertido' } });
-      expect(converted.json().data.status).toBe('convertido');
+      const crossQuote = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersB, payload: { status: 'cancelado' } });
+      expect(crossQuote.statusCode, crossQuote.body).toBe(404);
       const opened = await context.app.inject({ method: 'POST', url: '/api/pos/registers/open', headers: headersA, payload: { operator: 'Supervisora A', initialAmount: 0 } });
       expect(opened.statusCode, opened.body).toBe(200);
       const sale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-000000001' }, payload: { items: suspendedPayload.items, payments: [{ method: 'pix', amount: 100 }], discount: 0, subtotal: 100, total: 100, vendor: 'Vendedora A' } });
       expect(sale.statusCode, sale.body).toBe(200);
-      const productAfterSale = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
-      expect(productAfterSale.json().data.stock).toBe(6);
+      const converted = await context.app.inject({ method: 'PATCH', url: `/api/pos/advanced/quotes/${quote.json().data.id}`, headers: headersA, payload: { status: 'convertido', convertedSaleId: sale.json().data.id } });
+      expect(converted.statusCode, converted.body).toBe(200);
+      expect(converted.json().data).toMatchObject({ status: 'convertido', convertedSaleId: sale.json().data.id });
+      expect(await stockOf(scopeA, recordA.id)).toBe(6);
       const insufficientSale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-insufficient-001' }, payload: { items: [{ ...suspendedPayload.items[0], quantity: 10 }], payments: [{ method: 'pix', amount: 1000 }], discount: 0, subtotal: 1000, total: 1000, vendor: 'Vendedora A' } });
       expect(insufficientSale.statusCode, insufficientSale.body).toBe(409);
       expect(insufficientSale.json().error.code).toBe('POS_INSUFFICIENT_STOCK');
-      const productAfterRejectedSale = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
-      expect(productAfterRejectedSale.json().data.stock).toBe(6);
+      expect(await stockOf(scopeA, recordA.id)).toBe(6);
       const cancellableSale = await context.app.inject({ method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headersA, 'idempotency-key': 'sale-a-cancel-000001' }, payload: { items: suspendedPayload.items, payments: [{ method: 'fiado', amount: 100 }], discount: 0, subtotal: 100, total: 100, vendor: 'Vendedora A' } });
       expect(cancellableSale.statusCode, cancellableSale.body).toBe(200);
       const [cancelledSale, repeatedCancellation] = await Promise.all([
@@ -149,11 +150,12 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       expect(repeatedCancellation.statusCode, repeatedCancellation.body).toBe(200);
       expect(cancelledSale.json().data.status).toBe('cancelada');
       expect(repeatedCancellation.json().data.status).toBe('cancelada');
-      const productAfterCancellation = await context.app.inject({ method: 'GET', url: `/api/products/${recordA.id}`, headers: headersA });
-      expect(productAfterCancellation.json().data.stock).toBe(6);
+      expect(await stockOf(scopeA, recordA.id)).toBe(6);
       const rule = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commission-rules', headers: headersA, payload: { vendor: 'Vendedora A', percent: 5, scope: 'geral' } });
-      expect(rule.statusCode, rule.body).toBe(200);
-      // F2-F1: a comissão sai da C6 com o vendedor e a regra do cadastro novo (a regra antiga acima é a
+      // F2-I3: a regra antiga do PDV saiu (410 com o destino); a comissão usa as regras da C1.
+      expect(rule.statusCode, rule.body).toBe(410);
+      expect(rule.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { movedTo: '/api/commission-rules' } });
+      // F2-F1: a comissão sai da C6 com o vendedor e a regra do cadastro novo (a regra antiga é a
       // que a E3 copia para commission_rules; aqui copiada à mão, com o vendedor pelo nome).
       const sellerA = randomUUID();
       await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Vendedora A')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
@@ -180,21 +182,18 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       expect(snapshotA.json().data).toMatchObject({ operators: [expect.objectContaining({ name: 'Supervisora A' })], suspended: [expect.objectContaining({ id: suspended.json().data.id })] });
       expect(snapshotB.json().data).toMatchObject({ operators: [], suspended: [], quotes: [] });
 
-      const productA = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
-        SELECT tenant_id, company_id, data->>'name' AS name, (data->>'stock')::numeric AS stock
-        FROM workspace_records
-        WHERE resource = 'products'
-      `));
-      const productB = await context.database.withTenantScope(scopeB, async (db) => db.execute(sql`
-        SELECT tenant_id, company_id, data->>'name' AS name, (data->>'stock')::numeric AS stock
-        FROM workspace_records
-        WHERE resource = 'products'
-      `));
+      // Saldo de cada empresa só na empresa (RLS), lido do catálogo novo.
+      const stockQuery = sql`
+        SELECT s.tenant_id, s.company_id, i.name, s.stock::text AS stock
+        FROM inventory_item_stock s JOIN catalog_items i ON i.id = s.item_id AND i.tenant_id = s.tenant_id AND i.company_id = s.company_id
+      `;
+      const productA = await context.database.withTenantScope(scopeA, async (db) => db.execute(stockQuery));
+      const productB = await context.database.withTenantScope(scopeB, async (db) => db.execute(stockQuery));
       expect(productA.rows).toEqual([
-        expect.objectContaining({ tenant_id: scopeA.tenantId, company_id: scopeA.companyId, name: 'Produto privado A', stock: '6' }),
+        expect.objectContaining({ tenant_id: scopeA.tenantId, company_id: scopeA.companyId, name: 'Produto privado A', stock: '6.000' }),
       ]);
       expect(productB.rows).toEqual([
-        expect.objectContaining({ tenant_id: scopeB.tenantId, company_id: scopeB.companyId, name: 'Produto privado B', stock: '7' }),
+        expect.objectContaining({ tenant_id: scopeB.tenantId, company_id: scopeB.companyId, name: 'Produto privado B', stock: '7.000' }),
       ]);
       const ledger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
         SELECT tenant_id, company_id, product_id::text, movement_type, quantity::text, previous_stock::text, resulting_stock::text

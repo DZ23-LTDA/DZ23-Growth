@@ -8,9 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useContacts } from "@/services/hooks/useContacts";
 import { useCreateTask, useUpdateTask } from "@/services/hooks";
-import { useDeals } from "@/services/hooks/usePipeline";
+import { usePartyClients } from "@/features/parties/lookups";
+import { useOpportunityOptions } from "@/features/crm/lookups";
+import { useAccess } from "@/features/access/useAccess";
+import { useAuthStore } from "@/stores/authStore";
 import type { Task, TaskPriority, TaskStatus } from "@/types/sofia";
 import { rejeitarCampo, limparInvalido } from "@/lib/focus-invalid-field";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
@@ -24,15 +26,19 @@ interface Props {
   defaultDealId?: string;
 }
 
+// F2-I4: o responsável padrão é quem está logado (antes era um nome fictício fixo).
 const empty = {
-  title: "", description: "", clientId: "none", dealId: "none", owner: "Ana Souza", dueAt: "",
+  title: "", description: "", clientId: "none", dealId: "none", owner: "", dueAt: "",
   priority: "Média" as TaskPriority, status: "Pendente" as TaskStatus,
 };
 
 export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defaultDealId }: Props) {
-  const { data: clients = [] } = useContacts();
-  const { data: columns = [] } = useDeals();
-  const deals = useMemo(() => columns.flatMap((c) => c.deals), [columns]);
+  // F2-I4: cliente e oportunidade vêm de pessoas (`/api/parties`) e do funil (`/api/crm`), só para
+  // quem pode vê-los (sem 403 abrindo o aviso global por cima da tarefa).
+  const { can } = useAccess();
+  const { data: clients = [] } = usePartyClients("customer", { enabled: open && can("customers", "view") });
+  const { data: deals = [] } = useOpportunityOptions({ enabled: open && can("sales", "view") });
+  const currentUserName = useAuthStore((state) => state.user?.name ?? "");
   const createTask = useCreateTask();
   const updateTask = useUpdateTask();
   const initialForm = useMemo(() => (task
@@ -46,7 +52,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         priority: task.priority,
         status: task.status,
       }
-    : { ...empty, clientId: defaultClientId ?? "none", dealId: defaultDealId ?? "none" }), [task, defaultClientId, defaultDealId]);
+    : { ...empty, owner: currentUserName, clientId: defaultClientId ?? "none", dealId: defaultDealId ?? "none" }), [task, defaultClientId, defaultDealId, currentUserName]);
   const draft = useDraftForm({ formKey: task ? `tarefas:editar:${task.id}` : "tarefas:novo", initial: initialForm, active: open });
   const { values: form, setValues: setForm } = draft;
   const close = () => draft.requestClose(() => onOpenChange(false));
@@ -123,7 +129,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">Nenhuma</SelectItem>
-                {deals.map((d) => <SelectItem key={d.id} value={d.id}>{d.contact} · {d.company}</SelectItem>)}
+                {deals.map((d) => <SelectItem key={d.id} value={d.id}>{d.title} · {d.stageName}</SelectItem>)}
               </SelectContent>
             </Select>
           </Field>

@@ -245,7 +245,8 @@ describeWithDatabase('F2-C5: vínculos venda ↔ conta a receber no PostgreSQL',
     for (const [saleId, data, resource] of [
       [sale.id, { origin: 'manual', saleId: sale.id }, 'finance'],
       [sale.id, { origin: 'venda', saleId: randomUUID() }, 'finance'],
-      [sale.id, { origin: 'venda', saleId: sale.id }, 'contacts'],
+      // F2-I3: recurso errado com um recurso que ficou (contacts não aceita mais gravação do app).
+      [sale.id, { origin: 'venda', saleId: sale.id }, 'tasks'],
       [quote.id, { origin: 'venda', saleId: quote.id }, 'finance'],
     ] as const) {
       const error = await attempt(saleId, data, resource);

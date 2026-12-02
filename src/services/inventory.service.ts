@@ -1,18 +1,29 @@
 /**
  * Inventory service: stock movements + product meta. Pages MUST NOT import
  * useInventoryStore directly.
+ *
+ * F2-I4: o produto vem do catálogo novo (`/api/catalog/items`, B2); o recurso antigo `products`
+ * responde 410 depois da I3. O saldo de cada item é o da movimentação mais recente
+ * (`resultingStock`, gravado pelo servidor). Estoque mínimo e fornecedor não estão no catálogo:
+ * voltam com o estoque novo (F5); até lá a tela não inventa alerta de estoque baixo.
  */
 import { useInventoryStore, type InventoryMovement, type InventoryMeta, type MovementType } from "@/stores/inventoryStore";
 import { runtime } from "@/config/runtime";
 import { DataProvider } from "@/services/providers";
 import { api } from "@/lib/api";
 import { getActiveTenantId } from "@/lib/tenantStorage";
+import { catalogItemsToProducts, listAllCatalogItems } from "@/features/catalog/lookups";
 import type { Product } from "@/types/sofia";
 
 const inv = () => useInventoryStore.getState();
 const movements = DataProvider.inventory;
-const products = DataProvider.products;
 type Envelope<T> = { data: T };
+
+/** Itens que têm estoque: produtos e kits (serviço não tem saldo). */
+export const STOCKED_CATALOG_TYPES = ["produto", "kit"] as const;
+
+export const INVENTORY_META_MOVED_MESSAGE =
+  "Estoque mínimo e fornecedor voltam com o novo módulo de estoque. O custo do item é editado no cadastro do produto.";
 
 function inventoryPath(productId?: string) {
   const params = new URLSearchParams({ companyId: getActiveTenantId() });
@@ -23,20 +34,24 @@ function inventoryPath(productId?: string) {
 function productMeta(product: Product): InventoryMeta {
   return {
     productId: product.id,
-    minStock: product.minStock ?? 0,
+    minStock: 0,
     cost: product.cost ?? 0,
-    supplier: product.supplier,
   };
 }
 
-async function applyStock(productId: string, type: "entrada" | "saida" | "ajuste", quantity: number) {
-  const p = await products.getById(productId) as Product | undefined;
-  if (!p) return;
-  let next = p.stock ?? 0;
-  if (type === "entrada") next += quantity;
-  else if (type === "saida") next = Math.max(0, next - quantity);
-  else next = quantity;
-  await products.update(p.id, { stock: next });
+/** Saldo por item: o `resultingStock` da movimentação mais recente de cada um (quem não tem, fica de fora). */
+export function stockBalancesFromMovements(rows: readonly InventoryMovement[]): Record<string, number> {
+  const latest = new Map<string, InventoryMovement>();
+  for (const row of rows) {
+    if (typeof row.resultingStock !== "number") continue;
+    const current = latest.get(row.productId);
+    if (!current || new Date(row.createdAt).getTime() >= new Date(current.createdAt).getTime()) latest.set(row.productId, row);
+  }
+  return Object.fromEntries([...latest].map(([productId, row]) => [productId, row.resultingStock as number]));
+}
+
+async function stockedProducts(): Promise<Product[]> {
+  return catalogItemsToProducts(await listAllCatalogItems([...STOCKED_CATALOG_TYPES]));
 }
 
 export const inventoryService = {
@@ -56,7 +71,6 @@ export const inventoryService = {
         { retry: false, idempotencyKey: m.reference ? `inventory:${m.reference}` : `inventory:${crypto.randomUUID()}` },
       )).data;
     }
-    await applyStock(m.productId, m.type, m.quantity);
     return movements.create(m);
   },
   async entry(productId: string, quantity: number, meta?: Partial<InventoryMovement>) {
@@ -70,20 +84,14 @@ export const inventoryService = {
   },
   async getMeta(): Promise<Record<string, InventoryMeta>> {
     if (runtime.USE_REST_API) {
-      const list = await products.list() as Product[];
+      const list = await stockedProducts();
       return Object.fromEntries(list.map((product) => [product.id, productMeta(product)]));
     }
     return inv().meta;
   },
   async setProductMeta(productId: string, patch: Partial<Omit<InventoryMeta, "productId">>) {
     if (runtime.USE_REST_API) {
-      const normalized = {
-        ...(patch.minStock !== undefined ? { minStock: Math.max(0, patch.minStock) } : {}),
-        ...(patch.cost !== undefined ? { cost: Math.max(0, patch.cost) } : {}),
-        ...(patch.supplier !== undefined ? { supplier: patch.supplier.trim() } : {}),
-      };
-      await products.update(productId, normalized);
-      return;
+      throw new Error(INVENTORY_META_MOVED_MESSAGE);
     }
     inv().setMeta(productId, patch);
   },
@@ -94,17 +102,9 @@ export const inventoryService = {
     const rows = await movements.list() as InventoryMovement[];
     return productId ? rows.filter((m) => m.productId === productId) : rows;
   },
-  async getLowStock() {
-    const list = await products.list() as Product[];
-    const meta = runtime.USE_REST_API
-      ? Object.fromEntries(list.map((product) => [product.id, productMeta(product)]))
-      : inv().meta;
-    return list
-      .map((p) => {
-        const min = meta[p.id]?.minStock ?? 0;
-        return { product: p, balance: p.stock ?? 0, minStock: min };
-      })
-      .filter((r) => r.minStock > 0 && r.balance <= r.minStock);
+  async getLowStock(): Promise<Array<{ product: Product; balance: number; minStock: number }>> {
+    // Sem estoque mínimo no catálogo (F5), não há alerta a dar: lista vazia em vez de alerta falso.
+    return [];
   },
 };
 

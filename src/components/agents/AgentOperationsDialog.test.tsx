@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock("@/services/agent-execution.service", () => ({ agentExecutionService: api }));
-vi.mock("@/services/pipeline.service", () => ({ pipelineService: { listDeals: vi.fn().mockResolvedValue([]) } }));
+vi.mock("@/features/crm/lookups", () => ({ listOpportunityOptions: vi.fn().mockResolvedValue([]) }));
 vi.mock("@/services/automation-rules.service", () => ({ automationRulesService: { rules: vi.fn().mockResolvedValue([]) } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { id: "tenant-test", company: { id: "company-test" } } }) }));
 // F1-FIX14: a tela só oferece o que o perfil pode; o padrão aqui é "pode tudo" (dono/administrador).

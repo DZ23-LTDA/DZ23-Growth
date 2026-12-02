@@ -55,8 +55,10 @@ function Onde() {
   return <p>{`Tela de vendas ${location.search}`}</p>;
 }
 
+let lastClient: QueryClient | null = null;
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  lastClient = client;
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/dashboard/funil"]}>
@@ -105,7 +107,8 @@ describe("FunnelPage (F2-G10)", () => {
     await waitFor(() => expect(within(cartao).getByText("Ana Souza")).toBeInTheDocument());
     expect(mocks.opportunities).toHaveBeenCalledWith({ pipelineId: "p1" });
     await expectNoAxeViolations(container);
-    // Deixa as leituras de nomes (clientes e vendedores) terminarem antes de desmontar: sem aviso de act.
+    // Espera TODAS as leituras (nomes de clientes e vendedores dos outros cartões) antes de desmontar: sem aviso de act.
+    await waitFor(() => expect(lastClient?.isFetching() ?? 0).toBe(0));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   });
 

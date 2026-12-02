@@ -19,23 +19,23 @@ const inventoryProvider = {
   useAll: vi.fn(),
 };
 
-const productsProvider = {
-  list: vi.fn(),
-  getById: vi.fn(),
-  create: vi.fn(),
-  update: vi.fn(),
-  delete: vi.fn(),
-  search: vi.fn(),
-  paginate: vi.fn(),
-  useAll: vi.fn(),
-};
-
 vi.mock("@/services/providers", () => ({
   DataProvider: {
     inventory: inventoryProvider,
-    products: productsProvider,
   },
 }));
+
+// F2-I4: o produto vem do catálogo novo (`/api/catalog/items`); o recurso antigo `products` responde 410.
+const catalog = vi.hoisted(() => ({ listAllCatalogItems: vi.fn() }));
+vi.mock("@/features/catalog/lookups", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/catalog/lookups")>()),
+  listAllCatalogItems: catalog.listAllCatalogItems,
+}));
+
+const catalogItem = (id: string, costPriceCents?: number) => ({
+  id, type: "produto", format: "simples", name: id, sku: id, unit: "UN", salePriceCents: 1000, fiscal: {}, variants: [], kit: null,
+  active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...(costPriceCents === undefined ? {} : { costPriceCents }),
+});
 
 describe("inventoryService", () => {
   beforeEach(() => {
@@ -58,7 +58,6 @@ describe("inventoryService", () => {
       },
       expect.objectContaining({ retry: false, idempotencyKey: "inventory:sale-1" }),
     );
-    expect(productsProvider.update).not.toHaveBeenCalled();
     expect(inventoryProvider.create).not.toHaveBeenCalled();
   });
 
@@ -79,39 +78,34 @@ describe("inventoryService", () => {
     );
   });
 
-  it("reads product metadata from the canonical REST product in API mode", async () => {
+  it("F2-I4: custo vem do catálogo novo; estoque mínimo fica 0 até o estoque novo (F5)", async () => {
     const { inventoryService } = await import("./inventory.service");
-    productsProvider.list.mockResolvedValueOnce([
-      { id: "prd-1", stock: 4, minStock: 5, cost: 12.5, supplier: "Fornecedor" },
-    ]);
+    catalog.listAllCatalogItems.mockResolvedValueOnce([catalogItem("prd-1", 1250), catalogItem("prd-2")]);
 
     await expect(inventoryService.getMeta()).resolves.toEqual({
-      "prd-1": { productId: "prd-1", minStock: 5, cost: 12.5, supplier: "Fornecedor" },
+      "prd-1": { productId: "prd-1", minStock: 0, cost: 12.5 },
+      "prd-2": { productId: "prd-2", minStock: 0, cost: 0 },
     });
+    expect(catalog.listAllCatalogItems).toHaveBeenCalledWith(["produto", "kit"]);
   });
 
-  it("persists product metadata through the canonical REST product", async () => {
-    const { inventoryService } = await import("./inventory.service");
-    productsProvider.update.mockResolvedValueOnce({ id: "prd-1" });
-
-    await inventoryService.setProductMeta("prd-1", { minStock: 3, cost: 8, supplier: "  ACME  " });
-
-    expect(productsProvider.update).toHaveBeenCalledWith("prd-1", {
-      minStock: 3,
-      cost: 8,
-      supplier: "ACME",
-    });
+  it("F2-I4: configurar mínimo/fornecedor recusa com a próxima ação (o produto antigo não grava mais)", async () => {
+    const { inventoryService, INVENTORY_META_MOVED_MESSAGE } = await import("./inventory.service");
+    await expect(inventoryService.setProductMeta("prd-1", { minStock: 3 })).rejects.toThrow(INVENTORY_META_MOVED_MESSAGE);
+    expect(api.post).not.toHaveBeenCalled();
   });
 
-  it("uses the current product stock for low-stock detection", async () => {
+  it("F2-I4: sem estoque mínimo no catálogo não há alerta de estoque baixo inventado", async () => {
     const { inventoryService } = await import("./inventory.service");
-    productsProvider.list.mockResolvedValueOnce([
-      { id: "low", stock: 2, minStock: 3 },
-      { id: "ok", stock: 8, minStock: 3 },
-    ]);
+    await expect(inventoryService.getLowStock()).resolves.toEqual([]);
+  });
 
-    await expect(inventoryService.getLowStock()).resolves.toEqual([
-      { product: { id: "low", stock: 2, minStock: 3 }, balance: 2, minStock: 3 },
-    ]);
+  it("F2-I4: saldo de cada produto é o `resultingStock` da movimentação mais recente", async () => {
+    const { stockBalancesFromMovements } = await import("./inventory.service");
+    expect(stockBalancesFromMovements([
+      { id: "a", productId: "p1", type: "entrada", quantity: 5, resultingStock: 5, createdAt: "2026-12-01T10:00:00.000Z" },
+      { id: "b", productId: "p1", type: "saida", quantity: 2, resultingStock: 3, createdAt: "2026-12-02T10:00:00.000Z" },
+      { id: "c", productId: "p2", type: "ajuste", quantity: 7, createdAt: "2026-12-02T10:00:00.000Z" },
+    ])).toEqual({ p1: 3 });
   });
 });

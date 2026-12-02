@@ -23,6 +23,7 @@ import {
   handleDeleteQuote,
   handleCreateReturn,
   handleCreateCommissionRule,
+  handleDeleteCommissionRule,
   handleCreateCommission,
   handlePayCommission,
   handleCreateOperator,
@@ -119,7 +120,7 @@ export async function registerPublicPosRoutes(
   app.delete('/api/pos/advanced/quotes/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/quotes/:id', config), async (request) => handleDeleteQuote(request, app));
   app.post('/api/pos/advanced/returns', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/returns', config), async (request) => handleCreateReturn(request, app));
   app.post('/api/pos/advanced/commission-rules', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commission-rules', config), async (request) => handleCreateCommissionRule(request, app));
-  app.delete('/api/pos/advanced/commission-rules/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/commission-rules/:id', config), async (request) => handleDeleteAdvanced(request, app, 'pos-commission-rules'));
+  app.delete('/api/pos/advanced/commission-rules/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/commission-rules/:id', config), async (request) => handleDeleteCommissionRule(request, app));
   app.post('/api/pos/advanced/commissions', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commissions', config), async (request) => handleCreateCommission(request, app));
   app.post('/api/pos/advanced/commissions/:id/pay', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/commissions/:id/pay', config), async (request) => handlePayCommission(request, app));
   app.post('/api/pos/advanced/operators', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/operators', config), async (request) => handleCreateOperator(request, app));

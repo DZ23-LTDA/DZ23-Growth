@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { buildSofiaSuggestions } from "@/ai/sofia/suggestions";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useCreateTask, useDeals, useFinance, useKnowledgeBase, useTasks } from "@/services/hooks";
-import type { PipelineDeal } from "@/types/domain";
+import { useCreateTask, useFinance, useKnowledgeBase, useTasks } from "@/services/hooks";
+import { useAccess } from "@/features/access/useAccess";
+import { usePartyClients } from "@/features/parties/lookups";
+import { useOpportunityOptions } from "@/features/crm/lookups";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { Invoice } from "@/stores/financeStore";
 import type { KnowledgeArticle } from "@/types/entities";
@@ -22,8 +23,10 @@ interface Props {
 }
 
 export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
-  const { data: clients = [] } = useContacts();
-  const { data: dealsData = [] } = useDeals();
+  // F2-I4: cliente e oportunidade vêm de pessoas e do funil novos, só para quem pode vê-los.
+  const { can } = useAccess();
+  const { data: clients = [] } = usePartyClients("customer", { enabled: can("customers", "view") });
+  const { data: deals = [] } = useOpportunityOptions({ enabled: can("sales", "view") });
   const { data: tasksData = [] } = useTasks();
   const { data: invoicesData = [] } = useFinance();
   const { data: articlesData = [] } = useKnowledgeBase();
@@ -42,10 +45,9 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
 
   const s = useMemo(() => {
     const client = clients.find((c) => c.id === thread?.clientId);
-    const allDeals = dealsData as PipelineDeal[];
-    const deal = allDeals.find((d) => d.id === (dealId ?? thread?.dealId));
+    const deal = deals.find((d) => d.id === (dealId ?? thread?.dealId));
     return buildSofiaSuggestions({ thread, client, deal, tasks, invoices, articles });
-  }, [clients, dealsData, tasks, invoices, articles, thread, dealId]);
+  }, [clients, deals, tasks, invoices, articles, thread, dealId]);
 
   if (!aiActive) {
     return (

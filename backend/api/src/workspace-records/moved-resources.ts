@@ -34,3 +34,25 @@ const MOVED: ReadonlySet<string> = new Set(F2_MOVED_WORKSPACE_RESOURCES);
 export function isMovedWorkspaceResource(resource: string): resource is MovedWorkspaceResource {
   return MOVED.has(resource);
 }
+
+/**
+ * F2-I3: resposta de toda rota de um recurso movido — `410 RESOURCE_MOVED` com o destino em
+ * `details.movedTo`, para qualquer perfil (inclusive o dono), antes de ler corpo, consulta ou banco e
+ * sem devolver dado. O banco também recusa gravação (gatilho da migração 20261202002600).
+ */
+export class ResourceMovedError extends Error {
+  readonly code = 'RESOURCE_MOVED';
+  readonly statusCode = 410;
+  readonly details: { resource: MovedWorkspaceResource; movedTo: string };
+
+  constructor(resource: MovedWorkspaceResource, movedTo: string = F2_MOVED_RESOURCE_DESTINATIONS[resource]) {
+    super(`Este cadastro mudou de lugar e não é mais lido nem gravado aqui. Use ${movedTo}.`);
+    this.name = 'ResourceMovedError';
+    this.details = { resource, movedTo };
+  }
+}
+
+/** Lança o 410 quando o recurso foi movido; não faz nada para os outros. */
+export function assertWorkspaceResourceNotMoved(resource: string): void {
+  if (isMovedWorkspaceResource(resource)) throw new ResourceMovedError(resource);
+}

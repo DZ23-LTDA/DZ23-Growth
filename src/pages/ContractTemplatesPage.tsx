@@ -14,11 +14,11 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { CONTRACT_TEMPLATES } from "@/data/contract-templates";
 import { CONTRACT_CATEGORIES, type ContractCategoryId, type ContractTemplate } from "@/types/contract-templates";
 import { useContractTemplatesStore } from "@/stores/contractTemplatesStore";
-import { useContractsHooks } from "@/services/hooks";
-import { useEntityCrud } from "@/services/hooks/useEntityCrud";
-import type { Contract } from "@/types/entities";
 import { TemplatePreviewDrawer } from "@/components/contracts/TemplatePreviewDrawer";
-import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
+import { salesFormHref } from "@/features/sales/openSalesForm";
+
+/** F2-I4: os contratos moram na aba Contratos de Vendas (G5). */
+const CONTRACTS_PATH = "/dashboard/vendas?aba=contratos";
 
 type Filter = "all" | "favorites" | "recents" | ContractCategoryId;
 
@@ -26,7 +26,6 @@ export function ContractTemplatesPage() {
   usePageTitle("Biblioteca de contratos");
   const navigate = useNavigate();
   const { favorites, recents, pushRecent } = useContractTemplatesStore();
-  const { create } = useEntityCrud<Contract>(useContractsHooks);
 
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -58,7 +57,7 @@ export function ContractTemplatesPage() {
         title="Biblioteca de modelos"
         description="Modelos oficiais organizados por categoria. Preview, variáveis e criação em um clique."
         action={
-          <Button variant="outline" size="sm" onClick={() => navigate("/contratos")}>
+          <Button variant="outline" size="sm" onClick={() => navigate(CONTRACTS_PATH)}>
             <ArrowLeft className="mr-1.5 h-3.5 w-3.5" /> Voltar aos contratos
           </Button>
         }
@@ -143,19 +142,18 @@ export function ContractTemplatesPage() {
         template={previewing}
         onClose={() => setPreviewing(null)}
         onUse={({ title, sections, templateId }) => {
+          // F2-I4: o contrato nasce no formulário único de vendas (cliente, itens e cobrança reais),
+          // nunca mais um rascunho com cliente "A definir" no recurso antigo `contracts`. O texto do
+          // modelo vai para a área de transferência (para colar nas observações), quando o navegador deixa.
           pushRecent(templateId);
-          create({
-            title,
-            clientName: "A definir",
-            value: 0,
-            startDate: hojeLocal(),
-            endDate: diasDepoisLocal(365),
-            status: "Rascunho",
-            sections,
-          } as unknown as Partial<Contract>);
           setPreviewing(null);
-          toast.success("Contrato criado a partir do modelo");
-          navigate("/contratos");
+          const text = [title, ...sections.map((section) => `${section.title}\n${section.body}`)].join("\n\n");
+          const copy = typeof navigator !== "undefined" && navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error("sem área de transferência"));
+          void copy.then(
+            () => toast.success("Texto do modelo copiado. Preencha cliente, itens e cobrança do contrato."),
+            () => toast.info("Preencha cliente, itens e cobrança do contrato. O modelo continua na biblioteca para consulta."),
+          );
+          navigate(salesFormHref("recorrente"));
         }}
       />
     </div>

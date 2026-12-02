@@ -148,7 +148,8 @@ export function newRecordTypeByKey(key: string): NewRecordType | undefined {
 
 /**
  * F2-G5: venda e orçamento abrem o formulário único da G3 (`/dashboard/vendas/novo?novo=...`), não a
- * lista de vendas. O contrato (N K) segue na tela de contratos até a I4 trocá-la.
+ * lista de vendas. O contrato (N K) vai para `/dashboard/contratos?novo=1`, que desde a F2-I4 só
+ * redireciona para o mesmo formulário no modo contrato (`/dashboard/vendas/novo?novo=contrato`).
  */
 const SALES_FORM_KIND: Partial<Record<NewRecordId, SalesFormKind>> = { venda: "venda", orcamento: "orcamento" };
 

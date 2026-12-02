@@ -38,10 +38,18 @@ vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
   return { useAccess: () => fakeAccess({ allow: allowed, denyActions: deniedActions }) };
 });
-vi.mock("@/services/contacts.service", () => ({
-  contactsService: { list: source("contacts", "customers", () => [{ id: "c1", name: "Lead Novo", status: "Lead" }]) },
-}));
-vi.mock("@/services/products.service", () => ({ productsService: { list: source("products", "products", () => []) } }));
+// F2-I4: o "lead sem tarefa" vem das oportunidades abertas do funil novo (`/api/crm`), não do recurso
+// antigo `contacts` (que não tem mais "Lead"). Produtos não entram: o estoque baixo volta com a F5.
+const opportunities = source("opportunities", "sales", () => [
+  { id: "o1", title: "Lead Novo", status: "aberta", partyId: "p1", valueCents: 0, stageName: "Novo lead", stageKind: "aberta", probabilityBp: 1000, updatedAt: new Date().toISOString() },
+]);
+vi.mock("@/features/crm/lookups", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    useOpportunityOptions: (options: { enabled?: boolean } = {}) =>
+      useQuery({ queryKey: ["opportunity-options"], queryFn: () => opportunities(), enabled: options.enabled ?? true }),
+  };
+});
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => []), create: vi.fn(async (data: unknown) => data) } }));
 vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [overdue]) } }));
 vi.mock("@/services/calendar.service", () => ({ calendarService: { list: source("calendar", "calendar", () => []) } }));
@@ -74,20 +82,20 @@ describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     localStorage.clear();
   });
 
-  it("perfil que vê só clientes usa a Sofia (pronta) sem pedir o resto", async () => {
-    allowed = ["sofia", "customers"];
+  it("perfil que vê só vendas usa a Sofia (pronta) sem pedir o resto", async () => {
+    allowed = ["sofia", "sales"];
     renderPage();
     await settled();
 
     expect(await screen.findByText("Sugestões da Sofia")).toBeInTheDocument();
     expect(screen.queryByText("Sem permissão para ver esta tela")).not.toBeInTheDocument();
-    for (const name of ["products", "tasks", "finance", "calendar", "inventoryMeta"]) {
+    for (const name of ["tasks", "finance", "calendar", "inventoryMeta"]) {
       expect(requested[name] ?? 0, name).toBe(0);
     }
-    expect(requested.contacts).toBeGreaterThan(0);
+    expect(requested.opportunities).toBeGreaterThan(0);
   });
 
-  it("Vendedor (sem financeiro): a Sofia fica pronta e sugere contatar o lead", async () => {
+  it("Vendedor (sem financeiro): a Sofia fica pronta e sugere contatar o lead (oportunidade aberta sem tarefa)", async () => {
     allowed = VENDEDOR;
     renderPage();
     await settled();
@@ -104,7 +112,7 @@ describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
 
     expect(await screen.findByText("Padaria Sol")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Criar tarefa/u })).not.toBeInTheDocument();
-    for (const name of ["tasks", "calendar", "products"]) expect(requested[name] ?? 0, name).toBe(0);
+    for (const name of ["tasks", "calendar", "opportunities"]) expect(requested[name] ?? 0, name).toBe(0);
   });
 
   it("vê tarefas mas não pode criar: 'Criar tarefa' some (F1-FIX12 item C)", async () => {

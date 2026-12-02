@@ -21,7 +21,10 @@ export type SearchRecordType =
   | "document"
   | "task"
   | "fiscal_document"
-  | "conversation";
+  | "conversation"
+  // F2-I1/I4: fornecedor (pessoa com papel de fornecedor ou transportadora) e oportunidade do funil.
+  | "supplier"
+  | "opportunity";
 
 export interface SearchRecordResult {
   type: SearchRecordType;

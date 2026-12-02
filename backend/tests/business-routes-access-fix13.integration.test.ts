@@ -96,6 +96,7 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('DELETE FROM document_sequences WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM parties WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
@@ -169,9 +170,9 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   }
 
   it('estoque: comprador lê e grava (saldo no banco); os outros perfis recebem 403 sem gravar', async () => {
-    const product = await call('comprador', 'POST', '/api/products', { name: 'Produto FIX13', price: 10, stock: 0, active: true });
-    expect(product.statusCode, product.body).toBe(200);
-    const productId = product.json().data.id as string;
+    // F2-I3: o produto é do catálogo novo (/api/products responde 410); o saldo fica em inventory_item_stock.
+    const productId = randomUUID();
+    await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto FIX13', $4, 10, 'dono')", [productId, tenantId, companyId, `FIX13-${run}`]);
 
     const entry = await call('comprador', 'POST', '/api/inventory/movements', { productId, type: 'entrada', quantity: 4 });
     expect(entry.statusCode, entry.body).toBe(200);
@@ -190,8 +191,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       expect(write.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
     expect(await movementCount()).toBe(1);
-    const stock = await asApp<{ stock: string }>("SELECT data->>'stock' AS stock FROM workspace_records WHERE id = $1", [productId]);
-    expect(stock).toEqual([{ stock: '4' }]);
+    const stock = await asApp<{ stock: string }>('SELECT stock::text AS stock FROM inventory_item_stock WHERE product_id = $1', [productId]);
+    expect(stock).toEqual([{ stock: '4.000' }]);
   }, 120_000);
 
   it('atendimento: vendedor e atendente leem conversas; financeiro, contador e comprador recebem 403', async () => {
@@ -227,14 +228,14 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     await appClient.query('BEGIN');
     try {
       const movements = await appClient.query('SELECT id FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
-      const records = await appClient.query('SELECT id FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+      const records = await appClient.query('SELECT id FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
       expect(movements.rows).toEqual([]);
       expect(records.rows).toEqual([]);
     } finally {
       await appClient.query('ROLLBACK');
     }
     // Com o escopo, os mesmos dados aparecem (o vazio acima é da RLS, não de banco vazio).
-    expect((await asApp<{ id: string }>('SELECT id::text FROM workspace_records WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
+    expect((await asApp<{ id: string }>('SELECT id::text FROM inventory_item_stock WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
     expect((await asApp<{ id: string }>('SELECT id::text FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId])).length).toBeGreaterThan(0);
   }, 120_000);
 

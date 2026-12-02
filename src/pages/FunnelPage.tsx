@@ -56,7 +56,7 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /**
  * F2-G10 — Funil de vendas (Kanban) no domínio novo (`/api/crm/*`, F2-C7). Substitui o
- * `CrmKanbanPage` (recurso antigo `deals`), que fica sem uso e sai na I4.
+ * Kanban antigo do recurso `deals`, que saiu na F2-I4.
  *
  * Colunas por etapa com soma e valor ponderado; mover arrastando (mouse, toque e teclado) ou pelo
  * painel; "Gerar orçamento" cria o orçamento pela C7 e abre na tela de vendas; "Ganhou" e

@@ -8,9 +8,9 @@ import { EntityFormDialog, type FieldDef } from "@/components/common/EntityFormD
 import { type PurchaseOrder, type PurchaseStatus, type PurchaseEvent } from "@/stores/purchasesStore";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
-import { useContacts } from "@/services/hooks/useContacts";
+import { usePartyClients } from "@/features/parties/lookups";
 import { useCreateFinanceItem } from "@/services/hooks/useFinance";
-import { useProducts, useUpdateProduct } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import { usePurchasesHooks } from "@/services/hooks";
 import { useRegisterMovement } from "@/services/hooks/useInventory";
 import { useAccess } from "@/features/access/useAccess";
@@ -40,9 +40,10 @@ export function PurchasesPage() {
   const removePurchase = Object.assign((id: string) => removePurchaseMutation.mutate(id), removePurchaseMutation);
 
   // F1-FIX9: listas do formulário só para quem as vê (um 403 abria o aviso global "Acesso restrito").
-  const { data: clients = [] } = useContacts({ enabled: can("customers") });
-  const { data: products = [] } = useProducts({ enabled: can("products") });
-  const updateProduct = useUpdateProduct();
+  // F2-I4: o fornecedor vinculado vem do cadastro de fornecedores (`/api/parties?role=supplier`) e o
+  // produto do catálogo novo (`/api/catalog/items`).
+  const { data: suppliers = [] } = usePartyClients("supplier", { enabled: can("suppliers") });
+  const { data: products = [] } = useCatalogProducts({ enabled: can("products"), type: ["produto", "kit"] });
   const createInvoice = useCreateFinanceItem();
   const registerMovement = useRegisterMovement();
 
@@ -96,17 +97,15 @@ export function PurchasesPage() {
 
   const receive = async (p: PurchaseOrder) => {
     if (p.productId) {
-      const prod = products.find((x) => x.id === p.productId);
-      if (prod) {
-        registerMovement.mutate({
-          productId: p.productId,
-          type: "entrada",
-          quantity: p.quantity,
-          reason: `Recebimento compra ${p.number}`,
-          reference: p.id,
-        });
-        updateProduct.mutate({ id: p.productId, patch: { stock: prod.stock + p.quantity } });
-      }
+      // F2-I4: o saldo sobe pela movimentação de entrada (o servidor grava o estoque). Antes a tela
+      // também regravava `stock` no produto antigo, contando a entrada duas vezes.
+      registerMovement.mutate({
+        productId: p.productId,
+        type: "entrada",
+        quantity: p.quantity,
+        reason: `Recebimento compra ${p.number}`,
+        reference: p.id,
+      });
     }
     // Se ainda não havia conta a pagar (foi direto para recebido)
     let extraPatch: Partial<PurchaseOrder> = { status: "Recebido", receivedAt: now() };
@@ -203,8 +202,8 @@ export function PurchasesPage() {
         title={editing ? "Editar pedido" : "Novo pedido"}
         fields={[
           { name: "number", label: "Número", type: "text", required: true },
-          { name: "supplierId", label: "Fornecedor (contato)", type: "select",
-            options: [{ value: "", label: "— livre —" }, ...clients.map((c) => ({ value: c.id, label: `${c.company ?? c.name}` }))] },
+          { name: "supplierId", label: "Fornecedor (cadastro)", type: "select",
+            options: [{ value: "", label: "— livre —" }, ...suppliers.map((c) => ({ value: c.id, label: `${c.company ?? c.name}` }))] },
           { name: "supplier", label: "Fornecedor (nome livre)", type: "text", required: true },
           { name: "productId", label: "Produto (vincular)", type: "select",
             options: [{ value: "", label: "— livre —" }, ...products.map((p) => ({ value: p.id, label: p.name }))] },
@@ -217,7 +216,7 @@ export function PurchasesPage() {
         onSubmit={(v) => {
           const supplierId = (v.supplierId as string) || undefined;
           const productId = (v.productId as string) || undefined;
-          const linkedSupplier = supplierId ? clients.find((c) => c.id === supplierId) : null;
+          const linkedSupplier = supplierId ? suppliers.find((c) => c.id === supplierId) : null;
           const linkedProduct = productId ? products.find((p) => p.id === productId) : null;
           const data: Omit<PurchaseOrder, "id" | "createdAt"> = {
             number: String(v.number ?? ""),

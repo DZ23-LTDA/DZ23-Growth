@@ -24,7 +24,7 @@ import {
   usePosAdvancedActions,
 } from "@/services/hooks/usePosAdvanced";
 import { usePosSales } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
 import { PosQuotesPanel } from "./PosQuotesPanel";
@@ -53,7 +53,7 @@ export function PosAdvancedTab({
   const operators = useOperators();
   const a = usePosAdvancedActions();
   const { data: sales = [] } = usePosSales();
-  const { data: products = [] } = useProducts();
+  const { data: products = [] } = useCatalogProducts();
 
   return (
     <Tabs defaultValue="suspended" className="w-full">
@@ -288,7 +288,7 @@ export function PosAdvancedTab({
 
 function RuleForm() {
   const a = usePosAdvancedActions();
-  const { data: products = [] } = useProducts();
+  const { data: products = [] } = useCatalogProducts();
   const [form, setForm] = useState<{ vendor: string; percent: number; scope: "geral" | "produto" | "servico"; productId?: string }>({ vendor: "", percent: 5, scope: "geral" });
   const eligible = products.filter((product) => form.scope === "servico" ? product.catalogType === "service" : product.catalogType !== "service");
   return (

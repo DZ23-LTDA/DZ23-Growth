@@ -61,15 +61,12 @@ const DashboardRevenueChart = lazy(() =>
 const CustomizeDashboardDialog = lazy(() =>
   import("@/components/dashboard/CustomizeDashboardDialog").then((module) => ({ default: module.CustomizeDashboardDialog })),
 );
-const ClientFormDialog = lazy(() =>
-  import("@/components/forms/ClientFormDialog").then((module) => ({ default: module.ClientFormDialog })),
-);
 const TaskFormDialog = lazy(() =>
   import("@/components/forms/TaskFormDialog").then((module) => ({ default: module.TaskFormDialog })),
 );
-const OpportunityFormDialog = lazy(() =>
-  import("@/components/forms/OpportunityFormDialog").then((module) => ({ default: module.OpportunityFormDialog })),
-);
+// F2-I4: cliente e oportunidade nascem nos formulários novos (ficha de pessoas e funil), por link.
+const NEW_CONTACT_HREF = newRecordHref("cliente");
+const NEW_OPPORTUNITY_HREF = "/dashboard/funil?novo=1";
 
 const PERIOD_LABELS: Record<DashboardPeriodKey, string> = {
   "30d": "Últimos 30 dias",
@@ -103,9 +100,7 @@ export function DashboardPage() {
   const enabledWidgets = useDashboardPrefsStore((state) => state.enabled);
   const [period, setPeriod] = useState<DashboardPeriodKey>("30d");
   const [customizeOpen, setCustomizeOpen] = useState(false);
-  const [contactOpen, setContactOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
-  const [opportunityOpen, setOpportunityOpen] = useState(false);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const filters = useMemo(
     () => ({ companyId: tenant.company.id, period, timezone }),
@@ -264,11 +259,11 @@ export function DashboardPage() {
               <Download className="h-4 w-4" /> Exportar
             </Button>
             {canUseCrm ? (
-              <Button onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button>
+              <Button asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button>
             ) : canUseTasks ? (
               <Button onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button>
             ) : canUseContacts ? (
-              <Button onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button>
+              <Button asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button>
             ) : null}
           </div>
         </div>
@@ -384,9 +379,9 @@ export function DashboardPage() {
         {hasWidget("quickActions") ? <Card className="rounded-xl">
           <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
           <CardContent className="grid gap-2 sm:grid-cols-3">
-            {can("customers", "create") ? <Button variant="outline" onClick={() => setContactOpen(true)}><Plus className="h-4 w-4" /> Novo contato</Button> : null}
+            {can("customers", "create") ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
             {can("tasks", "create") ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
-            {can("sales", "create") ? <Button variant="outline" onClick={() => setOpportunityOpen(true)}><Plus className="h-4 w-4" /> Nova oportunidade</Button> : null}
+            {can("sales", "create") ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
           </CardContent>
         </Card> : null}
         {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading} /> : null}
@@ -401,9 +396,7 @@ export function DashboardPage() {
       ) : null}
 
       {customizeOpen ? <Suspense fallback={null}><CustomizeDashboardDialog open onOpenChange={setCustomizeOpen} /></Suspense> : null}
-      {contactOpen ? <Suspense fallback={null}><ClientFormDialog open onOpenChange={setContactOpen} /></Suspense> : null}
       {taskOpen ? <Suspense fallback={null}><TaskFormDialog open onOpenChange={setTaskOpen} /></Suspense> : null}
-      {opportunityOpen ? <Suspense fallback={null}><OpportunityFormDialog open onOpenChange={setOpportunityOpen} /></Suspense> : null}
     </div>
   );
 }

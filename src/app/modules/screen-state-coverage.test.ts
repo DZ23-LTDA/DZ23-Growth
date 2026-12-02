@@ -141,10 +141,17 @@ interface Screen {
   load: () => Promise<ComponentType>;
 }
 
+/**
+ * F2-I4: entradas do registro que só redirecionam para outra tela coberta aqui. "Contratos" leva a
+ * Vendas › Contratos (`src/pages/ContractsPage.test.tsx` confere o destino); a tela de Vendas é
+ * coberta pela entrada "vendas".
+ */
+const REDIRECT_ONLY: ReadonlySet<string> = new Set(["contratos"]);
+
 /** Telas do registro (o Início é da F4) mais as telas próprias de Configurações. */
 const SCREENS: Screen[] = [
   ...menuEntries()
-    .filter((entry) => entry.id !== "inicio")
+    .filter((entry) => entry.id !== "inicio" && !REDIRECT_ONLY.has(entry.id))
     .map((entry) => ({ id: entry.id, path: entry.path, load: () => entry.page().then((m) => m.default) })),
   {
     id: "configuracoes/usuarios-e-perfis",

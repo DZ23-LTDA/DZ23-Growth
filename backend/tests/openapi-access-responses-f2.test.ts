@@ -11,6 +11,7 @@ import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
 import type { HttpMethod } from './helpers/access-members.js';
+import { isMovedWorkspaceResource } from '../api/src/workspace-records/moved-resources.js';
 
 /*
  * F2-H5 (dívida da F1): a OpenAPI declara o 403 do perfil de acesso a partir do INVENTÁRIO de rotas
@@ -77,7 +78,9 @@ describe('F2-H5: OpenAPI com 403 completo derivado do inventário de acesso', ()
     const profileRoutes = Object.entries(ROUTE_ACCESS_INVENTORY).filter(([, decision]) => decision.kind === 'profile').map(([route]) => route);
     // O inventário tem centenas de rotas pelo perfil; a F2 entra pelos fragmentos.
     expect(profileRoutes.length).toBeGreaterThan(250);
-    expect(profileRoutes).toEqual(expect.arrayContaining(['GET /api/parties', 'POST /api/sales/documents', 'PATCH /api/contacts/:id', 'DELETE /api/finance/:id']));
+    // F2-I3: /api/contacts (e os outros recursos movidos) respondem 410 a qualquer perfil, sem decisão por perfil.
+    expect(profileRoutes).toEqual(expect.arrayContaining(['GET /api/parties', 'POST /api/sales/documents', 'PATCH /api/tasks/:id', 'DELETE /api/finance/:id']));
+    expect(profileRoutes).not.toContain('PATCH /api/contacts/:id');
     const problems: string[] = [];
     for (const route of profileRoutes) {
       const codes = accessContractCodes(forbiddenOf(document, route));
@@ -89,7 +92,9 @@ describe('F2-H5: OpenAPI com 403 completo derivado do inventário de acesso', ()
 
   it('PATCH e DELETE genéricos de todo recurso de registro declaram o 403', async () => {
     const document = await generatedDocument();
-    const generic = Object.keys(ROUTE_ACCESS_INVENTORY).filter((route) => /^(PATCH|DELETE) \/api\/[a-z-]+\/:id$/u.test(route));
+    // F2-I3: os 7 recursos movidos respondem 410 RESOURCE_MOVED (sem 403 a documentar).
+    const generic = Object.keys(ROUTE_ACCESS_INVENTORY).filter((route) => /^(PATCH|DELETE) \/api\/[a-z-]+\/:id$/u.test(route))
+      .filter((route) => !isMovedWorkspaceResource(route.split('/')[2] ?? ''));
     expect(generic.length).toBeGreaterThan(40);
     expect(generic.filter((route) => accessContractCodes(forbiddenOf(document, route)) === null)).toEqual([]);
   });

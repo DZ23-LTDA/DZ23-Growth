@@ -49,9 +49,9 @@ import {
   useIssueFiscalDocument,
   useRefreshFiscalDocument,
 } from "@/services/hooks/useFiscal";
-import { useContacts } from "@/services/hooks/useContacts";
+import { usePartyClients } from "@/features/parties/lookups";
 import { usePosSales } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale } from "@/stores/posStore";
 import type { FiscalDocType, FiscalDocument } from "@/types/fiscal";
 import { NfseIssueCard } from "@/components/fiscal/NfseIssueCard";
@@ -151,8 +151,9 @@ export function FiscalPage() {
   const canIssue = can("fiscal", "create");
   // F1-FIX9: listas auxiliares só para quem as vê (um 403 abria o aviso global "Acesso restrito").
   const { data: salesData = [] } = usePosSales({ enabled: can("pos") });
-  const { data: clients = [] } = useContacts({ enabled: can("customers") });
-  const { data: products = [] } = useProducts({ enabled: can("products") });
+  // F2-I4: cliente e produto da nota vêm de pessoas e do catálogo novos.
+  const { data: clients = [] } = usePartyClients("customer", { enabled: can("customers") });
+  const { data: products = [] } = useCatalogProducts({ enabled: can("products") });
   const companyQuery = useQuery({
     queryKey: ["company-settings", tenant.company.id],
     queryFn: () => CompanySettingsApiClient.get(tenant.company.id),

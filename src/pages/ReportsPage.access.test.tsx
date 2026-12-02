@@ -64,8 +64,8 @@ vi.mock("@/features/catalog/api", async (importOriginal) => {
   return { ...original, listCatalogItems: source("products", "products", () => ({ items: [product], total: 1, page: 1, pageSize: 100 })) };
 });
 // Proibido: os serviços antigos não podem mais ser chamados pelos relatórios.
-vi.mock("@/services/contacts.service", () => ({ contactsService: { list: source("legacyContacts", "customers", () => []) } }));
-vi.mock("@/services/products.service", () => ({ productsService: { list: source("legacyProducts", "products", () => []) } }));
+// F2-I4: os serviços antigos (contacts, products, pipeline) saíram do código; que nenhum módulo os
+// importe ou chame as rotas antigas é garantido por `src/test/legacy-front-sweep.test.ts`.
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => [task]) } }));
 vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) } }));
 vi.mock("@/services/inventory.service", () => ({
@@ -94,10 +94,6 @@ vi.mock("@/features/crm/api", async (importOriginal) => {
     listPipelines: source("pipelines", "sales", () => [pipeline]),
     listOpportunities: source("deals", "sales", () => ({ items: [opportunity, wonOpportunity], total: 2 })),
   };
-});
-vi.mock("@/services/pipeline.service", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/services/pipeline.service")>();
-  return { ...original, pipelineService: { ...original.pipelineService, listDeals: source("legacyDeals", "sales", () => []) } };
 });
 
 import { ReportsPage } from "./ReportsPage";
@@ -162,7 +158,6 @@ describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     expect(requested.contacts).toBeGreaterThan(0);
     expect(requested.products).toBeGreaterThan(0);
     expect(requested.deals).toBeGreaterThan(0);
-    for (const legacy of ["legacyContacts", "legacyProducts", "legacyDeals"]) expect(requested[legacy] ?? 0, legacy).toBe(0);
   });
 
   it("vendedor vê as seções dele, pronto, e não pede o financeiro", async () => {

@@ -184,19 +184,16 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     expect(allowed.statusCode, allowed.body).toBe(200);
   });
 
-  it('PDV "só os seus": retomar, pagar comissão e excluir registro de outro operador → 403 ACCESS_OWN_ONLY, nada muda', async () => {
+  // F2-I3: pagar comissão e excluir regra antigas saíram (410 para qualquer perfil, legacy-resources-moved.test.ts).
+  it('PDV "só os seus": retomar e excluir registro de outro operador → 403 ACCESS_OWN_ONLY, nada muda', async () => {
     const context = await appWithRecords();
     contexts.push(context);
     const suspended = context.seed('pos-suspended-sales', { status: 'suspended', operator: 'Caixa 2', ownerId: 'caixa-2' });
-    const commission = context.seed('pos-commissions', { saleId: randomUUID(), vendor: 'Caixa 2', amount: 3, paid: false, ownerId: 'caixa-2' });
-    const rule = context.seed('pos-commission-rules', { vendor: 'Caixa 2', percent: 5, scope: 'geral', ownerId: 'caixa-2' });
     const operator = context.seed('pos-operators', { name: 'Caixa 2', role: 'operador', ownerId: 'caixa-2' });
 
     const attempts: Array<['POST' | 'DELETE', string]> = [
       ['POST', `/api/pos/advanced/suspended/${suspended}/resume`],
       ['DELETE', `/api/pos/advanced/suspended/${suspended}`],
-      ['POST', `/api/pos/advanced/commissions/${commission}/pay`],
-      ['DELETE', `/api/pos/advanced/commission-rules/${rule}`],
       ['DELETE', `/api/pos/advanced/operators/${operator}`],
     ];
     for (const [method, url] of attempts) {
@@ -207,15 +204,13 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     expect(context.spies.update).not.toHaveBeenCalled();
     expect(context.spies.delete).not.toHaveBeenCalled();
     expect(context.store.get(suspended)?.status).toBe('suspended');
-    expect(context.store.get(commission)?.paid).toBe(false);
 
     // O dono do registro faz o mesmo (200).
     for (const [method, url] of attempts) {
       const response = await send(context.app, 'caixa-2', method, url);
       expect(response.statusCode, `${method} ${url}: ${response.body}`).toBe(200);
     }
-    expect(context.spies.delete).toHaveBeenCalledTimes(3);
-    expect(context.store.get(commission)?.paid).toBe(true);
+    expect(context.spies.delete).toHaveBeenCalledTimes(2);
   });
 
   it('PDV "só os seus": o que cria nasce seu, aparece só para si e pode retomar', async () => {

@@ -18,11 +18,9 @@ import {
   whatsappService,
   automationService,
   documentsService,
-  contractsService,
   agentsService,
   knowledgeService,
   purchasesService,
-  crmService,
   companiesService,
   usersService,
 } from "@/services";
@@ -35,11 +33,9 @@ export const useModulesHooks = createEntityHooks(modulesService, queryKeys.modul
 export const useWhatsappHooks = createEntityHooks(whatsappService, queryKeys.whatsapp, { domain: "whatsapp" });
 export const useAutomationsHooks = createEntityHooks(automationService, queryKeys.automations, { domain: "automations" });
 export const useDocumentsHooks = createEntityHooks(documentsService, queryKeys.documents, { domain: "documents" });
-export const useContractsHooks = createEntityHooks(contractsService, queryKeys.contracts, { domain: "contracts" });
 export const useAgentsHooks = createEntityHooks(agentsService, queryKeys.agents, { domain: "agents" });
 export const useKnowledgeHooks = createEntityHooks(knowledgeService, queryKeys.knowledge, { domain: "knowledge" });
 export const usePurchasesHooks = createEntityHooks(purchasesService, queryKeys.purchases, { domain: "purchases" });
-export const useDealsHooks = createEntityHooks(crmService, queryKeys.crm, { domain: "crm" });
 export const useCompaniesHooks = createEntityHooks(companiesService, queryKeys.companies, { domain: "companies" });
 export const useUsersHooks = createEntityHooks(usersService, queryKeys.users, { domain: "users" });
 
@@ -58,10 +54,8 @@ export const useModules = useModulesHooks.useList;
 export const useWhatsapp = useWhatsappHooks.useList;
 export const useAutomations = useAutomationsHooks.useList;
 export const useDocuments = useDocumentsHooks.useList;
-export const useContracts = useContractsHooks.useList;
 export const useAgents = useAgentsHooks.useList;
 export const useKnowledgeBase = useKnowledgeHooks.useList;
 export const usePurchases = usePurchasesHooks.useList;
-export const useDeals = useDealsHooks.useList;
 export const useCompanies = useCompaniesHooks.useList;
 export const useUsers = useUsersHooks.useList;

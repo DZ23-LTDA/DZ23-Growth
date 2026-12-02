@@ -32,8 +32,8 @@ import {
   useOpenRegister, useCloseRegister, useReopenRegister,
   useCashMovement, useFinalizeSale, useCancelSale,
 } from "@/services/hooks/usePos";
-import { useProducts } from "@/services/hooks/useProducts";
-import { useContacts } from "@/services/hooks/useContacts";
+import { useCatalogProducts } from "@/features/catalog/lookups";
+import { usePartyClients } from "@/features/parties/lookups";
 import { effectiveProductPrice } from "@/lib/product-pricing";
 import type { CashMovement, PaymentMethod, SaleItem, Sale } from "@/services/pos.service";
 import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
@@ -117,12 +117,15 @@ function PosScreen() {
 
   // F1-B7: o caixa atual decide o estado da tela. Enquanto ele não chega (ou se o servidor falha),
   // a tela NÃO mostra "Abrir caixa": abrir um segundo caixa por engano seria pior que esperar.
+  const { can } = useAccess();
   const registerQuery = usePosRegister();
   const { data: register } = registerQuery;
   const { data: sales = [] } = usePosSales();
   const { data: movements = [] } = usePosMovements();
-  const { data: products = [] } = useProducts();
-  const { data: contacts = [] } = useContacts();
+  // F2-I4: o caixa vende pelo catálogo novo (item ou variação, F2-F1) e escolhe o cliente no
+  // cadastro de pessoas; os recursos antigos `products`/`contacts` respondem 410 depois da I3.
+  const { data: products = [] } = useCatalogProducts({ enabled: can("products", "view") });
+  const { data: contacts = [] } = usePartyClients("customer", { enabled: can("customers", "view") });
   const { data: offlineMode = false } = usePosOfflineMode();
   const { data: expectedCash = 0 } = usePosExpectedCash();
   const { data: dashboard } = usePosDashboard();
@@ -132,7 +135,6 @@ function PosScreen() {
   const reopenM = useReopenRegister();
   const movementM = useCashMovement();
   // F2-FIX5: cancelar venda pede pos.edit e sangria/suprimento pos.create (mesma regra do servidor).
-  const { can } = useAccess();
   const canCancelSale = can("pos", "edit");
   const canMoveCash = can("pos", "create");
   const finalizeM = useFinalizeSale();
@@ -569,7 +571,7 @@ function PosScreen() {
                 <div>
                   <Label>Cliente</Label>
                   <Select value={clientId} onValueChange={setClientId}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectTrigger aria-label="Cliente da venda"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">— Balcão / consumidor —</SelectItem>
                       {contacts.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}

@@ -7,6 +7,7 @@ const listTeam = vi.fn();
 const startConversation = vi.fn();
 const sendMessage = vi.fn();
 const updateAppointment = vi.fn();
+const createOpportunity = vi.fn();
 let calendarItems: Array<Record<string, unknown>> = [];
 
 vi.mock("@/config/runtime", () => ({ runtime: { USE_REST_API: true } }));
@@ -17,9 +18,11 @@ vi.mock("@/stores/modulesStore", () => ({ useModulesStore: (selector: (state: { 
 vi.mock("@/features/modules/workspaceModulesApi", () => ({ useEffectiveModuleActiveMap: () => ({ crm: true, inbox: true, whatsapp: true }) }));
 vi.mock("@/stores/whatsappStore", () => ({ useWhatsappStore: (selector: (state: { startConversation: ReturnType<typeof vi.fn>; sendMessage: ReturnType<typeof vi.fn> }) => unknown) => selector({ startConversation, sendMessage }) }));
 vi.mock("@/services/hooks/useEntityCrud", () => ({ useEntityCrud: () => ({ items: calendarItems, create: vi.fn(), update: updateAppointment, remove: vi.fn() }) }));
-vi.mock("@/services/hooks/useContacts", () => ({ useContacts: () => ({ data: [{ id: "contact-1", name: "Cliente Teste", phone: "+5561999990000" }] }) }));
-vi.mock("@/services/hooks/useProducts", () => ({ useProducts: () => ({ data: [] }) }));
-vi.mock("@/services/hooks/usePipeline", () => ({ useDeals: () => ({ data: [{ id: "new", deals: [] }] }), useCreateDeal: () => ({ mutate: vi.fn() }) }));
+// F2-I4: cliente, serviço e oportunidade vêm de pessoas, catálogo e funil novos.
+vi.mock("@/features/parties/lookups", () => ({ usePartyClients: () => ({ data: [{ id: "contact-1", name: "Cliente Teste", phone: "+5561999990000", status: "Ativo", tags: [], createdAt: "" }] }) }));
+vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: () => ({ data: [] }) }));
+vi.mock("@/features/crm/lookups", () => ({ useOpportunityOptions: () => ({ data: [] }) }));
+vi.mock("@/features/crm/api", () => ({ createOpportunity: (...args: unknown[]) => createOpportunity(...args) }));
 vi.mock("@/services/hooks/useHolidays", () => ({ useHolidays: () => ({ data: [] }) }));
 // F1-B7: o botão "Novo agendamento" só aparece para quem pode criar na agenda.
 vi.mock("@/features/access/useAccess", async () => {
@@ -88,6 +91,23 @@ describe("CalendarPage team dependency", () => {
     await waitFor(() => expect(startConversation).toHaveBeenCalledWith("+5561999990000", "Cliente Teste"));
     expect(sendMessage).toHaveBeenCalledWith("conversation-1", expect.stringContaining("Confirmando seu agendamento: Demonstração DZ23"));
     expect(updateAppointment).toHaveBeenCalledWith("appointment-1", { status: "confirmado" });
+  });
+
+  it("F2-I4: \"Oportunidade\" cria no funil novo com o cliente da agenda e vincula ao agendamento", async () => {
+    const user = userEvent.setup();
+    calendarItems = [{
+      id: "appointment-1", title: "Demonstração DZ23", professional: "Ana Souza", startAt: new Date().toISOString(),
+      durationMin: 30, status: "agendado", type: "demo", origin: "manual", clientId: "contact-1",
+    }];
+    createOpportunity.mockResolvedValue({ id: "opp-1" });
+    render(<MemoryRouter><CalendarPage /></MemoryRouter>);
+    await waitFor(() => expect(listTeam).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Oportunidade" }));
+    await waitFor(() => expect(createOpportunity).toHaveBeenCalledTimes(1));
+    const [body, key] = createOpportunity.mock.calls[0]!;
+    expect(body).toEqual({ title: "Demonstração DZ23", partyId: "contact-1", contactName: "Cliente Teste", notes: "Criada pela Agenda." });
+    expect(typeof key).toBe("string");
+    await waitFor(() => expect(updateAppointment).toHaveBeenCalledWith("appointment-1", { dealId: "opp-1" }));
   });
 
   it("anticipates the missing-team dependency and keeps save disabled", async () => {

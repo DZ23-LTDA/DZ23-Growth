@@ -45,12 +45,8 @@ const EXCLUDED_FILES = new Set([
  * Arquivo → dono da pendência. Quando a tarefa dona entregar, a entrada sai (o teste avisa).
  * Nenhum arquivo da I2 pode estar aqui.
  */
-export const PENDING_OTHER_TASKS: Readonly<Record<string, string>> = Object.freeze({
-  // F2 (onda 8): rota do PDV avançado vira fachada de vendas/comissões.
-  'routes/pos/pos-advanced.handlers.ts': 'F2-F2 (PDV: orçamentos e comissões pela fachada do domínio novo)',
-  // Estoque é F5; o saldo ainda é lido do produto antigo.
-  'inventory/inventory-stock.service.ts': 'F2-I3/F5 (saldo de estoque lido do produto antigo; catálogo não guarda saldo)',
-});
+// F2-I3: zerada — o PDV avançado e o estoque leem o domínio novo (catálogo + inventory_item_stock).
+export const PENDING_OTHER_TASKS: Readonly<Record<string, string>> = Object.freeze({});
 
 type Hit = { file: string; line: number; text: string; resource: string };
 

@@ -59,9 +59,12 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
 
       const headersA = { authorization: `Bearer ${await token(userA, unitA)}` };
       const headersB = { authorization: `Bearer ${await token(userB, unitB)}` };
-      const created = await context.app.inject({ method: 'POST', url: '/api/products', headers: headersA, payload: { name: 'Produto compartilhado', price: 10, stock: 0, active: true } });
-      expect(created.statusCode, created.body).toBe(200);
-      const productId = created.json().data.id as string;
+      // F2-I3: produto é do catálogo novo (/api/products responde 410); um item compartilhado pela empresa.
+      const productId = randomUUID();
+      await fixtures.query(
+        `INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto compartilhado', $4, 10, $5)`,
+        [productId, tenantId, companyId, `BU-${productId}`, userA],
+      );
 
       const entryA = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'unit-a-entry-0001' }, payload: { productId, quantity: 7, type: 'entrada' } });
       const entryB = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'unit-b-entry-0001' }, payload: { productId, quantity: 2, type: 'entrada' } });
@@ -69,16 +72,17 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
       expect(entryB.statusCode, entryB.body).toBe(200);
 
       const [productA, productB, movementsA, movementsB, forgedRead, forgedWrite] = await Promise.all([
-        context.app.inject({ method: 'GET', url: `/api/products/${productId}`, headers: headersA }),
-        context.app.inject({ method: 'GET', url: `/api/products/${productId}`, headers: headersB }),
+        // Saldo projetado por unidade (o mesmo cálculo que a lista antiga de produtos fazia).
+        context.app.inventoryStock.productBalances({ tenantId, companyId, businessUnitIds: [unitA], productIds: [productId] }),
+        context.app.inventoryStock.productBalances({ tenantId, companyId, businessUnitIds: [unitB], productIds: [productId] }),
         context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: headersA }),
         context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: headersB }),
         context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: headersA }),
         context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'unit-cross-write-0001' }, payload: { productId, businessUnitId: unitB, quantity: 1, type: 'saida' } }),
       ]);
 
-      expect(productA.json().data.stock).toBe(7);
-      expect(productB.json().data.stock).toBe(2);
+      expect(productA.get(productId)).toBe(7);
+      expect(productB.get(productId)).toBe(2);
       expect(movementsA.json().data).toEqual([expect.objectContaining({ businessUnitId: unitA, previousStock: 0, resultingStock: 7 })]);
       expect(movementsB.json().data).toEqual([expect.objectContaining({ businessUnitId: unitB, previousStock: 0, resultingStock: 2 })]);
       expect(JSON.stringify(movementsA.json())).not.toContain(unitB);
@@ -92,13 +96,13 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
         FROM inventory_stock_movements WHERE product_id = ${productId}::uuid ORDER BY created_at
       `));
       const aggregate = await context.database.withTenantScope({ tenantId, companyId }, async (scoped) => scoped.execute(sql`
-        SELECT data->>'stock' AS stock FROM workspace_records WHERE id = ${productId}::uuid
+        SELECT stock::text AS stock FROM inventory_item_stock WHERE product_id = ${productId}::uuid
       `));
       expect(ledger.rows).toEqual([
         expect.objectContaining({ business_unit_id: unitA, previous_stock: '0.000', resulting_stock: '7.000', previous_unit_stock: '0.000', resulting_unit_stock: '7.000' }),
         expect.objectContaining({ business_unit_id: unitB, previous_stock: '7.000', resulting_stock: '9.000', previous_unit_stock: '0.000', resulting_unit_stock: '2.000' }),
       ]);
-      expect(aggregate.rows).toEqual([{ stock: '9' }]);
+      expect(aggregate.rows).toEqual([{ stock: '9.000' }]);
     } finally {
       await context.close();
       await cleanupFixtures(fixtures);
@@ -108,6 +112,8 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
 });
 
 async function cleanupFixtures(database: Pool): Promise<void> {
+  await database.query('DELETE FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
+  await database.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM business_unit_memberships WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM business_units WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);

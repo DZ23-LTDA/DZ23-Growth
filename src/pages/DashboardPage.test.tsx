@@ -295,6 +295,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     });
   });
 
+  // F2-I4: "Novo contato" e "Nova oportunidade" abrem o cadastro novo (ficha de pessoas e funil), não
+  // os formulários antigos que gravavam em `contacts`/`deals` (410 depois da I3).
+  it("ações rápidas de contato e oportunidade levam aos formulários novos", async () => {
+    state.allow = ["tasks", "customers", "sales", "reports"];
+    renderPage();
+    const contato = await screen.findAllByRole("link", { name: /Novo contato/u });
+    expect(contato[0]).toHaveAttribute("href", "/dashboard/contatos?novo=1");
+    const oportunidade = screen.getAllByRole("link", { name: /Nova oportunidade/u });
+    for (const link of oportunidade) expect(link).toHaveAttribute("href", "/dashboard/funil?novo=1");
+  });
+
   // F1-FIX6 item 6: o título da aba é "Início", não "Dashboard".
   it("título da página é Início", async () => {
     const { usePageTitle } = await import("@/hooks/usePageTitle");

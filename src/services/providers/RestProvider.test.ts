@@ -10,8 +10,9 @@ describe("RestProvider resource mapping", () => {
     expect(outsideCore).toEqual([]);
   });
 
-  it("mantém o caminho canônico dos negócios do CRM", () => {
-    expect(REST_RESOURCES.crm).toBe("deals");
+  it("mantém o caminho canônico dos documentos financeiros e não monta os recursos movidos (F2-I4)", () => {
     expect(REST_RESOURCES.financialDocuments).toBe("financial-documents");
+    expect(Object.keys(REST_RESOURCES)).not.toContain("crm");
+    expect(Object.values(REST_RESOURCES)).not.toContain("deals");
   });
 });

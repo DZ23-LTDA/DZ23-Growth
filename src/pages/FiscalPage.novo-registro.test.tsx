@@ -19,9 +19,9 @@ vi.mock("@/services/hooks/useFiscal", () => ({
   useRefreshFiscalDocument: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCancelFiscalDocument: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
-vi.mock("@/services/hooks/useContacts", () => ({ useContacts: () => ({ data: [] }) }));
+vi.mock("@/features/parties/lookups", () => ({ usePartyClients: () => ({ data: [] }) }));
 vi.mock("@/services/hooks/usePos", () => ({ usePosSales: () => ({ data: [] }) }));
-vi.mock("@/services/hooks/useProducts", () => ({ useProducts: () => ({ data: [] }) }));
+vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: () => ({ data: [] }) }));
 vi.mock("@/components/fiscal/NfseIssueCard", () => ({ NfseIssueCard: () => null }));
 vi.mock("@/components/fiscal/TransportIssueCard", () => ({ TransportIssueCard: () => null }));
 
