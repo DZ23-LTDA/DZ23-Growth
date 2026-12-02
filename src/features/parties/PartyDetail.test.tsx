@@ -1,5 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
@@ -202,6 +203,35 @@ describe("PartyDetail — ficha 360° (F2-G1)", () => {
     expect(await screen.findByText("Esta pessoa tem vendas. Inative em vez de excluir.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Inativar cadastro" }));
     await waitFor(() => expect(mockedApi.patch).toHaveBeenCalledWith(`/api/parties/${PARTY.id}`, { active: false }, expect.anything()));
+  });
+
+  it("F2-FIX14: o aviso \"esta pessoa tem vendas\" some ao abrir OUTRA pessoa no mesmo painel", async () => {
+    const user = userEvent.setup();
+    const OTHER = makeParty({ id: "22222222-2222-4222-8222-222222222222", name: "João Lima" });
+    const base = mockedApi.get.getMockImplementation()!;
+    mockedApi.get.mockImplementation(async (path: string, arg?: unknown) => {
+      if (path === `/api/parties/${OTHER.id}`) return ok(OTHER);
+      return base(path.replace(OTHER.id, PARTY.id), arg);
+    });
+    mockedApi.delete.mockRejectedValue(apiError(409, "PARTY_IN_USE", "Esta pessoa tem vendas. Inative em vez de excluir."));
+    function Switcher() {
+      const [id, setId] = useState(PARTY.id);
+      return (
+        <>
+          <button type="button" onClick={() => setId(OTHER.id)}>abrir João</button>
+          <PartyDetail partyId={id} open onOpenChange={vi.fn()} onEdit={vi.fn()} onDeleted={vi.fn()} />
+        </>
+      );
+    }
+    renderWithProviders(<Switcher />);
+    await user.click(await screen.findByRole("button", { name: "Excluir" }));
+    await user.click(await screen.findByRole("button", { name: "Excluir cadastro" }));
+    expect(await screen.findByText("Esta pessoa tem vendas. Inative em vez de excluir.")).toBeInTheDocument();
+    // Painel aberto: troca a pessoa por fora do painel (como a lista faz ao clicar em outra linha).
+    fireEvent.click(screen.getByRole("button", { name: "abrir João", hidden: true }));
+    await screen.findByRole("dialog", { name: "João Lima" });
+    expect(screen.queryByText("Esta pessoa tem vendas. Inative em vez de excluir.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Inativar cadastro" })).toBeNull();
   });
 
   it("LGPD (F2-H4): aba Privacidade aparece com privacy_requests e some sem nenhuma ação", async () => {

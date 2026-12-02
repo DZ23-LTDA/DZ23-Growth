@@ -625,3 +625,27 @@ describe('F2-FIX2: catálogo', () => {
     expect(store.rows.map((row) => row.action)).toEqual(['catalog.item.create']);
   });
 });
+
+describe('F2-FIX14: código exato (leitor do Caixa)', () => {
+  it('?code= acha só o SKU (sem caixa) ou o GTIN exato do item ou da variação; parte do código não acha; código longo 400', async () => {
+    const { app } = await buildFixture();
+    const box = await create(app, { name: 'Caixa 10', sku: 'CX-10', gtin: '7891234567895' });
+    await create(app, { name: 'Caixa 100', sku: 'CX-100' });
+    const shirt = await create(app, {
+      name: 'Camiseta', sku: 'CAM-FIX14', format: 'com_variacao',
+      variants: [{ attributes: { Tamanho: 'P' }, sku: 'CAM-FIX14-P', gtin: '7891234567802' }, { attributes: { Tamanho: 'M' }, sku: 'CAM-FIX14-M' }],
+    });
+    const byCode = async (code: string) => {
+      const response = await call(app, 'leitura', 'GET', `/api/catalog/items?code=${encodeURIComponent(code)}`);
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      return (response.body.data.items as Array<{ id: string }>).map((item) => item.id);
+    };
+    expect(await byCode('cx-10')).toEqual([box.id]);
+    expect(await byCode(' 7891234567895 ')).toEqual([box.id]);
+    expect(await byCode('cam-fix14-m')).toEqual([shirt.id]);
+    expect(await byCode('7891234567802')).toEqual([shirt.id]);
+    expect(await byCode('789123456')).toEqual([]);
+    expect(await byCode('CX-1')).toEqual([]);
+    expect((await call(app, 'leitura', 'GET', `/api/catalog/items?code=${'9'.repeat(201)}`)).status).toBe(400);
+  });
+});

@@ -68,6 +68,33 @@ describe("ShareQuoteDialog (F2-G5 + C9)", () => {
     expect(await within(dialog).findByText("E-mail enviado para compras@cliente.test.")).toBeInTheDocument();
   });
 
+  it("F2-FIX14: nova tentativa depois de falha reusa a MESMA chave (o provedor não manda duas vezes); envio novo depois do sucesso usa chave nova", async () => {
+    let failures = 1;
+    server.overrides.set("POST /api/sales/documents/doc-orc-1/send-email", () => {
+      if (failures > 0) {
+        failures -= 1;
+        throw apiError(502, "QUOTE_EMAIL_FAILED", "O provedor de e-mail não aceitou o envio. Nada foi registrado; tente de novo em instantes.");
+      }
+      return { provider: "simulador", recipient: "c***@cliente.test" };
+    });
+    const user = userEvent.setup();
+    open();
+    const dialog = screen.getByRole("dialog", { name: "Enviar orçamento nº 12" });
+    await user.click(within(dialog).getByRole("button", { name: "Gerar link de aprovação" }));
+    await within(dialog).findByLabelText("Link do orçamento");
+    await preencher(user, within(dialog).getByLabelText("E-mail do cliente"), "compras@cliente.test");
+    const send = within(dialog).getByRole("button", { name: "Enviar por e-mail" });
+    await user.click(send);
+    expect(await within(dialog).findByText(/não aceitou o envio/u)).toBeInTheDocument();
+    await user.click(send);
+    expect(await within(dialog).findByText("E-mail enviado para compras@cliente.test.")).toBeInTheDocument();
+    await user.click(send);
+    await waitFor(() => expect(callsTo(server, "POST", /\/send-email$/u)).toHaveLength(3));
+    const keys = callsTo(server, "POST", /\/send-email$/u).map((call) => (call.body as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
   it("503 sem e-mail configurado: mostra a mensagem e sugere o WhatsApp (o link continua na tela)", async () => {
     server.overrides.set("POST /api/sales/documents/doc-orc-1/send-email", () => {
       throw apiError(503, "QUOTE_EMAIL_NOT_CONFIGURED", "O envio de e-mail ainda não está configurado. Copie o link e mande pelo WhatsApp, ou configure o e-mail em Integrações.");

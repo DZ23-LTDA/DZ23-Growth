@@ -405,6 +405,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     } catch (error) {
       if (operation !== authOperationRef.current) return null;
+      // F2-FIX14: limite de renovações (429) não encerra a sessão — o erro "rate_limited" vai para a tela.
+      if (error instanceof ApiError && error.code === "rate_limited") throw error;
       useAuthStore.getState().clear();
       setUser(null);
       setSession(null);

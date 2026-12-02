@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 
 import { idempotentSalesId, salesDocumentNotFound, todayInBrazil, translateSalesError } from './sales.service.js';
 
@@ -65,6 +65,7 @@ const EMAILABLE = new Set<SalesDocumentStatus>(['enviado', 'aprovado']);
 export type QuoteShareErrorCode =
   | 'QUOTE_LINK_NOT_FOUND'
   | 'QUOTE_ALREADY_DECIDED'
+  | 'QUOTE_DECISION_CLOSED'
   | 'QUOTE_DECISION_INVALID'
   | 'QUOTE_SHARE_NOT_ALLOWED'
   | 'QUOTE_SHARE_EXPIRED'
@@ -78,6 +79,7 @@ export type QuoteShareErrorCode =
 const ERRORS: Record<QuoteShareErrorCode, { status: number; message: string }> = {
   QUOTE_LINK_NOT_FOUND: { status: 404, message: 'Este link de orçamento não está disponível. Peça um link novo para quem enviou o orçamento.' },
   QUOTE_ALREADY_DECIDED: { status: 409, message: 'Este orçamento já recebeu uma resposta. Para mudar, fale com quem enviou o orçamento.' },
+  QUOTE_DECISION_CLOSED: { status: 409, message: 'Este orçamento não está mais aguardando a sua resposta (a empresa já o atualizou). Para mudar alguma coisa, fale com quem enviou o orçamento.' },
   QUOTE_DECISION_INVALID: { status: 400, message: 'Escolha aprovar ou recusar e informe seu nome (de 2 a 200 caracteres); o comentário aceita até 1.000 caracteres.' },
   QUOTE_SHARE_NOT_ALLOWED: { status: 409, message: 'Só orçamento em rascunho, enviado ou aprovado pode ter link e ser enviado. Atualize a tela e veja a situação do orçamento.' },
   QUOTE_SHARE_EXPIRED: { status: 422, message: 'A validade do orçamento já passou. Altere a validade e gere o link de novo.' },
@@ -529,7 +531,7 @@ export class QuoteShareService<Tx = unknown> {
         const mail = composeEmail({ doc, seller, customerName: party?.name, url, message, linkExpiresAt: link.expiresAt });
         let sent: { messageId: string };
         try {
-          sent = await email.send(scope, { to, subject: mail.subject, text: mail.text, idempotencyKey: sendId });
+          sent = await email.send(scope, { to, subject: mail.subject, text: mail.text, idempotencyKey: providerIdempotencyKey(scope, link.id, sendId) });
         } catch {
           throw new QuoteShareError('QUOTE_EMAIL_FAILED');
         }
@@ -602,12 +604,12 @@ export class QuoteShareService<Tx = unknown> {
         }
         // Recusado pela empresa (ou decidido por outro link já revogado): o cliente não reverte daqui.
         if (doc.status === 'recusado') throw new QuoteShareError('QUOTE_ALREADY_DECIDED');
+        // F2-FIX14: a decisão do cliente pelo link só vale para orçamento ENVIADO. Aprovado internamente
+        // (ou em outra situação) não aceita aprovar nem recusar daqui — as transições internas não mudam.
+        if (doc.status !== 'enviado') throw new QuoteShareError('QUOTE_DECISION_CLOSED');
         const actor = `cliente-link:${link.id}`;
-        let after: SalesDocument = doc;
-        if (doc.status !== parsed.decision) {
-          const reason = `Decisão do cliente pelo link: ${parsed.name}${parsed.comment ? ` — ${parsed.comment}` : ''}`.slice(0, 1000);
-          after = (await this.store.repository.transition(tx, scope, doc.id, parsed.decision, actor, reason)).after;
-        }
+        const reason = `Decisão do cliente pelo link: ${parsed.name}${parsed.comment ? ` — ${parsed.comment}` : ''}`.slice(0, 1000);
+        const after: SalesDocument = (await this.store.repository.transition(tx, scope, doc.id, parsed.decision, actor, reason)).after;
         const decided = await this.links.decide(tx, scope, link.id, {
           ...parsed,
           ...(meta.ip ? { ipHash: createHmac('sha256', this.ipHashKey).update(meta.ip, 'utf8').digest('hex') } : {}),
@@ -668,6 +670,17 @@ export class QuoteShareService<Tx = unknown> {
       }
     });
   }
+}
+
+/**
+ * F2-FIX14: chave de idempotência mandada ao provedor de e-mail, derivada (HKDF-SHA-256) da empresa,
+ * do link e do id do envio (que já vem da chave do pedido). Nova tentativa da mesma ação (resposta
+ * perdida, provedor fora do ar) manda a MESMA chave e o provedor não envia duas vezes; a chave crua do
+ * pedido nunca sai daqui.
+ */
+export function providerIdempotencyKey(scope: SalesScope, linkId: string, sendId: string): string {
+  const material = `${scope.tenantId} ${scope.companyId} ${linkId} ${sendId}`;
+  return Buffer.from(hkdfSync('sha256', material, 'dz23-quote-email', 'f2-fix14:quote-email-provider', 32)).toString('hex');
 }
 
 function emailResult(record: QuoteEmailSendRecord): QuoteEmailResult {

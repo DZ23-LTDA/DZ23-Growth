@@ -70,7 +70,7 @@ export function usePartyClients(role: PartyRole = "customer", options: { enabled
   const companyId = usePartiesCompanyId();
   const enabled = options.enabled ?? true;
   return useQuery({
-    queryKey: [...partiesKeys.all(companyId), "lookup", role] as const,
+    queryKey: [...partiesKeys.lookups(companyId), role] as const,
     queryFn: async () => (await listAllParties(role)).map(partyToClient),
     enabled,
     staleTime: 60_000,

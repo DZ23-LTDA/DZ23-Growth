@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
 import type { Product } from "@/types/sofia";
 
@@ -19,16 +19,72 @@ import { catalogKeys } from "./keys";
  */
 export const CATALOG_LOOKUP_PAGE_SIZE = 200;
 export const CATALOG_LOOKUP_MAX_PAGES = 5;
+/** Busca no servidor (Caixa com catálogo maior que a lista carregada). */
+export const CATALOG_SEARCH_PAGE_SIZE = 50;
 
-export async function listAllCatalogItems(type?: CatalogItemType[], maxPages = CATALOG_LOOKUP_MAX_PAGES): Promise<CatalogItem[]> {
+/**
+ * F2-FIX14: a lista das telas para em 5 páginas de 200 (1.000 itens). Nada de corte silencioso:
+ * `total` é o do servidor e `truncated` diz que ficou item de fora — o Caixa avisa e busca no servidor.
+ */
+export interface CatalogLookupResult {
+  items: CatalogItem[];
+  total: number;
+  truncated: boolean;
+}
+
+export async function listCatalogItemsForLookup(type?: CatalogItemType[], maxPages = CATALOG_LOOKUP_MAX_PAGES): Promise<CatalogLookupResult> {
   const items: CatalogItem[] = [];
+  let total = 0;
+  let exhausted = false;
   for (let page = 1; page <= maxPages; page += 1) {
     const result = await listCatalogItems({ ...(type ? { type } : {}), page, pageSize: CATALOG_LOOKUP_PAGE_SIZE });
     const rows = Array.isArray(result?.items) ? result.items : [];
     items.push(...rows);
-    if (rows.length < CATALOG_LOOKUP_PAGE_SIZE || items.length >= (result?.total ?? 0)) break;
+    total = Math.max(total, typeof result?.total === "number" ? result.total : 0, items.length);
+    if (rows.length < CATALOG_LOOKUP_PAGE_SIZE || items.length >= total) {
+      exhausted = true;
+      break;
+    }
   }
-  return items;
+  return { items, total, truncated: !exhausted && total > items.length };
+}
+
+export async function listAllCatalogItems(type?: CatalogItemType[], maxPages = CATALOG_LOOKUP_MAX_PAGES): Promise<CatalogItem[]> {
+  return (await listCatalogItemsForLookup(type, maxPages)).items;
+}
+
+/** Códigos que o leitor do Caixa aceita para uma linha (SKU e código de barras). */
+export function productCodes(product: Product): string[] {
+  return [product.sku, product.skillFields?.barcode, product.skillFields?.ean]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
+}
+
+/** A linha (item ou variação) cujo id, SKU (sem caixa) ou código de barras é exatamente `code`. */
+export function matchProductByCode(products: readonly Product[], code: string): Product | null {
+  const raw = code.trim();
+  const wanted = raw.toLowerCase();
+  if (!wanted) return null;
+  return products.find((product) => product.id === raw || productCodes(product).some((candidate) => candidate.trim().toLowerCase() === wanted)) ?? null;
+}
+
+/**
+ * F2-FIX14: código lido no Caixa que não está na lista local — busca exata no servidor
+ * (`/api/catalog/items?code=`, só ativos) e devolve a linha certa (item ou VARIAÇÃO, F2-F1).
+ */
+export async function findCatalogProductByCode(code: string, type?: CatalogItemType[]): Promise<Product | null> {
+  const wanted = code.trim();
+  if (!wanted) return null;
+  const result = await listCatalogItems({ ...(type ? { type } : {}), code: wanted, active: true, page: 1, pageSize: 20 });
+  const rows = Array.isArray(result?.items) ? result.items : [];
+  return matchProductByCode(catalogItemsToProducts(rows).filter((product) => product.active), wanted);
+}
+
+/** F2-FIX14: busca por nome/SKU/GTIN no servidor (catálogo maior que a lista carregada). */
+export async function searchCatalogProducts(term: string, type?: CatalogItemType[]): Promise<Product[]> {
+  const q = term.trim();
+  if (!q) return [];
+  const result = await listCatalogItems({ ...(type ? { type } : {}), q, active: true, page: 1, pageSize: CATALOG_SEARCH_PAGE_SIZE });
+  return catalogItemsToProducts(Array.isArray(result?.items) ? result.items : []);
 }
 
 function variantLabel(attributes: Record<string, string>): string {
@@ -97,25 +153,68 @@ export function catalogItemsToProducts(items: readonly CatalogItem[], categories
   return items.flatMap((item) => catalogItemToProducts(item, names));
 }
 
+interface CatalogProductsLookup {
+  products: Product[];
+  /** Itens do catálogo no servidor (com o filtro de tipo). */
+  totalItems: number;
+  /** Itens do catálogo carregados aqui (no máximo 5 × 200). */
+  loadedItems: number;
+  truncated: boolean;
+}
+
+const EMPTY_LOOKUP: CatalogProductsLookup = { products: [], totalItems: 0, loadedItems: 0, truncated: false };
+
+/** Resultado do React Query com `Product[]` em `data` (como antes) e o aviso de lista incompleta. */
+export type CatalogProductsQuery = UseQueryResult<Product[]> & Omit<CatalogProductsLookup, "products">;
+
 /**
  * Produtos e serviços do catálogo como `Product[]` (variações abertas). `type` limita o tipo
  * (ex.: `["produto", "kit"]` no Estoque). As categorias são só para o nome: sem acesso, "Sem categoria".
+ *
+ * F2-FIX14: `truncated` (com `totalItems` e `loadedItems`) diz que o catálogo tem mais itens que os
+ * carregados — quem mostra a lista avisa e usa a busca no servidor para os demais.
  */
-export function useCatalogProducts(options: { enabled?: boolean; type?: CatalogItemType[] } = {}) {
+export function useCatalogProducts(options: { enabled?: boolean; type?: CatalogItemType[] } = {}): CatalogProductsQuery {
   const companyId = useCatalogCompanyId();
   const enabled = options.enabled ?? true;
   const type = options.type;
-  return useQuery({
+  const { data, ...query } = useQuery({
     queryKey: [...catalogKeys.all(companyId), "lookup", type ?? "all"] as const,
-    queryFn: async () => {
-      const [items, categories] = await Promise.all([
-        listAllCatalogItems(type),
+    queryFn: async (): Promise<CatalogProductsLookup> => {
+      const [lookup, categories] = await Promise.all([
+        listCatalogItemsForLookup(type),
         listCatalogCategories().catch(() => [] as CatalogCategory[]),
       ]);
-      return catalogItemsToProducts(items, Array.isArray(categories) ? categories : []);
+      return {
+        products: catalogItemsToProducts(lookup.items, Array.isArray(categories) ? categories : []),
+        totalItems: lookup.total,
+        loadedItems: lookup.items.length,
+        truncated: lookup.truncated,
+      };
     },
     enabled,
     staleTime: 60_000,
-    select: (data: Product[]) => (enabled ? data : []),
+    select: (value: CatalogProductsLookup) => (enabled ? value : EMPTY_LOOKUP),
+  });
+  // Mesmo estado da consulta; só `data` vira a lista de produtos (o TS não acompanha a troca na união).
+  return {
+    ...query,
+    data: data?.products,
+    truncated: data?.truncated ?? false,
+    totalItems: data?.totalItems ?? 0,
+    loadedItems: data?.loadedItems ?? 0,
+  } as unknown as CatalogProductsQuery;
+}
+
+/** F2-FIX14: busca no servidor para o catálogo maior que a lista carregada (Caixa). */
+export function useCatalogProductSearch(term: string, options: { enabled?: boolean; type?: CatalogItemType[] } = {}) {
+  const companyId = useCatalogCompanyId();
+  const q = term.trim();
+  const type = options.type;
+  return useQuery({
+    queryKey: [...catalogKeys.all(companyId), "lookup-search", type ?? "all", q] as const,
+    queryFn: () => searchCatalogProducts(q, type),
+    enabled: (options.enabled ?? true) && q.length > 0,
+    staleTime: 30_000,
   });
 }

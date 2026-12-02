@@ -24911,7 +24911,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.",
+        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.",
         "security": [
           {
             "bearerAuth": []
@@ -53077,11 +53077,11 @@
             }
           },
           "409": {
-            "description": "O orçamento já recebeu outra resposta (HTTP 409).",
+            "description": "O orçamento já recebeu outra resposta ou não aguarda mais a resposta do cliente (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O orçamento já recebeu outra resposta (HTTP 409).",
+                  "description": "O orçamento já recebeu outra resposta ou não aguarda mais a resposta do cliente (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -53105,7 +53105,8 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "QUOTE_ALREADY_DECIDED"
+                            "QUOTE_ALREADY_DECIDED",
+                            "QUOTE_DECISION_CLOSED"
                           ]
                         },
                         "message": {

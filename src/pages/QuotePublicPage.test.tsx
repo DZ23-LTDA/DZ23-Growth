@@ -177,6 +177,28 @@ describe("Página pública do orçamento (F2-G9)", () => {
     expect(within(form).getByLabelText(/Seu nome/u)).toHaveValue("Ana Souza");
   });
 
+  it("F2-FIX14: orçamento aprovado pela empresa (sem resposta pelo link) não oferece aprovar nem recusar", async () => {
+    await renderLoaded(view({ quote: { ...view().quote, status: "aprovado" } }));
+    expect(screen.getByText("Este orçamento já foi aprovado. Para mudar alguma coisa, fale com Padaria Pão Quente.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Aprovar orçamento" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Recusar orçamento" })).not.toBeInTheDocument();
+  });
+
+  it("F2-FIX14: 409 QUOTE_DECISION_CLOSED (a empresa mudou o orçamento enquanto a página estava aberta) mostra a mensagem e recarrega", async () => {
+    const user = userEvent.setup();
+    await renderLoaded();
+    await user.click(screen.getByRole("button", { name: "Recusar orçamento" }));
+    const form = screen.getByRole("form", { name: "Recusar orçamento" });
+    await user.type(within(form).getByLabelText(/Seu nome/u), "Ana Souza");
+    fetchMock.mockResolvedValueOnce(json(409, { error: { code: "QUOTE_DECISION_CLOSED", message: "Este orçamento não está mais aguardando a sua resposta (a empresa já o atualizou). Para mudar alguma coisa, fale com quem enviou o orçamento." } }));
+    fetchMock.mockResolvedValueOnce(ok(view({ quote: { ...view().quote, status: "aprovado" } })));
+    await user.click(within(form).getByRole("button", { name: "Confirmar recusa" }));
+    expect(await screen.findByText(/não está mais aguardando a sua resposta/u)).toBeInTheDocument();
+    expect(await screen.findByText(/Este orçamento já foi aprovado/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Recusar orçamento" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Recusar orçamento" })).not.toBeInTheDocument();
+  });
+
   it("orçamento já decidido pelo link mostra quem respondeu e não oferece os botões", async () => {
     await renderLoaded(view({ quote: { ...view().quote, status: "aprovado" }, decision: { decision: "aprovado", name: "Ana Souza", decidedAt: "2026-12-02T15:00:00.000Z" } }));
     expect(screen.getByText(/Aprovado por Ana Souza em 02\/12\/2026/u)).toBeInTheDocument();

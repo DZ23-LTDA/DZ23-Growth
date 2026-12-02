@@ -185,6 +185,11 @@ export type CatalogScope = { tenantId: string; companyId: string };
 export interface CatalogListQuery {
   types?: CatalogItemType[];
   search?: string;
+  /**
+   * F2-FIX14: código exato (leitor do Caixa) — SKU sem diferença de caixa ou GTIN igual, do item ou
+   * de uma variação. Diferente de `search`, parte do código não acha.
+   */
+  code?: string;
   categoryId?: string;
   active?: boolean;
   /** F2-B4: só os itens desta pessoa (perfil com "só os seus" em produtos). */

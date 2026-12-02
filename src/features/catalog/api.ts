@@ -113,6 +113,8 @@ export interface CatalogListParams {
   /** Um tipo ou vários (a API aceita "produto,servico"). */
   type?: CatalogItemType | CatalogItemType[];
   q?: string;
+  /** F2-FIX14: código exato (SKU sem caixa ou GTIN) do item ou de uma variação — leitor do Caixa. */
+  code?: string;
   categoryId?: string;
   active?: boolean;
   page?: number;
@@ -166,6 +168,7 @@ export async function listCatalogItems(params: CatalogListParams = {}): Promise<
     query: {
       type: Array.isArray(params.type) ? params.type.join(",") : params.type,
       q: params.q?.trim() || undefined,
+      code: params.code?.trim() || undefined,
       active: params.active === undefined ? undefined : String(params.active),
       categoryId: params.categoryId,
       page: params.page ?? 1,

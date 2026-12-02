@@ -405,4 +405,31 @@ describe("AuthProvider bootstrap race", () => {
     expect(useAuthStore.getState().accessToken).toBe("other-access-token");
     expect(screen.getByTestId("user")).toHaveTextContent("other@example.com");
   });
+
+  it("F2-FIX14: refresh com 429 (rate_limited) não limpa a sessão nem desloga; devolve o erro para a tela", async () => {
+    let refreshNow: (() => Promise<unknown>) | null = null;
+    function RefreshProbe() {
+      const { refreshSession, user } = useAuth();
+      refreshNow = refreshSession;
+      return <output data-testid="probe-user">{user?.email ?? "none"}</output>;
+    }
+    resetWithoutPersistedSession();
+    render(
+      <AuthProvider>
+        <Harness />
+        <RefreshProbe />
+      </AuthProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "login-new" }));
+    await waitFor(() => expect(screen.getByTestId("probe-user")).toHaveTextContent("new@example.com"));
+    refreshMock.mockRejectedValue(new ApiError({ code: "rate_limited", httpStatus: 429, message: "Muitas requisições." }));
+    let failure: unknown = null;
+    await act(async () => {
+      failure = await refreshNow!().then(() => null, (error: unknown) => error);
+    });
+    expect(failure).toMatchObject({ code: "rate_limited" });
+    expect(screen.getByTestId("probe-user")).toHaveTextContent("new@example.com");
+    expect(useAuthStore.getState().accessToken).toBe("new-access-token");
+    expect(useAuthStore.getState().sessionId).toBe("new-session");
+  });
 });

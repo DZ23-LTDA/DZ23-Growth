@@ -100,6 +100,8 @@ export const catalogListQuerySchema = z.object({
     return types as Array<(typeof CATALOG_ITEM_TYPES)[number]>;
   }),
   q: z.string().max(200).optional(),
+  // F2-FIX14: código exato (SKU sem caixa ou GTIN) do item ou da variação.
+  code: z.string().max(200).optional(),
   categoryId: uuid.optional(),
   active: booleanText.optional(),
   page: z.coerce.number().int().min(1).max(100_000).default(1),
@@ -162,7 +164,7 @@ export const catalogRouteSchemas = {
   listItems: {
     tags, security,
     summary: 'Lista itens do catálogo (produtos, serviços e kits)',
-    description: 'Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.',
+    description: 'Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.',
     response: common,
   },
   getItem: { tags, security, summary: 'Detalhe de um item do catálogo', response: { ...common, 404: writeErrors[404] } },

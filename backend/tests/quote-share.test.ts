@@ -280,14 +280,24 @@ describe('F2-C9: decisão do cliente', () => {
     expect((await errorOf(f.service.decide(otherToken, { decision: 'aprovado', name: 'João' }, { ip: '198.51.100.1', audit: async () => undefined }))).code).toBe('QUOTE_ALREADY_DECIDED');
   });
 
-  it('orçamento já aprovado pela empresa: o cliente aprova sem nova transição', async () => {
+  it('F2-FIX14: orçamento já aprovado pela empresa: o cliente não aprova nem recusa pelo link (409 QUOTE_DECISION_CLOSED), nada muda', async () => {
     const f = await fixture();
     const doc = await f.quote();
     const token = f.tokenOf((await f.service.share(f.context(), doc.id)).url);
     await f.store.transaction(scope, (tx) => f.store.repository.transition(tx, scope, doc.id, 'aprovado', 'user-dono'));
     const before = (await f.store.repository.listEvents(scope, doc.id)).length;
-    expect((await f.service.decide(token, { decision: 'aprovado', name: 'Ana' }, { ip: '198.51.100.1', audit: async () => undefined })).status).toBe('aprovado');
+    const audits: unknown[] = [];
+    const meta = { ip: '198.51.100.1', audit: async (event: unknown) => { audits.push(event); } };
+    for (const decision of ['recusado', 'aprovado'] as const) {
+      const error = await errorOf(f.service.decide(token, { decision, name: 'Ana' }, meta));
+      expect([error.statusCode, error.code]).toEqual([409, 'QUOTE_DECISION_CLOSED']);
+    }
+    expect((await f.store.repository.get(scope, doc.id))?.status).toBe('aprovado');
     expect((await f.store.repository.listEvents(scope, doc.id)).length).toBe(before);
+    expect(f.links.dump()[0]?.decidedAt).toBeUndefined();
+    expect(audits).toHaveLength(0);
+    // A página pública continua mostrando o orçamento (aprovado), sem decisão do cliente.
+    expect((await f.service.publicView(token)).decision).toBeNull();
   });
 
   it('falha da auditoria desfaz a decisão (nada gravado)', async () => {
@@ -365,6 +375,26 @@ describe('F2-C9: envio por e-mail (porta com simulador)', () => {
     expect([failed.statusCode, failed.code]).toEqual([502, 'QUOTE_EMAIL_FAILED']);
     expect(f.links.dumpEmails()).toHaveLength(0);
     expect(f.audits.filter((row) => row.event.action === 'sales.quote.email')).toHaveLength(0);
+  });
+
+  it('F2-FIX14: a chave do provedor deriva da chave do pedido, da empresa e do link (estável na nova tentativa, nunca a chave crua)', async () => {
+    const f = await fixture();
+    const doc = await f.quote();
+    const shared = await f.service.share(f.context(), doc.id);
+    // Primeira tentativa: o provedor falha depois de aceitar (resposta perdida); nada é registrado.
+    f.email.failNext = new Error('tempo esgotado');
+    await errorOf(f.service.sendEmail(f.context(), doc.id, { to: 'cliente@exemplo.test', url: shared.url, idempotencyKey: 'envio-fix14-0001' }));
+    // Nova tentativa da MESMA ação: mesma chave do provedor (o provedor não manda de novo).
+    await f.service.sendEmail(f.context(), doc.id, { to: 'cliente@exemplo.test', url: shared.url, idempotencyKey: 'envio-fix14-0001' });
+    expect(f.email.outbox).toHaveLength(1);
+    const providerKey = f.email.outbox[0]!.idempotencyKey;
+    expect(providerKey).toMatch(/^[0-9a-f]{64}$/u);
+    expect(providerKey).not.toContain('envio-fix14-0001');
+    // Link novo (o anterior é revogado): a mesma chave do pedido vira outra chave no provedor.
+    const renewed = await f.service.share(f.context(), doc.id);
+    await f.service.sendEmail(f.context(), doc.id, { to: 'cliente@exemplo.test', url: renewed.url, idempotencyKey: 'envio-fix14-0002' });
+    expect(f.email.outbox).toHaveLength(2);
+    expect(f.email.outbox[1]!.idempotencyKey).not.toBe(providerKey);
   });
 
   it('mesma chave de envio: um e-mail só e a mesma resposta', async () => {

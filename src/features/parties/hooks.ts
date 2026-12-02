@@ -107,6 +107,8 @@ export function useSaveParty() {
     onSuccess: (party) => {
       client.setQueryData(partiesKeys.detail(companyId, party.id), party);
       void client.invalidateQueries({ queryKey: partiesKeys.lists(companyId) });
+      // F2-FIX14: o seletor de cliente/fornecedor (Caixa, Vendas, Agenda…) também mostra o nome novo.
+      void client.invalidateQueries({ queryKey: partiesKeys.lookups(companyId) });
       void client.invalidateQueries({ queryKey: partiesKeys.summary(companyId, party.id) });
     },
     onError: (error, input) => {
@@ -115,6 +117,7 @@ export function useSaveParty() {
         void client.invalidateQueries({ queryKey: partiesKeys.detail(companyId, input.id) });
         void client.invalidateQueries({ queryKey: partiesKeys.summary(companyId, input.id) });
         void client.invalidateQueries({ queryKey: partiesKeys.lists(companyId) });
+        void client.invalidateQueries({ queryKey: partiesKeys.lookups(companyId) });
       }
     },
   });
@@ -128,6 +131,7 @@ export function useDeleteParty() {
     onSuccess: (_data, id) => {
       client.removeQueries({ queryKey: partiesKeys.detail(companyId, id) });
       void client.invalidateQueries({ queryKey: partiesKeys.lists(companyId) });
+      void client.invalidateQueries({ queryKey: partiesKeys.lookups(companyId) });
     },
   });
 }

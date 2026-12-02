@@ -89,6 +89,17 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
                AND (pg_catalog.lower(v.sku) LIKE ('%' || pg_catalog.lower(${escaped}) || '%') OR v.gtin LIKE ('%' || ${escaped} || '%'))
           ))`);
       }
+      // F2-FIX14: código exato do leitor do Caixa — SKU sem caixa ou GTIN igual, no item ou numa variação.
+      const code = query.code?.trim();
+      if (code) {
+        filters.push(sql`(
+          pg_catalog.lower(i.sku) = pg_catalog.lower(${code}) OR i.gtin = ${code}
+          OR EXISTS (
+            SELECT 1 FROM public.catalog_item_variants v
+             WHERE v.tenant_id = i.tenant_id AND v.company_id = i.company_id AND v.item_id = i.id AND v.deleted_at IS NULL
+               AND (pg_catalog.lower(v.sku) = pg_catalog.lower(${code}) OR v.gtin = ${code})
+          ))`);
+      }
       const result = await tx.execute(sql`
         SELECT i.id::text AS id, pg_catalog.count(*) OVER () AS total
           FROM public.catalog_items i

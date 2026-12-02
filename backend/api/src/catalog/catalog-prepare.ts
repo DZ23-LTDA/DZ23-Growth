@@ -163,7 +163,8 @@ export const MAX_CATALOG_PAGE_SIZE = 200;
 export function assertListQuery(query: CatalogListQuery): void {
   if (!Number.isSafeInteger(query.page) || query.page < 1
     || !Number.isSafeInteger(query.pageSize) || query.pageSize < 1 || query.pageSize > MAX_CATALOG_PAGE_SIZE
-    || (query.search !== undefined && query.search.length > 200)) {
+    || (query.search !== undefined && query.search.length > 200)
+    || (query.code !== undefined && query.code.length > 200)) {
     throw new CatalogError('CATALOG_QUERY_INVALID');
   }
 }

@@ -93,6 +93,7 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     const key = scopeKey(assertScope(scope));
     assertListQuery(query);
     const needle = query.search ? searchNormalize(query.search) : '';
+    const code = query.code?.trim().toLowerCase() ?? '';
     const matches = [...this.state.items.values()]
       .filter((stored) => stored.scopeKey === key && !stored.deleted)
       .map((stored) => stored.item)
@@ -101,6 +102,7 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
       .filter((item) => query.active === undefined || item.active === query.active)
       .filter((item) => query.ownerId === undefined || item.ownerId === query.ownerId)
       .filter((item) => !needle || haystack(item).includes(needle))
+      .filter((item) => !code || matchesCode(item, code))
       .sort(compareItems);
     const start = (query.page - 1) * query.pageSize;
     return { items: matches.slice(start, start + query.pageSize).map(clone), total: matches.length };
@@ -367,6 +369,11 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
 function toItemFields(prepared: PreparedCatalogItem): Omit<CatalogItem, 'id' | 'variants' | 'ownerId' | 'createdAt' | 'updatedAt'> {
   const { variants: _variants, legacySource: _legacySource, ...fields } = prepared;
   return fields;
+}
+
+/** F2-FIX14: SKU sem caixa ou GTIN igual, do item ou de uma variação (o `code` já vem em minúsculas). */
+function matchesCode(item: CatalogItem, code: string): boolean {
+  return [{ sku: item.sku, gtin: item.gtin }, ...item.variants].some((entry) => entry.sku.toLowerCase() === code || (entry.gtin ?? '').toLowerCase() === code);
 }
 
 function haystack(item: CatalogItem): string {

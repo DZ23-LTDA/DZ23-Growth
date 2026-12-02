@@ -4,7 +4,7 @@ const api = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/api", () => ({ api }));
 
 import type { CatalogItem } from "./api";
-import { catalogItemsToProducts, listAllCatalogItems } from "./lookups";
+import { catalogItemsToProducts, findCatalogProductByCode, listAllCatalogItems, listCatalogItemsForLookup, searchCatalogProducts } from "./lookups";
 
 /** F2-I4: itens do catálogo novo no lugar do recurso antigo `products` (Caixa, Notas, Compras, Estoque…). */
 function item(partial: Partial<CatalogItem> = {}): CatalogItem {
@@ -60,5 +60,49 @@ describe("listAllCatalogItems (F2-I4)", () => {
     expect(api.get).toHaveBeenCalledTimes(1);
     expect(api.get.mock.calls[0][0]).toBe("/api/catalog/items");
     expect(api.get.mock.calls[0][1].query).toMatchObject({ type: "produto,kit", page: 1, pageSize: 200 });
+  });
+});
+
+describe("F2-FIX14: lista truncada e busca no servidor", () => {
+  beforeEach(() => {
+    api.get.mockReset();
+  });
+
+  it("mais itens que as 5 páginas: devolve os 1.000 carregados, o total do servidor e truncated", async () => {
+    api.get.mockImplementation(async (_path: string, options: { query: { page: number } }) => ({
+      data: { items: Array.from({ length: 200 }, (_, index) => item({ id: `i-${options.query.page}-${index}` })), total: 1500, page: options.query.page, pageSize: 200 },
+    }));
+    const result = await listCatalogItemsForLookup();
+    expect(api.get).toHaveBeenCalledTimes(5);
+    expect(result).toMatchObject({ total: 1500, truncated: true });
+    expect(result.items).toHaveLength(1000);
+  });
+
+  it("tudo carregado: truncated falso", async () => {
+    api.get.mockResolvedValue({ data: { items: [item()], total: 1, page: 1, pageSize: 200 } });
+    await expect(listCatalogItemsForLookup()).resolves.toMatchObject({ total: 1, truncated: false });
+  });
+
+  it("código exato no servidor (code=, só ativos): acha a VARIAÇÃO pelo GTIN dela e o item pelo SKU sem caixa", async () => {
+    const shirt = item({
+      id: "i-9", name: "Camiseta", sku: "CAM", gtin: undefined, format: "com_variacao",
+      variants: [
+        { id: "v-p", attributes: { tamanho: "P" }, sku: "CAM-P", gtin: "7891234567802", active: true },
+        { id: "v-m", attributes: { tamanho: "M" }, sku: "CAM-M", active: true },
+      ],
+    });
+    api.get.mockResolvedValue({ data: { items: [shirt], total: 1, page: 1, pageSize: 20 } });
+    await expect(findCatalogProductByCode(" 7891234567802 ")).resolves.toMatchObject({ id: "v-p", name: "Camiseta (tamanho: P)" });
+    expect(api.get.mock.calls[0][0]).toBe("/api/catalog/items");
+    expect(api.get.mock.calls[0][1].query).toMatchObject({ code: "7891234567802", active: "true" });
+    await expect(findCatalogProductByCode("cam-m")).resolves.toMatchObject({ id: "v-m" });
+    api.get.mockResolvedValue({ data: { items: [], total: 0, page: 1, pageSize: 20 } });
+    await expect(findCatalogProductByCode("000")).resolves.toBeNull();
+  });
+
+  it("busca por nome no servidor (q=) devolve produtos prontos para o Caixa", async () => {
+    api.get.mockResolvedValue({ data: { items: [item({ id: "i-77", name: "Parafuso 3mm" })], total: 1, page: 1, pageSize: 50 } });
+    await expect(searchCatalogProducts("parafuso")).resolves.toEqual([expect.objectContaining({ id: "i-77", name: "Parafuso 3mm" })]);
+    expect(api.get.mock.calls[0][1].query).toMatchObject({ q: "parafuso", active: "true" });
   });
 });

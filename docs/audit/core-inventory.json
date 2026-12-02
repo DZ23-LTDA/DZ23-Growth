@@ -1,6 +1,6 @@
 {
   "repo": "dz23-ia",
-  "commit": "e4220be6fbffbd1f02f6d194de3016799331c597",
+  "commit": "3420c2e4cb1583b6268fab502a3274f1091a473f",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
   "file_count": 3422,
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 21171
+      "size": 21222
     },
     {
       "path": ".gitignore",
@@ -1448,7 +1448,7 @@
     },
     {
       "path": "backend/api/src/catalog/catalog-prepare.ts",
-      "size": 10985
+      "size": 11046
     },
     {
       "path": "backend/api/src/catalog/catalog-rules.ts",
@@ -1464,7 +1464,7 @@
     },
     {
       "path": "backend/api/src/catalog/catalog.repository.ts",
-      "size": 40651
+      "size": 41249
     },
     {
       "path": "backend/api/src/catalog/catalog.schema.ts",
@@ -1476,11 +1476,11 @@
     },
     {
       "path": "backend/api/src/catalog/catalog.types.ts",
-      "size": 8937
+      "size": 9146
     },
     {
       "path": "backend/api/src/catalog/in-memory-catalog.repository.ts",
-      "size": 18906
+      "size": 19366
     },
     {
       "path": "backend/api/src/catalog/in-memory-item-references.ts",
@@ -3048,7 +3048,7 @@
     },
     {
       "path": "backend/api/src/plugins/public-auth.ts",
-      "size": 5941
+      "size": 7906
     },
     {
       "path": "backend/api/src/plugins/public-automations.ts",
@@ -3184,7 +3184,7 @@
     },
     {
       "path": "backend/api/src/plugins/sales-quote-share.ts",
-      "size": 17058
+      "size": 17126
     },
     {
       "path": "backend/api/src/plugins/sales-reports.ts",
@@ -3496,11 +3496,11 @@
     },
     {
       "path": "backend/api/src/routes/catalog/catalog.handlers.ts",
-      "size": 13964
+      "size": 14030
     },
     {
       "path": "backend/api/src/routes/catalog/catalog.schemas.ts",
-      "size": 10710
+      "size": 10891
     },
     {
       "path": "backend/api/src/routes/catalog/price-adjustment.ts",
@@ -3844,7 +3844,7 @@
     },
     {
       "path": "backend/api/src/sales/quote-share.service.ts",
-      "size": 42096
+      "size": 43276
     },
     {
       "path": "backend/api/src/sales/sales-access.ts",
@@ -4724,7 +4724,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 2459793
+      "size": 2459994
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -5472,7 +5472,7 @@
     },
     {
       "path": "backend/tests/builtin-agent-tools-audit.test.ts",
-      "size": 9571
+      "size": 9582
     },
     {
       "path": "backend/tests/builtin-agent-tools.test.ts",
@@ -5548,7 +5548,7 @@
     },
     {
       "path": "backend/tests/catalog-endpoint.test.ts",
-      "size": 39975
+      "size": 41425
     },
     {
       "path": "backend/tests/catalog-in-memory-references.test.ts",
@@ -7128,11 +7128,11 @@
     },
     {
       "path": "backend/tests/quote-share.integration.test.ts",
-      "size": 17939
+      "size": 19456
     },
     {
       "path": "backend/tests/quote-share.test.ts",
-      "size": 23780
+      "size": 25838
     },
     {
       "path": "backend/tests/rbac-platform-boundary.test.ts",
@@ -7900,7 +7900,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 321782
+      "size": 323304
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10780,11 +10780,11 @@
     },
     {
       "path": "src/contexts/AuthContext.race.test.tsx",
-      "size": 14234
+      "size": 15507
     },
     {
       "path": "src/contexts/AuthContext.tsx",
-      "size": 19417
+      "size": 19616
     },
     {
       "path": "src/contexts/TenantContext.store-hydration.test.tsx",
@@ -11044,7 +11044,7 @@
     },
     {
       "path": "src/features/catalog/api.ts",
-      "size": 8583
+      "size": 8756
     },
     {
       "path": "src/features/catalog/catalog-form.test.ts",
@@ -11068,11 +11068,11 @@
     },
     {
       "path": "src/features/catalog/lookups.test.ts",
-      "size": 3327
+      "size": 5964
     },
     {
       "path": "src/features/catalog/lookups.ts",
-      "size": 5458
+      "size": 10146
     },
     {
       "path": "src/features/catalog/test-utils.tsx",
@@ -11372,11 +11372,11 @@
     },
     {
       "path": "src/features/parties/PartyDetail.test.tsx",
-      "size": 13534
+      "size": 15312
     },
     {
       "path": "src/features/parties/PartyDetail.tsx",
-      "size": 16660
+      "size": 17019
     },
     {
       "path": "src/features/parties/PartyForm.test.tsx",
@@ -11396,11 +11396,11 @@
     },
     {
       "path": "src/features/parties/hooks.ts",
-      "size": 4886
+      "size": 5247
     },
     {
       "path": "src/features/parties/keys.ts",
-      "size": 1075
+      "size": 1248
     },
     {
       "path": "src/features/parties/lookups.test.ts",
@@ -11408,7 +11408,7 @@
     },
     {
       "path": "src/features/parties/lookups.ts",
-      "size": 3330
+      "size": 3324
     },
     {
       "path": "src/features/parties/party-form.schema.test.ts",
@@ -11668,7 +11668,7 @@
     },
     {
       "path": "src/features/sales/ShareQuoteDialog.test.tsx",
-      "size": 8502
+      "size": 10123
     },
     {
       "path": "src/features/sales/ShareQuoteDialog.tsx",
@@ -11812,7 +11812,7 @@
     },
     {
       "path": "src/lib/api.ts",
-      "size": 16418
+      "size": 17509
     },
     {
       "path": "src/lib/businessTemplates.ts",
@@ -11904,7 +11904,7 @@
     },
     {
       "path": "src/lib/http/authBridge.ts",
-      "size": 2432
+      "size": 2988
     },
     {
       "path": "src/lib/http/errorEvents.ts",
@@ -11964,7 +11964,7 @@
     },
     {
       "path": "src/lib/logger.ts",
-      "size": 4903
+      "size": 6599
     },
     {
       "path": "src/lib/money.test.ts",
@@ -12312,7 +12312,7 @@
     },
     {
       "path": "src/pages/PosPage.tsx",
-      "size": 54894
+      "size": 52220
     },
     {
       "path": "src/pages/PricingPage.tsx",
@@ -12348,11 +12348,11 @@
     },
     {
       "path": "src/pages/QuotePublicPage.test.tsx",
-      "size": 12004
+      "size": 13837
     },
     {
       "path": "src/pages/QuotePublicPage.tsx",
-      "size": 23998
+      "size": 24385
     },
     {
       "path": "src/pages/ReportsPage.access.test.tsx",
@@ -12836,7 +12836,7 @@
     },
     {
       "path": "src/services/auth/auth-api-client.ts",
-      "size": 8553
+      "size": 9630
     },
     {
       "path": "src/services/auth/auth-mappers.test.ts",

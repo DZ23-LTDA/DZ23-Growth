@@ -1,11 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { cartTotals, formatBRL } from "@/lib/money";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import {
   Minus, Plus, Trash2, ShoppingCart, Receipt, ArrowDownLeft, ArrowUpRight,
-  WifiOff, Ban, Eye, LayoutDashboard, History as HistoryIcon, ScanLine,
+  WifiOff, Ban, Eye, LayoutDashboard, History as HistoryIcon,
   Plug,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,7 +32,7 @@ import {
   useOpenRegister, useCloseRegister, useReopenRegister,
   useCashMovement, useFinalizeSale, useCancelSale,
 } from "@/services/hooks/usePos";
-import { useCatalogProducts } from "@/features/catalog/lookups";
+import { PosProductPicker } from "@/components/pos/PosProductPicker";
 import { usePartyClients } from "@/features/parties/lookups";
 import { effectiveProductPrice } from "@/lib/product-pricing";
 import type { CashMovement, PaymentMethod, SaleItem, Sale } from "@/services/pos.service";
@@ -125,7 +125,9 @@ function PosScreen() {
   const { data: movements = [] } = usePosMovements();
   // F2-I4: o caixa vende pelo catálogo novo (item ou variação, F2-F1) e escolhe o cliente no
   // cadastro de pessoas; os recursos antigos `products`/`contacts` respondem 410 depois da I3.
-  const { data: products = [] } = useCatalogProducts({ enabled: can("products", "view") });
+  // F2-FIX14: lista, busca e leitor de código ficam no PosProductPicker (catálogo maior que a lista
+  // carregada: aviso e busca no servidor).
+  const canViewProducts = can("products", "view");
   const { data: contacts = [] } = usePartyClients("customer", { enabled: can("customers", "view") });
   const { data: offlineMode = false } = usePosOfflineMode();
   const { data: expectedCash = 0 } = usePosExpectedCash();
@@ -145,8 +147,6 @@ function PosScreen() {
   const syncM = useSyncOffline();
 
   // Carrinho / venda
-  const [search, setSearch] = useState("");
-  const [barcode, setBarcode] = useState("");
   const [cart, setCart] = useState<SaleItem[]>([]);
   const [discount, setDiscount] = useState(0);
   const [clientId, setClientId] = useState<string>("none");
@@ -180,34 +180,16 @@ function PosScreen() {
   const saleKeys = useRef(createIdempotencyKeeper("sale")).current;
   const movementKeys = useRef(createIdempotencyKeeper("cash")).current;
 
-  const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return products.filter(
-      (p) => p.active && (!q || p.name.toLowerCase().includes(q) || productCodes(p).some((code) => code.toLowerCase().includes(q))),
-    );
-  }, [products, search]);
-
   const customerOf = (s: Sale) =>
     s.clientId ? contacts.find((c) => c.id === s.clientId)?.name ?? "Consumidor" : "Consumidor";
 
-  const addToCart = (productId: string) => {
-    const p = products.find((x) => x.id === productId);
-    if (!p) return;
+  const addToCart = (p: Product) => {
+    const productId = p.id;
     setCart((c) => {
       const found = c.find((i) => i.productId === productId);
       if (found) return c.map((i) => (i.productId === productId ? { ...i, quantity: i.quantity + 1 } : i));
       return [...c, { productId, name: p.name, unitPrice: effectiveProductPrice(p), quantity: 1 }];
     });
-  };
-
-  const handleBarcode = (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = barcode.trim();
-    if (!code) return;
-    const p = products.find((x) => productCodes(x).some((candidate) => candidate.toLowerCase() === code.toLowerCase()) || x.id === code);
-    if (!p) { toast.error("Produto não encontrado"); return; }
-    addToCart(p.id);
-    setBarcode("");
   };
 
   const changeQty = (productId: string, delta: number) => {
@@ -486,35 +468,8 @@ function PosScreen() {
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader><CardTitle className="text-base">Produtos</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                <form onSubmit={handleBarcode} className="flex gap-2">
-                  <div className="relative flex-1">
-                    <ScanLine className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input className="pl-8" placeholder="Código de barras / SKU (Enter)"
-                      value={barcode} onChange={(e) => setBarcode(e.target.value)} />
-                  </div>
-                  <Button type="submit" variant="outline">Adicionar</Button>
-                </form>
-                <Input placeholder="Buscar por nome ou SKU..." value={search}
-                  onChange={(e) => setSearch(e.target.value)} />
-                <div className="grid max-h-[420px] gap-2 overflow-y-auto sm:grid-cols-2">
-                  {filteredProducts.map((p) => (
-                    <button key={p.id} onClick={() => addToCart(p.id)}
-                      className="flex items-center justify-between rounded-md border p-3 text-left hover:bg-muted">
-                      <div>
-                        <p className="text-sm font-medium">{p.name}</p>
-                        <p className="text-xs text-muted-foreground">{p.sku}</p>
-                      </div>
-                      <span className="text-right text-sm font-semibold">
-                        {effectiveProductPrice(p) < p.price && <span className="mr-1 text-xs font-normal text-muted-foreground line-through">{fmt(p.price)}</span>}
-                        {fmt(effectiveProductPrice(p))}
-                      </span>
-                    </button>
-                  ))}
-                  {filteredProducts.length === 0 && (
-                    <p className="col-span-full py-6 text-center text-sm text-muted-foreground">Nenhum produto.</p>
-                  )}
-                </div>
+              <CardContent>
+                <PosProductPicker enabled={canViewProducts} onAdd={addToCart} />
               </CardContent>
             </Card>
 
@@ -1033,11 +988,6 @@ function PosScreen() {
       />
     </div>
   );
-}
-
-function productCodes(product: Product): string[] {
-  return [product.sku, product.skillFields?.barcode, product.skillFields?.ean]
-    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
 }
 
 function StatCard({ label, value }: { label: string; value: string }) {

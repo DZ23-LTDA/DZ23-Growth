@@ -146,6 +146,8 @@ describe('F1-FIX6 item 2: ferramentas internas de agente na trilha, como ator "a
     await registry.get('deals.apply_discount').execute(context(), { dealId, discountPercent: 10, reason: 'cliente antigo' });
     expect(store.rows).toHaveLength(1);
     expect(store.rows[0]).toMatchObject({ action: 'crm.opportunity.update', resource: 'crm_opportunities', actorKind: 'agent', actorId: 'agent-financeiro', recordId: dealId });
+    // F2-FIX14: a trilha guarda o antes/depois do valor (o que o agente mudou), não só que mudou.
+    expect(store.rows[0]!.changes).toMatchObject({ valueCents: [10_000, 9_000] });
     expect((await crm.getOpportunity(scope, dealId))?.valueCents).toBe(9_000);
   });
 

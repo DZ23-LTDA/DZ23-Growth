@@ -184,6 +184,14 @@ export function PartyDetail({ partyId, open, onOpenChange, onEdit, onDeleted }: 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [inUse, setInUse] = useState<string | null>(null);
   const [tab, setTab] = useState("resumo");
+  // F2-FIX14: a lista reaproveita o painel ao trocar de pessoa; o aviso "em uso" e a confirmação de
+  // exclusão são da pessoa anterior e não podem aparecer na nova.
+  const [shownPartyId, setShownPartyId] = useState(partyId);
+  if (shownPartyId !== partyId) {
+    setShownPartyId(partyId);
+    setInUse(null);
+    setConfirmDelete(false);
+  }
 
   const title = party ? party.name : partyQuery.isError ? "Cadastro" : "Carregando cadastro…";
   let body: ReactNode;

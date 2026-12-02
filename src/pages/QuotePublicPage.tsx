@@ -321,7 +321,8 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
     }
   };
 
-  const canDecide = view.decision === null && view.quote.status !== "recusado" && done === null;
+  // F2-FIX14: só orçamento ENVIADO aceita a resposta do cliente (o servidor responde 409 QUOTE_DECISION_CLOSED).
+  const canDecide = view.decision === null && view.quote.status === "enviado" && done === null;
 
   return (
     <section aria-labelledby="resposta-titulo" className="rounded-2xl border bg-card p-5 shadow-sm sm:p-8">
@@ -361,6 +362,9 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
       ) : null}
       {!view.decision && view.quote.status === "recusado" && done === null ? (
         <p className="mt-4 text-sm">Este orçamento foi recusado. Para mudar, fale com {view.seller.name}.</p>
+      ) : null}
+      {!view.decision && view.quote.status === "aprovado" && done === null ? (
+        <p className="mt-4 text-sm">{`Este orçamento já foi aprovado. Para mudar alguma coisa, fale com ${view.seller.name}.`}</p>
       ) : null}
 
       {canDecide && open === null ? (
@@ -440,7 +444,7 @@ function DecisionForm({ token, decision, onCancel, onDone, onAlreadyDecided, onG
       onDone(result.decision, result.decidedBy, result.decidedAt);
     } catch (error) {
       if (error instanceof PublicQuoteError && error.status === 404) onGone();
-      else if (error instanceof PublicQuoteError && error.code === "QUOTE_ALREADY_DECIDED") await onAlreadyDecided(error.message);
+      else if (error instanceof PublicQuoteError && (error.code === "QUOTE_ALREADY_DECIDED" || error.code === "QUOTE_DECISION_CLOSED")) await onAlreadyDecided(error.message);
       else setSubmitError(error instanceof Error ? error.message : "Não foi possível enviar. Tente de novo.");
     } finally {
       sending.current = false;

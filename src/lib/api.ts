@@ -24,7 +24,7 @@ import {
   getAccessToken,
   getTenantId,
   notifyUnauthorized,
-  tryRefreshAccessToken,
+  tryRefreshAccessTokenOutcome,
 } from "@/lib/http/authBridge";
 import {
   ApiError,
@@ -204,6 +204,12 @@ interface ServerErrorShape {
   requestId?: string;
 }
 
+/** F2-FIX14: segundos do `Retry-After` de um 429 (quem tenta de novo espera isso, com teto). */
+function retryAfterDetail(res: Response): { retryAfterSeconds?: number } {
+  const value = Number(res.headers.get("Retry-After"));
+  return Number.isFinite(value) && value > 0 ? { retryAfterSeconds: value } : {};
+}
+
 function normalizeServerError(
   res: Response,
   body: unknown,
@@ -242,6 +248,7 @@ function normalizeServerError(
       ...(raw.details ?? {}),
       ...(envelopeError?.details ?? {}),
       ...(serverCode ? { serverCode } : {}),
+      ...(status === 429 ? retryAfterDetail(res) : {}),
     },
   };
 }
@@ -398,8 +405,21 @@ export async function apiRequest<T = unknown>(
     // ---- 401: try refresh exactly once, then bail. -----------------------
     if (res.status === 401 && !refreshedOnce && !options.skipAuth) {
       refreshedOnce = true;
-      const newToken = await tryRefreshAccessToken();
-      if (newToken) continue; // retry with fresh token
+      const refresh = await tryRefreshAccessTokenOutcome();
+      if (refresh.token) continue; // retry with fresh token
+      // F2-FIX14: renovação negada por limite (429) não é sessão vencida — nada de logout: a tela
+      // recebe "rate_limited" e a pessoa tenta de novo em instantes, ainda logada.
+      if (refresh.error instanceof ApiError && refresh.error.code === "rate_limited") {
+        const limited = new ApiError({
+          code: "rate_limited",
+          message: "Muitas renovações de sessão ao mesmo tempo. Aguarde alguns segundos e tente de novo.",
+          httpStatus: 429,
+          requestId,
+          details: { ...(refresh.error.details ?? {}), during: "auth_refresh" },
+        });
+        handleGlobalError(limited, options, method);
+        throw limited;
+      }
       // fall through to normal error handling
     }
 

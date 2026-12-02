@@ -106,6 +106,7 @@ export async function handleListCatalogItems(request: FastifyRequest, dependenci
     const result = await dependencies.service.list(session.scope, {
       ...(query.type ? { types: query.type } : {}),
       ...(query.q ? { search: query.q } : {}),
+      ...(query.code?.trim() ? { code: query.code.trim() } : {}),
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(query.active === undefined ? {} : { active: query.active }),
       ...(ownOnly ? { ownerId: session.actorId } : {}),

@@ -259,6 +259,24 @@ describeWithDatabase('F2-C9: link de orçamento no PostgreSQL', () => {
     expect([gone.statusCode, gone.code]).toEqual([404, 'QUOTE_LINK_NOT_FOUND']);
   });
 
+  it('F2-FIX14: orçamento aprovado internamente não aceita decisão pelo link (409 QUOTE_DECISION_CLOSED), sem trilha nem evento novo', async () => {
+    const doc = await quote();
+    const token = tokenOf((await service.share(context(), doc.id)).url);
+    const salesStore = store();
+    await salesStore.transaction(scopeA, (tx) => salesStore.repository.transition(tx, scopeA, doc.id, 'aprovado', 'user-dono'));
+    const events = async () => Number((await admin.query('SELECT pg_catalog.count(*) AS n FROM public.sales_document_events WHERE document_id = $1', [doc.id])).rows[0].n);
+    const before = await events();
+    for (const decision of ['recusado', 'aprovado'] as const) {
+      const refused = await errorOf(service.decide(token, { decision, name: 'Maria Souza' }, { ip: '203.0.113.9', audit: writer() }));
+      expect([refused.statusCode, refused.code]).toEqual([409, 'QUOTE_DECISION_CLOSED']);
+    }
+    expect((await admin.query('SELECT status FROM public.sales_documents WHERE id = $1', [doc.id])).rows[0].status).toBe('aprovado');
+    expect(await events()).toBe(before);
+    expect((await admin.query('SELECT decided_at FROM public.quote_share_links WHERE document_id = $1 AND revoked_at IS NULL', [doc.id])).rows[0].decided_at).toBeNull();
+    const trail = await admin.query("SELECT 1 FROM public.audit_trail WHERE tenant_id = $1 AND company_id = $2 AND record_id = $3 AND action = 'sales.quote.public_decision'", [tenantId, companyA, doc.id]);
+    expect(trail.rows).toHaveLength(0);
+  });
+
   it('gerar 5 vezes ao mesmo tempo deixa exatamente 1 link ativo', async () => {
     const doc = await quote();
     const results = await Promise.all(Array.from({ length: 5 }, () => service.share(context(), doc.id)));

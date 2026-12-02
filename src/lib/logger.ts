@@ -61,28 +61,65 @@ function fmt(scope: string) {
   return `%c[sofia:${scope}]`;
 }
 
+/**
+ * F2-FIX14: o token do link de orçamento (`/orcamento/<token>`, `/api/public/quotes/<token>`) dá
+ * acesso a aprovar ou recusar o orçamento. Ele nunca entra no registro (buffer, exportação, console):
+ * sai como `***` antes de registrar.
+ */
+const QUOTE_LINK_TOKEN = /(\/orcamento\/|\/api\/public\/quotes\/)[A-Za-z0-9_-]{43}/gu;
+const REDACT_DEPTH = 4;
+
+function redactText(text: string): string {
+  return text.replace(QUOTE_LINK_TOKEN, "$1***");
+}
+
+function redact(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return redactText(value);
+  if (value instanceof Error) {
+    const message = redactText(value.message);
+    const stack = typeof value.stack === "string" ? redactText(value.stack) : value.stack;
+    if (message === value.message && stack === value.stack) return value;
+    const copy = new Error(message);
+    copy.name = value.name;
+    copy.stack = stack;
+    return copy;
+  }
+  if (depth >= REDACT_DEPTH || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const mapped = value.map((item) => redact(item, depth + 1));
+    return mapped.some((item, index) => item !== value[index]) ? mapped : value;
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const entries = Object.entries(value as Record<string, unknown>);
+  const mapped = entries.map(([key, item]) => [key, redact(item, depth + 1)] as const);
+  return mapped.some(([, item], index) => item !== entries[index]![1]) ? Object.fromEntries(mapped) : value;
+}
+
 function record(level: LogLevel, scope: string, args: unknown[]) {
   const { message, data } = serialize(args);
   push({ ts: new Date().toISOString(), level, scope, message, data });
 }
 
-export function logError(scope: string, ...args: unknown[]) {
+export function logError(scope: string, ...raw: unknown[]) {
+  const args = raw.map((arg) => redact(arg));
   record("error", scope, args);
   console.error(fmt(scope), styles.error, ...args);
 }
 
-export function logWarn(scope: string, ...args: unknown[]) {
+export function logWarn(scope: string, ...raw: unknown[]) {
+  const args = raw.map((arg) => redact(arg));
   record("warn", scope, args);
   if (isDev) console.warn(fmt(scope), styles.warn, ...args);
 }
 
-export function logInfo(scope: string, ...args: unknown[]) {
+export function logInfo(scope: string, ...raw: unknown[]) {
+  const args = raw.map((arg) => redact(arg));
   record("info", scope, args);
   if (isDev) console.info(fmt(scope), styles.info, ...args);
 }
 
-export function logDebug(scope: string, ...args: unknown[]) {
-  record("debug", scope, args);
+export function logDebug(scope: string, ...raw: unknown[]) {
+  record("debug", scope, raw.map((arg) => redact(arg)));
 }
 
 /** Read a snapshot of the log buffer (most recent last). */
