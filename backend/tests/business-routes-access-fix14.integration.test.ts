@@ -4,7 +4,9 @@ import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { InMemoryWorkspaceModuleAccessService, WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
+import { PostgresAgentOpportunityBatch } from '../api/src/agent-executions/agent-commercial.js';
+import { DrizzleCrmRepository } from '../api/src/crm/crm.repository.js';
+import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -47,6 +49,8 @@ const memberships: Record<UserKey, { role: string; preset: string }> = {
   multi: { role: 'company_owner', preset: 'dono' },
 };
 const ids = { finance: randomUUID(), deal: randomUUID(), task: randomUUID(), knowledge: randomUUID() };
+// F2-I2: funil da empresa A (o negócio do teste é uma oportunidade do domínio novo).
+const crm = { pipeline: randomUUID(), stage: randomUUID() };
 /*
  * F1-FIX18 itens 1 e 2 (auditoria Codex do FIX17): dois vendedores com um perfil PERSONALIZADO
  * gravado no banco ("só os seus" em vendas, com `sofia.view/create/approve`), o agente da Sofia e
@@ -134,7 +138,18 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       [id, tenantId, companyId, resource, JSON.stringify(data), old],
     );
     await record(ids.finance, 'finance', { title: 'Cobrança FIX14 sigilosa', description: 'Cobrança FIX14 sigilosa', direction: 'receivable', status: 'overdue', amount: 990 });
-    await record(ids.deal, 'deals', { title: 'Negócio FIX14 do colega', status: 'open', ownerId: users.dono });
+    // F2-I2: o negócio vive no funil (crm_opportunities, C7), não em workspace_records 'deals'.
+    await asApp(`INSERT INTO crm_pipelines (id, tenant_id, company_id, name, is_default) VALUES ($1, $2, $3, 'Funil FIX14', true)`, [crm.pipeline, tenantId, companyId]);
+    await asApp(`INSERT INTO crm_stages (id, tenant_id, company_id, pipeline_id, name, kind, position) VALUES ($1, $2, $3, $4, 'Novo lead', 'aberta', 0)`, [crm.stage, tenantId, companyId, crm.pipeline]);
+    const opportunity = async (id: string, title: string, ownerId: string) => {
+      await asApp(
+        `INSERT INTO crm_opportunities (id, tenant_id, company_id, pipeline_id, stage_id, title, value, owner_id, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 100.00, $7, $7, $7)`, [id, tenantId, companyId, crm.pipeline, crm.stage, title, ownerId],
+      );
+      // Parada há mais de 3 dias (próxima ação "sem avanço").
+      await admin.query(`UPDATE crm_opportunities SET updated_at = $2 WHERE id = $1`, [id, old]);
+    };
+    await opportunity(ids.deal, 'Negócio FIX14 do colega', users.dono);
     await record(ids.task, 'tasks', { title: 'Tarefa FIX14', status: 'open', dueDate: '2026-01-02' });
     await record(ids.knowledge, 'knowledge', { title: 'Política FIX14', content: 'Trocas em 7 dias.' });
     // F1-FIX18: perfil personalizado (vendas "só os seus" + aprovar ações da Sofia), dois vendedores.
@@ -159,8 +174,8 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       );
     }
     await record(fix18.agent, 'agents', { name: 'Sofia FIX18', type: 'Vendas', tone: 'Natural', autonomy: 'Média', channels: ['whatsapp'], active: true, instructions: '' });
-    await record(fix18.dealA, 'deals', { title: 'Oportunidade FIX18 A', status: 'open', ownerId: sellers.aprovA, discountPercent: 0 });
-    await record(fix18.dealB, 'deals', { title: 'Oportunidade FIX18 B', status: 'open', ownerId: sellers.aprovB, discountPercent: 0 });
+    await opportunity(fix18.dealA, 'Oportunidade FIX18 A', sellers.aprovA);
+    await opportunity(fix18.dealB, 'Oportunidade FIX18 B', sellers.aprovB);
     // A trilha de atividade (workspace_activity_events) nasce do gatilho trg_workspace_activity em cada registro.
   }
 
@@ -348,8 +363,9 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     const cancelA = await call('aprovA', 'POST', `/api/agent-tool-operations/${opA}/cancel`);
     expect(cancelA.statusCode, cancelA.body).toBe(200);
     expect(cancelA.json().data.status).toBe('cancelled');
-    const dealB = await asApp<{ discount: string | null }>("SELECT data->>'discountPercent' AS discount FROM workspace_records WHERE id = $1", [fix18.dealB]);
-    expect(dealB).toEqual([{ discount: '0' }]);
+    // F2-I2: o desconto da ferramenta muda o valor da oportunidade; sem execução, segue 100,00.
+    const dealB = await asApp<{ value: string }>('SELECT value::text AS value FROM crm_opportunities WHERE id = $1', [fix18.dealB]);
+    expect(dealB).toEqual([{ value: '100.00' }]);
   }, 120_000);
 
   it('F1-FIX19 itens 1 a 3: Sofia "só os seus" não age na ação do colega; lista paginada e em lote; quem pediu cancela', async () => {
@@ -402,8 +418,9 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     expect(badCursor.statusCode, badCursor.body).toBe(400);
 
     // Item 1: vendas "só os seus" lê os negócios da página em UMA consulta (no banco), nenhuma por operação.
-    const getOne = vi.spyOn(WorkspaceRecordsRepository.prototype, 'get');
-    const getMany = vi.spyOn(WorkspaceRecordsRepository.prototype, 'getMany');
+    // F2-I2: o negócio é a oportunidade do funil; a consulta única é a do leitor em lote do agente.
+    const getOne = vi.spyOn(DrizzleCrmRepository.prototype, 'getOpportunity');
+    const getMany = vi.spyOn(PostgresAgentOpportunityBatch.prototype, 'read');
     try {
       const listA = await call('aprovA', 'GET', '/api/agent-tool-operations');
       expect(listA.statusCode, listA.body).toBe(200);
@@ -424,15 +441,15 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
     }
 
     // Item 3: o negócio de A passa a ser de B; quem pediu (A) ainda cancela a própria ação.
-    await asApp("UPDATE workspace_records SET data = jsonb_set(data, '{ownerId}', to_jsonb($2::text)) WHERE id = $1", [fix18.dealA, sellers.aprovB]);
+    await asApp('UPDATE crm_opportunities SET owner_id = $2 WHERE id = $1', [fix18.dealA, sellers.aprovB]);
     try {
       const cancelled = await call('aprovA', 'POST', `/api/agent-tool-operations/${opA}/cancel`);
       expect(cancelled.statusCode, cancelled.body).toBe(200);
       expect(cancelled.json().data.status).toBe('cancelled');
     } finally {
-      await asApp("UPDATE workspace_records SET data = jsonb_set(data, '{ownerId}', to_jsonb($2::text)) WHERE id = $1", [fix18.dealA, sellers.aprovA]);
+      await asApp('UPDATE crm_opportunities SET owner_id = $2 WHERE id = $1', [fix18.dealA, sellers.aprovA]);
     }
-    const deals = await asApp<{ discount: string | null }>("SELECT data->>'discountPercent' AS discount FROM workspace_records WHERE id = ANY($1::uuid[]) ORDER BY id", [[fix18.dealA, fix18.dealB]]);
-    expect(deals).toEqual([{ discount: '0' }, { discount: '0' }]);
+    const deals = await asApp<{ value: string }>('SELECT value::text AS value FROM crm_opportunities WHERE id = ANY($1::uuid[]) ORDER BY id', [[fix18.dealA, fix18.dealB]]);
+    expect(deals).toEqual([{ value: '100.00' }, { value: '100.00' }]);
   }, 120_000);
 });

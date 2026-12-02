@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DashboardService } from '../api/src/dashboard/index.js';
 import { dashboardAccessForMembership } from '../api/src/plugins/public-dashboard.js';
 
-import type { WorkspaceRecordData, WorkspaceRecordListInput } from '../api/src/workspace-records/index.js';
+import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
 
 const query = {
   tenantId: 'tenant-1', companyId: 'company-1',
@@ -15,16 +15,16 @@ describe('DashboardService', () => {
   it('aggregates every repository record without a 50-row truncation and paginates only activity', async () => {
     const contacts = Array.from({ length: 125 }, (_, index) => record(`contact-${index}`, { name: `Contato ${index}`, createdAt: '2026-03-01T12:00:00.000Z', updatedAt: '2026-03-01T12:00:00.000Z' }));
     const data: Record<string, WorkspaceRecordData[]> = {
-      contacts,
+      customers: contacts,
       // The immediately preceding period has one contact and R$ 250 received.
-      deals: [record('deal-open', { status: 'open', value: 100, createdAt: '2026-03-02T12:00:00.000Z', updatedAt: '2026-03-02T12:00:00.000Z' }), record('deal-old-open', { status: 'open', value: 50, createdAt: '2025-01-01T12:00:00.000Z', updatedAt: '2025-01-01T12:00:00.000Z' }), record('deal-won', { status: 'won', value: 200, createdAt: '2026-03-03T12:00:00.000Z', updatedAt: '2026-03-03T12:00:00.000Z' })],
+      opportunities: [record('deal-open', { status: 'aberta', valueCents: 10_000, createdAt: '2026-03-02T12:00:00.000Z', updatedAt: '2026-03-02T12:00:00.000Z' }), record('deal-old-open', { status: 'aberta', valueCents: 5_000, createdAt: '2025-01-01T12:00:00.000Z', updatedAt: '2025-01-01T12:00:00.000Z' }), record('deal-won', { status: 'ganha', valueCents: 20_000, createdAt: '2026-03-03T12:00:00.000Z', updatedAt: '2026-03-03T12:00:00.000Z' })],
       finance: [record('income', { status: 'paid', amount: 500, direction: 'in', paidAt: '2026-03-04T01:00:00.000Z', createdAt: '2026-03-04T01:00:00.000Z' }), record('expense', { status: 'expense', amount: 120, direction: 'out', paidAt: '2026-03-05T01:00:00.000Z', createdAt: '2026-03-05T01:00:00.000Z' }), record('open', { status: 'overdue', amount: 80, direction: 'receber', customer: 'Cliente atrasado', dueAt: '2026-03-06T01:00:00.000Z', createdAt: '2026-03-06T01:00:00.000Z' }), record('previous-income', { status: 'paid', amount: 250, direction: 'in', paidAt: '2025-10-01T01:00:00.000Z', createdAt: '2025-10-01T01:00:00.000Z' })],
       tasks: [record('task', { title: 'Enviar contrato', owner: 'Ana', status: 'pending', dueAt: '2026-06-29T01:00:00.000Z', createdAt: '2026-03-07T01:00:00.000Z', updatedAt: '2026-03-07T01:00:00.000Z' })],
       automations: [record('automation', { recordType: 'automation_run', templateKey: 'cobranca-diaria', status: 'failed', createdAt: '2026-03-08T01:00:00.000Z', updatedAt: '2026-06-30T01:00:00.000Z' })],
       whatsapp: [record('thread', { recordType: 'inbox_thread', status: 'in_progress', channel: 'whatsapp', customerName: 'Cliente', slaDueAt: '2026-06-01T00:00:00.000Z', createdAt: '2026-03-01T10:00:00.000Z', updatedAt: '2026-03-01T10:10:00.000Z', messages: [{ author: 'customer', at: '2026-03-01T10:00:00.000Z' }, { author: 'agent', at: '2026-03-01T10:10:00.000Z' }] })],
       modules: [record('module', { recordType: 'module_state', moduleId: 'calendar', enabled: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })],
     };
-    const service = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => data[input.resource] ?? [] }, () => new Date('2026-07-01T00:00:00.000Z'));
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => data[input.resource] ?? [] }, () => new Date('2026-07-01T00:00:00.000Z'));
     const result = await service.summary(query);
 
     expect(result.availability).toBe('available');
@@ -53,9 +53,9 @@ describe('DashboardService', () => {
 
   it('reports partial availability without fabricating unavailable metrics', async () => {
     const failures: Array<{ resource: string; errorName: string }> = [];
-    const service = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => {
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => {
       if (input.resource === 'finance') throw new Error('database unavailable');
-      return input.resource === 'contacts' ? [record('contact', { createdAt: '2026-02-01T00:00:00.000Z', updatedAt: '2026-02-01T00:00:00.000Z' })] : [];
+      return input.resource === 'customers' ? [record('contact', { createdAt: '2026-02-01T00:00:00.000Z', updatedAt: '2026-02-01T00:00:00.000Z' })] : [];
     } }, () => new Date(), (event) => failures.push(event));
     const result = await service.summary(query);
 
@@ -69,7 +69,7 @@ describe('DashboardService', () => {
   });
 
   it('applies the inclusive requested period before aggregation', async () => {
-    const service = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => input.resource === 'contacts' ? [
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => input.resource === 'customers' ? [
       record('inside', { createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }),
       record('outside', { createdAt: '2025-12-31T23:59:59.999Z', updatedAt: '2025-12-31T23:59:59.999Z' }),
     ] : [] });
@@ -79,23 +79,23 @@ describe('DashboardService', () => {
 
   it('does not load finance for an operator and does not load CRM for the financial role', async () => {
     const loadedByOperator: string[] = [];
-    const operatorService = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => { loadedByOperator.push(input.resource); return []; } });
+    const operatorService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByOperator.push(input.resource); return []; } });
     const operator = await operatorService.summary(query, dashboardAccessForMembership(membership('operator')));
     expect(loadedByOperator).not.toContain('finance');
     expect(operator.datasets).toContainEqual({ resource: 'finance', status: 'unavailable', recordCount: 0, reasonCode: 'PERMISSION_DENIED' });
     expect(operator.metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: null, status: 'unavailable' });
 
     const loadedByAccountant: string[] = [];
-    const financialService = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => { loadedByAccountant.push(input.resource); return []; } });
+    const financialService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByAccountant.push(input.resource); return []; } });
     const financial = await financialService.summary(query, dashboardAccessForMembership(membership('accountant')));
     expect(loadedByAccountant).toContain('finance');
-    expect(loadedByAccountant).not.toContain('deals');
-    expect(financial.datasets).toContainEqual({ resource: 'deals', status: 'unavailable', recordCount: 0, reasonCode: 'PERMISSION_DENIED' });
+    expect(loadedByAccountant).not.toContain('opportunities');
+    expect(financial.datasets).toContainEqual({ resource: 'opportunities', status: 'unavailable', recordCount: 0, reasonCode: 'PERMISSION_DENIED' });
     expect(financial.metrics.find((metric) => metric.key === 'open_deals')).toMatchObject({ value: null, status: 'unavailable' });
   });
 
   it('does not count outgoing finance records as revenue or receivables', async () => {
-    const service = new DashboardService({ listAll: async (input: Omit<WorkspaceRecordListInput, 'page' | 'pageSize'>) => input.resource === 'finance' ? [
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => input.resource === 'finance' ? [
       record('out-paid', { status: 'paid', direction: 'out', amount: 900, paidAt: '2026-03-01T12:00:00.000Z' }),
       record('out-open', { status: 'open', direction: 'pagar', amount: 700, dueAt: '2026-03-01T12:00:00.000Z' }),
       record('out-pagar-paid', { status: 'paga', direction: 'pagar', amount: 300, paidAt: '2026-03-01T12:00:00.000Z' }),

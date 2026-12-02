@@ -136,6 +136,7 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
       .filter((row) => row.scopeKey === key)
       .map((row) => row.doc)
       .filter((doc) => (query.kind === undefined || doc.kind === query.kind)
+        && (query.origin === undefined || doc.origin === query.origin)
         && (statuses === null || statuses.has(doc.status))
         && (query.partyId === undefined || doc.partyId === query.partyId.toLowerCase())
         && (query.salespersonId === undefined || doc.salespersonId === query.salespersonId.toLowerCase())

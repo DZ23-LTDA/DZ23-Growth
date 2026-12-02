@@ -1,4 +1,5 @@
 export * from './drizzle-fiscal-focus.repository.js';
+export * from './catalog-fiscal-product-import.repository.js';
 export * from './drizzle-fiscal-product-import.repository.js';
 export * from './fiscal-product-import.service.js';
 export * from './fiscal-product-import.types.js';

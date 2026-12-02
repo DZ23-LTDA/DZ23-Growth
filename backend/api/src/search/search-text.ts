@@ -1,3 +1,7 @@
+import { MISSIONS_CURRENT_PHASE } from '../../../shared/src/onboarding-missions.js';
+
+import type { MissionPhase } from '../../../shared/src/onboarding-missions.js';
+
 /**
  * Consulta e tipos da busca por registros (F1-G1). Funções puras: não leem banco nem requisição.
  *
@@ -16,9 +20,40 @@ export const SEARCH_TYPES = [
   'task',
   'fiscal_document',
   'conversation',
+  // F2-I1: fornecedor (parties com papel de fornecedor ou transportadora) e oportunidade (funil).
+  'supplier',
+  'opportunity',
 ] as const;
 
 export type SearchType = (typeof SEARCH_TYPES)[number];
+
+/**
+ * F2-I1, "nada anunciado sem funcionar": fase a partir da qual cada tipo entra na busca. Fornecedor e
+ * oportunidade têm tela só na F2 (Fornecedores e Funil entram no menu na virada J1). A fase atual é a
+ * mesma das missões (`MISSIONS_CURRENT_PHASE`, que a J1 vira para F2 junto com o registro de módulos).
+ */
+export const SEARCH_TYPE_AVAILABLE_FROM: Readonly<Record<SearchType, MissionPhase>> = Object.freeze({
+  customer: 'F1',
+  product: 'F1',
+  sale: 'F1',
+  finance: 'F1',
+  purchase: 'F1',
+  contract: 'F1',
+  document: 'F1',
+  task: 'F1',
+  fiscal_document: 'F1',
+  conversation: 'F1',
+  supplier: 'F2',
+  opportunity: 'F2',
+});
+
+export const SEARCH_CURRENT_PHASE: MissionPhase = MISSIONS_CURRENT_PHASE;
+
+/** Tipos que já valem na fase (na ordem de SEARCH_TYPES). Compara pelo número: "F10" > "F9". */
+export function availableSearchTypes(phase: MissionPhase = SEARCH_CURRENT_PHASE): SearchType[] {
+  const current = Number(phase.slice(1));
+  return SEARCH_TYPES.filter((type) => Number(SEARCH_TYPE_AVAILABLE_FROM[type].slice(1)) <= current);
+}
 
 export const SEARCH_QUERY_MIN_LENGTH = 2;
 export const SEARCH_QUERY_MAX_LENGTH = 80;

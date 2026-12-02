@@ -73,3 +73,10 @@ describe("ProductsPage abre o que a paleta pede (F1-G2, migrado para o catálogo
     expect(await screen.findByRole("dialog", { name: "Novo produto" })).toBeInTheDocument();
   });
 });
+
+describe("ProductsPage devolve a importação da nota fiscal recebida (F2-I2)", () => {
+  it("mostra 'Importar nota fiscal' no cabeçalho do catálogo", async () => {
+    renderAt("/dashboard/produtos");
+    expect(await screen.findByRole("button", { name: "Importar nota fiscal" })).toBeInTheDocument();
+  });
+});

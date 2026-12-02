@@ -4,8 +4,9 @@ import { queryKeys } from "@/services/queryKeys";
 export type DashboardPeriodKey = "30d" | "90d" | "180d";
 export type DashboardAvailability = "available" | "partial" | "unavailable";
 export type DashboardResource =
-  | "contacts"
-  | "deals"
+  | "customers"
+  | "opportunities"
+  | "sales"
   | "finance"
   | "tasks"
   | "automations"

@@ -22,6 +22,7 @@ import {
   quoteStatusRouteSchema,
   updateSalesDocumentRouteSchema,
 } from '../routes/sales/sales.schemas.js';
+import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 
@@ -75,6 +76,11 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
     ...(dependencies.today ? { today: dependencies.today } : {}),
   });
   const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app) };
+  // F2-F2: app sem banco (testes, desenvolvimento): os orçamentos do PDV usam o MESMO armazenamento
+  // desta API (o padrão do PDV é o Postgres, ligado em `registerPublicPosRoutes`).
+  if (dependencies.store && dependencies.lookups && app.hasDecorator('posQuotes')) {
+    app.posQuotes = posQuotesOverSalesStore<unknown>(dependencies.store, dependencies.lookups, dependencies.today);
+  }
 
   app.get('/api/sales/documents', { schema: listSalesDocumentsRouteSchema, preValidation: salesAccessFirst('view') },
     async (request) => handleListSalesDocuments(request, routeDependencies));

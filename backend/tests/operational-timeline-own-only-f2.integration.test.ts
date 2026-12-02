@@ -164,9 +164,10 @@ describeWithDatabase('F2-H6: linha do tempo "só os seus" e direção do finance
     }
   });
 
-  it('vendedor "só os seus": a própria venda, oportunidade e negócio, com ownerId; nada de colega nem apagado', async () => {
+  it('vendedor "só os seus": a própria venda e oportunidade, com ownerId; nada de colega, apagado nem negócio antigo', async () => {
     const events = await service.timeline(scopeA, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
-    expect(events.map((event) => event.recordId).sort()).toEqual([DEAL_MINE, OPP_MINE, SALE_MINE].sort());
+    // F2-I2: o negócio antigo (workspace_records deals) saiu da linha do tempo, mesmo o próprio.
+    expect(events.map((event) => event.recordId).sort()).toEqual([OPP_MINE, SALE_MINE].sort());
     for (const event of events) expect(event.ownerId).toBe(seller);
     expect(JSON.stringify(events)).not.toMatch(/colega|apagada|Aluguel|Parcela/u);
   });
@@ -188,8 +189,11 @@ describeWithDatabase('F2-H6: linha do tempo "só os seus" e direção do finance
   it('dono da empresa A: tudo da A com dono e direção; nada da B (mesmo vendedor) nem da oportunidade apagada', async () => {
     const events = await service.timeline(scopeA, 100, {}, operationalVisibilityFor(owner, presetAccess('dono')));
     expect(events.map((event) => event.recordId).sort()).toEqual(
-      [SALE_MINE, SALE_THEIRS, OPP_MINE, OPP_THEIRS, DEAL_MINE, DEAL_THEIRS, TITLE_RECEIVABLE, TITLE_PAYABLE].sort(),
+      [SALE_MINE, SALE_THEIRS, OPP_MINE, OPP_THEIRS, TITLE_RECEIVABLE, TITLE_PAYABLE].sort(),
     );
+    // F2-I2: eventos dos negócios antigos não entram (nem para o dono).
+    expect(events.map((event) => event.recordId)).not.toEqual(expect.arrayContaining([DEAL_MINE]));
+    expect(events.map((event) => event.recordId)).not.toEqual(expect.arrayContaining([DEAL_THEIRS]));
     expect(events.map((event) => event.recordId)).not.toContain(SALE_B);
     const finance = Object.fromEntries(events.filter((event) => event.resource === 'finance').map((event) => [event.recordId, event.direction]));
     expect(finance).toEqual({ [TITLE_RECEIVABLE]: 'receber', [TITLE_PAYABLE]: 'pagar' });

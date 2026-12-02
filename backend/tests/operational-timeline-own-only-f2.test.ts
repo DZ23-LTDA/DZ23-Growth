@@ -23,6 +23,8 @@ import type { SQL } from 'drizzle-orm';
  *     novo e negócios antigos) e nenhum de colega;
  *   - perfil só "a receber" vê os eventos de recebíveis e não os de pagáveis;
  *   - registro de origem que sumiu: volta ao retrato (sem dono nem direção) e falha fechada.
+ * F2-I2: os negócios ANTIGOS (workspace_records 'deals') saíram da linha do tempo; os eventos deles
+ * continuam na semente só para provar que não aparecem para ninguém (nem para o dono).
  */
 const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
 const seller = 'vendedor-1';
@@ -37,6 +39,7 @@ const SALE_MINE = '66666666-6666-4666-8666-666666666666';
 const SALE_THEIRS = '77777777-7777-4777-8777-777777777777';
 const OPPORTUNITY_MINE = '88888888-8888-4888-8888-888888888888';
 const OPPORTUNITY_THEIRS = '99999999-9999-4999-8999-999999999999';
+const TITLE_GONE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 function presetAccess(key: PresetProfileKey): EffectiveAccess {
   const preset = PRESET_PROFILES[key];
@@ -108,14 +111,14 @@ const rows = new Map<unknown, Array<Record<string, unknown>>>([
 ]);
 
 describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financeiro', () => {
-  it('vendedor "só os seus": vê as próprias vendas, oportunidades e negócios, com ownerId; nada de colega', async () => {
+  it('vendedor "só os seus": vê as próprias vendas e oportunidades, com ownerId; nada de colega nem negócio antigo', async () => {
     const service = new OperationalIntelligenceService(fakeDatabase(rows));
     const events = await service.timeline(scope, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
     expect(events.map((event) => [event.resource, event.recordId])).toEqual([
       ['opportunities', OPPORTUNITY_MINE],
       ['sales', SALE_MINE],
-      ['deals', DEAL_MINE],
     ]);
+    expect(JSON.stringify(events)).not.toMatch(/negócio antigo|deals/u);
     for (const event of events) expect(event.ownerId).toBe(seller);
     expect(events.find((event) => event.resource === 'sales')).toEqual(expect.objectContaining({
       id: 'sales:e1', title: 'Venda nº 12', status: 'confirmada', actorId: seller,
@@ -144,27 +147,28 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     expect(events.map((event) => [event.recordId, event.direction])).toEqual([[TITLE_PAYABLE, 'pagar'], [TITLE_RECEIVABLE, 'receber']]);
   });
 
-  it('o dono vê tudo (o negócio sem registro de origem fica sem dono) e cada evento de negócio diz o dono', async () => {
+  it('o dono vê tudo do domínio novo e do financeiro (negócio antigo não) e cada evento diz o dono', async () => {
     const service = new OperationalIntelligenceService(fakeDatabase(rows));
     const events = await service.timeline(scope, 100, {}, operationalVisibilityFor('dono-1', presetAccess('dono')));
-    expect(events).toHaveLength(9);
+    expect(events).toHaveLength(6);
     const owners = Object.fromEntries(events.map((event) => [event.recordId, event.ownerId]));
     expect(owners).toEqual({
       [OPPORTUNITY_THEIRS]: colleague, [OPPORTUNITY_MINE]: seller, [SALE_THEIRS]: colleague, [SALE_MINE]: seller,
-      [TITLE_PAYABLE]: 'dono-1', [TITLE_RECEIVABLE]: seller, [DEAL_GONE]: undefined, [DEAL_THEIRS]: colleague, [DEAL_MINE]: seller,
+      [TITLE_PAYABLE]: 'dono-1', [TITLE_RECEIVABLE]: seller,
     });
   });
 
-  it('registro de origem apagado de vez: volta ao retrato e "só os seus" não vê (falha fechada)', async () => {
+  it('registro de origem apagado de vez: volta ao retrato e quem não vê as duas direções não vê (falha fechada)', async () => {
     // O banco falso não aplica o WHERE: só o evento do registro filtrado (o Postgres faz isso na integração).
+    // F2-I2: o exemplo era um negócio antigo; agora é um título do financeiro que sumiu (retrato sem direção).
     const only = new Map(rows);
-    only.set(workspaceActivityEvents, rows.get(workspaceActivityEvents)!.filter((row) => row.recordId === DEAL_GONE));
+    only.set(workspaceActivityEvents, [activity('a9', 'finance', TITLE_GONE, 'Título apagado de vez', 9)]);
     const service = new OperationalIntelligenceService(fakeDatabase(only));
-    const events = await service.timeline(scope, 100, { resource: 'deals', recordId: DEAL_GONE }, operationalVisibilityFor(seller, presetAccess('vendedor')));
+    const events = await service.timeline(scope, 100, { resource: 'finance', recordId: TITLE_GONE }, operationalVisibilityFor('financeiro-1', receivablesOnly));
     expect(events).toEqual([]);
     // O dono vê o evento, sem dono conhecido.
-    const forOwner = await service.timeline(scope, 100, { resource: 'deals', recordId: DEAL_GONE }, operationalVisibilityFor('dono-1', presetAccess('dono')));
-    expect(forOwner.map((event) => [event.recordId, event.ownerId])).toEqual([[DEAL_GONE, undefined]]);
+    const forOwner = await service.timeline(scope, 100, { resource: 'finance', recordId: TITLE_GONE }, operationalVisibilityFor('dono-1', presetAccess('dono')));
+    expect(forOwner.map((event) => [event.recordId, event.ownerId])).toEqual([[TITLE_GONE, undefined]]);
   });
 
   it('filtrar pela venda do colega não devolve nada (sem oráculo); pela própria, só os eventos dela', async () => {
@@ -200,7 +204,9 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     expect(lookup(salesDocuments).sql).toMatch(/deleted_at.*is null/iu);
     expect(lookup(crmOpportunities).params).toEqual(expect.arrayContaining([OPPORTUNITY_MINE, OPPORTUNITY_THEIRS]));
     expect(lookup(crmOpportunities).sql).toMatch(/deleted_at.*is null/iu);
-    expect(lookup(workspaceRecords).params).toEqual(expect.arrayContaining([DEAL_MINE, DEAL_THEIRS, DEAL_GONE, TITLE_RECEIVABLE, TITLE_PAYABLE]));
+    expect(lookup(workspaceRecords).params).toEqual(expect.arrayContaining([TITLE_RECEIVABLE, TITLE_PAYABLE]));
+    // F2-I2: o registro antigo (negócio) nem é lido.
+    for (const id of [DEAL_MINE, DEAL_THEIRS, DEAL_GONE]) expect(lookup(workspaceRecords).params).not.toContain(id);
   });
 
   it('venda ou oportunidade que não existe mais (ou apagada) não aparece nem para o dono', async () => {

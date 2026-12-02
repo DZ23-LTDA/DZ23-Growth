@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "3617376f3e8fa986d9f882d6b38cc4bccc4b5f86",
+  "commit": "8451f4276244fdc7a3408a42e94fed5c77e33513",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
-  "file_count": 3381,
+  "file_count": 3409,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 20916
+      "size": 21035
     },
     {
       "path": ".gitignore",
@@ -395,6 +395,10 @@
       "size": 2677
     },
     {
+      "path": "backend/api/src/agent-executions/agent-commercial.ts",
+      "size": 6386
+    },
+    {
       "path": "backend/api/src/agent-executions/agent-execution.errors.ts",
       "size": 199
     },
@@ -428,7 +432,7 @@
     },
     {
       "path": "backend/api/src/agent-executions/builtin-agent-tools.ts",
-      "size": 15089
+      "size": 16166
     },
     {
       "path": "backend/api/src/agent-executions/drizzle-agent-execution.repository.ts",
@@ -600,11 +604,11 @@
     },
     {
       "path": "backend/api/src/ai/sofia/enterprise/sofia-enterprise.actions.ts",
-      "size": 22993
+      "size": 26358
     },
     {
       "path": "backend/api/src/ai/sofia/enterprise/sofia-enterprise.factory.ts",
-      "size": 10998
+      "size": 11665
     },
     {
       "path": "backend/api/src/ai/sofia/enterprise/sofia-enterprise.prompt.ts",
@@ -804,7 +808,7 @@
     },
     {
       "path": "backend/api/src/app.ts",
-      "size": 24918
+      "size": 25273
     },
     {
       "path": "backend/api/src/assets/asset.repository.ts",
@@ -1211,12 +1215,16 @@
       "size": 50
     },
     {
+      "path": "backend/api/src/automations/automation-commercial-source.ts",
+      "size": 2164
+    },
+    {
       "path": "backend/api/src/automations/automation.errors.ts",
       "size": 189
     },
     {
       "path": "backend/api/src/automations/automation.scheduler.ts",
-      "size": 6693
+      "size": 8235
     },
     {
       "path": "backend/api/src/automations/automation.service.ts",
@@ -1483,6 +1491,10 @@
       "size": 371
     },
     {
+      "path": "backend/api/src/commercial-context/commercial-context.ts",
+      "size": 8856
+    },
+    {
       "path": "backend/api/src/commissions/commission-engine.ts",
       "size": 7703
     },
@@ -1735,6 +1747,10 @@
       "size": 183
     },
     {
+      "path": "backend/api/src/dashboard/dashboard-commercial.source.ts",
+      "size": 8632
+    },
+    {
       "path": "backend/api/src/dashboard/dashboard-insight.service.ts",
       "size": 20402
     },
@@ -1744,11 +1760,11 @@
     },
     {
       "path": "backend/api/src/dashboard/dashboard.service.ts",
-      "size": 29515
+      "size": 31347
     },
     {
       "path": "backend/api/src/dashboard/dashboard.types.ts",
-      "size": 5487
+      "size": 6464
     },
     {
       "path": "backend/api/src/dashboard/index.ts",
@@ -2235,12 +2251,16 @@
       "size": 28564
     },
     {
+      "path": "backend/api/src/fiscal-focus/catalog-fiscal-product-import.repository.ts",
+      "size": 10874
+    },
+    {
       "path": "backend/api/src/fiscal-focus/drizzle-fiscal-focus.repository.ts",
       "size": 7226
     },
     {
       "path": "backend/api/src/fiscal-focus/drizzle-fiscal-product-import.repository.ts",
-      "size": 11461
+      "size": 6730
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-focus.errors.ts",
@@ -2276,11 +2296,11 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/in-memory-fiscal-product-import.repository.ts",
-      "size": 2485
+      "size": 1932
     },
     {
       "path": "backend/api/src/fiscal-focus/index.ts",
-      "size": 547
+      "size": 610
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.import.ts",
@@ -2700,23 +2720,23 @@
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.repository.ts",
-      "size": 6369
+      "size": 20410
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.service.ts",
-      "size": 3747
+      "size": 4059
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-fixtures.ts",
-      "size": 7430
+      "size": 9575
     },
     {
       "path": "backend/api/src/onboarding-missions/missions.repository.ts",
-      "size": 7735
+      "size": 9504
     },
     {
       "path": "backend/api/src/onboarding-missions/missions.service.ts",
-      "size": 5362
+      "size": 7166
     },
     {
       "path": "backend/api/src/operational-intelligence/index.ts",
@@ -2728,7 +2748,7 @@
     },
     {
       "path": "backend/api/src/operational-intelligence/operational-intelligence.service.ts",
-      "size": 29549
+      "size": 32178
     },
     {
       "path": "backend/api/src/operational-onboarding/business-niche-packages.ts",
@@ -2992,7 +3012,7 @@
     },
     {
       "path": "backend/api/src/plugins/public-automations.ts",
-      "size": 9206
+      "size": 9479
     },
     {
       "path": "backend/api/src/plugins/public-billing.ts",
@@ -3008,7 +3028,7 @@
     },
     {
       "path": "backend/api/src/plugins/public-dashboard.ts",
-      "size": 20207
+      "size": 22392
     },
     {
       "path": "backend/api/src/plugins/public-developer.ts",
@@ -3020,11 +3040,11 @@
     },
     {
       "path": "backend/api/src/plugins/public-fiscal-focus.ts",
-      "size": 20631
+      "size": 21221
     },
     {
       "path": "backend/api/src/plugins/public-inbox.ts",
-      "size": 49386
+      "size": 50599
     },
     {
       "path": "backend/api/src/plugins/public-integration-connections.ts",
@@ -3068,7 +3088,7 @@
     },
     {
       "path": "backend/api/src/plugins/public-pos.ts",
-      "size": 9751
+      "size": 10206
     },
     {
       "path": "backend/api/src/plugins/public-privacy.ts",
@@ -3132,7 +3152,7 @@
     },
     {
       "path": "backend/api/src/plugins/sales.ts",
-      "size": 6176
+      "size": 6640
     },
     {
       "path": "backend/api/src/plugins/search.ts",
@@ -3173,6 +3193,14 @@
     {
       "path": "backend/api/src/pos/pos-ledger-receivables.ts",
       "size": 4290
+    },
+    {
+      "path": "backend/api/src/pos/pos-quote-marker.ts",
+      "size": 2646
+    },
+    {
+      "path": "backend/api/src/pos/pos-quotes.facade.ts",
+      "size": 20875
     },
     {
       "path": "backend/api/src/pos/pos-sales.bridge.ts",
@@ -3644,7 +3672,7 @@
     },
     {
       "path": "backend/api/src/routes/pos/pos-advanced.handlers.ts",
-      "size": 23221
+      "size": 27409
     },
     {
       "path": "backend/api/src/routes/pos/pos-module.ts",
@@ -3756,7 +3784,7 @@
     },
     {
       "path": "backend/api/src/sales/in-memory-sales.repository.ts",
-      "size": 10824
+      "size": 10895
     },
     {
       "path": "backend/api/src/sales/index.ts",
@@ -3800,7 +3828,7 @@
     },
     {
       "path": "backend/api/src/sales/sales.repository.ts",
-      "size": 22919
+      "size": 23009
     },
     {
       "path": "backend/api/src/sales/sales.schema.ts",
@@ -3808,11 +3836,11 @@
     },
     {
       "path": "backend/api/src/sales/sales.service.ts",
-      "size": 61452
+      "size": 63365
     },
     {
       "path": "backend/api/src/sales/sales.types.ts",
-      "size": 4979
+      "size": 5086
     },
     {
       "path": "backend/api/src/scheduler/omnichannel-outbox.main.ts",
@@ -3840,15 +3868,15 @@
     },
     {
       "path": "backend/api/src/search/search-text.ts",
-      "size": 4034
+      "size": 5399
     },
     {
       "path": "backend/api/src/search/search.repository.ts",
-      "size": 9073
+      "size": 17731
     },
     {
       "path": "backend/api/src/search/search.service.ts",
-      "size": 14409
+      "size": 19173
     },
     {
       "path": "backend/api/src/security/auth-context/default-auth-context.provider.ts",
@@ -4451,6 +4479,10 @@
       "size": 858
     },
     {
+      "path": "backend/api/src/workspace-records/moved-resources.ts",
+      "size": 1396
+    },
+    {
       "path": "backend/api/src/workspace-records/workspace-capability-lifecycle.ts",
       "size": 1537
     },
@@ -4648,7 +4680,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 2498765
+      "size": 2499029
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -4960,7 +4992,7 @@
     },
     {
       "path": "backend/shared/src/onboarding-missions.ts",
-      "size": 3772
+      "size": 5076
     },
     {
       "path": "backend/shared/src/person-document.ts",
@@ -5052,7 +5084,7 @@
     },
     {
       "path": "backend/tests/agent-tool-list-fix19.test.ts",
-      "size": 21773
+      "size": 22248
     },
     {
       "path": "backend/tests/agent-tool-list-operations.integration.test.ts",
@@ -5064,11 +5096,15 @@
     },
     {
       "path": "backend/tests/agent-tool-owner-fix18.test.ts",
-      "size": 18025
+      "size": 18422
     },
     {
       "path": "backend/tests/agent-tool-record-access-fix17.test.ts",
-      "size": 7811
+      "size": 8054
+    },
+    {
+      "path": "backend/tests/agent-tools-crm-f2.test.ts",
+      "size": 9298
     },
     {
       "path": "backend/tests/ai-memory-audit-database-integration.test.ts",
@@ -5264,7 +5300,7 @@
     },
     {
       "path": "backend/tests/automation-scheduler.test.ts",
-      "size": 4598
+      "size": 10409
     },
     {
       "path": "backend/tests/automation-template-routes.test.ts",
@@ -5388,7 +5424,7 @@
     },
     {
       "path": "backend/tests/builtin-agent-tools-audit.test.ts",
-      "size": 8032
+      "size": 9571
     },
     {
       "path": "backend/tests/builtin-agent-tools.test.ts",
@@ -5404,19 +5440,19 @@
     },
     {
       "path": "backend/tests/business-routes-access-fix13.integration.test.ts",
-      "size": 24065
+      "size": 25361
     },
     {
       "path": "backend/tests/business-routes-access-fix13.test.ts",
-      "size": 32195
+      "size": 32294
     },
     {
       "path": "backend/tests/business-routes-access-fix14.integration.test.ts",
-      "size": 28360
+      "size": 29594
     },
     {
       "path": "backend/tests/business-routes-access-fix14.test.ts",
-      "size": 18248
+      "size": 18581
     },
     {
       "path": "backend/tests/business-units-routes.test.ts",
@@ -5627,6 +5663,14 @@
       "size": 16705
     },
     {
+      "path": "backend/tests/dashboard-f2.integration.test.ts",
+      "size": 10216
+    },
+    {
+      "path": "backend/tests/dashboard-f2.test.ts",
+      "size": 14862
+    },
+    {
       "path": "backend/tests/dashboard-insight-grounding.test.ts",
       "size": 9354
     },
@@ -5636,11 +5680,11 @@
     },
     {
       "path": "backend/tests/dashboard.routes.test.ts",
-      "size": 5081
+      "size": 5136
     },
     {
       "path": "backend/tests/dashboard.service.test.ts",
-      "size": 11018
+      "size": 10873
     },
     {
       "path": "backend/tests/database-federated-identity.integration.test.ts",
@@ -5675,12 +5719,16 @@
       "size": 2832
     },
     {
+      "path": "backend/tests/demo-data-f2.test.ts",
+      "size": 5945
+    },
+    {
       "path": "backend/tests/demo-data.integration.test.ts",
-      "size": 18769
+      "size": 25476
     },
     {
       "path": "backend/tests/demo-data.test.ts",
-      "size": 23040
+      "size": 23439
     },
     {
       "path": "backend/tests/deployment-plan.test.ts",
@@ -5736,7 +5784,7 @@
     },
     {
       "path": "backend/tests/effective-membership-role.test.ts",
-      "size": 5362
+      "size": 5380
     },
     {
       "path": "backend/tests/email-integration.consumer.test.ts",
@@ -5984,7 +6032,11 @@
     },
     {
       "path": "backend/tests/fiscal-focus.test.ts",
-      "size": 19940
+      "size": 20898
+    },
+    {
+      "path": "backend/tests/fiscal-product-import-catalog.test.ts",
+      "size": 8680
     },
     {
       "path": "backend/tests/fiscal-reference-endpoint.test.ts",
@@ -6115,6 +6167,10 @@
       "size": 4567
     },
     {
+      "path": "backend/tests/helpers/agent-opportunities.ts",
+      "size": 2305
+    },
+    {
       "path": "backend/tests/helpers/agent-tool-fixtures.ts",
       "size": 5994
     },
@@ -6157,6 +6213,10 @@
     {
       "path": "backend/tests/helpers/integration-database.ts",
       "size": 1924
+    },
+    {
+      "path": "backend/tests/helpers/pos-quotes-domain.ts",
+      "size": 1803
     },
     {
       "path": "backend/tests/helpers/sales-documents-cleanup.ts",
@@ -6225,6 +6285,10 @@
     {
       "path": "backend/tests/inbox-add-message-whitelist.test.ts",
       "size": 9338
+    },
+    {
+      "path": "backend/tests/inbox-contact-party.test.ts",
+      "size": 6675
     },
     {
       "path": "backend/tests/inbox-intelligence.service.test.ts",
@@ -6365,6 +6429,10 @@
     {
       "path": "backend/tests/jwt-auth-adapter.test.ts",
       "size": 6672
+    },
+    {
+      "path": "backend/tests/legacy-readers-sweep.test.ts",
+      "size": 9980
     },
     {
       "path": "backend/tests/log-error-serializer-m1.test.ts",
@@ -6575,12 +6643,16 @@
       "size": 952
     },
     {
+      "path": "backend/tests/onboarding-missions-f2.test.ts",
+      "size": 6161
+    },
+    {
       "path": "backend/tests/onboarding-missions.integration.test.ts",
-      "size": 18102
+      "size": 23828
     },
     {
       "path": "backend/tests/onboarding-missions.test.ts",
-      "size": 18196
+      "size": 19067
     },
     {
       "path": "backend/tests/open-food-facts.lookup.test.ts",
@@ -6604,11 +6676,15 @@
     },
     {
       "path": "backend/tests/operational-intelligence-access-fix14.test.ts",
-      "size": 8239
+      "size": 9852
     },
     {
       "path": "backend/tests/operational-intelligence-document-owner-fix18.test.ts",
       "size": 4687
+    },
+    {
+      "path": "backend/tests/operational-intelligence-f2-i2.test.ts",
+      "size": 11171
     },
     {
       "path": "backend/tests/operational-intelligence-owner-fix17.test.ts",
@@ -6616,7 +6692,7 @@
     },
     {
       "path": "backend/tests/operational-intelligence.service.test.ts",
-      "size": 9308
+      "size": 9630
     },
     {
       "path": "backend/tests/operational-onboarding-database.integration.test.ts",
@@ -6628,11 +6704,11 @@
     },
     {
       "path": "backend/tests/operational-timeline-own-only-f2.integration.test.ts",
-      "size": 11006
+      "size": 11355
     },
     {
       "path": "backend/tests/operational-timeline-own-only-f2.test.ts",
-      "size": 13867
+      "size": 14368
     },
     {
       "path": "backend/tests/parties-anonymized.test.ts",
@@ -6744,7 +6820,7 @@
     },
     {
       "path": "backend/tests/pos-advanced-own-only-fix15.test.ts",
-      "size": 13125
+      "size": 14669
     },
     {
       "path": "backend/tests/pos-automatic-commission.test.ts",
@@ -6785,6 +6861,14 @@
     {
       "path": "backend/tests/pos-module-license-fix16.test.ts",
       "size": 13877
+    },
+    {
+      "path": "backend/tests/pos-quotes-facade.integration.test.ts",
+      "size": 9288
+    },
+    {
+      "path": "backend/tests/pos-quotes-facade.test.ts",
+      "size": 25348
     },
     {
       "path": "backend/tests/postgres-integration-ci-contract.test.ts",
@@ -7032,7 +7116,7 @@
     },
     {
       "path": "backend/tests/risco2-outras-listagens-fix3.test.ts",
-      "size": 13150
+      "size": 16089
     },
     {
       "path": "backend/tests/rls-coverage.integration.test.ts",
@@ -7163,12 +7247,20 @@
       "size": 40407
     },
     {
+      "path": "backend/tests/search-f2-sources.test.ts",
+      "size": 12805
+    },
+    {
+      "path": "backend/tests/search-f2.integration.test.ts",
+      "size": 17549
+    },
+    {
       "path": "backend/tests/search.integration.test.ts",
-      "size": 19616
+      "size": 21912
     },
     {
       "path": "backend/tests/search.test.ts",
-      "size": 37120
+      "size": 37492
     },
     {
       "path": "backend/tests/secret-inventory-omnichannel-token.test.ts",
@@ -7244,11 +7336,11 @@
     },
     {
       "path": "backend/tests/sofia-context-access-fix14.test.ts",
-      "size": 8964
+      "size": 10476
     },
     {
       "path": "backend/tests/sofia-enterprise.test.ts",
-      "size": 65352
+      "size": 69386
     },
     {
       "path": "backend/tests/sofia-f0g3.test.ts",
@@ -7720,7 +7812,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 294678
+      "size": 318927
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -8069,6 +8161,10 @@
     {
       "path": "e2e/f2-orcamento-publico.spec.ts",
       "size": 13474
+    },
+    {
+      "path": "e2e/f2-pdv-orcamentos.spec.ts",
+      "size": 8311
     },
     {
       "path": "e2e/f2-relatorio-vendas.spec.ts",
@@ -9332,7 +9428,7 @@
     },
     {
       "path": "src/app/modules/branch-profiles.ts",
-      "size": 7244
+      "size": 7378
     },
     {
       "path": "src/app/modules/finance-menu-access.test.tsx",
@@ -9340,11 +9436,11 @@
     },
     {
       "path": "src/app/modules/missions.test.ts",
-      "size": 3547
+      "size": 4518
     },
     {
       "path": "src/app/modules/missions.ts",
-      "size": 4552
+      "size": 5097
     },
     {
       "path": "src/app/modules/registry.test.ts",
@@ -10180,7 +10276,15 @@
     },
     {
       "path": "src/components/pos/PosAdvancedTab.tsx",
-      "size": 37581
+      "size": 36307
+    },
+    {
+      "path": "src/components/pos/PosQuotesPanel.test.tsx",
+      "size": 3206
+    },
+    {
+      "path": "src/components/pos/PosQuotesPanel.tsx",
+      "size": 3169
     },
     {
       "path": "src/components/pos/ReceiptDialog.test.tsx",
@@ -10855,6 +10959,14 @@
       "size": 12742
     },
     {
+      "path": "src/features/catalog/ReceivedInvoiceImport.test.tsx",
+      "size": 4828
+    },
+    {
+      "path": "src/features/catalog/ReceivedInvoiceImport.tsx",
+      "size": 6856
+    },
+    {
       "path": "src/features/catalog/VariantsEditor.test.tsx",
       "size": 3423
     },
@@ -11032,7 +11144,7 @@
     },
     {
       "path": "src/features/home/homeCards.ts",
-      "size": 6585
+      "size": 6587
     },
     {
       "path": "src/features/imports/ColumnMapper.tsx",
@@ -11960,11 +12072,11 @@
     },
     {
       "path": "src/pages/DashboardPage.test.tsx",
-      "size": 14149
+      "size": 14158
     },
     {
       "path": "src/pages/DashboardPage.tsx",
-      "size": 34502
+      "size": 34527
     },
     {
       "path": "src/pages/DevelopersPage.test.tsx",
@@ -12020,7 +12132,7 @@
     },
     {
       "path": "src/pages/FunnelPage.test.tsx",
-      "size": 15255
+      "size": 15457
     },
     {
       "path": "src/pages/FunnelPage.tsx",
@@ -12100,11 +12212,11 @@
     },
     {
       "path": "src/pages/OperationalIntelligencePage.test.tsx",
-      "size": 3120
+      "size": 6521
     },
     {
       "path": "src/pages/OperationalIntelligencePage.tsx",
-      "size": 9193
+      "size": 9749
     },
     {
       "path": "src/pages/PlansPage.test.ts",
@@ -12116,7 +12228,7 @@
     },
     {
       "path": "src/pages/PosPage.tsx",
-      "size": 52318
+      "size": 54203
     },
     {
       "path": "src/pages/PricingPage.tsx",
@@ -12128,7 +12240,7 @@
     },
     {
       "path": "src/pages/ProductsPage.registro.test.tsx",
-      "size": 3446
+      "size": 3762
     },
     {
       "path": "src/pages/ProductsPage.test.tsx",
@@ -12136,7 +12248,7 @@
     },
     {
       "path": "src/pages/ProductsPage.tsx",
-      "size": 1166
+      "size": 1304
     },
     {
       "path": "src/pages/PurchasesPage.novo-registro.test.tsx",
@@ -12160,11 +12272,11 @@
     },
     {
       "path": "src/pages/ReportsPage.access.test.tsx",
-      "size": 11608
+      "size": 14272
     },
     {
       "path": "src/pages/ReportsPage.tsx",
-      "size": 22712
+      "size": 24414
     },
     {
       "path": "src/pages/SalesPage.test.tsx",
@@ -12736,7 +12848,7 @@
     },
     {
       "path": "src/services/dashboard-availability.ts",
-      "size": 2964
+      "size": 2991
     },
     {
       "path": "src/services/dashboard.service.test.ts",
@@ -12744,7 +12856,7 @@
     },
     {
       "path": "src/services/dashboard.service.ts",
-      "size": 6888
+      "size": 6909
     },
     {
       "path": "src/services/developer.service.test.ts",
@@ -12984,7 +13096,7 @@
     },
     {
       "path": "src/services/operational-intelligence.service.ts",
-      "size": 1259
+      "size": 1555
     },
     {
       "path": "src/services/operational-onboarding.contract.test.ts",

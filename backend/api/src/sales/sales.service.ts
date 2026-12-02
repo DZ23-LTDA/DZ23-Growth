@@ -8,6 +8,7 @@ import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
+import { readPosQuoteMarker } from '../pos/pos-quote-marker.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { PricingError } from '../pricing/pricing.types.js';
 import { resolveUnitPrice } from '../pricing/resolve-price.js';
@@ -80,7 +81,8 @@ export type SalesApiErrorCode =
   | 'ACCESS_ACTION_DENIED'
   | 'ACCESS_SCOPE_DENIED'
   | 'SALES_FINANCE_REF_UNKNOWN'
-  | 'SALE_FROM_POS';
+  | 'SALE_FROM_POS'
+  | 'SALES_QUOTE_CONVERTED_AT_POS';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -491,6 +493,8 @@ export class SalesService<Tx = unknown> {
       context.authorize(seen.ownerId, 'edit');
       if (seen.kind !== 'orcamento') throw invalidTransition();
       if (seen.status === 'convertido') {
+        // F2-F2: convertido no caixa — a venda é a do PDV; converter de novo aqui seria venda em dobro.
+        if (readPosQuoteMarker(seen.internalNotes)?.convertedSaleId) throw quoteConvertedAtPos();
         // F2-FIX6: com destino ativo, devolve o destino; com todos os destinos cancelados, converte de novo.
         const active = await this.activeConversion(scope, seen.id, input.to);
         if (active) return this.visibleReplay(context, active);
@@ -505,6 +509,7 @@ export class SalesService<Tx = unknown> {
         if (!source) throw salesDocumentNotFound();
         context.authorize(source.ownerId, 'edit');
         if (source.status === 'convertido') {
+          if (readPosQuoteMarker(source.internalNotes)?.convertedSaleId) throw quoteConvertedAtPos();
           const active = await this.activeConversion(scope, source.id, input.to, tx);
           if (active) return this.visibleReplay(context, active);
           await context.audit({
@@ -602,7 +607,8 @@ export class SalesService<Tx = unknown> {
     }
   }
 
-  async setQuoteStatus(context: SalesContext, id: string, status: 'enviado' | 'aprovado' | 'recusado', reason?: string): Promise<SalesDocument> {
+  /** `expirado` só pela fachada do PDV (F2-F2), quando a validade passou; a rota de Vendas aceita os outros três. */
+  async setQuoteStatus(context: SalesContext, id: string, status: 'enviado' | 'aprovado' | 'recusado' | 'expirado', reason?: string): Promise<SalesDocument> {
     const { scope, actorId } = context;
     try {
       return await this.store.transaction(scope, async (tx) => {
@@ -619,6 +625,43 @@ export class SalesService<Tx = unknown> {
           summary: `Orçamento nº ${after.number}: ${before.status} → ${after.status}`,
           before: { status: before.status },
           after: { status: after.status, ...(reason ? { reason } : {}) },
+          scope,
+        }, this.store.auditTransaction(tx));
+        return after;
+      });
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /**
+   * F2-F2: orçamento do PDV convertido NO CAIXA. A venda já existe — a do PDV, que lançou o dinheiro,
+   * o estoque e os títulos, com o espelho em Vendas pela `PosSalesBridge` —, então aqui NÃO se cria
+   * venda, conta a receber nem comissão: na mesma transação (linha travada) aprova implícito (com
+   * evento), grava o vínculo com a venda do caixa nas observações internas e marca `convertido`, com
+   * a trilha. Converter de novo pela tela de Vendas é recusado (409 SALES_QUOTE_CONVERTED_AT_POS).
+   */
+  async markQuoteConvertedAtPos(context: SalesContext, id: string, input: { posSaleId: string; internalNotes: (current: SalesDocument) => string | undefined }): Promise<SalesDocument> {
+    const { scope, actorId } = context;
+    try {
+      return await this.store.transaction(scope, async (tx) => {
+        const current = await this.store.repository.lock(tx, scope, id);
+        if (!current) throw salesDocumentNotFound();
+        context.authorize(current.ownerId, 'edit');
+        if (current.kind !== 'orcamento' || !ACTIVE_CONVERSION.has(current.status)) throw invalidTransition();
+        const internalNotes = input.internalNotes(current);
+        if (internalNotes !== undefined) await this.store.repository.update(tx, scope, id, { internalNotes }, actorId);
+        if (current.status !== 'aprovado') {
+          await this.store.repository.transition(tx, scope, id, 'aprovado', actorId, 'Aprovado na conversão no caixa (PDV)');
+        }
+        const { after } = await this.store.repository.transition(tx, scope, id, 'convertido', actorId, `Convertido no PDV na venda ${input.posSaleId}`.slice(0, 1000));
+        await context.audit({
+          action: 'sales.quote.convert',
+          resource: 'sales_documents',
+          recordId: id,
+          summary: `Orçamento nº ${after.number} convertido em venda no caixa (PDV)`,
+          before: { status: current.status },
+          after: { status: 'convertido', targetKind: 'venda', posSaleId: input.posSaleId },
           scope,
         }, this.store.auditTransaction(tx));
         return after;
@@ -1083,6 +1126,10 @@ export class SalesService<Tx = unknown> {
 
 function documentChanged(): SalesApiError {
   return new SalesApiError(409, 'SALES_DOCUMENT_CHANGED', 'Este documento mudou enquanto você trabalhava nele. Atualize a tela e tente de novo.');
+}
+
+function quoteConvertedAtPos(): SalesApiError {
+  return new SalesApiError(409, 'SALES_QUOTE_CONVERTED_AT_POS', 'Este orçamento já virou venda no caixa (PDV). A venda está em Vendas, com origem PDV: não converta de novo.');
 }
 
 function saleHasPayments(): SalesApiError {

@@ -6,6 +6,10 @@ import { SOFIA_AUDIO_TEXT_ONLY_REPLY, SOFIA_DOCUMENT_TEXT_ONLY_REPLY, SOFIA_IMAG
 import { SOFIA_CONTEXT_ACCESS } from '../api/src/ai/sofia/enterprise/sofia-enterprise.actions.js';
 import { SofiaNativePipelineService } from '../api/src/whatsapp/index.js';
 import { validEnv } from './helpers/env.js';
+import { InMemoryCatalogRepository } from '../api/src/catalog/in-memory-catalog.repository.js';
+import { InMemoryCrmRepository } from '../api/src/crm/in-memory-crm.repository.js';
+import { InMemoryPartiesRepository } from '../api/src/parties/in-memory-parties.repository.js';
+import type { CommercialContextReaders } from '../api/src/commercial-context/commercial-context.js';
 
 import type {
   SofiaChannelRoute,
@@ -257,6 +261,30 @@ function featurePolicy(options: { sofiaAllowed?: boolean; whatsappAllowed?: bool
         },
         reasonCode: sofiaAllowed ? 'BILLING_LIMITS_RESOLVED' : 'BILLING_LICENSE_SUSPENDED',
       };
+    },
+  };
+}
+
+/** F2-I2: funil, catálogo e pessoas em memória; `calls` registra a ordem das leituras. */
+async function commercialReaders(): Promise<{ readers: CommercialContextReaders; calls: string[] }> {
+  const scope = { tenantId: route.tenantId, companyId: route.companyId ?? '' };
+  const calls: string[] = [];
+  const crm = new InMemoryCrmRepository();
+  await crm.transaction(async (tx) => {
+    const pipelineId = '00000000-0000-4000-8000-000000000001';
+    const stageId = '00000000-0000-4000-8000-000000000011';
+    await crm.insertPipeline(tx, scope, { id: pipelineId, name: 'Funil', isDefault: true, position: 0, stages: [{ id: stageId, pipelineId, name: 'Proposta', position: 0, probabilityBp: 6000, kind: 'aberta' }] }, 'owner');
+    await crm.insertOpportunity(tx, scope, { id: '00000000-0000-4000-8000-0000000000a1', pipelineId, stageId, title: 'Oportunidade Growth Command Center', valueCents: 100, ownerId: 'owner', status: 'aberta', position: 0, notes: 'must-not-leak' }, 'owner');
+  });
+  const parties = new InMemoryPartiesRepository();
+  const catalog = new InMemoryCatalogRepository();
+  return {
+    calls,
+    readers: {
+      // A pergunta inteira vira busca; o funil em memória ignora a busca para o item aparecer.
+      opportunities: { listOpportunities: async (target, query) => { calls.push('opportunities'); return crm.listOpportunities(target, { ...query, search: undefined }); } },
+      parties: { list: async (target, query) => { calls.push('parties'); return parties.list(target, query); } },
+      catalog: { list: async (target, query) => { calls.push('catalog'); return catalog.list(target, query); } },
     },
   };
 }
@@ -1042,6 +1070,7 @@ describe('Sofia Enterprise native pipeline', () => {
   it('uses workspace records as a read-only action context and redacts sensitive fields before prompting the LLM', async () => {
     const orch = orchestrator();
     const workspace = workspaceRecords();
+    const commercial = await commercialReaders();
     const capturedPrompts: string[] = [];
     const llmSpy: SofiaLlmProvider = {
       async generate(input) {
@@ -1058,7 +1087,7 @@ describe('Sofia Enterprise native pipeline', () => {
       memory().engine,
       llmSpy,
       undefined,
-      new SofiaEnterpriseActionsService(workspace.repository, undefined, async () => SOFIA_CONTEXT_ACCESS),
+      new SofiaEnterpriseActionsService(workspace.repository, undefined, async () => SOFIA_CONTEXT_ACCESS, undefined, commercial.readers),
     );
     const inbound = event('Quais oportunidades existem no CRM para vender?');
 
@@ -1066,11 +1095,13 @@ describe('Sofia Enterprise native pipeline', () => {
 
     expect(decision).toMatchObject({ action: 'reply', intent: 'sales' });
     if (decision.action === 'reply') {
-      expect(decision.context.some((item) => item.content.includes('Workspace deals'))).toBe(true);
+      // F2-I2: a oportunidade vem do funil (domínio novo), não de `workspace_records` (deals).
+      expect(decision.context.some((item) => item.content.includes('Cadastro opportunities') && item.content.includes('Oportunidade Growth Command Center'))).toBe(true);
       expect(decision.plan).toContainEqual(expect.objectContaining({ tool: 'read_workspace_records' }));
       expect(decision.context.map((item) => item.content).join(' ')).not.toContain('must-not-leak');
     }
-    expect(workspace.lists.filter((item) => item !== 'whatsapp')).toEqual(['products', 'deals', 'contacts', 'tasks']);
+    expect(commercial.calls).toEqual(['catalog', 'opportunities', 'parties']);
+    expect(workspace.lists.filter((item) => item !== 'whatsapp')).toEqual(['tasks']);
     expect(capturedPrompts.join('\n')).not.toContain('must-not-leak');
   });
 

@@ -1,65 +1,80 @@
 import type { BusinessBranch } from '../../../shared/src/business-branch.js';
-import type { WorkspaceRecordData, WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
+import type { WorkspaceRecordData } from '../workspace-records/workspace-records.types.js';
 
 /**
- * Dados de demonstração por ramo (F1-F3). Puros: sem banco, sem relógio (o `now` entra de fora).
+ * Dados de demonstração por ramo (F1-F3; F2-I1 no domínio novo). Puros: sem banco, sem relógio (o
+ * `now` entra de fora).
+ *
+ * Onde cada coisa vai:
+ *   - pessoas (clientes), itens do catálogo, oportunidades do funil e 2 orçamentos: domínio novo
+ *     (`parties`, `catalog_items`, `crm_opportunities`, `sales_documents`), com `is_demo = true`;
+ *   - tarefas e compromissos: registros genéricos (`workspace_records`, ainda não migraram).
+ * Nenhuma venda, nenhum título a receber e nada em `contacts`/`products`/`deals` (recursos antigos).
  *
  * Regras:
  *   - nomes claramente fictícios ("Cliente Exemplo 1"), nada de CPF, CNPJ ou telefone;
  *   - e-mails só do domínio reservado `example.com` (RFC 2606: nunca entrega para ninguém);
- *   - produtos sem `stock` (o repositório de registros abriria movimento de estoque, que ficaria
- *     para trás ao remover a demonstração);
- *   - cada registro passa em `validateWorkspaceDomainRecord`, para o formulário real editar;
+ *   - dinheiro em centavos inteiros; oportunidade e orçamento apontam pessoa e item da própria carga
+ *     por `ref` (o repositório troca pelo id gravado);
+ *   - tarefas e compromissos passam em `validateWorkspaceDomainRecord` (o formulário real edita);
  *   - a marcação `__demo`/`__demoBatchId` entra só em `markDemoFixtures`.
  */
-export const DEMO_RESOURCES = ['contacts', 'products', 'tasks', 'calendar', 'deals'] as const satisfies readonly WorkspaceRecordResource[];
+export const DEMO_DOMAIN_RESOURCES = ['parties', 'catalog_items', 'crm_opportunities', 'sales_quotes'] as const;
+export const DEMO_WORKSPACE_RESOURCES = ['tasks', 'calendar'] as const;
+export const DEMO_RESOURCES = ['parties', 'catalog_items', 'tasks', 'calendar', 'crm_opportunities', 'sales_quotes'] as const;
 export type DemoResource = (typeof DEMO_RESOURCES)[number];
+export type DemoDomainResource = (typeof DEMO_DOMAIN_RESOURCES)[number];
+export type DemoWorkspaceResource = (typeof DEMO_WORKSPACE_RESOURCES)[number];
 
 export const DEMO_COUNTS: Readonly<Record<DemoResource, number>> = Object.freeze({
-  contacts: 5,
-  products: 5,
+  parties: 5,
+  catalog_items: 5,
   tasks: 3,
   calendar: 2,
-  deals: 3,
+  crm_opportunities: 3,
+  sales_quotes: 2,
 });
 
 export const DEMO_RECORD_TOTAL = Object.values(DEMO_COUNTS).reduce((sum, value) => sum + value, 0);
 
 export type DemoFixture = { resource: DemoResource; data: WorkspaceRecordData };
 
-type CatalogItem = { name: string; category: string; price: number; catalogType: 'product' | 'service' };
+/** Linha de orçamento de demonstração (quantidade inteira, preço em centavos). */
+export type DemoQuoteLine = { itemRef: string; quantity: number; unitPriceCents: number };
 
-const product = (name: string, category: string, price: number): CatalogItem => ({ name, category, price, catalogType: 'product' });
-const service = (name: string, category: string, price: number): CatalogItem => ({ name, category, price, catalogType: 'service' });
+type CatalogItem = { name: string; category: string; priceCents: number; type: 'produto' | 'servico' };
+
+const product = (name: string, category: string, priceCents: number): CatalogItem => ({ name, category, priceCents, type: 'produto' });
+const service = (name: string, category: string, priceCents: number): CatalogItem => ({ name, category, priceCents, type: 'servico' });
 
 const CATALOG: Readonly<Record<BusinessBranch, readonly CatalogItem[]>> = Object.freeze({
   comercio: [
-    product('Produto Exemplo — Café 500 g', 'Mercearia', 18.9),
-    product('Produto Exemplo — Arroz 5 kg', 'Mercearia', 27.5),
-    product('Produto Exemplo — Sabonete', 'Higiene', 3.2),
-    product('Produto Exemplo — Caderno', 'Papelaria', 12),
-    product('Produto Exemplo — Garrafa de água', 'Bebidas', 2.5),
+    product('Produto Exemplo — Café 500 g', 'Mercearia', 1890),
+    product('Produto Exemplo — Arroz 5 kg', 'Mercearia', 2750),
+    product('Produto Exemplo — Sabonete', 'Higiene', 320),
+    product('Produto Exemplo — Caderno', 'Papelaria', 1200),
+    product('Produto Exemplo — Garrafa de água', 'Bebidas', 250),
   ],
   servicos: [
-    service('Serviço Exemplo — Consultoria (1 hora)', 'Consultoria', 180),
-    service('Serviço Exemplo — Instalação', 'Instalação', 250),
-    service('Serviço Exemplo — Manutenção preventiva', 'Manutenção', 320),
-    service('Serviço Exemplo — Visita técnica', 'Atendimento', 120),
-    service('Serviço Exemplo — Treinamento', 'Treinamento', 450),
+    service('Serviço Exemplo — Consultoria (1 hora)', 'Consultoria', 18000),
+    service('Serviço Exemplo — Instalação', 'Instalação', 25000),
+    service('Serviço Exemplo — Manutenção preventiva', 'Manutenção', 32000),
+    service('Serviço Exemplo — Visita técnica', 'Atendimento', 12000),
+    service('Serviço Exemplo — Treinamento', 'Treinamento', 45000),
   ],
   industria: [
-    product('Produto Exemplo — Peça usinada', 'Produção', 42),
-    product('Produto Exemplo — Caixa de embalagem', 'Embalagens', 3.8),
-    product('Produto Exemplo — Matéria-prima (kg)', 'Insumos', 15),
-    product('Produto Exemplo — Kit montado', 'Produção', 89.9),
-    product('Produto Exemplo — Etiqueta', 'Embalagens', 0.35),
+    product('Produto Exemplo — Peça usinada', 'Produção', 4200),
+    product('Produto Exemplo — Caixa de embalagem', 'Embalagens', 380),
+    product('Produto Exemplo — Matéria-prima (kg)', 'Insumos', 1500),
+    product('Produto Exemplo — Kit montado', 'Produção', 8990),
+    product('Produto Exemplo — Etiqueta', 'Embalagens', 35),
   ],
   misto: [
-    product('Produto Exemplo — Peça de reposição', 'Peças', 35),
-    product('Produto Exemplo — Acessório', 'Acessórios', 49.9),
-    product('Produto Exemplo — Kit de limpeza', 'Acessórios', 22),
-    service('Serviço Exemplo — Instalação', 'Instalação', 150),
-    service('Serviço Exemplo — Manutenção', 'Manutenção', 200),
+    product('Produto Exemplo — Peça de reposição', 'Peças', 3500),
+    product('Produto Exemplo — Acessório', 'Acessórios', 4990),
+    product('Produto Exemplo — Kit de limpeza', 'Acessórios', 2200),
+    service('Serviço Exemplo — Instalação', 'Instalação', 15000),
+    service('Serviço Exemplo — Manutenção', 'Manutenção', 20000),
   ],
 });
 
@@ -72,10 +87,17 @@ const EVENTS: Readonly<Record<BusinessBranch, readonly [string, 'reuniao' | 'vis
   misto: [['Compromisso exemplo — Instalação no Cliente Exemplo 1', 'servico'], ['Compromisso exemplo — Reunião com fornecedor', 'reuniao']],
 });
 
-const DEALS: readonly { columnId: string; stage: string; value: number; probability: number }[] = [
-  { columnId: 'new', stage: 'Novo lead', value: 1500, probability: 20 },
-  { columnId: 'qualified', stage: 'Qualificado', value: 3200, probability: 50 },
-  { columnId: 'proposal', stage: 'Proposta', value: 5400, probability: 70 },
+/** Oportunidades nas três primeiras etapas abertas do funil padrão (Novo lead, Qualificado, Proposta). */
+const OPPORTUNITIES: readonly { stagePosition: number; valueCents: number }[] = [
+  { stagePosition: 0, valueCents: 150_000 },
+  { stagePosition: 1, valueCents: 320_000 },
+  { stagePosition: 2, valueCents: 540_000 },
+];
+
+/** Dois orçamentos: um rascunho e um enviado (nenhum aprovado, convertido ou venda). */
+const QUOTES: readonly { partyIndex: number; status: 'rascunho' | 'enviado'; lines: readonly { itemIndex: number; quantity: number }[] }[] = [
+  { partyIndex: 1, status: 'rascunho', lines: [{ itemIndex: 1, quantity: 2 }, { itemIndex: 2, quantity: 1 }] },
+  { partyIndex: 2, status: 'enviado', lines: [{ itemIndex: 3, quantity: 1 }] },
 ];
 
 const DAY = 86_400_000;
@@ -87,34 +109,41 @@ function daysAhead(now: Date, days: number): string {
   return date.toISOString();
 }
 
-/** As 18 fixtures do ramo (sem ramo: o conjunto `misto`, que mostra produto e serviço). */
+const partyRef = (n: number) => `cliente-${n}`;
+const itemRef = (n: number) => `item-${n}`;
+
+/** As 20 fixtures do ramo (sem ramo: o conjunto `misto`, que mostra produto e serviço). */
 export function demoFixturesFor(branch: BusinessBranch | undefined, now: Date): DemoFixture[] {
   const effective: BusinessBranch = branch ?? 'misto';
+  const catalog = CATALOG[effective];
   const fixtures: DemoFixture[] = [];
 
-  for (let n = 1; n <= DEMO_COUNTS.contacts; n += 1) {
+  for (let n = 1; n <= DEMO_COUNTS.parties; n += 1) {
     fixtures.push({
-      resource: 'contacts',
+      resource: 'parties',
       data: {
+        ref: partyRef(n),
+        kind: 'pj',
+        roles: ['customer'],
         name: `Cliente Exemplo ${n}`,
+        tradeName: `Empresa Exemplo ${n}`,
         email: `cliente.exemplo${n}@example.com`,
-        company: `Empresa Exemplo ${n}`,
         notes: 'Cliente de demonstração. Some ao remover a demonstração.',
       },
     });
   }
 
-  CATALOG[effective].forEach((item, index) => {
+  catalog.forEach((item, index) => {
     fixtures.push({
-      resource: 'products',
+      resource: 'catalog_items',
       data: {
+        ref: itemRef(index + 1),
+        type: item.type,
         name: item.name,
-        category: item.category,
-        price: item.price,
-        catalogType: item.catalogType,
         sku: `EXEMPLO-${index + 1}`,
-        description: 'Item de demonstração. Some ao remover a demonstração.',
-        active: true,
+        unit: item.type === 'servico' ? 'SV' : 'UN',
+        salePriceCents: item.priceCents,
+        description: `Item de demonstração (${item.category}). Some ao remover a demonstração.`,
       },
     });
   });
@@ -143,21 +172,34 @@ export function demoFixturesFor(branch: BusinessBranch | undefined, now: Date): 
     });
   });
 
-  DEALS.forEach((deal, index) => {
+  OPPORTUNITIES.forEach((opportunity, index) => {
     fixtures.push({
-      resource: 'deals',
+      resource: 'crm_opportunities',
       data: {
-        company: `Empresa Exemplo ${index + 1}`,
-        contact: `Cliente Exemplo ${index + 1}`,
-        value: deal.value,
-        source: 'Demonstração',
-        probability: deal.probability,
-        owner: 'Equipe Exemplo',
-        priority: 'Média',
-        columnId: deal.columnId,
-        columnTitle: deal.stage,
-        stage: deal.stage,
+        title: `Oportunidade exemplo — Empresa Exemplo ${index + 1}`,
+        partyRef: partyRef(index + 1),
+        valueCents: opportunity.valueCents,
+        stagePosition: opportunity.stagePosition,
         notes: 'Oportunidade de demonstração. Some ao remover a demonstração.',
+      },
+    });
+  });
+
+  QUOTES.forEach((quote, index) => {
+    const lines: DemoQuoteLine[] = quote.lines.map((line) => ({
+      itemRef: itemRef(line.itemIndex),
+      quantity: line.quantity,
+      unitPriceCents: catalog[line.itemIndex - 1]!.priceCents,
+    }));
+    fixtures.push({
+      resource: 'sales_quotes',
+      data: {
+        title: `Orçamento exemplo ${index + 1}`,
+        partyRef: partyRef(quote.partyIndex),
+        status: quote.status,
+        validDays: 15,
+        lines,
+        notes: 'Orçamento de demonstração. Some ao remover a demonstração.',
       },
     });
   });

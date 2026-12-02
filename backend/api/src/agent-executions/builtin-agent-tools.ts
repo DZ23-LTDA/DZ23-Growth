@@ -1,6 +1,5 @@
 import { z } from 'zod';
 
-import { workspaceAccessTarget } from '../access-control/require-access.js';
 import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { auditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import { sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
@@ -8,8 +7,10 @@ import { WorkspaceModuleAccessService } from '../workspace-records/workspace-mod
 import { WorkspaceRecordsRepository } from '../workspace-records/workspace-records.repository.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { AgentToolRegistry } from './agent-tool.registry.js';
+import { postgresAgentOpportunities, postgresAgentParties } from './agent-commercial.js';
 
 import type { AuditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
+import type { AgentOpportunities, AgentOpportunity, AgentParties } from './agent-commercial.js';
 import type { DatabaseService } from '../database/index.js';
 import type { AgentToolContext } from './agent-tool.types.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -19,6 +20,15 @@ type BuiltinToolRecords = Pick<WorkspaceRecordsRepository, 'get' | 'getMany' | '
 export interface BuiltinAgentToolDependencies {
   /** Só para testes: o repositório de registros. Em produção, o do banco. */
   records?: BuiltinToolRecords;
+  /** F2-I2: oportunidades do funil (o negócio antigo, mesmo id). Em produção, Postgres + `CrmService`. */
+  opportunities?: AgentOpportunities;
+  /** F2-I2: pessoas (o cliente da minuta). Em produção, Postgres. */
+  parties?: AgentParties;
+}
+
+/** F2-I2: alvo de acesso do desconto: o dono da oportunidade, no recurso das telas de vendas e do funil. */
+function opportunityAccessTarget(opportunity: AgentOpportunity) {
+  return { resource: 'sales' as const, action: 'edit' as const, record: { ownerId: opportunity.ownerId } };
 }
 
 export function createBuiltinAgentToolRegistry(
@@ -29,6 +39,8 @@ export function createBuiltinAgentToolRegistry(
   const registry = new AgentToolRegistry();
   const records: BuiltinToolRecords = dependencies.records ?? new WorkspaceRecordsRepository(database);
   const modules = new WorkspaceModuleAccessService(records, app.billing.features);
+  const opportunities = dependencies.opportunities ?? postgresAgentOpportunities(database, () => auditSinkOf(app));
+  const parties = dependencies.parties ?? postgresAgentParties(database);
 
   /**
    * F1-FIX6 item 2: toda escrita das ferramentas em `workspace_records` grava `record.*` na trilha,
@@ -104,26 +116,26 @@ export function createBuiltinAgentToolRegistry(
     inputSchema: z.object({ dealId: z.string().uuid(), discountPercent: z.number().min(0).max(30), reason: z.string().trim().min(3).max(500) }).strict(),
     outputSchema: z.object({ id: z.string().uuid(), discountPercent: z.number(), updated: z.literal(true) }).strict(),
     // F1-FIX17 item 2: o negócio tem dono; "só os seus" vale ao pedir e ao aprovar/executar.
+    // F2-I2: o negócio é a oportunidade do funil (`crm_opportunities`, mesmo id do registro antigo).
     recordAccessTarget: async (scope, input) => {
-      const deal = await records.get({ ...scope, resource: 'deals', id: input.dealId });
-      return deal ? workspaceAccessTarget('deals', deal, 'edit') : undefined;
+      const opportunity = await opportunities.get(scope, input.dealId);
+      return opportunity ? opportunityAccessTarget(opportunity) : undefined;
     },
-    // F1-FIX19 item 1: a lista lê os negócios da página numa consulta só.
+    // F1-FIX19 item 1: a lista lê as oportunidades da página numa chamada só.
     recordAccessTargets: async (scope, inputs) => {
-      const deals = await records.getMany({ ...scope, resource: 'deals', ids: [...new Set(inputs.map((input) => input.dealId))] });
-      const byId = new Map(deals.map((deal) => [String(deal.id), deal]));
+      const found = await opportunities.getMany(scope, [...new Set(inputs.map((input) => input.dealId))]);
+      const byId = new Map(found.map((opportunity) => [opportunity.id, opportunity]));
       return inputs.map((input) => {
-        const deal = byId.get(input.dealId);
-        return deal ? workspaceAccessTarget('deals', deal, 'edit') : undefined;
+        const opportunity = byId.get(input.dealId);
+        return opportunity ? opportunityAccessTarget(opportunity) : undefined;
       });
     },
     explain: (input) => `Aplicar desconto de ${input.discountPercent}% em uma oportunidade; exige aprovação humana e justificativa registrada.`,
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'crm');
-      const scope = { tenantId: context.tenantId, companyId: context.companyId, resource: 'deals' as const };
-      if (!await records.get({ ...scope, id: input.dealId })) throw new AgentExecutionError('AGENT_TOOL_DEAL_NOT_FOUND', 'A oportunidade não foi encontrada nesta empresa.', 404);
-      const updated = await writes(context).update({ ...scope, id: input.dealId, actorId: context.actorId, data: { discountPercent: input.discountPercent, discountReason: input.reason, discountApprovedAt: new Date().toISOString(), discountApprovedBy: context.actorId } });
+      // F2-I2: desconto no valor da oportunidade do funil; motivo nas observações; trilha `crm.*` na transação.
+      const updated = await opportunities.applyDiscount(context, { id: input.dealId, discountPercent: input.discountPercent, reason: input.reason });
       if (!updated) throw new AgentExecutionError('AGENT_TOOL_DEAL_NOT_FOUND', 'A oportunidade não foi encontrada nesta empresa.', 404);
       return { id: input.dealId, discountPercent: input.discountPercent, updated: true as const };
     },
@@ -159,14 +171,17 @@ export function createBuiltinAgentToolRegistry(
     riskLevel: 'high',
     impact: 'Cria uma minuta jurídica na empresa. O envio e a assinatura exigem uma etapa separada e auditada.',
     requiredPermission: 'workspace:data:write',
-    accessTarget: { resource: 'contracts', action: 'create' },
+    // F2-I2: a minuta é um DOCUMENTO do cliente; o contrato do domínio novo (`sales_contracts`) é cobrança recorrente.
+    accessTarget: { resource: 'documents', action: 'create' },
     inputSchema: z.object({ title: z.string().trim().min(1).max(200), customerId: z.string().trim().min(1).max(160), content: z.string().trim().min(20).max(100_000) }).strict(),
     outputSchema: z.object({ id: z.string().uuid(), status: z.literal('draft'), created: z.literal(true) }).strict(),
     explain: () => 'Criar uma minuta de contrato interna; exige aprovação humana e não envia nada a terceiros.',
     execute: async (context, input) => {
       assertNotAborted(context.signal);
-      await modules.assertEnabled(context, 'contracts');
-      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'contracts', actorId: context.actorId, data: { title: input.title, customerId: input.customerId, content: input.content, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
+      await modules.assertEnabled(context, 'documents');
+      const customer = await parties.get({ tenantId: context.tenantId, companyId: context.companyId }, input.customerId);
+      if (!customer || !customer.roles.includes('customer')) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
+      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'documents', actorId: context.actorId, data: { title: input.title, kind: 'contract', partyId: customer.id, content: input.content, relatedId: customer.id, status: 'draft', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
       return { id: String(created.id), status: 'draft' as const, created: true as const };
     },
   });

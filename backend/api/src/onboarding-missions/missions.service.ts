@@ -1,10 +1,12 @@
 import {
   MISSION_AVAILABLE_FROM,
+  MISSION_MODULE,
   MISSIONS_CURRENT_PHASE,
   isMissionAvailable,
   isMissionId,
   missionSetFor,
 } from '../../../shared/src/onboarding-missions.js';
+import { coreWorkspaceModuleIds, workspaceModuleDependencies } from '../workspace-records/workspace-module-catalog.js';
 
 import type { BusinessBranch } from '../../../shared/src/business-branch.js';
 import type {
@@ -15,18 +17,25 @@ import type {
 } from '../../../shared/src/onboarding-missions.js';
 
 /**
- * Fatos da empresa calculados no servidor (F1-F2). Registros de demonstração (`data.__demo`)
- * nunca contam; registros apagados também não.
+ * Fatos da empresa calculados no servidor (F1-F2). Registros de demonstração (`data.__demo` nos
+ * registros genéricos, `is_demo` no domínio novo) nunca contam; registros apagados também não.
+ * F2-I1: cliente, produto e serviço contam no domínio novo (`parties`, `catalog_items`); orçamento e
+ * venda nos documentos de venda (`sales_documents`).
  */
 export type MissionFacts = {
   /** Razão social + cidade + ramo confirmado. */
   companyComplete: boolean;
   /** Mais de um membro ativo ou convite pendente. */
   hasTeam: boolean;
+  /** Pessoa com papel de cliente. */
   hasContact: boolean;
-  /** Produto com `catalogType` diferente de `service`. */
+  /** Item do catálogo do tipo produto (ou kit); serviço não conta. */
   hasProduct: boolean;
   hasService: boolean;
+  /** F2-I1: orçamento real (não de demonstração). */
+  hasQuote: boolean;
+  /** F2-I1: venda real confirmada. */
+  hasSale: boolean;
   /** Venda concluída no PDV. */
   hasPosSale: boolean;
   hasCalendarEvent: boolean;
@@ -42,6 +51,8 @@ export function emptyMissionFacts(): MissionFacts {
     hasContact: false,
     hasProduct: false,
     hasService: false,
+    hasQuote: false,
+    hasSale: false,
     hasPosSale: false,
     hasCalendarEvent: false,
     hasPurchase: false,
@@ -60,6 +71,8 @@ const MISSION_FACT: Readonly<Record<MissionId, keyof MissionFacts>> = Object.fre
   primeiro_compromisso: 'hasCalendarEvent',
   primeira_compra: 'hasPurchase',
   whatsapp: 'hasWhatsapp',
+  primeiro_orcamento: 'hasQuote',
+  primeira_venda: 'hasSale',
 });
 
 /** O que o servidor sabe da empresa para calcular as missões. */
@@ -69,6 +82,8 @@ export type MissionContext = {
   facts: MissionFacts;
   /** `company_settings.onboarding_state.dismissedMissions` (pode trazer lixo: é ignorado). */
   dismissed: readonly string[];
+  /** F2-I1: módulos que a empresa desligou (`module_state` com `enabled: false`). Ausente: nenhum. */
+  disabledModules?: readonly string[];
 };
 
 export type MissionScope = {
@@ -100,12 +115,32 @@ export type ComputeMissionsOptions = {
 };
 
 /**
+ * F2-I1 (dívida BAIXO da F1): a missão depende de módulo desligado? Desligado = o módulo ou algum
+ * de que ele depende (catálogo de módulos do servidor) com estado salvo desligado. Módulo essencial
+ * não se desliga (o servidor recusa), então estado salvo dele não vale aqui.
+ */
+export function missionModuleDisabled(id: MissionId, disabled: ReadonlySet<string>): boolean {
+  const moduleId = MISSION_MODULE[id];
+  if (moduleId === null || disabled.size === 0) return false;
+  const seen = new Set<string>();
+  const off = (candidate: string): boolean => {
+    if (seen.has(candidate)) return false;
+    seen.add(candidate);
+    if (!coreWorkspaceModuleIds.has(candidate) && disabled.has(candidate)) return true;
+    return (workspaceModuleDependencies[candidate] ?? []).some(off);
+  };
+  return off(moduleId);
+}
+
+/**
  * Progresso das missões. `feita` vale mais que `dispensada` (progresso real não some);
- * `total` conta só `feita` + `a_fazer`.
+ * `total` conta só `feita` + `a_fazer`. Missão de módulo desligado sai da lista e do total.
  */
 export function computeMissions(context: MissionContext, options: ComputeMissionsOptions = {}): MissionsResponse {
   const dismissed = new Set(context.dismissed);
-  const missions = missionSetFor(context.branch, options.phase, options.availableFrom).map((id) => {
+  const disabled = new Set(context.disabledModules ?? []);
+  const set = missionSetFor(context.branch, options.phase, options.availableFrom).filter((id) => !missionModuleDisabled(id, disabled));
+  const missions = set.map((id) => {
     const status: MissionStatus = context.facts[MISSION_FACT[id]] ? 'feita' : dismissed.has(id) ? 'dispensada' : 'a_fazer';
     return { id, status };
   });

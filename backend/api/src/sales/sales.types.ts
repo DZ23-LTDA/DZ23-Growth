@@ -72,6 +72,8 @@ export type SalesDocumentSummary = Omit<SalesDocument, 'items' | 'installments'>
 
 export interface SalesListQuery {
   kind?: SalesDocumentKind;
+  /** F2-F2: só documentos desta origem (ex.: `pdv`, os orçamentos do caixa). */
+  origin?: SalesOrigin;
   status?: SalesDocumentStatus | readonly SalesDocumentStatus[];
   partyId?: string;
   salespersonId?: string;

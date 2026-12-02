@@ -57,12 +57,19 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
     expect([...MISSION_IDS]).toEqual([
       'empresa', 'equipe', 'primeiro_cliente', 'primeiro_produto', 'primeiro_servico',
       'primeira_venda_caixa', 'primeiro_compromisso', 'primeira_compra', 'whatsapp',
+      // F2-I1: no fim, valem a partir da F2.
+      'primeiro_orcamento', 'primeira_venda',
     ]);
     expect([...COMMON_MISSIONS]).toEqual(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp']);
-    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa']);
-    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso']);
-    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra']);
-    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa']);
+    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda']);
+    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda']);
+    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda']);
+    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda']);
+    // Na F1 (hoje) os conjuntos efetivos são os do plano da F1.
+    expect(missionSetFor('comercio', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa']);
+    expect(missionSetFor('servicos', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso']);
+    expect(missionSetFor('industria', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra']);
+    expect(missionSetFor('misto', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa']);
   });
 
   it('sem ramo confirmado, só as comuns', () => {
@@ -75,8 +82,8 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
     expect(missionSetFor('comercio', 'F3', table)).toContain('whatsapp');
     // F10 vem depois de F9 (comparação por número, não por texto).
     expect(missionSetFor('comercio', 'F9', { ...MISSION_AVAILABLE_FROM, whatsapp: 'F10' })).not.toContain('whatsapp');
-    // Hoje (F1) toda missão do plano funciona: as 9 estão disponíveis.
-    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe('F1');
+    // Hoje (F1) as 9 missões do plano da F1 estão disponíveis; as 2 da F2-I1 esperam a virada.
+    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'primeiro_orcamento' || id === 'primeira_venda' ? 'F2' : 'F1');
   });
 
   it('isMissionId só aceita os ids conhecidos', () => {
@@ -88,7 +95,7 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
 describe('cálculo das missões (F1-F2)', () => {
   it('empresa comércio sem nada: 6 missões a fazer', () => {
     const response = computeMissions(context());
-    expect(response.missions.map((mission) => mission.id)).toEqual([...MISSION_SETS.comercio]);
+    expect(response.missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio'));
     expect(response.missions.every((mission) => mission.status === 'a_fazer')).toBe(true);
     expect(response).toMatchObject({ done: 0, total: 6 });
   });
@@ -151,7 +158,7 @@ describe('cálculo das missões (F1-F2)', () => {
   });
 
   it('tudo dispensado: total 0 (o painel some)', () => {
-    const response = computeMissions(context({ dismissed: [...MISSION_SETS.comercio] }));
+    const response = computeMissions(context({ dismissed: missionSetFor('comercio') }));
     expect(response).toMatchObject({ done: 0, total: 0 });
     expect(response.missions).toHaveLength(6);
   });

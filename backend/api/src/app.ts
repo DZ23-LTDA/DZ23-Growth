@@ -283,7 +283,14 @@ export async function buildApp(
   app.addHook('onClose', async () => {
     await analytics.service.flush();
   });
-  await registerPublicDashboardRoutes(app, config);
+  await registerPublicDashboardRoutes(app, config, {
+    // F2-I2: clientes, funil e vendas do Início sobre os MESMOS repositórios do app (no de teste, os em memória).
+    commercial: {
+      ...(parties.store ? { parties: parties.store.repository } : {}),
+      ...(crm.store ? { opportunities: crm.store.repository } : {}),
+      ...(sales.store ? { sales: sales.store.repository } : {}),
+    },
+  });
   await registerInternalRoutesPlugin(app, config);
   await registerPublicAutomationRoutes(app, config);
   await registerPublicAssetRoutes(app, config);

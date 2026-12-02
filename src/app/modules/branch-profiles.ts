@@ -1,5 +1,5 @@
 import { isBusinessBranch, type BusinessBranch } from "../../../backend/shared/src/business-branch";
-import { COMMON_MISSIONS, MISSION_SETS, type MissionId } from "./missions";
+import { missionSetFor, type MissionId } from "./missions";
 import { menuEntries } from "./registry";
 import { NEW_RECORD_IDS, type NewRecordId } from "./shortcuts";
 import type { ModuleEntry, ModuleId } from "./types";
@@ -53,7 +53,10 @@ export interface BranchProfile {
   newRecordOrder: NewRecordId[];
   /** Cartões do Início, em ordem (F4). */
   homeCards: HomeCardId[];
-  /** Missões de primeiro uso (F2). */
+  /**
+   * Missões de primeiro uso (F2): as do ramo que já valem na fase atual (F2-I1: `primeiro_orcamento`
+   * e `primeira_venda` entram quando a fase vira F2, igual ao servidor).
+   */
   missionSet: MissionId[];
   terms: Record<TermKey, string>;
   /** Modelos de documento sugeridos ao ramo. */
@@ -100,7 +103,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
       "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
-    missionSet: [...MISSION_SETS.comercio],
+    missionSet: missionSetFor("comercio"),
     terms: TERMS_PRODUTO,
     templates: ["Recibo de venda", "Termo de troca e devolução", "Pedido de compra ao fornecedor"],
   },
@@ -112,7 +115,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
       "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),
     homeCards: ["agenda_hoje", "atendimentos_abertos", "a_receber", "a_pagar", "caixa_hoje", "vendas_mes"],
-    missionSet: [...MISSION_SETS.servicos],
+    missionSet: missionSetFor("servicos"),
     terms: TERMS_SERVICO,
     templates: ["Contrato de prestação de serviço", "Orçamento de serviço", "Termo de garantia do serviço"],
   },
@@ -124,7 +127,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
       "produto", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["estoque_baixo", "a_pagar", "a_receber", "vendas_mes", "caixa_hoje"],
-    missionSet: [...MISSION_SETS.industria],
+    missionSet: missionSetFor("industria"),
     terms: TERMS_PRODUTO,
     templates: ["Pedido de compra de matéria-prima", "Ficha técnica do produto", "Pedido de venda"],
   },
@@ -136,7 +139,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
       "venda", "cliente", "compromisso", "produto", "servico", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "agenda_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
-    missionSet: [...MISSION_SETS.misto],
+    missionSet: missionSetFor("misto"),
     terms: TERMS_MISTO,
     templates: ["Recibo de venda", "Contrato de prestação de serviço", "Orçamento de produtos e serviços"],
   },
@@ -146,7 +149,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
     highlighted: [],
     newRecordOrder: [...NEW_RECORD_IDS],
     homeCards: [...HOME_CARD_IDS],
-    missionSet: [...COMMON_MISSIONS],
+    missionSet: missionSetFor(undefined),
     terms: TERMS_MISTO,
     templates: ["Recibo de venda", "Contrato de prestação de serviço"],
   },

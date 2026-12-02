@@ -43,7 +43,7 @@ describe('dashboard summary route', () => {
     const resources = data?.properties?.datasets?.items?.properties?.resource?.enum;
     await context.close();
 
-    expect(resources).toEqual(['contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules']);
+    expect(resources).toEqual(['customers', 'opportunities', 'sales', 'finance', 'tasks', 'automations', 'whatsapp', 'modules']);
     expect(data?.required).toEqual(expect.arrayContaining([
       'commercialJourney', 'financeOverview', 'serviceOverview', 'operationOverview',
     ]));
@@ -56,12 +56,12 @@ describe('dashboard summary route', () => {
 
   it('uses actor role as a ceiling while preserving membership specialties', () => {
     expect([...dashboardAccessForMembership(membership('accountant'), 'operator')]).toEqual(['finance', 'tasks', 'automations']);
-    expect([...dashboardAccessForMembership(membership('lawyer'), 'operator')]).toEqual(['contacts', 'tasks']);
+    expect([...dashboardAccessForMembership(membership('lawyer'), 'operator')]).toEqual(['customers', 'tasks']);
     expect([...dashboardAccessForMembership(membership('operator'), 'operator')]).toEqual([
-      'contacts', 'deals', 'tasks', 'automations', 'whatsapp', 'modules',
+      'customers', 'opportunities', 'sales', 'tasks', 'automations', 'whatsapp', 'modules',
     ]);
     expect([...dashboardAccessForMembership(membership('manager'), 'manager')]).toEqual([
-      'contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules',
+      'customers', 'opportunities', 'sales', 'finance', 'tasks', 'automations', 'whatsapp', 'modules',
     ]);
     expect([...dashboardAccessForMembership(membership('accountant'), 'viewer')]).toEqual(['tasks']);
     expect([...dashboardAccessForMembership(membership('manager'), 'operator')]).not.toContain('finance');

@@ -24,6 +24,9 @@ import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missi
  *   - risco 1: nada da empresa B conta para a A (mesmo inquilino);
  *   - dispensar grava em onboarding_state.dismissedMissions (sem repetir, sem apagar o resto do jsonb),
  *     restaurar retira; duas dispensas ao mesmo tempo não se perdem; empresa sem configurações ganha a linha.
+ * F2-I1 (banco dz23_f2_i1): cliente, produto e serviço contam no domínio novo (`parties`, `catalog_items`,
+ * `is_demo` não conta); `primeiro_orcamento` fica feita com orçamento real e não com o de demonstração;
+ * `primeira_venda` só com venda confirmada; módulo desligado (`module_state`) tira a missão do total.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -71,6 +74,54 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
       [id, tenantId, companyId, resource, JSON.stringify(data), owner],
     );
     return id;
+  }
+
+  /** F2-I1: pessoa (papel de cliente por padrão) no domínio novo. */
+  async function party(companyId: string, name: string, options: { demo?: boolean; roles?: string[] } = {}): Promise<string> {
+    const id = randomUUID();
+    await fixtures.query(
+      `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, is_demo, created_by, updated_by)
+       VALUES ($1, $2, $3, 'pj', $4::text[], $5, $6, $7, $6, $6)`,
+      [id, tenantId, companyId, options.roles ?? ['customer'], name, owner, options.demo ?? false],
+    );
+    return id;
+  }
+
+  /** F2-I1: item do catálogo (produto, serviço ou kit). */
+  async function item(companyId: string, name: string, type: 'produto' | 'servico' | 'kit', demo = false): Promise<string> {
+    const id = randomUUID();
+    await fixtures.query(
+      `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id, is_demo, kit_pricing)
+       VALUES ($1, $2, $3, $4, $5, $6, 10.00, $7, $8, CASE WHEN $4 = 'kit' THEN 'soma' END)`,
+      [id, tenantId, companyId, type, name, `SKU-I1-${randomUUID()}`, owner, demo],
+    );
+    return id;
+  }
+
+  /** F2-I1: documento de venda com uma linha (o gatilho adiado confere os totais no COMMIT). */
+  let documentNumber = 0;
+  async function salesDocument(companyId: string, kind: 'orcamento' | 'venda', status: string, demo = false): Promise<string> {
+    const id = randomUUID();
+    const customer = await party(companyId, `Cliente do documento ${randomUUID().slice(0, 6)}`, { demo });
+    const product = await item(companyId, 'Item do documento', 'produto', demo);
+    await withScope(companyId, async (client) => {
+      documentNumber += 1;
+      await client.query(
+        `INSERT INTO public.sales_documents (id, tenant_id, company_id, kind, number, status, party_id, issue_date, items_total, total, owner_id, is_demo, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, '2026-12-02', 10.00, 10.00, $8, $9, $8, $8)`,
+        [id, tenantId, companyId, kind, documentNumber, status, customer, owner, demo],
+      );
+      await client.query(
+        `INSERT INTO public.sales_document_items (tenant_id, company_id, document_id, position, item_id, description, quantity, unit_price, line_total)
+         VALUES ($1, $2, $3, 1, $4, 'Item', 1, 10.00, 10.00)`,
+        [tenantId, companyId, id, product],
+      );
+    });
+    return id;
+  }
+
+  async function moduleState(companyId: string, moduleId: string, enabled: boolean) {
+    await record(companyId, 'modules', { recordType: 'module_state', moduleId, enabled });
   }
 
   async function settings(companyId: string, values: { branch?: string | null; confirmed?: boolean; legalName?: string | null; city?: string | null; state?: Record<string, unknown> }) {
@@ -128,8 +179,8 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     await settings(companyB, { branch: 'comercio', confirmed: true, legalName: 'B Ltda', city: 'Campinas' });
     await member(companyB, owner, 'active');
     await member(companyB, `u-colega-b-${run}`, 'active');
-    await record(companyB, 'contacts', { name: 'Cliente da B' });
-    await record(companyB, 'products', { name: 'Produto da B' });
+    await party(companyB, 'Cliente da B');
+    await item(companyB, 'Produto da B', 'produto');
     await posSale(companyB, 'concluida');
     await fixtures.query(
       `INSERT INTO public.evolution_tenant_instances (tenant_id, company_id, instance_name, lifecycle_status, connection_state)
@@ -154,24 +205,28 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     expect(await service.list(scope(companyB))).toMatchObject({ done: 6, total: 6 });
   });
 
-  it('contato de demonstração e contato apagado não contam; contato real conta', async () => {
-    await record(companyA, 'contacts', { name: 'Cliente Exemplo 1', __demo: true, __demoBatchId: 'lote-x' });
-    const deleted = await record(companyA, 'contacts', { name: 'Cliente apagado' });
-    await fixtures.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [deleted]);
+  it('cliente de demonstração, apagado, só fornecedor ou no recurso antigo não contam; cliente real em parties conta', async () => {
+    await party(companyA, 'Cliente Exemplo 1', { demo: true });
+    const deleted = await party(companyA, 'Cliente apagado');
+    await fixtures.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [deleted]);
+    await party(companyA, 'Fornecedor de verdade', { roles: ['supplier'] });
+    // F2-I1: o recurso antigo `contacts` não conta mais (a fonte da verdade é parties).
+    await record(companyA, 'contacts', { name: 'Contato antigo' });
     expect(statusOf(await service.list(scope(companyA)), 'primeiro_cliente')).toBe('a_fazer');
 
-    await record(companyA, 'contacts', { name: 'Cliente de verdade' });
+    await party(companyA, 'Cliente de verdade', { roles: ['customer', 'supplier'] });
     const response = await service.list(scope(companyA));
     expect(statusOf(response, 'primeiro_cliente')).toBe('feita');
     expect(response).toMatchObject({ done: 1, total: 6 });
   });
 
-  it('serviço não conta como produto; produto de demonstração não conta', async () => {
-    await record(companyA, 'products', { name: 'Instalação', catalogType: 'service' });
-    await record(companyA, 'products', { name: 'Produto Exemplo', catalogType: 'product', __demo: true });
+  it('serviço não conta como produto; produto de demonstração e produto antigo não contam; kit conta', async () => {
+    await item(companyA, 'Instalação', 'servico');
+    await item(companyA, 'Produto Exemplo', 'produto', true);
+    await record(companyA, 'products', { name: 'Produto antigo' });
     expect(statusOf(await service.list(scope(companyA)), 'primeiro_produto')).toBe('a_fazer');
 
-    await record(companyA, 'products', { name: 'Parafuso' });
+    await item(companyA, 'Kit de parafusos', 'kit');
     expect(statusOf(await service.list(scope(companyA)), 'primeiro_produto')).toBe('feita');
   });
 
@@ -224,6 +279,49 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
       [randomUUID(), tenantId, companyA],
     );
     expect(statusOf(await service.list(scope(companyA)), 'whatsapp')).toBe('feita');
+  });
+
+  it('F2-I1: primeiro_orcamento feita com orçamento real, não com o de demonstração; primeira_venda só com venda confirmada', async () => {
+    const f2 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F2' });
+    // Na F1 as duas nem aparecem.
+    expect((await service.list(scope(companyA))).missions.map((mission) => mission.id)).not.toContain('primeiro_orcamento');
+
+    await salesDocument(companyA, 'orcamento', 'enviado', true);
+    let response = await f2.list(scope(companyA));
+    expect(statusOf(response, 'primeiro_orcamento')).toBe('a_fazer');
+    expect(statusOf(response, 'primeira_venda')).toBe('a_fazer');
+
+    await salesDocument(companyA, 'orcamento', 'rascunho');
+    response = await f2.list(scope(companyA));
+    expect(statusOf(response, 'primeiro_orcamento')).toBe('feita');
+    expect(statusOf(response, 'primeira_venda')).toBe('a_fazer');
+
+    await salesDocument(companyA, 'venda', 'cancelada');
+    expect(statusOf(await f2.list(scope(companyA)), 'primeira_venda')).toBe('a_fazer');
+    await salesDocument(companyA, 'venda', 'confirmada');
+    expect(statusOf(await f2.list(scope(companyA)), 'primeira_venda')).toBe('feita');
+    // Nada da A conta para a B (a B tem só PDV, cliente e produto).
+    expect(statusOf(await f2.list(scope(companyB)), 'primeiro_orcamento')).toBe('a_fazer');
+  });
+
+  it('F2-I1: módulo desligado tira a missão da lista e do total; religado, ela volta', async () => {
+    const before = await service.list(scope(companyA));
+    expect(before.missions.map((mission) => mission.id)).toContain('primeira_venda_caixa');
+    await moduleState(companyA, 'pos', false);
+    const after = await service.list(scope(companyA));
+    expect(after.missions.map((mission) => mission.id)).not.toContain('primeira_venda_caixa');
+    expect(after.total).toBe(before.total - 1);
+    // Estado salvo desligado de módulo essencial não vale (o servidor nem deixa desligar).
+    await moduleState(companyA, 'contacts', false);
+    expect((await service.list(scope(companyA))).missions.map((mission) => mission.id)).toContain('primeiro_cliente');
+    // Desligado na B não mexe na A, e vice-versa.
+    expect((await service.list(scope(companyB))).missions.map((mission) => mission.id)).toContain('primeira_venda_caixa');
+    await fixtures.query(
+      `UPDATE public.workspace_records SET data = data || '{"enabled": true}'::jsonb
+        WHERE tenant_id = $1 AND company_id = $2 AND resource = 'modules'`,
+      [tenantId, companyA],
+    );
+    expect(await service.list(scope(companyA))).toMatchObject({ total: before.total });
   });
 
   it('serviços: compromisso e serviço; indústria: compra (demonstração não conta)', async () => {

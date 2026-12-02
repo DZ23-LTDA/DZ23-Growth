@@ -161,6 +161,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
         eq(salesDocuments.companyId, checked.companyId),
         isNull(salesDocuments.deletedAt),
         query.kind === undefined ? undefined : eq(salesDocuments.kind, query.kind),
+        query.origin === undefined ? undefined : eq(salesDocuments.origin, query.origin),
         query.status === undefined || query.status.length === 0 ? undefined : inArray(salesDocuments.status, typeof query.status === 'string' ? [query.status] : [...query.status]),
         query.partyId === undefined ? undefined : eq(salesDocuments.partyId, query.partyId.toLowerCase()),
         query.salespersonId === undefined ? undefined : eq(salesDocuments.salespersonId, query.salespersonId.toLowerCase()),

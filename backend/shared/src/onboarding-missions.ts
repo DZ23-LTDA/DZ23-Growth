@@ -14,6 +14,9 @@ export const MISSION_IDS = [
   'primeiro_compromisso',
   'primeira_compra',
   'whatsapp',
+  // F2-I1: contam no domínio novo (documentos de venda); valem a partir da F2.
+  'primeiro_orcamento',
+  'primeira_venda',
 ] as const;
 
 export type MissionId = (typeof MISSION_IDS)[number];
@@ -47,17 +50,43 @@ export const MISSION_AVAILABLE_FROM: Readonly<Record<MissionId, MissionPhase>> =
   primeiro_compromisso: 'F1',
   primeira_compra: 'F1',
   whatsapp: 'F1',
+  // F2-I1: o formulário único de orçamento e venda (G3) só entra no menu na virada J1.
+  primeiro_orcamento: 'F2',
+  primeira_venda: 'F2',
 });
 
 /** Missões que valem para todo ramo. Sem ramo confirmado, só estas aparecem. */
 export const COMMON_MISSIONS: readonly MissionId[] = Object.freeze(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp'] as const);
 
-/** Conjunto de missões por ramo: as comuns mais as do ramo (plano F1, tarefa F2). */
+/**
+ * Conjunto de missões por ramo: as comuns mais as do ramo (plano F1, tarefa F2). F2-I1 acrescenta no
+ * fim `primeiro_orcamento` (comércio, serviços e misto) e `primeira_venda` (os quatro ramos); as duas
+ * só aparecem quando a fase atual chega a F2 (`MISSION_AVAILABLE_FROM`).
+ */
 export const MISSION_SETS: Readonly<Record<BusinessBranch, readonly MissionId[]>> = Object.freeze({
-  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa'] as const),
-  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso'] as const),
-  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra'] as const),
-  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa'] as const),
+  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda'] as const),
+  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda'] as const),
+  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda'] as const),
+  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda'] as const),
+});
+
+/**
+ * F2-I1 (dívida BAIXO da F1): módulo de que cada missão depende. Missão cujo módulo a empresa
+ * desligou (estado `module_state` com `enabled: false`, ou um módulo de que ele depende desligado)
+ * sai da lista e do total. `null`: não depende de módulo que se possa desligar.
+ */
+export const MISSION_MODULE: Readonly<Record<MissionId, string | null>> = Object.freeze({
+  empresa: null,
+  equipe: null,
+  primeiro_cliente: 'contacts',
+  primeiro_produto: 'products',
+  primeiro_servico: 'products',
+  primeira_venda_caixa: 'pos',
+  primeiro_compromisso: 'calendar',
+  primeira_compra: 'purchases',
+  whatsapp: 'whatsapp',
+  primeiro_orcamento: 'crm',
+  primeira_venda: 'crm',
 });
 
 const MISSION_ID_SET: ReadonlySet<string> = new Set(MISSION_IDS);

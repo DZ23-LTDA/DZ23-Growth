@@ -1,6 +1,6 @@
 import { dashboardResources } from './dashboard.types.js';
 
-import type { WorkspaceRecordData, WorkspaceRecordsRepository } from '../workspace-records/index.js';
+import type { WorkspaceRecordData } from '../workspace-records/index.js';
 import type {
   DashboardActivity,
   DashboardAttentionItem,
@@ -18,9 +18,17 @@ import type {
 } from './dashboard.types.js';
 
 type DashboardRecord = WorkspaceRecordData & { id: string };
+
+/**
+ * F2-I2: de onde o painel lê cada dataset. Os comerciais (`customers`, `opportunities`, `sales`) vêm do
+ * domínio novo (ver `dashboard-commercial.source.ts`); o período vai junto porque as vendas são lidas
+ * só no período (data de emissão no fuso do painel).
+ */
+export type DashboardDataSource = {
+  listAll(input: { tenantId: string; companyId: string; resource: DashboardResource; from: Date; to: Date; timezone: string }): Promise<WorkspaceRecordData[]>;
+};
 type ResourceResult = { resource: DashboardResource; records: DashboardRecord[]; available: boolean; reasonCode?: DashboardDatasetState['reasonCode'] };
 
-const closedDealStatuses = new Set(['won', 'lost', 'closed', 'ganho', 'ganha', 'perdido', 'perdida', 'fechado', 'fechada']);
 const closedTaskStatuses = new Set(['done', 'closed', 'completed', 'concluida', 'concluída', 'concluido', 'concluído']);
 const receivedFinanceStatuses = new Set(['paid', 'received', 'paga', 'pago', 'recebida', 'recebido']);
 const openFinanceStatuses = new Set(['open', 'pending', 'overdue', 'aberta', 'aberto', 'pendente', 'vencida', 'vencido', 'atrasada', 'atrasado']);
@@ -28,7 +36,7 @@ const expenseStatuses = new Set(['expense', 'despesa', 'paga_despesa', 'paid_exp
 
 export class DashboardService {
   constructor(
-    private readonly records: Pick<WorkspaceRecordsRepository, 'listAll'>,
+    private readonly records: DashboardDataSource,
     private readonly now: () => Date = () => new Date(),
     private readonly onDatasetError?: (event: { resource: DashboardResource; tenantId: string; companyId: string; requestId?: string; errorName: string }) => void,
   ) {}
@@ -36,13 +44,13 @@ export class DashboardService {
   async summary(query: DashboardQuery, access: DashboardAccess = new Set(dashboardResources)): Promise<DashboardSummary> {
     const resources = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
     const byResource = new Map(resources.map((result) => [result.resource, result]));
-    const contacts = this.inPeriod(byResource.get('contacts')?.records ?? [], query, 'created');
-    const deals = byResource.get('deals')?.records ?? [];
+    const customers = this.inPeriod(byResource.get('customers')?.records ?? [], query, 'created');
+    const opportunities = byResource.get('opportunities')?.records ?? [];
     const finance = this.inPeriod(byResource.get('finance')?.records ?? [], query, 'payment');
     const tasks = byResource.get('tasks')?.records ?? [];
     const automations = byResource.get('automations')?.records ?? [];
     const previousQuery = previousPeriod(query);
-    const previousContacts = this.inPeriod(byResource.get('contacts')?.records ?? [], previousQuery, 'created');
+    const previousCustomers = this.inPeriod(byResource.get('customers')?.records ?? [], previousQuery, 'created');
     const previousFinance = this.inPeriod(byResource.get('finance')?.records ?? [], previousQuery, 'payment');
 
     const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[]): DashboardMetric => {
@@ -57,15 +65,15 @@ export class DashboardService {
         sourceUpdatedAt: available ? latestSourceUpdate(sourceRows) : null,
       };
     };
-    const openDeals = deals.filter((record) => !isClosedDeal(record)).length;
+    const openOpportunities = opportunities.filter(isOpenOpportunity).length;
     const openTasks = tasks.filter((record) => !closedTaskStatuses.has(status(record))).length;
     const received = finance.filter((record) => receivedFinanceStatuses.has(status(record)) && isIncoming(record)).reduce((sum, record) => sum + amount(record), 0);
     const previousReceived = previousFinance.filter((record) => receivedFinanceStatuses.has(status(record)) && isIncoming(record)).reduce((sum, record) => sum + amount(record), 0);
     const currentFinance = byResource.get('finance')?.records ?? [];
     const receivables = currentFinance.filter((record) => openFinanceStatuses.has(status(record)) && isIncoming(record)).reduce((sum, record) => sum + amount(record), 0);
     const metrics: DashboardMetric[] = [
-      metric('contacts_created', 'contacts', contacts.length, previousContacts.length, byResource.get('contacts')?.records ?? []),
-      metric('open_deals', 'deals', openDeals, null, deals),
+      metric('contacts_created', 'customers', customers.length, previousCustomers.length, byResource.get('customers')?.records ?? []),
+      metric('open_deals', 'opportunities', openOpportunities, null, opportunities),
       metric('revenue_received', 'finance', received, previousReceived, finance),
       metric('receivables_open', 'finance', receivables, null, currentFinance),
       metric('tasks_open', 'tasks', openTasks, null, tasks),
@@ -85,14 +93,14 @@ export class DashboardService {
       availability: availableCount === resources.length ? 'available' : availableCount === 0 ? 'unavailable' : 'partial',
       period: { from: query.from.toISOString(), to: query.to.toISOString(), timezone: query.timezone },
       definitions: {
-        contactsCreated: 'contacts whose createdAt is inside the requested period',
-        openDeals: 'current deals whose canonical status is not won, lost or closed',
+        contactsCreated: 'customers (parties with the customer role) whose createdAt is inside the requested period',
+        openDeals: 'current pipeline opportunities whose status is open (aberta)',
         revenueReceived: 'incoming finance records with canonical received status and a valid payment timestamp inside the requested period',
         receivablesOpen: 'current finance records with canonical open or overdue status',
         tasksOpen: 'current tasks whose canonical status is not done or closed',
         automationsConfigured: 'current configured automation records',
         attention: 'verified overdue tasks, overdue receivables and failed automation runs; critical task age is 7 days, critical receivable age is 30 days or value is at least BRL 10000',
-        commercialJourney: 'period volumes by canonical source; proposals are current pipeline stock and cross-stage conversion is null when record linkage cannot prove a cohort conversion',
+        commercialJourney: 'period volumes by canonical source; proposals are open opportunities in a Proposta stage (current stock); sales are confirmed sales documents issued in the period (same source as the sales report); cross-stage conversion is null when record linkage cannot prove a cohort conversion',
         financeOverview: 'realized and projected net movement derived from explicit direction, canonical status and valid due or payment timestamps; it is not bank balance, accounting revenue, profit or margin',
         serviceOverview: 'inbox_thread records only; awaiting team means the latest valid message is from the customer',
         operationOverview: 'current task obligations plus optional modules explicitly enabled for the company',
@@ -116,7 +124,7 @@ export class DashboardService {
   private async load(query: DashboardQuery, resource: DashboardResource, access: DashboardAccess): Promise<ResourceResult> {
     if (!access.has(resource)) return { resource, records: [], available: false, reasonCode: 'PERMISSION_DENIED' };
     try {
-      const rows = await this.records.listAll({ tenantId: query.tenantId, companyId: query.companyId, resource });
+      const rows = await this.records.listAll({ tenantId: query.tenantId, companyId: query.companyId, resource, from: query.from, to: query.to, timezone: query.timezone });
       return { resource, records: rows.filter(isDashboardRecord), available: true };
     } catch (error) {
       this.onDatasetError?.({
@@ -192,12 +200,25 @@ function isOutgoing(record: DashboardRecord): boolean {
   return direction === 'out' || direction === 'pagar';
 }
 
-function dealStage(record: DashboardRecord): string {
-  return string(record, 'columnId', 'columnTitle', 'stage', 'status').toLocaleLowerCase('pt-BR');
+/** F2-I2: oportunidade do funil (C7) aberta: estado explícito, nunca adivinhado pelo nome da coluna. */
+function isOpenOpportunity(record: DashboardRecord): boolean {
+  return status(record) === 'aberta';
 }
 
-function isClosedDeal(record: DashboardRecord): boolean {
-  return [...closedDealStatuses].some((candidate) => dealStage(record).includes(candidate));
+/** Proposta = oportunidade ABERTA numa etapa de proposta (no funil padrão, "Proposta"). */
+function isProposal(record: DashboardRecord): boolean {
+  return isOpenOpportunity(record) && /proposta|proposal/iu.test(string(record, 'stageName'));
+}
+
+/** Centavos inteiros do registro comercial (`valueCents` da oportunidade, `totalCents` da venda). */
+function cents(record: DashboardRecord, key: 'valueCents' | 'totalCents'): number {
+  const value = record[key];
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+}
+
+/** Soma em centavos e só então converte para reais (o contrato do painel é em BRL). */
+function sumCents(records: DashboardRecord[], key: 'valueCents' | 'totalCents'): number {
+  return records.reduce((total, record) => total + cents(record, key), 0) / 100;
 }
 
 function recordDate(record: DashboardRecord, kind: 'created' | 'updated' | 'payment'): number | undefined {
@@ -214,8 +235,9 @@ function recordDate(record: DashboardRecord, kind: 'created' | 'updated' | 'paym
  * "whatsapp" as if those were the names of things that had happened.
  */
 const UNNAMED_ACTIVITY: Record<DashboardResource, string> = {
-  contacts: 'Contato atualizado',
-  deals: 'Oportunidade atualizada',
+  customers: 'Cliente atualizado',
+  opportunities: 'Oportunidade atualizada',
+  sales: 'Venda confirmada',
   finance: 'Lançamento financeiro atualizado',
   tasks: 'Tarefa atualizada',
   automations: 'Automação atualizada',
@@ -258,26 +280,30 @@ function zonedMonth(date: Date, timezone: string): string {
 }
 
 function commercialJourney(resources: Map<DashboardResource, ResourceResult>, query: DashboardQuery): DashboardJourneyStage[] {
-  const contacts = resources.get('contacts');
+  const customers = resources.get('customers');
   const whatsapp = resources.get('whatsapp');
-  const deals = resources.get('deals');
+  const opportunities = resources.get('opportunities');
+  const sales = resources.get('sales');
   const finance = resources.get('finance');
-  const periodContacts = inRange(contacts?.records ?? [], query, 'created');
+  const periodCustomers = inRange(customers?.records ?? [], query, 'created');
   const threads = inRange((whatsapp?.records ?? []).filter(isInboxThread), query, 'created');
-  const periodDeals = inRange(deals?.records ?? [], query, 'created');
-  const proposals = (deals?.records ?? []).filter((record) => /proposta|proposal/.test(dealStage(record)));
-  const wins = (deals?.records ?? []).filter((record) => wonEventInPeriod(record, query));
+  const periodOpportunities = inRange(opportunities?.records ?? [], query, 'created');
+  const proposals = (opportunities?.records ?? []).filter(isProposal);
+  // C8: vendas confirmadas emitidas no período (a fonte já lê só o período; confere de novo pela data).
+  const from = zonedDay(query.from, query.timezone);
+  const to = zonedDay(query.to, query.timezone);
+  const periodSales = (sales?.records ?? []).filter((record) => status(record) === 'confirmada' && string(record, 'issueDate') >= from && string(record, 'issueDate') <= to);
   const receipts = inRange((finance?.records ?? []).filter((record) => receivedFinanceStatuses.has(status(record)) && isIncoming(record)), query, 'payment');
   const stage = (key: DashboardJourneyStage['key'], result: ResourceResult | undefined, count: number, value: number | null, basis: DashboardJourneyStage['basis'], href: string): DashboardJourneyStage => ({
     key, count: result?.available ? count : null, value: result?.available ? value : null,
     conversionFromPrevious: null, status: result?.available ? 'available' : 'unavailable', source: result?.resource ?? sourceForStage(key), basis, href,
   });
   return [
-    stage('contacts', contacts, periodContacts.length, null, 'period', '/dashboard/contatos'),
+    stage('contacts', customers, periodCustomers.length, null, 'period', '/dashboard/contatos'),
     stage('conversations', whatsapp, threads.length, null, 'period', '/dashboard/mensagens'),
-    stage('opportunities', deals, periodDeals.length, sum(periodDeals), 'period', '/dashboard/vendas'),
-    stage('proposals', deals, proposals.length, sum(proposals), 'current', '/dashboard/vendas'),
-    stage('sales', deals, wins.length, sum(wins), 'period', '/dashboard/vendas'),
+    stage('opportunities', opportunities, periodOpportunities.length, sumCents(periodOpportunities, 'valueCents'), 'period', '/dashboard/funil'),
+    stage('proposals', opportunities, proposals.length, sumCents(proposals, 'valueCents'), 'current', '/dashboard/funil'),
+    stage('sales', sales, periodSales.length, sumCents(periodSales, 'totalCents'), 'period', '/dashboard/vendas'),
     stage('receipts', finance, receipts.length, sum(receipts), 'period', '/dashboard/financeiro'),
   ];
 }
@@ -349,10 +375,9 @@ function inRange(records: DashboardRecord[], query: DashboardQuery, kind: 'creat
 
 function isInboxThread(record: DashboardRecord): boolean { return string(record, 'recordType') === 'inbox_thread'; }
 function sum(records: DashboardRecord[]): number { return records.reduce((total, record) => total + amount(record), 0); }
-function sourceForStage(key: DashboardJourneyStage['key']): DashboardResource { return key === 'contacts' ? 'contacts' : key === 'conversations' ? 'whatsapp' : key === 'receipts' ? 'finance' : 'deals'; }
+function sourceForStage(key: DashboardJourneyStage['key']): DashboardResource { return key === 'contacts' ? 'customers' : key === 'conversations' ? 'whatsapp' : key === 'receipts' ? 'finance' : key === 'sales' ? 'sales' : 'opportunities'; }
 function dueInRange(record: DashboardRecord, query: DashboardQuery, now: Date): boolean { const due = dateFrom(record, 'dueAt', 'dueDate'); return due !== undefined && due >= Math.max(query.from.getTime(), now.getTime()) && due <= query.to.getTime(); }
 function isBeforeNow(record: DashboardRecord, now: Date): boolean { const due = dateFrom(record, 'dueAt', 'dueDate'); return due !== undefined && due < now.getTime(); }
-function wonEventInPeriod(record: DashboardRecord, query: DashboardQuery): boolean { return array(record.events).some((event) => stringValue(event, 'type', 'kind') === 'won' && dateValue(event, 'at', 'occurredAt') >= query.from.getTime() && dateValue(event, 'at', 'occurredAt') <= query.to.getTime()); }
 function array(value: unknown): Array<Record<string, unknown>> { return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null) : []; }
 function stringValue(value: Record<string, unknown>, ...keys: string[]): string { for (const key of keys) if (typeof value[key] === 'string') return value[key].trim().toLowerCase(); return ''; }
 function dateValue(value: Record<string, unknown>, ...keys: string[]): number { const parsed = Date.parse(stringValue(value, ...keys)); return Number.isFinite(parsed) ? parsed : Number.NaN; }
@@ -360,6 +385,11 @@ function messages(record: DashboardRecord): Array<Record<string, unknown>> { ret
 function latestMessageAuthor(record: DashboardRecord): string { const latest = messages(record).at(-1); return latest ? stringValue(latest, 'author') : ''; }
 function firstResponseMinutes(record: DashboardRecord): number | null { const valid = messages(record); const customerIndex = valid.findIndex((message) => stringValue(message, 'author') === 'customer'); const customerMessage = valid[customerIndex]; if (!customerMessage) return null; const start = dateValue(customerMessage, 'at', 'createdAt'); const response = valid.slice(customerIndex + 1).find((message) => stringValue(message, 'author') === 'agent'); return response ? Math.max(0, Math.round((dateValue(response, 'at', 'createdAt') - start) / 60_000)) : null; }
 function priorityRank(reason: DashboardServiceOverview['priorities'][number]['reason']): number { return reason === 'sla_breached' ? 0 : reason === 'awaiting_team' ? 1 : 2; }
+function zonedDay(date: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '00';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
 function localDateKey(date: Date): string { return date.toISOString().slice(0, 10); }
 function dateKey(record: DashboardRecord, ...keys: string[]): string { const value = dateFrom(record, ...keys); return value === undefined ? '' : new Date(value).toISOString().slice(0, 10); }
 

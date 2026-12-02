@@ -4,11 +4,13 @@ import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { createPostgresPosQuotesFacade } from '../api/src/pos/pos-quotes.facade.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { InMemoryWorkspaceModuleAccessService, WorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano, cobrancaComPlanoPara } from './helpers/entitlements.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { BillingService } from '../api/src/billing/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -36,6 +38,8 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const run = randomUUID().slice(0, 8);
 const tenantId = randomUUID();
 const companyId = randomUUID();
+// F2-F2: o orçamento do PDV é documento de venda e só aceita item do catálogo.
+const PRODUTO = randomUUID();
 const users = {
   dono: randomUUID(), financeiro: randomUUID(), contador: randomUUID(), vendedor: randomUUID(), vendedor2: randomUUID(), comprador: randomUUID(), atendente: randomUUID(),
 };
@@ -68,6 +72,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       { DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' },
       { moduleAccess, billing: cobrancaComPlano('business', tenantId, companyId) },
     );
+    // F2-F2: os orçamentos do PDV no domínio de vendas do Postgres real (dz23_app, RLS).
+    context.app.posQuotes = createPostgresPosQuotesFacade(context.app.database) as unknown as typeof context.app.posQuotes;
   }, 120_000);
 
   afterAll(async () => {
@@ -88,6 +94,10 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    await deleteSalesDocumentsOfTenant(admin, tenantId);
+    await admin.query('DELETE FROM document_sequences WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM parties WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
@@ -116,6 +126,7 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
         [randomUUID(), tenantId, companyId, users[key], role, profile.rows[0]!.id],
       );
     }
+    await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto', $4, 10.00, 'dono')", [PRODUTO, tenantId, companyId, `PROD-${run}`]);
   }
 
   /** Papel do token = papel do RBAC que o vínculo da empresa dá (coerente com o membership). */
@@ -228,27 +239,29 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   }, 120_000);
 
   it('PDV avançado (F1-FIX15 item 1): vendedor não altera nem vê o orçamento de outro vendedor', async () => {
+    // F2-F2: o orçamento é `sales_documents` orcamento/pdv (dono do domínio), não mais workspace_records.
     const created = await call('vendedor', 'POST', '/api/pos/advanced/quotes', {
-      validUntil: '2026-12-31', items: [{ productId: 'produto-1', name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}`,
+      validUntil: '2099-12-31', items: [{ productId: PRODUTO, name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run}`,
     });
     expect(created.statusCode, created.body).toBe(200);
     const quoteId = created.json().data.id as string;
     const stored = async () => asApp<{ status: string; owner: string }>(
-      "SELECT data->>'status' AS status, data->>'ownerId' AS owner FROM workspace_records WHERE id = $1", [quoteId],
+      "SELECT status, owner_id AS owner FROM sales_documents WHERE id = $1 AND kind = 'orcamento' AND origin = 'pdv'", [quoteId],
     );
-    expect(await stored()).toEqual([{ status: 'aberto', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'enviado', owner: users.vendedor }]);
+    expect((await asApp<{ n: string }>("SELECT count(*) AS n FROM workspace_records WHERE resource = 'pos-quotes'", []))[0]!.n).toBe('0');
 
     const foreign = await call('vendedor2', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(foreign.statusCode, foreign.body).toBe(403);
     expect(foreign.json().error.code).toBe('ACCESS_OWN_ONLY');
-    expect(await stored()).toEqual([{ status: 'aberto', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'enviado', owner: users.vendedor }]);
     const otherList = await call('vendedor2', 'GET', '/api/pos/advanced');
     expect(otherList.statusCode, otherList.body).toBe(200);
     expect(otherList.body).not.toContain(quoteId);
 
-    const own = await call('vendedor', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'convertido' });
+    const own = await call('vendedor', 'PATCH', `/api/pos/advanced/quotes/${quoteId}`, { status: 'cancelado' });
     expect(own.statusCode, own.body).toBe(200);
-    expect(await stored()).toEqual([{ status: 'convertido', owner: users.vendedor }]);
+    expect(await stored()).toEqual([{ status: 'recusado', owner: users.vendedor }]);
     const ownList = await call('vendedor', 'GET', '/api/pos/advanced');
     expect(ownList.json().data.quotes.map((item: { id: string }) => item.id)).toEqual([quoteId]);
   }, 120_000);

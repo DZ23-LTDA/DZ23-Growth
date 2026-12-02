@@ -17,6 +17,8 @@ import { ApiError } from "@/lib/http/ApiError";
  *   desligado.
  * - F1-FIX12 item 1: "sem permissão" só quando o perfil não vê nenhuma fonte por acesso; módulo
  *   desligado mostra o estado vazio.
+ * - F2-I2: clientes, produtos e oportunidades vêm do domínio novo (`/api/parties`, `/api/catalog/items`,
+ *   `/api/crm/*`), não mais de `contactsService`/`productsService`/`pipelineService`.
  */
 let allowed: AccessResource[] = [];
 let threads: Array<Record<string, unknown>> = [];
@@ -36,9 +38,14 @@ function source(name: string, resource: AccessResource | AccessResource[], data:
 }
 
 const invoice = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, status: "aberta", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() + 86_400_000).toISOString() };
-const deal = { id: "d1", title: "Mercado Bom", company: "Mercado Bom", contact: "Ana", value: 900, stage: "Novo", stageId: "new" };
+const pipeline = { id: "pipe-1", name: "Funil de vendas", isDefault: true, position: 0, createdAt: "", updatedAt: "", stages: [
+  { id: "st-novo", pipelineId: "pipe-1", name: "Novo lead", position: 0, probabilityBp: 1000, kind: "aberta", createdAt: "", updatedAt: "" },
+  { id: "st-ganho", pipelineId: "pipe-1", name: "Fechado ganho", position: 1, probabilityBp: 10000, kind: "ganha", createdAt: "", updatedAt: "" },
+] };
+const opportunity = { id: "d1", pipelineId: "pipe-1", stageId: "st-novo", title: "Mercado Bom", contactName: "Ana", valueCents: 90_000, ownerId: "u1", status: "aberta", position: 0, isDemo: false, createdAt: "", updatedAt: "" };
+const wonOpportunity = { ...opportunity, id: "d2", stageId: "st-ganho", title: "Padaria Ganha", status: "ganha", valueCents: 10_000 };
 const task = { id: "t1", title: "Ligar para cliente", owner: "Ana", priority: "Alta", status: "Pendente" };
-const product = { id: "p1", name: "Farinha", sku: "F1", price: 10, stock: 2, active: true };
+const product = { id: "p1", type: "produto", format: "simples", name: "Farinha", sku: "F1", unit: "UN", salePriceCents: 1_000, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u1", isDemo: false, createdAt: "", updatedAt: "" };
 
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
@@ -48,8 +55,17 @@ vi.mock("@/features/access/useAccess", async () => {
   return { useAccess: () => fakeAccess({ allow: allowed }) };
 });
 vi.mock("@/stores/inboxStore", () => ({ useInboxStore: (selector: (state: { threads: unknown[] }) => unknown) => selector({ threads }) }));
-vi.mock("@/services/contacts.service", () => ({ contactsService: { list: source("contacts", "customers", () => []) } }));
-vi.mock("@/services/products.service", () => ({ productsService: { list: source("products", "products", () => [product]) } }));
+vi.mock("@/features/parties/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/parties/api")>();
+  return { ...original, listParties: source("contacts", "customers", () => ({ items: [], total: 0, page: 1, pageSize: 1 })) };
+});
+vi.mock("@/features/catalog/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/catalog/api")>();
+  return { ...original, listCatalogItems: source("products", "products", () => ({ items: [product], total: 1, page: 1, pageSize: 100 })) };
+});
+// Proibido: os serviços antigos não podem mais ser chamados pelos relatórios.
+vi.mock("@/services/contacts.service", () => ({ contactsService: { list: source("legacyContacts", "customers", () => []) } }));
+vi.mock("@/services/products.service", () => ({ productsService: { list: source("legacyProducts", "products", () => []) } }));
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => [task]) } }));
 vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) } }));
 vi.mock("@/services/inventory.service", () => ({
@@ -71,9 +87,17 @@ vi.mock("@/features/sales-reports/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/features/sales-reports/api")>();
   return { ...original, getSalesReport: source("salesReport", "sales", () => salesReport) };
 });
+vi.mock("@/features/crm/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/crm/api")>();
+  return {
+    ...original,
+    listPipelines: source("pipelines", "sales", () => [pipeline]),
+    listOpportunities: source("deals", "sales", () => ({ items: [opportunity, wonOpportunity], total: 2 })),
+  };
+});
 vi.mock("@/services/pipeline.service", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/services/pipeline.service")>();
-  return { ...original, pipelineService: { ...original.pipelineService, listDeals: source("deals", "sales", () => [deal]) } };
+  return { ...original, pipelineService: { ...original.pipelineService, listDeals: source("legacyDeals", "sales", () => []) } };
 });
 
 import { ReportsPage } from "./ReportsPage";
@@ -118,10 +142,27 @@ describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     expect(screen.getByText("A receber")).toBeInTheDocument();
     expect(screen.queryByText("CRM")).not.toBeInTheDocument();
     expect(screen.queryByText("Tarefas atrasadas")).not.toBeInTheDocument();
-    for (const name of ["products", "tasks", "deals", "pos", "inventory", "inventoryMeta"]) {
+    for (const name of ["products", "tasks", "deals", "pipelines", "pos", "inventory", "inventoryMeta"]) {
       expect(requested[name] ?? 0, name).toBe(0);
     }
     expect(requested.finance).toBeGreaterThan(0);
+  });
+
+  it("F2-I2: clientes, produtos e funil vêm do domínio novo; os serviços antigos nunca são chamados", async () => {
+    allowed = DONO;
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("CRM")).toBeInTheDocument();
+    expect(screen.getAllByText("Mercado Bom").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Fechado ganho").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Farinha").length).toBeGreaterThan(0);
+    expect(screen.getByText("Conversão")).toBeInTheDocument();
+    expect(screen.getByText("50.0%")).toBeInTheDocument();
+    expect(requested.contacts).toBeGreaterThan(0);
+    expect(requested.products).toBeGreaterThan(0);
+    expect(requested.deals).toBeGreaterThan(0);
+    for (const legacy of ["legacyContacts", "legacyProducts", "legacyDeals"]) expect(requested[legacy] ?? 0, legacy).toBe(0);
   });
 
   it("vendedor vê as seções dele, pronto, e não pede o financeiro", async () => {

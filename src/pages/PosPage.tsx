@@ -148,6 +148,9 @@ function PosScreen() {
   const [clientId, setClientId] = useState<string>("none");
   const [vendor, setVendor] = useState("");
   const [observations, setObservations] = useState("");
+  // F2-F2: orçamento levado ao carrinho; ao finalizar a venda ele vira "convertido" com ela.
+  const [quoteInCart, setQuoteInCart] = useState<{ id: string; number: string } | null>(null);
+  const [tab, setTab] = useState("venda");
   const [payments, setPayments] = useState<{ method: PaymentMethod; amount: number; installments?: number }[]>([]);
 
   // Dialogs
@@ -251,6 +254,17 @@ function PosScreen() {
           if (sale.discount > 0) advanced.log({ operator: register.operator, action: "desconto_manual", reference: sale.id, amount: sale.discount });
           if (!runtime.USE_REST_API) void advanced.registerSaleCommission(sale);
           setReceipt(sale);
+          if (quoteInCart) {
+            const converting = quoteInCart;
+            setQuoteInCart(null);
+            if (!runtime.USE_REST_API) reservationsService.release(`quote:${converting.id}`);
+            advanced.updateQuote(converting.id, { status: "convertido", convertedSaleId: sale.id })
+              .then(() => {
+                advanced.log({ operator: register.operator, action: "orcamento_convertido", reference: converting.number, amount: sale.total });
+                toast.success(`Orçamento ${converting.number} convertido na venda`);
+              })
+              .catch(() => toast.error(`A venda foi feita, mas o orçamento ${converting.number} não foi marcado como convertido. Atualize a aba Avançado.`));
+          }
           setCart([]); setDiscount(0); setPayments([]);
           setClientId("none"); setVendor(""); setObservations("");
           setPayOpen(false);
@@ -451,7 +465,7 @@ function PosScreen() {
         isEmpty={() => false}
         empty={{ title: "Caixa fechado" }}
       >
-      <Tabs defaultValue="venda">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="venda"><ShoppingCart className="mr-1 h-3.5 w-3.5" /> Venda</TabsTrigger>
           <TabsTrigger value="historico"><HistoryIcon className="mr-1 h-3.5 w-3.5" /> Histórico</TabsTrigger>
@@ -505,6 +519,12 @@ function PosScreen() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
+                {quoteInCart && (
+                  <div role="status" className="flex items-center justify-between gap-2 rounded border border-primary/40 bg-primary/5 p-2 text-sm">
+                    <span>Convertendo o orçamento {quoteInCart.number}: finalize a venda para concluir.</span>
+                    <Button size="sm" variant="ghost" onClick={() => setQuoteInCart(null)}>Não converter</Button>
+                  </div>
+                )}
                 {cart.length === 0 ? (
                   <p className="py-4 text-center text-sm text-muted-foreground">Vazio</p>
                 ) : (
@@ -592,7 +612,7 @@ function PosScreen() {
                       vendor: vendor || undefined, items: cart, discount, observations: observations || undefined,
                     });
                     if (!runtime.USE_REST_API) reservationsService.reserve(`susp:${s.id}`, "suspended", cart.map((i) => ({ productId: i.productId, quantity: i.quantity })), `Venda suspensa por ${register.operator}`);
-                    setCart([]); setDiscount(0); setObservations("");
+                    setCart([]); setDiscount(0); setObservations(""); setQuoteInCart(null);
                     toast.success("Venda suspensa com segurança");
                   }}>Suspender venda</Button>
                   <Button
@@ -821,6 +841,15 @@ function PosScreen() {
               setCart(items);
               setDiscount(disc);
               if (vend) setVendor(vend);
+            }}
+            onConvertQuote={(quote) => {
+              setCart(quote.items.map((item) => ({ ...item })));
+              setDiscount(quote.discount);
+              setVendor(quote.vendor ?? "");
+              setClientId(quote.clientId ?? "none");
+              setObservations(quote.notes ?? "");
+              setQuoteInCart({ id: quote.id, number: quote.number });
+              setTab("venda");
             }}
           />
         </TabsContent>

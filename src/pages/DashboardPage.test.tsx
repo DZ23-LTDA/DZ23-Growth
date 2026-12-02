@@ -70,12 +70,12 @@ function summary(availability: "available" | "partial" = "available"): Dashboard
     datasets: [],
     metrics: [
       { key: "revenue_received", value: 2500, previousValue: 2000, changePercent: 25, trend: "up", unit: "BRL", status: "available", source: "finance" },
-      { key: "open_deals", value: 7, previousValue: 5, changePercent: 40, trend: "up", unit: "count", status: "available", source: "deals" },
+      { key: "open_deals", value: 7, previousValue: 5, changePercent: 40, trend: "up", unit: "count", status: "available", source: "opportunities" },
     ],
     revenue: [],
     attention: { items: [], total: 0 },
     commercialJourney: [
-      { key: "contacts", count: 12, value: null, conversionFromPrevious: null, basis: "period", status: "available", source: "contacts", href: "/dashboard/contatos" },
+      { key: "contacts", count: 12, value: null, conversionFromPrevious: null, basis: "period", status: "available", source: "customers", href: "/dashboard/contatos" },
       { key: "conversations", count: null, value: null, conversionFromPrevious: null, basis: "period", status: "unavailable", source: "whatsapp", href: "/dashboard/mensagens" },
     ],
     financeOverview: {

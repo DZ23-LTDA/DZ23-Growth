@@ -9,10 +9,15 @@ import { searchWorkspaceContext } from '../api/src/plugins/public-inbox.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { InMemoryAccessStore } from './helpers/in-memory-access.repository.js';
+import { POS_QUOTE_PRODUCT_ID, posQuotesDomain } from './helpers/pos-quotes-domain.js';
+import { InMemoryCatalogRepository } from '../api/src/catalog/in-memory-catalog.repository.js';
+import { InMemoryCrmRepository } from '../api/src/crm/in-memory-crm.repository.js';
+import { InMemoryPartiesRepository } from '../api/src/parties/in-memory-parties.repository.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
+import type { CommercialContextReaders } from '../api/src/commercial-context/commercial-context.js';
 
 /*
  * F1-FIX3 item 7 (risco 2 do foco de revisão): quem não pode ver um registro não o vê em lugar
@@ -27,13 +32,15 @@ function record(resource: string, data: Record<string, unknown>): WorkspaceRecor
   return { id: randomUUID(), tenantId: tenant, companyId: company, resource, ...data } as WorkspaceRecordData;
 }
 
+// F2-I2: clientes, produtos, oportunidades e contratos vêm do domínio novo (`commercialReaders`);
+// se o recurso antigo ainda fosse lido, estes registros vazariam ("antigo" no rótulo).
 const recordsByResource: Record<string, WorkspaceRecordData[]> = {
-  contacts: [record('contacts', { name: 'Cliente Alfa' })],
-  deals: [record('deals', { name: 'Oportunidade Alfa', ownerId: 'outra-pessoa' })],
+  contacts: [record('contacts', { name: 'Cliente antigo' })],
+  deals: [record('deals', { name: 'Oportunidade antiga', ownerId: 'outra-pessoa' })],
   finance: [record('finance', { description: 'Lançamento secreto', direction: 'receber', amount: 999 })],
   'financial-documents': [record('financial-documents', { name: 'Boleto secreto' })],
-  contracts: [record('contracts', { name: 'Contrato secreto' })],
-  products: [record('products', { name: 'Produto Alfa' })],
+  contracts: [record('contracts', { name: 'Contrato antigo secreto' })],
+  products: [record('products', { name: 'Produto antigo' })],
   knowledge: [record('knowledge', { title: 'Política de trocas' })],
   tasks: [record('tasks', { title: 'Tarefa Alfa' })],
   projects: [record('projects', { title: 'Projeto Alfa' })],
@@ -47,6 +54,24 @@ function fakeWorkspaceRecords(): WorkspaceRecordsRepository {
       return { items, total: items.length, page: input.page, pageSize: input.pageSize };
     }),
   } as unknown as WorkspaceRecordsRepository;
+}
+
+/** F2-I2: os mesmos registros no domínio novo (pessoas, catálogo, funil, contratos recorrentes). */
+async function commercialReaders(): Promise<CommercialContextReaders> {
+  const scope = { tenantId: tenant, companyId: company };
+  const parties = new InMemoryPartiesRepository();
+  const party = await parties.create(undefined, scope, { kind: 'pj', roles: ['customer'], name: 'Cliente Alfa' }, 'outra-pessoa');
+  const catalog = new InMemoryCatalogRepository();
+  await catalog.transaction((tx) => catalog.create(tx, scope, { type: 'produto', format: 'simples', name: 'Produto Alfa', sku: 'ALFA-1', unit: 'UN', salePriceCents: 1000 }, 'outra-pessoa'));
+  const crm = new InMemoryCrmRepository();
+  await crm.transaction(async (tx) => {
+    const pipelineId = '00000000-0000-4000-8000-000000000001';
+    const stageId = '00000000-0000-4000-8000-000000000011';
+    await crm.insertPipeline(tx, scope, { id: pipelineId, name: 'Funil', isDefault: true, position: 0, stages: [{ id: stageId, pipelineId, name: 'Novo', position: 0, probabilityBp: 1000, kind: 'aberta' }] }, 'outra-pessoa');
+    await crm.insertOpportunity(tx, scope, { id: '00000000-0000-4000-8000-0000000000a1', pipelineId, stageId, title: 'Oportunidade Alfa', valueCents: 100, ownerId: 'outra-pessoa', status: 'aberta', position: 0 }, 'outra-pessoa');
+  });
+  const contracts = { list: async () => [{ id: randomUUID(), number: 7, partyId: party.id, status: 'ativo', ownerId: 'outra-pessoa', notes: 'Contrato secreto' }] } as unknown as CommercialContextReaders['contracts'];
+  return { parties, catalog, opportunities: crm, contracts };
 }
 
 /** Requisição de um membro com o perfil pronto do papel da empresa (mesmo AccessService do app). */
@@ -72,7 +97,7 @@ describe('F1-FIX3 item 7: busca de contexto da caixa de entrada (public-inbox)',
 
   it('contador (sem vendas e sem tarefas) não recebe oportunidade nem tarefa; administrador recebe tudo', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    const contador = await searchWorkspaceContext(app, requestFor('accountant'), { tenantId: tenant, companyId: company }, 'alfa', domains);
+    const contador = await searchWorkspaceContext(app, requestFor('accountant'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
     const labels = contador.map((item) => item.label);
     expect(labels).toContain('Cliente Alfa');
     expect(labels).toContain('Lançamento secreto');
@@ -80,20 +105,20 @@ describe('F1-FIX3 item 7: busca de contexto da caixa de entrada (public-inbox)',
     expect(labels).not.toContain('Tarefa Alfa');
     expect(labels).not.toContain('Projeto Alfa');
 
-    const admin = await searchWorkspaceContext(app, requestFor('manager'), { tenantId: tenant, companyId: company }, 'alfa', domains);
+    const admin = await searchWorkspaceContext(app, requestFor('manager'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
     expect(admin.map((item) => item.label)).toEqual(expect.arrayContaining(['Oportunidade Alfa', 'Tarefa Alfa', 'Lançamento secreto']));
   });
 
   it('vendedor (vendas só as dele) não vê oportunidade de colega nem o financeiro; a contagem é a do filtro', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    const result = await searchWorkspaceContext(app, requestFor('sales'), { tenantId: tenant, companyId: company }, 'alfa', domains);
+    const result = await searchWorkspaceContext(app, requestFor('sales'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
     expect(result.map((item) => item.label).sort()).toEqual(['Cliente Alfa', 'Projeto Alfa', 'Tarefa Alfa']);
     expect(result).toHaveLength(3);
   });
 
   it('sem controle de acesso na requisição: nada (falha fechada)', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    expect(await searchWorkspaceContext(app, requestFor('manager', { withAccess: false }), { tenantId: tenant, companyId: company }, 'alfa', domains)).toEqual([]);
+    expect(await searchWorkspaceContext(app, requestFor('manager', { withAccess: false }), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders())).toEqual([]);
   });
 });
 
@@ -101,7 +126,7 @@ describe('F1-FIX3 item 7: contexto das ações da Sofia (sofia-enterprise.action
   const route = { tenantId: tenant, companyId: company } as never;
 
   it('a Sofia responde cliente no WhatsApp com o acesso de atendimento: nunca financeiro, contrato nem relatório', async () => {
-    const service = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, async () => SOFIA_CONTEXT_ACCESS);
+    const service = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, async () => SOFIA_CONTEXT_ACCESS, undefined, await commercialReaders());
     for (const intent of ['billing', 'finance', 'contract', 'document'] as const) {
       const items = await service.collectContext({ route, intent, query: 'alfa' });
       const text = JSON.stringify(items);
@@ -110,14 +135,16 @@ describe('F1-FIX3 item 7: contexto das ações da Sofia (sofia-enterprise.action
     const sales = await service.collectContext({ route, intent: 'sales', query: 'alfa' });
     expect(JSON.stringify(sales)).toContain('Produto Alfa');
     expect(JSON.stringify(sales)).toContain('Cliente Alfa');
+    expect(JSON.stringify(sales)).toContain('Oportunidade Alfa');
+    expect(JSON.stringify(sales)).not.toContain('antig');
     const support = await service.collectContext({ route, intent: 'support', query: 'alfa' });
     expect(JSON.stringify(support)).toContain('Política de trocas');
   });
 
   it('sem acesso definido (ou erro ao obter): nenhum registro no contexto (falha fechada)', async () => {
-    const withoutPort = new SofiaEnterpriseActionsService(fakeWorkspaceRecords());
+    const withoutPort = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, undefined, undefined, await commercialReaders());
     expect(await withoutPort.collectContext({ route, intent: 'sales', query: 'alfa' })).toEqual([]);
-    const failing = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, async () => { throw new Error('fora do ar'); });
+    const failing = new SofiaEnterpriseActionsService(fakeWorkspaceRecords(), undefined, async () => { throw new Error('fora do ar'); }, undefined, await commercialReaders());
     expect(await failing.collectContext({ route, intent: 'sales', query: 'alfa' })).toEqual([]);
   });
 });
@@ -132,8 +159,11 @@ async function token(actorId: string): Promise<string> {
 }
 
 async function appWithMembers() {
+  // F2-F2: o orçamento do PDV é documento do domínio de vendas (em memória aqui).
+  const domain = await posQuotesDomain({ tenantId: tenant, companyId: company });
   const context = await buildTestApp({}, {
     billing: cobrancaComPlano('business', tenant, company),
+    sales: domain.salesOption,
     usersFallbackData: {
       users: ['manager-1', 'contador-1'].map((id) => ({
         id, email: `${id}@dz23.com.br`, status: 'active' as const, profile: { displayName: id },
@@ -154,7 +184,6 @@ async function appWithMembers() {
   const stored: WorkspaceRecordData[] = [
     record('modules', { recordType: 'developer_webhook', name: 'Webhook do ERP', url: 'https://93.184.216.34/hook', events: ['contact.created'], active: true, environment: 'sandbox', retryPolicy: 'none', timeoutMs: 2000, headers: {} }),
     record('modules', { recordType: 'developer_webhook_delivery', webhookId: 'w1', status: 202, ok: true, event: 'contact.created', environment: 'sandbox', createdAt: '2026-12-01T00:00:00.000Z' }),
-    record('pos-quotes', { customer: 'Cliente do orçamento', total: 10, status: 'aberto' }),
     record('pos-operators', { name: 'Operador do caixa', role: 'operador', pinHash: 'x' }),
     record('pos-commission-rules', { name: 'Comissão 5%', percent: 5 }),
   ];
@@ -163,6 +192,9 @@ async function appWithMembers() {
     return { items, total: items.length, page: input.page, pageSize: input.pageSize };
   });
   context.app.workspaceRecords.listAll = vi.fn(async (input) => stored.filter((item) => item.resource === input.resource));
+  await context.app.posQuotes.create({
+    scope: { tenantId: tenant, companyId: company }, actorId: 'manager-1', canApprove: true, audit: async () => undefined, authorize: () => undefined,
+  }, { validUntil: '2026-12-31', clientName: 'Cliente do orçamento', items: [{ productId: POS_QUOTE_PRODUCT_ID, name: 'Produto', quantity: 1, unitPrice: 10 }], discount: 0, total: 10, idempotencyKey: 'orcamento-risco2' });
   return context;
 }
 

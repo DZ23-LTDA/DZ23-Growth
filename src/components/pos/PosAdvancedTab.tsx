@@ -26,7 +26,8 @@ import {
 import { usePosSales } from "@/services/hooks/usePos";
 import { useProducts } from "@/services/hooks/useProducts";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
-import type { ReturnReason, AuditEntry } from "@/types/posAdvanced";
+import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
+import { PosQuotesPanel } from "./PosQuotesPanel";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
 import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
@@ -37,8 +38,11 @@ const dt = (s: string) => new Date(s).toLocaleString();
 
 export function PosAdvancedTab({
   onResumeSale,
+  onConvertQuote,
 }: {
   onResumeSale?: (items: SaleItem[], discount: number, vendor?: string) => void;
+  /** F2-F2: leva o orçamento ao carrinho para a venda ser finalizada pelo caixa. */
+  onConvertQuote?: (quote: Quote) => void;
 }) {
   const audit = useAuditLog();
   const suspended = useSuspended();
@@ -117,7 +121,7 @@ export function PosAdvancedTab({
       </TabsContent>
 
       <TabsContent value="quotes" className="mt-4">
-        <QuotesPanel sales={sales} />
+        <QuotesPanel sales={sales} onConvertQuote={onConvertQuote} />
       </TabsContent>
 
       <TabsContent value="returns" className="mt-4">
@@ -339,59 +343,28 @@ function OperatorForm() {
   );
 }
 
-function QuotesPanel({ sales }: { sales: Sale[] }) {
+function QuotesPanel({ sales, onConvertQuote }: { sales: Sale[]; onConvertQuote?: (quote: Quote) => void }) {
   const quotes = useQuotes();
   const a = usePosAdvancedActions();
   return (
-    <Card>
-      <CardHeader><CardTitle className="text-base">Orçamentos</CardTitle></CardHeader>
-      <CardContent>
-        <p className="text-xs text-muted-foreground mb-3">
-          Crie orçamentos diretamente do carrinho na aba <strong>Venda</strong> usando "Salvar como orçamento". Aqui você acompanha e converte.
-        </p>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>#</TableHead>
-              <TableHead>Criado</TableHead>
-              <TableHead>Cliente</TableHead>
-              <TableHead>Total</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead></TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {quotes.map((q) => (
-              <TableRow key={q.id}>
-                <TableCell>{q.number}</TableCell>
-                <TableCell>{dt(q.createdAt)}</TableCell>
-                <TableCell>{q.clientName ?? "—"}</TableCell>
-                <TableCell>{fmt(q.total)}</TableCell>
-                <TableCell><Badge variant="outline">{q.status}</Badge></TableCell>
-                <TableCell className="text-right space-x-2">
-                  {q.status === "aberto" && (
-                    <Button size="sm" variant="outline" onClick={async () => {
-                      if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
-                      await a.updateQuote(q.id, { status: "convertido" });
-                      toast.success("Orçamento convertido — reserva local liberada");
-                    }}>Converter</Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={async () => {
-                    if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
-                    await a.removeQuote(q.id);
-                    toast.success("Orçamento removido — reserva local liberada");
-                  }}>Excluir</Button>
-
-                </TableCell>
-              </TableRow>
-            ))}
-            {quotes.length === 0 && (
-              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">Sem orçamentos. Total de vendas no histórico: {sales.length}</TableCell></TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <PosQuotesPanel
+      quotes={quotes}
+      salesCount={sales.length}
+      onConvert={(q) => {
+        // F2-F2: a venda é feita pelo caixa; o orçamento vira "convertido" quando ela é finalizada.
+        onConvertQuote?.(q);
+        toast.success(`Orçamento ${q.number} no carrinho: finalize a venda na aba Venda`);
+      }}
+      onCancel={async (q) => {
+        if (!runtime.USE_REST_API) reservationsService.release(`quote:${q.id}`);
+        try {
+          await a.updateQuote(q.id, { status: "cancelado" });
+          toast.success(`Orçamento ${q.number} cancelado (continua no histórico de Vendas)`);
+        } catch {
+          toast.error("Não foi possível cancelar o orçamento. Atualize a lista e tente de novo.");
+        }
+      }}
+    />
   );
 }
 

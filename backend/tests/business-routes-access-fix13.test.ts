@@ -156,6 +156,8 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
   const services = [
     app.inventoryStock!, app.inbox!, app.pos!, app.workspaceRecords!, app.documents!, app.companySettings!,
     app.evolutionTenantInstances!, app.omnichannelOutbox!, FiscalFocusService.prototype,
+    // F2-F2: os orçamentos do PDV chegam ao domínio de vendas pela fachada.
+    app.posQuotes!,
   ].flatMap((service) => countCalls(service));
   const serviceCalls = () => services.reduce((total, spy) => total + spy.mock.calls.length, 0);
   return Object.assign(context, { inventory, pos, records, fiscal, serviceCalls });

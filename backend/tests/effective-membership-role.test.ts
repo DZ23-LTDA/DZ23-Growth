@@ -81,7 +81,7 @@ describe('papel efetivo coerente entre login, /api/auth/me e RBAC (F0-C4)', () =
       expect(() => requirePermission(request, permission, { tenantId: 'tenant-1', companyId: 'company-1', scope: 'company' }), permission).not.toThrow();
     }
     expect([...dashboardAccessForMembership(membership('tenant_admin', 'viewer'), 'tenant_admin')]).toEqual([
-      'contacts', 'deals', 'finance', 'tasks', 'automations', 'whatsapp', 'modules',
+      'customers', 'opportunities', 'sales', 'finance', 'tasks', 'automations', 'whatsapp', 'modules',
     ]);
     expect([...dashboardAccessForMembership(membership('tenant_admin', 'viewer'))]).toContain('finance');
   });

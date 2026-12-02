@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmptyState } from "@/components/common/EmptyState";
 import { Download, Printer, BarChart3 } from "lucide-react";
-import { useContacts } from "@/services/hooks/useContacts";
-import { useProducts } from "@/services/hooks/useProducts";
-import type { InventoryMeta, InventoryMovement } from "@/stores/inventoryStore";
+import type { InventoryMovement } from "@/stores/inventoryStore";
 import { useInboxStore } from "@/stores/inboxStore";
 import type { Sale } from "@/stores/posStore";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
@@ -18,23 +17,50 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { allListsEmpty, combineQueries } from "@/components/ds/combineQueries";
 import { useAccess } from "@/features/access/useAccess";
 import { SalesReportSection } from "@/features/sales-reports/SalesReportSection";
+import { listCatalogItems, type CatalogItem } from "@/features/catalog/api";
+import { catalogKeys } from "@/features/catalog/keys";
+import { listOpportunities, listPipelines, type CrmOpportunity } from "@/features/crm/api";
+import { crmKeys } from "@/features/crm/keys";
+import { listParties } from "@/features/parties/api";
+import { partiesKeys } from "@/features/parties/keys";
+import { useTenant } from "@/hooks/useTenant";
 
-/** Sem nada para resumir: todas as listas vazias (o funil conta pelas oportunidades, não pelas etapas). */
+/**
+ * F2-I2: clientes, produtos e oportunidades vêm do domínio novo (`/api/parties`, `/api/catalog/items`,
+ * `/api/crm/*`), nunca de `workspace_records` (contacts, products, deals).
+ */
+const CUSTOMERS_TOTAL_PARAMS = { role: "customer", page: 1, pageSize: 1 } as const;
+const REPORT_CATALOG_PARAMS = { pageSize: 200 } as const;
+
+type ReportOpportunity = CrmOpportunity & { stageName: string };
+
+/** Todas as oportunidades dos funis da empresa, com o nome da etapa (o servidor aplica "só os seus"). */
+async function listReportOpportunities(): Promise<ReportOpportunity[]> {
+  const pipelines = await listPipelines();
+  const stageNames = new Map(pipelines.flatMap((pipeline) => pipeline.stages.map((stage) => [stage.id, stage.name] as const)));
+  const pages = await Promise.all(pipelines.map((pipeline) => listOpportunities({ pipelineId: pipeline.id })));
+  return pages.flatMap((page) => page.items).map((item) => ({ ...item, stageName: stageNames.get(item.stageId) ?? "" }));
+}
+
+/** Lista de uma fonte para o "vazio": a página do servidor conta pelo total (a de clientes pede 1 item só). */
+function asList(data: unknown): unknown {
+  if (data && typeof data === "object" && !Array.isArray(data) && Array.isArray((data as { items?: unknown[] }).items)) {
+    const page = data as { items: unknown[]; total?: number };
+    return typeof page.total === "number" ? (page.total > 0 ? [page] : []) : page.items;
+  }
+  return data;
+}
+
+/** Sem nada para resumir: todas as listas vazias. */
 function noReportData(data: unknown): boolean {
   if (!Array.isArray(data)) return false;
-  const flattened = data.map((list) =>
-    Array.isArray(list) && list.every((item) => item && typeof item === "object" && Array.isArray((item as { deals?: unknown[] }).deals))
-      ? list.flatMap((column) => (column as { deals: unknown[] }).deals)
-      : list,
-  );
-  return allListsEmpty(flattened);
+  return allListsEmpty(data.map(asList));
 }
 import { useFinance, useTasks } from "@/services/hooks";
-import { useInventoryMeta, useInventoryMovements } from "@/services/hooks/useInventory";
+import { useInventoryMovements } from "@/services/hooks/useInventory";
 import { usePosSales } from "@/services/hooks/usePos";
-import { useDeals } from "@/services/hooks/usePipeline";
 import type { Invoice } from "@/stores/financeStore";
-import type { Product, Task } from "@/types/sofia";
+import type { Task } from "@/types/sofia";
 
 const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
 const int = (v: number) => new Intl.NumberFormat("pt-BR").format(v);
@@ -187,24 +213,36 @@ export function ReportsPage() {
     ["customers", "products", "tasks", "sales", "finance_receivables", "finance_payables", "inventory", "pos", "inbox"] as const
   ).some((resource) => can(resource));
 
-  const contactsQuery = useContacts({ enabled: canCustomers });
-  const productsQuery = useProducts({ enabled: canProducts });
+  const { tenant } = useTenant();
+  const companyId = tenant?.company?.id ?? "";
+  const customersQuery = useQuery({
+    queryKey: partiesKeys.list(companyId, CUSTOMERS_TOTAL_PARAMS),
+    queryFn: () => listParties(CUSTOMERS_TOTAL_PARAMS),
+    enabled: canCustomers,
+  });
+  const productsQuery = useQuery({
+    queryKey: catalogKeys.items(companyId, REPORT_CATALOG_PARAMS),
+    queryFn: () => listCatalogItems(REPORT_CATALOG_PARAMS),
+    enabled: canProducts,
+  });
   const tasksQuery = useTasks({ enabled: canTasks });
-  const dealsQuery = useDeals({ enabled: canCrm });
+  const opportunitiesQuery = useQuery({
+    queryKey: [...crmKeys.opportunityLists(companyId), "reports"],
+    queryFn: listReportOpportunities,
+    enabled: canCrm,
+  });
   const financeQuery = useFinance({ enabled: canFinance });
-  const { data: contacts = [] } = contactsQuery;
-  const { data: productsData = [] } = productsQuery;
+  const customersTotal = customersQuery.data?.total ?? 0;
   const { data: tasksData = [] } = tasksQuery;
-  const { data: pipelineCols = [] } = dealsQuery;
   const { data: invoicesData = [] } = financeQuery;
-  const products = productsData as Product[];
+  const products: CatalogItem[] = useMemo(() => productsQuery.data?.items ?? [], [productsQuery.data]);
+  const productsTotal = productsQuery.data?.total ?? products.length;
+  const opportunities: ReportOpportunity[] = useMemo(() => opportunitiesQuery.data ?? [], [opportunitiesQuery.data]);
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
   const invMovementsQuery = useInventoryMovements(undefined, { enabled: canInventory });
   const { data: invMovementsData = [] } = invMovementsQuery;
   const invMovements = invMovementsData as InventoryMovement[];
-  const { data: invMetaData = {} } = useInventoryMeta({ enabled: canInventory });
-  const invMeta = invMetaData as Record<string, InventoryMeta>;
   const inboxThreads = useInboxStore((s) => s.threads);
   const threads = useMemo(() => (canInbox ? inboxThreads : []), [canInbox, inboxThreads]);
   const salesQuery = usePosSales({ enabled: canPos });
@@ -214,10 +252,10 @@ export function ReportsPage() {
   // as fontes que o perfil vê; estoque e conversas também contam para o vazio, com a mesma regra.
   // F1-FIX12: cada fonte entra com o MESMO `enabled` do hook; desligada não segura a tela.
   const reportQuery = combineQueries([
-    { query: contactsQuery, enabled: canCustomers },
+    { query: customersQuery, enabled: canCustomers },
     { query: productsQuery, enabled: canProducts },
     { query: tasksQuery, enabled: canTasks },
-    { query: dealsQuery, enabled: canCrm },
+    { query: opportunitiesQuery, enabled: canCrm },
     { query: financeQuery, enabled: canFinance },
     { query: salesQuery, enabled: canPos },
     { query: invMovementsQuery, enabled: canInventory },
@@ -233,14 +271,11 @@ export function ReportsPage() {
     const overdue = invoices.filter((i) =>
       i.status === "vencida" || (i.status === "aberta" && i.dueAt && new Date(i.dueAt).getTime() < now),
     );
-    const pipeline = pipelineCols.flatMap((c) => c.deals.map((d) => ({ ...d, columnTitle: c.title })));
-    const won = pipeline.filter((d) => /ganho|fechad|conclu/i.test(d.columnTitle));
-    const lost = pipeline.filter((d) => /perdid|cancel/i.test(d.columnTitle));
+    // F2-I2: estado explícito da oportunidade (C7), não o nome da coluna.
+    const pipeline = opportunities;
+    const won = pipeline.filter((d) => d.status === "ganha");
+    const lost = pipeline.filter((d) => d.status === "perdida");
     const conversion = pipeline.length > 0 ? (won.length / pipeline.length) * 100 : 0;
-    const lowStock = products.filter((p) => {
-      const min = invMeta[p.id]?.minStock ?? 0;
-      return p.active && p.stock <= min && p.stock <= 5;
-    });
     const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && t.dueAt && new Date(t.dueAt).getTime() < now);
     const pendingThreads = threads.filter((t) => t.status !== "Resolvida");
     const salesPeriod = sales.filter((s) => s.status === "concluida" && inPeriod(s.createdAt, days));
@@ -249,12 +284,11 @@ export function ReportsPage() {
       paidRevenue: paidNow.reduce((a, i) => a + i.amount, 0),
       openReceivable: open.reduce((a, i) => a + i.amount, 0),
       overdueValue: overdue.reduce((a, i) => a + i.amount, 0),
-      pipelineValue: pipeline.reduce((a, d) => a + d.value, 0),
+      pipelineValue: pipeline.reduce((a, d) => a + d.valueCents, 0) / 100,
       pipelineCount: pipeline.length,
       wonCount: won.length,
       lostCount: lost.length,
       conversion,
-      lowStockCount: lowStock.length,
       overdueTasksCount: overdueTasks.length,
       pendingThreadsCount: pendingThreads.length,
       salesRevenue,
@@ -263,10 +297,9 @@ export function ReportsPage() {
       pipeline,
       overdueTasks,
       pendingThreads,
-      lowStock,
       salesPeriod,
     };
-  }, [invoices, pipelineCols, products, invMeta, tasks, threads, sales, days]);
+  }, [invoices, opportunities, tasks, threads, sales, days]);
 
   // F1-FIX9: indicadores só das fontes que o perfil vê; um "0" de fonte proibida enganaria.
   const kpis: Metric[] = [
@@ -283,7 +316,7 @@ export function ReportsPage() {
           { label: "Conversão", value: `${consolidated.conversion.toFixed(1)}%` },
         ]
       : []),
-    ...(canProducts ? [{ label: "Estoque baixo", value: int(consolidated.lowStockCount) }] : []),
+    ...(canProducts ? [{ label: "Produtos e serviços", value: int(productsTotal) }] : []),
     ...(canTasks ? [{ label: "Tarefas atrasadas", value: int(consolidated.overdueTasksCount) }] : []),
     ...(canInbox ? [{ label: "Atend. pendentes", value: int(consolidated.pendingThreadsCount) }] : []),
   ];
@@ -383,13 +416,13 @@ export function ReportsPage() {
             csv="crm.csv"
             emptyHint="Nenhuma oportunidade cadastrada. Adicione em /crm."
             metrics={[
-              ...(canCustomers ? [{ label: "Contatos", value: int(contacts.length) }] : []),
+              ...(canCustomers ? [{ label: "Clientes", value: int(customersTotal) }] : []),
               { label: "Oportunidades", value: int(consolidated.pipelineCount) },
               { label: "Ganhas", value: int(consolidated.wonCount) },
               { label: "Valor total", value: fmt(consolidated.pipelineValue) },
             ]}
             rows={consolidated.pipeline.map((p) => ({
-              Empresa: p.company, Contato: p.contact, Valor: p.value, Etapa: p.columnTitle,
+              Oportunidade: p.title, Contato: p.contactName ?? "", Valor: p.valueCents / 100, Etapa: p.stageName,
             }))}
           />
         )}
@@ -413,17 +446,17 @@ export function ReportsPage() {
 
         {showProducts && (
           <ReportCard
-            title="Estoque & Produtos"
+            title="Produtos e serviços"
             csv="produtos.csv"
-            emptyHint="Sem produtos cadastrados."
+            emptyHint="Sem produtos ou serviços no catálogo."
             metrics={[
-              { label: "Produtos", value: int(products.length) },
+              { label: "Itens", value: int(productsTotal) },
               { label: "Ativos", value: int(products.filter((p) => p.active).length) },
-              { label: "Estoque baixo", value: int(consolidated.lowStockCount) },
-              { label: "Estoque total", value: int(products.reduce((a, b) => a + b.stock, 0)) },
+              { label: "Produtos", value: int(products.filter((p) => p.type === "produto").length) },
+              { label: "Serviços", value: int(products.filter((p) => p.type === "servico").length) },
             ]}
             rows={products.map((p) => ({
-              SKU: p.sku, Nome: p.name, Estoque: p.stock, Mínimo: invMeta[p.id]?.minStock ?? 0, Preço: p.price,
+              SKU: p.sku, Nome: p.name, Unidade: p.unit, Preço: p.salePriceCents / 100, Ativo: p.active ? "Sim" : "Não",
             }))}
           />
         )}

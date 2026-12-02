@@ -8,6 +8,7 @@ import { integrationConnections, integrationOAuthGrants } from '../integration-c
 import { listAllWorkspaceRecordItems, WorkspaceRecordsRepository } from '../workspace-records/index.js';
 import { and, eq, isNull } from 'drizzle-orm';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/index.js';
+import { postgresSchedulerCommercialSource } from '../automations/automation-commercial-source.js';
 import {
   handleCreateAutomationRule,
   handleDeleteAutomationRule,
@@ -41,7 +42,7 @@ export async function registerPublicAutomationRoutes(
   const schedulerEnabled = config.env.NODE_ENV !== 'test';
   app.decorate('automation', new AutomationService(records));
   const schedulerLeases = new SchedulerLeaseCoordinator(new PostgresSchedulerLeaseStore(app.database));
-  app.decorate('automationScheduler', new AutomationScheduler(records, app.automation, app.log, 15 * 60_000, schedulerLeases));
+  app.decorate('automationScheduler', new AutomationScheduler(records, app.automation, app.log, 15 * 60_000, schedulerLeases, postgresSchedulerCommercialSource(app.database)));
   app.decorate('automationCapabilities', async (scope: AutomationScope) => resolveCapabilities(app, scope, schedulerEnabled));
   if (schedulerEnabled) app.automationScheduler.start();
   app.addHook('onClose', async () => app.automationScheduler.stop());

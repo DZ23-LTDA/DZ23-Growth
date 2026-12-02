@@ -23,6 +23,8 @@ import {
 import { TenantAwareSofiaLlmProvider } from './tenant-sofia-llm.provider.js';
 import { auditSinkOf } from '../../../audit-trail/audit-writer.js';
 import { SOFIA_CONTEXT_ACCESS, SofiaEnterpriseActionsService } from './sofia-enterprise.actions.js';
+import { postgresCommercialContextReaders } from '../../../commercial-context/commercial-context.js';
+import type { CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
 import type { SofiaContextAccessPort } from './sofia-enterprise.actions.js';
 import { SofiaEnterpriseService } from './sofia-enterprise.service.js';
 
@@ -37,7 +39,8 @@ type ConfiguredLlmProvider = 'deepseek' | 'ollama' | 'disabled';
  * passa o acesso de atendimento cruzado com o perfil de quem pergunta; os canais (WhatsApp, API)
  * usam o acesso fixo de atendimento.
  */
-export type SofiaEnterpriseServiceOverrides = { contextAccess?: SofiaContextAccessPort };
+/** F2-I2: `commercial` troca os leitores do domínio novo (padrão: Postgres). */
+export type SofiaEnterpriseServiceOverrides = { contextAccess?: SofiaContextAccessPort; commercial?: CommercialContextReaders };
 
 export function createSofiaEnterpriseService(app: FastifyInstance, overrides: SofiaEnterpriseServiceOverrides = {}): SofiaEnterpriseService | undefined {
   if (!app.config.get('SOFIA_ENTERPRISE_ENABLED')) {
@@ -81,7 +84,7 @@ export function createSofiaEnterpriseService(app: FastifyInstance, overrides: So
       new SofiaStorageMediaStore(app.storage),
     ),
     // F1-FIX3 item 7: o contexto da Sofia só lê o que o acesso fixo de atendimento permite.
-    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, overrides.contextAccess ?? (async () => SOFIA_CONTEXT_ACCESS), () => auditSinkOf(app)) : undefined,
+    app.hasDecorator('workspaceRecords') ? new SofiaEnterpriseActionsService(app.workspaceRecords, app.log, overrides.contextAccess ?? (async () => SOFIA_CONTEXT_ACCESS), () => auditSinkOf(app), overrides.commercial ?? postgresCommercialContextReaders(app.database)) : undefined,
     {
       ...(app.hasDecorator('billing')
         ? {

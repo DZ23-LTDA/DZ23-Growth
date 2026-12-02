@@ -1,15 +1,17 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, notInArray } from 'drizzle-orm';
 
 import { agentToolOperations } from '../agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
 import { crmOpportunities, crmStageHistory } from '../crm/crm.schema.js';
 import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from '../documents/document.schema.js';
+import { salesContracts } from '../recurring-contracts/contracts.schema.js';
 import { salesDocumentEvents, salesDocuments } from '../sales/sales.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
 import { decideAccess } from '../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../access-control/require-access.js';
+import { F2_MOVED_WORKSPACE_RESOURCES, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -38,7 +40,8 @@ export type TimelineEvent = {
 };
 export type NextBestAction = {
   id: string;
-  kind: 'approval' | 'task' | 'collection' | 'follow_up' | 'signature' | 'inventory';
+  /** F2-I2: `contract` (contrato recorrente em rascunho) substitui `signature`; `inventory` volta com a F5. */
+  kind: 'approval' | 'task' | 'collection' | 'follow_up' | 'contract' | 'signature' | 'inventory';
   priority: 'critical' | 'high' | 'medium';
   title: string;
   explanation: string;
@@ -77,6 +80,10 @@ export type OperationalVisibility = {
    * de vendas e do funil). Dono desconhecido: "só os seus" não vê.
    */
   salesRecord(ownerId: string | undefined): boolean;
+  /** F2-I2: vê algum contrato recorrente (decide se a consulta de contratos roda). */
+  contracts: boolean;
+  /** F2-I2: contrato recorrente cujo dono é `ownerId` (recurso `contracts`, "só os seus"). */
+  contractRecord(ownerId: string | undefined): boolean;
   /** Nada visível: nem consulta o banco. */
   nothing: boolean;
 };
@@ -97,7 +104,7 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
       return false;
     }
   };
-  const ownedBy = (resource: 'documents' | 'sofia' | 'sales') => (ownerId: string | undefined): boolean =>
+  const ownedBy = (resource: 'documents' | 'sofia' | 'sales' | 'contracts') => (ownerId: string | undefined): boolean =>
     decideAccess(actorId, access, { resource, action: 'view', record: ownerId ? { ownerId } : {} }).allowed;
   const seesAll = (resource: 'inbox'): boolean => access?.isOwner === true || (can(resource) && Array.isArray(access?.grants)
     && access.grants.some((grant) => grant.resource === resource && grant.actions.includes('view') && grant.ownOnly !== true));
@@ -111,6 +118,8 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
     sofiaAction: ownedBy('sofia'),
     sales: can('sales'),
     salesRecord: ownedBy('sales'),
+    contracts: can('contracts'),
+    contractRecord: ownedBy('contracts'),
     nothing: !anyView,
   };
 }
@@ -132,10 +141,13 @@ export class OperationalIntelligenceService {
     const activityConditions = [
       eq(workspaceActivityEvents.tenantId, scope.tenantId),
       eq(workspaceActivityEvents.companyId, scope.companyId),
+      // F2-I2: clientes, produtos, negócios, contratos e o PDV antigo viraram domínio próprio; o
+      // histórico desses registros antigos não entra (nem o registro de origem é lido).
+      notInArray(workspaceActivityEvents.resource, [...F2_MOVED_WORKSPACE_RESOURCES]),
       ...(filter.resource ? [eq(workspaceActivityEvents.resource, filter.resource)] : []),
       ...(filter.recordId ? [eq(workspaceActivityEvents.recordId, filter.recordId)] : []),
     ];
-    const includeActivity = recordIdIsUuid;
+    const includeActivity = recordIdIsUuid && !(filter.resource && isMovedWorkspaceResource(filter.resource));
     const includeDocuments = visibility.documents && (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
     // F1-FIX17 item 3: o evento de conversa é identificado pelo id da conversa (nunca o telefone);
     // filtro que não é UUID (um telefone, por exemplo) não consulta conversas: não vira oráculo.
@@ -143,7 +155,7 @@ export class OperationalIntelligenceService {
     // F2-H6: domínio de vendas (C4) e funil (C7): mudança de estado do documento e de etapa da oportunidade.
     const includeSales = visibility.sales && (!filter.resource || filter.resource === 'sales') && recordIdIsUuid;
     const includeOpportunities = visibility.sales && (!filter.resource || filter.resource === 'opportunities') && recordIdIsUuid;
-    const [activity, operations, documentEvents, conversationEvents, salesEvents, opportunityEvents] = await Promise.all([
+    const [activityRows, operations, documentEvents, conversationEvents, salesEvents, opportunityEvents] = await Promise.all([
       includeActivity ? client.select().from(workspaceActivityEvents).where(and(...activityConditions)).orderBy(desc(workspaceActivityEvents.occurredAt)).limit(limit).execute() : [],
       client.select().from(agentToolOperations).where(and(
         eq(agentToolOperations.tenantId, scope.tenantId),
@@ -167,6 +179,8 @@ export class OperationalIntelligenceService {
         ...(filter.recordId ? [eq(crmStageHistory.opportunityId, filter.recordId)] : []),
       )).orderBy(desc(crmStageHistory.createdAt)).limit(limit).execute() : [],
     ]);
+    // F2-I2: defesa em profundidade (a consulta já exclui): nada dos recursos antigos passa daqui.
+    const activity = activityRows.filter((row) => !isMovedWorkspaceResource(String(row.resource ?? '')));
     // F1-FIX18 item 4: o evento de documento decide pelo dono do documento, não por quem agiu.
     // F2-H6: idem para o registro de workspace (dono e direção), a venda e a oportunidade: o retrato
     // do evento não guarda dono nem direção; quem decide é o registro de origem.
@@ -210,19 +224,39 @@ export class OperationalIntelligenceService {
     if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
-    const [records, operations] = await Promise.all([
+    const now = Date.now();
+    const staleBefore = new Date(now - STALE_OPPORTUNITY_MS);
+    const [records, operations, opportunities, contracts] = await Promise.all([
+      // F2-I2: dos registros de workspace só tarefas e financeiro entram nas próximas ações.
       client.select().from(workspaceRecords).where(and(
         eq(workspaceRecords.tenantId, scope.tenantId),
         eq(workspaceRecords.companyId, scope.companyId),
+        inArray(workspaceRecords.resource, [...RECOMMENDATION_RECORD_RESOURCES]),
       )).orderBy(desc(workspaceRecords.updatedAt)).limit(5_000).execute(),
       client.select().from(agentToolOperations).where(and(
         eq(agentToolOperations.tenantId, scope.tenantId),
         eq(agentToolOperations.companyId, scope.companyId),
       )).orderBy(desc(agentToolOperations.createdAt)).limit(1_000).execute(),
+      // F2-I2: funil (C7) — oportunidades abertas sem atualização há 3 dias, fora da demonstração.
+      visibility.sales ? client.select().from(crmOpportunities).where(and(
+        eq(crmOpportunities.tenantId, scope.tenantId),
+        eq(crmOpportunities.companyId, scope.companyId),
+        eq(crmOpportunities.status, 'aberta'),
+        eq(crmOpportunities.isDemo, false),
+        isNull(crmOpportunities.deletedAt),
+        lt(crmOpportunities.updatedAt, staleBefore),
+      )).orderBy(desc(crmOpportunities.updatedAt)).limit(5_000).execute() : [],
+      // F2-I2: contratos recorrentes (D1) em rascunho, aguardando ativação.
+      visibility.contracts ? client.select().from(salesContracts).where(and(
+        eq(salesContracts.tenantId, scope.tenantId),
+        eq(salesContracts.companyId, scope.companyId),
+        eq(salesContracts.status, 'rascunho'),
+        isNull(salesContracts.deletedAt),
+      )).orderBy(desc(salesContracts.updatedAt)).limit(5_000).execute() : [],
     ]);
     // F1-FIX14: só conta o que o perfil vê (registro a registro: dono, direção do financeiro…).
-    const activeRecords = records.filter((record) => !record.deletedAt && visibility.record(String(record.resource ?? ''), object(record.data)));
-    const now = Date.now();
+    const activeRecords = records.filter((record) => !record.deletedAt && RECOMMENDATION_RECORD_RESOURCES.includes(String(record.resource ?? '') as typeof RECOMMENDATION_RECORD_RESOURCES[number])
+      && visibility.record(String(record.resource ?? ''), object(record.data)));
     const recommendations: NextBestAction[] = [];
     const pendingApprovals = visibility.sofiaActions
       ? operations.filter((operation) => operation.status === 'pending_approval' && visibility.sofiaAction(String(operation.requestedBy ?? ''))).length
@@ -235,14 +269,14 @@ export class OperationalIntelligenceService {
     const overdueFinance = activeRecords.filter((record) => record.resource === 'finance' && ['overdue', 'vencido', 'atrasado'].includes(text(record.data, 'status'))).length;
     if (overdueFinance) recommendations.push(action('collection', 'high', `${overdueFinance} cobranças precisam de ação`, 'Inicie a régua de cobrança usando somente canais e consentimentos válidos.', overdueFinance, '/dashboard/financeiro', true));
 
-    const staleDeals = activeRecords.filter((record) => record.resource === 'deals' && isOpen(record.data) && now - asDate(record.updatedAt).getTime() > 3 * 86_400_000).length;
-    if (staleDeals) recommendations.push(action('follow_up', 'high', `${staleDeals} negócios estão sem avanço`, 'Faça o próximo contato com contexto antes que as oportunidades esfriem.', staleDeals, '/dashboard/vendas', false));
+    // F2-I2: o Postgres já filtra; o serviço confere de novo (estado, demonstração, apagado, prazo) e o dono.
+    const staleOpportunities = opportunities.filter((row) => row.status === 'aberta' && row.isDemo !== true && !row.deletedAt
+      && now - asDate(row.updatedAt).getTime() > STALE_OPPORTUNITY_MS && visibility.salesRecord(ownerOf(row))).length;
+    if (staleOpportunities) recommendations.push(action('follow_up', 'high', `${staleOpportunities} oportunidades estão sem avanço`, 'Faça o próximo contato com contexto antes que as oportunidades esfriem.', staleOpportunities, '/dashboard/funil', false));
 
-    const unsignedContracts = activeRecords.filter((record) => record.resource === 'contracts' && ['pending', 'sent', 'aguardando_assinatura'].includes(text(record.data, 'status'))).length;
-    if (unsignedContracts) recommendations.push(action('signature', 'medium', `${unsignedContracts} contratos aguardam assinatura`, 'Envie lembretes aos signatários pendentes e acompanhe a conclusão.', unsignedContracts, '/dashboard/contratos', true));
-
-    const lowStock = activeRecords.filter((record) => record.resource === 'products' && number(record.data, ['stock', 'quantity']) <= number(record.data, ['minStock', 'minimumStock']) && number(record.data, ['minStock', 'minimumStock']) > 0).length;
-    if (lowStock) recommendations.push(action('inventory', 'medium', `${lowStock} produtos atingiram o estoque mínimo`, 'Planeje reposição para evitar ruptura de venda.', lowStock, '/dashboard/estoque', false));
+    const draftContracts = contracts.filter((row) => row.status === 'rascunho' && !row.deletedAt && visibility.contractRecord(ownerOf(row))).length;
+    if (draftContracts) recommendations.push(action('contract', 'medium', `${draftContracts} contratos em rascunho aguardam ativação`, 'Revise itens, cobrança e reajuste e ative o contrato para gerar as cobranças.', draftContracts, '/dashboard/vendas?aba=contratos', true));
+    // Estoque mínimo: o catálogo (B2) não guarda saldo; a recomendação volta com o estoque da F5.
     return recommendations;
     });
   }
@@ -340,6 +374,14 @@ export class OperationalIntelligenceService {
 }
 
 type SalesSource = { ownerId: string; kind: string; number: string };
+
+/** F2-I2: registros de workspace que ainda alimentam as próximas ações. */
+const RECOMMENDATION_RECORD_RESOURCES = ['tasks', 'finance'] as const;
+const STALE_OPPORTUNITY_MS = 3 * 86_400_000;
+
+function ownerOf(row: Record<string, unknown>): string | undefined {
+  return typeof row.ownerId === 'string' && row.ownerId !== '' ? row.ownerId : undefined;
+}
 type OpportunitySource = { ownerId: string; title: string };
 
 /** Mesma regra de `accessResourceFor`: "pagar"/"out" é a pagar; qualquer outra direção é a receber. */
@@ -449,6 +491,5 @@ function firstText(value: Record<string, unknown>, keys: string[]): string | und
 function text(value: unknown, key: string): string { return String(object(value)[key] ?? '').trim().toLowerCase(); }
 function isOpen(value: unknown): boolean { return !['done', 'completed', 'closed', 'cancelled', 'concluido', 'concluída', 'ganho', 'perdido'].includes(text(value, 'status')); }
 function isPast(value: unknown, keys: string[], now: number): boolean { const raw = firstText(object(value), keys); return raw ? Number.isFinite(Date.parse(raw)) && Date.parse(raw) < now : false; }
-function number(value: unknown, keys: string[]): number { for (const key of keys) { const candidate = Number(object(value)[key]); if (Number.isFinite(candidate)) return candidate; } return 0; }
 function asDate(value: unknown): Date { const parsed = value instanceof Date ? value : new Date(String(value ?? 0)); return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed; }
 function isUuid(value: string): boolean { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value); }

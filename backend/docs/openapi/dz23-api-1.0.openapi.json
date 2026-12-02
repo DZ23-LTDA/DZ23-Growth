@@ -11174,8 +11174,9 @@
                               "resource": {
                                 "type": "string",
                                 "enum": [
-                                  "contacts",
-                                  "deals",
+                                  "customers",
+                                  "opportunities",
+                                  "sales",
                                   "finance",
                                   "tasks",
                                   "automations",
@@ -11270,8 +11271,9 @@
                               "source": {
                                 "type": "string",
                                 "enum": [
-                                  "contacts",
-                                  "deals",
+                                  "customers",
+                                  "opportunities",
+                                  "sales",
                                   "finance",
                                   "tasks",
                                   "automations",
@@ -11463,8 +11465,9 @@
                               "source": {
                                 "type": "string",
                                 "enum": [
-                                  "contacts",
-                                  "deals",
+                                  "customers",
+                                  "opportunities",
+                                  "sales",
                                   "finance",
                                   "tasks",
                                   "automations",
@@ -11713,8 +11716,9 @@
                                   "resource": {
                                     "type": "string",
                                     "enum": [
-                                      "contacts",
-                                      "deals",
+                                      "customers",
+                                      "opportunities",
+                                      "sales",
                                       "finance",
                                       "tasks",
                                       "automations",
@@ -12043,8 +12047,9 @@
                               "items": {
                                 "type": "string",
                                 "enum": [
-                                  "contacts",
-                                  "deals",
+                                  "customers",
+                                  "opportunities",
+                                  "sales",
                                   "finance",
                                   "tasks",
                                   "automations",

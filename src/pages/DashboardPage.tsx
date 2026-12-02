@@ -701,7 +701,7 @@ function formatDateTime(value: string): string {
 }
 
 function resourceLabel(resource: DashboardResource): string {
-  return ({ contacts: "Contatos", deals: "Vendas", finance: "Financeiro", tasks: "Tarefas", automations: "Automações", whatsapp: "Atendimento", modules: "Módulos" })[resource];
+  return ({ customers: "Clientes", opportunities: "Funil", sales: "Vendas", finance: "Financeiro", tasks: "Tarefas", automations: "Automações", whatsapp: "Atendimento", modules: "Módulos" })[resource];
 }
 
 function serviceReasonLabel(reason: "sla_breached" | "awaiting_team" | "unassigned"): string {

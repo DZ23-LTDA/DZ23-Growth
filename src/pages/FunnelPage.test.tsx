@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -105,6 +105,8 @@ describe("FunnelPage (F2-G10)", () => {
     await waitFor(() => expect(within(cartao).getByText("Ana Souza")).toBeInTheDocument());
     expect(mocks.opportunities).toHaveBeenCalledWith({ pipelineId: "p1" });
     await expectNoAxeViolations(container);
+    // Deixa as leituras de nomes (clientes e vendedores) terminarem antes de desmontar: sem aviso de act.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   });
 
   it("mover pelo teclado chama /move com a etapa e a posição", async () => {
