@@ -913,7 +913,7 @@ function channelReasonMessage(reasonCode?: string): string {
     return "Conclua a verificacao do numero no WhatsApp Manager antes de seleciona-lo.";
   }
   if (reasonCode === "META_WHATSAPP_STATUS_UNAVAILABLE") {
-    return "Nao foi possivel confirmar o estado do numero na Meta. Atualize e tente novamente.";
+    return "Não foi possível confirmar o estado do numero na Meta. Atualize e tente novamente.";
   }
   if (reasonCode === "META_WHATSAPP_NOT_CONNECTED") {
     return "Conclua ou atualize as credenciais do WhatsApp oficial antes de selecioná-lo.";

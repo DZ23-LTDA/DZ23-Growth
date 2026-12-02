@@ -81,7 +81,7 @@ export function SessionsSection() {
         if (!cancelled) setApiSessions(items.map(mapDeviceSession));
       })
       .catch(() => {
-        if (!cancelled) toast.error("Nao foi possivel carregar as sessoes.");
+        if (!cancelled) toast.error("Não foi possível carregar as sessoes.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -110,7 +110,7 @@ export function SessionsSection() {
       }
       toast.success("Sessao encerrada");
     } catch {
-      toast.error("Nao foi possivel encerrar a sessao.");
+      toast.error("Não foi possível encerrar a sessao.");
     } finally {
       setRevokingId(null);
     }
@@ -129,7 +129,7 @@ export function SessionsSection() {
       }
       setConfirmAll(false);
     } catch {
-      toast.error("Nao foi possivel encerrar as outras sessoes.");
+      toast.error("Não foi possível encerrar as outras sessoes.");
     } finally {
       setRevokingId(null);
     }

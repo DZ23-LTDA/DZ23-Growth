@@ -178,7 +178,7 @@ export function SofiaAiPage() {
           toast.success("Tarefa criada");
           ignore(s.id);
         },
-        onError: () => toast.error("Nao foi possivel criar a tarefa"),
+        onError: () => toast.error("Não foi possível criar a tarefa"),
       },
     );
   };

@@ -117,6 +117,8 @@ export function CalendarPage() {
   const appointmentsQuery = useCalendarHooks.useList();
   const { can } = useAccess();
   const canCreate = can("calendar", "create");
+  const canEdit = can("calendar", "edit");
+  const canDelete = can("calendar", "delete");
   const createTask = useCreateTask();
   const { data: contactsData } = useContacts();
   const { data: productsData } = useProducts();
@@ -509,10 +511,12 @@ export function CalendarPage() {
                             ))}
                           </SelectContent>
                         </Select>
-                        <Button size="sm" variant="ghost" onClick={() => { setEditing(a); setIsNew(false); }}>Editar</Button>
-                        <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => { remove(a.id); toast.success("Removido"); }}>
-                          Excluir
-                        </Button>
+                        {canEdit ? <Button size="sm" variant="ghost" onClick={() => { setEditing(a); setIsNew(false); }}>Editar</Button> : null}
+                        {canDelete ? (
+                          <Button size="sm" variant="ghost" className="text-rose-600" onClick={() => { remove(a.id); toast.success("Removido"); }}>
+                            Excluir
+                          </Button>
+                        ) : null}
                       </div>
                     </CardContent>
                   </Card>

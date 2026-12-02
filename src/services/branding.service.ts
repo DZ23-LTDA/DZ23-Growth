@@ -17,7 +17,7 @@ export const BrandingApiClient = {
 };
 
 function readFile(file: File): Promise<ArrayBuffer> {
-  return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error('Nao foi possivel ler o logo.')); reader.onload = () => reader.result instanceof ArrayBuffer ? resolve(reader.result) : reject(new Error('Nao foi possivel ler o logo.')); reader.readAsArrayBuffer(file); });
+  return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error('Não foi possível ler o logo.')); reader.onload = () => reader.result instanceof ArrayBuffer ? resolve(reader.result) : reject(new Error('Não foi possível ler o logo.')); reader.readAsArrayBuffer(file); });
 }
 
 function arrayBufferToBase64(bytes: ArrayBuffer): string { const view = new Uint8Array(bytes); let binary = ''; const chunk = 32_768; for (let offset = 0; offset < view.length; offset += chunk) binary += String.fromCharCode(...view.subarray(offset, offset + chunk)); return btoa(binary); }

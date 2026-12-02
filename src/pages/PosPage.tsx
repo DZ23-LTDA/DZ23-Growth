@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { cartTotals, formatBRL } from "@/lib/money";
+import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import {
@@ -40,7 +42,6 @@ import { FiscalIssueDialog } from "@/components/pos/FiscalIssueDialog";
 import { useFiscalDocuments, useFiscalReadiness } from "@/services/hooks/useFiscal";
 import { PosAdvancedTab } from "@/components/pos/PosAdvancedTab";
 import { usePosAdvancedActions } from "@/services/hooks/usePosAdvanced";
-import { PermissionConfirmDialog } from "@/components/pos/PermissionConfirmDialog";
 import { reservationsService } from "@/services/reservations.service";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { PageHeader } from "@/components/ds/PageHeader";
@@ -49,15 +50,17 @@ import { useTenant } from "@/hooks/useTenant";
 import { runtime } from "@/config/runtime";
 import { ModuleOffGate } from "@/features/modules/ModuleOffGate";
 import type { Product } from "@/types/sofia";
+import { diasDepoisLocal } from "@/lib/date-br";
+import { useAccess } from "@/features/access/useAccess";
 
 const METHODS = Object.keys(METHOD_LABEL) as PaymentMethod[];
-const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
+const fmt = (n: number) => formatBRL(n);
 
 export function PosSalesMobileList({ sales, customerName, onView, onCancel }: {
   sales: Sale[];
   customerName: (sale: Sale) => string;
   onView: (sale: Sale) => void;
-  onCancel: (sale: Sale) => void;
+  onCancel?: (sale: Sale) => void;
 }) {
   return (
     <div className="space-y-3 md:hidden" data-testid="pos-sales-mobile-list">
@@ -74,7 +77,7 @@ export function PosSalesMobileList({ sales, customerName, onView, onCancel }: {
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             <Button size="sm" variant="outline" onClick={() => onView(sale)}><Eye className="mr-1 h-4 w-4" />Ver comprovante</Button>
-            <Button size="sm" variant="outline" disabled={sale.status !== "concluida"} onClick={() => onCancel(sale)}><Ban className="mr-1 h-4 w-4 text-destructive" />Cancelar venda</Button>
+            {onCancel ? <Button size="sm" variant="outline" disabled={sale.status !== "concluida"} onClick={() => onCancel(sale)}><Ban className="mr-1 h-4 w-4 text-destructive" />Cancelar venda</Button> : null}
           </div>
         </article>
       ))}
@@ -128,6 +131,10 @@ function PosScreen() {
   const closeM = useCloseRegister();
   const reopenM = useReopenRegister();
   const movementM = useCashMovement();
+  // F2-FIX5: cancelar venda pede pos.edit e sangria/suprimento pos.create (mesma regra do servidor).
+  const { can } = useAccess();
+  const canCancelSale = can("pos", "edit");
+  const canMoveCash = can("pos", "create");
   const finalizeM = useFinalizeSale();
   const cancelM = useCancelSale();
   const offlineM = useSetOfflineMode();
@@ -158,17 +165,13 @@ function PosScreen() {
   const fiscalDocumentsQuery = useFiscalDocuments();
   const fiscalDocs = fiscalDocumentsQuery.data ?? [];
   const advanced = usePosAdvancedActions();
-  const [permission, setPermission] = useState<null | {
-    title: string; description?: string; role?: "supervisor" | "gerente"; action: AuditActionLite; onOk: (op: string) => void;
-  }>(null);
-  type AuditActionLite =
-    | "cancelamento" | "desconto_manual" | "fechamento_divergente"
-    | "venda_sem_estoque" | "abertura_gaveta" | "reimpressao";
 
-  const subtotal = cart.reduce((acc, i) => acc + i.unitPrice * i.quantity - (i.discount ?? 0), 0);
-  const total = Math.max(0, subtotal - discount);
-  const paid = payments.reduce((a, p) => a + p.amount, 0);
-  const change = Math.max(0, paid - total);
+  // F2-FIX5: soma em centavos inteiros (3 × R$ 1,10 = R$ 3,30 exatos).
+  const totals = cartTotals({ items: cart, discount, payments });
+  const { subtotal, total, paid, change } = totals;
+  // F2-FIX5: uma chave por carrinho/pagamento e uma por movimento de caixa, reusadas nas novas tentativas.
+  const saleKeys = useRef(createIdempotencyKeeper("sale")).current;
+  const movementKeys = useRef(createIdempotencyKeeper("cash")).current;
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -224,7 +227,8 @@ function PosScreen() {
   };
 
   const finalize = () => {
-    if (paid < total) { toast.error("Pagamento insuficiente"); return; }
+    if (!totals.sufficient) { toast.error("Pagamento insuficiente"); return; }
+    if (finalizeM.isPending) return;
     if (!register || register.closedAt) { toast.error("Caixa não aberto"); return; }
     finalizeM.mutate(
       {
@@ -236,9 +240,11 @@ function PosScreen() {
         payments,
         vendor: vendor || undefined,
         observations: observations || undefined,
+        idempotencyKey: saleKeys.keyFor(JSON.stringify({ cart, discount, payments, clientId })),
       },
       {
         onSuccess: (sale) => {
+          saleKeys.reset();
           if (!sale) { toast.error("Não foi possível registrar a venda"); return; }
           toast.success("Venda finalizada");
           advanced.log({ operator: register.operator, action: "venda_finalizada", reference: sale.id, amount: sale.total });
@@ -254,6 +260,7 @@ function PosScreen() {
   };
 
   const submitClose = () => {
+    if (closeM.isPending) return;
     closeM.mutate(
       { informedAmount: closeForm.informed, notes: closeForm.notes || undefined },
       {
@@ -278,15 +285,18 @@ function PosScreen() {
   const submitMovement = () => {
     if (!moveOpen) return;
     if (moveForm.amount <= 0) { toast.error("Valor inválido"); return; }
+    if (movementM.isPending) return;
     movementM.mutate(
       {
         type: moveOpen,
         amount: moveForm.amount,
         reason: moveForm.reason || undefined,
         operator: register?.operator ?? "—",
+        idempotencyKey: movementKeys.keyFor(`${moveOpen}:${moveForm.amount}:${moveForm.reason}`),
       },
       {
         onSuccess: () => {
+          movementKeys.reset();
           advanced.log({
             operator: register?.operator ?? "—",
             action: moveOpen!,
@@ -423,10 +433,10 @@ function PosScreen() {
             <Switch aria-label="Operação offline" checked={offlineMode} disabled={offlineM.isPending || syncM.isPending} onCheckedChange={changeOfflineMode} />
           </label>
           {pendingSync > 0 && <Button size="sm" variant="outline" disabled={offlineMode || syncM.isPending} onClick={() => syncM.mutate(undefined, { onSuccess: ({ synced }) => toast.success(`${synced} venda(s) sincronizada(s).`), onError: (error) => toast.error(error instanceof Error ? error.message : "Falha ao sincronizar vendas.") })}>Sincronizar {pendingSync}</Button>}
-          <Button size="sm" variant="outline" disabled={offlineMode} title={offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("suprimento"); setMoveForm({ amount: 0, reason: "" }); }}>
+          <Button size="sm" variant="outline" disabled={offlineMode || !canMoveCash} title={!canMoveCash ? "Seu perfil não registra movimentações de caixa." : offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("suprimento"); setMoveForm({ amount: 0, reason: "" }); }}>
             <ArrowDownLeft className="mr-1 h-3.5 w-3.5" /> Suprimento
           </Button>
-          <Button size="sm" variant="outline" disabled={offlineMode} title={offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("sangria"); setMoveForm({ amount: 0, reason: "" }); }}>
+          <Button size="sm" variant="outline" disabled={offlineMode || !canMoveCash} title={!canMoveCash ? "Seu perfil não registra movimentações de caixa." : offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("sangria"); setMoveForm({ amount: 0, reason: "" }); }}>
             <ArrowUpRight className="mr-1 h-3.5 w-3.5" /> Sangria
           </Button>
           <Button variant="outline" disabled={offlineMode} title={offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
@@ -512,7 +522,7 @@ function PosScreen() {
                               <Plus className="h-3 w-3" />
                             </Button>
                             <Button size="icon" variant="ghost" className="h-6 w-6 text-rose-600"
-                              aria-label="Excluir" onClick={() => setCart((c) => c.filter((x) => x.productId !== i.productId))}>
+                              aria-label="Remover item do carrinho" onClick={() => setCart((c) => c.filter((x) => x.productId !== i.productId))}>
                               <Trash2 className="h-3 w-3" />
                             </Button>
                           </div>
@@ -554,7 +564,7 @@ function PosScreen() {
                   <div>
                     <Label htmlFor="pospage-campo-6">Desconto geral</Label>
                     <Input id="pospage-campo-6" type="number" min={0} value={discount}
-                      onChange={(e) => setDiscount(Number(e.target.value))} />
+                      onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))} />
                   </div>
                 </div>
                 <div>
@@ -592,7 +602,7 @@ function PosScreen() {
                     onClick={async () => {
                     const client = contacts.find((c) => c.id === clientId);
                     const q = await advanced.addQuote({
-                      validUntil: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+                      validUntil: diasDepoisLocal(7),
                       clientId: clientId === "none" ? undefined : clientId,
                       clientName: client?.name,
                       vendor: vendor || undefined,
@@ -656,8 +666,8 @@ function PosScreen() {
                           <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Visualizar" onClick={() => setReceipt(s)}>
                             <Eye className="h-3.5 w-3.5" />
                           </Button>
-                          {s.status === "concluida" && (
-                            <Button size="icon" variant="ghost" className="h-7 w-7 text-rose-600" onClick={() => setCancelTarget(s)}>
+                          {s.status === "concluida" && canCancelSale && (
+                            <Button size="icon" variant="ghost" className="h-7 w-7 text-rose-600" aria-label="Cancelar venda" onClick={() => setCancelTarget(s)}>
                               <Ban className="h-3.5 w-3.5" />
                             </Button>
                           )}
@@ -665,7 +675,7 @@ function PosScreen() {
                       </TableRow>
                     ))}
                   </TableBody>
-                </Table></div><PosSalesMobileList sales={salesOfCurrent} customerName={customerOf} onView={setReceipt} onCancel={setCancelTarget} /></>
+                </Table></div><PosSalesMobileList sales={salesOfCurrent} customerName={customerOf} onView={setReceipt} onCancel={canCancelSale ? setCancelTarget : undefined} /></>
               )}
             </CardContent>
           </Card>
@@ -817,20 +827,6 @@ function PosScreen() {
       </Tabs>
       </ScreenBody>
 
-      <PermissionConfirmDialog
-        open={!!permission}
-        onOpenChange={(o) => { if (!o) setPermission(null); }}
-        title={permission?.title ?? ""}
-        description={permission?.description}
-        requireRole={permission?.role ?? "supervisor"}
-        onConfirm={(op) => {
-          if (!permission) return;
-          advanced.log({ operator: op, action: permission.action, details: permission.title });
-          permission.onOk(op);
-          setPermission(null);
-        }}
-      />
-
       {/* ===== Dialogs ===== */}
 
       {/* Pagamento */}
@@ -866,7 +862,7 @@ function PosScreen() {
                     onChange={(e) => setPayments((arr) => arr.map((x, i) => i === idx ? { ...x, installments: Number(e.target.value) } : x))} />
                 ) : <div className="col-span-2" />}
                 <Button variant="ghost" size="icon" className="col-span-1"
-                  aria-label="Excluir" onClick={() => setPayments((arr) => arr.filter((_, i) => i !== idx))}>
+                  aria-label="Remover forma de pagamento" onClick={() => setPayments((arr) => arr.filter((_, i) => i !== idx))}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
               </div>
@@ -927,7 +923,7 @@ function PosScreen() {
 
           <DialogFooter>
             <Button variant="ghost" onClick={() => setCloseOpen(false)}>Cancelar</Button>
-            <Button onClick={submitClose}>Fechar caixa</Button>
+            <Button onClick={submitClose} disabled={closeM.isPending}>Fechar caixa</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -949,7 +945,7 @@ function PosScreen() {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setMoveOpen(null)}>Cancelar</Button>
-            <Button onClick={submitMovement}>Registrar</Button>
+            <Button onClick={submitMovement} disabled={movementM.isPending}>Registrar</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -68,3 +68,12 @@ export function validateCnpjFormat(input: string): ValidationResult {
   }
   return { valid: true, message: "CNPJ válido (formato). Use a consulta CNPJ para dados cadastrais." };
 }
+
+/** F2-FIX5: documento opcional do cadastro. Vazio passa; 11 dígitos = CPF; o resto segue a regra do CNPJ. */
+export function validateCpfOrCnpj(input: string): ValidationResult {
+  const raw = (input ?? "").replace(/[^0-9A-Za-z]/g, "");
+  if (!raw) return { valid: true, message: "" };
+  if (/^\d{11}$/.test(raw)) return validateCpfFormat(raw);
+  if (raw.length === 14) return validateCnpjFormat(raw);
+  return { valid: false, message: "Documento inválido: CPF tem 11 dígitos e CNPJ tem 14 caracteres." };
+}

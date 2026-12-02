@@ -36,6 +36,9 @@ export function ContactsPage() {
   // F1-FIX9: Editar e Excluir só para quem o perfil permite (o servidor nega do mesmo jeito).
   const canEdit = can("customers", "edit");
   const canDelete = can("customers", "delete");
+  // F2-FIX5 (LGPD): a planilha sai com CPF, telefone e e-mail completos; só para quem edita clientes
+  // (o mesmo critério que mostra o documento sem máscara).
+  const canExport = canEdit;
   const deleteContact = useDeleteContact();
   const createContact = useCreateContact();
   const importRef = useRef<HTMLInputElement>(null);
@@ -104,7 +107,7 @@ export function ContactsPage() {
             } catch { toast.error("CSV inválido", { description: "Use até 5.000 linhas e 5 MB, com cabeçalho nome." }); }
           }} />
           <Button variant="outline" onClick={() => importRef.current?.click()} disabled={createContact.isPending}><Upload className="mr-2 h-4 w-4" /> Importar CSV</Button></> : null}
-          <Button variant="outline" disabled={!clients.length} onClick={() => downloadCsv("clientes.csv", clients.map(({ id: _id, createdAt: _createdAt, ...client }) => client))}><Download className="mr-2 h-4 w-4" /> Exportar CSV</Button>
+          {canExport ? <Button variant="outline" disabled={!clients.length} onClick={() => downloadCsv("clientes.csv", clients.map(({ id: _id, createdAt: _createdAt, ...client }) => client))}><Download className="mr-2 h-4 w-4" /> Exportar CSV</Button> : null}
           {canCreate ? <Button onClick={() => { setEditing(null); setFormOpen(true); }} className="gap-2"><UserPlus className="h-4 w-4" /> Novo cliente</Button> : null}
         </>}
       />

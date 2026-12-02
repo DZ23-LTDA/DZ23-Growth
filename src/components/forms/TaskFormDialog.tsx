@@ -78,7 +78,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
             draft.clearOnSave();
             onOpenChange(false);
           },
-          onError: () => toast.error("Nao foi possivel atualizar a tarefa"),
+          onError: () => toast.error("Não foi possível atualizar a tarefa"),
         },
       );
       return;
@@ -89,7 +89,7 @@ export function TaskFormDialog({ open, onOpenChange, task, defaultClientId, defa
         draft.clearOnSave();
         onOpenChange(false);
       },
-      onError: () => toast.error("Nao foi possivel criar a tarefa"),
+      onError: () => toast.error("Não foi possível criar a tarefa"),
     });
   }
 

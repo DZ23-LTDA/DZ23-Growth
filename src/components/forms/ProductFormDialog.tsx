@@ -190,8 +190,8 @@ export function ProductFormDialog({ open, onOpenChange, product, products = [], 
             <p className="text-xs text-muted-foreground">Cole o endereço HTTPS público. A imagem aparecerá no catálogo depois que o cadastro for validado e salvo.</p>
           </Field>
           <div className="flex items-center gap-3 sm:col-span-2">
-            <Switch checked={form.active} onCheckedChange={(v) => setForm({ ...form, active: v })} />
-            <Label className="text-sm">{form.active ? "Ativo" : "Inativo"}</Label>
+            <Switch id="product-active" aria-label="Produto ativo no catálogo" checked={form.active} onCheckedChange={(v) => setForm({ ...form, active: v })} />
+            <Label htmlFor="product-active" className="text-sm">{form.active ? "Ativo" : "Inativo"}</Label>
           </div>
           <DialogFooter className="sm:col-span-2">
             <Button type="button" variant="outline" onClick={close}>Cancelar</Button>

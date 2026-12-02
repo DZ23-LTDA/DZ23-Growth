@@ -18,6 +18,7 @@ import { useContractsHooks } from "@/services/hooks";
 import { useEntityCrud } from "@/services/hooks/useEntityCrud";
 import type { Contract } from "@/types/entities";
 import { TemplatePreviewDrawer } from "@/components/contracts/TemplatePreviewDrawer";
+import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
 
 type Filter = "all" | "favorites" | "recents" | ContractCategoryId;
 
@@ -147,8 +148,8 @@ export function ContractTemplatesPage() {
             title,
             clientName: "A definir",
             value: 0,
-            startDate: new Date().toISOString().slice(0, 10),
-            endDate: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365).toISOString().slice(0, 10),
+            startDate: hojeLocal(),
+            endDate: diasDepoisLocal(365),
             status: "Rascunho",
             sections,
           } as unknown as Partial<Contract>);

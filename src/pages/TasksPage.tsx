@@ -32,6 +32,8 @@ export function TasksPage() {
   const { data: tasks = [], isLoading } = tasksQuery as unknown as { data: Task[]; isLoading: boolean };
   const { can } = useAccess();
   const canCreate = can("tasks", "create");
+  const canEdit = can("tasks", "edit");
+  const canDelete = can("tasks", "delete");
   const updateTask = useUpdateTask();
   const deleteTask = useDeleteTask();
   const taskBulk = useTaskBulkActions();
@@ -160,9 +162,11 @@ export function TasksPage() {
               <Button size="sm" variant="outline" disabled={bulkBusy} onClick={() => void completeSelected()}>
                 <CheckCircle2 className="mr-1 h-4 w-4" /> Marcar como concluídas
               </Button>
-              <Button size="sm" variant="destructive" disabled={bulkBusy} onClick={() => setConfirmDelete("bulk")}>
-                <Trash2 className="mr-1 h-4 w-4" /> Excluir selecionadas
-              </Button>
+              {canDelete ? (
+                <Button size="sm" variant="destructive" disabled={bulkBusy} onClick={() => setConfirmDelete("bulk")}>
+                  <Trash2 className="mr-1 h-4 w-4" /> Excluir selecionadas
+                </Button>
+              ) : null}
             </> : null}
           </div>
         ) : null}
@@ -228,12 +232,16 @@ export function TasksPage() {
                   <div className="flex flex-wrap items-center gap-2 pl-9 sm:pl-0">
                     <Badge variant="outline">{meta.priorityLabel}</Badge>
                     <Badge variant="secondary">{meta.statusLabel}</Badge>
-                    <Button size="icon" variant="ghost" aria-label="Editar" onClick={() => { setEditing(t); setFormOpen(true); }}>
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button size="icon" variant="ghost" aria-label="Excluir" onClick={() => setConfirmDelete(t)}>
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                    </Button>
+                    {canEdit ? (
+                      <Button size="icon" variant="ghost" aria-label="Editar tarefa" onClick={() => { setEditing(t); setFormOpen(true); }}>
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    ) : null}
+                    {canDelete ? (
+                      <Button size="icon" variant="ghost" aria-label="Excluir tarefa" onClick={() => setConfirmDelete(t)}>
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               );

@@ -1,5 +1,8 @@
 import { ImportError } from '../../imports/import.types.js';
 
+/** Campos de texto aceitos no envio da planilha (o resto é recusado antes de virar propriedade). */
+const UPLOAD_FIELD_NAMES: ReadonlySet<string> = new Set(['target', 'source']);
+
 /**
  * F2-E1: leitor mínimo de multipart/form-data (RFC 7578) para o envio da planilha, sem dependência
  * nova. O corpo já chega inteiro e com teto (bodyLimit da rota); aqui há tetos de partes, de
@@ -65,6 +68,8 @@ export function parseMultipart(body: unknown, contentType: string | undefined): 
         file = { fieldName: name, fileName, content: Buffer.from(content) };
       } else {
         if (content.length > MAX_FIELD_BYTES) throw new ImportError('IMPORT_MULTIPART_REQUIRED');
+        // CodeQL js/remote-property-injection: só os campos conhecidos do envio viram propriedade.
+        if (!UPLOAD_FIELD_NAMES.has(name)) throw new ImportError('IMPORT_MULTIPART_REQUIRED', 'Campo de formulário não reconhecido.');
         fields[name] = content.toString('utf8').trim();
       }
     }

@@ -1124,7 +1124,7 @@ function EquipeSection() {
                       toast.success("Convite registrado para " + form.email);
                     }
                   } catch {
-                    return toast.error("Nao foi possivel registrar este convite.");
+                    return toast.error("Não foi possível registrar este convite.");
                   }
                 } else {
                   invite(form);

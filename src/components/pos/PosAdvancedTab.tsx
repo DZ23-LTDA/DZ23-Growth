@@ -29,6 +29,8 @@ import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry } from "@/types/posAdvanced";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
+import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
+import { downloadCsv as downloadCsvFile } from "@/lib/csv";
 
 const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
 const dt = (s: string) => new Date(s).toLocaleString();
@@ -521,8 +523,7 @@ function ReturnsPanel({ sales }: { sales: Sale[] }) {
 }
 
 function todayStr() {
-  const d = new Date(); d.setHours(0, 0, 0, 0);
-  return d.toISOString().slice(0, 10);
+  return hojeLocal();
 }
 function inRange(iso: string, from: string, to: string) {
   const t = new Date(iso).getTime();
@@ -531,19 +532,19 @@ function inRange(iso: string, from: string, to: string) {
   return t >= f && t <= e;
 }
 
+/** F2-FIX5: CSV do PDV pelo mesmo util do sistema (; BOM e proteção contra fórmula). */
 function downloadCsv(name: string, rows: (string | number)[][]) {
-  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
+  const [header = [], ...body] = rows;
+  const keys = header.map(String);
+  const records = body.map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index] ?? ""])));
+  if (records.length === 0) records.push(Object.fromEntries(keys.map((key) => [key, ""])));
+  downloadCsvFile(name, records);
 }
 
 function ReportsPanel({ sales }: { sales: Sale[] }) {
   const commissions = useCommissions();
   const today = todayStr();
-  const past = new Date(); past.setDate(past.getDate() - 30);
-  const [from, setFrom] = useState(past.toISOString().slice(0, 10));
+  const [from, setFrom] = useState(diasDepoisLocal(-30));
   const [to, setTo] = useState(today);
   const [vendorF, setVendorF] = useState("");
 
@@ -670,8 +671,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
   const reservationsById = useReservationsStore((s) => s.reservations);
   const reservations = useMemo(() => Object.values(reservationsById), [reservationsById]);
   const today = todayStr();
-  const past = new Date(); past.setDate(past.getDate() - 7);
-  const [from, setFrom] = useState(past.toISOString().slice(0, 10));
+  const [from, setFrom] = useState(diasDepoisLocal(-7));
   const [to, setTo] = useState(today);
   const [operator, setOperator] = useState("");
   const [saleId, setSaleId] = useState("");

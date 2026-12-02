@@ -114,7 +114,7 @@ export function InvoiceDetailsDrawer({ invoice, onClose }: Props) {
           setTaskTitle("");
           toast.success("Tarefa criada e vinculada");
         },
-        onError: () => toast.error("Nao foi possivel criar a tarefa"),
+        onError: () => toast.error("Não foi possível criar a tarefa"),
       },
     );
   };

@@ -4,6 +4,7 @@
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
+import { makeIdempotencyKey } from "@/lib/idempotency";
 import { usePosStore } from "@/stores/posStore";
 import type {
   CashMovement,
@@ -30,13 +31,6 @@ function unwrap<T>(payload: T | ApiEnvelope<T>): T {
   return payload as T;
 }
 
-function makeIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return crypto.randomUUID();
-  }
-
-  return `pos_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
-}
 
 function isOffline(): boolean {
   return usePosStore.getState().offlineMode;
@@ -148,9 +142,14 @@ export const posService = {
     amount: number;
     reason?: string;
     operator: string;
-  }) {
+  }, options: { idempotencyKey?: string } = {}) {
     if (isOffline()) return offlineUnavailable("Registrar sangria ou suprimento");
-    return unwrap<CashMovement>(await api.post("/api/pos/cash-movements", input));
+    // F2-FIX5: chave estável por diálogo aberto. `retry: false` porque o servidor ainda não
+    // deduplica movimentos por essa chave; um reenvio automático do cliente HTTP lançaria em dobro.
+    return unwrap<CashMovement>(await api.post("/api/pos/cash-movements", input, {
+      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("cash"),
+      retry: false,
+    }));
   },
   async finalizeSale(payload: {
     items: SaleItem[];
@@ -161,14 +160,16 @@ export const posService = {
     clientId?: string;
     vendor?: string;
     observations?: string;
-  }) {
+  }, options: { idempotencyKey?: string } = {}) {
     if (isOffline()) {
       const sale = usePosStore.getState().recordSale(payload);
       if (!sale) return offlineUnavailable("Registrar a venda");
       return sale;
     }
+    // F2-FIX5: a tela passa a chave do carrinho; uma nova tentativa reusa a mesma chave e o
+    // servidor devolve a venda já gravada em vez de duplicar estoque e financeiro.
     return unwrap<Sale>(await api.post("/api/pos/sales/finalize", payload, {
-      idempotencyKey: makeIdempotencyKey(),
+      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("sale"),
     }));
   },
   async cancelSale(input: { id: string; reason: string; operator: string }) {

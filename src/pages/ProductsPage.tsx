@@ -25,6 +25,7 @@ import { RecordHistory } from "@/components/ds/RecordHistory";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { useAccess } from "@/features/access/useAccess";
+import { parseBrazilianNumber } from "@/lib/money";
 
 const EMPTY_PRODUCTS: Product[] = [];
 
@@ -204,8 +205,8 @@ export function ProductsPage() {
               const rows = await parseCsvFile(file); let imported = 0; const failures: number[] = [];
               for (const [index, row] of rows.entries()) {
                 const name = row.nome || row.name; const sku = row.sku || row.codigo;
-                const price = Number((row.preco || row.price || "0").replace(",", ".")); const stock = Number((row.estoque || row.stock || "0").replace(",", "."));
-                if (!name || !sku || !Number.isFinite(price) || !Number.isFinite(stock)) { failures.push(index + 2); continue; }
+                const price = parseBrazilianNumber(row.preco || row.price || "0"); const stock = parseBrazilianNumber(row.estoque || row.stock || "0");
+                if (!name || !sku || !Number.isFinite(price) || price < 0 || !Number.isFinite(stock)) { failures.push(index + 2); continue; }
                 try { await createProduct.mutateAsync({ name, sku, category: row.categoria || row.category || "Geral", price, stock, description: row.descricao || row.description, active: !["não", "nao", "false", "0", "inativo"].includes((row.ativo || row.active || "sim").toLowerCase()) }); imported += 1; }
                 catch { failures.push(index + 2); }
               }

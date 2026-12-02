@@ -8,6 +8,8 @@ const deleteMutateAsync = vi.fn();
 const bulkMutateAsync = vi.fn();
 
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+// F2-FIX5: excluir em lote exige tasks.delete; este teste é de quem pode.
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => ({ can: () => true, access: null, status: "ready" }) }));
 vi.mock("@/components/forms/TaskFormDialog", () => ({ TaskFormDialog: () => null }));
 vi.mock("@/services/hooks", () => ({
   useTasks: () => ({ data: [

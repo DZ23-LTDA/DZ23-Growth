@@ -127,7 +127,7 @@ export function PlansPage() {
       setPortalMessage(
         message.toLowerCase().includes("customer")
           ? "Portal ainda indisponivel porque esta empresa ainda nao possui cliente ativo no provedor de cobranca."
-          : "Nao foi possivel abrir o portal de cobranca agora.",
+          : "Não foi possível abrir o portal de cobranca agora.",
       );
     } finally {
       setPortalLoading(false);

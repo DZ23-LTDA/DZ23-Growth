@@ -493,10 +493,10 @@ export function FiscalPage() {
                           <TableCell><Badge variant={/erro|error|rejeit|deneg/i.test(document.status) ? "destructive" : "outline"}>{statusLabel(document.status)}</Badge></TableCell>
                           <TableCell className="text-xs">{new Date(document.updatedAt).toLocaleString()}</TableCell>
                           <TableCell className="space-x-1 text-right">
-                            {view.xmlUrl && <Button asChild size="icon" variant="ghost" title="XML oficial"><a href={view.xmlUrl} target="_blank" rel="noopener noreferrer"><Download className="h-4 w-4" /></a></Button>}
-                            {view.danfeUrl && <Button asChild size="icon" variant="ghost" title="DANFE oficial"><a href={view.danfeUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /></a></Button>}
-                            <Button size="icon" variant="ghost" title="Consultar no provedor fiscal" onClick={() => void refresh(document)}><RefreshCw className="h-4 w-4" /></Button>
-                            {isAuthorized(document.status) && <Button size="icon" variant="ghost" title="Solicitar cancelamento" onClick={() => setCancelTarget(document)}><Ban className="h-4 w-4 text-destructive" /></Button>}
+                            {view.xmlUrl && <Button asChild size="icon" variant="ghost" title="XML oficial"><a aria-label="Baixar XML oficial" href={view.xmlUrl} target="_blank" rel="noopener noreferrer"><Download className="h-4 w-4" /></a></Button>}
+                            {view.danfeUrl && <Button asChild size="icon" variant="ghost" title="DANFE oficial"><a aria-label="Abrir DANFE oficial" href={view.danfeUrl} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4" /></a></Button>}
+                            <Button size="icon" variant="ghost" title="Consultar no provedor fiscal" aria-label="Consultar no provedor fiscal" onClick={() => void refresh(document)}><RefreshCw className="h-4 w-4" /></Button>
+                            {isAuthorized(document.status) && <Button size="icon" variant="ghost" title="Solicitar cancelamento" aria-label="Solicitar cancelamento da nota" onClick={() => setCancelTarget(document)}><Ban className="h-4 w-4 text-destructive" /></Button>}
                           </TableCell>
                         </TableRow>
                       );

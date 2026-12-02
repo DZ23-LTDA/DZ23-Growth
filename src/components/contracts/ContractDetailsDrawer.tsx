@@ -122,7 +122,7 @@ export function ContractDetailsDrawer({ contract, onClose, onPatch }: Props) {
           logEvent("task", "Tarefa criada");
           toast.success("Tarefa criada");
         },
-        onError: () => toast.error("Nao foi possivel criar a tarefa"),
+        onError: () => toast.error("Não foi possível criar a tarefa"),
       },
     );
   };

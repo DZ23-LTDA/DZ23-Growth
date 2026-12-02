@@ -50,6 +50,7 @@ import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftForm
 import { useDraftForm } from "@/features/drafts/useDraftForm";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { formatFinanceDueDate } from "@/lib/date-fields";
+import { chaveDoMes, hojeLocal, mesDoVencimento } from "@/lib/date-br";
 
 const STATUS_LABEL: Record<InvoiceStatus, string> = {
   rascunho: "Rascunho",
@@ -77,6 +78,11 @@ export function FinancePage() {
   const { can } = useAccess();
   const canCreateReceivable = can("finance_receivables", "create");
   const canCreatePayable = can("finance_payables", "create");
+  // F2-FIX5: editar/excluir só aparecem para quem pode; o servidor continua sendo quem decide.
+  const canEditReceivable = can("finance_receivables", "edit");
+  const canDeleteReceivable = can("finance_receivables", "delete");
+  const canEditPayable = can("finance_payables", "edit");
+  const canDeletePayable = can("finance_payables", "delete");
   const createM = useCreateFinanceItem();
   const updateM = useUpdateFinanceItem();
   const removeM = useDeleteFinanceItem();
@@ -174,10 +180,10 @@ export function FinancePage() {
       const ref = new Date(start.getFullYear(), start.getMonth() + m, 1);
       const label = ref.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" });
       const entrada = invoices
-        .filter((i) => dirOf(i) === "receber" && sameMonth(new Date(i.dueAt), ref))
+        .filter((i) => dirOf(i) === "receber" && mesDoVencimento(i.dueAt) === chaveDoMes(ref))
         .reduce((s, i) => s + i.amount, 0);
       const saida = invoices
-        .filter((i) => dirOf(i) === "pagar" && sameMonth(new Date(i.dueAt), ref))
+        .filter((i) => dirOf(i) === "pagar" && mesDoVencimento(i.dueAt) === chaveDoMes(ref))
         .reduce((s, i) => s + i.amount, 0);
       buckets.push({ label, entrada, saida });
     }
@@ -282,8 +288,8 @@ export function FinancePage() {
           <InvoiceTable
             isLoading={isLoading}
             items={applyFilters(invoices, "receber")}
-            onEdit={setEditing}
-            onDelete={setConfirmId}
+            onEdit={canEditReceivable ? setEditing : undefined}
+            onDelete={canDeleteReceivable ? setConfirmId : undefined}
             onDetail={setDetail}
             onStatus={(id, status, msg) => setStatusM.mutate({ id, status }, { onSuccess: () => toast.success(msg) })}
             onCharge={(id, channel, name) =>
@@ -313,8 +319,8 @@ export function FinancePage() {
             isLoading={isLoading}
             items={applyFilters(invoices, "pagar")}
             payable
-            onEdit={setEditing}
-            onDelete={setConfirmId}
+            onEdit={canEditPayable ? setEditing : undefined}
+            onDelete={canDeletePayable ? setConfirmId : undefined}
             onDetail={setDetail}
             onStatus={(id, status, msg) => setStatusM.mutate({ id, status }, { onSuccess: () => toast.success(msg) })}
             onCharge={() => toast.message("Envio de cobrança se aplica apenas a contas a receber")}
@@ -407,10 +413,6 @@ export function FinancePage() {
   );
 }
 
-function sameMonth(a: Date, b: Date) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
-}
-
 function Kpi({ label, value, icon, tone = "neutral" }: { label: string; value: number; icon: React.ReactNode; tone?: "positive" | "negative" | "neutral" }) {
   const color = tone === "positive" ? "text-success" : tone === "negative" ? "text-destructive" : "text-foreground";
   return (
@@ -481,8 +483,8 @@ function InvoiceTable({
   items: Invoice[];
   isLoading: boolean;
   payable?: boolean;
-  onEdit: (i: Invoice) => void;
-  onDelete: (id: string) => void;
+  onEdit?: (i: Invoice) => void;
+  onDelete?: (id: string) => void;
   onDetail: (i: Invoice) => void;
   onStatus: (id: string, status: InvoiceStatus, msg: string) => void;
   onCharge: (id: string, channel: "whatsapp" | "email", customer: string) => void;
@@ -529,7 +531,7 @@ function InvoiceTable({
                             <Button size="sm" variant="ghost">Ações</Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            <DropdownMenuItem onClick={() => onEdit(inv)}>Editar</DropdownMenuItem>
+                            {onEdit ? <DropdownMenuItem onClick={() => onEdit(inv)}>Editar</DropdownMenuItem> : null}
                             <DropdownMenuItem onClick={() => onStatus(inv.id, "paga", "Marcada como paga")}>
                               <Check className="h-4 w-4" /> Marcar paga
                             </DropdownMenuItem>
@@ -554,9 +556,11 @@ function InvoiceTable({
                                 </DropdownMenuItem>
                               </>
                             )}
-                            <DropdownMenuItem onClick={() => onDelete(inv.id)} className="text-destructive">
-                              <Trash2 className="h-4 w-4" /> Excluir
-                            </DropdownMenuItem>
+                            {onDelete ? (
+                              <DropdownMenuItem onClick={() => onDelete(inv.id)} className="text-destructive">
+                                <Trash2 className="h-4 w-4" /> Excluir
+                              </DropdownMenuItem>
+                            ) : null}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
@@ -583,8 +587,8 @@ function InvoiceTable({
 export function InvoiceMobileList({ items, payable, onEdit, onDelete, onDetail, onStatus }: {
   items: Invoice[];
   payable?: boolean;
-  onEdit: (invoice: Invoice) => void;
-  onDelete: (id: string) => void;
+  onEdit?: (invoice: Invoice) => void;
+  onDelete?: (id: string) => void;
   onDetail: (invoice: Invoice) => void;
   onStatus: (id: string, status: InvoiceStatus, message: string) => void;
 }) {
@@ -601,9 +605,9 @@ export function InvoiceMobileList({ items, payable, onEdit, onDelete, onDetail, 
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button size="sm" variant="outline" onClick={() => onDetail(invoice)}><Eye className="mr-1 h-4 w-4" />Detalhes</Button>
-        <Button size="sm" variant="outline" onClick={() => onEdit(invoice)}>Editar</Button>
+        {onEdit ? <Button size="sm" variant="outline" onClick={() => onEdit(invoice)}>Editar</Button> : null}
         {invoice.status !== "paga" ? <Button size="sm" variant="outline" onClick={() => onStatus(invoice.id, "paga", "Marcada como paga")}><Check className="mr-1 h-4 w-4" />Paga</Button> : null}
-        <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(invoice.id)}><Trash2 className="mr-1 h-4 w-4" />Excluir</Button>
+        {onDelete ? <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(invoice.id)}><Trash2 className="mr-1 h-4 w-4" />Excluir</Button> : null}
       </div>
     </article>)}
   </div>;
@@ -678,7 +682,7 @@ function InvoiceDialog({
     customer: initial?.customer ?? "",
     description: initial?.description ?? "",
     amount: initial?.amount ?? 0,
-    dueAt: initial?.dueAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+    dueAt: initial?.dueAt?.slice(0, 10) ?? hojeLocal(),
     status: (initial?.status ?? "aberta") as InvoiceStatus,
     category: initial?.category ?? "",
     costCenter: initial?.costCenter ?? "",
@@ -758,6 +762,7 @@ function InvoiceDialog({
             onClick={() => {
               if (!form.customer.trim()) return toast.error("Informe o nome");
               if (form.amount <= 0) return toast.error("Valor deve ser maior que zero");
+              if (!form.dueAt || Number.isNaN(new Date(form.dueAt).getTime())) return toast.error("Informe o vencimento");
               draft.clearOnSave();
               onSubmit({
                 ...form,

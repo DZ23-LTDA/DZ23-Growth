@@ -18,6 +18,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useCreateContact, useUpdateContact } from "@/services/hooks/useContacts";
 import { CnpjLookupField } from "@/components/forms/CnpjLookupField";
 import { sanitizeCnpj } from "@/services/public-apis/cnpj.service";
+import { validateCpfOrCnpj } from "@/services/public-apis/validators.service";
+import { ApiError } from "@/lib/http/ApiError";
+
+/** F2-FIX5: mensagem real do servidor (409, 422…) em vez de um texto genérico. */
+function serverMessage(err: unknown, fallback: string): string {
+  const message = ApiError.from(err).message;
+  return message && message.trim() ? message : fallback;
+}
 import type { Client, ClientStatus } from "@/types/sofia";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
 import { draftFieldSetter, useDraftForm } from "@/features/drafts/useDraftForm";
@@ -74,12 +82,18 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (createContact.isPending || updateContact.isPending) return;
     if (!form.name.trim()) {
       rejeitarCampo(nomeRef.current, "Nome é obrigatório");
       return;
     }
     if (!form.phone.trim() && !form.email.trim()) {
       rejeitarCampo(telefoneRef.current, "Informe telefone ou e-mail");
+      return;
+    }
+    const documentCheck = validateCpfOrCnpj(form.document);
+    if (!documentCheck.valid) {
+      toast.error(documentCheck.message);
       return;
     }
     const cleanSkill = Object.fromEntries(
@@ -110,7 +124,7 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
             draft.clearOnSave();
             onOpenChange(false);
           },
-          onError: () => toast.error("Nao foi possivel atualizar o cliente"),
+          onError: (err) => toast.error(serverMessage(err, "Não foi possível atualizar o cliente.")),
         },
       );
       return;
@@ -121,7 +135,7 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
         draft.clearOnSave();
         onOpenChange(false);
       },
-      onError: () => toast.error("Nao foi possivel cadastrar o cliente"),
+      onError: (err) => toast.error(serverMessage(err, "Não foi possível cadastrar o cliente.")),
     });
   }
 
@@ -243,7 +257,7 @@ export function ClientFormDialog({ open, onOpenChange, client, prefill }: Props)
           </div>
           <DialogFooter className="sm:col-span-2">
             <Button type="button" variant="outline" onClick={close}>Cancelar</Button>
-            <Button type="submit">{client ? "Salvar alterações" : "Cadastrar cliente"}</Button>
+            <Button type="submit" disabled={createContact.isPending || updateContact.isPending}>{client ? "Salvar alterações" : "Cadastrar cliente"}</Button>
           </DialogFooter>
         </form>
         <DraftFormGuard form={draft} />

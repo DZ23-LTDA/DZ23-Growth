@@ -144,7 +144,7 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
               },
               {
                 onSuccess: () => toast.success("Tarefa criada"),
-                onError: () => toast.error("Nao foi possivel criar a tarefa"),
+                onError: () => toast.error("Não foi possível criar a tarefa"),
               },
             );
           }}

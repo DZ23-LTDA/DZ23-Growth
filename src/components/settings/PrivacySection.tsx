@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { PrivacyApiClient, type ErasureRequest, type RetentionPolicy } from "@/services/privacy-api-client";
+import { hojeLocal } from "@/lib/date-br";
 
 const CATEGORY_LABELS: Record<string, string> = {
   expired_sessions: "Sessões expiradas",
@@ -45,7 +46,7 @@ export function PrivacySection() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `dz23-dados-pessoais-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = `dz23-dados-pessoais-${hojeLocal()}.json`;
       link.click();
       URL.revokeObjectURL(url);
       toast.success("Exportação LGPD gerada com segurança.");

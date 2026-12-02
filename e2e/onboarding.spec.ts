@@ -190,15 +190,12 @@ test.describe("mandatory first-login onboarding", () => {
       },
     });
     expect(state.completionCalls).toBe(2);
+    // F2-FIX4: o navegador guarda só o mínimo para reabrir a sessão; o estado do onboarding vem do /me.
     expect(await page.evaluate(() => {
-      const persisted = JSON.parse(localStorage.getItem("dz23.auth") ?? "{}") as {
-        state?: { onboardingRequired?: boolean; nextRoute?: string | null };
-      };
-      return {
-        onboardingRequired: persisted.state?.onboardingRequired,
-        nextRoute: persisted.state?.nextRoute,
-      };
-    })).toEqual({ onboardingRequired: false, nextRoute: null });
+      const persisted = JSON.parse(localStorage.getItem("dz23.auth") ?? "{}") as { state?: Record<string, unknown> };
+      return Object.keys(persisted.state ?? {}).filter((key) => !["sessionId", "selectedTenantId", "selectedCompanyId"].includes(key));
+    })).toEqual([]);
+    await expect(page).not.toHaveURL(/\/onboarding/);
     expect(state.checkoutCalls).toBe(0);
     expect(state.unexpectedRequests).toEqual([]);
   });

@@ -102,7 +102,12 @@ export function useCashMovement() {
       amount: number;
       reason?: string;
       operator: string;
-    }) => posService.registerCashMovement(input),
+      /** F2-FIX5: chave estável por diálogo de sangria/suprimento aberto. */
+      idempotencyKey?: string;
+    }) => {
+      const { idempotencyKey, ...movement } = input;
+      return posService.registerCashMovement(movement, { idempotencyKey });
+    },
     onSuccess: invalidate,
   });
 }
@@ -119,7 +124,12 @@ export function useFinalizeSale() {
       clientId?: string;
       vendor?: string;
       observations?: string;
-    }) => posService.finalizeSale(payload),
+      /** F2-FIX5: chave estável por carrinho; reusada nas novas tentativas até a venda dar certo. */
+      idempotencyKey?: string;
+    }) => {
+      const { idempotencyKey, ...sale } = payload;
+      return posService.finalizeSale(sale, { idempotencyKey });
+    },
     onSuccess: invalidate,
   });
 }

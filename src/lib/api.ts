@@ -98,6 +98,17 @@ function buildUrl(path: string, query?: RequestOptions["query"]): string {
   return url.toString();
 }
 
+/** F2-FIX5: o token de acesso só acompanha pedidos para a origem da própria API. */
+export function isApiOrigin(url: string): boolean {
+  const fallback = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+  try {
+    const apiOrigin = new URL(runtime.API_URL || fallback, fallback).origin;
+    return new URL(url, fallback).origin === apiOrigin;
+  } catch {
+    return false;
+  }
+}
+
 function makeRequestId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -110,6 +121,7 @@ async function buildHeaders(
   hasBody: boolean,
   opts: RequestOptions,
   requestId: string,
+  url: string,
 ): Promise<Headers> {
   const headers = new Headers(opts.headers as HeadersInit | undefined);
 
@@ -129,7 +141,7 @@ async function buildHeaders(
     headers.set("Idempotency-Key", opts.idempotencyKey);
   }
 
-  if (!opts.skipAuth && !headers.has("Authorization")) {
+  if (!opts.skipAuth && !headers.has("Authorization") && isApiOrigin(url)) {
     const token = await getAccessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
@@ -285,7 +297,7 @@ async function performOnce(
 
   try {
     const hasBody = opts.body !== undefined && opts.body !== null;
-    const headers = await buildHeaders(method, hasBody, opts, requestId);
+    const headers = await buildHeaders(method, hasBody, opts, requestId, url);
     const body = hasBody
       ? typeof opts.body === "string" || opts.body instanceof FormData
         ? (opts.body as BodyInit)
