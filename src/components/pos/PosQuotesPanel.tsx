@@ -18,17 +18,22 @@ const STATUS_LABEL: Record<QuoteStatus, string> = {
  * F2-F2: orçamentos do PDV (documentos de venda tipo orçamento, origem PDV). "Converter no caixa"
  * leva o orçamento ao carrinho: a venda é finalizada pelo caixa e o orçamento vira "convertido" com
  * ela. "Cancelar orçamento" não apaga: ele continua no histórico de Vendas.
+ * F2-FIX13: converter e cancelar pedem `sales.edit` no servidor — sem a permissão, o botão some.
  */
 export function PosQuotesPanel({
   quotes,
   salesCount,
   onConvert,
   onCancel,
+  canConvert,
+  canCancel,
 }: {
   quotes: Quote[];
   salesCount: number;
   onConvert: (quote: Quote) => void;
   onCancel: (quote: Quote) => void;
+  canConvert: boolean;
+  canCancel: boolean;
 }) {
   return (
     <Card>
@@ -60,8 +65,8 @@ export function PosQuotesPanel({
                 <TableCell className="text-right space-x-2">
                   {q.status === "aberto" && (
                     <>
-                      <Button size="sm" variant="outline" onClick={() => onConvert(q)}>Converter no caixa</Button>
-                      <Button size="sm" variant="ghost" onClick={() => onCancel(q)}>Cancelar orçamento</Button>
+                      {canConvert && <Button size="sm" variant="outline" onClick={() => onConvert(q)}>Converter no caixa</Button>}
+                      {canCancel && <Button size="sm" variant="ghost" onClick={() => onCancel(q)}>Cancelar orçamento</Button>}
                     </>
                   )}
                 </TableCell>

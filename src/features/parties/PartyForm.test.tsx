@@ -8,6 +8,8 @@ import { preencher } from "@/test/preencher";
 import type { FakeAccessOptions } from "@/test/access";
 
 import { PartyForm } from "./PartyForm";
+import { TenantContext } from "@/contexts/tenant-context";
+import type { Tenant } from "@/types/tenant";
 import { apiError, apiMock, makeParty, ok, renderWithProviders, routeApi } from "@/test/parties";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
@@ -201,6 +203,34 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Descartar edições?" })).not.toBeInTheDocument());
     expect(screen.getByRole("dialog", { name: "Novo cliente" })).toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("F2-FIX13 (LGPD): o rascunho no navegador guarda só campos não pessoais — nome, e-mail, telefone e endereço nunca vão para o localStorage", async () => {
+    const user = userEvent.setup();
+    localStorage.clear();
+    const tenant = {
+      company: { id: "empresa-1", name: "Empresa", slug: "empresa", plan: "free", branding: { brandName: "DZ23", accent: "#000" }, createdAt: "" },
+      workspace: { id: "ws-1", companyId: "empresa-1", name: "ws", slug: "ws" },
+      membership: { id: "m-1", userId: "usuario-1", companyId: "empresa-1", workspaceId: "ws-1", role: "owner" },
+    } as Tenant;
+    const view = renderWithProviders(
+      <TenantContext.Provider value={{ tenant, tenants: [tenant], switchTenant: async () => undefined }}>
+        <PartyForm open role="customer" party={null} onOpenChange={vi.fn()} onSaved={vi.fn()} onOpenExisting={vi.fn()} />
+      </TenantContext.Provider>,
+    );
+    await preencher(user, screen.getByLabelText("Nome"), "Maria Souza");
+    await preencher(user, screen.getByLabelText("E-mail"), "maria@exemplo.test");
+    await preencher(user, screen.getByLabelText("Prazo de pagamento (dias)"), "30");
+    view.unmount();
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith("dz23:draft:"));
+    expect(keys).toHaveLength(1);
+    const stored = localStorage.getItem(keys[0]!) ?? "";
+    expect(JSON.parse(stored).values).toMatchObject({ paymentTermsDays: "30" });
+    expect(stored).not.toMatch(/Maria|exemplo|@/u);
+    expect(Object.keys(JSON.parse(stored).values).sort()).toEqual(
+      ["active", "defaultPriceListId", "defaultSalespersonId", "kind", "paymentTermsDays", "roles", "stateRegistrationUf", "taxpayerIndicator"],
+    );
+    localStorage.clear();
   });
 
   it("sem violações de acessibilidade (axe)", async () => {

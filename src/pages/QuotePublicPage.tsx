@@ -497,4 +497,3 @@ function DecisionForm({ token, decision, onCancel, onDone, onAlreadyDecided, onG
     </form>
   );
 }
-

@@ -19,6 +19,8 @@ export const CNPJ_BASE_PATH = '/api/cnpj/v1';
 export const CNPJ_COMERCIO = '47120001000133';
 export const CNPJ_SERVICOS = '62010001000174';
 export const CNPJ_DESCONHECIDO = '40400001000148';
+/** F2-J2: cliente pessoa jurídica dos testes de venda; final 0 = "sem restrição" no simulador da Serasa. */
+export const CNPJ_CLIENTE_F2 = '24010024000190';
 
 const FIXTURES = {
   [CNPJ_COMERCIO]: {
@@ -66,6 +68,29 @@ const FIXTURES = {
     cep: '01001000',
     email: null,
     ddd_telefone_1: '1130000001',
+  },
+  [CNPJ_CLIENTE_F2]: {
+    cnpj: CNPJ_CLIENTE_F2,
+    razao_social: 'CLIENTE APROVADO DO TESTE LTDA',
+    nome_fantasia: 'Cliente Aprovado',
+    descricao_situacao_cadastral: 'ATIVA',
+    data_inicio_atividade: '2018-05-10',
+    cnae_fiscal: 4744099,
+    cnae_fiscal_descricao: 'Comércio varejista de materiais de construção em geral',
+    cnaes_secundarios: [],
+    natureza_juridica: 'Sociedade Empresária Limitada',
+    opcao_pelo_simples: true,
+    opcao_pelo_mei: false,
+    logradouro: 'RUA DO CLIENTE',
+    numero: '300',
+    complemento: '',
+    bairro: 'CENTRO',
+    municipio: 'SAO PAULO',
+    codigo_municipio_ibge: 3550308,
+    uf: 'SP',
+    cep: '01001000',
+    email: null,
+    ddd_telefone_1: '1130000002',
   },
 };
 

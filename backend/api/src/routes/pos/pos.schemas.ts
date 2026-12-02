@@ -1,8 +1,17 @@
 import { z } from 'zod';
 
+import { isPosMoney } from '../../commissions/pos-commission.bridge.js';
+
 const moneySchema = z.coerce.number().finite();
 const nonNegativeMoneySchema = moneySchema.min(0);
 const positiveMoneySchema = moneySchema.gt(0);
+
+/**
+ * F2-FIX13: dinheiro do PDV avançado (orçamento e venda suspensa) em reais, não negativo e com no máximo
+ * 2 casas (tolerante ao ruído de float). Mais casas: 400 em vez de arredondar em silêncio.
+ */
+export const posAdvancedMoneySchema = z.number().finite().nonnegative()
+  .refine(isPosMoney, { message: 'Valor em reais com no máximo 2 casas decimais.' });
 
 export const posCompanyQuerySchema = z.object({
   companyId: z.string().trim().min(1).optional(),

@@ -9,6 +9,8 @@ import {
   privacyErrors,
 } from './subject-requests.types.js';
 
+import { readPosQuoteMarker } from '../../pos/pos-quote-marker.js';
+
 import type { PartyDocument } from '../../parties/index.js';
 import type { ContractSnapshot, ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subject-requests.types.js';
 
@@ -198,23 +200,81 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+/** F2-FIX13: o que entra no lugar do e-mail, do telefone e do endereço no texto guardado. */
+export const REDACTED_EMAIL_TEXT = 'e-mail removido';
+export const REDACTED_PHONE_TEXT = 'telefone removido';
+export const REDACTED_ADDRESS_TEXT = 'endereço removido';
+
 /**
- * Texto do contrato COM guarda: troca, em qualquer profundidade do JSON (ou num texto solto), o nome
- * inteiro, cada parte do nome (palavra inteira, sem os conectores) e o documento (com ou sem máscara)
- * da pessoa. Chaves, números e o resto do texto ficam. O nome e o documento ficam só na guarda.
+ * O que identifica a pessoa no texto livre. `emails`, `phones` e `addresses` (F2-FIX13) vêm do
+ * cadastro, dos contatos e dos endereços lidos ANTES de apagar (o repositório monta).
+ */
+export interface PartyTraces {
+  name: string;
+  document: PartyDocument | null;
+  emails?: readonly string[];
+  phones?: readonly string[];
+  addresses?: ReadonlyArray<{ street?: string | null; number?: string | null; postalCode?: string | null }>;
+}
+
+/** Qualquer e-mail (o da pessoa, o do contato ou outro): no texto de um titular anonimizado, sai. */
+const ANY_EMAIL_PATTERN = '[\\p{L}\\p{N}._%+\\-]+@[\\p{L}\\p{N}\\-]+(?:\\.[\\p{L}\\p{N}\\-]+)+';
+/** Separadores aceitos entre os dígitos de telefone e CEP ("(11) 3333-4444", "13010-000"). */
+const DIGIT_GAP = '[\\s().\\-]{0,3}';
+
+function digitsOf(value: string | null | undefined): string {
+  return (value ?? '').replace(/\D/gu, '');
+}
+
+function digitPattern(digits: string): string {
+  return digits.split('').join(DIGIT_GAP);
+}
+
+/**
+ * Texto do contrato COM guarda (e observações de venda/pedido, F2-FIX13): troca, em qualquer
+ * profundidade do JSON (ou num texto solto), o nome inteiro, cada parte do nome (palavra inteira, sem
+ * os conectores), o documento (com ou sem máscara), qualquer e-mail, os telefones da pessoa e dos
+ * contatos (com ou sem máscara, com ou sem DDD e +55) e o endereço (rua, com o número, e CEP).
+ * Chaves, números que não são da pessoa e o resto do texto ficam. O nome e o documento ficam só na guarda.
  * Uma passada só (uma expressão com alternativas, a mais longa primeiro): o texto que entra não é
  * relido — parte do nome igual a uma palavra do genérico ("Titular") não o troca de novo.
  */
-export function redactPartyTraces(value: unknown, traces: { name: string; document: PartyDocument | null }, replacement: string): unknown {
+export function redactPartyTraces(value: unknown, traces: PartyTraces, replacement: string): unknown {
   const words = traces.name.trim().split(/\s+/u).filter(Boolean);
   const alternatives: Array<{ pattern: string; by: string }> = [];
+  // E-mail primeiro: "maria@exemplo.test" sai inteiro (não só a parte "maria").
+  for (const email of traces.emails ?? []) {
+    if (email.trim()) alternatives.push({ pattern: escapeRegExp(email.trim()), by: REDACTED_EMAIL_TEXT });
+  }
+  alternatives.push({ pattern: ANY_EMAIL_PATTERN, by: REDACTED_EMAIL_TEXT });
   if (words.length > 0) alternatives.push({ pattern: words.map(escapeRegExp).join('\\s+'), by: replacement });
   const characters = traces.document?.value.replace(/[^0-9A-Za-z]/gu, '') ?? '';
   if (characters.length >= 8) alternatives.push({ pattern: characters.split('').map(escapeRegExp).join('[.\\-/\\s]?'), by: REDACTED_DOCUMENT_TEXT });
+  const phones = new Set<string>();
+  for (const phone of traces.phones ?? []) {
+    let digits = digitsOf(phone);
+    if (digits.startsWith('55') && digits.length >= 12) digits = digits.slice(2);
+    if (digits.length < 8) continue;
+    phones.add(digits);
+    // Com DDD guardado, o texto pode trazer só o número local.
+    if (digits.length >= 10) phones.add(digits.slice(2));
+  }
+  for (const digits of [...phones].sort((a, b) => b.length - a.length)) {
+    alternatives.push({ pattern: `(?:\\+?55${DIGIT_GAP})?\\(?${digitPattern(digits)}`, by: REDACTED_PHONE_TEXT });
+  }
+  for (const address of traces.addresses ?? []) {
+    const street = address.street?.trim().split(/\s+/u).filter(Boolean) ?? [];
+    if (street.join(' ').length >= 4) {
+      const number = address.number?.trim();
+      const tail = number ? `(?:,?\\s*(?:n[º°o.]?\\s*)?${escapeRegExp(number)})?` : '';
+      alternatives.push({ pattern: street.map(escapeRegExp).join('\\s+') + tail, by: REDACTED_ADDRESS_TEXT });
+    }
+    const postal = digitsOf(address.postalCode);
+    if (postal.length === 8) alternatives.push({ pattern: digitPattern(postal), by: REDACTED_ADDRESS_TEXT });
+  }
   for (const word of words) {
     if (word.length >= 3 && !NAME_CONNECTORS.has(word.toLocaleLowerCase('pt-BR'))) alternatives.push({ pattern: escapeRegExp(word), by: replacement });
   }
-  if (alternatives.length === 0) return value;
   // Palavra inteira (letra ou número colado não conta), sem diferença de maiúsculas.
   const expression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternatives.map(({ pattern }) => `(${pattern})`).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
   const redactText = (text: string) => text.replace(expression, (...match: unknown[]) => {
@@ -233,6 +293,32 @@ export function redactPartyTraces(value: unknown, traces: { name: string; docume
 }
 
 /**
+ * F2-FIX13: observações do documento de venda da pessoa anonimizada.
+ *   - Orçamento (não é documento fiscal, sem guarda): observações e observações fiscais saem; das
+ *     internas fica só a marca do PDV com o vendedor e a venda que converteu (o nome digitado no caixa
+ *     vira o genérico; o texto antigo `note` sai); texto livre nas internas sai.
+ *   - Venda e pedido (guarda legal): o texto fica, com `redactPartyTraces` (nome, documento, e-mail,
+ *     telefone e endereço trocados).
+ */
+export function anonymizedSalesDocumentText(
+  doc: { kind: 'orcamento' | 'pedido' | 'venda'; notes: string | null; internalNotes: string | null; fiscalNotes: string | null },
+  traces: PartyTraces,
+  replacement: string,
+): { notes: string | null; internalNotes: string | null; fiscalNotes: string | null } {
+  if (doc.kind === 'orcamento') {
+    const marker = readPosQuoteMarker(doc.internalNotes);
+    const kept = marker ? {
+      ...(marker.vendor ? { vendor: marker.vendor } : {}),
+      ...(marker.clientName ? { clientName: replacement } : {}),
+      ...(marker.convertedSaleId ? { convertedSaleId: marker.convertedSaleId } : {}),
+    } : {};
+    return { notes: null, internalNotes: Object.keys(kept).length > 0 ? JSON.stringify({ pdvQuote: kept }) : null, fiscalNotes: null };
+  }
+  const redact = (text: string | null) => (text === null ? null : redactPartyTraces(text, traces, replacement) as string);
+  return { notes: redact(doc.notes), internalNotes: redact(doc.internalNotes), fiscalNotes: redact(doc.fiscalNotes) };
+}
+
+/**
  * Motivos de perda que ficam (os da tela, o da cópia antiga da E3 e o próprio texto de removido). A
  * mesma lista vai para a função do histórico de etapas (F2-FIX12), que compara sem caixa e sem espaço.
  */
@@ -241,7 +327,8 @@ const KEPT_LOST_REASONS: ReadonlySet<string> = new Set(KEPT_LOST_REASONS_LIST.ma
 
 /** Motivo de perda na anonimização: o padrão fica como está; texto livre (pode citar a pessoa) sai. */
 export function anonymizedLostReason(reason: string | null): string | null {
-  if (reason === null) return null;
+  // F2-FIX13: em branco não cita ninguém — fica como está (como na função do histórico de etapas).
+  if (reason === null || reason.trim() === '') return reason;
   return KEPT_LOST_REASONS.has(reason.trim().toLocaleLowerCase('pt-BR')) ? reason : CRM_LOST_REASON_REMOVED;
 }
 

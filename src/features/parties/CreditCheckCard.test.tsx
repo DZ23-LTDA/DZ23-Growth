@@ -124,4 +124,3 @@ describe("CreditCheckCard (F2-G1, consome F2-B5)", () => {
     await expectNoAxeViolations(container);
   });
 });
-

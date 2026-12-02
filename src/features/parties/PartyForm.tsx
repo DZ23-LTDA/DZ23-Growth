@@ -262,6 +262,11 @@ function ContactFields({ baseId, index, contact, errors, onChange, onRemove }: {
   );
 }
 
+/** F2-FIX13: campos do cadastro de pessoa que podem ficar no rascunho do navegador (nenhum identifica alguém). */
+const PARTY_DRAFT_SAVED_FIELDS = [
+  "kind", "roles", "active", "defaultPriceListId", "defaultSalespersonId", "paymentTermsDays", "taxpayerIndicator", "stateRegistrationUf",
+] as const satisfies readonly (keyof PartyFormValues)[];
+
 /** Mensagem de erro do servidor que não é de um campo. */
 function serverAlertOf(error: unknown): string {
   if (error instanceof ApiError) {
@@ -307,6 +312,9 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     active: open,
     // LGPD: documento, nascimento e observações não ficam no rascunho do navegador.
     sensitiveFields: ["document", "birthDate", "notes"],
+    // F2-FIX13 (LGPD): lista fechada — só o que não identifica a pessoa vai para o localStorage (nome,
+    // e-mail, telefones, endereços, contatos, inscrições, etiquetas e limite nunca).
+    savedFields: PARTY_DRAFT_SAVED_FIELDS,
   });
   const { values, setValues } = draft;
   const [errors, setErrors] = useState<PartyFormErrors>({});

@@ -1,10 +1,11 @@
 import { sql } from 'drizzle-orm';
 
 import { MoneyError, toCents } from '../../../../shared/src/money.js';
-import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
+import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
 import { privacyErrors } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { PartyTraces } from './party-anonymizer.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { Party, PartyDocument, PartyDocumentKind, PartyKind, PartyRole, PartiesRepository } from '../../parties/index.js';
 import type {
@@ -439,6 +440,9 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
 
   async anonymize(tx: DatabaseTransaction, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     const id = sql`${apply.partyId}::uuid`;
+    // F2-FIX13: e-mail, telefones e endereços da pessoa (e dos contatos) lidos ANTES de apagar — para
+    // sair também do texto guardado (contratos com cobrança, observações de vendas e pedidos).
+    const traces = await this.partyTraces(tx, scope, apply);
     const addresses = await tx.execute(sql`DELETE FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}`);
     const contacts = await tx.execute(sql`DELETE FROM public.party_contacts WHERE ${by(scope)} AND party_id = ${id}`);
     const updated = await tx.execute(sql`
@@ -493,14 +497,34 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     `);
     const legacyPurged = (legacy.rows[0] as { purged: { legacyRecords?: number; activityEvents?: number } | string }).purged;
     const legacyCounts = typeof legacyPurged === 'string' ? JSON.parse(legacyPurged) as { legacyRecords?: number; activityEvents?: number } : legacyPurged;
-    // Vendas: nada sai (guarda legal); a gravação só recalcula o search_text pelo gatilho, para o nome
-    // antigo sumir da busca (coluna permitida até em documento travado).
+    // Vendas: o documento fica (guarda legal); a gravação recalcula o search_text pelo gatilho, para o
+    // nome antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
+    // F2-FIX13: as observações. Orçamento (não fiscal, sem guarda): zeradas; da marca do PDV fica o
+    // vendedor e a venda (o nome digitado vira o genérico). Venda e pedido (guardados): o texto fica com
+    // nome, documento, e-mail, telefone e endereço trocados. As observações fiscais de documento travado
+    // só mudam com a chave local dz23.privacy_sales_redaction (gatilho sales_document_guard, 20261202003000),
+    // ligada só em volta destas gravações.
+    let salesDocuments = 0;
+    const saleRows = await tx.execute(sql`
+      SELECT id::text AS id, kind, notes, internal_notes, fiscal_notes FROM public.sales_documents WHERE ${by(scope)} AND party_id = ${id} ORDER BY kind, number
+    `);
+    await tx.execute(sql`SELECT pg_catalog.set_config('dz23.privacy_sales_redaction', 'on', true)`);
+    for (const row of saleRows.rows as Array<{ id: string; kind: 'orcamento' | 'pedido' | 'venda'; notes: string | null; internal_notes: string | null; fiscal_notes: string | null }>) {
+      const text = anonymizedSalesDocumentText({ kind: row.kind, notes: row.notes, internalNotes: row.internal_notes, fiscalNotes: row.fiscal_notes }, traces, apply.anonymizedName);
+      if (text.notes === row.notes && text.internalNotes === row.internal_notes && text.fiscalNotes === row.fiscal_notes) continue;
+      await tx.execute(sql`
+        UPDATE public.sales_documents
+           SET notes = ${text.notes}, internal_notes = ${text.internalNotes}, fiscal_notes = ${text.fiscalNotes}, updated_by = ${apply.actorId}
+         WHERE ${by(scope)} AND id = ${row.id}::uuid
+      `);
+      salesDocuments += 1;
+    }
+    await tx.execute(sql`SELECT pg_catalog.set_config('dz23.privacy_sales_redaction', '', true)`);
     // F2-FIX11: contratos. Com guarda (cobrança gerada): o texto fica com o nome e o documento trocados
     // pelo genérico. Sem guarda (ou que o plano não conhecia): termos só com o que não identifica e
     // observações apagadas. Toda gravação recalcula a busca (search_text usa as observações).
     const retainedContracts = new Set(apply.contracts.retainedIds);
-    const traces = { name: apply.previousName, document: apply.previousDocument };
     const contractRows = await tx.execute(sql`SELECT id::text AS id, terms, notes FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} ORDER BY number`);
     for (const row of contractRows.rows as Array<{ id: string; terms: unknown; notes: string | null }>) {
       const retained = retainedContracts.has(row.id);
@@ -512,6 +536,14 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
          WHERE ${by(scope)} AND id = ${row.id}::uuid
       `);
     }
+    // F2-FIX13: a observação do reajuste (texto livre, pode citar a pessoa) sai de todo contrato dela.
+    const adjustments = await tx.execute(sql`
+      UPDATE public.sales_contract_adjustments a
+         SET note = NULL, updated_at = now(), updated_by = ${apply.actorId}
+       WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId} AND a.note IS NOT NULL
+         AND EXISTS (SELECT 1 FROM public.sales_contracts c
+                      WHERE c.tenant_id = a.tenant_id AND c.company_id = a.company_id AND c.id = a.contract_id AND c.party_id = ${id})
+    `);
 
     return {
       party: { id: party.id, name: party.name, anonymizedAt: iso(party.anonymized_at), retentionUntil: party.retention_until },
@@ -527,7 +559,28 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         contracts: contractRows.rows.length,
         lostReasons,
         stageHistoryReasons,
+        salesDocuments,
+        contractAdjustments: rowCount(adjustments),
       },
+    };
+  }
+
+  /** F2-FIX13: o que identifica a pessoa no texto livre (cadastro, contatos e endereços, antes de apagar). */
+  private async partyTraces(tx: DatabaseTransaction, scope: SubjectScope, apply: AnonymizationApply): Promise<PartyTraces> {
+    const id = sql`${apply.partyId}::uuid`;
+    const party = (await tx.execute(sql`SELECT email, phone, mobile FROM public.parties WHERE ${by(scope)} AND id = ${id}`)).rows[0] as
+      { email: string | null; phone: string | null; mobile: string | null } | undefined;
+    const contacts = (await tx.execute(sql`SELECT email, phone FROM public.party_contacts WHERE ${by(scope)} AND party_id = ${id}`)).rows as
+      Array<{ email: string | null; phone: string | null }>;
+    const addresses = (await tx.execute(sql`SELECT street, number, postal_code FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}`)).rows as
+      Array<{ street: string | null; number: string | null; postal_code: string | null }>;
+    const present = (values: Array<string | null | undefined>) => values.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+    return {
+      name: apply.previousName,
+      document: apply.previousDocument,
+      emails: present([party?.email, ...contacts.map((contact) => contact.email)]),
+      phones: present([party?.phone, party?.mobile, ...contacts.map((contact) => contact.phone)]),
+      addresses: addresses.map((address) => ({ street: address.street, number: address.number, postalCode: address.postal_code })),
     };
   }
 }
@@ -737,7 +790,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0 },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0 },
     };
   }
 }

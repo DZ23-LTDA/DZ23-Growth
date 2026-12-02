@@ -1,4 +1,4 @@
-import { allocateProportionally, toCents } from '../../../shared/src/money.js';
+import { MoneyError, allocateProportionally, toCents } from '../../../shared/src/money.js';
 import { computeTotals } from '../sales/sales-totals.js';
 
 import type { PaymentMethod, SalesInstallment, SalesItemInput } from '../../../shared/src/sales.js';
@@ -61,9 +61,31 @@ export function posPaymentMethod(method: PosPaymentMethod): PaymentMethod {
   }
 }
 
-/** Reais do PDV (número com até 2 casas) → centavos, sem conta em float. */
+/**
+ * Reais do PDV (número com até 2 casas) → centavos, sem conta em float (F2-FIX13: sem `toFixed`, que
+ * arredondava 1,005 para 1,00 em silêncio). O número vai como decimal exato para `toCents`; ruído de
+ * float da soma (0,1 + 0,2 = 0,30000000000000004) é lido com 15 dígitos significativos (0,3). Mais de 2
+ * casas de verdade → `MONEY_PRECISION`; não finito → `MONEY_INVALID`.
+ */
 export function posMoneyCents(value: number): number {
-  return toCents(Number(value).toFixed(2));
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new MoneyError('MONEY_INVALID');
+  try {
+    return toCents(value);
+  } catch (error) {
+    const normalized = Number(value.toPrecision(15));
+    if (!(error instanceof MoneyError) || error.code !== 'MONEY_PRECISION' || normalized === value) throw error;
+    return toCents(normalized);
+  }
+}
+
+/** F2-FIX13: valor em reais com no máximo 2 casas (o mesmo critério de `posMoneyCents`). */
+export function isPosMoney(value: number): boolean {
+  try {
+    posMoneyCents(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Quantidade do PDV → texto decimal com até 4 casas. */

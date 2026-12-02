@@ -30,7 +30,7 @@ describe("PosQuotesPanel (F2-F2)", () => {
   it("Converter leva o orçamento aberto ao carrinho; Cancelar cancela; fechados não têm ação", async () => {
     const onConvert = vi.fn();
     const onCancel = vi.fn();
-    render(<PosQuotesPanel quotes={quotes} salesCount={3} onConvert={onConvert} onCancel={onCancel} />);
+    render(<PosQuotesPanel quotes={quotes} salesCount={3} onConvert={onConvert} onCancel={onCancel} canConvert canCancel />);
 
     const open = screen.getByRole("row", { name: /0001/u });
     expect(within(open).getByText("Aberto")).toBeInTheDocument();
@@ -48,14 +48,23 @@ describe("PosQuotesPanel (F2-F2)", () => {
   });
 
   it("explica que a venda é feita pelo caixa e que cancelar mantém o histórico em Vendas; sem violações de acessibilidade", async () => {
-    const { container } = render(<PosQuotesPanel quotes={quotes} salesCount={0} onConvert={vi.fn()} onCancel={vi.fn()} />);
+    const { container } = render(<PosQuotesPanel quotes={quotes} salesCount={0} onConvert={vi.fn()} onCancel={vi.fn()} canConvert canCancel />);
     expect(screen.getByText(/finalize a venda no caixa/iu)).toBeInTheDocument();
     expect(screen.getByText(/continua no histórico de Vendas/iu)).toBeInTheDocument();
     await expectNoAxeViolations(container);
   });
 
+  it("F2-FIX13: sem permissão (sales.edit), Converter e Cancelar somem — o servidor negaria", () => {
+    const { rerender } = render(<PosQuotesPanel quotes={quotes} salesCount={0} onConvert={vi.fn()} onCancel={vi.fn()} canConvert={false} canCancel={false} />);
+    expect(screen.queryByRole("button", { name: "Converter no caixa" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancelar orçamento" })).toBeNull();
+    rerender(<PosQuotesPanel quotes={quotes} salesCount={0} onConvert={vi.fn()} onCancel={vi.fn()} canConvert canCancel={false} />);
+    expect(screen.getByRole("button", { name: "Converter no caixa" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancelar orçamento" })).toBeNull();
+  });
+
   it("lista vazia mostra o aviso", () => {
-    render(<PosQuotesPanel quotes={[]} salesCount={2} onConvert={vi.fn()} onCancel={vi.fn()} />);
+    render(<PosQuotesPanel quotes={[]} salesCount={2} onConvert={vi.fn()} onCancel={vi.fn()} canConvert canCancel />);
     expect(screen.getByText(/Sem orçamentos/u)).toBeInTheDocument();
   });
 });

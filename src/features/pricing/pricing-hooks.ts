@@ -55,4 +55,3 @@ export function useCatalogNames(enabled = true) {
     categoryName: (id: string | undefined) => (id ? categories.data?.find((category) => category.id === id)?.name : undefined),
   };
 }
-

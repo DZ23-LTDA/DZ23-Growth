@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -11,6 +12,7 @@ import { PosRepository } from '../api/src/pos/index.js';
 import { withPosLedgerReceivables } from '../api/src/pos/pos-ledger-receivables.js';
 import { postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { createPostgresPosSalesBridge, posConsumerPartyId, posMirrorSaleId } from '../api/src/pos/pos-sales.bridge.js';
+import { posSalesSyncTaskId, reprocessPendingSalesSync, syncSaleToSalesDomain } from '../api/src/pos/pos-sales-sync.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
@@ -95,7 +97,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
       ],
     });
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
-    for (const table of ['pos_sale_integration_outbox', 'pos_finance_ledger_entries', 'pos_cash_movements', 'pos_sale_payments', 'pos_sale_items', 'inventory_stock_movements', 'pos_sales', 'pos_finalize_idempotency', 'pos_cash_registers', 'inventory_stock_balances', 'inventory_item_stock']) {
+    for (const table of ['pos_sale_sales_sync', 'pos_sale_integration_outbox', 'pos_finance_ledger_entries', 'pos_cash_movements', 'pos_sale_payments', 'pos_sale_items', 'inventory_stock_movements', 'pos_sales', 'pos_finalize_idempotency', 'pos_cash_registers', 'inventory_stock_balances', 'inventory_item_stock']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
     }
     await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);
@@ -225,5 +227,62 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
     expect(result).toEqual({ cancelled: true, salesDocumentId: posMirrorSaleId(scopeA, sale.id) });
     expect(await count(`SELECT count(*) AS n FROM public.sales_documents WHERE tenant_id = $1 AND id = $2 AND status = 'cancelada'`, [tenantId, result.salesDocumentId])).toBe(1);
     expect(await count(`SELECT count(*) AS n FROM public.commission_entries WHERE tenant_id = $1 AND sale_id = $2 AND status <> 'estornada'`, [tenantId, result.salesDocumentId])).toBe(0);
+  });
+
+  it('F2-FIX13: a pendência para Vendas nasce com a venda e com o cancelamento; falha abre UMA tarefa sem dado pessoal; o reprocesso faz, fecha a pendência e a tarefa; B não vê; o app não apaga', async () => {
+    const bridge = createPostgresPosSalesBridge(database);
+    const fresh = await finalize(`fix13-${randomUUID()}`);
+    const syncRows = async (saleId: string) => (await admin.query<{ action: string; status: string; attempts: number; last_error_code: string | null; processed: boolean }>(
+      'SELECT action, status, attempts, last_error_code, processed_at IS NOT NULL AS processed FROM public.pos_sale_sales_sync WHERE tenant_id = $1 AND sale_id = $2 ORDER BY action',
+      [tenantId, saleId])).rows;
+    expect(await syncRows(fresh.id)).toEqual([{ action: 'espelhar', status: 'pendente', attempts: 0, last_error_code: null, processed: false }]);
+
+    // Falha (a mensagem tem nome e CPF: nada disso vai para a pendência nem para a tarefa).
+    const failing = {
+      store: pos,
+      run: async () => { throw Object.assign(new Error('Maria Cliente F1 529.982.247-25'), { code: 'SALES_FINANCE_REF_UNKNOWN' }); },
+      log: { error: () => undefined },
+    };
+    expect(await syncSaleToSalesDomain(failing, scopeA, fresh, 'espelhar', 'user-operadora')).toBe(false);
+    expect(await syncSaleToSalesDomain(failing, scopeA, fresh, 'espelhar', 'user-operadora')).toBe(false);
+    expect(await syncRows(fresh.id)).toEqual([{ action: 'espelhar', status: 'pendente', attempts: 2, last_error_code: 'SALES_FINANCE_REF_UNKNOWN', processed: false }]);
+    const taskId = posSalesSyncTaskId(scopeA, fresh.id, 'espelhar');
+    const tasks = (await admin.query<{ id: string; data: Record<string, unknown> }>(
+      "SELECT id::text AS id, data FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'tasks' AND data ->> 'saleId' = $3", [tenantId, companyA, fresh.id])).rows;
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ id: taskId, data: { status: 'open', priority: 'alta', type: 'pdv_vendas_pendente', ownerId: 'user-operadora', code: 'SALES_FINANCE_REF_UNKNOWN' } });
+    expect(JSON.stringify(tasks[0]!.data)).not.toMatch(/Maria|529/u);
+    expect(await pos.listPendingSalesSync(scopeA, 100)).toEqual(expect.arrayContaining([{ saleId: fresh.id, action: 'espelhar' }]));
+    // Empresa B não vê a pendência da A (dz23_app, RLS).
+    expect(await pos.listPendingSalesSync(scopeB, 100)).toEqual([]);
+
+    // Reprocesso com o caminho real: a venda vai para Vendas, a pendência fecha e a tarefa vira concluída.
+    const real = {
+      store: pos,
+      run: async (item: PosSale, action: 'espelhar' | 'cancelar') => (action === 'espelhar'
+        ? bridge.recordSale({ scope: scopeA, sale: item, actorId: 'user-operadora', audit })
+        : bridge.cancelSale({ scope: scopeA, saleId: item.id, reason: item.cancelReason ?? 'x', actorId: 'user-operadora', audit })),
+      log: { error: () => undefined },
+    };
+    const done = await reprocessPendingSalesSync(real, scopeA, 'user-operadora', 100);
+    expect(done.failed).toBe(0);
+    expect((await syncRows(fresh.id))[0]).toMatchObject({ status: 'feito', processed: true });
+    expect(await count(`SELECT count(*) AS n FROM public.sales_documents WHERE tenant_id = $1 AND id = $2 AND status = 'confirmada'`, [tenantId, posMirrorSaleId(scopeA, fresh.id)])).toBe(1);
+    expect((await admin.query<{ status: string }>("SELECT data ->> 'status' AS status FROM public.workspace_records WHERE id = $1", [taskId])).rows[0]).toEqual({ status: 'done' });
+    expect(await pos.listPendingSalesSync(scopeA, 100)).toEqual([]);
+
+    // Cancelamento no caixa: nova pendência ('cancelar') na transação do cancelamento.
+    await pos.cancelSale(scopeA, { id: fresh.id, reason: 'Erro de digitação', operator: 'Caixa F1', actorId: 'user-operadora' });
+    expect((await syncRows(fresh.id)).map((row) => [row.action, row.status])).toEqual([['cancelar', 'pendente'], ['espelhar', 'feito']]);
+    await reprocessPendingSalesSync(real, scopeA, 'user-operadora', 100);
+    expect(await count(`SELECT count(*) AS n FROM public.sales_documents WHERE tenant_id = $1 AND id = $2 AND status = 'cancelada'`, [tenantId, posMirrorSaleId(scopeA, fresh.id)])).toBe(1);
+    expect((await syncRows(fresh.id)).map((row) => [row.action, row.status])).toEqual([['cancelar', 'feito'], ['espelhar', 'feito']]);
+
+    // O app não apaga a pendência (privilégio mínimo).
+    const appDelete = await database.withTenantScope(scopeA, (tx) => tx.execute(sql`DELETE FROM public.pos_sale_sales_sync WHERE sale_id = ${fresh.id}::uuid`)).then(() => 'apagou', (error: unknown) => {
+      const cause = (error as { cause?: { code?: string } }).cause;
+      return (error as { code?: string }).code ?? cause?.code ?? String(error);
+    });
+    expect(appDelete).toBe('42501');
   });
 });

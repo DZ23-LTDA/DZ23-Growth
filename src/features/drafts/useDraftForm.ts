@@ -20,6 +20,11 @@ export interface UseDraftFormOptions<T> {
   initial: T;
   /** Campos deste formulário que nunca vão para o rascunho, além da lista global. */
   sensitiveFields?: readonly (keyof T & string)[];
+  /**
+   * F2-FIX13 (LGPD): lista fechada dos campos que PODEM ir para o rascunho do navegador. Com ela, só
+   * esses campos são gravados (formulário de dado pessoal guarda só o que não identifica ninguém).
+   */
+  savedFields?: readonly (keyof T & string)[];
   /** Falso enquanto o diálogo está fechado: nada é gravado e, ao ficar verdadeiro, o formulário recarrega. */
   active?: boolean;
 }
@@ -106,7 +111,7 @@ interface PendingClose {
  * Padrão único de rascunho e descarte dos formulários (F1-H1).
  * Rascunho salvo 1 s depois da última mudança, na chave da empresa/usuário (ver `draft-storage`).
  */
-export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = true }: UseDraftFormOptions<T>): DraftForm<T> {
+export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields, active = true }: UseDraftFormOptions<T>): DraftForm<T> {
   const scope = useDraftScope();
   const initialSignature = draftSignature(initial);
   const [clearTick, setClearTick] = useState(0);
@@ -118,6 +123,7 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = tr
   const initialRef = useRef(initial);
   initialRef.current = initial;
   const sensitive = useMemo(() => (sensitiveFields ?? []) as readonly string[], [sensitiveFields]);
+  const saved = useMemo(() => savedFields as readonly string[] | undefined, [savedFields]);
 
   const build = (): InternalState<T> => {
     const base = initialRef.current;
@@ -147,7 +153,7 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = tr
   const canPersist = active && scope !== null;
 
   // Rascunho pendente (ainda não gravado), para gravar ao desmontar ou fechar a aba.
-  const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[] } | null>(null);
+  const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[]; saved: readonly string[] | undefined } | null>(null);
 
   useEffect(() => {
     if (!canPersist || !scope) {
@@ -159,18 +165,18 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = tr
       removeDraft(scope, formKey);
       return;
     }
-    const payload = { scope, formKey, values, sensitive };
+    const payload = { scope, formKey, values, sensitive, saved };
     pendingRef.current = payload;
     const timer = window.setTimeout(() => {
-      saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive);
+      saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive, payload.saved);
       if (pendingRef.current === payload) pendingRef.current = null;
     }, DRAFT_AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [canPersist, scope, formKey, values, isDirty, sensitive]);
+  }, [canPersist, scope, formKey, values, isDirty, sensitive, saved]);
 
   useEffect(() => () => {
     const pending = pendingRef.current;
-    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive);
+    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved);
   }, []);
 
   // `clearDrafts()` (troca de empresa, logout) zera os formulários abertos do escopo apagado.
@@ -190,7 +196,7 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, active = tr
     if (!active || !isDirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const pending = pendingRef.current;
-      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive);
+      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved);
       event.preventDefault();
       event.returnValue = "";
     };

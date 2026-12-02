@@ -5,6 +5,7 @@ import {
   ANONYMIZATION_ERASED_ITEMS,
   ANONYMIZATION_LEGAL_BASIS,
   anonymizedLostReason,
+  anonymizedSalesDocumentText,
   erasedContractTerms,
   redactPartyTraces,
   PrivacySubjectError,
@@ -306,5 +307,57 @@ describe('buildPartyPersonalDataExport', () => {
     expect(exported.sales.totalCents).toBe(12_345);
     expect(exported.sales.count).toBe(2);
     expect(exported.receivables.openCount).toBe(1);
+  });
+});
+
+describe('F2-FIX13: e-mail, telefone e endereço também saem do texto guardado; observações das vendas', () => {
+  const replacement = 'Titular anonimizado LGPD-2026-000123';
+  const traces = {
+    name: 'Maria Titular Souza',
+    document: { kind: 'cpf' as const, value: '52998224725' },
+    emails: ['titular@exemplo.test', 'Financeiro@Maria.test'],
+    phones: ['1133334444', '11999990000'],
+    addresses: [{ street: 'Rua das Flores', number: '10', postalCode: '13010-000' }],
+  };
+
+  it('redactPartyTraces troca e-mail (o da pessoa e qualquer outro), telefone (com e sem máscara, com e sem DDD) e endereço (rua com número e CEP)', () => {
+    const text = 'Maria (titular@exemplo.test, FINANCEIRO@maria.test, outro@empresa.test) liga no (11) 3333-4444, 3333-4444 ou +55 11 99999-0000; '
+      + 'entrega na Rua das Flores, 10 — CEP 13010-000 (13010000). Pedido 1234567890 fica.';
+    const redacted = redactPartyTraces(text, traces, replacement) as string;
+    expect(redacted).not.toMatch(/maria|souza|@|3333|4444|99999|flores|13010/iu);
+    expect(redacted).toContain('e-mail removido');
+    expect(redacted).toContain('telefone removido');
+    expect(redacted).toContain('endereço removido');
+    // Número que não é dado da pessoa fica.
+    expect(redacted).toContain('Pedido 1234567890 fica.');
+    expect(redactPartyTraces({ secoes: [{ content: 'Contato: titular@exemplo.test' }] }, traces, replacement))
+      .toEqual({ secoes: [{ content: 'Contato: e-mail removido' }] });
+    // Sem os campos novos, continua como antes (nome e documento).
+    expect(redactPartyTraces('Maria ligou', { name: 'Maria Titular Souza', document: null }, replacement)).toBe(`${replacement} ligou`);
+  });
+
+  it('orçamento (não fiscal, sem guarda): observações, internas e fiscais zeradas; a marca do PDV fica só com vendedor e venda, o nome digitado vira o genérico', () => {
+    const marker = JSON.stringify({ pdvQuote: { vendor: 'Carla', clientName: 'Maria Souza', convertedSaleId: 'venda-1', note: 'Maria pediu desconto' } });
+    expect(anonymizedSalesDocumentText({ kind: 'orcamento', notes: 'Maria volta sexta', internalNotes: marker, fiscalNotes: 'CPF 529.982.247-25' }, traces, replacement))
+      .toEqual({ notes: null, internalNotes: JSON.stringify({ pdvQuote: { vendor: 'Carla', clientName: replacement, convertedSaleId: 'venda-1' } }), fiscalNotes: null });
+    expect(anonymizedSalesDocumentText({ kind: 'orcamento', notes: null, internalNotes: 'Orçamento da Maria (texto livre)', fiscalNotes: null }, traces, replacement))
+      .toEqual({ notes: null, internalNotes: null, fiscalNotes: null });
+  });
+
+  it('venda e pedido (guardados): o texto fica, com nome, documento, e-mail, telefone e endereço trocados', () => {
+    for (const kind of ['venda', 'pedido'] as const) {
+      const result = anonymizedSalesDocumentText({
+        kind, notes: 'Entregar para Maria na Rua das Flores, 10', internalNotes: JSON.stringify({ pdvSaleId: 'abc' }), fiscalNotes: 'CPF 529.982.247-25 — titular@exemplo.test',
+      }, traces, replacement);
+      expect(JSON.stringify(result)).not.toMatch(/maria|flores|52998224725|529\.982|titular@/iu);
+      expect(result.notes).toBe(`Entregar para ${replacement} na endereço removido`);
+      expect(result.internalNotes).toBe(JSON.stringify({ pdvSaleId: 'abc' }));
+      expect(result.fiscalNotes).toBe('CPF documento guardado no registro de guarda — e-mail removido');
+    }
+  });
+
+  it('motivo de perda em branco fica como está (não vira "Motivo removido")', () => {
+    expect(anonymizedLostReason('')).toBe('');
+    expect(anonymizedLostReason('   ')).toBe('   ');
   });
 });

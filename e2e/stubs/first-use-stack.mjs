@@ -30,7 +30,7 @@ function log(event, data = {}) {
   process.stdout.write(`${JSON.stringify({ event, ...data })}\n`);
 }
 
-function findOpenssl() {
+export function findOpenssl() {
   const candidates = [process.env.E2E_OPENSSL, 'openssl', 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe', 'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe'];
   for (const candidate of candidates.filter(Boolean)) {
     try {
@@ -43,7 +43,7 @@ function findOpenssl() {
   throw new Error('openssl não encontrado (defina E2E_OPENSSL com o caminho do executável).');
 }
 
-function createTestCertificate(dir) {
+export function createTestCertificate(dir) {
   const key = join(dir, 'stub-key.pem');
   const cert = join(dir, 'stub-cert.pem');
   execFileSync(findOpenssl(), [
@@ -56,7 +56,7 @@ function createTestCertificate(dir) {
 }
 
 /** `.env.development.example` → objeto (sem comentários; valores como estão no arquivo). */
-function readExampleEnv() {
+export function readExampleEnv() {
   const values = {};
   for (const line of readFileSync(join(backendDir, '.env.development.example'), 'utf8').split(/\r?\n/u)) {
     if (!line || line.startsWith('#')) continue;
@@ -67,7 +67,7 @@ function readExampleEnv() {
   return values;
 }
 
-function secret() {
+export function secret() {
   return randomBytes(32).toString('hex');
 }
 
@@ -78,7 +78,7 @@ function requireDatabaseEnv() {
   return Object.fromEntries(names.map((name) => [name, process.env[name]]));
 }
 
-async function waitHttp(url, ms) {
+export async function waitHttp(url, ms) {
   const until = Date.now() + ms;
   while (Date.now() < until) {
     try {

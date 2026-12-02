@@ -11,7 +11,7 @@ import { requireAuthentication, requirePermission } from '../../security/index.j
 import { listAllWorkspaceRecordItems, resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from '../workspace-records/index.js';
 import { requirePosModule } from './pos-module.js';
-import { posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
+import { posAdvancedMoneySchema, posCompanyQuerySchema, posIdParamsSchema } from './pos.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../workspace-records/index.js';
@@ -21,11 +21,11 @@ import type { SalesAuditWriter, SalesContext } from '../../sales/sales.service.j
 
 const itemSchema = z.object({
   productId: z.string().min(1).max(200), name: z.string().min(1).max(500),
-  quantity: z.number().positive(), unitPrice: z.number().nonnegative(), discount: z.number().nonnegative().optional(),
+  quantity: z.number().positive(), unitPrice: posAdvancedMoneySchema, discount: posAdvancedMoneySchema.optional(),
 }).passthrough();
 const idempotencySchema = z.string().trim().min(8).max(200);
-const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: z.number().nonnegative().default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
-const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: z.number().nonnegative().default(0), total: z.number().nonnegative(), notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
+const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
+const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), total: posAdvancedMoneySchema, notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
 const quotePatchSchema = z.object({ status: z.enum(['aberto', 'convertido', 'expirado', 'cancelado']), convertedSaleId: z.string().max(200).optional() }).strict();
 const returnSchema = z.object({ saleId: z.string().uuid(), operator: z.string().trim().min(1).max(200), refundMethod: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']), reason: z.enum(['defeito', 'arrependimento', 'troca', 'outro']), notes: z.string().max(2_000).optional(), exchangeSaleId: z.string().uuid().optional(), idempotencyKey: idempotencySchema }).strict();
 const commissionSchema = z.object({ saleId: z.string().uuid(), idempotencyKey: idempotencySchema }).strict();

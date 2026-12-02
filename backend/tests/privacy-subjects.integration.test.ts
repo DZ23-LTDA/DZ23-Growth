@@ -71,9 +71,15 @@ const HISTORY_OLD_DEFAULT = randomUUID();
 const HISTORY_STANDARD = randomUUID();
 const HISTORY_NULL = randomUUID();
 const HISTORY_OUTRA = randomUUID();
+// F2-FIX13: motivo em branco no histórico (não é sobrescrito); reajuste do contrato com observação.
+const HISTORY_EMPTY = randomUUID();
+const ADJUSTMENT = randomUUID();
 const FREE_REASON = 'A Maria Souza achou caro (529.982.247-25)';
-/** Tudo o que identifica a Maria em texto livre (nome, partes do nome, documento com e sem máscara, e-mail). */
-const MARIA_TRACES = /maria|souza|52998224725|529\.982\.247-25|maria@exemplo/iu;
+/** Tudo o que identifica a Maria em texto livre (nome, partes do nome, documento com e sem máscara, e-mail, telefone e endereço — F2-FIX13). */
+const MARIA_TRACES = /maria|souza|52998224725|529\.982\.247-25|maria@exemplo|titular@exemplo|3333-4444|99999-0000|flores/iu;
+/** F2-FIX13: texto livre das vendas da Maria (cópia com nome, documento, e-mail, telefone e endereço). */
+const SALE_NOTES = 'Entregar para Maria Souza na Rua das Flores, 10 — ligar (11) 3333-4444';
+const SALE_FISCAL = 'CPF 529.982.247-25 — titular@exemplo.test';
 const MARIA_CPF = '52998224725';
 const OUTRA_CPF = '11144477735';
 const owner = 'user-h3-dono';
@@ -84,6 +90,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
   let service: PrivacySubjectsService<DatabaseTransaction>;
   let sales: DrizzleSalesRepository;
   let saleId = '';
+  const quotes: Record<'quoteOpen' | 'quoteLocked', string> = { quoteOpen: '', quoteLocked: '' };
   let failAudit = false;
   const events: AuditEvent[] = [];
 
@@ -131,8 +138,21 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       items: [{ itemId: ITEM_A, description: 'Serviço', quantity: '1', unitPriceCents: 100000 }],
       discount: { type: 'valor', value: 0 }, freightCents: 0,
       installments: [{ number: 1, dueDate: '2025-06-10', amountCents: 100000, method: 'pix' }],
+      notes: SALE_NOTES, internalNotes: 'Maria pediu nota com o CPF', fiscalNotes: SALE_FISCAL,
     } as SalesDocumentDraft;
     saleId = (await database.withTenantScope(scopeA, (tx) => sales.create(tx, scopeA, draft, owner))).id;
+    // F2-FIX13: dois orçamentos da Maria (um aberto e um expirado, travado) com observações e a marca do PDV.
+    const quoteMarker = JSON.stringify({ pdvQuote: { vendor: 'Carla', clientName: 'Maria Souza', note: 'Maria pediu desconto' } });
+    for (const [number, key] of [[1, 'quoteOpen'], [2, 'quoteLocked']] as const) {
+      const quote = {
+        kind: 'orcamento', number, partyId: MARIA, issueDate: '2025-05-01', validUntil: '2025-05-20', ownerId: owner,
+        items: [{ itemId: ITEM_A, description: 'Serviço', quantity: '1', unitPriceCents: 50000 }],
+        discount: { type: 'valor', value: 0 }, freightCents: 0,
+        notes: SALE_NOTES, internalNotes: quoteMarker, fiscalNotes: SALE_FISCAL,
+      } as unknown as SalesDocumentDraft;
+      quotes[key] = (await database.withTenantScope(scopeA, (tx) => sales.create(tx, scopeA, quote, owner))).id;
+    }
+    await admin.query(`UPDATE public.sales_documents SET status = 'expirado' WHERE id = $1`, [quotes.quoteLocked]);
     for (const [id, party, status] of [[RECEIVABLE, MARIA, 'aberta'], [OUTRA_RECEIVABLE, OUTRA, 'aberta']] as const) {
       await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
         [id, tenantId, companyA, JSON.stringify({ direction: 'receber', customer: 'Maria Titular Souza', partyId: party, description: 'Venda nº 1 · parcela 1/1', amount: 1000, amountCents: 100000, dueAt: '2025-06-10T12:00:00.000Z', status, origin: 'venda', saleId }), owner]);
@@ -168,6 +188,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       [HISTORY_STANDARD, LOST_STANDARD, 'perdida', 'Preço'],
       [HISTORY_NULL, OPPORTUNITY, 'aberta', null],
       [HISTORY_OUTRA, LOST_OUTRA, 'perdida', 'Outra Pessoa sumiu'],
+      [HISTORY_EMPTY, LOST_FREE, 'perdida', ''],
     ] as const) {
       await admin.query(`INSERT INTO public.crm_stage_history (id, tenant_id, company_id, opportunity_id, to_stage_id, from_status, to_status, reason, created_by)
         VALUES ($1, $2, $3, $4, $5, 'aberta', $6, $7, $8)`, [id, tenantId, companyA, opportunity, STAGE, toStatus, reason, owner]);
@@ -175,7 +196,9 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     // F2-FIX11: contratos. Termos no formato da cópia da E3 (nome, seções com documento, título com o nome).
     const terms = JSON.stringify({
       origem: 'workspace:contracts', titulo: 'Contrato Maria Souza', valor: 300, clienteNome: 'Maria Titular Souza', envelopeId: 'env-1',
-      secoes: [{ title: 'Partes', content: 'Maria Titular Souza, CPF 529.982.247-25, maria@exemplo.test' }], versoes: [{ v: 1, by: 'Maria' }], eventos: [{ message: 'Maria assinou' }],
+      secoes: [{ title: 'Partes', content: 'Maria Titular Souza, CPF 529.982.247-25, maria@exemplo.test' },
+        { title: 'Contato', content: 'titular@exemplo.test, (11) 3333-4444, recado com Pedro no 11 99999-0000; Rua das Flores, 10' }],
+      versoes: [{ v: 1, by: 'Maria' }], eventos: [{ message: 'Maria assinou' }],
     });
     const contract = (id: string, party: string, number: number, status: string, deleted: boolean) => admin.query(
       `INSERT INTO public.sales_contracts (id, tenant_id, company_id, number, party_id, status, billing_day, start_date, terms, notes, owner_id, created_by, updated_by, deleted_at)
@@ -193,6 +216,8 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       await admin.query(`INSERT INTO public.sales_contract_billings (tenant_id, company_id, contract_id, competence, due_date, amount, status) VALUES ($1, $2, $3, $4, $5, 300, 'gerada')`,
         [tenantId, companyA, CONTRACT_BILLED, competence, due]);
     }
+    await admin.query(`INSERT INTO public.sales_contract_adjustments (id, tenant_id, company_id, contract_id, competence, mode, before_amount, status, note)
+      VALUES ($1, $2, $3, $4, '2025-12', 'percentual_fixo', 300, 'recusado', 'Maria pediu para segurar o reajuste')`, [ADJUSTMENT, tenantId, companyA, CONTRACT_BILLED]);
   });
 
   afterAll(async () => {
@@ -221,6 +246,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     }
     await admin.query('DELETE FROM public.crm_opportunities WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.sales_contract_billings WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.sales_contract_adjustments WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.sales_contracts WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_stages WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_pipelines WHERE tenant_id = $1', [tenantId]);
@@ -287,7 +313,8 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     expect(exported.subject).toMatchObject({ id: MARIA, name: 'Maria Titular Souza', document: { kind: 'cpf', value: MARIA_CPF }, email: 'titular@exemplo.test', birthDate: '1990-05-01' });
     expect(exported.addresses).toEqual([expect.objectContaining({ street: 'Rua das Flores', city: 'Campinas' })]);
     expect(exported.contacts).toEqual([expect.objectContaining({ name: 'Pedro Parente' })]);
-    expect(exported.sales).toMatchObject({ count: 1, totalCents: 100000 });
+    // F2-FIX13: a venda e os dois orçamentos (o total soma só a venda confirmada).
+    expect(exported.sales).toMatchObject({ count: 3, totalCents: 100000 });
     expect(exported.receivables).toMatchObject({ count: 1, openCount: 1, items: [expect.objectContaining({ id: RECEIVABLE, amountCents: 100000, dueDate: '2025-06-10' })] });
     expect(exported.creditChecks.count).toBe(1);
     // F2-FIX11: a Maria também tem duas oportunidades perdidas (a da Outra não aparece).
@@ -399,9 +426,30 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       [HISTORY_STANDARD]: { id: HISTORY_STANDARD, reason: 'Preço', to_status: 'perdida', created_by: owner },
       [HISTORY_NULL]: { id: HISTORY_NULL, reason: null, to_status: 'aberta', created_by: owner },
       [HISTORY_OUTRA]: { id: HISTORY_OUTRA, reason: 'Outra Pessoa sumiu', to_status: 'perdida', created_by: owner },
+      // F2-FIX13: em branco não cita ninguém — fica em branco.
+      [HISTORY_EMPTY]: { id: HISTORY_EMPTY, reason: '', to_status: 'perdida', created_by: owner },
     });
     expect(result.cleared).toMatchObject({ stageHistoryReasons: 1 });
     expect((await admin.query('SELECT party_id::text, status FROM public.sales_documents WHERE id = $1', [saleId])).rows[0]).toEqual({ party_id: MARIA, status: 'confirmada' });
+    // F2-FIX13: observações das vendas. Venda (guardada, travada): o texto fica, sem nome, documento, e-mail,
+    // telefone e endereço. Orçamentos (aberto e expirado/travado): observações e fiscais zeradas; da marca do
+    // PDV fica só o vendedor e o nome digitado vira o genérico.
+    const docs = Object.fromEntries((await admin.query<{ id: string; notes: string | null; internal_notes: string | null; fiscal_notes: string | null; status: string }>(
+      'SELECT id::text AS id, notes, internal_notes, fiscal_notes, status FROM public.sales_documents WHERE id = ANY ($1::uuid[])', [[saleId, quotes.quoteOpen, quotes.quoteLocked]])).rows.map((row) => [row.id, row]));
+    const anonymizedName = `Titular anonimizado ${request.protocol}`;
+    expect(docs[saleId]).toEqual({
+      id: saleId, status: 'confirmada',
+      // "Maria Souza" = duas partes do nome: cada uma vira o genérico (regra da FIX11, uma passada só).
+      notes: `Entregar para ${anonymizedName} ${anonymizedName} na endereço removido — ligar telefone removido`,
+      internal_notes: `${anonymizedName} pediu nota com o CPF`,
+      fiscal_notes: 'CPF documento guardado no registro de guarda — e-mail removido',
+    });
+    for (const [id, status] of [[quotes.quoteOpen, 'rascunho'], [quotes.quoteLocked, 'expirado']] as const) {
+      expect(docs[id]).toEqual({ id, status, notes: null, fiscal_notes: null, internal_notes: JSON.stringify({ pdvQuote: { vendor: 'Carla', clientName: anonymizedName } }) });
+    }
+    expect(result.cleared).toMatchObject({ salesDocuments: 3, contractAdjustments: 1 });
+    // F2-FIX13: a observação do reajuste do contrato sai.
+    expect((await admin.query('SELECT note FROM public.sales_contract_adjustments WHERE id = $1', [ADJUSTMENT])).rows[0]).toEqual({ note: null });
     expect((await admin.query(`SELECT data->>'customer' AS customer FROM public.workspace_records WHERE id = $1`, [RECEIVABLE])).rows[0]).toEqual({ customer: 'Maria Titular Souza' });
 
     // Crédito, importação e funil da pessoa limpos; os da outra pessoa e da empresa B intactos.

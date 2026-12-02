@@ -190,6 +190,10 @@ export interface AnonymizationOutcome {
     lostReasons: number;
     /** F2-FIX12: linhas do histórico de etapas com o motivo livre trocado por "Motivo removido (LGPD)". */
     stageHistoryReasons: number;
+    /** F2-FIX13: documentos de venda da pessoa com as observações limpas (orçamento) ou trocadas (venda/pedido). */
+    salesDocuments: number;
+    /** F2-FIX13: reajustes dos contratos da pessoa com a observação apagada. */
+    contractAdjustments: number;
   };
 }
 

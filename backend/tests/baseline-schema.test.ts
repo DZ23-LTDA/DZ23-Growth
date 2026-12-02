@@ -75,6 +75,7 @@ const FORWARD_MIGRATIONS = [
   '20261202002700_f2_lgpd_registros_legados.sql', // F2-FIX10: f2-fix10-privacy-legacy-migration.test.ts
   '20261202002800_f2_lgpd_contratos_guarda.sql', // F2-FIX11: f2-fix11-privacy-contracts-migration.test.ts
   '20261202002900_f2_lgpd_historico_etapas.sql', // F2-FIX12: f2-fix12-privacy-stage-history-migration.test.ts
+  '20261202003000_f2_fix13_lgpd_pdv_legado.sql', // F2-FIX13: f2-fix13-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

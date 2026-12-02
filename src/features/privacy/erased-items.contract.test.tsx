@@ -36,6 +36,14 @@ describe("anonimização do titular: tela = servidor", () => {
     expect(text).toMatch(/cópia antiga/u);
   });
 
+  it("F2-FIX13: a lista cobre as observações de orçamentos, vendas e pedidos, o e-mail/telefone/endereço do texto guardado e a observação dos reajustes", () => {
+    const text = ANONYMIZATION_ERASED_ITEMS.join(" | ");
+    expect(text).toMatch(/observações dos orçamentos/u);
+    expect(text).toMatch(/observações das vendas e pedidos/u);
+    expect(text).toMatch(/e-mail, telefone e endereço no texto dos contratos com cobrança/u);
+    expect(text).toMatch(/observação dos reajustes/u);
+  });
+
   it("os atalhos de motivo de perda da tela são os motivos padrão que a anonimização mantém", async () => {
     render(<LoseDialog open title="Cestas" onConfirm={vi.fn()} onCancel={vi.fn()} />);
     const shortcuts = within(await screen.findByRole("group", { name: "Motivos comuns" })).getAllByRole("button");

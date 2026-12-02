@@ -5,6 +5,8 @@
  *
  * Fica de fora (guarda legal, LGPD art. 16, I): nome e documento ligados a vendas/pedidos, contas a
  * receber e contratos com cobrança gerada — só no registro de guarda, até o fim do prazo fiscal.
+ * F2-FIX13: o texto guardado (contratos com cobrança, observações de vendas e pedidos) fica, sem nome,
+ * documento, e-mail, telefone e endereço; o orçamento (não fiscal) perde as observações.
  * F2-FIX12: com contrato recorrente ativo ou suspenso a anonimização é recusada (encerre antes).
  */
 export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
@@ -24,7 +26,10 @@ export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
   'contato e observações das oportunidades (o título vira genérico)',
   'motivo de perda das oportunidades e do histórico de etapas, quando não é um motivo padrão',
   'nome, contato, seções e observações dos contratos sem cobrança',
-  'nome e documento no texto dos contratos com cobrança (ficam só no registro de guarda)',
+  'nome, documento, e-mail, telefone e endereço no texto dos contratos com cobrança (nome e documento ficam só no registro de guarda)',
+  'observação dos reajustes dos contratos',
+  'observações dos orçamentos (o nome digitado no caixa vira genérico)',
+  'nome, documento, e-mail, telefone e endereço nas observações das vendas e pedidos (o texto fica; nome e documento só no registro de guarda)',
   'cópia antiga do cadastro, das oportunidades, dos orçamentos e dos contratos (sistema anterior)',
   'nome no histórico de atividade dessas cópias antigas',
 ]);

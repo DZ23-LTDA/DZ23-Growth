@@ -6,6 +6,7 @@
  * - Vale 7 dias; vencido é apagado na leitura.
  * - Campos da lista `NEVER_SAVED_FIELD_PATTERNS` (senha, token, cartão, segredo, certificado...)
  *   nunca chegam ao storage, em qualquer nível do objeto.
+ * - F2-FIX13: o formulário pode passar a lista fechada do que PODE ir (`savedFields`): só ela é gravada.
  * - `clearDrafts()` é a função pública para a troca de empresa e o logout limparem rascunhos.
  */
 
@@ -92,10 +93,21 @@ export function buildDraftKey(scope: DraftScope, formKey: string): string {
   return `${DRAFT_KEY_PREFIX}${part(scope.tenantId)}:${part(scope.companyId)}:${part(scope.userId)}:${formKey}`;
 }
 
-export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = []): void {
+/**
+ * F2-FIX13 (LGPD): com `savedFields` (lista fechada), SÓ esses campos do primeiro nível vão para o
+ * storage — formulário de dado pessoal (cadastro de pessoa) guarda no navegador só o que não identifica
+ * ninguém; o resto nunca é gravado. Sem a lista, vale a regra antiga (tudo menos os proibidos).
+ */
+export function pickSavedFields<T>(values: T, savedFields?: readonly string[]): T {
+  if (!savedFields || !isPlainObject(values)) return values;
+  const allowed = new Set(savedFields);
+  return Object.fromEntries(Object.entries(values).filter(([key]) => allowed.has(key))) as T;
+}
+
+export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = [], savedFields?: readonly string[]): void {
   const store = storage();
   if (!store) return;
-  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), values: stripNeverSavedFields(values, sensitiveFields) };
+  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), values: stripNeverSavedFields(pickSavedFields(values, savedFields), sensitiveFields) };
   try {
     store.setItem(buildDraftKey(scope, formKey), JSON.stringify(payload));
   } catch {

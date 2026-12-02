@@ -215,6 +215,15 @@ describe('F2-F2: fachada dos orçamentos do PDV sobre o domínio de vendas', () 
       .rejects.toMatchObject({ code: 'POS_QUOTE_NOT_OPEN', statusCode: 409 });
   });
 
+  it('F2-FIX13: converter orçamento vencido (estado calculado "expirado", ainda gravado como enviado) é 409 POS_QUOTE_EXPIRED com mensagem clara; nada muda', async () => {
+    const old = (await d.facade.create(context(), quoteInput({ validUntil: TODAY }))).quote;
+    const later = new PosQuotesFacade<unknown>({ ...d.facade.options, today: () => '2026-12-10' });
+    const failure = await later.setStatus(context(), old.id, { status: 'convertido', convertedSaleId: randomUUID() }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'POS_QUOTE_EXPIRED', statusCode: 409 });
+    expect((failure as Error).message).toMatch(/venceu/u);
+    expect((await d.sales.get(scope, old.id))!.status).toBe('enviado');
+  });
+
   it('cancelar/excluir: vira recusado ("Excluído no PDV") e fica no histórico; repetir não muda; convertido não se exclui', async () => {
     const { quote } = await d.facade.create(context(), quoteInput());
     const cancelled = await d.facade.cancel(context(), quote.id);

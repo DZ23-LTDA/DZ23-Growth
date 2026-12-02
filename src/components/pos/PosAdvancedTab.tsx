@@ -28,6 +28,7 @@ import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
 import { PosQuotesPanel } from "./PosQuotesPanel";
+import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
 import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
@@ -344,10 +345,15 @@ function OperatorForm() {
 }
 
 function QuotesPanel({ sales, onConvertQuote }: { sales: Sale[]; onConvertQuote?: (quote: Quote) => void }) {
+  // F2-FIX13: converter e cancelar orçamento pedem sales.edit no servidor (PATCH da rota do PDV).
+  const { can } = useAccess();
+  const canEditQuotes = can("sales", "edit");
   const quotes = useQuotes();
   const a = usePosAdvancedActions();
   return (
     <PosQuotesPanel
+      canConvert={canEditQuotes}
+      canCancel={canEditQuotes}
       quotes={quotes}
       salesCount={sales.length}
       onConvert={(q) => {

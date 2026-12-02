@@ -43,10 +43,10 @@ export function HttpAuthBridge() {
 
   // ---- Mirror AuthContext -> authStore ---------------------------------
   useEffect(() => {
-    if (runtime.USE_REST_API) {
-      useAuthStore.getState().markReady();
-      return;
-    }
+    // F2-J2: com a API real, quem marca a sessão pronta é o AuthContext, depois do `/me` (ou logo,
+    // quando não há sessão salva). Marcar aqui, antes do `/me`, fazia o AccessGate mostrar "Não foi
+    // possível confirmar o seu acesso" a cada recarga, entre o refresh e o `/me`.
+    if (runtime.USE_REST_API) return;
     const store = useAuthStore.getState();
     if (!auth.user) {
       if (store.user) store.clear();

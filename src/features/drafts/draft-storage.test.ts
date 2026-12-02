@@ -33,6 +33,12 @@ describe("draft-storage", () => {
     expect(chave).toBe("dz23:draft:t%3A1:c:u:f");
   });
 
+  it("F2-FIX13: com a lista fechada de campos, só eles vão para o storage (o resto nunca é gravado)", () => {
+    saveDraft(empresaA, "pessoas:novo", { kind: "pf", name: "Maria Souza", email: "maria@exemplo.test", addresses: [{ street: "Rua das Flores" }], paymentTermsDays: "30" }, [], ["kind", "paymentTermsDays"]);
+    expect(loadDraft(empresaA, "pessoas:novo")?.values).toEqual({ kind: "pf", paymentTermsDays: "30" });
+    expect(localStorage.getItem(buildDraftKey(empresaA, "pessoas:novo"))).not.toMatch(/Maria|exemplo|Flores/u);
+  });
+
   it("salva e lê o rascunho só no mesmo escopo", () => {
     saveDraft(empresaA, "clientes:novo", { nome: "Padaria Sol" });
     expect(loadDraft(empresaA, "clientes:novo")?.values).toEqual({ nome: "Padaria Sol" });

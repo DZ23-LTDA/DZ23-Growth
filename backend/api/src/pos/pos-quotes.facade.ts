@@ -264,6 +264,11 @@ export class PosQuotesFacade<Tx = unknown> {
           throw new PosError('POS_QUOTE_ALREADY_CONVERTED', 'Este orçamento já virou venda. Atualize a lista do caixa.', 409);
         }
         if (!OPEN_STATUSES.has(current.status)) throw notOpen();
+        // F2-FIX13: a situação gravada ainda é aberta, mas a validade passou (estado calculado "expirado").
+        if (state === 'expirado') {
+          throw new PosError('POS_QUOTE_EXPIRED', 'Este orçamento venceu e não pode mais virar venda. Faça um orçamento novo (ou atualize a validade em Vendas) antes de converter.', 409);
+        }
+        if (state !== 'aberto') throw notOpen();
         const after = await this.service.markQuoteConvertedAtPos(context, id, {
           posSaleId: saleId,
           internalNotes: (locked) => writePosQuoteMarker(locked.internalNotes, { convertedSaleId: saleId }),

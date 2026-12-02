@@ -52,6 +52,7 @@ import { ModuleOffGate } from "@/features/modules/ModuleOffGate";
 import type { Product } from "@/types/sofia";
 import { diasDepoisLocal } from "@/lib/date-br";
 import { useAccess } from "@/features/access/useAccess";
+import { posRegisterAccess } from "./pos-register-access";
 
 const METHODS = Object.keys(METHOD_LABEL) as PaymentMethod[];
 const fmt = (n: number) => formatBRL(n);
@@ -137,6 +138,7 @@ function PosScreen() {
   // F2-FIX5: cancelar venda pede pos.edit e sangria/suprimento pos.create (mesma regra do servidor).
   const canCancelSale = can("pos", "edit");
   const canMoveCash = can("pos", "create");
+  const registerAccess = posRegisterAccess(can);
   const finalizeM = useFinalizeSale();
   const cancelM = useCancelSale();
   const offlineM = useSetOfflineMode();
@@ -355,7 +357,7 @@ function PosScreen() {
         <PageHeader
           title="PDV / Caixa"
           description="Abra o caixa para iniciar vendas."
-          actions={register?.closedAt ? (
+          actions={register?.closedAt && registerAccess.canReopen ? (
             <Button variant="outline" onClick={() => reopenM.mutate()}>
               Reabrir caixa anterior
             </Button>
@@ -404,6 +406,8 @@ function PosScreen() {
                 onChange={(e) => setOpenForm({ ...openForm, initialAmount: Number(e.target.value) })} />
             </div>
             <Button className="w-full"
+              disabled={!registerAccess.canOpen}
+              title={!registerAccess.canOpen ? "Seu perfil não abre caixa." : undefined}
               onClick={() => {
                 if (!openForm.operator.trim()) { toast.error("Informe o operador"); return; }
                 openM.mutate({ operator: openForm.operator, initial: openForm.initialAmount });
@@ -455,7 +459,7 @@ function PosScreen() {
           <Button size="sm" variant="outline" disabled={offlineMode || !canMoveCash} title={!canMoveCash ? "Seu perfil não registra movimentações de caixa." : offlineMode ? "Reconecte para registrar movimentações de caixa." : undefined} onClick={() => { setMoveOpen("sangria"); setMoveForm({ amount: 0, reason: "" }); }}>
             <ArrowUpRight className="mr-1 h-3.5 w-3.5" /> Sangria
           </Button>
-          <Button variant="outline" disabled={offlineMode} title={offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
+          <Button variant="outline" disabled={offlineMode || !registerAccess.canClose} title={!registerAccess.canClose ? "Seu perfil não fecha o caixa." : offlineMode ? "Sincronize as vendas antes de fechar o caixa." : undefined} onClick={() => { setCloseForm({ informed: 0, notes: "", blind: true }); setCloseOpen(true); }}>
             Fechar caixa
           </Button>
         </>}

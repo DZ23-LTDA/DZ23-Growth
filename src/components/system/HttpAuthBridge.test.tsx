@@ -94,6 +94,18 @@ describe("HttpAuthBridge", () => {
     expect(useAuthStore.getState().accessToken).toBeNull();
   });
 
+  // F2-J2 (achado no e2e com a pilha real): ao recarregar a página, a sessão é reaberta pelo
+  // AuthContext (refresh + `/me`). Se a ponte declarar a sessão "pronta" antes do `/me`, o
+  // AccessGate vê empresa escolhida sem acesso e mostra "Não foi possível confirmar o seu acesso"
+  // até o `/me` chegar. Com a API real, quem marca pronto é o AuthContext, depois do `/me`.
+  it("API mode: does not mark the session ready before the /me arrives", async () => {
+    useAuthStore.setState({ ready: false, selectedCompanyId: "company-1", access: null, accessCompanyId: null });
+    renderBridge({ user: null, loading: true, isAuthenticated: false });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useAuthStore.getState().ready).toBe(false);
+  });
+
   it("uses a real session token from context when the auth store is empty", async () => {
     renderBridge({
       session: {

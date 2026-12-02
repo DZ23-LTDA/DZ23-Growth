@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import AxeBuilder from "@axe-core/playwright";
@@ -15,7 +15,7 @@ import { openRoute, prepareOwnerSession } from "./helpers/owner-session";
  * 15 dias, com chave de idempotência) → "Anonimizar" → confirmação forte (só libera com o protocolo
  * exato) → 409 de título em aberto em português simples → título quitado → anonimização concluída e
  * ficha com o aviso da guarda legal. Em 390 px, sem rolagem lateral. A fila (Configurações › Pedidos
- * de titulares) roda quando a rota estiver ligada no `router.tsx` (arquivo de junção do coordenador).
+ * de titulares) roda sempre; se a rota sumir do `router.tsx`, o teste falha.
  */
 const apiUrl = urlDaApiDoE2E();
 const shotsDir = process.env.E2E_EVIDENCIA_DIR;
@@ -273,8 +273,6 @@ test.describe("F2-H4 — LGPD do titular (API simulada)", () => {
 
   test("fila de pedidos: destaque de quem vence em até 3 dias e recusa com motivo", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium", "Roda no projeto desktop.");
-    const router = readFileSync(join(process.cwd(), "src", "app", "router.tsx"), "utf8");
-    test.skip(!router.includes("configuracoes/privacidade-titulares"), "Aguardando a rota no router.tsx (junção do coordenador, F2-H4).");
     const external = await prepareOwnerSession(page.context(), apiUrl, "comercio");
     const state = newState();
     state.requests.push(
