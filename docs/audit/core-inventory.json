@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "a67f78e324f0efde3aada950bf879ecf89842155",
+  "commit": "b751b0cd7a32be6aa4e0361d9a9228134d32635b",
   "branch": "dz23/f2-cadastros-vendas",
   "mode": "tracked",
-  "file_count": 3456,
+  "file_count": 3464,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 21415
+      "size": 21450
     },
     {
       "path": ".gitignore",
@@ -2023,6 +2023,10 @@
       "size": 15000
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261202003400_f2_fix18_vendedor_credito_guardas.sql",
+      "size": 32489
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261201100000_company_branch.sql",
       "size": 1756
     },
@@ -2161,6 +2165,10 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql",
       "size": 4248
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261202003400_f2_fix18_vendedor_credito_guardas.sql",
+      "size": 17905
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -2788,7 +2796,7 @@
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.repository.ts",
-      "size": 25791
+      "size": 26281
     },
     {
       "path": "backend/api/src/onboarding-missions/demo-data.service.ts",
@@ -3760,7 +3768,7 @@
     },
     {
       "path": "backend/api/src/routes/pos/pos.schemas.ts",
-      "size": 4352
+      "size": 4880
     },
     {
       "path": "backend/api/src/routes/pricing/pricing.handlers.ts",
@@ -3840,7 +3848,7 @@
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.handlers.ts",
-      "size": 52445
+      "size": 53795
     },
     {
       "path": "backend/api/src/routes/workspace-records/workspace-records.schemas.ts",
@@ -3912,7 +3920,7 @@
     },
     {
       "path": "backend/api/src/sales/sales.service.ts",
-      "size": 72557
+      "size": 75101
     },
     {
       "path": "backend/api/src/sales/sales.types.ts",
@@ -5412,7 +5420,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 35367
+      "size": 35465
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -6087,6 +6095,26 @@
       "size": 14581
     },
     {
+      "path": "backend/tests/f2-fix18-finance-party.test.ts",
+      "size": 1523
+    },
+    {
+      "path": "backend/tests/f2-fix18-legacy-report-endpoint.test.ts",
+      "size": 3644
+    },
+    {
+      "path": "backend/tests/f2-fix18-migration.test.ts",
+      "size": 8801
+    },
+    {
+      "path": "backend/tests/f2-fix18-sales-idempotencia.test.ts",
+      "size": 8655
+    },
+    {
+      "path": "backend/tests/f2-fix18.integration.test.ts",
+      "size": 22056
+    },
+    {
       "path": "backend/tests/f2-fix3.integration.test.ts",
       "size": 18888
     },
@@ -6389,6 +6417,10 @@
     {
       "path": "backend/tests/helpers/integration-database.ts",
       "size": 1924
+    },
+    {
+      "path": "backend/tests/helpers/legacy-report-app.ts",
+      "size": 3546
     },
     {
       "path": "backend/tests/helpers/pos-quotes-domain.ts",
@@ -8000,7 +8032,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 325884
+      "size": 326830
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -12100,7 +12132,7 @@
     },
     {
       "path": "src/lib/logger.ts",
-      "size": 8668
+      "size": 9495
     },
     {
       "path": "src/lib/money.test.ts",

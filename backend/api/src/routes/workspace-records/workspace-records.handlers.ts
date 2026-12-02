@@ -264,6 +264,7 @@ export async function handleCreateWorkspaceRecord(
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
     if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
+    if (resource === 'finance' && isPartyNotFound(error)) throw financePartyNotFound();
     throw error;
   }
   await publishWorkspaceAutomationEvent(app, {
@@ -353,6 +354,7 @@ export async function handleUpdateWorkspaceRecord(
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
     if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
+    if (resource === 'finance' && isPartyNotFound(error)) throw financePartyNotFound();
     throw error;
   }
 
@@ -1006,15 +1008,40 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/** F2-FIX18: o gatilho finance_party_alive (003400) recusou o título para pessoa excluída. */
+/**
+ * F2-FIX18/FIX19: recusas do gatilho finance_party_alive (migração 20261202003500). O código estável é
+ * SQLSTATE 23503 + HINT fixo (DZ23_FINANCE_PARTY_DELETED / DZ23_FINANCE_PARTY_NOT_FOUND), lido direto do
+ * erro do pg ou de `cause` (drizzle embrulha). O texto da mensagem NÃO conta (pode mudar).
+ */
+const FINANCE_PARTY_DELETED_HINT = 'DZ23_FINANCE_PARTY_DELETED';
+const FINANCE_PARTY_NOT_FOUND_HINT = 'DZ23_FINANCE_PARTY_NOT_FOUND';
+
+function hasPostgresHint(error: unknown, code: string, hint: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as { code?: unknown; hint?: unknown; cause?: { code?: unknown; hint?: unknown } };
+  if (value.code === code && value.hint === hint) return true;
+  return Boolean(value.cause && typeof value.cause === 'object' && value.cause.code === code && value.cause.hint === hint);
+}
+
+/** Pessoa do título excluída (422 FINANCE_PARTY_DELETED). */
 export function isPartyDeleted(error: unknown): boolean {
-  if (!isPostgresCode(error, '23503') || !error || typeof error !== 'object') return false;
-  const value = error as { message?: unknown; cause?: { message?: unknown } };
-  return value.message === 'PARTY_DELETED' || value.cause?.message === 'PARTY_DELETED';
+  return hasPostgresHint(error, '23503', FINANCE_PARTY_DELETED_HINT);
 }
 
 function financePartyDeleted(): WorkspaceRecordRouteError {
   return new WorkspaceRecordRouteError('FINANCE_PARTY_DELETED', 'A pessoa deste título foi excluída. Escolha outra pessoa.', 422);
+}
+
+/**
+ * Pessoa do título que não é desta empresa — de outra empresa ou inquilino, inexistente ou fora do formato
+ * uuid (422 FINANCE_PARTY_NOT_FOUND).
+ */
+export function isPartyNotFound(error: unknown): boolean {
+  return hasPostgresHint(error, '23503', FINANCE_PARTY_NOT_FOUND_HINT);
+}
+
+function financePartyNotFound(): WorkspaceRecordRouteError {
+  return new WorkspaceRecordRouteError('FINANCE_PARTY_NOT_FOUND', 'A pessoa deste título não foi encontrada nesta empresa. Escolha outra pessoa.', 422);
 }
 
 function isPostgresCode(error: unknown, code: string): boolean {

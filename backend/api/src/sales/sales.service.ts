@@ -4,6 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 
 import { MoneyError, multiplyQuantity } from '../../../shared/src/money.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
+import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
@@ -160,6 +161,14 @@ export interface SalesStore<Tx = unknown> {
    * Sem ele (memória: as transações já são em série) vale o que foi lido antes da transação.
    */
   lockPartyCredit?(tx: Tx, scope: SalesScope, partyId: string): Promise<PartyCreditSnapshot | null>;
+  /**
+   * F2-FIX19 (idempotência, achado 3 do parecer da FIX17/18): a venda `saleId` foi liberada acima do
+   * limite de crédito? No Postgres, a trilha `sales.credit_limit.override` da própria venda (gravada na
+   * transação dela, lida com o RLS da empresa); na memória, o que `noteCreditOverride` anotou.
+   */
+  creditOverridden?(scope: SalesScope, saleId: string): Promise<boolean>;
+  /** Na memória (sem trilha consultável): anota a venda liberada. No Postgres a trilha já guarda. */
+  noteCreditOverride?(scope: SalesScope, saleId: string): void;
 }
 
 export type PartyCreditSnapshot = { creditLimitCents: number | null; creditStatus: Party['creditStatus'] };
@@ -179,6 +188,14 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
         .for('update');
       return row ? { creditLimitCents: numericToCents(row.creditLimit), creditStatus: row.creditStatus } : null;
     },
+    async creditOverridden(scope, saleId) {
+      const rows = await database.withTenantScope(scope, (tx) => tx.select({ id: auditTrail.id })
+        .from(auditTrail)
+        .where(and(eq(auditTrail.tenantId, scope.tenantId), eq(auditTrail.companyId, scope.companyId),
+          eq(auditTrail.resource, 'sales_documents'), eq(auditTrail.recordId, saleId), eq(auditTrail.action, CREDIT_OVERRIDE_ACTION)))
+        .limit(1));
+      return rows.length > 0;
+    },
   };
 }
 
@@ -187,6 +204,8 @@ export type InMemorySalesStore = SalesStore<InMemorySalesTransaction> & { readon
 /** App de teste e desenvolvimento sem banco: transações em série; a que falha desfaz documento e número. */
 export function inMemorySalesStore(repository = new InMemorySalesRepository()): InMemorySalesStore {
   const counters = new Map<string, number>();
+  const overridden = new Set<string>();
+  const saleKey = (scope: SalesScope, saleId: string) => JSON.stringify([scope.tenantId, scope.companyId, saleId]);
   return {
     repository,
     transaction: (_scope, work) => repository.transaction(async (tx) => {
@@ -206,6 +225,10 @@ export function inMemorySalesStore(repository = new InMemorySalesRepository()): 
       return issued;
     },
     auditTransaction: () => undefined,
+    creditOverridden: async (scope, saleId) => overridden.has(saleKey(scope, saleId)),
+    noteCreditOverride: (scope, saleId) => {
+      overridden.add(saleKey(scope, saleId));
+    },
   };
 }
 
@@ -414,7 +437,7 @@ export class SalesService<Tx = unknown> {
     const { scope, actorId } = context;
     const id = idempotentSalesId(scope, actorId, 'create', input.idempotencyKey);
     const replay = await this.store.repository.get(scope, id);
-    if (replay) return sameCreateRequest(this.visibleReplay(context, replay), input);
+    if (replay) return this.replayCreate(context, replay, input);
     try {
       const settings = await this.store.repository.getSettings(scope);
       // F2-FIX16 (I-1): na criação pela tela/API a alçada mede o preço digitado contra o de referência.
@@ -425,7 +448,7 @@ export class SalesService<Tx = unknown> {
       });
     } catch (error) {
       const winner = await this.raceWinner(error, () => this.store.repository.get(scope, id));
-      if (winner) return sameCreateRequest(this.visibleReplay(context, winner), input);
+      if (winner) return this.replayCreate(context, winner, input);
       throw translateSalesError(error);
     }
   }
@@ -794,6 +817,21 @@ export class SalesService<Tx = unknown> {
     return created;
   }
 
+  /**
+   * F2-FIX19 (achado 3): repetição do criar com a mesma chave. Além do corpo (sameCreateRequest), a
+   * liberação de crédito: venda que só passou LIBERADA acima do limite, repetida sem `overrideCreditLimit`,
+   * é outro pedido (422). A flag é permissão, não dado gravado: venda que não precisou de liberação é a
+   * mesma com ou sem ela (efeito igual).
+   */
+  private async replayCreate(context: SalesContext, doc: SalesDocument, input: SalesDocumentCommand & { kind: SalesDocumentKind }): Promise<SalesDocument> {
+    const visible = sameCreateRequest(this.visibleReplay(context, doc), input);
+    if (input.overrideCreditLimit !== true && visible.kind === 'venda' && this.store.creditOverridden
+      && await this.store.creditOverridden(context.scope, visible.id)) {
+      throw idempotencyKeyReused();
+    }
+    return visible;
+  }
+
   /** Venda confirmada: crédito, número, documento, recebíveis, comissão, estoque e trilha na MESMA transação. */
   private async confirmSale(tx: Tx, context: SalesContext, prepared: Prepared, overrideCreditLimit: boolean): Promise<SalesDocument> {
     const { scope, actorId } = context;
@@ -805,8 +843,9 @@ export class SalesService<Tx = unknown> {
     await this.commissions.onSaleConfirmed(tx, sale);
     await this.inventory.onSaleConfirmed(tx, sale);
     if (credit.overridden) {
+      this.store.noteCreditOverride?.(scope, sale.id);
       await context.audit({
-        action: 'sales.credit_limit.override',
+        action: CREDIT_OVERRIDE_ACTION,
         resource: 'sales_documents',
         recordId: sale.id,
         summary: `Venda nº ${sale.number} liberada acima do limite de crédito de ${prepared.party.name}`,
@@ -1237,11 +1276,16 @@ function sameCreateRequest(doc: SalesDocument, input: SalesDocumentCommand & { k
     && (input.freightCents ?? 0) === doc.freightCents
     && (input.otherCostsCents ?? 0) === doc.otherCostsCents
     && sameRestOfBody(doc, input, items);
-  if (!same) {
-    throw new SalesApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada com outros dados. Recarregue a tela e salve de novo.');
-  }
+  if (!same) throw idempotencyKeyReused();
   return doc;
 }
+
+function idempotencyKeyReused(): SalesApiError {
+  return new SalesApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada com outros dados. Recarregue a tela e salve de novo.');
+}
+
+/** Trilha da venda liberada acima do limite de crédito (também lida na repetição do criar). */
+const CREDIT_OVERRIDE_ACTION = 'sales.credit_limit.override';
 
 /** Texto livre como o banco guarda: só espaço em branco vira ausente. */
 function storedText(value: string | undefined): string | undefined {

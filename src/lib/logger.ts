@@ -87,6 +87,17 @@ function isOpaque(value: object): boolean {
     || (typeof Window !== "undefined" && value instanceof Window);
 }
 
+/**
+ * F2-FIX19: `URL`, `Request` e `Response` guardam o endereço em getter do protótipo (sem chave própria
+ * enumerável): a descida por chaves não via o token. Devolve o href/url para a máscara tratar como texto.
+ */
+function addressOf(value: object): string | undefined {
+  if (typeof URL !== "undefined" && value instanceof URL) return value.href;
+  if (typeof Request !== "undefined" && value instanceof Request) return value.url;
+  if (typeof Response !== "undefined" && value instanceof Response) return value.url;
+  return undefined;
+}
+
 function redact(root: unknown): unknown {
   const seen = new Map<object, unknown>();
   let nodes = 0;
@@ -97,6 +108,12 @@ function redact(root: unknown): unknown {
     if (value === null || typeof value !== "object") return value;
     if (seen.has(value)) return seen.get(value);
     if (isOpaque(value)) return value;
+    // Endereço com token: vira o texto mascarado (perde o objeto, nunca vaza o token); sem token, segue.
+    const address = addressOf(value);
+    if (address !== undefined) {
+      const masked = redactText(address);
+      return masked === address ? value : masked;
+    }
     nodes += 1;
     if (depth > REDACT_MAX_DEPTH || nodes > REDACT_MAX_NODES) return flatten(value);
 
