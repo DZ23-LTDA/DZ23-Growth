@@ -455,6 +455,7 @@ export class CrmService<Tx = unknown> {
 
     try {
       return await this.store.transaction(scope, async (tx) => {
+        await this.lockStage(tx, scope, pipeline.id, stage.id);
         const members = await this.repository.stageMembers(tx, scope, stage.id);
         const draft = withoutUndefined({
           id,
@@ -690,6 +691,9 @@ export class CrmService<Tx = unknown> {
     options: { position?: number; lostReason?: string; reason?: string; action: string },
   ): Promise<CrmOpportunity> {
     const { scope, actorId } = context;
+    // F2-FIX9: funil travado ANTES da oportunidade (mesma ordem da exclusão de etapa/funil) e etapa
+    // reconferida: a etapa lida fora da transação pode ter sido excluída nesse meio-tempo.
+    await this.lockStage(tx, scope, pipeline.id, stage.id);
     const current = await this.lockVisible(tx, context, id, 'edit');
     const closing = closingFields(stage.kind, options.lostReason, current, this.now());
     const members = (await this.repository.stageMembers(tx, scope, stage.id)).filter((member) => member.id !== current.id);
@@ -751,8 +755,10 @@ export class CrmService<Tx = unknown> {
     const updated = new Map<string, CrmOpportunity>();
     await this.store.transaction(context.scope, async (tx) => {
       for (const { opportunity, sale } of won) {
+        // F2-FIX9: funil antes da oportunidade (a ordem do `relocate` e da exclusão de etapa).
+        if (!(await this.repository.lockPipeline(tx, context.scope, opportunity.pipelineId))) continue;
         const current = await this.repository.lockOpportunity(tx, context.scope, opportunity.id);
-        if (!current || current.status !== 'aberta' || current.quoteId !== opportunity.quoteId) continue;
+        if (!current || current.status !== 'aberta' || current.quoteId !== opportunity.quoteId || current.pipelineId !== opportunity.pipelineId) continue;
         const pipeline = pipelines.find((candidate) => candidate.id === current.pipelineId);
         const stage = pipeline?.stages.find((candidate) => candidate.kind === 'ganha');
         if (!pipeline || !stage) continue;
@@ -765,8 +771,21 @@ export class CrmService<Tx = unknown> {
 
   /** Mudança automática (sem checar o dono: quem lê não precisa poder editar). */
   private async relocateAsSystem(tx: Tx, context: CrmContext, current: CrmOpportunity, pipeline: CrmPipeline, stage: CrmStage, reason: string): Promise<CrmOpportunity> {
-    const systemContext: CrmContext = { ...context, authorize: () => undefined };
+    // F2-FIX9: autor do histórico e do `updated_by` é o sistema, não quem só abriu a lista.
+    const systemContext: CrmContext = { ...context, actorId: SYSTEM, authorize: () => undefined };
     return this.relocate(tx, systemContext, current.id, pipeline, stage, { action: 'crm.opportunity.win', reason });
+  }
+
+  /**
+   * F2-FIX9: trava o funil (FOR UPDATE, como `deleteStage`/`deletePipeline`) e confere que a etapa
+   * ainda existe nele. Sem isso, criar/mover com o funil lido antes da transação gravava numa etapa
+   * excluída nesse meio-tempo (a exclusão contou zero oportunidades e apagou).
+   */
+  private async lockStage(tx: Tx, scope: CrmScope, pipelineId: string, stageId: string): Promise<CrmStage> {
+    const pipeline = await this.repository.lockPipeline(tx, scope, pipelineId);
+    const stage = pipeline?.stages.find((candidate) => candidate.id === stageId);
+    if (!pipeline || !stage) throw new CrmApiError('CRM_STAGE_NOT_FOUND');
+    return stage;
   }
 
   private async lockVisible(tx: Tx, context: CrmContext, id: string, action: CrmRecordAction): Promise<CrmOpportunity> {

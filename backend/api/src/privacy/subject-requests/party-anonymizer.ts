@@ -77,10 +77,13 @@ export function fiscalRetentionUntil(date: string): string {
   return `${year + FISCAL_RETENTION_YEARS}-12-31`;
 }
 
+const SETTLED_RECEIVABLE_STATUSES: ReadonlySet<string> = new Set(['paga', 'pago', 'cancelada', 'cancelado']);
+
 /** Aberto = nem pago nem cancelado (vazio ou desconhecido conta como aberto). */
 export function isOpenReceivableStatus(status: string): boolean {
-  const normalized = status.trim().toLowerCase();
-  return normalized !== 'paga' && normalized !== 'cancelada';
+  // F2-FIX9: o Financeiro também grava "pago"/"cancelado" (a trava de título aceita os dois); antes
+  // o título liquidado nessas grafias contava como aberto e recusava o pedido do titular.
+  return !SETTLED_RECEIVABLE_STATUSES.has(status.trim().toLowerCase());
 }
 
 function receivableReferenceDate(receivable: ReceivableSnapshot, now: Date): string {

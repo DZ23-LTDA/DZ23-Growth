@@ -156,6 +156,16 @@ describe('F2-H3: pedidos do titular (POST/GET /api/privacy/subject-requests)', (
     expect(auditOf(fixture, 'privacy.subject.request')).toHaveLength(1);
   });
 
+  it('F2-FIX9: repetir a chave de outra pessoa sem ver o titular → 403 (o replay não devolve o pedido sem reautorizar)', async () => {
+    const fixture = await buildFixture();
+    const idempotencyKey = key();
+    expect((await openRequest(fixture, { idempotencyKey, details: 'cliente pediu por telefone' })).statusCode).toBe(201);
+    // contador-1 registra pedidos de privacidade, mas não vê clientes.
+    const replay = await openRequest(fixture, { idempotencyKey }, 'contador-1');
+    expect(replay.statusCode).toBe(403);
+    expect(replay.body).not.toContain('cliente pediu por telefone');
+  });
+
   it('pessoa de outro id (inexistente) → 404; tipo fora da lista → 400', async () => {
     const fixture = await buildFixture();
     expect(errorCode((await openRequest(fixture, { partyId: '00000000-0000-4000-8000-000000000000' })).body)).toBe('PARTY_NOT_FOUND');

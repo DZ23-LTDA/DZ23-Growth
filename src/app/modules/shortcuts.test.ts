@@ -68,6 +68,13 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     expect(newRecordHref("despesa")).toBe("/dashboard/financeiro?novo=1&tipo=pagar");
   });
 
+  it("F2-G5: N V e N O abrem o formulário único de vendas já no tipo certo (de qualquer lugar)", () => {
+    expect(newRecordHref("venda")).toBe("/dashboard/vendas/novo?novo=venda");
+    expect(newRecordHref("orcamento")).toBe("/dashboard/vendas/novo?novo=orcamento");
+    // A paleta passa o caminho do módulo; mesmo assim o destino é o formulário.
+    expect(newRecordHref("venda", "/dashboard/vendas")).toBe("/dashboard/vendas/novo?novo=venda");
+  });
+
   it("venda, orçamento, transferência, nota e fornecedor ainda não aparecem (sem formulário nesta fase)", () => {
     for (const id of ["venda", "orcamento", "transferencia", "nota", "fornecedor"] as const) {
       const type = NEW_RECORD_TYPES.find((item) => item.id === id)!;

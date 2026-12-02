@@ -1,6 +1,8 @@
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { PartiesService, drizzlePartiesStore } from '../parties/index.js';
+import { registerRecordHistoryAccess } from '../routes/audit-trail/record-history-access.js';
 import {
+  authorizePartyHistory,
   handleChangePartyRoles,
   handleCreateParty,
   handleDeleteParty,
@@ -50,6 +52,9 @@ export async function registerPartiesRoutes(app: FastifyInstance, dependencies: 
     service: new PartiesService(store),
     audit: dependencies.audit ?? auditSinkOf(app),
   };
+
+  // F2-FIX7: histórico da pessoa (`GET /api/audit/records/parties/:id`) com a regra de quem a vê.
+  registerRecordHistoryAccess(app, 'parties', (request, id) => authorizePartyHistory(request, routeDependencies, id));
 
   app.get('/api/parties', { schema: listPartiesRouteSchema, preValidation: partiesAccessFirst('view') },
     async (request) => handleListParties(request, routeDependencies));

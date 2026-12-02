@@ -4,6 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
@@ -78,7 +79,8 @@ export type SalesApiErrorCode =
   | 'ACCESS_OWN_ONLY'
   | 'ACCESS_ACTION_DENIED'
   | 'ACCESS_SCOPE_DENIED'
-  | 'SALES_FINANCE_REF_UNKNOWN';
+  | 'SALES_FINANCE_REF_UNKNOWN'
+  | 'SALE_FROM_POS';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -308,6 +310,12 @@ export interface SalesContext {
    * de escopo — a existência na empresa continua conferida.
    */
   financeScopes?: SalesFinanceScopes;
+  /**
+   * F2-F1: só o PDV (`PosSalesBridge`) cancela o espelho da venda do caixa. Pela tela de Vendas a
+   * venda do PDV responde 409 SALE_FROM_POS: o cancelamento é no caixa, que estorna dinheiro,
+   * estoque e comissão juntos.
+   */
+  posMirror?: boolean;
 }
 
 export type SalesServiceOptions<Tx> = {
@@ -634,6 +642,9 @@ export class SalesService<Tx = unknown> {
       context.authorize(seen.ownerId, 'edit');
       if (seen.kind === 'orcamento') throw invalidTransition();
       if (isCancelled(seen.status)) return seen;
+      if (seen.kind === 'venda' && readPosMirrorMarker(seen.internalNotes) && !context.posMirror) {
+        throw new SalesApiError(409, 'SALE_FROM_POS', 'Esta venda veio do PDV. Cancele no caixa (PDV › Vendas): ele estorna o dinheiro, o estoque e a comissão juntos.');
+      }
       if (seen.kind === 'venda') {
         // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
         const statuses = await this.receivables.statusForSale(scope, id);

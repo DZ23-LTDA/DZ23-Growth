@@ -240,7 +240,7 @@ function PosScreen() {
         payments,
         vendor: vendor || undefined,
         observations: observations || undefined,
-        idempotencyKey: saleKeys.keyFor(JSON.stringify({ cart, discount, payments, clientId })),
+        idempotencyKey: saleKeys.keyFor(JSON.stringify({ cart, discount, payments, clientId, vendor, observations })),
       },
       {
         onSuccess: (sale) => {

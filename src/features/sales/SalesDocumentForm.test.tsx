@@ -1,0 +1,328 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/lib/http/ApiError";
+import { expectNoAxeViolations } from "@/test/axe";
+import { fakeAccess } from "@/test/access";
+import { preencher } from "@/test/preencher";
+import type { UseAccessResult } from "@/features/access/useAccess";
+
+import { SalesDocumentForm } from "./SalesDocumentForm";
+import { SalesFormScreen } from "./SalesFormScreen";
+import { renderSales } from "./test-utils";
+
+const mocks = vi.hoisted(() => ({
+  searchCustomers: vi.fn(),
+  searchSellableItems: vi.fn(),
+  getUnitPrice: vi.fn(),
+  listSalespeople: vi.fn(),
+  listPriceLists: vi.fn(),
+  getSalesSettings: vi.fn(),
+  listFinanceCategories: vi.fn(),
+  listCostCenters: vi.fn(),
+  createSalesDocument: vi.fn(),
+  setQuoteStatus: vi.fn(),
+  createContract: vi.fn(),
+  activateContract: vi.fn(),
+  access: { current: null as unknown as UseAccessResult },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
+
+vi.mock("./api", async (original) => ({
+  ...(await original<typeof import("./api")>()),
+  searchCustomers: mocks.searchCustomers,
+  searchSellableItems: mocks.searchSellableItems,
+  getUnitPrice: mocks.getUnitPrice,
+  listSalespeople: mocks.listSalespeople,
+  listPriceLists: mocks.listPriceLists,
+  getSalesSettings: mocks.getSalesSettings,
+  listFinanceCategories: mocks.listFinanceCategories,
+  listCostCenters: mocks.listCostCenters,
+  createSalesDocument: mocks.createSalesDocument,
+  setQuoteStatus: mocks.setQuoteStatus,
+  createContract: mocks.createContract,
+  activateContract: mocks.activateContract,
+}));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => mocks.access.current }));
+vi.mock("sonner", () => ({ toast: mocks.toast }));
+
+const CLIENTE = { id: "cliente-1", name: "Maria Silva Comércio", defaultPriceListId: "lista-atacado", defaultSalespersonId: "vend-1" };
+const ARROZ = { id: "item-arroz", name: "Arroz 5 kg", sku: "ARZ-5", unit: "UN", salePriceCents: 2990, costPriceCents: 500, variants: [], type: "produto" };
+
+function savedDocument(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "doc-1", kind: "venda", number: 7, status: "confirmada", partyId: CLIENTE.id, issueDate: "2026-12-02", items: [],
+    discount: { type: "valor", value: 0 }, freightCents: 0, otherCostsCents: 0,
+    totals: { itemsCents: 0, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 0 }, installments: [],
+    origin: "manual", ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  mocks.access.current = fakeAccess();
+  mocks.searchCustomers.mockResolvedValue([CLIENTE]);
+  mocks.searchSellableItems.mockResolvedValue([ARROZ]);
+  mocks.getUnitPrice.mockResolvedValue({ unitPriceCents: 1000, source: "lista_item", priceListId: "lista-atacado" });
+  mocks.listSalespeople.mockResolvedValue([{ id: "vend-1", name: "Joana Vendas", active: true }]);
+  mocks.listPriceLists.mockResolvedValue([{ id: "lista-atacado", name: "Atacado", active: true }]);
+  mocks.getSalesSettings.mockResolvedValue({ maxDiscountBp: 1000, defaultValidityDays: 15, defaultInstallments: 1, defaultIntervalDays: 30 });
+  mocks.listFinanceCategories.mockResolvedValue([{ id: "cat-1", name: "Vendas de mercadorias" }]);
+  mocks.listCostCenters.mockResolvedValue([{ id: "cc-1", name: "Loja" }]);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function escolherCliente(user: UserEvent, form: HTMLElement) {
+  await preencher(user, within(form).getByLabelText("Cliente *"), "Maria");
+  await user.click(await within(form).findByRole("button", { name: /Maria Silva Comércio/u }));
+}
+
+async function adicionarArroz(user: UserEvent, form: HTMLElement, quantidade = "3") {
+  await user.click(within(form).getByRole("button", { name: "Adicionar item" }));
+  await preencher(user, within(form).getByLabelText("Item 1"), "arroz");
+  await user.click(await within(form).findByRole("button", { name: /Arroz 5 kg/u }));
+  await waitFor(() => expect(within(form).getByLabelText("Preço unitário do item 1")).toHaveValue("10,00"));
+  await preencher(user, within(form).getByLabelText("Quantidade do item 1"), quantidade);
+}
+
+describe("SalesDocumentForm (F2-G3)", () => {
+  it("preço vem da tabela do cliente; trocar de Orçamento para Venda recorrente mantém os itens e mostra a recorrência", async () => {
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="orcamento" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Novo orçamento" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form);
+    expect(mocks.getUnitPrice).toHaveBeenCalledWith(expect.objectContaining({ itemId: "item-arroz", partyId: "cliente-1" }));
+    expect(within(form).getByText("Preço da tabela Atacado")).toBeInTheDocument();
+    expect(within(form).getByLabelText(/^Validade/u)).toBeInTheDocument();
+
+    await user.click(within(form).getByRole("radio", { name: "Venda recorrente" }));
+    const recorrente = screen.getByRole("form", { name: "Nova venda recorrente" });
+    expect(within(recorrente).getByLabelText("Item 1")).toHaveValue("Arroz 5 kg");
+    expect(within(recorrente).getByLabelText("Quantidade do item 1")).toHaveValue("3");
+    expect(within(recorrente).getByRole("group", { name: "Recorrência" })).toBeInTheDocument();
+    expect(within(recorrente).queryByLabelText(/^Validade/u)).not.toBeInTheDocument();
+    await expectNoAxeViolations(recorrente);
+  });
+
+  it("totais na tela em centavos; 'Editar parcelas' com 1 centavo faltando bloqueia salvar com 'Faltam R$ 0,01'", async () => {
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "3");
+    await preencher(user, within(form).getByLabelText("Desconto do documento"), "1,00");
+    const totais = within(form).getByRole("region", { name: "Totais" });
+    expect(within(totais).getByText("R$ 30,00")).toBeInTheDocument();
+    expect(within(totais).getByTestId("total-documento")).toHaveTextContent("R$ 29,00");
+
+    await user.click(within(form).getByRole("radio", { name: "Parcelado" }));
+    await preencher(user, within(form).getByLabelText("Número de parcelas"), "2");
+    await user.click(within(form).getByRole("button", { name: "Editar parcelas" }));
+    expect(within(form).getByLabelText("Valor da parcela 1")).toHaveValue("14,50");
+    await preencher(user, within(form).getByLabelText("Valor da parcela 2"), "14,49");
+    expect(within(form).getByText("Faltam R$ 0,01 para fechar o total.")).toBeInTheDocument();
+
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    expect(mocks.createSalesDocument).not.toHaveBeenCalled();
+    expect(within(form).getByLabelText("Valor da parcela 2")).toHaveFocus();
+  });
+
+  it("salva a venda em centavos com chave de idempotência e repete a MESMA chave depois de falha de rede", async () => {
+    mocks.createSalesDocument
+      .mockRejectedValueOnce(new ApiError({ code: "network", message: "Sem conexão." }))
+      .mockResolvedValueOnce(savedDocument());
+    const onDone = vi.fn();
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={onDone} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "2");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    expect(await within(form).findByRole("alert")).toHaveTextContent("Sem conexão.");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(2));
+    const [primeiro, chave1] = mocks.createSalesDocument.mock.calls[0]!;
+    const [, chave2] = mocks.createSalesDocument.mock.calls[1]!;
+    expect(chave1).toBe(chave2);
+    expect(chave1).toMatch(/^venda_/u);
+    expect(primeiro).toMatchObject({
+      kind: "venda", partyId: "cliente-1", salespersonId: "vend-1", priceListId: "lista-atacado",
+      items: [{ itemId: "item-arroz", quantity: "2", unitPriceCents: 1000 }],
+      installments: [{ number: 1, amountCents: 2000, method: "pix" }],
+    });
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ id: "doc-1" }), { andNew: false, send: false }));
+    expect(mocks.toast.success).toHaveBeenCalledWith("Venda nº 7 salva.", expect.anything());
+  });
+
+  it("clique duplo em Salvar envia um pedido só", async () => {
+    let resolve: (value: unknown) => void = () => undefined;
+    mocks.createSalesDocument.mockReturnValue(new Promise((done) => { resolve = done; }));
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    await user.dblClick(within(form).getByRole("button", { name: "Salvar" }));
+    resolve(savedDocument());
+    await waitFor(() => expect(mocks.toast.success).toHaveBeenCalled());
+    expect(mocks.createSalesDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("403 de desconto acima da alçada mostra a mensagem e a próxima ação", async () => {
+    mocks.createSalesDocument.mockRejectedValue(new ApiError({
+      code: "forbidden", httpStatus: 403, message: "O desconto passa do limite que você pode dar. Peça a quem aprova descontos.",
+      details: { serverCode: "SALES_DISCOUNT_APPROVAL_REQUIRED", maxDiscountBp: 1000 },
+    }));
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    await user.selectOptions(within(form).getByLabelText("Tipo do desconto"), "percentual");
+    await preencher(user, within(form).getByLabelText("Desconto do documento"), "20");
+    expect(within(form).getByText(/acima de 10 % precisa de aprovação/u)).toBeInTheDocument();
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const alerta = await within(form).findByRole("alert");
+    expect(alerta).toHaveTextContent("O desconto passa do limite que você pode dar.");
+    expect(alerta).toHaveTextContent("Peça aprovação a quem aprova descontos (até 10 % você pode dar sozinho).");
+  });
+
+  it("409 de crédito mostra em aberto × limite; quem pode aprovar envia overrideCreditLimit", async () => {
+    mocks.createSalesDocument
+      .mockRejectedValueOnce(new ApiError({
+        code: "conflict", httpStatus: 409, message: "Esta venda passa do limite de crédito do cliente.",
+        details: { serverCode: "CREDIT_LIMIT_EXCEEDED", openCents: 80000, limitCents: 100000, reason: "limite_excedido" },
+      }))
+      .mockResolvedValueOnce(savedDocument());
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "3");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const alerta = await within(form).findByRole("alert");
+    expect(alerta).toHaveTextContent("Em aberto: R$ 800,00 · Limite: R$ 1.000,00 · Esta venda: R$ 30,00");
+    await waitFor(() => expect(alerta).toHaveFocus());
+    await user.click(within(alerta).getByRole("button", { name: "Aprovar mesmo assim" }));
+    await waitFor(() => expect(mocks.createSalesDocument).toHaveBeenCalledTimes(2));
+    expect(mocks.createSalesDocument.mock.calls[1]![0]).toMatchObject({ overrideCreditLimit: true });
+  });
+
+  it("sem sales.approve o 409 de crédito não oferece liberar; sem products.edit não mostra custo nem margem", async () => {
+    mocks.access.current = fakeAccess({ denyActions: [["sales", "approve"], ["products", "edit"]] });
+    mocks.createSalesDocument.mockRejectedValue(new ApiError({
+      code: "conflict", httpStatus: 409, message: "O crédito deste cliente está bloqueado.",
+      details: { serverCode: "CREDIT_LIMIT_EXCEEDED", openCents: 0, limitCents: null, reason: "credito_bloqueado" },
+    }));
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    expect(within(form).queryByText(/Margem/u)).not.toBeInTheDocument();
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    const alerta = await within(form).findByRole("alert");
+    expect(alerta).toHaveTextContent("O crédito deste cliente está bloqueado.");
+    expect(within(alerta).queryByRole("button", { name: "Aprovar mesmo assim" })).not.toBeInTheDocument();
+  });
+
+  it("com products.edit mostra custo e margem da linha", async () => {
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    expect(within(form).getByText("Custo R$ 5,00 · Margem 50,0 %")).toBeInTheDocument();
+  });
+
+  it("venda recorrente cria o contrato com fim N vezes, mostra a prévia e ativa", async () => {
+    mocks.createContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "rascunho" });
+    mocks.activateContract.mockResolvedValue({ id: "contrato-1", number: 3, status: "ativo" });
+    const onDone = vi.fn();
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="recorrente" onDone={onDone} />);
+    const form = screen.getByRole("form", { name: "Nova venda recorrente" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    await preencher(user, within(form).getByLabelText("Dia do vencimento"), "10");
+    fireEvent.change(within(form).getByLabelText("Início"), { target: { value: "2027-01-01" } });
+    await user.click(within(form).getByRole("radio", { name: "Número de vezes" }));
+    await preencher(user, within(form).getByLabelText("Quantas cobranças"), "3");
+    const previa = within(form).getByRole("list", { name: "Prévia das cobranças" });
+    expect(within(previa).getAllByRole("listitem")).toHaveLength(3);
+    expect(previa).toHaveTextContent("10/01/2027");
+    await user.click(within(form).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.activateContract).toHaveBeenCalledWith("contrato-1"));
+    const [body, key] = mocks.createContract.mock.calls[0]!;
+    expect(key).toMatch(/^contrato_/u);
+    expect(body).toMatchObject({ partyId: "cliente-1", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2027-01-01", end: { mode: "n_vezes", count: 3 } } });
+    expect(mocks.createSalesDocument).not.toHaveBeenCalled();
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  it("orçamento 'Salvar e enviar' grava e marca como enviado", async () => {
+    mocks.createSalesDocument.mockResolvedValue(savedDocument({ kind: "orcamento", status: "rascunho", number: 12 }));
+    mocks.setQuoteStatus.mockResolvedValue(savedDocument({ kind: "orcamento", status: "enviado", number: 12 }));
+    const onDone = vi.fn();
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="orcamento" onDone={onDone} />);
+    const form = screen.getByRole("form", { name: "Novo orçamento" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    await user.click(within(form).getByRole("button", { name: "Salvar e enviar" }));
+    await waitFor(() => expect(mocks.setQuoteStatus).toHaveBeenCalledWith("doc-1", "enviado"));
+    expect(mocks.createSalesDocument.mock.calls[0]![0]).toMatchObject({ kind: "orcamento", validUntil: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) });
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ status: "enviado" }), { andNew: false, send: true }));
+  });
+
+  it("o rascunho volta depois de remontar a tela", async () => {
+    const user = userEvent.setup();
+    const first = renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await preencher(user, within(form).getByLabelText("Observações"), "Entregar na loja 2");
+    await waitFor(() => expect(Object.keys(window.localStorage).some((key) => key.includes("vendas:novo"))).toBe(true), { timeout: 3000 });
+    first.unmount();
+
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const again = screen.getByRole("form", { name: "Nova venda" });
+    expect(within(again).getByText(/Recuperamos o que você estava preenchendo/u)).toBeInTheDocument();
+    expect(within(again).getByLabelText("Observações")).toHaveValue("Entregar na loja 2");
+    expect(within(again).getByText("Maria Silva Comércio")).toBeInTheDocument();
+  });
+});
+
+describe("SalesFormScreen (F2-G3)", () => {
+  it("?novo=orcamento abre já no modo orçamento; ?novo=contrato em venda recorrente", () => {
+    const first = renderSales(<SalesFormScreen />, "/dashboard/vendas/novo?novo=orcamento");
+    expect(screen.getByRole("heading", { level: 1, name: "Novo orçamento" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Orçamento" })).toBeChecked();
+    first.unmount();
+    renderSales(<SalesFormScreen />, "/dashboard/vendas/novo?novo=contrato");
+    expect(screen.getByRole("radio", { name: "Venda recorrente" })).toBeChecked();
+  });
+
+  it("sem sales.create mostra que o perfil não permite, sem formulário", () => {
+    mocks.access.current = fakeAccess({ denyActions: [["sales", "create"], ["contracts", "create"]] });
+    renderSales(<SalesFormScreen />, "/dashboard/vendas/novo?novo=venda");
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(screen.getByText(/Seu perfil não permite criar vendas/u)).toBeInTheDocument();
+  });
+
+  it("390 px: itens em cartões (lista), sem tabela larga", async () => {
+    const user = userEvent.setup();
+    renderSales(<SalesDocumentForm initialKind="venda" onDone={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "Nova venda" });
+    await escolherCliente(user, form);
+    await adicionarArroz(user, form, "1");
+    expect(within(form).getByRole("list", { name: "Itens" })).toBeInTheDocument();
+    expect(within(form).queryByRole("table")).not.toBeInTheDocument();
+    await expectNoAxeViolations(form);
+  });
+});

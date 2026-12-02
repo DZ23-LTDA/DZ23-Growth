@@ -97,7 +97,7 @@ export class PrivacySubjectsService<Tx = unknown> {
     const key = command.idempotencyKey ?? null;
     if (key) {
       const replay = await this.store.findByIdempotencyKey(undefined, scope, key);
-      if (replay) return { request: this.assertReplay(replay, command), replayed: true };
+      if (replay) return { request: await this.authorizedReplay(context, replay, command), replayed: true };
     }
     if (command.partyId) {
       const party = await this.store.getParty(undefined, scope, command.partyId);
@@ -141,10 +141,24 @@ export class PrivacySubjectsService<Tx = unknown> {
       // Corrida com a mesma chave: quem perdeu devolve o pedido de quem ganhou.
       if (key && isUniqueViolation(error)) {
         const replay = await this.store.findByIdempotencyKey(undefined, scope, key);
-        if (replay) return { request: this.assertReplay(replay, command), replayed: true };
+        if (replay) return { request: await this.authorizedReplay(context, replay, command), replayed: true };
       }
       throw error;
     }
+  }
+
+  /**
+   * F2-FIX9: o replay da chave devolve o pedido (com `details`/`response`) só a quem vê o titular,
+   * como o registro novo; antes, quem conhecesse a chave e o id da pessoa recebia o pedido sem checar.
+   */
+  private async authorizedReplay(context: PrivacyContext, replay: SubjectRequest, command: OpenSubjectRequestCommand): Promise<SubjectRequest> {
+    const request = this.assertReplay(replay, command);
+    if (request.partyId) {
+      const party = await this.store.getParty(undefined, context.scope, request.partyId);
+      if (!party) throw privacyErrors.partyNotFound();
+      context.authorizeParty(party);
+    }
+    return request;
   }
 
   async list(scope: SubjectScope, query: SubjectRequestListQuery): Promise<{ items: SubjectRequestListItem[]; total: number; page: number; pageSize: number }> {

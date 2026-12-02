@@ -93,6 +93,8 @@ import { inMemoryCrmStore } from '../../api/src/crm/index.js';
 import type { CrmPluginDependencies } from '../../api/src/plugins/crm.js';
 import { inMemoryPrivacySubjectsStore } from '../../api/src/privacy/subject-requests/index.js';
 import type { PrivacySubjectsPluginDependencies } from '../../api/src/plugins/privacy-subjects.js';
+import { InMemoryQuoteShareLinks, SimulatedQuoteEmailSender } from '../../api/src/sales/quote-share.service.js';
+import type { SalesQuoteSharePluginDependencies } from '../../api/src/plugins/sales-quote-share.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -113,6 +115,8 @@ export type BuildTestAppOptions = {
   crm?: Partial<CrmPluginDependencies>;
   /** F2-H3: dependências da LGPD do titular (padrão: em memória, sobre as pessoas do app de teste). */
   privacySubjects?: PrivacySubjectsPluginDependencies;
+  /** F2-C9: dependências do orçamento por link (padrão: em memória, simulador de e-mail). */
+  quoteShare?: SalesQuoteSharePluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -306,6 +310,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.imports ?? { backend: inMemoryImportBackend({ parties: partiesRepository, catalog: new InMemoryCatalogRepository() }) },
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
     options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
+    options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
   );
 
   return {

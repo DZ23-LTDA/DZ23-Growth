@@ -1,5 +1,8 @@
 import type { LucideIcon } from "lucide-react";
-import { ScrollText, UserCog } from "lucide-react";
+import { BadgePercent, FileUp, ScrollText, ShieldCheck, UserCog } from "lucide-react";
+import { IMPORT_DATA_PATH } from "@/features/imports/paths";
+
+export { IMPORT_DATA_PATH };
 import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
 
 export function normalizeSettingsSection<T extends string>(
@@ -38,6 +41,8 @@ export interface SettingsPageLink {
 
 export const ACCESS_PROFILES_PATH = "/dashboard/configuracoes/usuarios-e-perfis";
 export const AUDIT_PATH = "/dashboard/configuracoes/auditoria";
+export const SALES_SETTINGS_PATH = "/dashboard/configuracoes/vendas";
+export const PRIVACY_REQUESTS_PATH = "/dashboard/configuracoes/privacidade-titulares";
 
 export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
   {
@@ -55,6 +60,36 @@ export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
     icon: ScrollText,
     group: "Segurança e privacidade",
     access: { resource: "audit", action: "view" },
+  },
+  {
+    // F2-G4: tabelas de preço, vendedores, regras de comissão e numeração. Ver exige settings.view
+    // (a rota); gravar exige settings.edit (regras de comissão: também commissions.approve).
+    id: "vendas",
+    label: "Vendas",
+    to: SALES_SETTINGS_PATH,
+    icon: BadgePercent,
+    group: "Conta e empresa",
+    access: { resource: "settings", action: "view" },
+  },
+  {
+    // F2-H4: fila de pedidos do titular (LGPD art. 18). Ver exige privacy_requests.view (a rota);
+    // registrar, create; concluir, recusar, exportar e anonimizar, approve (o servidor confere).
+    id: "privacidade-titulares",
+    label: "Pedidos de titulares (LGPD)",
+    to: PRIVACY_REQUESTS_PATH,
+    icon: ShieldCheck,
+    group: "Segurança e privacidade",
+    access: { resource: "privacy_requests", action: "view" },
+  },
+  {
+    // F2-G7: assistente de importação (planilha e migração de outro ERP). Abrir exige data_imports.create
+    // (a rota); gravar também exige create no destino e desfazer, delete (o servidor confere).
+    id: "importar-dados",
+    label: "Importar dados",
+    to: IMPORT_DATA_PATH,
+    icon: FileUp,
+    group: "Conta e empresa",
+    access: { resource: "data_imports", action: "create" },
   },
 ];
 

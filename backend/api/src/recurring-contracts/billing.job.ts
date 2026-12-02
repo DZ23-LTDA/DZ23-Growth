@@ -221,7 +221,14 @@ export class RecurringBillingJob<Tx = unknown> {
         for (const summary of contracts) {
           await lease.checkpoint();
           tally.contracts += 1;
-          await this.processContract(scope, summary.id, now, today, tally);
+          // F2-FIX9: erro num contrato (ex.: leitura) é falha isolada dele; os demais da empresa seguem
+          // e a execução é registrada. (A perda do lease em `checkpoint` continua abortando a empresa.)
+          try {
+            await this.processContract(scope, summary.id, now, today, tally);
+          } catch (error) {
+            tally.failures += 1;
+            tally.errors.push({ contractId: summary.id, code: errorCode(error, 'CONTRACT_FAILED') });
+          }
         }
         await this.recordRun(scope, lease, startedAt, today, tally);
       });
@@ -280,11 +287,20 @@ export class RecurringBillingJob<Tx = unknown> {
         if (effect.applied) tally.applied += 1;
         if (effect.deferred) tally.deferred += 1;
         if (effect.ended) tally.ended += 1;
+        // FIX9: o aviso vai DEPOIS da cobrança confirmada, em transação própria. Se a caixa de tarefas
+        // falhar, a cobrança, a venda e o reajuste ficam; a falha do aviso vai para o registro da execução.
+        if (effect.notice) {
+          await this.sendNotice(scope, effect.notice).catch(() => {
+            tally.errors.push({ contractId: id, competence, code: 'NOTICE_FAILED' });
+          });
+        }
       } catch (error) {
         tally.failures += 1;
         const code = errorCode(error, 'BILLING_FAILED');
         tally.errors.push({ contractId: id, competence, code });
-        await this.reportFailure(scope, contract, competence, code).catch(() => undefined);
+        await this.reportFailure(scope, contract, competence, code).catch(() => {
+          tally.errors.push({ contractId: id, competence, code: 'NOTICE_FAILED' });
+        });
         return;
       }
     }
@@ -355,8 +371,8 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Uma competência: reajuste, contrato (trava e reconfere), cobrança, venda, vínculo e trilha. */
-  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean }> {
-    const { store, locks, sales, notices } = this.options;
+  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
+    const { store, locks, sales } = this.options;
     const dueDate = contract.nextBillingDate!;
     const records = await store.repository.listAdjustments(scope, contract.id);
     const pending = adjustmentPendingFor(contract, competence, records, (value) => adjustmentDue(contract, value));
@@ -372,6 +388,7 @@ export class RecurringBillingJob<Tx = unknown> {
         let amountCents = contractAmountCents(contract);
         let applied: ContractAdjustmentRecord | undefined;
         let deferred: ContractAdjustmentRecord | undefined;
+        let notice: ContractNotice | undefined;
 
         if (pending) {
           await locks.lock(tx, scope, contract.id, { competence });
@@ -403,7 +420,7 @@ export class RecurringBillingJob<Tx = unknown> {
             if (!deferred) throw new BillingRaceError();
           }
           if (deferred) {
-            await notices.notify(tx, scope, {
+            notice = {
               kind: 'reajuste_adiado',
               contractId: contract.id,
               contractNumber: contract.number,
@@ -411,7 +428,7 @@ export class RecurringBillingJob<Tx = unknown> {
               ownerId: contract.ownerId,
               title: `Reajuste adiado: contrato nº ${contract.number} (${monthLabel(competence)})`,
               message: `${deferred.note ?? 'Reajuste adiado.'} A cobrança de ${monthLabel(competence)} sai pelo valor atual (${formatBRL(amountCents)}) e o reajuste é reavaliado na competência seguinte.`,
-            });
+            };
           }
         }
 
@@ -479,7 +496,7 @@ export class RecurringBillingJob<Tx = unknown> {
             scope,
           }, auditTx);
         }
-        return { applied: applied !== undefined, deferred: deferred !== undefined, ended: !nextDate };
+        return { applied: applied !== undefined, deferred: deferred !== undefined, ended: !nextDate, ...(notice ? { notice } : {}) };
       });
     } catch (error) {
       if (error instanceof BillingRaceError) return 'race';
@@ -502,6 +519,11 @@ export class RecurringBillingJob<Tx = unknown> {
     } catch {
       return `Reajuste adiado: índice de ${monthLabel(adjustmentIndexWindow(competence).ending)} ainda não publicado.`;
     }
+  }
+
+  /** Aviso (id determinístico: repetir não duplica) numa transação própria, fora da do dinheiro. */
+  private async sendNotice(scope: ContractsScope, notice: ContractNotice): Promise<void> {
+    await this.options.store.transaction(scope, async (tx) => { await this.options.notices.notify(tx, scope, notice); });
   }
 
   /** Aviso único (por contrato, competência e código) e trilha, numa transação própria. */

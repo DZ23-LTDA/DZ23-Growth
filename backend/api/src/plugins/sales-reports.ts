@@ -4,6 +4,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { drizzleCreditChecksStore } from '../credit/index.js';
+import { PARTY_RECEIVABLE_FILTERS, createSalesReceivablesAdapter } from '../finance/sales-receivables.adapter.js';
 import { DrizzlePartiesRepository, partyNotFound } from '../parties/index.js';
 import { DrizzlePricingRepository } from '../pricing/index.js';
 import { partiesAccessFirst } from '../routes/parties/parties.handlers.js';
@@ -25,6 +26,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
+import type { PartyReceivablesReader } from '../finance/sales-receivables.adapter.js';
 import type { Party } from '../parties/index.js';
 import type { PartySummaryReaders, PartySummarySalesAccess, SalesReportQuery, SalesReportReaders, SalesReportViewer } from '../sales-reports/index.js';
 import type { ReceivablesPort } from '../sales/sales.ports.js';
@@ -39,6 +41,11 @@ export type SalesReportsPluginDependencies = {
   parties?: { get(scope: SalesScope, id: string): Promise<Party | null> };
   /** Vendedores (rótulo do agrupamento por vendedor). Sem ele: Postgres. */
   salespeople?: SalesReportReaders['salespeople'];
+  /**
+   * F2-FIX7: títulos a receber da pessoa (ficha). Sem ele: o próprio `receivables`, se souber listar
+   * (`SalesReceivablesAdapter`); senão o adaptador Postgres (`createSalesReceivablesAdapter`).
+   */
+  partyReceivables?: PartyReceivablesReader;
   /** Consultas de crédito (data da última). Sem ele: Postgres. */
   creditChecks?: PartySummaryReaders['creditChecks'];
   now?: () => Date;
@@ -52,6 +59,7 @@ export type SalesReportsPluginDependencies = {
  *   GET /api/sales/reports/summary?from=&to=&groupBy=dia|mes|vendedor|cliente|item&kind=venda   sales: ver
  *   GET /api/sales/reports/summary.csv  (mesma consulta; BOM, `;`, cabeçalho fixo)               sales: ver
  *   GET /api/parties/:id/summary        (vendas, em aberto, vencido, orçamentos, crédito)         ver a pessoa
+ *   GET /api/parties/:id/receivables    (F2-FIX7: títulos a receber da pessoa, paginados)         recebíveis livres + ver a pessoa
  *
  * Sem período: o mês corrente até hoje (Brasília). Regras em `sales-reports/`; acesso no fragmento
  * `f2-relatorios-vendas`. Junção: `app.ts` chama `registerSalesReportsRoutes(app, { receivables, ... })`
@@ -76,7 +84,9 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     creditChecks: dependencies.creditChecks ?? drizzleCreditChecksStore(app.database),
     today,
   });
-  const routeDependencies: RouteDependencies = { reports, summaries, parties, today };
+  const partyReceivables = dependencies.partyReceivables
+    ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createSalesReceivablesAdapter(app.database));
+  const routeDependencies: RouteDependencies = { reports, summaries, parties, today, partyReceivables };
 
   app.get('/api/sales/reports/summary', { schema: salesReportRouteSchema, preValidation: salesAccessFirst('view') },
     async (request) => handleSalesReport(request, routeDependencies));
@@ -84,6 +94,13 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     async (request, reply) => handleSalesReportCsv(request, reply, routeDependencies));
   app.get('/api/parties/:id/summary', { schema: partySummaryRouteSchema, preValidation: partiesAccessFirst('view') },
     async (request) => handlePartySummary(request, routeDependencies));
+  // F2-FIX7: fragmento próprio `f2-recebiveis-pessoa`.
+  app.get('/api/parties/:id/receivables', { schema: partyReceivablesRouteSchema, preValidation: partiesAccessFirst('view') },
+    async (request) => handlePartyReceivables(request, routeDependencies));
+}
+
+function hasListForParty(value: unknown): value is PartyReceivablesReader {
+  return typeof value === 'object' && value !== null && typeof (value as { listForParty?: unknown }).listForParty === 'function';
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -96,6 +113,7 @@ type RouteDependencies = {
   summaries: PartySummaryService;
   parties: NonNullable<SalesReportsPluginDependencies['parties']>;
   today: () => string;
+  partyReceivables: PartyReceivablesReader;
 };
 
 function isRealDate(value: string): boolean {
@@ -196,6 +214,47 @@ export async function handlePartySummary(request: FastifyRequest, dependencies: 
   return successResponse(summary, request.id);
 }
 
+const PAGE = z.coerce.number().int().min(1).max(10_000);
+export const partyReceivablesQuerySchema = z.object({
+  companyId,
+  status: z.enum(PARTY_RECEIVABLE_FILTERS).optional(),
+  page: PAGE.default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+}).strict();
+
+/**
+ * F2-FIX7: 403 de quem não vê TODAS as contas a receber, ANTES de ler a pessoa (não revela se ela
+ * existe). O código diz o motivo: sem `view` (ACTION_DENIED), só os seus (OWN_ONLY) ou perfil
+ * limitado a conta/centro de custo (SCOPE_DENIED).
+ */
+function receivablesDenied(actorId: string, access: EffectiveAccess): AccessDeniedError {
+  const target = { resource: 'finance_receivables', action: 'view' } as const;
+  const decision = decideAccess(actorId, access, target);
+  if (!decision.allowed) return new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
+  const free = access.grants.some((grant) => grant.resource === 'finance_receivables' && grant.actions.includes('view') && grant.ownOnly !== true);
+  if (!free) return new AccessDeniedError('ACCESS_OWN_ONLY', 'Os títulos a receber de um cliente só aparecem para quem vê todas as contas a receber. Peça acesso ao dono ou a um administrador.');
+  return new AccessDeniedError('ACCESS_SCOPE_DENIED', 'Os títulos a receber de um cliente só aparecem para quem vê todas as contas a receber, sem limite de conta bancária ou centro de custo. Peça acesso ao dono ou a um administrador.');
+}
+
+export async function handlePartyReceivables(request: FastifyRequest, dependencies: RouteDependencies) {
+  const scope = sessionScope(request);
+  const actorId = requireAuthentication(request).id;
+  const access = await effectiveAccess(request);
+  if (!canSeeAllReceivables(actorId, access)) throw receivablesDenied(actorId, access);
+  const query = partyReceivablesQuerySchema.parse(queryObject(request));
+  const { id } = partyIdParamsSchema.parse(request.params);
+  // Inexistente, de outra empresa, fora do formato ou que quem pede não vê: o mesmo 404.
+  if (!UUID_PATTERN.test(id)) throw partyNotFound();
+  const party = await dependencies.parties.get(scope, id.toLowerCase());
+  if (!party || !decidePartyView(actorId, access, party).allowed) throw partyNotFound();
+  const page = await dependencies.partyReceivables.listForParty(scope, party.id, {
+    ...(query.status ? { status: query.status } : {}),
+    page: query.page,
+    pageSize: query.pageSize,
+  });
+  return successResponse({ items: page.items, total: page.total, page: query.page, pageSize: query.pageSize }, request.id);
+}
+
 /* ------------------------------------------------------------------------------------------------
  * OpenAPI (só documentação; o zod do tratador é quem valida, depois do perfil)
  * ---------------------------------------------------------------------------------------------- */
@@ -276,4 +335,25 @@ export const partySummaryRouteSchema = {
     + 'lastCreditCheckAt com credit_checks.view. Pessoa anonimizada (LGPD): creditStatus e lastCreditCheckAt null e anonymized: true. Sem o acesso, a parte vem null e o nome dela em restricted (sales, receivables, credit_checks).',
   params: { type: 'object', properties: { id: { type: 'string' } } },
   response: { 200: ok('{ partyId, salesCount, lastSaleAt, totalSoldCents, openReceivablesCents, overdueReceivablesCents, quotesOpen, creditStatus, lastCreditCheckAt, anonymized, restricted }'), 400: E400, 401: E401, 403: E403Party, 404: E404 },
+} as const;
+
+const E403Receivables = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não vê clientes/fornecedores ou não vê TODAS as contas a receber (só os seus, ou limitado a conta/centro de custo)');
+
+export const partyReceivablesRouteSchema = {
+  tags: ['parties'], security,
+  summary: 'Títulos a receber da pessoa (todas as origens), por vencimento, paginados',
+  description: 'Exige finance_receivables.view livre (sem "só os seus" e sem limite de conta/centro de custo) ou ser o dono; senão 403 antes de ler a pessoa. '
+    + 'Exige ver a pessoa (senão 404, como a inexistente). status: aberta | vencida | paga | cancelada | em_aberto (aberta + vencida); page (1+), pageSize (1 a 100, padrão 20). '
+    + 'Cada título: id, description, amountCents, paidCents, openCents, dueDate (AAAA-MM-DD), status, origin, saleId, saleNumber, installment, installments.',
+  params: { type: 'object', properties: { id: { type: 'string' } } },
+  querystring: {
+    type: 'object',
+    properties: {
+      companyId: { type: 'string' },
+      status: { type: 'string', enum: [...PARTY_RECEIVABLE_FILTERS] },
+      page: { type: 'integer', minimum: 1 },
+      pageSize: { type: 'integer', minimum: 1, maximum: 100 },
+    },
+  },
+  response: { 200: ok('{ items, total, page, pageSize }'), 400: E400, 401: E401, 403: E403Receivables, 404: E404 },
 } as const;

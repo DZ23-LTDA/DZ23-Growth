@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +59,18 @@ vi.mock("@/services/inventory.service", () => ({
   },
 }));
 vi.mock("@/services/pos.service", () => ({ posService: { getSales: source("pos", "pos", () => []) } }));
+// F2-G8: a seção "Vendas" lê o relatório do servidor (F2-C8); aqui só a rede é trocada.
+const salesReport = {
+  from: "2026-12-01", to: "2026-12-02", groupBy: "dia", kind: "venda",
+  totals: { count: 2, grossCents: 30_000, discountCents: 0, netCents: 30_000, averageTicketCents: 15_000, receivableOpenCents: null, receivedCents: null },
+  groups: [{ key: "2026-12-01", label: "01/12/2026", count: 2, netCents: 30_000 }],
+  reconciliation: { salesNetCents: 30_000, receivablesCents: null, differenceCents: null },
+  restricted: true, generatedAt: "2026-12-02T12:00:00.000Z", source: "vendas confirmadas + contas a receber vinculadas",
+};
+vi.mock("@/features/sales-reports/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/sales-reports/api")>();
+  return { ...original, getSalesReport: source("salesReport", "sales", () => salesReport) };
+});
 vi.mock("@/services/pipeline.service", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/services/pipeline.service")>();
   return { ...original, pipelineService: { ...original.pipelineService, listDeals: source("deals", "sales", () => [deal]) } };
@@ -123,6 +135,27 @@ describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     expect(screen.queryByText("Financeiro")).not.toBeInTheDocument();
     expect(requested.finance ?? 0).toBe(0);
     expect(requested.pos ?? 0).toBe(0);
+  });
+
+  it("F2-G8: vendedor vê a seção Vendas do servidor, com o total líquido e recebíveis restritos", async () => {
+    allowed = VENDEDOR;
+    renderPage();
+    await settled();
+
+    const section = await screen.findByRole("region", { name: "Vendas" });
+    expect(await within(section).findByRole("group", { name: "Valor líquido" })).toHaveTextContent("R$ 300,00");
+    expect(within(section).getByRole("group", { name: "A receber em aberto" })).toHaveTextContent("Restrito ao seu perfil");
+    expect(requested.salesReport).toBeGreaterThan(0);
+  });
+
+  it("F2-G8: quem não vê vendas não recebe a seção nem pede o relatório", async () => {
+    allowed = FINANCEIRO;
+    renderPage();
+    await settled();
+
+    expect(await screen.findByText("Financeiro")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Vendas" })).toBeNull();
+    expect(requested.salesReport ?? 0).toBe(0);
   });
 
   it("dono com o módulo de estoque desligado: tela pronta, sem pedir estoque", async () => {

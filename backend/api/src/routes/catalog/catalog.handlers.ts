@@ -69,6 +69,34 @@ async function requireItemAccess(request: FastifyRequest, item: CatalogItem, act
   await requireAccess(request, { resource: 'products', action, record: { ownerId: item.ownerId, bankAccountId: null, costCenterId: null } });
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * F2-FIX7: quem vê o HISTÓRICO de um item (`GET /api/audit/records/catalog_items/:id`). As mesmas
+ * barreiras de `GET /api/catalog/items/:id`: sessão, empresa da sessão, `workspace:data:read`,
+ * `products.view` (senão 403) e, no item gravado, o dono ("só os seus" → 403 ACCESS_OWN_ONLY).
+ * Item excluído (ou que nunca existiu): só quem vê TODOS os produtos; o resto, 404.
+ */
+export async function authorizeCatalogItemHistory(request: FastifyRequest, dependencies: CatalogRouteDependencies, rawId: string): Promise<CatalogScope & { resource: 'catalog_items'; id: string }> {
+  const session = sessionOf(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'products', action: 'view' });
+  const id = rawId.trim().toLowerCase();
+  const notFound = () => new CatalogHttpError('CATALOG_ITEM_NOT_FOUND', new CatalogError('CATALOG_ITEM_NOT_FOUND').message, 404);
+  if (!UUID_PATTERN.test(id)) throw notFound();
+  let item: CatalogItem | undefined;
+  try {
+    item = await dependencies.service.get(session.scope, id);
+  } catch (error) {
+    if (!(error instanceof CatalogError) || error.code !== 'CATALOG_ITEM_NOT_FOUND') throw error;
+  }
+  if (item) {
+    await requireItemAccess(request, item, 'view');
+  } else if (!(await canViewAllOf(request, 'products'))) {
+    throw notFound();
+  }
+  return { ...session.scope, resource: 'catalog_items', id };
+}
+
 export async function handleListCatalogItems(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:read');
   const query = catalogListQuerySchema.parse(request.query ?? {});

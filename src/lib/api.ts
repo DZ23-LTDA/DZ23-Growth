@@ -125,7 +125,9 @@ async function buildHeaders(
 ): Promise<Headers> {
   const headers = new Headers(opts.headers as HeadersInit | undefined);
 
-  if (hasBody && !headers.has("Content-Type")) {
+  // F2-G7: com FormData o navegador monta "multipart/form-data; boundary=..." sozinho.
+  const isFormData = typeof FormData !== "undefined" && opts.body instanceof FormData;
+  if (hasBody && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (!headers.has("Accept")) headers.set("Accept", "application/json");

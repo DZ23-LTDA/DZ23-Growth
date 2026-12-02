@@ -69,6 +69,8 @@ const FORWARD_MIGRATIONS = [
   '20261202001450_f2_contratos_guarda_de_estado.sql', // F2-D3: f2-contratos-guarda-de-estado-migration.test.ts
   '20261202001500_f2_gerador_de_cobrancas.sql', // F2-D4: f2-gerador-de-cobrancas-migration.test.ts
   '20261202001700_f2_lgpd_titular.sql', // F2-H3: f2-lgpd-titular-migration.test.ts
+  '20261202001800_f2_migra_registros_legados.sql', // F2-E3: f2-migra-registros-legados-migration.test.ts
+  '20261202001900_f2_link_de_orcamento.sql', // F2-C9: f2-link-de-orcamento-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

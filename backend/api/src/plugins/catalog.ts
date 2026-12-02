@@ -1,7 +1,9 @@
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { CatalogService, postgresCatalogBackend } from '../catalog/catalog.service.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
+import { registerRecordHistoryAccess } from '../routes/audit-trail/record-history-access.js';
 import {
+  authorizeCatalogItemHistory,
   catalogAccessFirst,
   handleApplyPriceAdjustment,
   handleCreateCatalogCategory,
@@ -66,6 +68,8 @@ export async function registerCatalogRoutes(app: FastifyInstance, config: Config
     audit: dependencies.audit ?? auditSinkOf(app),
   };
   const s = catalogRouteSchemas;
+  // F2-FIX7: histórico do item (`GET /api/audit/records/catalog_items/:id`) com a regra de quem o vê.
+  registerRecordHistoryAccess(app, 'catalog_items', (request, id) => authorizeCatalogItemHistory(request, routeDependencies, id));
 
   app.get('/api/catalog/items', { schema: s.listItems, preValidation: catalogAccessFirst('view') },
     async (request) => handleListCatalogItems(request, routeDependencies));

@@ -1,0 +1,213 @@
+/**
+ * F2-H4 — LGPD do titular (cliente, fornecedor ou transportadora), consumindo a API da F2-H3:
+ *   POST /api/privacy/subject-requests                 → protocolo LGPD-AAAA-000123, prazo de 15 dias
+ *   GET  /api/privacy/subject-requests                 → fila com `daysToDue` e `dueSoon` (até 3 dias)
+ *   POST /api/privacy/subject-requests/:id/complete    { response }
+ *   POST /api/privacy/subject-requests/:id/refuse      { reason }
+ *   POST /api/parties/:id/anonymize                    { requestId, confirm: true }
+ * A exportação (`GET /api/parties/:id/personal-data`) fica em `features/parties/api.ts` (F2-G1).
+ * Quem decide o acesso é o servidor; a tela só esconde o que o perfil não pode fazer.
+ */
+import { api } from "@/lib/api";
+import { ApiError } from "@/lib/http/ApiError";
+
+export const SUBJECT_REQUEST_TYPES = ["confirmacao", "acesso", "correcao", "anonimizacao", "portabilidade", "eliminacao", "revogacao_consentimento"] as const;
+export type SubjectRequestType = (typeof SUBJECT_REQUEST_TYPES)[number];
+
+export const SUBJECT_REQUEST_STATUSES = ["aberto", "em_andamento", "concluido", "recusado"] as const;
+export type SubjectRequestStatus = (typeof SUBJECT_REQUEST_STATUSES)[number];
+
+export const SUBJECT_REQUEST_CHANNELS = ["email", "telefone", "whatsapp", "presencial", "carta", "formulario", "outro"] as const;
+export type SubjectRequestChannel = (typeof SUBJECT_REQUEST_CHANNELS)[number];
+
+/** LGPD art. 18 em português simples (o que a pessoa pediu). */
+export const TYPE_LABELS: Record<SubjectRequestType, string> = {
+  confirmacao: "Confirmar se há dados",
+  acesso: "Acesso aos dados",
+  correcao: "Correção de dados",
+  anonimizacao: "Anonimização",
+  portabilidade: "Portabilidade (levar os dados)",
+  eliminacao: "Eliminação dos dados",
+  revogacao_consentimento: "Revogar consentimento",
+};
+
+export const STATUS_LABELS: Record<SubjectRequestStatus, string> = {
+  aberto: "Em aberto",
+  em_andamento: "Em andamento",
+  concluido: "Concluído",
+  recusado: "Recusado",
+};
+
+export const CHANNEL_LABELS: Record<SubjectRequestChannel, string> = {
+  email: "E-mail",
+  telefone: "Telefone",
+  whatsapp: "WhatsApp",
+  presencial: "Presencial",
+  carta: "Carta",
+  formulario: "Formulário do site",
+  outro: "Outro",
+};
+
+/** O que a anonimização apaga (espelho de `ANONYMIZATION_ERASED_ITEMS`, F2-H3). */
+export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = [
+  "endereços",
+  "contatos",
+  "e-mail",
+  "telefones",
+  "data de nascimento",
+  "observações",
+  "tags",
+  "nome fantasia",
+  "documento no cadastro",
+  "inscrições estadual e municipal",
+  "limite e situação de crédito",
+  "consultas de crédito",
+  "linhas brutas de planilha importada",
+  "contato das oportunidades",
+];
+
+export interface SubjectRequest {
+  id: string;
+  protocol: string;
+  partyId: string | null;
+  requesterName: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  status: SubjectRequestStatus;
+  details: string | null;
+  openedAt: string;
+  dueAt: string;
+  response: string | null;
+  legalBasis: string | null;
+  completedAt: string | null;
+  completedBy: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Dias até o prazo (negativo = vencido); a fila sempre traz. */
+  daysToDue: number;
+  /** Em aberto e com prazo em até 3 dias (inclui vencidos). */
+  dueSoon: boolean;
+}
+
+export interface SubjectRequestListParams {
+  status?: SubjectRequestStatus;
+  type?: SubjectRequestType;
+  partyId?: string;
+  dueWithinDays?: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface SubjectRequestListResult {
+  items: SubjectRequest[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface OpenSubjectRequestInput {
+  requesterName: string;
+  channel: SubjectRequestChannel;
+  type: SubjectRequestType;
+  partyId?: string;
+  details?: string;
+  idempotencyKey: string;
+}
+
+export interface AnonymizationResult {
+  party: { id: string; name: string; anonymizedAt: string; retentionUntil: string | null };
+  request?: SubjectRequest;
+  erased: string[];
+  retained: string[];
+  retention?: { count: number };
+}
+
+function unwrap<T>(raw: unknown): T {
+  if (raw && typeof raw === "object" && "success" in raw && "data" in raw) return (raw as { data: T }).data;
+  return raw as T;
+}
+
+const enc = (value: string) => encodeURIComponent(value);
+const BASE = "/api/privacy/subject-requests";
+
+export async function listSubjectRequests(params: SubjectRequestListParams): Promise<SubjectRequestListResult> {
+  const query: Record<string, string | number> = {};
+  if (params.status) query.status = params.status;
+  if (params.type) query.type = params.type;
+  if (params.partyId) query.partyId = params.partyId;
+  if (params.dueWithinDays !== undefined) query.dueWithinDays = params.dueWithinDays;
+  query.page = params.page;
+  query.pageSize = params.pageSize;
+  const data = unwrap<SubjectRequestListResult>(await api.get(BASE, { query, skipGlobalErrorHandler: true }));
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+    total: typeof data?.total === "number" ? data.total : 0,
+    page: typeof data?.page === "number" ? data.page : params.page,
+    pageSize: typeof data?.pageSize === "number" ? data.pageSize : params.pageSize,
+  };
+}
+
+export async function openSubjectRequest(input: OpenSubjectRequestInput): Promise<SubjectRequest> {
+  const body: Record<string, string> = {
+    requesterName: input.requesterName.trim(),
+    channel: input.channel,
+    type: input.type,
+  };
+  if (input.partyId) body.partyId = input.partyId;
+  if (input.details && input.details.trim()) body.details = input.details.trim();
+  body.idempotencyKey = input.idempotencyKey;
+  return unwrap<SubjectRequest>(await api.post(BASE, body, { skipGlobalErrorHandler: true }));
+}
+
+export async function completeSubjectRequest(id: string, response: string): Promise<SubjectRequest> {
+  return unwrap<SubjectRequest>(await api.post(`${BASE}/${enc(id)}/complete`, { response: response.trim() }, { skipGlobalErrorHandler: true }));
+}
+
+export async function refuseSubjectRequest(id: string, reason: string): Promise<SubjectRequest> {
+  return unwrap<SubjectRequest>(await api.post(`${BASE}/${enc(id)}/refuse`, { reason: reason.trim() }, { skipGlobalErrorHandler: true }));
+}
+
+/** Irreversível: só depois da confirmação forte da tela (`AnonymizeDialog`). */
+export async function anonymizeParty(partyId: string, requestId: string): Promise<AnonymizationResult> {
+  return unwrap<AnonymizationResult>(
+    await api.post(`/api/parties/${enc(partyId)}/anonymize`, { requestId, confirm: true }, { skipGlobalErrorHandler: true }),
+  );
+}
+
+export function isOpenRequest(request: Pick<SubjectRequest, "status">): boolean {
+  return request.status === "aberto" || request.status === "em_andamento";
+}
+
+/** Pedido em aberto de anonimização ou eliminação: o único que autoriza anonimizar (H3). */
+export function isAnonymizingRequest(request: Pick<SubjectRequest, "status" | "type">): boolean {
+  return isOpenRequest(request) && (request.type === "anonimizacao" || request.type === "eliminacao");
+}
+
+/** Prazo em palavras ("Vence amanhã", "Vencido há 2 dias"); fechado diz como terminou. */
+export function dueLabel(request: Pick<SubjectRequest, "status" | "daysToDue">): string {
+  if (request.status === "concluido") return "Respondido";
+  if (request.status === "recusado") return "Recusado";
+  const days = request.daysToDue;
+  if (days < 0) return `Vencido há ${-days} ${-days === 1 ? "dia" : "dias"}`;
+  if (days === 0) return "Vence hoje";
+  if (days === 1) return "Vence amanhã";
+  return `Faltam ${days} dias`;
+}
+
+export function serverCodeOf(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const code = error.details?.serverCode;
+  return typeof code === "string" ? code : undefined;
+}
+
+/** Mensagem para a pessoa (sem código técnico), com a próxima ação. */
+export function privacyErrorMessage(error: unknown, fallback: string): string {
+  const code = serverCodeOf(error);
+  if (code === "PARTY_HAS_OPEN_RECEIVABLES") return "Há valores em aberto. Quite ou cancele antes.";
+  if (code === "PARTY_ALREADY_ANONYMIZED" || code === "PARTY_ANONYMIZED") return "Este cadastro já foi anonimizado.";
+  if (!(error instanceof ApiError)) return fallback;
+  if (error.httpStatus === 403) return "Seu perfil não permite esta ação. Peça a quem administra a empresa.";
+  if (error.code === "network" || error.code === "timeout") return "Sem resposta do servidor. Confira a internet e tente de novo: nada será gravado em dobro.";
+  return error.message || fallback;
+}

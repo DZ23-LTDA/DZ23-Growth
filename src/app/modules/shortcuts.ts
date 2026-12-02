@@ -1,4 +1,6 @@
 import { openNewRecord } from "@/features/new-record/openNewRecord";
+import { salesFormHref } from "@/features/sales/openSalesForm";
+import type { SalesFormKind } from "@/features/sales/sales-form.schema";
 
 import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
 import { MODULE_REGISTRY } from "./registry";
@@ -144,8 +146,16 @@ export function newRecordTypeByKey(key: string): NewRecordType | undefined {
   return NEW_RECORD_TYPES.find((type) => type.keys[1] === letter);
 }
 
+/**
+ * F2-G5: venda e orçamento abrem o formulário único da G3 (`/dashboard/vendas/novo?novo=...`), não a
+ * lista de vendas. O contrato (N K) segue na tela de contratos até a I4 trocá-la.
+ */
+const SALES_FORM_KIND: Partial<Record<NewRecordId, SalesFormKind>> = { venda: "venda", orcamento: "orcamento" };
+
 /** Caminho da tela com o formulário aberto (`/dashboard/financeiro?novo=1&tipo=pagar`). */
 export function newRecordHref(id: NewRecordId, path?: string): string {
+  const salesKind = SALES_FORM_KIND[id];
+  if (salesKind) return salesFormHref(salesKind);
   const type = newRecordType(id);
   const base = path ?? MODULE_REGISTRY.find((entry) => entry.id === type.moduleId)!.path;
   const params = new URLSearchParams({ [NEW_RECORD_QUERY.open]: "1" });

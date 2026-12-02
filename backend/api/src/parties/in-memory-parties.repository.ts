@@ -73,6 +73,13 @@ export class InMemoryPartiesRepository implements PartiesRepository<unknown> {
     else this.referenced.delete(key);
   }
 
+  /** F2-FIX7: simula a anonimização (LGPD, `anonymized_at`) para os testes da recusa de escrita. */
+  markAnonymized(scope: PartyScope, id: string, at = this.now()): void {
+    const row = this.alive(scope, id);
+    if (!row) throw notFound();
+    row.party = { ...row.party, anonymizedAt: at };
+  }
+
   async list(scope: PartyScope, query: PartyListQuery): Promise<PartyListResult> {
     const { pageSize, offset } = clampPage(query);
     const roles = query.roles && query.roles.length > 0 ? PARTY_ROLES.filter((role) => query.roles!.includes(role)) : null;

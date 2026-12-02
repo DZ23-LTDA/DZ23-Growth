@@ -190,7 +190,7 @@ describe('F1-FIX3 item 7: API de desenvolvedor', () => {
 });
 
 describe('F1-FIX3 item 7: PDV', () => {
-  it('quem não vê o PDV nem vendas (contador) recebe listas vazias; o administrador vê', async () => {
+  it('quem não vê o PDV nem vendas (contador) recebe listas vazias no avançado e 403 nas listas do caixa; o administrador vê', async () => {
     const context = await appWithMembers();
     const listSales = vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([{ id: 'sale-1', total: 50 }] as never);
     const listMovements = vi.spyOn(context.app.pos, 'listCashMovements').mockResolvedValue([{ id: 'mov-1', amount: 5 }] as never);
@@ -201,10 +201,13 @@ describe('F1-FIX3 item 7: PDV', () => {
         expect(value, key).toEqual([]);
       }
       expect(advanced.body).not.toContain('Cliente do orçamento');
+      // F2-F1 (dívida da F1): sem `pos.view` as listas do PDV respondem 403 (eram lista vazia), sem dado.
       for (const url of ['/api/pos/sales', '/api/pos/cash-movements']) {
         const denied = await get(context.app, 'contador-1', url);
-        expect(denied.statusCode, `${url}: ${denied.body}`).toBe(200);
-        expect(denied.json().data, url).toEqual([]);
+        expect(denied.statusCode, `${url}: ${denied.body}`).toBe(403);
+        expect(denied.json().error.code, url).toBe('ACCESS_ACTION_DENIED');
+        expect(denied.body, url).not.toContain('sale-1');
+        expect(denied.body, url).not.toContain('mov-1');
       }
 
       const adminAdvanced = await get(context.app, 'manager-1', '/api/pos/advanced');

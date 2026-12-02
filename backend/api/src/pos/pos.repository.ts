@@ -5,6 +5,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { computeExpectedCashAmount } from './pos.domain.js';
 import { PosError } from './pos.errors.js';
 import { buildPosOutboxDiagnostic, buildPosOutboxEffectKey } from './pos.integration-outbox.js';
+import { DrizzlePosCatalogPort, resolvePosSaleItems } from './pos-catalog.port.js';
 import { InventoryStockService } from '../inventory/index.js';
 import { PosFinanceLedgerService } from '../finance/index.js';
 import {
@@ -41,6 +42,7 @@ import type {
   PosSaleRow,
 } from './pos.schema.js';
 import type { PosOutboxDiagnostic } from './pos.integration-outbox.js';
+import type { PosCatalogPort } from './pos-catalog.port.js';
 
 type ScopedDatabaseClient = DatabaseClient | DatabaseTransaction;
 
@@ -48,7 +50,11 @@ export class PosRepository {
   private readonly inventory = new InventoryStockService();
   private readonly finance = new PosFinanceLedgerService();
 
-  constructor(private readonly database: DatabaseService) {}
+  /** F2-F1: o PDV vende o que está no catálogo novo (lido na transação da venda). */
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly catalog: PosCatalogPort<ScopedDatabaseClient> = new DrizzlePosCatalogPort(),
+  ) {}
 
   async getCurrentRegister(scope: PosScope): Promise<PosCashRegister | null> {
     const row = await this.database.withTenantScope(scope, async (db) => this.getLatestRegisterRow(db, scope));
@@ -196,6 +202,10 @@ export class PosRepository {
         throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
       }
       const saleBusinessUnitId = register.businessUnitId ?? input.businessUnitId;
+      // F2-F1: cada item tem que estar ativo no catálogo da empresa (422 POS_PRODUCT_NOT_FOUND, nada
+      // gravado); o nome gravado é o do catálogo, o preço é o cobrado no caixa.
+      const items: PosSaleItem[] = (await resolvePosSaleItems(this.catalog, scope, input.items, db))
+        .map(({ sellable: _sellable, ...item }) => item);
       const idempotencyRows = await db.insert(posFinalizeIdempotency).values({
         id: randomUUID(),
         tenantId: scope.tenantId,
@@ -234,7 +244,7 @@ export class PosRepository {
         updatedAt: now,
       }).execute();
 
-      await db.insert(posSaleItems).values(input.items.map((item) => ({
+      await db.insert(posSaleItems).values(items.map((item) => ({
         id: randomUUID(),
         tenantId: scope.tenantId,
         companyId: scope.companyId,
@@ -285,7 +295,7 @@ export class PosRepository {
         ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
         saleId,
         effectKey: inventoryEffectKey,
-        items: input.items,
+        items,
         actorId: input.actorId,
         reason: 'Venda PDV',
       });

@@ -98,10 +98,32 @@ describe('F2-E1: prévia', () => {
     const { service, context } = setup();
     const csv = 'Nome;Código (SKU);Preço de venda\nA;SKU-A;1.230\nB;SKU-B;-5,00\nC;sku-a;1,00\n';
     const preview = await service.preview(context(), { target: 'produtos', fileName: 'p.csv', content: Buffer.from(csv) });
-    expect(preview.counts).toEqual({ total: 3, valid: 0, invalid: 2, duplicates: 1 });
+    // FIX9: a linha 2 (inválida) não reserva o SKU; a linha 4 é a primeira válida com SKU-A e entra.
+    expect(preview.counts).toEqual({ total: 3, valid: 1, invalid: 2, duplicates: 0 });
     expect(preview.sampleErrors[0]).toContain('Linha 2, coluna Preço de venda: valor ambíguo');
     expect(preview.sampleErrors[1]).toContain('Linha 3, coluna Preço de venda:');
-    expect(preview.sampleErrors[2]).toContain('Linha 4, coluna Código (SKU):');
+    expect(preview.sampleErrors).toHaveLength(2);
+  });
+
+  it('FIX9: linha inválida não reserva a chave; a primeira válida com a mesma chave entra e a seguinte é a duplicada', async () => {
+    const { service, parties, context } = setup();
+    const csv = [
+      'Nome;CPF;E-mail;Cidade',
+      'Ana Rascunho;27182800853;isto-nao-e-email;Natal', // linha 2: inválida (e-mail) com o CPF da Ana
+      'Ana Sintética;27182800853;ana@exemplo.test;Natal', // linha 3: válida, mesmo CPF → deve entrar
+      'Ana Repetida;27182800853;ana2@exemplo.test;Natal', // linha 4: válida, repete a linha 3 → duplicada
+    ].join('\n');
+    const preview = await service.preview(context(), { target: 'clientes', fileName: 'x.csv', content: Buffer.from(csv) });
+    expect(preview.counts).toEqual({ total: 3, valid: 1, invalid: 1, duplicates: 1 });
+    const rows = await service.rows(scope, preview.batchId, { page: 1, pageSize: 50 });
+    expect(rows.items.map((row) => [row.rowNumber, row.status])).toEqual([[2, 'invalida'], [3, 'valida'], [4, 'duplicada']]);
+    const duplicate = rows.items.find((row) => row.rowNumber === 4)!;
+    expect(duplicate.errors.find((error) => error.code === 'duplicate_sheet')?.message).toContain('linha 3');
+
+    const result = await service.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-0001', ...allow });
+    expect(result).toMatchObject({ created: 1, failed: 0 });
+    const list = await parties.list(scope, { roles: ['customer'], page: 1, pageSize: 50 });
+    expect(list.items.map((party) => party.name)).toEqual(['Ana Sintética']);
   });
 
   it('coluna obrigatória ausente: a prévia sai, todas inválidas, com a próxima ação (ajustar o mapeamento)', async () => {
@@ -116,6 +138,51 @@ describe('F2-E1: prévia', () => {
     await expect(service.preview(context(), { target: 'clientes', fileName: 'w.csv', content: fixture('windows-1252.csv') })).rejects.toThrow('trilha fora do ar');
     expect(backend.repository.snapshot().batches).toEqual([]);
     expect(backend.repository.snapshot().rows).toEqual([]);
+  });
+});
+
+describe('F2-FIX9: gravar de novo com a mesma chave', () => {
+  it('lote que falhou num bloco: repetir a MESMA chave tenta o que faltou (não devolve o resultado velho)', async () => {
+    const { service, backend, parties, context } = setup();
+    const preview = await service.preview(context(), { target: 'clientes', fileName: 'w.csv', content: fixture('windows-1252.csv') });
+    const original = backend.repository.updateRows.bind(backend.repository);
+    let failOnce = true;
+    backend.repository.updateRows = async (...args: Parameters<typeof original>) => {
+      if (failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('banco fora do ar'), { code: 'IMPORT_BLOCK_FAILED' });
+      }
+      return original(...args);
+    };
+    const failed = await service.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-retry', ...allow });
+    expect(failed).toMatchObject({ status: 'falhou', created: 0, replayed: false });
+    const retried = await service.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-retry', ...allow });
+    expect(retried).toMatchObject({ status: 'concluida', created: 3, failed: 0, replayed: false });
+    expect((await parties.list(scope, { roles: ['customer'], page: 1, pageSize: 50 })).total).toBe(3);
+    // Concluída: aí sim a mesma chave devolve o mesmo resultado.
+    const again = await service.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-retry', ...allow });
+    expect(again).toMatchObject({ status: 'concluida', created: 3, replayed: true });
+  });
+
+  it('processo caiu depois do último bloco (lote preso em "processando" sem linha pendente): repetir fecha o lote', async () => {
+    const { service, backend, context } = setup();
+    const preview = await service.preview(context(), { target: 'clientes', fileName: 'w.csv', content: fixture('windows-1252.csv') });
+    const original = backend.repository.updateBatch.bind(backend.repository);
+    let crash = true;
+    backend.repository.updateBatch = async (...args: Parameters<typeof original>) => {
+      const patch = args[3] as { commitResult?: unknown };
+      if (crash && patch.commitResult) {
+        crash = false;
+        throw new Error('processo caiu');
+      }
+      return original(...args);
+    };
+    await expect(service.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-crash', ...allow })).rejects.toThrow('processo caiu');
+    expect((await backend.repository.getBatch(scope, preview.batchId))?.status).toBe('processando');
+    const later = new ImportService(backend, { now: () => Date.now() + 10 * 60 * 1000 });
+    const resumed = await later.commit(context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'chave-fix9-crash', ...allow });
+    expect(resumed).toMatchObject({ status: 'concluida', created: 3, skipped: 1, replayed: false });
+    expect((await backend.repository.getBatch(scope, preview.batchId))?.status).toBe('concluida');
   });
 });
 

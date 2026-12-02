@@ -12,7 +12,7 @@ import {
   posCompanyQuerySchema,
   posIdParamsSchema,
 } from './pos.schemas.js';
-import { createCommissionForSale } from './pos-advanced.handlers.js';
+import { cancelSaleInSalesDomain, createCommissionForSale } from './pos-advanced.handlers.js';
 import { requirePosModule } from './pos-module.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -100,8 +100,10 @@ export async function handleListSales(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosSale[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  // F2-F1 (dívida da F1): sem `pos.view` → 403 ACCESS_ACTION_DENIED (era lista vazia), antes do módulo e do banco.
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
-  // F1-FIX3 item 7 (risco 2): sem ver o PDV inteiro, nenhuma venda (falha fechada).
+  // F1-FIX3 item 7 (risco 2): vê só as suas (venda do PDV não tem dono) → nenhuma venda (falha fechada).
   if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listSales(scope), request.id);
 }
@@ -138,10 +140,12 @@ export async function handleFinalizeSale(
     }
   }
 
+  // F2-F1: a venda vai para o domínio de vendas e a comissão sai da C6 (melhor esforço, depois do
+  // commit do caixa; a repetição da mesma venda tenta de novo, sem duplicar).
   try {
-    await createCommissionForSale(request, app, scope, sale, actor.id, `sale:${sale.id}`);
+    await createCommissionForSale(request, app, scope, sale, actor.id);
   } catch (error) {
-    app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'automatic POS commission failed after sale commit');
+    app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'POS sale mirror/commission failed after sale commit');
   }
 
   return successResponse(sale, request.id);
@@ -158,12 +162,19 @@ export async function handleCancelSale(
   const { id } = posIdParamsSchema.parse(request.params);
   const body = cancelSaleBodySchema.parse(request.body);
 
-  return successResponse(await app.pos.cancelSale(scope, {
+  const sale = await app.pos.cancelSale(scope, {
     id,
     reason: body.reason,
     operator: body.operator,
     actorId: actor.id,
-  }), request.id);
+  });
+  // F2-F1: espelho em Vendas cancelado e comissão estornada (melhor esforço depois do commit do caixa).
+  try {
+    await cancelSaleInSalesDomain(request, app, scope, sale, actor.id);
+  } catch (error) {
+    app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id }, 'POS sale mirror cancellation failed after sale cancel');
+  }
+  return successResponse(sale, request.id);
 }
 
 export async function handleListCashMovements(
@@ -171,6 +182,7 @@ export async function handleListCashMovements(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashMovement[]>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
+  await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
   if (!(await canViewAllOf(request, 'pos'))) return successResponse([], request.id);
   return successResponse(await app.pos.listCashMovements(scope), request.id);

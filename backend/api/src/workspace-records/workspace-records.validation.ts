@@ -194,6 +194,12 @@ export function assertFinanceRecordChange(
   if (previous?.origin === 'comissao') {
     assertLockedTitle(previous, change, COMMISSION_PAYABLE_LOCKED_FIELDS, 'PAYABLE_FROM_COMMISSION_LOCKED',
       'Este título veio de um pagamento de comissão', 'Altere pelas Comissões (cancele o pagamento lá).');
+    // F2-FIX9 (onda 4): como o da venda (FIX3), cancelar o título da comissão é só pelas Comissões
+    // (desfazer o pagamento). Cancelado aqui, o pagamento seguia valendo sem o título a pagar.
+    if (change !== null && isCancelled(change.status) && !isCancelled(previous.status)) {
+      throw new WorkspaceRecordValidationError('PAYABLE_FROM_COMMISSION_LOCKED',
+        'Este título veio de um pagamento de comissão e só é cancelado pelas Comissões. Desfaça o pagamento em Comissões.', 409);
+    }
     return;
   }
   if (change?.origin === 'venda') {
@@ -224,8 +230,9 @@ function assertLockedTitle(
   const changed = change === null
     || lockedFields.some((field) => Object.prototype.hasOwnProperty.call(change, field) && !sameFieldValue(field, previous[field], change[field]));
   if (changed || change === null) throw new WorkspaceRecordValidationError(code, `${origin}. ${nextStep}`, 409);
-  const reopened = CANCELLED_STATUSES.has(previous.status)
-    && Object.prototype.hasOwnProperty.call(change, 'status') && !CANCELLED_STATUSES.has(change.status);
+  // F2-FIX9: mesma normalização (caixa/espaço) do `isCancelled`; "Cancelada " gravado não abre brecha.
+  const reopened = isCancelled(previous.status)
+    && Object.prototype.hasOwnProperty.call(change, 'status') && !isCancelled(change.status);
   if (reopened) throw new WorkspaceRecordValidationError(code, `${origin} e foi cancelado; título cancelado não pode ser reaberto. ${nextStep}`, 409);
 }
 

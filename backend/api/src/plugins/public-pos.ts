@@ -1,4 +1,5 @@
 import { PosRepository } from '../pos/index.js';
+import { createPostgresPosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { InventoryStockService } from '../inventory/index.js';
 import { handleCreateInventoryMovement, handleListInventoryMovements } from '../routes/inventory/index.js';
 import {
@@ -29,20 +30,30 @@ import {
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
+import type { PosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { unitScopedPolicy, unitScopedRouteOptions } from './public-workspace-records.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     pos: PosRepository;
     inventoryStock: InventoryStockService;
+    /** F2-F1: venda do PDV → domínio de vendas (documento `pdv`) e comissão da C6. */
+    posSales: PosSalesBridge<unknown>;
   }
 }
+
+export type PosPluginDependencies = {
+  /** Ponte do PDV para o domínio de vendas. Padrão: Postgres (`createPostgresPosSalesBridge`). */
+  sales?: PosSalesBridge<unknown>;
+};
 
 export async function registerPublicPosRoutes(
   app: FastifyInstance,
   config: ConfigService,
+  dependencies: PosPluginDependencies = {},
 ): Promise<void> {
   app.decorate('pos', new PosRepository(app.database));
+  app.decorate('posSales', dependencies.sales ?? createPostgresPosSalesBridge(app.database));
   app.decorate('inventoryStock', new InventoryStockService(app.database));
 
   for (const policy of [

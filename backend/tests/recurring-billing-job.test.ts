@@ -61,6 +61,16 @@ class FakeSales implements ContractBillingSalePort<InMemoryContractsTransaction>
   }
 }
 
+/** Caixa de avisos que falha nos tipos informados (simula RLS/constraint/schema fora do ar). */
+class FailingNotices extends InMemoryContractNotices {
+  constructor(private readonly failing: readonly string[]) { super(); }
+
+  override async notify(tx: unknown, at: typeof scope, notice: Parameters<InMemoryContractNotices['notify']>[2]): Promise<boolean> {
+    if (this.failing.includes(notice.kind)) throw Object.assign(new Error('caixa de tarefas fora do ar'), { code: 'TASKS_DOWN' });
+    return super.notify(tx, at, notice);
+  }
+}
+
 class FakeIndexRates implements BillingIndexRates {
   readonly asked: string[] = [];
   constructor(public answer: (ending: string) => { percent: string; months: string[] } | { missing: string[] }) {}
@@ -74,10 +84,10 @@ const alwaysLease: BillingLease = {
   run: async (_key, task) => ({ acquired: true, value: await task({ fencingToken: '1', holderId: 'teste', checkpoint: async () => undefined }) }),
 };
 
-function setup(options: { index?: FakeIndexRates; lease?: BillingLease } = {}) {
+function setup(options: { index?: FakeIndexRates; lease?: BillingLease; notices?: InMemoryContractNotices } = {}) {
   const store: InMemoryContractsStore = inMemoryContractsStore();
   const sales = new FakeSales();
-  const notices = new InMemoryContractNotices();
+  const notices = options.notices ?? new InMemoryContractNotices();
   const runs = new InMemoryBillingRuns();
   const events: Array<{ event: AuditEvent; inTransaction: boolean }> = [];
   const index = options.index ?? new FakeIndexRates(() => ({ missing: ['2027-11'] }));
@@ -296,6 +306,51 @@ describe('F2-D4: gerador de cobranças recorrentes', () => {
     await job.run({ now: at('2027-01-10') });
     expect(sales.sales.map((sale) => sale.competence)).toEqual(['2027-01']);
     expect(await store.repository.listBillings(scope, created.id)).toHaveLength(1);
+  });
+
+  it('FIX9: falha ao gravar o aviso de reajuste adiado não desfaz a cobrança, a venda nem o reajuste; o erro fica no registro', async () => {
+    const notices = new FailingNotices(['reajuste_adiado']);
+    const { store, sales, job, runs, events } = setup({ notices });
+    const created = await contract(store, anniversary({ mode: 'indice', index: 'igpm', month: 1 }));
+    const generation = await job.run({ now: at('2028-01-10') });
+    expect(generation.companies[0]).toMatchObject({ generated: 1, deferred: 1, failures: 0 });
+    expect(generation.companies[0]?.errors).toEqual([{ contractId: created.id, competence: '2028-01', code: 'NOTICE_FAILED' }]);
+    expect(sales.sales.map((sale) => sale.amountCents)).toEqual([100_000]);
+    expect(await store.repository.listBillings(scope, created.id)).toHaveLength(1);
+    expect(await store.repository.get(scope, created.id)).toMatchObject({ billingsGenerated: 12, nextBillingDate: '2028-02-10' });
+    expect((await store.repository.listAdjustments(scope, created.id))[0]).toMatchObject({ competence: '2028-01', status: 'adiado' });
+    expect(events.map((entry) => entry.event.action)).toEqual(expect.arrayContaining(['contract.adjustment.defer', 'contract.billing.generate']));
+    expect(runs.rows.at(-1)).toMatchObject({ status: 'concluida', billingsGenerated: 1, errors: [{ contractId: created.id, competence: '2028-01', code: 'NOTICE_FAILED' }] });
+  });
+
+  it('FIX9: falha ao gravar o aviso de cobrança não gerada fica no registro (não some em silêncio)', async () => {
+    const notices = new FailingNotices(['cobranca_falhou']);
+    const { store, sales, job, runs } = setup({ notices });
+    const created = await contract(store);
+    sales.failNext = new Error('financeiro fora do ar');
+    const failed = await job.run({ now: at('2027-01-10') });
+    expect(failed.companies[0]?.errors).toEqual([
+      { contractId: created.id, competence: '2027-01', code: 'BILLING_FAILED' },
+      { contractId: created.id, competence: '2027-01', code: 'NOTICE_FAILED' },
+    ]);
+    expect(runs.rows.at(-1)).toMatchObject({ status: 'falhou', failures: 1 });
+  });
+
+  it('FIX9: erro ao ler um contrato não derruba os outros da empresa e a execução é registrada', async () => {
+    const { store, sales, job, runs } = setup();
+    const broken = await contract(store);
+    const healthy = await contract(store);
+    const original = store.repository.get.bind(store.repository);
+    store.repository.get = async (...args: Parameters<typeof original>) => {
+      const [, id] = args;
+      if (id === broken.id) throw Object.assign(new Error('linha corrompida'), { code: 'CONTRACT_READ_FAILED' });
+      return original(...args);
+    };
+    const result = await job.run({ now: at('2027-01-10') });
+    expect(result.companies[0]).toMatchObject({ contracts: 2, generated: 1, failures: 1 });
+    expect(result.companies[0]?.errors).toEqual([{ contractId: broken.id, code: 'CONTRACT_READ_FAILED' }]);
+    expect(sales.sales.map((sale) => sale.contract.id)).toEqual([healthy.id]);
+    expect(runs.rows.at(-1)).toMatchObject({ status: 'parcial', contractsSeen: 2, billingsGenerated: 1, failures: 1 });
   });
 
   it('lease de outra instância: a empresa é pulada', async () => {

@@ -99,6 +99,70 @@ export interface SalesReceivablesStore<Tx> {
   receivablesForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<StoredReceivable[]>;
 }
 
+/**
+ * F2-FIX7: títulos a receber de UMA pessoa, para a ficha do cliente (`GET /api/parties/:id/receivables`).
+ * `em_aberto` = aberta + vencida. A situação é a mesma da venda (`receivableStatusOf`: aberta vira
+ * vencida pelo vencimento em São Paulo; desconhecida conta como aberta).
+ */
+export const PARTY_RECEIVABLE_FILTERS = ['aberta', 'vencida', 'paga', 'cancelada', 'em_aberto'] as const;
+export type PartyReceivableFilter = (typeof PARTY_RECEIVABLE_FILTERS)[number];
+
+export interface PartyReceivablesQuery {
+  status?: PartyReceivableFilter;
+  page: number;
+  pageSize: number;
+}
+
+export interface PartyReceivable {
+  id: string;
+  description: string;
+  amountCents: number;
+  paidCents: number;
+  /** Em aberto (valor − recebido) só para aberta/vencida; paga e cancelada: 0. */
+  openCents: number;
+  /** AAAA-MM-DD (São Paulo); null sem vencimento gravado. */
+  dueDate: string | null;
+  status: ReceivableStatus;
+  origin: string | null;
+  saleId: string | null;
+  saleNumber: number | null;
+  installment: number | null;
+  installments: number | null;
+}
+
+export interface PartyReceivablesPage {
+  items: PartyReceivable[];
+  total: number;
+}
+
+/** Leitura dos títulos da pessoa (o adaptador real e a porta em memória dos testes). */
+export interface PartyReceivablesReader {
+  listForParty(scope: SalesScope, partyId: string, query: PartyReceivablesQuery): Promise<PartyReceivablesPage>;
+}
+
+/** Ordem da ficha: vencimento (sem vencimento por último), depois nº da venda, parcela e id. */
+export function comparePartyReceivables(a: PartyReceivable, b: PartyReceivable): number {
+  if (a.dueDate !== b.dueDate) {
+    if (a.dueDate === null) return 1;
+    if (b.dueDate === null) return -1;
+    return a.dueDate < b.dueDate ? -1 : 1;
+  }
+  const bySale = (a.saleNumber ?? Number.MAX_SAFE_INTEGER) - (b.saleNumber ?? Number.MAX_SAFE_INTEGER);
+  if (bySale !== 0) return bySale;
+  const byInstallment = (a.installment ?? 0) - (b.installment ?? 0);
+  if (byInstallment !== 0) return byInstallment;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Filtra, ordena e pagina (a mesma regra no adaptador real e na porta em memória). */
+export function pagePartyReceivables(items: readonly PartyReceivable[], query: PartyReceivablesQuery): PartyReceivablesPage {
+  const wanted = query.status === undefined ? null
+    : query.status === 'em_aberto' ? new Set<ReceivableStatus>(['aberta', 'vencida']) : new Set<ReceivableStatus>([query.status]);
+  const filtered = items.filter((item) => wanted === null || wanted.has(item.status)).sort(comparePartyReceivables);
+  const start = (query.page - 1) * query.pageSize;
+  return { items: filtered.slice(start, start + query.pageSize), total: filtered.length };
+}
+
 export interface SalesReceivablesOptions {
   now?: () => Date;
   /** Fuso do "hoje" para decidir vencida (padrão: America/Sao_Paulo). */
@@ -110,7 +174,7 @@ const EFFECT_KEY_MAX = 200;
 const CANCEL_ACTOR_FALLBACK = 'sistema:vendas';
 const DEFAULT_TIME_ZONE = 'America/Sao_Paulo';
 
-export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements ReceivablesPort<Tx> {
+export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements ReceivablesPort<Tx>, PartyReceivablesReader {
   private readonly now: () => Date;
   private readonly timeZone: string;
 
@@ -212,6 +276,36 @@ export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements Receiv
       open += Math.max(0, amountCentsOf(record.data) - paidCentsOf(record.data));
     }
     return open;
+  }
+
+  /** F2-FIX7: títulos `finance` a receber da pessoa (não apagados), todas as origens, para a ficha. */
+  async listForParty(scope: SalesScope, partyId: string, query: PartyReceivablesQuery): Promise<PartyReceivablesPage> {
+    const records = await this.store.receivablesForParty(scope, partyId);
+    const today = businessDate(this.now(), this.timeZone);
+    const items: PartyReceivable[] = [];
+    for (const record of records) {
+      if (record.deleted || record.data.direction !== 'receber' || record.data.partyId !== partyId) continue;
+      const status = receivableStatusOf(record.data, today, this.timeZone);
+      const amountCents = amountCentsOf(record.data);
+      const paidCents = status === 'paga' ? (paidCentsOf(record.data) || amountCents) : paidCentsOf(record.data);
+      const rawDescription = typeof record.data.description === 'string' ? record.data.description.trim() : '';
+      const rawOrigin = typeof record.data.origin === 'string' ? record.data.origin.trim() : '';
+      items.push({
+        id: record.id,
+        description: rawDescription ? rawDescription.slice(0, 200) : 'Conta a receber',
+        amountCents,
+        paidCents,
+        openCents: status === 'aberta' || status === 'vencida' ? Math.max(0, amountCents - paidCents) : 0,
+        dueDate: dueDateOf(record.data, this.timeZone) || null,
+        status,
+        origin: rawOrigin ? rawOrigin.slice(0, 40) : null,
+        saleId: isUuid(record.data.saleId) ? record.data.saleId : null,
+        saleNumber: Number.isSafeInteger(record.data.saleNumber) ? record.data.saleNumber as number : null,
+        installment: Number.isSafeInteger(record.data.installment) ? record.data.installment as number : null,
+        installments: Number.isSafeInteger(record.data.installments) ? record.data.installments as number : null,
+      });
+    }
+    return pagePartyReceivables(items, query);
   }
 }
 

@@ -274,3 +274,66 @@ describe('F2-C7: etapas e funis', () => {
     await expectError(f.service.createPipeline(f.context(), { name: 'grandes contas' }), 409, 'CRM_NAME_DUPLICATE');
   });
 });
+
+/*
+ * F2-FIX9 (onda 4, MÉDIO de integridade): criar ou mover oportunidade com o funil lido ANTES da
+ * transação não pode gravar numa etapa excluída nesse meio-tempo (oportunidade órfã em etapa
+ * apagada, que some do quadro). Na transação, o funil é travado e a etapa reconferida.
+ */
+describe('F2-FIX9: etapa excluída entre a leitura e a gravação', () => {
+  async function staleStage() {
+    const f = await fixture();
+    const [pipeline] = await f.service.listPipelines(f.context());
+    const qualificado = pipeline!.stages[1]!;
+    const stale = await f.store.repository.listPipelines(scope);
+    await f.service.deleteStage(f.context(), qualificado.id);
+    // A próxima leitura (fora da transação) devolve o funil de antes da exclusão.
+    const original = f.store.repository.listPipelines.bind(f.store.repository);
+    let served = false;
+    f.store.repository.listPipelines = async (...args: Parameters<typeof original>) => {
+      if (served) return original(...args);
+      served = true;
+      return stale;
+    };
+    return { f, qualificado };
+  }
+
+  it('criar na etapa excluída → 404 CRM_STAGE_NOT_FOUND e nada gravado', async () => {
+    const { f, qualificado } = await staleStage();
+    await expectError(f.service.createOpportunity(f.context(), { title: 'Órfã', stageId: qualificado.id }), 404, 'CRM_STAGE_NOT_FOUND');
+    expect((await f.service.listOpportunities(f.context(), { page: 1, pageSize: 50 })).items).toEqual([]);
+  });
+
+  it('mover para a etapa excluída → 404 CRM_STAGE_NOT_FOUND e a oportunidade fica onde estava', async () => {
+    const f0 = await fixture();
+    const created = await f0.service.createOpportunity(f0.context(), { title: 'A' });
+    const [pipeline] = await f0.service.listPipelines(f0.context());
+    const qualificado = pipeline!.stages[1]!;
+    const stale = await f0.store.repository.listPipelines(scope);
+    await f0.service.deleteStage(f0.context(), qualificado.id);
+    const original = f0.store.repository.listPipelines.bind(f0.store.repository);
+    let served = false;
+    f0.store.repository.listPipelines = async (...args: Parameters<typeof original>) => {
+      if (served) return original(...args);
+      served = true;
+      return stale;
+    };
+    await expectError(f0.service.moveOpportunity(f0.context(), created.id, { stageId: qualificado.id }), 404, 'CRM_STAGE_NOT_FOUND');
+    expect((await f0.service.getOpportunity(f0.context(), created.id)).opportunity.stageId).toBe(pipeline!.stages[0]!.id);
+  });
+});
+
+describe('F2-FIX9: vitória automática atribuída ao sistema, não a quem leu', () => {
+  const items = [{ itemId: '00000000-0000-4000-8000-0000000000aa', quantity: '1' }];
+
+  it('orçamento convertido: quem só abriu a lista não vira autor do histórico nem da trilha', async () => {
+    const f = await fixture();
+    const created = await f.service.createOpportunity(f.context(), { title: 'Site', partyId: f.cliente.id });
+    const { quote } = await f.service.createQuote(f.context(), created.id, { idempotencyKey: 'chave-fix9-0001', items });
+    f.quotes.sales.set(quote.id, { id: 'venda-9', kind: 'venda', number: 9, status: 'confirmada' } as unknown as SalesDocument);
+    await f.service.listOpportunities(f.context('user-leitor'), {});
+    const { history, opportunity } = await f.service.getOpportunity(f.context(), created.id);
+    expect(opportunity.status).toBe('ganha');
+    expect(history.at(-1)).toMatchObject({ toStatus: 'ganha', createdBy: 'system:crm' });
+  });
+});

@@ -1,0 +1,190 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "@/lib/api";
+import { expectNoAxeViolations } from "@/test/axe";
+import type { FakeAccessOptions } from "@/test/access";
+import { apiError, apiMock, makeParty, ok, renderWithProviders, routeApi } from "@/test/parties";
+import { makeSubjectRequest } from "@/test/privacy";
+
+import { PartyPrivacyTab } from "./PartyPrivacyTab";
+
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
+
+const mockedApi = apiMock(api);
+const PARTY = makeParty();
+const state = vi.hoisted(() => ({ items: [] as unknown[] }));
+
+function defaultRoutes() {
+  routeApi(mockedApi, {
+    get: (path) => {
+      if (path === "/api/privacy/subject-requests") return ok({ items: state.items, total: state.items.length, page: 1, pageSize: 50 });
+      if (path === `/api/parties/${PARTY.id}/personal-data`) return ok({ party: { name: "Maria Souza" } });
+      throw new Error(`GET inesperado ${path}`);
+    },
+    post: (path, body) => {
+      if (path === "/api/privacy/subject-requests") {
+        return ok(makeSubjectRequest({ ...(body as Record<string, unknown>), protocol: "LGPD-2026-000124", dueAt: "2026-12-17T12:00:00.000Z" }));
+      }
+      if (path.endsWith("/complete")) return ok(makeSubjectRequest({ status: "concluido" }));
+      throw new Error(`POST inesperado ${path}`);
+    },
+  });
+}
+
+function renderTab(overrides: { anonymized?: boolean } = {}) {
+  return renderWithProviders(<PartyPrivacyTab party={PARTY} anonymized={overrides.anonymized ?? false} />);
+}
+
+describe("PartyPrivacyTab — aba Privacidade da ficha (F2-H4)", () => {
+  beforeEach(() => {
+    accessState.options = {};
+    state.items = [];
+    for (const fn of Object.values(mockedApi)) fn.mockReset();
+    defaultRoutes();
+  });
+
+  it("lista os pedidos deste titular com protocolo e prazo (consulta filtrada pela pessoa)", async () => {
+    state.items = [makeSubjectRequest({ type: "acesso", daysToDue: 2, dueSoon: true })];
+    renderTab();
+    const list = await screen.findByRole("list", { name: "Pedidos deste titular" });
+    expect(list).toHaveTextContent("LGPD-2026-000123");
+    expect(list).toHaveTextContent("Acesso aos dados");
+    expect(list).toHaveTextContent("Faltam 2 dias");
+    expect(list).toHaveTextContent("Vence em até 3 dias");
+    const call = mockedApi.get.mock.calls.find(([path]) => path === "/api/privacy/subject-requests");
+    expect(call?.[1]).toMatchObject({ query: { partyId: PARTY.id } });
+  });
+
+  it("sem pedidos: diz que não há nenhum", async () => {
+    renderTab();
+    expect(await screen.findByText("Nenhum pedido deste titular ainda.")).toBeInTheDocument();
+  });
+
+  it("registrar pedido: nome vem da ficha, manda a pessoa e a chave, e mostra protocolo e prazo", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: "Registrar pedido" }));
+    expect(screen.getByLabelText("Quem pediu")).toHaveValue("Maria Souza");
+    await user.selectOptions(screen.getByLabelText("Tipo de pedido"), "anonimizacao");
+    await user.selectOptions(screen.getByLabelText("Canal"), "whatsapp");
+    await user.click(screen.getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(1));
+    const [path, body] = mockedApi.post.mock.calls[0]!;
+    expect(path).toBe("/api/privacy/subject-requests");
+    expect(body).toMatchObject({ requesterName: "Maria Souza", type: "anonimizacao", channel: "whatsapp", partyId: PARTY.id });
+    expect(String((body as { idempotencyKey: string }).idempotencyKey).length).toBeGreaterThanOrEqual(8);
+    const done = await screen.findByRole("status");
+    expect(done).toHaveTextContent("LGPD-2026-000124");
+    expect(done).toHaveTextContent("17/12/2026");
+  });
+
+  it("registrar sem tipo: erro no campo, com foco, e nada é enviado", async () => {
+    const user = userEvent.setup();
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: "Registrar pedido" }));
+    await user.click(screen.getByRole("button", { name: "Registrar" }));
+    const type = screen.getByLabelText("Tipo de pedido");
+    expect(type).toHaveAttribute("aria-invalid", "true");
+    expect(type).toHaveFocus();
+    expect(screen.getByText("Escolha o tipo de pedido.")).toBeInTheDocument();
+    expect(mockedApi.post).not.toHaveBeenCalled();
+  });
+
+  it("repetir o envio depois de falha de rede reusa a mesma chave (nada em dobro)", async () => {
+    const user = userEvent.setup();
+    mockedApi.post.mockRejectedValueOnce(apiError(503, "NETWORK", "Sem resposta"));
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: "Registrar pedido" }));
+    await user.selectOptions(screen.getByLabelText("Tipo de pedido"), "acesso");
+    await user.click(screen.getByRole("button", { name: "Registrar" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(2));
+    const keys = mockedApi.post.mock.calls.map(([, body]) => (body as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("sem privacy_requests.create não há \"Registrar pedido\"; sem view não consulta a fila", async () => {
+    accessState.options = { denyActions: [["privacy_requests", "create"], ["privacy_requests", "view"]] };
+    renderTab();
+    await screen.findByRole("button", { name: "Baixar dados do titular" });
+    expect(screen.queryByRole("button", { name: "Registrar pedido" })).not.toBeInTheDocument();
+    expect(mockedApi.get.mock.calls.some(([path]) => path === "/api/privacy/subject-requests")).toBe(false);
+  });
+
+  it("sem privacy_requests.approve: nem baixar, nem anonimizar, nem concluir", async () => {
+    accessState.options = { denyActions: [["privacy_requests", "approve"]] };
+    state.items = [makeSubjectRequest({ type: "anonimizacao" })];
+    renderTab();
+    await screen.findByRole("list", { name: "Pedidos deste titular" });
+    expect(screen.queryByRole("button", { name: "Baixar dados do titular" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Anonimizar/u })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Concluir/u })).not.toBeInTheDocument();
+  });
+
+  it("baixar dados do titular gera o arquivo JSON", async () => {
+    const createObjectURL = vi.fn(() => "blob:titular");
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: createObjectURL });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: vi.fn() });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Baixar dados do titular" }));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    expect(mockedApi.get).toHaveBeenCalledWith(`/api/parties/${PARTY.id}/personal-data`, expect.anything());
+    expect(click).toHaveBeenCalled();
+    click.mockRestore();
+  });
+
+  it("anonimizar só a partir de um pedido de anonimização em aberto; sem ele, explica o caminho", async () => {
+    state.items = [makeSubjectRequest({ type: "acesso" })];
+    const first = renderTab();
+    expect(await screen.findByText(/registre antes um pedido de anonimização ou eliminação/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Anonimizar/u })).not.toBeInTheDocument();
+    first.unmount();
+
+    state.items = [makeSubjectRequest({ type: "anonimizacao", protocol: "LGPD-2026-000123" })];
+    renderTab();
+    await userEvent.click(await screen.findByRole("button", { name: "Anonimizar pelo pedido LGPD-2026-000123" }));
+    expect(await screen.findByRole("alertdialog", { name: /Anonimizar Maria Souza/u })).toBeInTheDocument();
+  });
+
+  it("cadastro já anonimizado: sem baixar e sem anonimizar", async () => {
+    state.items = [makeSubjectRequest({ type: "anonimizacao", status: "concluido" })];
+    renderTab({ anonymized: true });
+    await screen.findByRole("list", { name: "Pedidos deste titular" });
+    expect(screen.queryByRole("button", { name: "Baixar dados do titular" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Anonimizar/u })).not.toBeInTheDocument();
+  });
+
+  it("concluir um pedido pede a resposta dada ao titular", async () => {
+    const user = userEvent.setup();
+    state.items = [makeSubjectRequest({ type: "acesso", protocol: "LGPD-2026-000123" })];
+    renderTab();
+    await user.click(await screen.findByRole("button", { name: "Concluir LGPD-2026-000123" }));
+    const dialog = await screen.findByRole("alertdialog", { name: /Concluir o pedido LGPD-2026-000123/u });
+    await user.click(within(dialog).getByRole("button", { name: "Concluir pedido" }));
+    expect(within(dialog).getByText("Escreva a resposta dada ao titular.")).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText("Resposta dada ao titular"), "Dados enviados por e-mail em 02/12.");
+    await user.click(within(dialog).getByRole("button", { name: "Concluir pedido" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith(
+      `/api/privacy/subject-requests/${state.items.length ? (state.items[0] as { id: string }).id : ""}/complete`,
+      { response: "Dados enviados por e-mail em 02/12." },
+      expect.anything(),
+    ));
+  });
+
+  it("sem violações de acessibilidade (axe)", async () => {
+    state.items = [makeSubjectRequest({ type: "anonimizacao", daysToDue: 1, dueSoon: true })];
+    const { container } = renderTab();
+    await screen.findByRole("list", { name: "Pedidos deste titular" });
+    await expectNoAxeViolations(container);
+  });
+});

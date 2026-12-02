@@ -125,6 +125,18 @@ describe('MigrationEngine', () => {
     ]));
   });
 
+  it('F2-FIX9: nunca aplica os downs da subpasta down/ (mesmo com nome de migração válido)', async () => {
+    const directory = await createMigrationFixture([['20260703000001_first.sql', 'CREATE TABLE first_fixture(id integer);']]);
+    await mkdir(join(directory, 'down'), { recursive: true });
+    await writeFile(join(directory, 'down', '20260703000001_first.sql'), 'DROP TABLE first_fixture;');
+    await writeFile(join(directory, 'down', '20260703000002_second.sql'), 'DROP TABLE everything;');
+    const client = new FakeMigrationClient();
+    const result = await new MigrationEngine({ migrationsDirectory: directory, client }).run();
+    expect(result.error).toBeUndefined();
+    expect(result.results?.map((item) => item.filename)).toEqual(['20260703000001_first.sql']);
+    expect(client.executed.some((statement) => statement.includes('DROP TABLE'))).toBe(false);
+  });
+
   it('does not reapply migrations already applied with the same checksum', async () => {
     const sql = 'CREATE TABLE already_applied(id integer);';
     const filename = '20260703000001_already_applied.sql';

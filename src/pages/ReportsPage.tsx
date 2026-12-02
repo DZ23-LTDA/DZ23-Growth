@@ -17,6 +17,7 @@ import { ScreenBody } from "@/components/ds/ScreenBody";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { allListsEmpty, combineQueries } from "@/components/ds/combineQueries";
 import { useAccess } from "@/features/access/useAccess";
+import { SalesReportSection } from "@/features/sales-reports/SalesReportSection";
 
 /** Sem nada para resumir: todas as listas vazias (o funil conta pelas oportunidades, não pelas etapas). */
 function noReportData(data: unknown): boolean {
@@ -319,6 +320,9 @@ export function ReportsPage() {
         // F1-FIX12: só vira "sem permissão" quando o perfil não vê nenhuma fonte por acesso.
         <ScreenState kind="forbidden" />
       ) : (
+      <>
+      {/* F2-G8: vendas confirmadas do servidor (F2-C8), com estados próprios; não depende das outras fontes. */}
+      {canCrm ? <SalesReportSection /> : null}
       <ScreenBody
         query={reportQuery}
         loadingTitle="Carregando os relatórios…"
@@ -478,6 +482,7 @@ export function ReportsPage() {
 
       </div>
       </ScreenBody>
+      </>
       )}
     </div>
   );

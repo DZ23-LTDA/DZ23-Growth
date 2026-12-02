@@ -123,9 +123,11 @@ export interface SalesReportReaders {
 export function canSeeAllReceivables(actorId: string, access: EffectiveAccess): boolean {
   if (typeof access !== 'object' || access === null) return false;
   if (access.isOwner === true) return true;
+  const grants: unknown[] = Array.isArray(access.grants) ? access.grants : [];
+  // F2-FIX9: concessão malformada (nula, ações fora de lista, "só os seus" ausente) nega, sem estourar.
+  if (!grants.every(isWellFormedGrant)) return false;
   if (!decideAccess(actorId, access, { resource: 'finance_receivables', action: 'view' }).allowed) return false;
-  const grants = Array.isArray(access.grants) ? access.grants : [];
-  const free = grants.some((grant) => grant.resource === 'finance_receivables' && grant.actions.includes('view') && grant.ownOnly !== true);
+  const free = (grants as EffectiveAccess['grants']).some((grant) => grant.resource === 'finance_receivables' && grant.actions.includes('view') && grant.ownOnly === false);
   const scopes = access.scopes;
   return free && typeof scopes === 'object' && scopes !== null && scopes.bankAccountIds === 'all' && scopes.costCenterIds === 'all';
 }
@@ -135,7 +137,22 @@ export function periodDays(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 }
 
+function isWellFormedGrant(grant: unknown): boolean {
+  if (typeof grant !== 'object' || grant === null) return false;
+  const candidate = grant as { resource?: unknown; actions?: unknown; ownOnly?: unknown };
+  return typeof candidate.resource === 'string' && Array.isArray(candidate.actions) && typeof candidate.ownOnly === 'boolean';
+}
+
+/** AAAA-MM-DD que existe no calendário (a rota já confere; aqui é a defesa do serviço). */
+function isCalendarDate(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export function assertReportPeriod(from: string, to: string): void {
+  // F2-FIX9: data inválida virava NaN e passava pelo limite de 366 dias (NaN > 366 é false).
+  if (!isCalendarDate(from) || !isCalendarDate(to)) throw new SalesReportError('SALES_REPORT_PERIOD_INVALID');
   if (to < from) throw new SalesReportError('SALES_REPORT_PERIOD_INVALID');
   if (periodDays(from, to) > SALES_REPORT_MAX_DAYS) throw new SalesReportError('SALES_REPORT_PERIOD_TOO_LONG', { maxDays: SALES_REPORT_MAX_DAYS });
 }

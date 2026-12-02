@@ -20,7 +20,7 @@ describe('PosFinanceLedgerService', () => {
   it('records paid and receivable payments with scoped finance entries', async () => {
     const execute = vi.fn()
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ customer_name: 'Cliente Teste' }] })
+      .mockResolvedValueOnce({ rows: [{ party_id: '55555555-5555-4555-8555-555555555555', customer_name: 'Cliente Teste' }] })
       .mockResolvedValue({ rows: [] });
     const service = new PosFinanceLedgerService();
 
@@ -42,7 +42,10 @@ describe('PosFinanceLedgerService', () => {
     const paidLedger = compiled(execute.mock.calls[3]![0]);
     const receivableRecord = compiled(execute.mock.calls[4]![0]);
     const receivableLedger = compiled(execute.mock.calls[5]![0]);
-    expect(contactLookup.sql).toContain("resource = 'contacts'");
+    // F2-F1: o nome do cliente no título vem do cadastro de pessoas (parties), não mais de contacts.
+    expect(contactLookup.sql).toContain('FROM public.parties');
+    expect(contactLookup.sql).not.toContain("resource = 'contacts'");
+    expect(paidRecord.params.join(' ')).toContain('"partyId":"55555555-5555-4555-8555-555555555555"');
     expect(contactLookup.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, '55555555-5555-4555-8555-555555555555']));
     expect(paidRecord.params.join(' ')).toContain('Cliente Teste');
     expect(paidRecord.params.join(' ')).toContain('"paidAt"');

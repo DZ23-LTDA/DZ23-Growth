@@ -115,6 +115,7 @@ import { registerCatalogRoutes } from './plugins/catalog.js';
 import { registerPricingRoutes } from './plugins/pricing.js';
 import { CommissionsService, drizzleCommissionStore } from './commissions/index.js';
 import { createSalesReceivablesAdapter } from './finance/sales-receivables.adapter.js';
+import { withPosLedgerReceivables } from './pos/pos-ledger-receivables.js';
 import { registerCommissionsRoutes } from './plugins/commissions.js';
 import type { CommissionsPluginDependencies } from './plugins/commissions.js';
 import { registerSalesRoutes } from './plugins/sales.js';
@@ -129,6 +130,8 @@ import { registerImportsRoutes } from './plugins/imports.js';
 import type { ImportsPluginDependencies } from './plugins/imports.js';
 import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
 import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
+import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
+import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -212,6 +215,8 @@ export async function buildApp(
   crm: Partial<CrmPluginDependencies> = {},
   // F2-H3: LGPD do titular injetável (app de teste: em memória sobre as pessoas em memória). Padrão: Postgres.
   privacySubjects: PrivacySubjectsPluginDependencies = {},
+  // F2-C9: orçamento por link (app de teste: em memória, com o simulador de e-mail). Padrão: Postgres, sem e-mail (503).
+  quoteShare: SalesQuoteSharePluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -309,8 +314,10 @@ export async function buildApp(
   await registerPricingRoutes(app, pricing);
   // F2-C5/C6: portas reais das vendas; o mesmo serviço é a CommissionsPort da C4 e o da API.
   const salesReceivables = createSalesReceivablesAdapter(app.database);
-  const commissionsService = new CommissionsService(drizzleCommissionStore(app.database), { receivables: salesReceivables });
-  await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivables, service: commissionsService });
+  // F2-F1: comissões (C6) e relatório (C8) leem também as parcelas lançadas pelo PDV.
+  const salesReceivablesReads = withPosLedgerReceivables(salesReceivables, app.database);
+  const commissionsService = new CommissionsService(drizzleCommissionStore(app.database), { receivables: salesReceivablesReads });
+  await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivablesReads, service: commissionsService });
   await registerSalesRoutes(app, {
     ...sales,
     receivables: sales.receivables ?? salesReceivables,
@@ -326,11 +333,17 @@ export async function buildApp(
   });
   // F2-C8: relatório de vendas e resumo do cliente, sobre os mesmos repositórios das vendas, pessoas e consultas de crédito.
   await registerSalesReportsRoutes(app, {
-    receivables: sales.receivables ?? salesReceivables,
+    receivables: sales.receivables ?? salesReceivablesReads,
     ...(sales.store ? { sales: sales.store.repository } : {}),
     ...(sales.lookups ? { salespeople: sales.lookups.pricing } : {}),
     ...(parties.store ? { parties: parties.store.repository } : {}),
     ...(creditChecks.store ? { creditChecks: creditChecks.store } : {}),
+  });
+  // F2-C9: link público do orçamento, sobre o MESMO armazenamento das vendas.
+  await registerSalesQuoteShareRoutes(app, {
+    ...(sales.store ? { store: sales.store } : {}),
+    ...(sales.lookups ? { parties: sales.lookups.parties } : {}),
+    ...quoteShare,
   });
   await registerRecurringContractsRoutes(app, recurringContracts);
   // F2-D4: reajustes do contrato (listar, recusar, editar percentual); mesmas dependências da D3.

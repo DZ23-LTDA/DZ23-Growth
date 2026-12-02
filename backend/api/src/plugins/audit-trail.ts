@@ -2,7 +2,9 @@ import {
   AuditTrailService,
   AuditViewAccess,
   DrizzleAuditTrailQueryRepository,
+  PostgresAnonymizedSubjects,
   SelectingAuditTrailRepository,
+  noAnonymizedSubjects,
 } from '../audit-trail/index.js';
 import {
   handleExportAuditTrail,
@@ -10,10 +12,12 @@ import {
   handleRecordHistory,
   userDisplayNameResolver,
 } from '../routes/audit-trail/audit-trail.handlers.js';
+import { RecordHistoryAccessRegistry } from '../routes/audit-trail/record-history-access.js';
 import { authorizeWorkspaceRecordHistory } from '../routes/workspace-records/workspace-records.handlers.js';
 
 import type { FastifyInstance } from 'fastify';
 import type {
+  AnonymizedSubjectResolver,
   AuditTrailQueryRepository,
   AuditTrailRepository,
 } from '../audit-trail/index.js';
@@ -39,7 +43,28 @@ export type AuditTrailPluginDependencies = {
   actorNames?: AuditActorNameResolver;
   /** F1-D3: padrão = mesmas barreiras do detalhe do registro (workspace-records). */
   authorizeRecord?: AuditTrailRouteDependencies['authorizeRecord'];
+  /** F2-FIX8: padrão = Postgres (`parties.anonymized_at`) quando há banco; sem banco fora de produção, nenhum. */
+  anonymizedSubjects?: AnonymizedSubjectResolver;
 };
+
+/**
+ * F2-FIX8: resolução padrão da pessoa anonimizada. Com banco conectado, Postgres. Sem banco: fora de
+ * produção não há o que resolver (a trilha também está em memória); em produção, erro — a leitura
+ * falha em vez de sair sem a redação (falha fechada).
+ */
+export function defaultAnonymizedSubjects(app: FastifyInstance, config: Pick<ConfigService, 'get'>): AnonymizedSubjectResolver {
+  if (!app.hasDecorator('database') || !app.database) return noAnonymizedSubjects;
+  const database = app.database;
+  const postgres = new PostgresAnonymizedSubjects(database);
+  return async (scope, events) => {
+    const connected = await database.health().then((health) => health.status === 'connected').catch(() => false);
+    if (connected) return postgres.resolve(scope, events);
+    if (config.get('NODE_ENV') === 'production') {
+      throw new Error('AUDIT_ANONYMIZATION_UNAVAILABLE: banco fora do ar; a trilha não sai sem a redação da LGPD.');
+    }
+    return noAnonymizedSubjects(scope, events);
+  };
+}
 
 /**
  * AuditTrailService com o sal do hash de IP (HMAC-SHA-256, F1-D1). Em produção, sem
@@ -62,6 +87,9 @@ export async function registerAuditTrailRoutes(
   const repository = dependencies.repository ?? new SelectingAuditTrailRepository(config, app.database);
   const auditTrail = dependencies.auditTrail ?? createAuditTrailService(config, repository);
   app.decorate('auditTrail', auditTrail);
+  // F2-FIX7: pessoas e catálogo registram aqui a regra do histórico ao subir as rotas deles.
+  const recordHistoryAccess = new RecordHistoryAccessRegistry();
+  app.decorate('recordHistoryAccess', recordHistoryAccess);
 
   const routeDependencies: AuditTrailRouteDependencies = {
     auditTrail,
@@ -72,10 +100,14 @@ export async function registerAuditTrailRoutes(
     now: dependencies.now ?? (() => new Date()),
     recordRepository: repository,
     authorizeRecord: dependencies.authorizeRecord
-      ?? (async (request, resource, recordId) => authorizeWorkspaceRecordHistory(request, app, resource, recordId)),
+      ?? (async (request, resource, recordId) => {
+        const domain = recordHistoryAccess.get(resource);
+        return domain ? domain(request, recordId) : authorizeWorkspaceRecordHistory(request, app, resource, recordId);
+      }),
     // Lido na hora do pedido: `app.users` pode ser registrado depois deste plugin.
     actorNames: dependencies.actorNames
       ?? (async (actorIds) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(actorIds)),
+    anonymizedSubjects: dependencies.anonymizedSubjects ?? defaultAnonymizedSubjects(app, config),
   };
 
   app.get('/api/audit', {

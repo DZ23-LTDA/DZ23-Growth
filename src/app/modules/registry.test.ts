@@ -84,6 +84,9 @@ describe("registro único de módulos", () => {
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",
+      fornecedores: "suppliers",
+      comissoes: "commissions",
+      funil: "sales",
       relatorios: "reports",
       sofia: "sofia",
       aprovacoes: "sofia",
@@ -107,7 +110,8 @@ describe("registro único de módulos", () => {
 
   it("guarda cada rota gerada pelo AccessGate com o recurso do servidor (F1-C5)", () => {
     const routes = buildModuleRoutes(MODULE_REGISTRY);
-    for (const entry of MODULE_REGISTRY) {
+    // Módulo de fase futura (ex.: F2 antes da virada) ainda não gera rota; o teste acima cobre isso.
+    for (const entry of MODULE_REGISTRY.filter((candidate) => isAvailable(candidate.availableFrom))) {
       const route = routes.find((candidate) => candidate.path === routePathOf(entry.path)) as RouteObject;
       expect(route.handle).toMatchObject({ moduleId: entry.id, access: entry.access });
       const gate = findGate(route.element);

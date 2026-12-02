@@ -389,3 +389,38 @@ describe('F2-FIX3: cancelar título da venda e vencimento da comissão travados 
     expect((await call(app, 'PATCH', `/api/finance/${id}`, { dueAt: '2027-01-10T12:00:00.000Z' })).status).toBe(200);
   });
 });
+
+/*
+ * F2-FIX9 (onda 4, achado ALTO): o título a pagar da comissão também não é cancelado pelo Financeiro —
+ * cancelar aqui deixava o pagamento "vivo" nas Comissões sem o título, e o caminho certo (desfazer o
+ * pagamento) devolve a comissão ao saldo. Só as Comissões cancelam (adapter grava direto, sem esta API).
+ * E (MÉDIO) a reabertura de cancelado não é burlada por maiúscula/espaço no status gravado.
+ */
+describe('F2-FIX9: título da comissão só é cancelado pelas Comissões', () => {
+  it('PATCH cancelando o título da comissão → 409 PAYABLE_FROM_COMMISSION_LOCKED em pt-BR e nada muda', async () => {
+    const { app, records } = await buildApp();
+    const id = records.seed('finance', commissionPayable());
+    for (const status of ['cancelada', 'cancelado', 'Cancelada', ' CANCELADO ']) {
+      const refused = await call(app, 'PATCH', `/api/finance/${id}`, { status });
+      expect(refused.status, status).toBe(409);
+      expect(refused.body.error).toMatchObject({
+        code: 'PAYABLE_FROM_COMMISSION_LOCKED',
+        message: 'Este título veio de um pagamento de comissão e só é cancelado pelas Comissões. Desfaça o pagamento em Comissões.',
+      });
+    }
+    const { ownerId: _ownerId, ...form } = commissionPayable({ status: 'cancelada' });
+    expect((await call(app, 'PATCH', `/api/finance/${id}`, form)).status).toBe(409);
+    expect(records.find(id)!.status).toBe('aberta');
+    // A baixa continua livre.
+    expect((await call(app, 'PATCH', `/api/finance/${id}`, { status: 'paga', paidAt: '2027-01-10T12:00:00.000Z', paidAmount: 72 })).status).toBe(200);
+  });
+
+  it('assertFinanceRecordChange: comissão aberta → cancelada recusa; já cancelada reenviada passa; reabertura com status "sujo" recusa', () => {
+    expect(() => assertFinanceRecordChange('finance', { origin: 'comissao', status: 'aberta' }, { status: 'cancelada' })).toThrow(/só é cancelado pelas Comissões/u);
+    expect(() => assertFinanceRecordChange('finance', { origin: 'comissao', status: 'paga' }, { status: 'Cancelado' })).toThrow(/só é cancelado pelas Comissões/u);
+    expect(() => assertFinanceRecordChange('finance', { origin: 'comissao', status: 'cancelada' }, { status: 'cancelada' })).not.toThrow();
+    expect(() => assertFinanceRecordChange('finance', { origin: 'comissao', status: 'Cancelada ' }, { status: 'aberta' })).toThrow(/não pode ser reaberto/u);
+    expect(() => assertFinanceRecordChange('finance', { origin: 'venda', status: 'CANCELADO' }, { status: 'paga' })).toThrow(/não pode ser reaberto/u);
+    expect(() => assertFinanceRecordChange('finance', { origin: 'comissao', status: 'cancelada' }, { status: ' Cancelado ' })).not.toThrow();
+  });
+});

@@ -4,6 +4,7 @@ import { PosRepository } from '../api/src/pos/pos.repository.js';
 import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosFinanceLedgerService } from '../api/src/finance/index.js';
 import type { DatabaseService } from '../api/src/database/index.js';
+import type { PosCatalogPort } from '../api/src/pos/pos-catalog.port.js';
 
 type Kind = 'read' | 'write';
 
@@ -46,7 +47,13 @@ function repository(fake: FakeClient) {
       run: <T>(handler: (input: { client: FakeClient }) => Promise<T>) => handler({ client: fake }),
     }),
   } as unknown as DatabaseService;
-  return new PosRepository(database);
+  // F2-F1: o PDV confere os itens no catálogo novo; aqui um catálogo que conhece o produto do teste.
+  const catalog: PosCatalogPort<unknown> = {
+    getSellable: async (_scope, productId) => productId === 'product-id'
+      ? { id: productId, itemId: productId, name: 'Produto', unitPriceCents: 5000, isService: false }
+      : null,
+  };
+  return new PosRepository(database, catalog);
 }
 
 const now = new Date('2026-07-30T10:00:00.000Z');
@@ -179,6 +186,17 @@ describe('PosRepository database contract', () => {
     ]));
     inventory.mockRestore();
     finance.mockRestore();
+  });
+
+  it('F2-F1: produto fora do catálogo → 422 POS_PRODUCT_NOT_FOUND antes de qualquer gravação', async () => {
+    const fake = new FakeClient();
+    fake.reads.push([], [openRegister]);
+    await expect(repository(fake).finalizeSale(scope, {
+      idempotencyKey: 'idempotency-key-2', actorId: 'actor-id', discount: 0, subtotal: 10, total: 10,
+      items: [{ productId: 'sumiu', name: 'Sumiu', unitPrice: 10, quantity: 1 }],
+      payments: [{ method: 'dinheiro', amount: 10 }],
+    })).rejects.toMatchObject({ code: 'POS_PRODUCT_NOT_FOUND', statusCode: 422 });
+    expect(fake.values).toEqual([]);
   });
 
   it('cancels a completed sale with immutable inventory and finance reversals', async () => {

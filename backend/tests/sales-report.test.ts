@@ -16,6 +16,7 @@ import {
   SALES_REPORT_CSV_HEADER,
   SALES_REPORT_MAX_SALES,
   SalesReportService,
+  assertReportPeriod,
   canSeeAllReceivables,
   salesReportCsv,
 } from '../api/src/sales-reports/index.js';
@@ -284,6 +285,24 @@ describe('F2-C8: canSeeAllReceivables (falha fechada)', () => {
     expect(canSeeAllReceivables('u', access([{ resource: 'finance_receivables', actions: ['view'], ownOnly: false }], { bankAccountIds: 'all', costCenterIds: ['c1'] }))).toBe(false);
     expect(canSeeAllReceivables('u', access([{ resource: 'finance_payables', actions: ['view'], ownOnly: false }]))).toBe(false);
     expect(canSeeAllReceivables('u', null as unknown as EffectiveAccess)).toBe(false);
+  });
+});
+
+describe('F2-FIX9: relatório falha fechado em perfil malformado e período inválido', () => {
+  const access = (grants: unknown[]): EffectiveAccess =>
+    ({ profileId: 'p', profileName: 'Perfil', isOwner: false, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } as unknown as EffectiveAccess);
+
+  it('concessão malformada (nula, sem lista de ações, sem "só os seus" explícito) nega em vez de estourar ou liberar', () => {
+    expect(canSeeAllReceivables('u', access([null, { resource: 'finance_receivables', actions: ['view'], ownOnly: false }]))).toBe(false);
+    expect(canSeeAllReceivables('u', access([{ resource: 'finance_receivables', actions: 'view', ownOnly: false }]))).toBe(false);
+    expect(canSeeAllReceivables('u', access([{ resource: 'finance_receivables', actions: ['view'] }]))).toBe(false);
+  });
+
+  it('data que não é AAAA-MM-DD real → SALES_REPORT_PERIOD_INVALID (NaN não passa pelo limite de 366 dias)', () => {
+    for (const [from, to] of [['2026-13-01', '2026-12-31'], ['ontem', 'hoje'], ['2026-01-01', '9999-99-99'], ['', '2026-01-01']]) {
+      expect(() => assertReportPeriod(from!, to!), `${from}..${to}`).toThrow(expect.objectContaining({ code: 'SALES_REPORT_PERIOD_INVALID' }));
+    }
+    expect(() => assertReportPeriod('2026-01-01', '2026-12-31')).not.toThrow();
   });
 });
 

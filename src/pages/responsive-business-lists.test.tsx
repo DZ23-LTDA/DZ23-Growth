@@ -2,10 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 
-import { ContactMobileList } from "./ContactsPage";
 import { formatFinanceDueDate } from "@/lib/date-fields";
 import { InvoiceMobileList } from "./FinancePage";
-import { ProductMobileList } from "./ProductsPage";
 import { ReportRowsMobile } from "./ReportsPage";
 import { StoredDocumentMobileList } from "./DocumentsPage";
 import { InventoryMovementMobileList, InventoryProductMobileList } from "./InventoryPage";
@@ -14,21 +12,9 @@ import { FiscalDocumentsMobileList, FiscalSalesMobileList } from "./FiscalPage";
 import { PosCashMovementsMobileList, PosSalesMobileList } from "./PosPage";
 
 describe("mobile business lists", () => {
-  it("shows a contact as a readable card with all primary actions", () => {
-    const onView = vi.fn();
-    const onEdit = vi.fn();
-    const onDelete = vi.fn();
-    const client = { id: "client-1", name: "Maria Silva", phone: "11999999999", email: "maria@example.com", company: "Loja Maria", status: "Ativo" as const, tags: ["VIP"], createdAt: "2026-07-26T12:00:00.000Z" };
-    render(<ContactMobileList clients={[client]} onView={onView} onEdit={onEdit} onDelete={onDelete} />);
-    expect(screen.getByTestId("contacts-mobile-list")).toHaveClass("md:hidden");
-    expect(screen.getByText("Maria Silva")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /ver/i }));
-    fireEvent.click(screen.getByRole("button", { name: /editar/i }));
-    fireEvent.click(screen.getByRole("button", { name: /excluir/i }));
-    expect(onView).toHaveBeenCalledWith(client);
-    expect(onEdit).toHaveBeenCalledWith(client);
-    expect(onDelete).toHaveBeenCalledWith(client);
-  });
+  // F2-G1: a lista móvel de clientes (ContactMobileList) saiu com a troca para o domínio de pessoas.
+  // A mesma garantia (cartão legível em 390 px que abre a ficha com Editar/Excluir conforme o perfil)
+  // está em src/features/parties/PartiesList.test.tsx e src/pages/ContactsPage.permissoes.test.tsx.
 
   it("shows a financial entry without horizontal scrolling and keeps status actions", () => {
     const onStatus = vi.fn();
@@ -44,18 +30,8 @@ describe("mobile business lists", () => {
     expect(formatFinanceDueDate("2026-08-13T00:00:00.000Z")).toBe("13/08/2026");
   });
 
-  it("shows products and primary actions without a horizontal table", () => {
-    const onEdit = vi.fn();
-    const onDelete = vi.fn();
-    const product = { id: "product-1", name: "Café Premium", sku: "CAF-1", category: "Bebidas", price: 39.9, cost: 20, stock: 12, active: true, createdAt: "2026-07-26T12:00:00.000Z" };
-    render(<ProductMobileList products={[product]} onEdit={onEdit} onDelete={onDelete} />);
-    expect(screen.getByTestId("products-mobile-list")).toHaveClass("md:hidden");
-    expect(screen.getByText("Café Premium")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /editar/i }));
-    fireEvent.click(screen.getByRole("button", { name: /excluir/i }));
-    expect(onEdit).toHaveBeenCalledWith(product);
-    expect(onDelete).toHaveBeenCalledWith(product);
-  });
+  // F2-G2: o cartão de produto em telefone agora é a DataTable do catálogo novo; a mesma checagem
+  // (390 px, cartão legível com as ações) está em src/features/catalog/CatalogList.test.tsx.
 
   it("shows report rows as labeled mobile records", () => {
     render(<ReportRowsMobile rows={[{ Cliente: "Empresa Exemplo", Total: "R$ 900,00", Status: "Pago" }]} />);

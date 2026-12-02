@@ -1,4 +1,7 @@
+import { pagePartyReceivables } from '../../api/src/finance/sales-receivables.adapter.js';
+
 import type { SalesDocument } from '../../shared/src/sales.js';
+import type { PartyReceivable, PartyReceivablesPage, PartyReceivablesQuery } from '../../api/src/finance/sales-receivables.adapter.js';
 import type {
   CommissionsPort,
   InventoryPort,
@@ -81,6 +84,35 @@ export class RecordingReceivablesPort<Tx = unknown> implements ReceivablesPort<T
     return this.receivables
       .filter((row) => row.scopeKey === key && row.partyId === partyId && (row.status === 'aberta' || row.status === 'vencida'))
       .reduce((total, row) => total + row.amountCents - row.paidCents, 0);
+  }
+
+  /** F2-FIX7: títulos da pessoa para a ficha, com a mesma ordem, filtro e página do adaptador real. */
+  async listForParty(scope: Scope, partyId: string, query: PartyReceivablesQuery): Promise<PartyReceivablesPage> {
+    const key = keyOf(scope);
+    const items: PartyReceivable[] = this.receivables
+      .filter((row) => row.scopeKey === key && row.partyId === partyId)
+      .map((row) => ({
+        id: row.receivableId,
+        description: row.saleId.startsWith('externa-') ? 'Conta a receber' : `Venda · parcela ${row.installment}`,
+        amountCents: row.amountCents,
+        paidCents: row.paidCents,
+        openCents: row.status === 'aberta' || row.status === 'vencida' ? row.amountCents - row.paidCents : 0,
+        dueDate: row.dueDate || null,
+        status: row.status,
+        origin: row.saleId.startsWith('externa-') ? null : 'venda',
+        saleId: row.saleId.startsWith('externa-') ? null : row.saleId,
+        saleNumber: null,
+        installment: row.installment,
+        installments: null,
+      }));
+    return pagePartyReceivables(items, query);
+  }
+
+  /** Marca a parcela como vencida no registro (o que o Financeiro gravaria). */
+  markOverdue(saleId: string, installment: number): void {
+    const row = this.receivables.find((candidate) => candidate.saleId === saleId && candidate.installment === installment);
+    if (!row) throw new Error('parcela inexistente');
+    row.status = 'vencida';
   }
 
   /** Dá baixa numa parcela (o que o Financeiro faria). */

@@ -48,7 +48,8 @@ export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {
   const sales = source.sales.map((sale) => ({ ...sale }));
   const confirmedTotal = sales
-    .filter((sale) => sale.kind === 'venda' && !CANCELLED_SALE_STATUSES.has(sale.status))
+    // F2-FIX9: status normalizado (caixa/espaço), como no anonimizador: cancelada não infla o total.
+    .filter((sale) => sale.kind === 'venda' && !CANCELLED_SALE_STATUSES.has(sale.status.trim().toLowerCase()))
     .reduce((sum, sale) => sum + sale.totalCents, 0);
   const receivables = source.receivables.map((receivable) => ({ ...receivable }));
   return {

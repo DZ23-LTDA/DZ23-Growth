@@ -147,7 +147,8 @@ export type PartyApiErrorCode =
   | 'PARTY_PATCH_EMPTY'
   | 'PARTY_IDEMPOTENCY_KEY_REUSED'
   | 'PARTY_DEFAULT_PRICE_LIST_NOT_FOUND'
-  | 'PARTY_DEFAULT_SALESPERSON_NOT_FOUND';
+  | 'PARTY_DEFAULT_SALESPERSON_NOT_FOUND'
+  | 'PARTY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
 export class PartyApiError extends Error {
@@ -166,6 +167,18 @@ export class PartyApiError extends Error {
 
 export function partyNotFound(): PartyApiError {
   return new PartyApiError(404, 'PARTY_NOT_FOUND', 'Cadastro não encontrado. Confira o endereço ou volte para a lista.');
+}
+
+/**
+ * F2-FIX7 (H3, LGPD): pessoa anonimizada (`anonymized_at`) só é lida; alterar, trocar papéis ou
+ * excluir → 409. Conferido antes da transação e de novo na linha travada (anonimizada no meio).
+ */
+export function partyAnonymized(): PartyApiError {
+  return new PartyApiError(409, 'PARTY_ANONYMIZED', 'Este cadastro foi anonimizado a pedido do titular (LGPD) e não pode mais ser alterado nem excluído. Para atender o mesmo cliente de novo, crie um cadastro novo.');
+}
+
+function assertNotAnonymized(party: Pick<Party, 'anonymizedAt'>): void {
+  if (typeof party.anonymizedAt === 'string' && party.anonymizedAt !== '') throw partyAnonymized();
 }
 
 /** F2-C3: padrão (tabela de preço ou vendedor) que não existe nesta empresa → 422 com a próxima ação. */
@@ -368,6 +381,7 @@ export class PartiesService<Tx = unknown> {
   }
 
   async update(context: PartyWriteContext, id: string, command: UpdatePartyCommand, current: Party, authorize: PartyAuthorizer): Promise<Party> {
+    assertNotAnonymized(current);
     const patch = this.prepareUpdate(command, current);
     // Só o padrão que MUDA é conferido (o gravado não trava outra alteração); null limpa.
     const refs: PartyDefaultRefs = {};
@@ -392,6 +406,7 @@ export class PartiesService<Tx = unknown> {
    * cedo (sem nenhum papel sobrando → 422 antes de abrir a transação).
    */
   async changeRoles(context: PartyWriteContext, id: string, current: Party, command: PartyRolesCommand, authorize: PartyAuthorizer): Promise<Party> {
+    assertNotAnonymized(current);
     nextRoles(current.roles, command);
     return this.write(context, id, (locked) => ({ roles: nextRoles(locked.roles, command) }), authorize, (before, after) => ({
       action: 'party.roles',
@@ -406,6 +421,7 @@ export class PartiesService<Tx = unknown> {
 
   /** Exclusão lógica. Pessoa com vendas, contratos ou oportunidades: 409 (inativar em vez de excluir). */
   async remove(context: PartyWriteContext, current: Party, authorize: PartyAuthorizer): Promise<void> {
+    assertNotAnonymized(current);
     if (await this.store.repository.isReferenced(context.scope, current.id)) {
       throw new PartyApiError(409, 'PARTY_IN_USE', 'Esta pessoa tem vendas. Inative em vez de excluir.');
     }
@@ -413,6 +429,7 @@ export class PartiesService<Tx = unknown> {
       await this.store.transaction(context.scope, async (tx) => {
         // Trava e relê dentro da transação: a decisão vale para o estado que será excluído.
         const { before } = await this.store.repository.update(tx, context.scope, current.id, {}, context.actorId);
+        assertNotAnonymized(before);
         authorize(before);
         await this.store.repository.softDelete(tx, context.scope, current.id, context.actorId);
         await context.audit({
@@ -446,6 +463,8 @@ export class PartiesService<Tx = unknown> {
           ? patch((await this.store.repository.update(tx, context.scope, id, {}, context.actorId)).before)
           : patch;
         const { before, after } = await this.store.repository.update(tx, context.scope, id, resolved, context.actorId);
+        // F2-FIX7: `before` é a linha travada; anonimizada no meio → 409 e a transação desfaz tudo.
+        assertNotAnonymized(before);
         // `before` foi lido com a linha travada: se os papéis mudaram desde a checagem da rota, a
         // decisão é refeita aqui e a alteração é desfeita se não valer mais.
         authorize(before);

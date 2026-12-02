@@ -52,6 +52,10 @@ const HealthScorePage = lazyNamed(() => import("@/pages/HealthScorePage"), "Heal
 const MonitoringPage = lazyNamed(() => import("@/pages/MonitoringPage"), "MonitoringPage");
 const AccessProfilesPage = lazyNamed(() => import("@/pages/settings/AccessProfilesPage"), "AccessProfilesPage");
 const AuditPage = lazyNamed(() => import("@/pages/settings/AuditPage"), "AuditPage");
+const SalesFormScreen = lazyNamed(() => import("@/features/sales/SalesFormScreen"), "SalesFormScreen");
+const SalesSettingsPage = lazyNamed(() => import("@/pages/settings/SalesSettingsPage"), "SalesSettingsPage");
+const PrivacyRequestsPage = lazyNamed(() => import("@/pages/settings/PrivacyRequestsPage"), "PrivacyRequestsPage");
+const ImportDataPage = lazyNamed(() => import("@/pages/settings/ImportDataPage"), "ImportDataPage");
 
 const PlansPage = lazyNamed(() => import("@/pages/PlansPage"), "PlansPage");
 const NotFoundPage = lazyNamed(() => import("@/pages/errors/NotFoundPage"), "NotFoundPage");
@@ -205,6 +209,8 @@ export const router = createBrowserRouter([
       { path: "app", element: <Navigate to="/dashboard" replace /> },
       // F1-A1: rotas do app de empresa geradas pelo registro único (menu = rotas).
       ...buildModuleRoutes(MODULE_REGISTRY),
+      // F2-G3: formulário único (orçamento, venda e venda recorrente).
+      protectedRoute("dashboard/vendas/novo", <SalesFormScreen />, { access: { resource: "sales", action: "create" } }),
       ...migratedProtectedRoute("whatsapp", "dashboard/whatsapp", <WhatsappPage />, { access: { resource: "inbox" } }),
       // F0-B5: the duplicated WhatsApp providers page left; old links land on the WhatsApp page.
       { path: "whatsapp/provedores", element: <Navigate to="/dashboard/whatsapp" replace /> },
@@ -220,6 +226,12 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/configuracoes/usuarios-e-perfis", <AccessProfilesPage />, { access: { resource: "users", action: "edit" } }),
       // F1-D4: auditoria da empresa (GET /api/audit e /api/audit/export.csv exigem audit.view).
       protectedRoute("dashboard/configuracoes/auditoria", <AuditPage />, { access: { resource: "audit", action: "view" } }),
+      // F2-G4: Configurações › Vendas (ler: settings.view; gravar: settings.edit, conferido pela C3).
+      protectedRoute("dashboard/configuracoes/vendas", <SalesSettingsPage />, { access: { resource: "settings", action: "view" } }),
+      // F2-H4: fila de pedidos de titulares (LGPD).
+      protectedRoute("dashboard/configuracoes/privacidade-titulares", <PrivacyRequestsPage />, { access: { resource: "privacy_requests", action: "view" } }),
+      // F2-G7: importar dados (planilha e migração de outro ERP); o servidor também exige create no destino.
+      protectedRoute("dashboard/configuracoes/importar-dados", <ImportDataPage />, { access: { resource: "data_imports", action: "create" } }),
       { path: "settings/integrations/telnyx", element: <Navigate to="/dashboard/configuracoes/integracoes" replace /> },
       { path: "settings/integrations/sofia-telephony", element: <Navigate to="/dashboard/configuracoes/integracoes" replace /> },
       { path: "settings/integrations/:provider", element: <LegacyPathRedirect from="/settings/integrations" to="/dashboard/configuracoes/integracoes" /> },

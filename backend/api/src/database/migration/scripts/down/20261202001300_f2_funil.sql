@@ -4,8 +4,13 @@
 -- Depois apague a linha 20261202001300_f2_funil.sql de schema_migrations.
 --
 -- Só desfaz sem oportunidade nem histórico e sem documento de venda apontando oportunidade: com
--- qualquer um, recusa (DZ23_CRM_NOT_EMPTY) e nada muda. Funis e etapas (o padrão nasce sozinho na
--- primeira leitura) saem junto. Tira a FK da venda primeiro e apaga dos filhos para o pai; DROP
+-- qualquer um, recusa (DZ23_CRM_NOT_EMPTY) e nada muda. F2-FIX9: funil ou etapa criado/alterado
+-- pela empresa também recusa — só sai junto o funil PADRÃO intocado (nasce sozinho na primeira
+-- leitura, com as etapas na mesma transação: mesmo created_at, updated_at = created_at, sem
+-- exclusão lógica), que a primeira leitura recria igual. Qualquer outro funil, funil padrão
+-- renomeado/excluído, etapa nova (created_at diferente do funil), alterada ou excluída: recusa.
+-- A coluna sales_documents.opportunity_id é da C2 (20261202000700) e fica; aqui sai só a FK e o
+-- índice que esta migração criou. Tira a FK da venda primeiro e apaga dos filhos para o pai; DROP
 -- TABLE leva junto políticas, índices e o gatilho de busca.
 
 SET LOCAL lock_timeout = '5s';
@@ -27,6 +32,23 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM public.sales_documents WHERE opportunity_id IS NOT NULL) THEN
     RAISE EXCEPTION 'DZ23_CRM_NOT_EMPTY:%', 'sales_documents.opportunity_id';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.crm_pipelines AS pipeline
+     WHERE NOT pipeline.is_default OR pipeline.deleted_at IS NOT NULL OR pipeline.updated_at <> pipeline.created_at
+  ) THEN
+    RAISE EXCEPTION 'DZ23_CRM_NOT_EMPTY:%', 'crm_pipelines'
+      USING HINT = 'Há funil criado ou alterado pela empresa; desfazer apagaria a configuração.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.crm_stages AS stage
+      LEFT JOIN public.crm_pipelines AS pipeline
+        ON pipeline.tenant_id = stage.tenant_id AND pipeline.company_id = stage.company_id AND pipeline.id = stage.pipeline_id
+     WHERE pipeline.id IS NULL OR NOT pipeline.is_default
+        OR stage.deleted_at IS NOT NULL OR stage.updated_at <> stage.created_at OR stage.created_at <> pipeline.created_at
+  ) THEN
+    RAISE EXCEPTION 'DZ23_CRM_NOT_EMPTY:%', 'crm_stages'
+      USING HINT = 'Há etapa criada ou alterada pela empresa; desfazer apagaria a configuração.';
   END IF;
 END
 $f2_funil_down$;

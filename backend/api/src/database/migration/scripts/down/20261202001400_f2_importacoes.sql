@@ -6,7 +6,9 @@
 -- Só desfaz SEM lote gravado: com qualquer importação registrada, recusa
 -- (DZ23_DATA_IMPORTS_NOT_EMPTY) e nada muda — apagar perderia o vínculo "veio da importação X" e o
 -- "desfazer" dos lotes (os registros em parties/catalog_items ficam com import_batch_id órfão).
--- Pessoas e itens não são tocados. Das linhas para o lote (FK).
+-- Pessoas e itens não são tocados: a coluna import_batch_id de parties/catalog_items é da B1/B2
+-- (20261202000400 e 20261202000500, com o índice) e sai pelos downs delas, não por este (F2-FIX9:
+-- esta migração não cria nem altera coluna fora das duas tabelas). Das linhas para o lote (FK).
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;

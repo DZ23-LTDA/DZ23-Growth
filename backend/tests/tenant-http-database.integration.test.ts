@@ -68,6 +68,11 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
 
       const recordA = createA.json().data as { id: string };
       const recordB = createB.json().data as { id: string };
+      // F2-F1: o PDV vende o que está no catálogo novo; o produto antigo é copiado com o MESMO id (E3).
+      await fixtures.query(
+        `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto privado A', $4, 100.00, $5)`,
+        [recordA.id, scopeA.tenantId, scopeA.companyId, `SKU-${recordA.id}`, scopeA.userId],
+      );
       const [listA, listB, crossRead, crossUpdate, crossDelete, forgedScope] = await Promise.all([
         context.app.inject({ method: 'GET', url: '/api/products', headers: headersA }),
         context.app.inject({ method: 'GET', url: '/api/products', headers: headersB }),
@@ -148,8 +153,19 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       expect(productAfterCancellation.json().data.stock).toBe(6);
       const rule = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commission-rules', headers: headersA, payload: { vendor: 'Vendedora A', percent: 5, scope: 'geral' } });
       expect(rule.statusCode, rule.body).toBe(200);
+      // F2-F1: a comissão sai da C6 com o vendedor e a regra do cadastro novo (a regra antiga acima é a
+      // que a E3 copia para commission_rules; aqui copiada à mão, com o vendedor pelo nome).
+      const sellerA = randomUUID();
+      await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Vendedora A')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
+      await fixtures.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 500, 'faturamento')`, [scopeA.tenantId, scopeA.companyId, sellerA]);
       const commission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, idempotencyKey: 'sale-commission-0001' } });
-      expect(commission.json().data).toMatchObject({ vendor: 'Vendedora A', base: 100, percent: 5, amount: 5, paid: false });
+      expect(commission.statusCode, commission.body).toBe(200);
+      expect(commission.json().data).toMatchObject({ saleId: sale.json().data.id, salespersonId: sellerA, salesDocumentId: expect.any(String) });
+      const entries = await fixtures.query<{ amount: string }>('SELECT amount::text AS amount FROM public.commission_entries WHERE tenant_id = $1 AND sale_id = $2', [scopeA.tenantId, commission.json().data.salesDocumentId]);
+      expect(entries.rows).toEqual([{ amount: '5.00' }]);
+      const commissionAgain = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, idempotencyKey: 'sale-commission-0002' } });
+      expect(commissionAgain.json().data.salesDocumentId).toBe(commission.json().data.salesDocumentId);
+      expect((await fixtures.query('SELECT 1 FROM public.commission_entries WHERE tenant_id = $1', [scopeA.tenantId])).rowCount).toBe(1);
       const manipulatedCommission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, amount: 9999, percent: 99, idempotencyKey: 'sale-commission-attack' } });
       expect(manipulatedCommission.statusCode).toBe(400);
       const returned = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/returns', headers: headersA, payload: { saleId: sale.json().data.id, operator: 'Supervisora A', refundMethod: 'pix', reason: 'defeito', idempotencyKey: 'sale-return-000001' } });

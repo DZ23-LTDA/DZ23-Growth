@@ -231,6 +231,33 @@ export async function handleDeleteParty(request: FastifyRequest, reply: FastifyR
   return reply.status(204).send();
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * F2-FIX7: quem vê o HISTÓRICO de uma pessoa (`GET /api/audit/records/parties/:id`). As mesmas
+ * barreiras de `GET /api/parties/:id`: sessão, empresa da sessão, `workspace:data:read`, `view` em
+ * algum recurso de pessoas (senão 403) e `decidePartyView` na pessoa gravada (papéis + dono para
+ * "só os seus"; sem ver → 403). Pessoa excluída (ou que nunca existiu) não tem papel nem dono para
+ * conferir: só quem vê TODOS os clientes e TODOS os fornecedores recebe o histórico; o resto, 404.
+ * Pessoa anonimizada continua com histórico (só leitura).
+ */
+export async function authorizePartyHistory(request: FastifyRequest, dependencies: PartiesRouteDependencies, rawId: string): Promise<PartyScope & { resource: 'parties'; id: string }> {
+  const scope = sessionScope(request, 'workspace:data:read');
+  await requireAnyAccess(request, PARTY_RESOURCES.map((resource) => ({ resource, action: 'view' as const })));
+  const actorId = actorIdOf(request);
+  const access = await effectiveAccess(request);
+  const id = rawId.trim().toLowerCase();
+  if (!UUID_PATTERN.test(id)) throw partyNotFound();
+  const party = await dependencies.service.get(scope, id);
+  if (party) {
+    enforce(decidePartyView(actorId, access, party));
+    return { ...scope, resource: 'parties', id };
+  }
+  const seesEveryone = (['customer', 'supplier'] as const).every((role) => partyListScope(actorId, access, role).mode === 'all');
+  if (!seesEveryone) throw partyNotFound();
+  return { ...scope, resource: 'parties', id };
+}
+
 /** O zod devolve `campo?: T | undefined`; o domínio usa opcional exato (campo ausente ≠ undefined). */
 type Exact<T> = { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> }
   & { [K in keyof T as undefined extends T[K] ? never : K]: T[K] };

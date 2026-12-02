@@ -319,12 +319,17 @@ export class ImportService<Tx = unknown> {
       const batch = await this.backend.repository.lockBatch(tx, ctx.scope, id);
       if (!batch) throw new ImportError('IMPORT_BATCH_NOT_FOUND');
       if (batch.status === 'desfeita') throw new ImportError('IMPORT_UNDONE');
-      if (batch.commitKey === key && batch.commitResult && batch.status !== 'processando') {
+      // F2-FIX9: a mesma chave só devolve o resultado guardado quando não há o que tentar de novo
+      // (concluída, ou parcial/falha sem linha pendente). Com linha pendente, "grave de novo" retoma.
+      const pending = counts.valida + counts.duplicada > 0;
+      if (batch.commitKey === key && batch.commitResult && batch.status !== 'processando' && (batch.status === 'concluida' || !pending)) {
         return { replayed: { ...batch.commitResult, batchId: id, replayed: true } };
       }
       if (batch.status === 'processando' && !this.isStale(batch)) throw new ImportError('IMPORT_IN_PROGRESS');
       if (batch.status === 'concluida') throw new ImportError('IMPORT_ALREADY_COMMITTED');
-      if (counts.valida + counts.duplicada === 0) throw new ImportError('IMPORT_NOTHING_TO_COMMIT');
+      // F2-FIX9: lote parado em `processando` (o processo caiu depois do último bloco, antes do fecho)
+      // e sem linha pendente é retomado só para fechar com o que já foi gravado.
+      if (!pending && batch.status !== 'processando') throw new ImportError('IMPORT_NOTHING_TO_COMMIT');
       const claimed = await this.backend.repository.updateBatch(tx, ctx.scope, id, { status: 'processando', commitKey: key, duplicateMode }, ctx.actorId);
       return { batch: claimed };
     });
@@ -465,11 +470,13 @@ export class ImportService<Tx = unknown> {
       const outcome = definition.normalize(rowValues);
       errors.push(...outcome.errors);
       let status: ImportRowStatus = errors.length > 0 ? 'invalida' : 'valida';
-      if (outcome.key !== null) {
+      // FIX9: só linha válida reserva a chave. Uma linha inválida com o mesmo documento/SKU não pode
+      // fazer a primeira válida virar "duplicada na planilha" (e ser pulada na gravação).
+      if (outcome.key !== null && status === 'valida') {
         const first = seen.get(outcome.key);
         if (first === undefined) {
           seen.set(outcome.key, row.rowNumber);
-        } else if (status === 'valida') {
+        } else {
           status = 'duplicada';
           errors.push({ column: outcome.keyColumn, field: null, code: 'duplicate_sheet', message: `repete o ${outcome.keyLabel} da linha ${first}. A linha será pulada.` });
         }
