@@ -164,7 +164,8 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     database = new DatabaseService(ConfigService.fromEnv(validEnv({
       DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
-    service = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database) });
+    // F2-J1: a fase padrão virou F2; este arquivo prova as regras da F1 com a fase explícita (a F2 usa `f2`).
+    service = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F1' });
 
     await fixtures.query('INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, $3, $4)', [tenantId, `f2-${run}`, 'Inquilino F2', 'active']);
     await fixtures.query(

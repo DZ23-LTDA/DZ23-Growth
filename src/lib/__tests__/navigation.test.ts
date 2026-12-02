@@ -39,7 +39,9 @@ describe("navigation production visibility", () => {
       expect(ids).not.toContain(pendingId);
     }
 
-    expect(ids).toContain("contratos");
+    // F2-J1: Contratos virou aba de Vendas (a rota antiga só redireciona); as telas da F2 entram.
+    expect(ids).not.toContain("contratos");
+    expect(ids).toEqual(expect.arrayContaining(["fornecedores", "funil", "comissoes"]));
     expect(ids).toContain("configuracoes");
     expect(ids).not.toContain("plans");
     expect(ids).not.toContain("marketplace");
@@ -154,7 +156,9 @@ describe("navigation production visibility", () => {
       expect.objectContaining({ id: "tarefas", path: "/dashboard/tarefas" }),
       expect.objectContaining({ id: "agenda", path: "/dashboard/agenda" }),
       expect.objectContaining({ id: "atendimento", path: "/dashboard/mensagens" }),
-      expect.objectContaining({ id: "contratos", path: "/dashboard/contratos" }),
+      expect.objectContaining({ id: "funil", path: "/dashboard/funil" }),
+      expect.objectContaining({ id: "fornecedores", path: "/dashboard/fornecedores" }),
+      expect.objectContaining({ id: "comissoes", path: "/dashboard/comissoes" }),
     ]));
   });
 

@@ -471,6 +471,8 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
           else draft.requestClose(() => onOpenChange(false));
         }}
         title={title}
+        // F2-J1: começa pelo Nome (digitar logo ao abrir, como nos demais formulários).
+        initialFocusId={ids.name}
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => draft.requestClose(() => onOpenChange(false))}>

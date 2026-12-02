@@ -25,6 +25,14 @@ describe("catálogo de missões (F1-F2)", () => {
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
+    // F2-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F2");
+  });
+
+  it("F2-J1: orçamento e venda já valem", () => {
+    for (const id of ["primeiro_orcamento", "primeira_venda"] as const) {
+      expect(isAvailable(MISSION_AVAILABLE_FROM[id]), id).toBe(true);
+    }
   });
 
   it("toda missão tem título, um 'por que importa' de uma frase e um destino", () => {

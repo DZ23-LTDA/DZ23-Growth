@@ -32,7 +32,7 @@ export interface AnonymizeDialogProps {
  * F2-H4 — confirmação forte da anonimização (irreversível). Mostra o que sai e o que a lei manda
  * guardar (LGPD art. 16, I: guarda fiscal e contábil de 5 anos) e só libera o botão depois que a
  * pessoa digita o protocolo do pedido exatamente. Um envio por vez; a recusa do servidor (título em
- * aberto, pedido errado) aparece aqui, sem fechar.
+ * aberto, contrato recorrente ativo com os números — F2-FIX12 —, pedido errado) aparece aqui, sem fechar.
  */
 export function AnonymizeDialog({ open, onOpenChange, party, request, onDone }: AnonymizeDialogProps) {
   const inputId = useId();

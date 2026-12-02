@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { ANONYMIZATION_ERASED_ITEMS as SHARED_ERASED_ITEMS, CRM_LOST_REASON_REMOVED, CRM_STANDARD_LOST_REASONS } from '../shared/src/privacy-anonymization.js';
 import {
+  ANONYMIZATION_ERASED_ITEMS,
   ANONYMIZATION_LEGAL_BASIS,
+  anonymizedLostReason,
+  erasedContractTerms,
+  redactPartyTraces,
   PrivacySubjectError,
   anonymizedPartyName,
   buildPartyPersonalDataExport,
@@ -28,6 +33,7 @@ function input(overrides: Partial<AnonymizationInput> = {}): AnonymizationInput 
     protocol: 'LGPD-2026-000123',
     sales: [],
     receivables: [],
+    contracts: [],
     now: NOW,
     ...overrides,
   };
@@ -68,9 +74,16 @@ describe('planPartyAnonymization', () => {
     const plan = planPartyAnonymization(input());
     expect(anonymizedPartyName('LGPD-2026-000123')).toBe('Titular anonimizado LGPD-2026-000123');
     expect(plan.anonymizedName).toBe('Titular anonimizado LGPD-2026-000123');
-    for (const item of ['endereços', 'contatos', 'e-mail', 'telefones', 'data de nascimento', 'observações', 'tags', 'documento no cadastro', 'consultas de crédito', 'linhas brutas de planilha importada', 'contato das oportunidades']) {
+    for (const item of ['endereços', 'contatos', 'e-mail', 'telefones', 'data de nascimento', 'observações', 'tags', 'documento no cadastro', 'consultas de crédito', 'linhas brutas de planilha importada']) {
       expect(plan.erased).toContain(item);
     }
+    // F2-FIX11: a lista é a mesma do front (backend/shared) e cobre funil, contratos e a cópia antiga.
+    expect(plan.erased).toEqual([...SHARED_ERASED_ITEMS]);
+    expect(ANONYMIZATION_ERASED_ITEMS).toBe(SHARED_ERASED_ITEMS);
+    expect(plan.erased.join(' | ')).toMatch(/motivo de perda/u);
+    expect(plan.erased.join(' | ')).toMatch(/contratos sem cobrança/u);
+    expect(plan.erased.join(' | ')).toMatch(/contratos com cobrança/u);
+    expect(plan.erased.join(' | ')).toMatch(/cópia antiga/u);
     expect(plan.legalBasis).toBe(ANONYMIZATION_LEGAL_BASIS);
     expect(plan.legalBasis).toMatch(/art\. 16, I/u);
   });
@@ -131,6 +144,118 @@ describe('planPartyAnonymization', () => {
   it('pessoa já anonimizada: 409 PARTY_ALREADY_ANONYMIZED', () => {
     expect(() => planPartyAnonymization(input({ party: { id: 'p-1', name: 'Titular anonimizado LGPD-2026-000001', document: null, anonymizedAt: '2026-12-01T00:00:00.000Z' } })))
       .toThrow(expect.objectContaining({ statusCode: 409, code: 'PARTY_ALREADY_ANONYMIZED' }));
+  });
+});
+
+describe('F2-FIX12: contrato recorrente ativo ou suspenso bloqueia a anonimização', () => {
+  it('ativo ou suspenso (não removido): 409 PARTY_HAS_ACTIVE_CONTRACTS com os números, em português; nada é planejado', () => {
+    const attempt = () => planPartyAnonymization(input({ contracts: [
+      { id: 'c-1', number: 12, status: 'ativo', deleted: false, billings: 2, lastBillingDate: '2026-11-05' },
+      { id: 'c-2', number: 15, status: 'suspenso', deleted: false, billings: 0, lastBillingDate: null },
+      { id: 'c-3', number: 16, status: 'encerrado', deleted: false, billings: 4, lastBillingDate: '2026-01-05' },
+      { id: 'c-4', number: 17, status: 'ativo', deleted: true, billings: 1, lastBillingDate: '2026-02-05' },
+      { id: 'c-5', number: 18, status: 'rascunho', deleted: false, billings: 0, lastBillingDate: null },
+    ] }));
+    expect(attempt).toThrow(PrivacySubjectError);
+    try {
+      attempt();
+    } catch (error) {
+      expect(error).toMatchObject({ statusCode: 409, code: 'PARTY_HAS_ACTIVE_CONTRACTS', details: { contracts: [12, 15] } });
+      expect((error as Error).message).toBe('Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.');
+    }
+  });
+
+  it('encerrado, rascunho e removido não bloqueiam', () => {
+    expect(() => planPartyAnonymization(input({ contracts: [
+      { id: 'c-3', number: 16, status: 'encerrado', deleted: false, billings: 4, lastBillingDate: '2026-01-05' },
+      { id: 'c-4', number: 17, status: 'suspenso', deleted: true, billings: 1, lastBillingDate: '2026-02-05' },
+      { id: 'c-5', number: 18, status: 'rascunho', deleted: false, billings: 0, lastBillingDate: null },
+    ] }))).not.toThrow();
+  });
+
+  it('título em aberto continua sendo conferido primeiro (mesma resposta de antes)', () => {
+    expect(() => planPartyAnonymization(input({
+      receivables: [{ id: 't-1', status: 'aberta', dueDate: '2026-01-01', createdAt: null }],
+      contracts: [{ id: 'c-1', number: 12, status: 'ativo', deleted: false, billings: 0, lastBillingDate: null }],
+    }))).toThrow(expect.objectContaining({ code: 'PARTY_HAS_OPEN_RECEIVABLES' }));
+  });
+});
+
+describe('F2-FIX11: contratos recorrentes na anonimização', () => {
+  it('contrato com cobrança gerada entra na guarda (nome e documento) até 31/12 do 5º ano da última cobrança; sem cobrança não guarda e é limpo', () => {
+    const plan = planPartyAnonymization(input({
+      contracts: [
+        // F2-FIX12: ativo/suspenso bloqueia — aqui só os que não bloqueiam (encerrado, rascunho e removidos).
+        { id: 'c-ativo', number: 1, status: 'ativo', deleted: true, billings: 3, lastBillingDate: '2026-11-05' },
+        { id: 'c-encerrado', number: 2, status: 'encerrado', deleted: false, billings: 12, lastBillingDate: '2024-03-05' },
+        { id: 'c-rascunho', number: 3, status: 'rascunho', deleted: false, billings: 0, lastBillingDate: null },
+        { id: 'c-removido', number: 4, status: 'rascunho', deleted: true, billings: 0, lastBillingDate: null },
+        // Contador marca cobrança mas a lista não tem data: guarda contando do dia (a mais, nunca a menos).
+        { id: 'c-sem-data', number: 5, status: 'encerrado', deleted: false, billings: 1, lastBillingDate: null },
+      ],
+    }));
+    expect(plan.retention).toEqual([
+      { source: 'sales_contract', sourceId: 'c-ativo', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
+      { source: 'sales_contract', sourceId: 'c-encerrado', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2029-12-31' },
+      { source: 'sales_contract', sourceId: 'c-sem-data', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
+    ]);
+    expect(plan.contracts).toEqual({ retainedIds: ['c-ativo', 'c-encerrado', 'c-sem-data'], erasedIds: ['c-rascunho', 'c-removido'] });
+    expect(plan.partyRetentionUntil).toBe('2031-12-31');
+    expect(plan.retained.join(' ')).toMatch(/3 contrato\(s\) com cobrança/u);
+  });
+
+  it('sem contrato: nada muda no plano', () => {
+    expect(planPartyAnonymization(input()).contracts).toEqual({ retainedIds: [], erasedIds: [] });
+  });
+
+  it('termos do contrato SEM guarda: fica só o que não identifica a pessoa (sem nome, seções, versões, eventos nem envelope); título vira genérico', () => {
+    const terms = {
+      origem: 'workspace:contracts', titulo: 'Contrato Joaquim', valor: 500, statusAntigo: 'ativo', assinadoEm: '2026-01-02',
+      clienteNome: 'Joaquim da Silva', dealId: 'd-1', invoiceId: 'i-1', envelopeId: 'env-9',
+      secoes: [{ title: 'Partes', content: 'Joaquim da Silva, CPF 529.982.247-25' }], versoes: [{ v: 1 }], eventos: [{ message: 'Joaquim assinou' }],
+    };
+    expect(erasedContractTerms(terms)).toEqual({
+      origem: 'workspace:contracts', titulo: 'Contrato de titular anonimizado', valor: 500, statusAntigo: 'ativo', assinadoEm: '2026-01-02', dealId: 'd-1', invoiceId: 'i-1',
+    });
+    expect(erasedContractTerms(null)).toBeNull();
+    expect(erasedContractTerms({ clausulas: 'Joaquim paga todo dia 5' })).toBeNull();
+    expect(erasedContractTerms(['Joaquim'])).toBeNull();
+  });
+
+  it('texto do contrato COM guarda: nome (inteiro e partes) e documento (com e sem máscara) trocados, em qualquer profundidade; o resto fica', () => {
+    const traces = { name: 'Joaquim da Silva', document: { kind: 'cpf' as const, value: '52998224725' } };
+    const replacement = 'Titular anonimizado LGPD-2026-000123';
+    const terms = {
+      clienteNome: 'Joaquim da Silva', titulo: 'Contrato JOAQUIM', valor: 500,
+      secoes: [{ title: 'Partes', content: 'Joaquim da Silva, CPF 529.982.247-25, e a Empresa' }, { content: 'O Sr. Silva paga 52998224725 todo dia 5.' }],
+    };
+    const redacted = redactPartyTraces(terms, traces, replacement) as typeof terms;
+    expect(JSON.stringify(redacted)).not.toMatch(/joaquim|silva|52998224725|529\.982\.247-25/iu);
+    expect(redacted.clienteNome).toBe(replacement);
+    expect(redacted.valor).toBe(500);
+    expect(redacted.secoes[0]!.content).toBe(`${replacement}, CPF documento guardado no registro de guarda, e a Empresa`);
+    // "da" (conector) e palavras que só contêm a parte do nome não são trocadas.
+    expect(redactPartyTraces('Silvana da Costa', traces, replacement)).toBe('Silvana da Costa');
+    // Uma passada só: parte do nome igual a uma palavra do genérico ("Titular") não troca o genérico de novo.
+    const titular = { name: 'Maria Titular Souza', document: null };
+    expect(redactPartyTraces({ clienteNome: 'Maria Titular Souza', nota: 'Titular Souza ligou' }, titular, replacement))
+      .toEqual({ clienteNome: replacement, nota: `${replacement} ${replacement} ligou` });
+    expect(redactPartyTraces(null, traces, replacement)).toBeNull();
+    expect(redactPartyTraces(7, traces, replacement)).toBe(7);
+  });
+});
+
+describe('F2-FIX11: motivo de perda da oportunidade', () => {
+  it('motivo padrão da tela (LoseDialog) fica; texto livre vira "Motivo removido (LGPD)"; vazio fica vazio', () => {
+    expect(CRM_STANDARD_LOST_REASONS).toEqual(['Preço', 'Prazo de entrega', 'Escolheu o concorrente', 'Sem resposta do cliente', 'Desistiu da compra']);
+    expect(CRM_LOST_REASON_REMOVED).toBe('Motivo removido (LGPD)');
+    for (const reason of CRM_STANDARD_LOST_REASONS) expect(anonymizedLostReason(reason)).toBe(reason);
+    expect(anonymizedLostReason('  preço ')).toBe('  preço ');
+    expect(anonymizedLostReason('Motivo não informado no funil antigo')).toBe('Motivo não informado no funil antigo');
+    expect(anonymizedLostReason('Preço — a Maria achou caro')).toBe('Motivo removido (LGPD)');
+    expect(anonymizedLostReason('Joaquim desistiu')).toBe('Motivo removido (LGPD)');
+    expect(anonymizedLostReason('Motivo removido (LGPD)')).toBe('Motivo removido (LGPD)');
+    expect(anonymizedLostReason(null)).toBeNull();
   });
 });
 

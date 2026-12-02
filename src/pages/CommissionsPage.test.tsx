@@ -181,7 +181,9 @@ describe("CommissionsPage (F2-G6)", () => {
     mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
     renderWithClient(<CommissionsPage />, "/dashboard/comissoes");
     expect(await screen.findByText("Nenhuma comissão no período")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Ver regras de comissão" })).toHaveAttribute("href", "/dashboard/configuracoes/vendas?aba=comissoes");
+    // F2-J1: a ação fica dentro do estado vazio (mesma região que o leitor de tela anuncia).
+    const vazio = screen.getByText("Nenhuma comissão no período").closest<HTMLElement>('[role="status"]')!;
+    expect(within(vazio).getByRole("link", { name: "Ver regras de comissão" })).toHaveAttribute("href", "/dashboard/configuracoes/vendas?aba=comissoes");
   });
 
   it("vazio sem acesso às configurações: sem link morto", async () => {
@@ -198,11 +200,12 @@ describe("CommissionsPage (F2-G6)", () => {
     const user = userEvent.setup();
     renderWithClient(<CommissionsPage />, "/dashboard/comissoes");
     expect(await screen.findByText("Não foi possível carregar o resumo")).toBeInTheDocument();
-    const botoes = await screen.findAllByRole("button", { name: "Tentar de novo" });
-    expect(botoes).toHaveLength(2);
-    await user.click(botoes[0]!);
+    // F2-J1: cada botão diz o que recarrega (dois "Tentar de novo" iguais confundem o leitor de tela).
+    const resumo = await screen.findByRole("button", { name: "Recarregar o resumo" });
+    const lista = await screen.findByRole("button", { name: "Tentar de novo" });
+    await user.click(resumo);
     await waitFor(() => expect(mocks.summary).toHaveBeenCalledTimes(2));
-    await user.click(botoes[1]!);
+    await user.click(lista);
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
   });
 

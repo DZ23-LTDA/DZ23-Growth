@@ -77,6 +77,18 @@ describe("Configurações › Vendas (F2-G4)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("F2-J1: em 390 px as abas quebram linha, sem caixa de rolagem lateral", async () => {
+    setViewport(390);
+    renderWithClient(<SalesSettingsPage />);
+    const abas = screen.getByRole("tablist");
+    expect(abas.className).toMatch(/\bflex-wrap\b/u);
+    expect(abas.className).not.toMatch(/\bmin-w-max\b/u);
+    for (let node = abas.parentElement; node; node = node.parentElement) {
+      expect(node.className, "nenhum ancestral com rolagem lateral").not.toMatch(/\boverflow-x-(auto|scroll)\b/u);
+    }
+    expect(await screen.findByText("Nenhuma tabela de preço")).toBeInTheDocument();
+  });
+
   it("a aba vem da URL (?aba=numeracao)", async () => {
     renderWithClient(<SalesSettingsPage />, "/dashboard/configuracoes/vendas?aba=numeracao");
     expect(await screen.findByRole("form", { name: "Numeração e padrões" })).toBeInTheDocument();

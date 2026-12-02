@@ -30,4 +30,25 @@ describe("DiscardChangesDialog", () => {
     fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
     expect(onKeepEditing).toHaveBeenCalledTimes(1);
   });
+
+  it("F2-J1: Esc fecha o aviso mesmo quando outra camada (o painel por baixo) já tratou a tecla", () => {
+    const onKeepEditing = vi.fn();
+    // Simula o painel lateral registrado como camada de cima: ele trata o Esc primeiro e marca o evento.
+    const outraCamada = (event: KeyboardEvent) => { if (event.key === "Escape") event.preventDefault(); };
+    document.addEventListener("keydown", outraCamada, true);
+    try {
+      render(<DiscardChangesDialog open onKeepEditing={onKeepEditing} onDiscard={vi.fn()} />);
+      fireEvent.keyDown(screen.getByRole("button", { name: "Continuar editando" }), { key: "Escape" });
+    } finally {
+      document.removeEventListener("keydown", outraCamada, true);
+    }
+    expect(onKeepEditing).toHaveBeenCalledTimes(1);
+  });
+
+  it("F2-J1: Esc tratado pelo próprio aviso não chama Continuar editando duas vezes", () => {
+    const onKeepEditing = vi.fn();
+    render(<DiscardChangesDialog open onKeepEditing={onKeepEditing} onDiscard={vi.fn()} />);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Continuar editando" }), { key: "Escape" });
+    expect(onKeepEditing).toHaveBeenCalledTimes(1);
+  });
 });

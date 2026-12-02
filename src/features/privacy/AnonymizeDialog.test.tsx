@@ -70,6 +70,18 @@ describe("AnonymizeDialog — confirmação forte (F2-H4)", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it("F2-FIX12: 409 de contrato recorrente ativo mostra os números e o que fazer, e não fecha", async () => {
+    const user = userEvent.setup();
+    mockedApi.post.mockRejectedValue(apiError(409, "PARTY_HAS_ACTIVE_CONTRACTS", "Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.", { contracts: [12, 15] }));
+    const { onOpenChange, onDone } = renderDialog();
+    await user.type(await screen.findByLabelText(/Digite o protocolo/u), "LGPD-2026-000123");
+    await user.click(screen.getByRole("button", { name: "Anonimizar definitivamente" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Há contratos recorrentes ativos deste cliente (nº 12 e 15). Encerre os contratos antes de anonimizar.");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Anonimizar definitivamente" })).toBeEnabled();
+  });
+
   it("sucesso: mostra o resultado (apagado e guardado até) e avisa quem abriu", async () => {
     const user = userEvent.setup();
     mockedApi.post.mockResolvedValue(ok({

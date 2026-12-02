@@ -17,7 +17,7 @@ import { buildTestApp } from './helpers/app.js';
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { InMemoryAuditTrailStore } from '../api/src/audit-trail/in-memory-audit-trail.repository.js';
-import type { ReceivableSnapshot } from '../api/src/privacy/subject-requests/index.js';
+import type { ContractSnapshot, ReceivableSnapshot } from '../api/src/privacy/subject-requests/index.js';
 
 /*
  * F2-H3: API da LGPD do titular no app de teste (pessoas e pedidos em memória; o Postgres real está em
@@ -62,10 +62,12 @@ afterEach(async () => {
 async function buildFixture(options: { profiles?: Record<string, EffectiveAccess> } = {}) {
   const partiesStore = inMemoryPartiesStore();
   const receivables = new Map<string, ReceivableSnapshot[]>();
+  const contracts = new Map<string, ContractSnapshot[]>();
   const clock = { now: new Date('2026-12-10T12:00:00.000Z') };
   const store = inMemoryPrivacySubjectsStore({
     parties: partiesStore.repository,
     receivables: async (_scope, partyId) => receivables.get(partyId) ?? [],
+    contracts: async (_scope, partyId) => contracts.get(partyId) ?? [],
   });
   const privacySubjects = { store, now: () => new Date(clock.now) };
   // Depois da junção, `buildTestApp` liga as rotas com `privacySubjects`; antes, o teste as liga aqui.
@@ -91,7 +93,7 @@ async function buildFixture(options: { profiles?: Record<string, EffectiveAccess
     kind: 'pf', roles: ['customer'], name: 'Outra Pessoa Lima', document: { kind: 'cpf', value: '11144477735' },
     addresses: [{ kind: 'principal', street: 'Avenida Secreta', number: '99', city: 'Santos', state: 'SP' }],
   }, 'dono-1');
-  const fixture = { context, app: context.app, store, partiesStore, receivables, clock, maria, outra };
+  const fixture = { context, app: context.app, store, partiesStore, receivables, contracts, clock, maria, outra };
   return fixture;
 }
 
@@ -277,6 +279,25 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
     const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
     expect(response.statusCode).toBe(409);
     expect(body(response).error).toMatchObject({ code: 'PARTY_HAS_OPEN_RECEIVABLES', message: expect.stringMatching(/Há valores em aberto/u) });
+    expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
+    expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
+  });
+
+  it('F2-FIX12: com contrato recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS com os números em details e nada muda', async () => {
+    const fixture = await buildFixture();
+    fixture.contracts.set(fixture.maria.id, [
+      { id: 'c-1', number: 15, status: 'suspenso', deleted: false, billings: 0, lastBillingDate: null },
+      { id: 'c-2', number: 12, status: 'ativo', deleted: false, billings: 2, lastBillingDate: '2026-11-05' },
+      { id: 'c-3', number: 3, status: 'encerrado', deleted: false, billings: 9, lastBillingDate: '2026-01-05' },
+    ]);
+    const request = body(await openRequest(fixture)).data;
+    const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
+    expect(response.statusCode).toBe(409);
+    expect(body(response).error).toMatchObject({
+      code: 'PARTY_HAS_ACTIVE_CONTRACTS',
+      message: 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.',
+      details: { contracts: [12, 15] },
+    });
     expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
     expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
   });

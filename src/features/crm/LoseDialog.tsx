@@ -7,6 +7,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError } from "@/features/catalog/fields";
 
+import { CRM_STANDARD_LOST_REASONS } from "../../../backend/shared/src/privacy-anonymization";
+
 import { CRM_FORM_LIMITS, crmErrorInfo } from "./api";
 import { CrmDialog } from "./CrmDialog";
 
@@ -19,7 +21,8 @@ export interface LoseDialogProps {
   onCancel: () => void;
 }
 
-const COMMON_REASONS = ["Preço", "Prazo de entrega", "Escolheu o concorrente", "Sem resposta do cliente", "Desistiu da compra"] as const;
+/** Atalhos de motivo (F2-FIX11: os mesmos que a anonimização do titular mantém — `backend/shared`). */
+const COMMON_REASONS = CRM_STANDARD_LOST_REASONS;
 const REQUIRED_MESSAGE = "Informe o motivo da perda (ex.: preço, prazo, concorrente).";
 
 /**

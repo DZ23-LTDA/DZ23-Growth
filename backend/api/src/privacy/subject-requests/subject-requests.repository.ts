@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { MoneyError, toCents } from '../../../../shared/src/money.js';
+import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
 import { privacyErrors } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -9,6 +10,7 @@ import type { Party, PartyDocument, PartyDocumentKind, PartyKind, PartyRole, Par
 import type {
   AnonymizationApply,
   AnonymizationOutcome,
+  ContractSnapshot,
   ExportReceivable,
   NewSubjectRequest,
   PartyPersonalDataSource,
@@ -36,9 +38,18 @@ import type {
  *     contatos apagados (a busca acompanha pelo gatilho do search_text);
  *   - credit_checks (B5): resumo do provedor apagado (função dz23_private.privacy_purge_party_traces);
  *   - data_import_rows (E1): linha bruta, normalizada e erros esvaziados (mesma função);
- *   - crm_opportunities (C7): contato e observações apagados; título com o nome vira genérico;
- *   - sales_documents (C2) e sales_contracts (D1): nada apagado (guarda legal), só o search_text
- *     recalculado para o nome antigo sumir da busca; nome e documento ficam em privacy_retention_records;
+ *   - crm_opportunities (C7): contato e observações apagados; título de toda oportunidade da pessoa vira
+ *     genérico (F2-FIX10: sem depender de casar o nome); motivo de perda livre vira "Motivo removido
+ *     (LGPD)" e o padrão da tela fica (F2-FIX11). O histórico de etapas (crm_stage_history.reason, só-
+ *     inserção) recebe a mesma troca pela função dz23_private.privacy_redact_stage_history (F2-FIX12: a
+ *     exceção ao gatilho só-inserção vale só dentro dela);
+ *   - workspace_records (cópia antiga da E3: contacts, deals, pos-quotes, contracts) e o retrato da
+ *     atividade dela (F2-FIX10): função dz23_private.privacy_purge_party_legacy_records;
+ *   - sales_documents (C2): nada apagado (guarda legal), só o search_text recalculado para o nome
+ *     antigo sumir da busca; nome e documento ficam em privacy_retention_records;
+ *   - sales_contracts (D1/E3, F2-FIX11): com cobrança gerada, guarda (fonte sales_contract) e o nome e o
+ *     documento trocados pelo genérico nos termos e nas observações; sem cobrança, termos só com o que
+ *     não identifica a pessoa e observações apagadas. A busca acompanha pelo gatilho;
  *   - títulos `finance` (C5, workspace_records): ficam como estão (guarda legal), com registro de guarda.
  */
 
@@ -404,11 +415,30 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     }));
   }
 
+  async contractsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]> {
+    // Vivos e removidos: o removido com cobrança também prova obrigação; o sem cobrança também tem o nome.
+    const result = await tx.execute(sql`
+      SELECT c.id::text AS id, c.number, c.status, c.deleted_at IS NOT NULL AS deleted,
+             GREATEST(c.billings_generated, count(b.id)::int) AS billings, max(b.due_date)::text AS last_billing_date
+        FROM public.sales_contracts c
+        LEFT JOIN public.sales_contract_billings b
+          ON b.tenant_id = c.tenant_id AND b.company_id = c.company_id AND b.contract_id = c.id AND b.status = 'gerada'
+       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.party_id = ${partyId}::uuid
+       GROUP BY c.id
+       ORDER BY c.number
+    `);
+    return (result.rows as Array<{ id: string; number: number | string; status: string; deleted: boolean; billings: number | string; last_billing_date: string | null }>).map((row) => ({
+      id: row.id,
+      number: Number(row.number),
+      status: row.status,
+      deleted: row.deleted,
+      billings: Number(row.billings),
+      lastBillingDate: row.last_billing_date,
+    }));
+  }
+
   async anonymize(tx: DatabaseTransaction, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     const id = sql`${apply.partyId}::uuid`;
-    const previous = await tx.execute(sql`SELECT name FROM public.parties WHERE ${by(scope)} AND id = ${id}`);
-    const previousName = (previous.rows[0] as { name: string } | undefined)?.name ?? '';
-
     const addresses = await tx.execute(sql`DELETE FROM public.party_addresses WHERE ${by(scope)} AND party_id = ${id}`);
     const contacts = await tx.execute(sql`DELETE FROM public.party_contacts WHERE ${by(scope)} AND party_id = ${id}`);
     const updated = await tx.execute(sql`
@@ -433,19 +463,55 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     const purged = (purge.rows[0] as { purged: { creditChecks?: number; importRows?: number } | string }).purged;
     const counts = typeof purged === 'string' ? JSON.parse(purged) as { creditChecks?: number; importRows?: number } : purged;
 
-    // Funil: contato e observações saem; título com o nome antigo vira genérico. O gatilho recalcula a busca.
+    // Funil: contato e observações saem; o título de TODA oportunidade da pessoa vira genérico (F2-FIX10:
+    // casar o nome deixava passar o nome parcial, como "Venda Joaquim"). O gatilho recalcula a busca.
     const opportunities = await tx.execute(sql`
       UPDATE public.crm_opportunities
-         SET contact_name = NULL, notes = NULL,
-             title = CASE WHEN ${previousName} <> '' AND pg_catalog.strpos(pg_catalog.lower(title), pg_catalog.lower(${previousName})) > 0
-                          THEN 'Oportunidade de titular anonimizado' ELSE title END,
-             updated_by = ${apply.actorId}
+         SET contact_name = NULL, notes = NULL, title = 'Oportunidade de titular anonimizado', updated_by = ${apply.actorId}
        WHERE ${by(scope)} AND party_id = ${id}
     `);
-    // Vendas e contratos: nada sai (guarda legal); a gravação só recalcula o search_text pelo gatilho,
-    // para o nome antigo sumir da busca (coluna permitida até em documento travado).
+    // F2-FIX11: motivo de perda livre pode citar a pessoa — sai; o motivo padrão da tela fica.
+    let lostReasons = 0;
+    const lost = await tx.execute(sql`SELECT id::text AS id, lost_reason FROM public.crm_opportunities WHERE ${by(scope)} AND party_id = ${id} AND lost_reason IS NOT NULL`);
+    for (const row of lost.rows as Array<{ id: string; lost_reason: string }>) {
+      const reason = anonymizedLostReason(row.lost_reason);
+      if (reason === row.lost_reason) continue;
+      await tx.execute(sql`UPDATE public.crm_opportunities SET lost_reason = ${reason}, updated_by = ${apply.actorId} WHERE ${by(scope)} AND id = ${row.id}::uuid`);
+      lostReasons += 1;
+    }
+    // F2-FIX12: o histórico de etapas guarda cópia do motivo e é só-inserção — a troca passa pela função
+    // SECURITY DEFINER (confere a empresa da transação e a pessoa anonimizada); o app segue sem UPDATE.
+    const history = await tx.execute(sql`
+      SELECT dz23_private.privacy_redact_stage_history(${scope.tenantId}, ${scope.companyId}, ${id},
+        ARRAY(SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(KEPT_LOST_REASONS_LIST)}::jsonb))) AS redacted
+    `);
+    const stageHistoryReasons = Number((history.rows[0] as { redacted: number | string }).redacted);
+    // F2-FIX10: a cópia antiga da pessoa em workspace_records (E3, trancada pela I3) e o retrato da
+    // atividade dela — pela função SECURITY DEFINER (o gatilho dos recursos movidos segue fechado ao app).
+    const legacy = await tx.execute(sql`
+      SELECT dz23_private.privacy_purge_party_legacy_records(${scope.tenantId}, ${scope.companyId}, ${id}) AS purged
+    `);
+    const legacyPurged = (legacy.rows[0] as { purged: { legacyRecords?: number; activityEvents?: number } | string }).purged;
+    const legacyCounts = typeof legacyPurged === 'string' ? JSON.parse(legacyPurged) as { legacyRecords?: number; activityEvents?: number } : legacyPurged;
+    // Vendas: nada sai (guarda legal); a gravação só recalcula o search_text pelo gatilho, para o nome
+    // antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
-    const contracts = await tx.execute(sql`UPDATE public.sales_contracts SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
+    // F2-FIX11: contratos. Com guarda (cobrança gerada): o texto fica com o nome e o documento trocados
+    // pelo genérico. Sem guarda (ou que o plano não conhecia): termos só com o que não identifica e
+    // observações apagadas. Toda gravação recalcula a busca (search_text usa as observações).
+    const retainedContracts = new Set(apply.contracts.retainedIds);
+    const traces = { name: apply.previousName, document: apply.previousDocument };
+    const contractRows = await tx.execute(sql`SELECT id::text AS id, terms, notes FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} ORDER BY number`);
+    for (const row of contractRows.rows as Array<{ id: string; terms: unknown; notes: string | null }>) {
+      const retained = retainedContracts.has(row.id);
+      const terms = retained ? redactPartyTraces(row.terms, traces, apply.anonymizedName) : erasedContractTerms(row.terms);
+      const notes = retained && row.notes !== null ? redactPartyTraces(row.notes, traces, apply.anonymizedName) as string : null;
+      await tx.execute(sql`
+        UPDATE public.sales_contracts
+           SET terms = ${terms === null || terms === undefined ? null : JSON.stringify(terms)}::jsonb, notes = ${notes}, updated_by = ${apply.actorId}
+         WHERE ${by(scope)} AND id = ${row.id}::uuid
+      `);
+    }
 
     return {
       party: { id: party.id, name: party.name, anonymizedAt: iso(party.anonymized_at), retentionUntil: party.retention_until },
@@ -455,7 +521,12 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         creditChecks: Number(counts.creditChecks ?? 0),
         importRows: Number(counts.importRows ?? 0),
         opportunities: rowCount(opportunities),
-        refreshedSearch: rowCount(sales) + rowCount(contracts),
+        refreshedSearch: rowCount(sales) + contractRows.rows.length,
+        legacyRecords: Number(legacyCounts.legacyRecords ?? 0),
+        legacyActivityEvents: Number(legacyCounts.activityEvents ?? 0),
+        contracts: contractRows.rows.length,
+        lostReasons,
+        stageHistoryReasons,
       },
     };
   }
@@ -493,6 +564,8 @@ export interface InMemoryPrivacySubjectsOptions {
   receivables?: (scope: SubjectScope, partyId: string) => Promise<ReceivableSnapshot[]>;
   /** Vendas da pessoa (padrão: nenhuma). */
   sales?: (scope: SubjectScope, partyId: string) => Promise<SaleSnapshot[]>;
+  /** F2-FIX11: contratos da pessoa (padrão: nenhum). */
+  contracts?: (scope: SubjectScope, partyId: string) => Promise<ContractSnapshot[]>;
 }
 
 type StoredRequest = { scopeKey: string; request: SubjectRequest; idempotencyKey: string | null };
@@ -646,6 +719,10 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     return this.options.receivables?.(scope, partyId) ?? [];
   }
 
+  async contractsOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]> {
+    return this.options.contracts?.(scope, partyId) ?? [];
+  }
+
   async anonymize(_tx: unknown, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     if (this.memory.anonymized.has(apply.partyId)) throw privacyErrors.alreadyAnonymized();
     const before = await this.options.parties.get(scope, apply.partyId);
@@ -660,7 +737,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0 },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0 },
     };
   }
 }

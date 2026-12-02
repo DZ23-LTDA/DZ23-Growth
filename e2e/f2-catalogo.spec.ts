@@ -203,8 +203,10 @@ test.describe("F2-G2 catálogo (API simulada)", () => {
     await page.getByRole("button", { name: "Novo produto" }).click();
     const painel = page.getByRole("dialog", { name: "Novo produto" });
     await expect(painel).toBeVisible();
-    const caixa = await painel.boundingBox();
-    expect(caixa?.width ?? 0).toBeLessThanOrEqual(390);
+    // F2-J1: mede depois da animação de entrada (durante o deslize a largura sai com fração de pixel,
+    // 390,00003), como em f2-config-vendas.spec.ts.
+    await expect.poll(async () => Math.round((await painel.boundingBox())?.x ?? -1)).toBe(0);
+    expect(Math.round((await painel.boundingBox())?.width ?? 0)).toBeLessThanOrEqual(390);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await capture(page, testInfo, "07-formulario-390");
     expect(external).toEqual([]);

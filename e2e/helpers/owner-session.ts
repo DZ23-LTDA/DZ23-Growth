@@ -50,6 +50,19 @@ function meBody(branch: OwnerBranch) {
   };
 }
 
+/** Funil padrão com as etapas que o servidor cria (`CRM_DEFAULT_STAGES`, F2-C7). */
+const DEFAULT_PIPELINE = {
+  id: "funil-padrao-a", name: "Funil de vendas", isDefault: true, position: 0,
+  createdAt: "2026-12-01T12:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z",
+  stages: [
+    ["Novo lead", 1000, "aberta"], ["Qualificado", 3000, "aberta"], ["Proposta", 6000, "aberta"],
+    ["Fechado ganho", 10000, "ganha"], ["Perdido", 0, "perdida"],
+  ].map(([name, probabilityBp, kind], position) => ({
+    id: `etapa-padrao-${position}`, pipelineId: "funil-padrao-a", name, position, probabilityBp, kind,
+    createdAt: "2026-12-01T12:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z",
+  })),
+};
+
 /**
  * Endpoints que devolvem objeto (e não lista): a tela quebra se receber `[]`. Valores de uma
  * empresa recém-criada: primeira missão feita, caixa fechado, perfil do dono.
@@ -61,6 +74,8 @@ const OBJECT_FIXTURES: Record<string, (branch: OwnerBranch) => unknown> = {
     return { missions, done: 1, total: missions.length };
   },
   "/api/pos/register/current": () => null,
+  // F2-J1: a empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7).
+  "/api/crm/pipelines": () => ({ items: [DEFAULT_PIPELINE] }),
   "/api/profile": () => ({
     name: "Dono A",
     email: "dono.a@teste.local",

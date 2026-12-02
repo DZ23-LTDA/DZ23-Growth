@@ -28,7 +28,12 @@ import type { SalesDocumentDraft } from '../api/src/sales/index.js';
  *     de importação esvaziadas (pelo id e pelo documento), contato da oportunidade apagado — e nada da
  *     outra pessoa nem da empresa B muda;
  *   - falha da auditoria desfaz a anonimização inteira;
- *   - a função de limpeza recusa pessoa não anonimizada e empresa que não é a da transação.
+ *   - a função de limpeza recusa pessoa não anonimizada e empresa que não é a da transação;
+ *   - F2-FIX12: contrato recorrente ativo ou suspenso (não removido) recusa a anonimização com 409
+ *     PARTY_HAS_ACTIVE_CONTRACTS (com os números) e nada muda; o motivo livre do histórico de etapas
+ *     (crm_stage_history.reason, só-inserção) vira "Motivo removido (LGPD)" pela função da
+ *     anonimização — e o app direto, o dono sem a chave e o dono com a chave fora da regra continuam
+ *     recusados.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -49,6 +54,26 @@ const PIPELINE = randomUUID();
 const STAGE = randomUUID();
 const OPPORTUNITY = randomUUID();
 const BATCH = randomUUID();
+// F2-FIX11: contratos da Maria (com cobrança → guarda; rascunho e removido sem cobrança → limpos) e perdas no funil.
+const CONTRACT_BILLED = randomUUID();
+const CONTRACT_DRAFT = randomUUID();
+const CONTRACT_REMOVED = randomUUID();
+const CONTRACT_OUTRA = randomUUID();
+const LOST_FREE = randomUUID();
+const LOST_STANDARD = randomUUID();
+const LOST_OUTRA = randomUUID();
+// F2-FIX12: contratos que bloqueiam (ativo e suspenso) e o que não bloqueia (ativo removido); histórico de etapas.
+const CONTRACT_ACTIVE = randomUUID();
+const CONTRACT_SUSPENDED = randomUUID();
+const CONTRACT_ACTIVE_REMOVED = randomUUID();
+const HISTORY_FREE = randomUUID();
+const HISTORY_OLD_DEFAULT = randomUUID();
+const HISTORY_STANDARD = randomUUID();
+const HISTORY_NULL = randomUUID();
+const HISTORY_OUTRA = randomUUID();
+const FREE_REASON = 'A Maria Souza achou caro (529.982.247-25)';
+/** Tudo o que identifica a Maria em texto livre (nome, partes do nome, documento com e sem máscara, e-mail). */
+const MARIA_TRACES = /maria|souza|52998224725|529\.982\.247-25|maria@exemplo/iu;
 const MARIA_CPF = '52998224725';
 const OUTRA_CPF = '11144477735';
 const owner = 'user-h3-dono';
@@ -131,6 +156,43 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     await admin.query(`INSERT INTO public.crm_stages (id, tenant_id, company_id, pipeline_id, name, kind) VALUES ($1, $2, $3, $4, 'Contato', 'aberta')`, [STAGE, tenantId, companyA, PIPELINE]);
     await admin.query(`INSERT INTO public.crm_opportunities (id, tenant_id, company_id, pipeline_id, stage_id, party_id, contact_name, title, owner_id, notes)
       VALUES ($1, $2, $3, $4, $5, $6, 'Maria Titular Souza', 'Proposta para Maria Titular Souza', $7, 'ligar à noite')`, [OPPORTUNITY, tenantId, companyA, PIPELINE, STAGE, MARIA, owner]);
+    // F2-FIX11: perdas com motivo livre (cita a pessoa) e com motivo padrão da tela; a da Outra fica.
+    for (const [id, party, reason] of [[LOST_FREE, MARIA, FREE_REASON], [LOST_STANDARD, MARIA, 'Preço'], [LOST_OUTRA, OUTRA, 'Outra Pessoa sumiu']] as const) {
+      await admin.query(`INSERT INTO public.crm_opportunities (id, tenant_id, company_id, pipeline_id, stage_id, party_id, title, owner_id, status, lost_reason, lost_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 'Perdida', $7, 'perdida', $8, now())`, [id, tenantId, companyA, PIPELINE, STAGE, party, owner, reason]);
+    }
+    // F2-FIX12: o histórico de etapas guarda cópia do motivo (só-inserção).
+    for (const [id, opportunity, toStatus, reason] of [
+      [HISTORY_FREE, LOST_FREE, 'perdida', FREE_REASON],
+      [HISTORY_OLD_DEFAULT, LOST_FREE, 'perdida', 'Motivo não informado no funil antigo'],
+      [HISTORY_STANDARD, LOST_STANDARD, 'perdida', 'Preço'],
+      [HISTORY_NULL, OPPORTUNITY, 'aberta', null],
+      [HISTORY_OUTRA, LOST_OUTRA, 'perdida', 'Outra Pessoa sumiu'],
+    ] as const) {
+      await admin.query(`INSERT INTO public.crm_stage_history (id, tenant_id, company_id, opportunity_id, to_stage_id, from_status, to_status, reason, created_by)
+        VALUES ($1, $2, $3, $4, $5, 'aberta', $6, $7, $8)`, [id, tenantId, companyA, opportunity, STAGE, toStatus, reason, owner]);
+    }
+    // F2-FIX11: contratos. Termos no formato da cópia da E3 (nome, seções com documento, título com o nome).
+    const terms = JSON.stringify({
+      origem: 'workspace:contracts', titulo: 'Contrato Maria Souza', valor: 300, clienteNome: 'Maria Titular Souza', envelopeId: 'env-1',
+      secoes: [{ title: 'Partes', content: 'Maria Titular Souza, CPF 529.982.247-25, maria@exemplo.test' }], versoes: [{ v: 1, by: 'Maria' }], eventos: [{ message: 'Maria assinou' }],
+    });
+    const contract = (id: string, party: string, number: number, status: string, deleted: boolean) => admin.query(
+      `INSERT INTO public.sales_contracts (id, tenant_id, company_id, number, party_id, status, billing_day, start_date, terms, notes, owner_id, created_by, updated_by, deleted_at)
+       VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 = 'rascunho' THEN NULL ELSE 5 END, '2025-01-01', $7::jsonb, $8, $9, $9, $9, CASE WHEN $10 THEN now() END)`,
+      [id, tenantId, companyA, number, party, status, terms, 'Contrato antigo: Contrato Maria Souza\n\nMaria prefere boleto', owner, deleted],
+    );
+    await contract(CONTRACT_BILLED, MARIA, 1, 'encerrado', false);
+    await contract(CONTRACT_DRAFT, MARIA, 2, 'rascunho', false);
+    await contract(CONTRACT_REMOVED, MARIA, 3, 'rascunho', true);
+    await contract(CONTRACT_OUTRA, OUTRA, 4, 'rascunho', false);
+    await contract(CONTRACT_ACTIVE, MARIA, 5, 'ativo', false);
+    await contract(CONTRACT_SUSPENDED, MARIA, 6, 'suspenso', false);
+    await contract(CONTRACT_ACTIVE_REMOVED, MARIA, 7, 'ativo', true);
+    for (const [competence, due] of [['2025-02', '2025-02-05'], ['2025-03', '2025-03-05']]) {
+      await admin.query(`INSERT INTO public.sales_contract_billings (tenant_id, company_id, contract_id, competence, due_date, amount, status) VALUES ($1, $2, $3, $4, $5, 300, 'gerada')`,
+        [tenantId, companyA, CONTRACT_BILLED, competence, due]);
+    }
   });
 
   afterAll(async () => {
@@ -146,7 +208,20 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     await admin.query('DELETE FROM public.credit_checks WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.data_import_rows WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.data_import_batches WHERE tenant_id = $1', [tenantId]);
+    // Histórico só-inserção: só a limpeza do teste, como dono, desliga o gatilho na própria transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('ALTER TABLE public.crm_stage_history DISABLE TRIGGER trg_crm_stage_history_append_only');
+      await admin.query('DELETE FROM public.crm_stage_history WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.crm_stage_history ENABLE TRIGGER trg_crm_stage_history_append_only');
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM public.crm_opportunities WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.sales_contract_billings WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.sales_contracts WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_stages WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_pipelines WHERE tenant_id = $1', [tenantId]);
     await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
@@ -215,7 +290,10 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     expect(exported.sales).toMatchObject({ count: 1, totalCents: 100000 });
     expect(exported.receivables).toMatchObject({ count: 1, openCount: 1, items: [expect.objectContaining({ id: RECEIVABLE, amountCents: 100000, dueDate: '2025-06-10' })] });
     expect(exported.creditChecks.count).toBe(1);
-    expect(exported.opportunities).toEqual([expect.objectContaining({ id: OPPORTUNITY, contactName: 'Maria Titular Souza' })]);
+    // F2-FIX11: a Maria também tem duas oportunidades perdidas (a da Outra não aparece).
+    expect(exported.opportunities).toHaveLength(3);
+    expect(exported.opportunities).toEqual(expect.arrayContaining([expect.objectContaining({ id: OPPORTUNITY, contactName: 'Maria Titular Souza' })]));
+    expect(exported.opportunities.map((item) => item.id)).not.toContain(LOST_OUTRA);
     expect(exported.importRows.count).toBe(1);
     const text = JSON.stringify(exported);
     expect(text).not.toMatch(/Outra Pessoa|Avenida Secreta|11144477735/u);
@@ -229,6 +307,21 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     const [party] = (await admin.query('SELECT name, anonymized_at FROM public.parties WHERE id = $1', [MARIA])).rows;
     expect(party).toEqual({ name: 'Maria Titular Souza', anonymized_at: null });
     expect((await admin.query('SELECT status FROM public.privacy_subject_requests WHERE id = $1', [request.id])).rows[0]).toEqual({ status: 'aberto' });
+  });
+
+  it('F2-FIX12: com contrato recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS com os números (o removido não conta) e nada muda', async () => {
+    await admin.query(`UPDATE public.workspace_records SET data = data || '{"status":"paga"}'::jsonb WHERE id = $1`, [RECEIVABLE]);
+    const { request } = await open(scopeA, { partyId: MARIA });
+    const failure = await service.anonymize(context(), MARIA, { requestId: request.id, confirm: true }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: 'PARTY_HAS_ACTIVE_CONTRACTS', statusCode: 409, details: { contracts: [5, 6] },
+      message: 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.',
+    });
+    expect((await admin.query('SELECT name, anonymized_at FROM public.parties WHERE id = $1', [MARIA])).rows[0]).toEqual({ name: 'Maria Titular Souza', anonymized_at: null });
+    expect((await admin.query('SELECT status FROM public.privacy_subject_requests WHERE id = $1', [request.id])).rows[0]).toEqual({ status: 'aberto' });
+    expect((await admin.query('SELECT reason FROM public.crm_stage_history WHERE id = $1', [HISTORY_FREE])).rows[0]).toEqual({ reason: FREE_REASON });
+    // Encerrar os contratos libera a anonimização (os testes seguintes).
+    await admin.query(`UPDATE public.sales_contracts SET status = 'encerrado', ended_on = '2026-11-30' WHERE id = ANY ($1::uuid[])`, [[CONTRACT_ACTIVE, CONTRACT_SUSPENDED]]);
   });
 
   it('falha da auditoria desfaz a anonimização inteira', async () => {
@@ -250,7 +343,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     const { request } = await open(scopeA, { partyId: MARIA });
     const result = await service.anonymize(context(), MARIA, { requestId: request.id, confirm: true });
     expect(result.party).toMatchObject({ id: MARIA, name: `Titular anonimizado ${request.protocol}`, retentionUntil: '2030-12-31' });
-    expect(result.cleared).toMatchObject({ addresses: 1, contacts: 1, creditChecks: 1, importRows: 2, opportunities: 1 });
+    expect(result.cleared).toMatchObject({ addresses: 1, contacts: 1, creditChecks: 1, importRows: 2, opportunities: 3 });
     expect(result.request).toMatchObject({ status: 'concluido', legalBasis: expect.stringMatching(/art\. 16, I/u) });
 
     const [party] = (await admin.query(`SELECT name, document_kind, document_value, email, phone, birth_date, notes, tags, anonymized_at IS NOT NULL AS anonymized,
@@ -270,8 +363,44 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
         FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid ORDER BY source, source_id`);
     expect(retained).toEqual([
       { source: 'receivable', source_id: RECEIVABLE, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
+      // F2-FIX11: contrato com cobrança gerada entra na guarda (última cobrança em 2025 → 31/12/2030).
+      { source: 'sales_contract', source_id: CONTRACT_BILLED, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
       { source: 'sales_document', source_id: saleId, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
     ]);
+    expect(result.retained.join(' ')).toMatch(/1 contrato\(s\) com cobrança/u);
+
+    // F2-FIX11: contratos. Com cobrança: o texto fica, mas o nome e o documento viram o genérico (só a guarda os tem).
+    const contracts = Object.fromEntries((await admin.query<{ id: string; terms: Record<string, unknown> | null; notes: string | null; search_text: string | null }>(
+      'SELECT id::text AS id, terms, notes, search_text FROM public.sales_contracts WHERE tenant_id = $1', [tenantId])).rows.map((row) => [row.id, row]));
+    const billed = contracts[CONTRACT_BILLED]!;
+    expect(JSON.stringify(billed.terms) + (billed.notes ?? '') + (billed.search_text ?? '')).not.toMatch(MARIA_TRACES);
+    expect(billed.terms).toMatchObject({ clienteNome: `Titular anonimizado ${request.protocol}`, valor: 300, origem: 'workspace:contracts' });
+    expect((billed.terms!.secoes as Array<{ content: string }>)[0]!.content).toContain(`Titular anonimizado ${request.protocol}`);
+    // Sem cobrança (rascunho e removido): nome, contato, seções, versões, eventos e observações saem.
+    for (const id of [CONTRACT_DRAFT, CONTRACT_REMOVED]) {
+      const row = contracts[id]!;
+      expect(JSON.stringify(row.terms) + (row.notes ?? '') + (row.search_text ?? '')).not.toMatch(MARIA_TRACES);
+      expect(row.terms).toEqual({ origem: 'workspace:contracts', titulo: 'Contrato de titular anonimizado', valor: 300 });
+      expect(row.notes).toBeNull();
+    }
+    // O contrato da Outra fica como estava.
+    expect(contracts[CONTRACT_OUTRA]!.terms).toMatchObject({ clienteNome: 'Maria Titular Souza' });
+
+    // F2-FIX11: motivo de perda livre sai; o motivo padrão da tela fica; o da Outra fica.
+    const lost = Object.fromEntries((await admin.query<{ id: string; lost_reason: string }>('SELECT id::text AS id, lost_reason FROM public.crm_opportunities WHERE id = ANY ($1::uuid[])',
+      [[LOST_FREE, LOST_STANDARD, LOST_OUTRA]])).rows.map((row) => [row.id, row.lost_reason]));
+    expect(lost).toEqual({ [LOST_FREE]: 'Motivo removido (LGPD)', [LOST_STANDARD]: 'Preço', [LOST_OUTRA]: 'Outra Pessoa sumiu' });
+    // F2-FIX12: o histórico de etapas também — só o motivo livre da pessoa; o resto da linha fica igual.
+    const history = Object.fromEntries((await admin.query<{ id: string; reason: string | null; to_status: string; created_by: string }>(
+      'SELECT id::text AS id, reason, to_status, created_by FROM public.crm_stage_history WHERE tenant_id = $1', [tenantId])).rows.map((row) => [row.id, row]));
+    expect(history).toEqual({
+      [HISTORY_FREE]: { id: HISTORY_FREE, reason: 'Motivo removido (LGPD)', to_status: 'perdida', created_by: owner },
+      [HISTORY_OLD_DEFAULT]: { id: HISTORY_OLD_DEFAULT, reason: 'Motivo não informado no funil antigo', to_status: 'perdida', created_by: owner },
+      [HISTORY_STANDARD]: { id: HISTORY_STANDARD, reason: 'Preço', to_status: 'perdida', created_by: owner },
+      [HISTORY_NULL]: { id: HISTORY_NULL, reason: null, to_status: 'aberta', created_by: owner },
+      [HISTORY_OUTRA]: { id: HISTORY_OUTRA, reason: 'Outra Pessoa sumiu', to_status: 'perdida', created_by: owner },
+    });
+    expect(result.cleared).toMatchObject({ stageHistoryReasons: 1 });
     expect((await admin.query('SELECT party_id::text, status FROM public.sales_documents WHERE id = $1', [saleId])).rows[0]).toEqual({ party_id: MARIA, status: 'confirmada' });
     expect((await admin.query(`SELECT data->>'customer' AS customer FROM public.workspace_records WHERE id = $1`, [RECEIVABLE])).rows[0]).toEqual({ customer: 'Maria Titular Souza' });
 
@@ -300,6 +429,59 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     // App não altera nem apaga a guarda.
     expect(await pgCode(asApp(scopeA, sql`UPDATE public.privacy_retention_records SET retention_until = '2026-01-01' WHERE party_id = ${MARIA}::uuid`))).toBe('42501');
     expect(await pgCode(asApp(scopeA, sql`DELETE FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid`))).toBe('42501');
+  });
+
+  it('F2-FIX12: a exceção do histórico só-inserção vale só para a função — app direto, dono sem a chave e dono com a chave fora da regra continuam recusados', async () => {
+    // App direto: sem privilégio de UPDATE/DELETE (42501), nem com a chave ligada por ele mesmo.
+    for (const statement of [
+      sql`UPDATE public.crm_stage_history SET reason = 'Motivo removido (LGPD)' WHERE id = ${HISTORY_OUTRA}::uuid`,
+      sql`DELETE FROM public.crm_stage_history WHERE id = ${HISTORY_OUTRA}::uuid`,
+    ]) {
+      expect(await pgCode(asApp(scopeA, statement))).toBe('42501');
+      expect(await pgCode(database.withTenantScope(scopeA, async (tx) => {
+        await tx.execute(sql`SELECT pg_catalog.set_config('dz23.privacy_stage_history_redaction', 'on', true)`);
+        await tx.execute(statement);
+      }))).toBe('42501');
+    }
+    // Dono (migrador) sem a chave: o gatilho só-inserção recusa, até trocando pelo texto de removido.
+    const asOwner = async (statements: string[]): Promise<string | undefined> => {
+      await admin.query('BEGIN');
+      try {
+        for (const statement of statements) await admin.query(statement);
+        return undefined;
+      } catch (error) {
+        return (error as Error).message;
+      } finally {
+        await admin.query('ROLLBACK');
+      }
+    };
+    const on = "SELECT pg_catalog.set_config('dz23.privacy_stage_history_redaction', 'on', true)";
+    expect(await asOwner([`UPDATE public.crm_stage_history SET reason = 'Motivo removido (LGPD)' WHERE id = '${HISTORY_STANDARD}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    expect(await asOwner([`DELETE FROM public.crm_stage_history WHERE id = '${HISTORY_STANDARD}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    // Dono com a chave, fora da regra: apagar, trocar por outro texto, mexer em outra coluna ou em pessoa não anonimizada.
+    expect(await asOwner([on, `DELETE FROM public.crm_stage_history WHERE id = '${HISTORY_STANDARD}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    expect(await asOwner([on, `UPDATE public.crm_stage_history SET reason = 'Outro texto' WHERE id = '${HISTORY_STANDARD}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    expect(await asOwner([on, `UPDATE public.crm_stage_history SET reason = 'Motivo removido (LGPD)', to_status = 'ganha' WHERE id = '${HISTORY_STANDARD}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    expect(await asOwner([on, `UPDATE public.crm_stage_history SET reason = 'Motivo removido (LGPD)' WHERE id = '${HISTORY_OUTRA}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    expect(await asOwner([on, `UPDATE public.crm_stage_history SET reason = 'Motivo removido (LGPD)' WHERE id = '${HISTORY_NULL}'`])).toMatch(/DZ23_AUDIT_APPEND_ONLY/u);
+    // A função: recusa pessoa não anonimizada e empresa que não é a da transação; de novo na anonimizada, nada muda.
+    expect(await pgCode(asApp(scopeA, sql`SELECT dz23_private.privacy_redact_stage_history(${tenantId}, ${companyA}, ${OUTRA}::uuid, ARRAY[]::text[])`))).toBe('PRIVACY_PARTY_NOT_ANONYMIZED');
+    expect(await pgCode(asApp(scopeB, sql`SELECT dz23_private.privacy_redact_stage_history(${tenantId}, ${companyA}, ${MARIA}::uuid, ARRAY[]::text[])`))).toBe('PRIVACY_PURGE_SCOPE_MISMATCH');
+    const again = await asApp<{ n: number }>(scopeA, sql`SELECT dz23_private.privacy_redact_stage_history(${tenantId}, ${companyA}, ${MARIA}::uuid, ARRAY['Preço', 'Motivo não informado no funil antigo']::text[]) AS n`);
+    expect(again[0]!.n).toBe(0);
+    // A chave volta a vazio depois da função (nada fica ligado na transação do app).
+    const after = await database.withTenantScope(scopeA, async (tx) => {
+      await tx.execute(sql`SELECT dz23_private.privacy_redact_stage_history(${tenantId}, ${companyA}, ${MARIA}::uuid, ARRAY['Preço', 'Motivo não informado no funil antigo']::text[])`);
+      return (await tx.execute(sql`SELECT coalesce(pg_catalog.current_setting('dz23.privacy_stage_history_redaction', true), '') AS flag`)).rows[0];
+    });
+    expect(after).toEqual({ flag: '' });
+    expect((await admin.query('SELECT reason FROM public.crm_stage_history WHERE id = ANY ($1::uuid[]) ORDER BY reason', [[HISTORY_STANDARD, HISTORY_OUTRA]])).rows)
+      .toEqual([{ reason: 'Outra Pessoa sumiu' }, { reason: 'Preço' }]);
+    const grants = (await admin.query(`
+      SELECT pg_catalog.has_function_privilege('dz23_app', 'dz23_private.privacy_redact_stage_history(text, text, uuid, text[])', 'EXECUTE') AS app,
+             pg_catalog.has_function_privilege('dz23_scheduler', 'dz23_private.privacy_redact_stage_history(text, text, uuid, text[])', 'EXECUTE') AS scheduler,
+             pg_catalog.has_function_privilege('dz23_omnichannel_worker', 'dz23_private.privacy_redact_stage_history(text, text, uuid, text[])', 'EXECUTE') AS worker`)).rows[0];
+    expect(grants).toEqual({ app: true, scheduler: false, worker: false });
   });
 
   it('função de limpeza: recusa pessoa não anonimizada e empresa que não é a da transação', async () => {

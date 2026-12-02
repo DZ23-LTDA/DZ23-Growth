@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Download, Info } from "lucide-react";
-import { Link } from "react-router";
 
 import { Field } from "@/components/ds/Field";
 import { MetricValue, type MetricStatus } from "@/components/ds/MetricValue";
@@ -196,13 +195,11 @@ export function CommissionsPage() {
         description="Troque o vendedor ou a situação, ou limpe os filtros."
         action={{ label: "Limpar filtros", onClick: () => { setSalespersonId(""); setStatus(""); } }} />
     ) : (
-      <div className="space-y-3 text-center">
-        <ScreenState kind="empty" headingLevel="h2" title="Nenhuma comissão no período"
-          description="A comissão nasce sozinha quando uma venda com vendedor é confirmada, pelas regras de comissão." />
-        {canOpenRules ? (
-          <Link to={RULES_PATH} className="text-sm font-medium text-primary underline underline-offset-4">Ver regras de comissão</Link>
-        ) : null}
-      </div>
+      // F2-J1: a ação mora dentro do estado vazio (mesma região anunciada); sem acesso às
+      // configurações não há link morto.
+      <ScreenState kind="empty" headingLevel="h2" title="Nenhuma comissão no período"
+        description="A comissão nasce sozinha quando uma venda com vendedor é confirmada, pelas regras de comissão."
+        action={canOpenRules ? { label: "Ver regras de comissão", to: RULES_PATH } : undefined} />
     );
   } else if (listKind === "loading" || listKind === "ready" || (listKind === "stale" && list.data)) {
     const total = list.data?.total ?? 0;
@@ -294,8 +291,9 @@ export function CommissionsPage() {
             Resumo de {formatDateBR(period.from)} a {formatDateBR(period.to)}
           </h2>
           {summary.isError && !summary.data ? (
+            // F2-J1: nome próprio; a lista abaixo tem o seu "Tentar de novo" (dois iguais confundem).
             <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar o resumo"
-              action={{ label: "Tentar de novo", onClick: () => void summary.refetch() }} />
+              action={{ label: "Recarregar o resumo", onClick: () => void summary.refetch() }} />
           ) : (
             <>
               {showTotals && summary.data ? (

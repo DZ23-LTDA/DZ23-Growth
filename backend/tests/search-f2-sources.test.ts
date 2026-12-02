@@ -2,7 +2,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { SEARCH_TYPES, SEARCH_TYPE_AVAILABLE_FROM, availableSearchTypes, parseSearchTypes } from '../api/src/search/search-text.js';
+import { SEARCH_CURRENT_PHASE, SEARCH_TYPES, SEARCH_TYPE_AVAILABLE_FROM, availableSearchTypes, parseSearchTypes } from '../api/src/search/search-text.js';
 import { buildSearchQuery } from '../api/src/search/search.repository.js';
 import { SearchService } from '../api/src/search/search.service.js';
 
@@ -94,6 +94,11 @@ describe('tipos da F2 e "nada anunciado sem funcionar" (F2-I1)', () => {
     expect(availableSearchTypes('F1')).not.toContain('opportunity');
     expect(availableSearchTypes('F2')).toEqual([...SEARCH_TYPES]);
     expect(parseSearchTypes('supplier,opportunity')).toEqual(['supplier', 'opportunity']);
+  });
+
+  it('F2-J1: a fase atual da busca é F2 (fornecedor e oportunidade valem sem passar a fase)', () => {
+    expect(SEARCH_CURRENT_PHASE).toBe('F2');
+    expect(availableSearchTypes()).toEqual([...SEARCH_TYPES]);
   });
 
   it('na F1 o banco nem é consultado para fornecedor e oportunidade (nem pedindo explicitamente)', async () => {

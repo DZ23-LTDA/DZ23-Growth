@@ -10,6 +10,7 @@
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
+import { ANONYMIZATION_ERASED_ITEMS as SHARED_ANONYMIZATION_ERASED_ITEMS } from "../../../backend/shared/src/privacy-anonymization";
 
 export const SUBJECT_REQUEST_TYPES = ["confirmacao", "acesso", "correcao", "anonimizacao", "portabilidade", "eliminacao", "revogacao_consentimento"] as const;
 export type SubjectRequestType = (typeof SUBJECT_REQUEST_TYPES)[number];
@@ -48,23 +49,11 @@ export const CHANNEL_LABELS: Record<SubjectRequestChannel, string> = {
   outro: "Outro",
 };
 
-/** O que a anonimização apaga (espelho de `ANONYMIZATION_ERASED_ITEMS`, F2-H3). */
-export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = [
-  "endereços",
-  "contatos",
-  "e-mail",
-  "telefones",
-  "data de nascimento",
-  "observações",
-  "tags",
-  "nome fantasia",
-  "documento no cadastro",
-  "inscrições estadual e municipal",
-  "limite e situação de crédito",
-  "consultas de crédito",
-  "linhas brutas de planilha importada",
-  "contato das oportunidades",
-];
+/**
+ * O que a anonimização apaga — a MESMA lista do servidor (F2-FIX11: mora em `backend/shared`; o teste
+ * `erased-items.contract.test.tsx` confere tela = shared = plano do servidor).
+ */
+export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = SHARED_ANONYMIZATION_ERASED_ITEMS;
 
 export interface SubjectRequest {
   id: string;
@@ -201,10 +190,23 @@ export function serverCodeOf(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** "nº 12", "nº 12 e 15", "nº 3, 4 e 9" (só números inteiros positivos; nada válido → vazio). */
+function contractNumbersLabel(value: unknown): string {
+  const numbers = Array.isArray(value) ? value.filter((item): item is number => Number.isInteger(item) && item > 0) : [];
+  if (numbers.length === 0) return "";
+  const last = numbers[numbers.length - 1];
+  return numbers.length === 1 ? `nº ${last}` : `nº ${numbers.slice(0, -1).join(", ")} e ${last}`;
+}
+
 /** Mensagem para a pessoa (sem código técnico), com a próxima ação. */
 export function privacyErrorMessage(error: unknown, fallback: string): string {
   const code = serverCodeOf(error);
   if (code === "PARTY_HAS_OPEN_RECEIVABLES") return "Há valores em aberto. Quite ou cancele antes.";
+  if (code === "PARTY_HAS_ACTIVE_CONTRACTS") {
+    // F2-FIX12: contrato recorrente ativo ou suspenso bloqueia (o gerador não pode cobrar anonimizado).
+    const numbers = contractNumbersLabel(error instanceof ApiError ? error.details?.contracts : undefined);
+    return `Há contratos recorrentes ativos deste cliente${numbers ? ` (${numbers})` : ""}. Encerre os contratos antes de anonimizar.`;
+  }
   if (code === "PARTY_ALREADY_ANONYMIZED" || code === "PARTY_ANONYMIZED") return "Este cadastro já foi anonimizado.";
   if (!(error instanceof ApiError)) return fallback;
   if (error.httpStatus === 403) return "Seu perfil não permite esta ação. Peça a quem administra a empresa.";

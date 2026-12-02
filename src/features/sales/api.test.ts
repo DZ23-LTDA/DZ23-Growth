@@ -11,6 +11,10 @@ import {
   createSalesDocument,
   getSalesSettings,
   getUnitPrice,
+  listContracts,
+  listPriceLists,
+  listSalesDocuments,
+  listSalespeople,
   salesErrorInfo,
   searchCustomers,
   setQuoteStatus,
@@ -19,6 +23,18 @@ import {
 beforeEach(() => vi.clearAllMocks());
 
 describe("API de vendas no navegador (F2-G3)", () => {
+  it("F2-J1: resposta sem lista (envelope vazio ou array cru) vira lista vazia, sem quebrar a tela", async () => {
+    for (const data of [[], {}, null]) {
+      mocks.get.mockResolvedValue({ success: true, data });
+      expect(await listSalesDocuments({ kind: "venda", page: 1, pageSize: 20 })).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
+      expect(await listContracts()).toEqual([]);
+      expect(await listPriceLists()).toEqual([]);
+      expect(await listSalespeople()).toEqual([]);
+      expect(await searchCustomers("ana")).toEqual([]);
+    }
+  });
+
+
   it("cria documento com a chave no corpo e no cabeçalho e desembrulha o envelope", async () => {
     mocks.post.mockResolvedValue({ success: true, data: { id: "doc-1" } });
     const doc = await createSalesDocument({ kind: "venda", partyId: "p", items: [{ itemId: "i", quantity: "1", unitPriceCents: 100 }] }, "venda_123456");

@@ -157,14 +157,29 @@ describe("Atalhos N + letra (F1-G3, risco 5)", () => {
     expect(local()).toBe("/dashboard");
   });
 
-  it("tipo ainda indisponível (N V venda, N N nota) não faz nada", () => {
+  it("tipo ainda indisponível (N T transferência, N N nota) não faz nada", () => {
     renderShell();
     press("n");
-    press("v");
-    press("n");
+    press("t");
     press("n");
     press("n");
     expect(local()).toBe("/dashboard");
+  });
+
+  it("F2-J1: N V e N O abrem o formulário único; N F o cadastro de fornecedor; N L o Funil", () => {
+    renderShell();
+    press("n");
+    press("v");
+    expect(local()).toBe("/dashboard/vendas/novo?novo=venda");
+    press("n");
+    press("o");
+    expect(local()).toBe("/dashboard/vendas/novo?novo=orcamento");
+    press("n");
+    press("f");
+    expect(local()).toBe("/dashboard/fornecedores?novo=1");
+    press("n");
+    press("l");
+    expect(local()).toBe("/dashboard/funil?novo=1");
   });
 
   it("sem permissão de criar produto, N P não abre", () => {
@@ -204,9 +219,10 @@ describe("Atalhos N + letra (F1-G3, risco 5)", () => {
     renderShell();
     act(() => openNewRecord("tarefa"));
     expect(local()).toBe("/dashboard");
-    act(() => openNewRecord("venda"));
+    act(() => openNewRecord("nota"));
     expect(local()).toBe("/dashboard");
+    // F2-J1: N K vai direto ao formulário único no modo contrato.
     act(() => openNewRecord("contrato"));
-    expect(local()).toBe("/dashboard/contratos?novo=1");
+    expect(local()).toBe("/dashboard/vendas/novo?novo=contrato");
   });
 });

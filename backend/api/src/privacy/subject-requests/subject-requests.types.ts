@@ -123,7 +123,22 @@ export interface ReceivableSnapshot {
   createdAt: string | null;
 }
 
-export type RetentionSource = 'sales_document' | 'receivable';
+/**
+ * F2-FIX11: contrato recorrente da pessoa (para o plano de guarda). `billings` = cobranças geradas
+ * (o maior entre o contador do contrato e as cobranças `gerada` da lista).
+ */
+export interface ContractSnapshot {
+  id: string;
+  /** Número do contrato (F2-FIX12: vai no 409 de contrato ativo, para a pessoa achar qual encerrar). */
+  number: number;
+  status: string;
+  deleted: boolean;
+  billings: number;
+  /** AAAA-MM-DD do vencimento da última cobrança gerada, quando houver. */
+  lastBillingDate: string | null;
+}
+
+export type RetentionSource = 'sales_document' | 'receivable' | 'sales_contract';
 
 export interface RetentionPlanItem {
   source: RetentionSource;
@@ -143,7 +158,11 @@ export interface RetentionRecord extends RetentionPlanItem {
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */
 export interface AnonymizationApply {
   partyId: string;
+  /** F2-FIX11: nome antes da anonimização (para trocar no texto dos contratos com guarda). */
+  previousName: string;
   previousDocument: PartyDocument | null;
+  /** F2-FIX11: contratos com guarda (o resto da pessoa é limpo). */
+  contracts: { retainedIds: string[] };
   anonymizedName: string;
   partyRetentionUntil: string | null;
   retention: RetentionRecord[];
@@ -161,6 +180,16 @@ export interface AnonymizationOutcome {
     importRows: number;
     opportunities: number;
     refreshedSearch: number;
+    /** F2-FIX10: linhas antigas (workspace_records, cópia da E3) da pessoa limpas. */
+    legacyRecords: number;
+    /** F2-FIX10: eventos de atividade dessas linhas com o retrato limpo. */
+    legacyActivityEvents: number;
+    /** F2-FIX11: contratos da pessoa com o texto limpo (sem guarda) ou com o nome trocado (com guarda). */
+    contracts: number;
+    /** F2-FIX11: motivos de perda livres trocados por "Motivo removido (LGPD)". */
+    lostReasons: number;
+    /** F2-FIX12: linhas do histórico de etapas com o motivo livre trocado por "Motivo removido (LGPD)". */
+    stageHistoryReasons: number;
   };
 }
 
@@ -249,6 +278,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   /** Vendas e títulos da pessoa (para o plano de guarda), na transação da anonimização. */
   salesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]>;
   receivablesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]>;
+  /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos), na transação da anonimização. */
+  contractsOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
 }
 
@@ -266,6 +297,7 @@ export type PrivacySubjectErrorCode =
   | 'PRIVACY_PROTOCOL_EXHAUSTED'
   | 'PARTY_NOT_FOUND'
   | 'PARTY_HAS_OPEN_RECEIVABLES'
+  | 'PARTY_HAS_ACTIVE_CONTRACTS'
   | 'PARTY_ALREADY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
@@ -293,5 +325,7 @@ export const privacyErrors = {
   protocolExhausted: () => new PrivacySubjectError(409, 'PRIVACY_PROTOCOL_EXHAUSTED', 'A numeração de protocolos do ano acabou. Fale com o suporte.'),
   partyNotFound: () => new PrivacySubjectError(404, 'PARTY_NOT_FOUND', 'Cadastro não encontrado. Confira o endereço ou volte para a lista.'),
   openReceivables: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_RECEIVABLES', 'Há valores em aberto. Quite ou cancele antes de anonimizar.', { openReceivables: count }),
+  /** F2-FIX12: contrato recorrente ativo ou suspenso ainda cobra a pessoa (o gerador D4 não pode cobrar anonimizado). */
+  activeContracts: (numbers: number[]) => new PrivacySubjectError(409, 'PARTY_HAS_ACTIVE_CONTRACTS', 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.', { contracts: numbers }),
   alreadyAnonymized: () => new PrivacySubjectError(409, 'PARTY_ALREADY_ANONYMIZED', 'Este cadastro já foi anonimizado.'),
 } as const;

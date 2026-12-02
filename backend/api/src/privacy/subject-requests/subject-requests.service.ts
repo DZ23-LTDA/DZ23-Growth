@@ -217,7 +217,8 @@ export class PrivacySubjectsService<Tx = unknown> {
 
   /**
    * Anonimiza a pessoa pelo pedido `requestId` (de anonimização ou eliminação, em aberto, da mesma
-   * pessoa ou ainda sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES. Tudo numa
+   * pessoa ou ainda sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com contrato
+   * recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS (F2-FIX12). Tudo numa
    * transação: cadastro, guarda legal, limpeza do rastro, pedido concluído e auditoria.
    */
   async anonymize(context: PrivacyContext, partyId: string, command: { requestId: string; confirm?: boolean }): Promise<AnonymizationResult> {
@@ -243,11 +244,14 @@ export class PrivacySubjectsService<Tx = unknown> {
         protocol: request.protocol,
         sales: await this.store.salesOf(tx, scope, partyId),
         receivables: await this.store.receivablesOf(tx, scope, partyId),
+        contracts: await this.store.contractsOf(tx, scope, partyId),
         now: at,
       });
       const outcome = await this.store.anonymize(tx, scope, {
         partyId,
+        previousName: locked.name,
         previousDocument: locked.document,
+        contracts: { retainedIds: plan.contracts.retainedIds },
         anonymizedName: plan.anonymizedName,
         partyRetentionUntil: plan.partyRetentionUntil,
         retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId, legalBasis: plan.legalBasis })),

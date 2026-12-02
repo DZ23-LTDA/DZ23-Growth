@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -175,6 +175,32 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     renderForm();
     expect(await screen.findByText(/Sem acesso às tabelas de preço/u)).toBeInTheDocument();
     expect(await screen.findByText(/Sem acesso à lista de vendedores/u)).toBeInTheDocument();
+  });
+
+  it("F2-J1: abre com o foco no Nome; digitar e apertar Esc pergunta se descarta (gate de teclado)", async () => {
+    const user = userEvent.setup();
+    const { onOpenChange } = renderForm();
+    // Espera as listas do formulário (tabelas de preço e vendedores) antes de digitar: nada pendente.
+    await screen.findByRole("option", { name: "Atacado" });
+    await screen.findByRole("option", { name: "Bruno Vendas" });
+    const nome = screen.getByLabelText(/^Nome/u);
+    await waitFor(() => expect(nome).toHaveFocus());
+    // Cola no campo que já está com o foco (um evento só; tecla por tecla oscila sob a suíte inteira).
+    await user.paste("Cliente de teste");
+    expect(nome).toHaveValue("Cliente de teste");
+    // Esc dentro de um `act` esperado: o pedido de fechar passa pelo bloqueio de navegação do rascunho.
+    await act(async () => {
+      fireEvent.keyDown(nome, { key: "Escape", code: "Escape" });
+    });
+    const descartar = await screen.findByRole("alertdialog", { name: "Descartar edições?" });
+    expect(descartar).toBeInTheDocument();
+    // Esc no aviso volta ao formulário (não reabre o aviso nem fecha o painel).
+    await act(async () => {
+      fireEvent.keyDown(within(descartar).getByRole("button", { name: "Continuar editando" }), { key: "Escape", code: "Escape" });
+    });
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Descartar edições?" })).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "Novo cliente" })).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it("sem violações de acessibilidade (axe)", async () => {

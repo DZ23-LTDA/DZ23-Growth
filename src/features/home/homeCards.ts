@@ -103,8 +103,9 @@ export const HOME_CARDS: Readonly<Record<HomeCardId, HomeCardDefinition>> = {
     href: "/dashboard/estoque",
     access: ["inventory"],
     dataset: "modules",
-    // O resumo do Início ainda não conta estoque; o cartão entra quando a fonte existir.
-    availableFrom: "F2",
+    // O resumo do Início ainda não conta estoque; o cartão entra quando a fonte existir. F2-J1: a
+    // virada para F2 o anunciaria sem número (read devolve null); a fonte é do estoque (F5).
+    availableFrom: "F5",
     read: () => null,
   },
   agenda_hoje: {

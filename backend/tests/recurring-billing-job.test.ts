@@ -8,6 +8,7 @@ import {
   inMemoryAdjustmentLocks,
 } from '../api/src/recurring-contracts/adjustment.service.js';
 import {
+  InMemoryBillingParties,
   InMemoryBillingRuns,
   RecurringBillingJob,
 } from '../api/src/recurring-contracts/billing.job.js';
@@ -89,6 +90,7 @@ function setup(options: { index?: FakeIndexRates; lease?: BillingLease; notices?
   const sales = new FakeSales();
   const notices = options.notices ?? new InMemoryContractNotices();
   const runs = new InMemoryBillingRuns();
+  const parties = new InMemoryBillingParties();
   const events: Array<{ event: AuditEvent; inTransaction: boolean }> = [];
   const index = options.index ?? new FakeIndexRates(() => ({ missing: ['2027-11'] }));
   const job = new RecurringBillingJob<InMemoryContractsTransaction>({
@@ -97,13 +99,14 @@ function setup(options: { index?: FakeIndexRates; lease?: BillingLease; notices?
     sales,
     notices,
     runs,
+    parties,
     indexRates: () => index,
     companies: { list: async () => [scope] },
     lease: options.lease ?? alwaysLease,
     audit: async (event, transaction) => { events.push({ event, inTransaction: transaction !== undefined }); },
   });
   const adjustments = new ContractAdjustmentService<InMemoryContractsTransaction>({ store, locks: inMemoryAdjustmentLocks });
-  return { store, sales, notices, runs, events, index, job, adjustments };
+  return { store, sales, notices, runs, parties, events, index, job, adjustments };
 }
 
 let number = 0;
@@ -351,6 +354,31 @@ describe('F2-D4: gerador de cobranças recorrentes', () => {
     expect(result.companies[0]?.errors).toEqual([{ contractId: broken.id, code: 'CONTRACT_READ_FAILED' }]);
     expect(sales.sales.map((sale) => sale.contract.id)).toEqual([healthy.id]);
     expect(runs.rows.at(-1)).toMatchObject({ status: 'parcial', contractsSeen: 2, billingsGenerated: 1, failures: 1 });
+  });
+
+  it('FIX12: pessoa do contrato anonimizada (LGPD) → não gera cobrança nem venda, registra a falha do contrato e avisa uma vez', async () => {
+    const { store, sales, job, notices, runs, parties, events } = setup();
+    const created = await contract(store);
+    const other = await contract(store, { partyId: '00000000-0000-4000-8000-0000000000a2' });
+    parties.anonymized.add(`${scope.tenantId}:${scope.companyId}:${PARTY}`);
+
+    const result = await job.run({ now: at('2027-01-10') });
+    expect(result.companies[0]).toMatchObject({ contracts: 2, generated: 1, failures: 1 });
+    expect(result.companies[0]?.errors).toEqual([{ contractId: created.id, competence: '2027-01', code: 'PARTY_ANONYMIZED' }]);
+    expect(sales.sales.map((sale) => sale.contract.id)).toEqual([other.id]);
+    expect(await store.repository.listBillings(scope, created.id)).toEqual([]);
+    expect(await store.repository.get(scope, created.id)).toMatchObject({ status: 'ativo', billingsGenerated: 0, nextBillingDate: '2027-01-10' });
+    const failure = notices.notices.filter((entry) => entry.kind === 'cobranca_falhou');
+    expect(failure).toHaveLength(1);
+    expect(failure[0]).toMatchObject({ contractId: created.id, code: 'PARTY_ANONYMIZED' });
+    expect(failure[0]?.message).toMatch(/anonimizad/u);
+    expect(events.map((entry) => entry.event.action)).toContain('contract.billing.fail');
+    expect(runs.rows.at(-1)).toMatchObject({ status: 'parcial', failures: 1, errors: [{ contractId: created.id, competence: '2027-01', code: 'PARTY_ANONYMIZED' }] });
+
+    // De novo no dia seguinte: continua sem cobrar e não repete o aviso.
+    await job.run({ now: at('2027-01-11') });
+    expect(sales.sales.map((sale) => sale.contract.id)).toEqual([other.id]);
+    expect(notices.notices.filter((entry) => entry.kind === 'cobranca_falhou')).toHaveLength(1);
   });
 
   it('lease de outra instância: a empresa é pulada', async () => {

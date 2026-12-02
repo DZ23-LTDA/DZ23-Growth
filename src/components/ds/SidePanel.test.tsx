@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SidePanel } from "@/components/ds/SidePanel";
 import { expectNoAxeViolations } from "@/test/axe";
@@ -30,6 +30,40 @@ function Harness() {
 }
 
 describe("SidePanel", () => {
+  it("F2-J1: Esc vindo de um aviso aberto por cima (alertdialog) não fecha o painel", async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <SidePanel open onOpenChange={onOpenChange} title="Novo cliente">
+        <div role="alertdialog" aria-label="Descartar edições?">
+          <button type="button">Continuar editando</button>
+        </div>
+      </SidePanel>,
+    );
+    const botao = await screen.findByRole("button", { name: "Continuar editando" });
+    fireEvent.keyDown(botao, { key: "Escape" });
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("F2-J1: initialFocusId leva o foco ao campo pedido ao abrir (formulário começa pelo campo principal)", async () => {
+    const user = userEvent.setup();
+    function ComCampo() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Novo</button>
+          <SidePanel open={open} onOpenChange={setOpen} title="Novo cliente" initialFocusId="campo-nome">
+            <input type="checkbox" aria-label="Cliente" />
+            <label htmlFor="campo-nome">Nome</label>
+            <input id="campo-nome" />
+          </SidePanel>
+        </>
+      );
+    }
+    render(<ComCampo />);
+    await user.click(screen.getByRole("button", { name: "Novo" }));
+    await waitFor(() => expect(screen.getByLabelText("Nome")).toHaveFocus());
+  });
+
   it("abre como diálogo com título, conteúdo, rodapé e botão Fechar", async () => {
     const user = userEvent.setup();
     render(<Harness />);

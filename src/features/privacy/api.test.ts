@@ -84,6 +84,15 @@ describe("privacy/api — contrato da H3 (F2-H4)", () => {
     expect(privacyErrorMessage(apiError(409, "PARTY_HAS_OPEN_RECEIVABLES", "x", { openReceivables: 2 }), "falhou"))
       .toBe("Há valores em aberto. Quite ou cancele antes.");
     expect(privacyErrorMessage(apiError(409, "PARTY_ALREADY_ANONYMIZED", "x"), "falhou")).toBe("Este cadastro já foi anonimizado.");
+    // F2-FIX12: contrato recorrente ativo ou suspenso bloqueia, com os números (ou sem, se não vierem).
+    expect(privacyErrorMessage(apiError(409, "PARTY_HAS_ACTIVE_CONTRACTS", "x", { contracts: [12, 15] }), "falhou"))
+      .toBe("Há contratos recorrentes ativos deste cliente (nº 12 e 15). Encerre os contratos antes de anonimizar.");
+    expect(privacyErrorMessage(apiError(409, "PARTY_HAS_ACTIVE_CONTRACTS", "x", { contracts: [7] }), "falhou"))
+      .toBe("Há contratos recorrentes ativos deste cliente (nº 7). Encerre os contratos antes de anonimizar.");
+    expect(privacyErrorMessage(apiError(409, "PARTY_HAS_ACTIVE_CONTRACTS", "x", { contracts: [3, 4, 9] }), "falhou"))
+      .toBe("Há contratos recorrentes ativos deste cliente (nº 3, 4 e 9). Encerre os contratos antes de anonimizar.");
+    expect(privacyErrorMessage(apiError(409, "PARTY_HAS_ACTIVE_CONTRACTS", "x", { contracts: "lixo" }), "falhou"))
+      .toBe("Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.");
     expect(privacyErrorMessage(apiError(403, "ACCESS_ACTION_DENIED", "x"), "falhou")).toMatch(/Seu perfil não permite/u);
     expect(privacyErrorMessage(apiError(422, "PRIVACY_REQUEST_TYPE_MISMATCH", "Só um pedido de anonimização autoriza."), "falhou"))
       .toBe("Só um pedido de anonimização autoriza.");

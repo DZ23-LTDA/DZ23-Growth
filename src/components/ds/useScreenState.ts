@@ -29,7 +29,8 @@ function readOnline(): boolean {
   return typeof navigator === "undefined" ? true : navigator.onLine !== false;
 }
 
-function isForbidden(error: unknown): boolean {
+/** 403 do servidor (ou código "forbidden"): falta de acesso, não falha. */
+export function isForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.httpStatus === 403 || error.code === "forbidden");
 }
 

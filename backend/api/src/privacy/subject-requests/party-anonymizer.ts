@@ -1,11 +1,16 @@
 import {
+  ANONYMIZATION_ERASED_ITEMS as SHARED_ANONYMIZATION_ERASED_ITEMS,
+  CRM_LOST_REASON_REMOVED,
+  CRM_STANDARD_LOST_REASONS,
+} from '../../../../shared/src/privacy-anonymization.js';
+import {
   ANONYMIZATION_LEGAL_BASIS,
   FISCAL_RETENTION_YEARS,
   privacyErrors,
 } from './subject-requests.types.js';
 
 import type { PartyDocument } from '../../parties/index.js';
-import type { ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subject-requests.types.js';
+import type { ContractSnapshot, ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subject-requests.types.js';
 
 /**
  * F2-H3: plano da anonimização do titular — função pura (não lê banco nem requisição).
@@ -22,6 +27,20 @@ import type { ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subj
  *
  * Com título em aberto (nem pago nem cancelado — situação vazia ou desconhecida conta como aberta,
  * falha fechada) a anonimização é recusada (409): a cobrança ainda precisa do titular.
+ *
+ * F2-FIX11 — contratos recorrentes (sales_contracts.terms guarda o nome e as seções copiadas pela E3):
+ *   - COM cobrança gerada (qualquer status, inclusive removido): entra na guarda como os documentos
+ *     acima (nome e documento em privacy_retention_records, fonte `sales_contract`, até 31/12 do 5º
+ *     ano da última cobrança); o texto do contrato fica, com o nome e o documento trocados pelo
+ *     genérico (`redactPartyTraces`).
+ *   - SEM cobrança (rascunho, ou removido antes de cobrar): não há obrigação a provar — termos ficam
+ *     só com o que não identifica a pessoa (`erasedContractTerms`) e as observações saem.
+ * Funil: motivo de perda livre vira "Motivo removido (LGPD)"; o motivo padrão da tela fica (também no
+ * histórico de etapas, F2-FIX12, pela função dz23_private.privacy_redact_stage_history).
+ *
+ * F2-FIX12: contrato recorrente ATIVO ou SUSPENSO (não removido) recusa a anonimização (409
+ * PARTY_HAS_ACTIVE_CONTRACTS, com os números), como o título em aberto: o gerador de cobranças (D4)
+ * nunca cobra pessoa anonimizada. Encerrado, rascunho e removido não bloqueiam.
  */
 
 export interface AnonymizationInput {
@@ -29,6 +48,8 @@ export interface AnonymizationInput {
   protocol: string;
   sales: SaleSnapshot[];
   receivables: ReceivableSnapshot[];
+  /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos). */
+  contracts: ContractSnapshot[];
   now: Date;
 }
 
@@ -37,6 +58,8 @@ export interface AnonymizationPlan {
   retention: RetentionPlanItem[];
   /** A maior data de guarda (AAAA-MM-DD) ou `null` quando nada precisa ser guardado. */
   partyRetentionUntil: string | null;
+  /** F2-FIX11: contratos com guarda (texto com o nome trocado) e sem guarda (texto limpo). */
+  contracts: { retainedIds: string[]; erasedIds: string[] };
   /** O que sai (para a resposta do pedido e a tela). */
   erased: string[];
   /** O que fica, e por quê (vazio quando nada fica). */
@@ -44,22 +67,8 @@ export interface AnonymizationPlan {
   legalBasis: string;
 }
 
-export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
-  'endereços',
-  'contatos',
-  'e-mail',
-  'telefones',
-  'data de nascimento',
-  'observações',
-  'tags',
-  'nome fantasia',
-  'documento no cadastro',
-  'inscrições estadual e municipal',
-  'limite e situação de crédito',
-  'consultas de crédito',
-  'linhas brutas de planilha importada',
-  'contato das oportunidades',
-]);
+/** O que a anonimização apaga — a MESMA lista da tela (backend/shared/src/privacy-anonymization.ts). */
+export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = SHARED_ANONYMIZATION_ERASED_ITEMS;
 
 /** Pendência anotada na resposta do pedido: a F7 cuida destes lugares. */
 export const ANONYMIZATION_PENDING_NOTE = 'Pendência (F7): Caixa de entrada e memória da Sofia ainda não são limpas por este pedido.';
@@ -97,6 +106,8 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   if (party.anonymizedAt) throw privacyErrors.alreadyAnonymized();
   const open = input.receivables.filter((receivable) => isOpenReceivableStatus(receivable.status));
   if (open.length > 0) throw privacyErrors.openReceivables(open.length);
+  const active = input.contracts.filter(isBillingContract);
+  if (active.length > 0) throw privacyErrors.activeContracts(active.map((contract) => contract.number).sort((a, b) => a - b));
 
   const document = party.document ? { kind: party.document.kind, value: party.document.value } : null;
   const retain = (source: RetentionPlanItem['source'], sourceId: string, date: string): RetentionPlanItem => ({
@@ -107,15 +118,19 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     retentionUntil: fiscalRetentionUntil(date),
   });
 
+  const billed = input.contracts.filter(hasBilling);
   const retention: RetentionPlanItem[] = [
     ...input.sales.filter((sale) => RETAINED_SALE_KINDS.has(sale.kind)).map((sale) => retain('sales_document', sale.id, sale.issueDate)),
     ...input.receivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now))),
+    ...billed.map((contract) => retain('sales_contract', contract.id, contractReferenceDate(contract, now))),
   ];
   const partyRetentionUntil = retention.reduce<string | null>((latest, item) => (latest === null || item.retentionUntil > latest ? item.retentionUntil : latest), null);
-  const sales = retention.filter((item) => item.source === 'sales_document').length;
-  const receivables = retention.length - sales;
+  const count = (source: RetentionPlanItem['source']) => retention.filter((item) => item.source === source).length;
+  const sales = count('sales_document');
+  const receivables = count('receivable');
+  const contracts = count('sales_contract');
   const retained = retention.length === 0 ? [] : [
-    `nome e documento ligados a ${sales} venda(s)/pedido(s) e ${receivables} conta(s) a receber, até ${partyRetentionUntil} (guarda fiscal e contábil de 5 anos)`,
+    `nome e documento ligados a ${sales} venda(s)/pedido(s), ${receivables} conta(s) a receber e ${contracts} contrato(s) com cobrança, até ${partyRetentionUntil} (guarda fiscal e contábil de 5 anos)`,
   ];
 
   return {
@@ -124,8 +139,110 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     partyRetentionUntil,
     erased: [...ANONYMIZATION_ERASED_ITEMS],
     retained,
+    contracts: {
+      retainedIds: billed.map((contract) => contract.id),
+      erasedIds: input.contracts.filter((contract) => !hasBilling(contract)).map((contract) => contract.id),
+    },
     legalBasis: ANONYMIZATION_LEGAL_BASIS,
   };
+}
+
+/** F2-FIX12: contrato que o gerador ainda cobra (ativo) ou pode voltar a cobrar (suspenso). */
+const BILLING_CONTRACT_STATUSES: ReadonlySet<string> = new Set(['ativo', 'suspenso']);
+
+function isBillingContract(contract: ContractSnapshot): boolean {
+  return !contract.deleted && BILLING_CONTRACT_STATUSES.has(contract.status);
+}
+
+/** Contrato com cobrança gerada (pelo contador ou pela lista): há obrigação a provar. */
+function hasBilling(contract: ContractSnapshot): boolean {
+  return contract.billings > 0;
+}
+
+/** Guarda do contrato conta da última cobrança; sem data, do dia (guarda a mais, nunca a menos). */
+function contractReferenceDate(contract: ContractSnapshot, now: Date): string {
+  return contract.lastBillingDate && /^\d{4}-\d{2}-\d{2}/u.test(contract.lastBillingDate) ? contract.lastBillingDate : now.toISOString();
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F2-FIX11: texto livre de contratos e do funil
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Título que entra no lugar do título do contrato sem guarda (o mesmo da cópia antiga, FIX10). */
+export const ANONYMIZED_CONTRACT_TITLE = 'Contrato de titular anonimizado';
+/** O que entra no lugar do documento no texto do contrato com guarda. */
+export const REDACTED_DOCUMENT_TEXT = 'documento guardado no registro de guarda';
+
+/** Chaves dos termos (formato da cópia da E3) que não identificam a pessoa — o resto sai. */
+const NEUTRAL_TERM_KEYS = ['origem', 'valor', 'statusAntigo', 'assinadoEm', 'dealId', 'invoiceId'] as const;
+
+/**
+ * Termos do contrato SEM guarda: fica só o que não identifica a pessoa; o título vira genérico.
+ * Nome do cliente, seções, versões, eventos, envelope e qualquer outra chave saem. Nada sobrou: `null`.
+ */
+export function erasedContractTerms(terms: unknown): Record<string, unknown> | null {
+  if (terms === null || typeof terms !== 'object' || Array.isArray(terms)) return null;
+  const source = terms as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  for (const key of NEUTRAL_TERM_KEYS) {
+    if (source[key] !== undefined && source[key] !== null) kept[key] = source[key];
+  }
+  if (typeof source.titulo === 'string' && source.titulo.trim()) kept.titulo = ANONYMIZED_CONTRACT_TITLE;
+  return Object.keys(kept).length > 0 ? kept : null;
+}
+
+/** Conectores do nome que sozinhos não identificam ninguém (não são trocados). */
+const NAME_CONNECTORS: ReadonlySet<string> = new Set(['da', 'de', 'di', 'do', 'du', 'das', 'dos', 'e', 'y', 'van', 'von', 'del', 'la', 'le']);
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+/**
+ * Texto do contrato COM guarda: troca, em qualquer profundidade do JSON (ou num texto solto), o nome
+ * inteiro, cada parte do nome (palavra inteira, sem os conectores) e o documento (com ou sem máscara)
+ * da pessoa. Chaves, números e o resto do texto ficam. O nome e o documento ficam só na guarda.
+ * Uma passada só (uma expressão com alternativas, a mais longa primeiro): o texto que entra não é
+ * relido — parte do nome igual a uma palavra do genérico ("Titular") não o troca de novo.
+ */
+export function redactPartyTraces(value: unknown, traces: { name: string; document: PartyDocument | null }, replacement: string): unknown {
+  const words = traces.name.trim().split(/\s+/u).filter(Boolean);
+  const alternatives: Array<{ pattern: string; by: string }> = [];
+  if (words.length > 0) alternatives.push({ pattern: words.map(escapeRegExp).join('\\s+'), by: replacement });
+  const characters = traces.document?.value.replace(/[^0-9A-Za-z]/gu, '') ?? '';
+  if (characters.length >= 8) alternatives.push({ pattern: characters.split('').map(escapeRegExp).join('[.\\-/\\s]?'), by: REDACTED_DOCUMENT_TEXT });
+  for (const word of words) {
+    if (word.length >= 3 && !NAME_CONNECTORS.has(word.toLocaleLowerCase('pt-BR'))) alternatives.push({ pattern: escapeRegExp(word), by: replacement });
+  }
+  if (alternatives.length === 0) return value;
+  // Palavra inteira (letra ou número colado não conta), sem diferença de maiúsculas.
+  const expression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternatives.map(({ pattern }) => `(${pattern})`).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+  const redactText = (text: string) => text.replace(expression, (...match: unknown[]) => {
+    const index = match.slice(1, alternatives.length + 1).findIndex((group) => group !== undefined);
+    return alternatives[index]?.by ?? replacement;
+  });
+  const walk = (current: unknown): unknown => {
+    if (typeof current === 'string') return redactText(current);
+    if (Array.isArray(current)) return current.map(walk);
+    if (current !== null && typeof current === 'object') {
+      return Object.fromEntries(Object.entries(current as Record<string, unknown>).map(([key, item]) => [key, walk(item)]));
+    }
+    return current;
+  };
+  return walk(value);
+}
+
+/**
+ * Motivos de perda que ficam (os da tela, o da cópia antiga da E3 e o próprio texto de removido). A
+ * mesma lista vai para a função do histórico de etapas (F2-FIX12), que compara sem caixa e sem espaço.
+ */
+export const KEPT_LOST_REASONS_LIST: readonly string[] = Object.freeze([...CRM_STANDARD_LOST_REASONS, 'Motivo não informado no funil antigo', CRM_LOST_REASON_REMOVED]);
+const KEPT_LOST_REASONS: ReadonlySet<string> = new Set(KEPT_LOST_REASONS_LIST.map((reason) => reason.toLocaleLowerCase('pt-BR')));
+
+/** Motivo de perda na anonimização: o padrão fica como está; texto livre (pode citar a pessoa) sai. */
+export function anonymizedLostReason(reason: string | null): string | null {
+  if (reason === null) return null;
+  return KEPT_LOST_REASONS.has(reason.trim().toLocaleLowerCase('pt-BR')) ? reason : CRM_LOST_REASON_REMOVED;
 }
 
 /** Texto gravado na resposta do pedido (sem dado pessoal: só o que saiu, o que ficou e a pendência). */

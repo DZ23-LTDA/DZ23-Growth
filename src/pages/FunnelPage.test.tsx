@@ -106,10 +106,11 @@ describe("FunnelPage (F2-G10)", () => {
     await waitFor(() => expect(within(cartao).getByText("Mercado Bom Preço")).toBeInTheDocument());
     await waitFor(() => expect(within(cartao).getByText("Ana Souza")).toBeInTheDocument());
     expect(mocks.opportunities).toHaveBeenCalledWith({ pipelineId: "p1" });
-    await expectNoAxeViolations(container);
-    // Espera TODAS as leituras (nomes de clientes e vendedores dos outros cartões) antes de desmontar: sem aviso de act.
+    // Espera TODAS as leituras (nomes de clientes e vendedores dos outros cartões) ANTES do axe: o axe
+    // demora e uma resposta que chegasse durante ele atualizaria a tela fora do act (F2-J1).
     await waitFor(() => expect(lastClient?.isFetching() ?? 0).toBe(0));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await expectNoAxeViolations(container);
   });
 
   it("mover pelo teclado chama /move com a etapa e a posição", async () => {
@@ -259,6 +260,15 @@ describe("FunnelPage (F2-G10)", () => {
     mocks.pipelines.mockRejectedValue(new ApiError({ code: "server", httpStatus: 500, message: "falhou" }));
     renderPage();
     expect(await screen.findByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+  });
+
+  it("F2-J1: 403 do servidor vira o estado de acesso (não um erro genérico com Tentar de novo)", async () => {
+    mocks.pipelines.mockRejectedValue(new ApiError({ code: "forbidden", httpStatus: 403, message: "Sem permissão" }));
+    renderPage();
+    const titulo = await screen.findByRole("heading", { name: "Sem acesso ao funil" });
+    const estado = titulo.closest<HTMLElement>('[role="status"]')!;
+    expect(within(estado).getByText(/Peça acesso a quem administra a empresa/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Tentar de novo" })).not.toBeInTheDocument();
   });
 
   it("sem acesso a vendas não chama a API e explica", async () => {

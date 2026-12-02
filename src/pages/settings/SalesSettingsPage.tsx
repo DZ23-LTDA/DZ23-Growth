@@ -111,13 +111,14 @@ export function SalesSettingsPage() {
         </p>
       ) : null}
       <Tabs value={tab} onValueChange={changeTab}>
-        <div className="overflow-x-auto">
-          <TabsList className="h-auto min-w-max justify-start rounded-none border-b bg-transparent p-0">
+        {/* F2-J1: em tela estreita as abas quebram linha (rolagem lateral reprova o gate de 390 px). */}
+        <div>
+          <TabsList className="h-auto w-full flex-wrap justify-start rounded-none border-b bg-transparent p-0">
             {TABS.map((item) => (
               <TabsTrigger
                 key={item.id}
                 value={item.id}
-                className="rounded-none border-b-2 border-transparent px-4 py-2 data-[state=active]:border-primary data-[state=active]:shadow-none"
+                className="rounded-none border-b-2 border-transparent px-3 py-2 data-[state=active]:border-primary data-[state=active]:shadow-none sm:px-4"
               >
                 {item.label}
               </TabsTrigger>

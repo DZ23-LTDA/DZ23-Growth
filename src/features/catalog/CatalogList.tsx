@@ -341,8 +341,9 @@ export function CatalogList({ emptyActions, headerActions }: CatalogListProps) {
       />
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as CatalogTab)}>
-        <div className="overflow-x-auto">
-          <TabsList className="h-auto min-w-max justify-start rounded-none border-b bg-transparent p-0">
+        {/* F2-J1: em tela estreita as abas quebram linha (rolagem lateral reprova o gate de 390 px). */}
+        <div>
+          <TabsList className="h-auto w-full flex-wrap justify-start rounded-none border-b bg-transparent p-0">
             {([
               ["produto", Package, "Produtos"],
               ["servico", Wrench, "Serviços"],
@@ -352,7 +353,7 @@ export function CatalogList({ emptyActions, headerActions }: CatalogListProps) {
               <TabsTrigger
                 key={value}
                 value={value}
-                className="gap-2 rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-primary data-[state=active]:shadow-none"
+                className="gap-2 rounded-none border-b-2 border-transparent px-3 py-3 data-[state=active]:border-primary data-[state=active]:shadow-none sm:px-4"
               >
                 <Icon className="size-4" aria-hidden="true" />
                 {text}

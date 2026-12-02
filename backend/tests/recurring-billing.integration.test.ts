@@ -32,7 +32,9 @@ import type { ReceivablesPort } from '../api/src/sales/sales.ports.js';
  *     fantasma, venda nem título; o aviso vai para a caixa de tarefas uma vez;
  *   - reajuste fixo: proposto 15 dias antes (com aviso na caixa de tarefas) e aplicado na competência;
  *   - recurring_billing_runs: empresa B não lê a execução da A; app só lê e insere; FK recusa venda
- *     inexistente; a função das empresas com cobrança é só do agendador e devolve só ids.
+ *     inexistente; a função das empresas com cobrança é só do agendador e devolve só ids;
+ *   - F2-FIX12: pessoa do contrato anonimizada (LGPD) → nada é gerado (cobrança, venda, título) e a
+ *     falha do contrato (PARTY_ANONYMIZED) fica no registro da execução e na caixa de tarefas.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -46,6 +48,7 @@ const companyA = `empresa-a-${randomUUID()}`;
 const companyB = `empresa-b-${randomUUID()}`;
 const scopeA = { tenantId, companyId: companyA };
 const PARTY = randomUUID();
+const ANONYMIZED_PARTY = randomUUID();
 const ITEM = randomUUID();
 const OWNER = 'user-d4-dona';
 
@@ -138,7 +141,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
   }
 
   /** Contrato ativo gravado pelo migrador (sem RLS): mensal no dia 10, R$ 1.000,00. */
-  async function contract(options: { start?: string; next?: string; generated?: number; endCount?: number; adjustment?: { percentBp: number; month: number } } = {}): Promise<string> {
+  async function contract(options: { start?: string; next?: string; generated?: number; endCount?: number; adjustment?: { percentBp: number; month: number }; partyId?: string } = {}): Promise<string> {
     // Cada teste olha só o próprio contrato: os dos testes anteriores saem da fila (ativo → encerrado).
     await admin.query(`UPDATE public.sales_contracts SET status = 'encerrado', next_billing_date = NULL WHERE tenant_id = $1 AND status = 'ativo'`, [tenantId]);
     contractNumber += 1;
@@ -147,7 +150,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
       `INSERT INTO public.sales_contracts (id, tenant_id, company_id, number, party_id, status, billing_frequency, billing_day, start_date, end_mode, end_count,
          payment_method, generate_days_before, adjustment_mode, adjustment_percent_bp, adjustment_month, billings_generated, next_billing_date, activated_at, owner_id, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, 'ativo', 'mensal', 10, $6, $7, $8, 'pix', 0, $9, $10, $11, $12, $13, now(), $14, $14, $14)`,
-      [id, tenantId, companyA, contractNumber, PARTY, options.start ?? '2027-01-10', options.endCount ? 'n_vezes' : 'sem_fim', options.endCount ?? null,
+      [id, tenantId, companyA, contractNumber, options.partyId ?? PARTY, options.start ?? '2027-01-10', options.endCount ? 'n_vezes' : 'sem_fim', options.endCount ?? null,
         options.adjustment ? 'percentual_fixo' : null, options.adjustment?.percentBp ?? null, options.adjustment?.month ?? null,
         options.generated ?? 0, options.next ?? options.start ?? '2027-01-10', OWNER],
     );
@@ -287,6 +290,34 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
     await job(db).run({ now: at('2027-01-10') });
     expect(await billingsOf(id)).toBe(1);
     expect(await salesOf(id)).toBe(1);
+  }, 60_000);
+
+  it('F2-FIX12: pessoa do contrato anonimizada → não gera cobrança, venda nem título; a falha do contrato fica registrada e avisada uma vez', async () => {
+    // Estado que a anonimização recusa (contrato ativo bloqueia): gravado direto, para provar a defesa do gerador.
+    // A pessoa continua "cliente ativo" aqui de propósito: só a defesa nova impede a cobrança.
+    await admin.query(
+      `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by, anonymized_at)
+       VALUES ($1, $2, $3, 'pf', ARRAY['customer'], 'Titular anonimizado LGPD-2027-000001', 'dono', 'dono', 'dono', now())
+       ON CONFLICT DO NOTHING`, [ANONYMIZED_PARTY, tenantId, companyA],
+    );
+    const id = await contract({ start: '2027-01-10', partyId: ANONYMIZED_PARTY });
+    const db = database();
+    const result = await job(db).run({ now: at('2027-01-10') });
+    expect(result.companies[0]!.errors.filter((error) => error.contractId === id)).toEqual([{ contractId: id, competence: '2027-01', code: 'PARTY_ANONYMIZED' }]);
+    expect(await billingsOf(id)).toBe(0);
+    expect(await salesOf(id)).toBe(0);
+    expect(await receivablesOf(id)).toBe(0);
+    const { rows: [state] } = await admin.query<{ status: string; billings_generated: number; next: string }>(
+      `SELECT status, billings_generated, next_billing_date::text AS next FROM public.sales_contracts WHERE id = $1`, [id],
+    );
+    expect(state).toMatchObject({ status: 'ativo', billings_generated: 0, next: '2027-01-10' });
+    await job(db).run({ now: at('2027-01-11') });
+    expect(await billingsOf(id)).toBe(0);
+    expect(await count(`SELECT count(*) AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'tasks' AND data ->> 'contractId' = $2 AND data ->> 'kind' = 'cobranca_falhou'`, [tenantId, id])).toBe(1);
+    const { rows: [run] } = await admin.query<{ errors: unknown }>(
+      `SELECT errors FROM public.recurring_billing_runs WHERE tenant_id = $1 AND company_id = $2 ORDER BY started_at DESC, created_at DESC LIMIT 1`, [tenantId, companyA],
+    );
+    expect(run?.errors).toEqual(expect.arrayContaining([{ contractId: id, competence: '2027-01', code: 'PARTY_ANONYMIZED' }]));
   }, 60_000);
 
   it('reajuste fixo: proposto 15 dias antes (aviso na caixa de tarefas) e aplicado na competência', async () => {

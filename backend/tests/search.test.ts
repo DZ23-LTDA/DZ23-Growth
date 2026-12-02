@@ -105,7 +105,9 @@ function service(rows: SearchCandidate[] = ROWS, access: SearchAccessPort = port
   'u-leitura': accessFor('somente_leitura'),
 })) {
   const repository = new MemorySearchRepository(rows);
-  return { repository, search: new SearchService({ repository, access }) };
+  // F2-J1: este arquivo prova o acesso da F1-G1 com os tipos da F1; fornecedor e oportunidade (F2)
+  // têm o seu próprio arquivo (search-f2-sources.test.ts), com a fase explícita.
+  return { repository, search: new SearchService({ repository, access, phase: 'F1' }) };
 }
 
 function input(actorId: string, query = 'jo', extra: { types?: SearchType[]; businessUnitIds?: string[] } = {}) {
@@ -204,7 +206,7 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const { search } = service();
     const response = await search.search(input('u-dono'));
     // F2-I1: "todos" = os tipos que já valem na fase atual (fornecedor e oportunidade só na F2).
-    expect(new Set(response.results.map((result) => result.type))).toEqual(new Set(availableSearchTypes()));
+    expect(new Set(response.results.map((result) => result.type))).toEqual(new Set(availableSearchTypes('F1')));
     expect(response.results.find((result) => result.id === 'c1')).toEqual({
       type: 'customer', id: 'c1', title: 'João da Silva', subtitle: 'joao@exemplo.com', href: '/dashboard/contatos?registro=c1',
     });
@@ -273,7 +275,7 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const contador = new Set((await search.search(input('u-contador'))).results.map((result) => result.type));
     expect(contador).toEqual(new Set(['customer', 'finance', 'purchase', 'fiscal_document']));
     const leitura = new Set((await search.search(input('u-leitura'))).results.map((result) => result.type));
-    expect(leitura).toEqual(new Set(availableSearchTypes()));
+    expect(leitura).toEqual(new Set(availableSearchTypes('F1')));
   });
 
   it('o serviço confere cada registro mesmo que o banco devolva algo fora do filtro (defesa em profundidade)', async () => {

@@ -167,8 +167,17 @@ export interface SalesListResult {
 
 const docPath = (id: string, action = "") => `/api/sales/documents/${encodeURIComponent(id)}${action}`;
 
+/**
+ * F2-J1: lista de `{ items }` lida com defesa — resposta sem `items` (envelope vazio, array cru de um
+ * proxy ou simulação) vira lista vazia em vez de quebrar a tela (mesmo padrão de comissões e funil).
+ */
+function itemsOf<T>(data: unknown): T[] {
+  const items = (data as { items?: unknown } | null | undefined)?.items;
+  return Array.isArray(items) ? (items as T[]) : [];
+}
+
 export async function listSalesDocuments(params: SalesListParams): Promise<SalesListResult> {
-  return unwrap<SalesListResult>(await api.get("/api/sales/documents", {
+  const data = unwrap<Partial<SalesListResult> | null>(await api.get("/api/sales/documents", {
     query: {
       kind: params.kind,
       status: params.status && params.status.length > 0 ? params.status.join(",") : undefined,
@@ -181,6 +190,13 @@ export async function listSalesDocuments(params: SalesListParams): Promise<Sales
       pageSize: params.pageSize,
     },
   }));
+  const items = itemsOf<SalesDocument>(data);
+  return {
+    items,
+    total: typeof data?.total === "number" ? data.total : items.length,
+    page: typeof data?.page === "number" ? data.page : params.page,
+    pageSize: typeof data?.pageSize === "number" ? data.pageSize : params.pageSize,
+  };
 }
 
 export async function getSalesDocument(id: string): Promise<SalesDocumentDetail> {
@@ -295,9 +311,9 @@ export interface ContractAdjustmentRecord {
 const contractPath = (id: string, action = "") => `/api/sales/contracts/${encodeURIComponent(id)}${action}`;
 
 export async function listContracts(params: { status?: ContractStatus; partyId?: string; q?: string } = {}): Promise<ContractSummary[]> {
-  return unwrap<{ items: ContractSummary[] }>(await api.get("/api/sales/contracts", {
+  return itemsOf<ContractSummary>(unwrap<unknown>(await api.get("/api/sales/contracts", {
     query: { status: params.status, partyId: blank(params.partyId), q: blank(params.q) },
-  })).items;
+  })));
 }
 
 export async function getContract(id: string): Promise<ContractDetail> {
@@ -349,11 +365,11 @@ export async function getUnitPrice(params: { itemId: string; variantId?: string;
 }
 
 export async function listPriceLists(): Promise<NamedOption[]> {
-  return unwrap<{ items: NamedOption[] }>(await api.get("/api/price-lists", { query: { active: "true" } })).items;
+  return itemsOf<NamedOption>(unwrap<unknown>(await api.get("/api/price-lists", { query: { active: "true" } })));
 }
 
 export async function listSalespeople(): Promise<NamedOption[]> {
-  return unwrap<{ items: NamedOption[] }>(await api.get("/api/salespeople", { query: { active: "true" } })).items;
+  return itemsOf<NamedOption>(unwrap<unknown>(await api.get("/api/salespeople", { query: { active: "true" } })));
 }
 
 /** Configurações de venda. Sem permissão para ler (403), valem os padrões: o servidor confere de novo. */
@@ -385,10 +401,9 @@ export function listCostCenters(): Promise<NamedOption[]> {
 /* ---------------------------------- pessoas e catálogo ---------------------------------- */
 
 export async function searchCustomers(q: string): Promise<CustomerOption[]> {
-  const result = unwrap<{ items: CustomerOption[] }>(await api.get("/api/parties", {
+  return itemsOf<CustomerOption>(unwrap<unknown>(await api.get("/api/parties", {
     query: { role: "customer", q: q.trim(), active: "true", pageSize: 20 },
-  }));
-  return result.items;
+  })));
 }
 
 /** Cadastro rápido de cliente ("criar novo" no seletor): só o nome; o resto, na ficha. */

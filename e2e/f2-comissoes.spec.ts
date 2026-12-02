@@ -4,7 +4,6 @@ import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 
-import { isAvailable } from "../src/app/modules/types";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
 import { openRoute } from "./helpers/owner-session";
 import { preparePersonaSession } from "./helpers/seller-session";
@@ -134,16 +133,8 @@ async function mockCommissions(page: Page, state: State, ownerFilter?: string) {
   });
 }
 
-/**
- * A rota nasce com `availableFrom: "F2"` e só existe quando a J1 vira a fase para F2. Antes disso o
- * spec pula com o motivo; `E2E_ROTAS_F2=1` roda contra um build que já tem a rota (verificação da
- * própria G6, com o registro sobreposto fora do repositório).
- */
-const rotaDisponivel = isAvailable("F2") || process.env.E2E_ROTAS_F2 === "1";
-
 test.describe("F2-G6 Comissões (API simulada)", () => {
   test.skip(({ browserName }) => browserName !== "chromium", "Fluxo de tela; um navegador basta (o contrato é o mesmo).");
-  test.skip(!rotaDisponivel, "Comissões entra nas rotas na J1 (CURRENT_PHASE F2); use E2E_ROTAS_F2=1 com um build que tenha a rota.");
 
   test("dono: resumo por vendedor, regra na linha, pagar com idempotência, 422 e desfazer com 409", async ({ page, context }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium", "Roda no projeto desktop; 390 px tem teste próprio abaixo.");

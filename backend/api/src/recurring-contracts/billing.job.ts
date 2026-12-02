@@ -48,6 +48,11 @@ import type { ContractAdjustmentRecord, ContractDiscount, ContractItemInput, Con
  * e reconferida (mesma situação, mesma próxima data, mesmo `updatedAt`); quem chega depois vê o
  * contrato já andado e só segue para a próxima competência — nunca duas cobranças da mesma.
  *
+ * F2-FIX12 (LGPD): pessoa do contrato anonimizada → a competência NÃO é gerada (nem cobrança, venda ou
+ * título); é falha do contrato (`PARTY_ANONYMIZED`), com aviso único e registro. A anonimização já recusa
+ * pessoa com contrato ativo ou suspenso; isto é a defesa a mais. A conferência trava a pessoa (FOR SHARE)
+ * na transação da competência: corre em fila com a anonimização (que trava a pessoa FOR UPDATE).
+ *
  * Reajuste: 15 dias antes da GERAÇÃO da cobrança do aniversário cria `proposto` (percentual fixo ou
  * acumulado do índice) e um aviso na caixa de tarefas; na geração aplica o `proposto` (vira
  * `aplicado`, as linhas do contrato ficam repreçadas). Sem índice (ou sem aviso a tempo) → `adiado`,
@@ -117,6 +122,11 @@ export interface BillingRunSummary {
   errors: BillingError[];
 }
 
+/** F2-FIX12: a pessoa do contrato está anonimizada (LGPD)? Na transação da competência. */
+export interface BillingPartyGuard<Tx> {
+  isAnonymized(tx: Tx, scope: ContractsScope, partyId: string): Promise<boolean>;
+}
+
 export interface BillingRunsStore<Tx> {
   record(tx: Tx, scope: ContractsScope, run: BillingRunSummary): Promise<void>;
 }
@@ -146,6 +156,8 @@ export type RecurringBillingJobOptions<Tx> = {
   sales: ContractBillingSalePort<Tx>;
   notices: ContractNoticePort<Tx>;
   runs: BillingRunsStore<Tx>;
+  /** F2-FIX12: pessoa anonimizada não é cobrada. */
+  parties: BillingPartyGuard<Tx>;
   indexRates: (scope: ContractsScope) => BillingIndexRates;
   companies: DueCompaniesSource;
   lease: BillingLease;
@@ -173,6 +185,16 @@ class BillingAmountMismatchError extends Error {
   }
 }
 
+/** F2-FIX12: a pessoa do contrato foi anonimizada (LGPD): nada é gerado. */
+class BillingPartyAnonymizedError extends Error {
+  readonly code = 'PARTY_ANONYMIZED';
+
+  constructor() {
+    super('PARTY_ANONYMIZED');
+    this.name = 'BillingPartyAnonymizedError';
+  }
+}
+
 type Tally = Omit<CompanyBillingResult, keyof ContractsScope | 'acquired'>;
 
 const FAILURE_REASONS: Record<string, string> = {
@@ -183,6 +205,7 @@ const FAILURE_REASONS: Record<string, string> = {
   SALES_PARTY_NOT_CUSTOMER: 'a pessoa do contrato não é mais um cliente ativo',
   SALES_SALESPERSON_NOT_FOUND: 'o vendedor do contrato está inativo',
   SALES_FINANCE_REF_UNKNOWN: 'a categoria, o centro de custo ou a conta do contrato não existe mais',
+  PARTY_ANONYMIZED: 'o cliente do contrato foi anonimizado (LGPD) e não pode mais ser cobrado — encerre o contrato',
 };
 
 /** Evento do gerador: quem age é o sistema (nunca a pessoa dona do contrato). */
@@ -383,6 +406,8 @@ export class RecurringBillingJob<Tx = unknown> {
 
     try {
       return await store.transaction(scope, async (tx) => {
+        // F2-FIX12: antes de qualquer gravação — pessoa anonimizada não é cobrada (a transação não grava nada).
+        if (await this.options.parties.isAnonymized(tx, scope, contract.partyId)) throw new BillingPartyAnonymizedError();
         let items: ContractItemInput[] = contract.items;
         let discount: ContractDiscount = contract.discount;
         let amountCents = contractAmountCents(contract);
@@ -578,9 +603,35 @@ export class InMemoryBillingRuns implements BillingRunsStore<unknown> {
   }
 }
 
+/** F2-FIX12: pessoas anonimizadas em memória (chave `tenant:empresa:pessoa`). */
+export class InMemoryBillingParties implements BillingPartyGuard<unknown> {
+  readonly anonymized = new Set<string>();
+
+  async isAnonymized(_tx: unknown, scope: ContractsScope, partyId: string): Promise<boolean> {
+    return this.anonymized.has(`${scope.tenantId}:${scope.companyId}:${partyId}`);
+  }
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Postgres
  * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * F2-FIX12: a pessoa do contrato, na transação da competência (RLS da empresa + filtro explícito). FOR
+ * SHARE: espera a anonimização em curso (FOR UPDATE na mesma linha) e não deixa ela começar no meio.
+ * Pessoa que sumiu conta como anonimizada (falha fechada: não cobra quem não existe).
+ */
+export const postgresBillingParties: BillingPartyGuard<DatabaseTransaction> = {
+  async isAnonymized(tx, scope, partyId) {
+    const result = await tx.execute(sql`
+      SELECT anonymized_at IS NOT NULL AS anonymized FROM public.parties
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${partyId}::uuid
+       FOR SHARE
+    `);
+    const row = result.rows[0] as { anonymized: boolean } | undefined;
+    return row === undefined || row.anonymized === true;
+  },
+};
 
 export const postgresBillingRuns: BillingRunsStore<DatabaseTransaction> = {
   async record(tx, scope, run) {
@@ -674,6 +725,7 @@ export function postgresRecurringBillingJob(options: PostgresRecurringBillingJob
     sales: salesServiceBillingPort(options.sales, options.audit),
     notices: new WorkspaceTaskNotices(),
     runs: postgresBillingRuns,
+    parties: postgresBillingParties,
     indexRates: options.indexRates,
     companies: options.companies ?? postgresDueCompanies(database.getSchedulerClient()),
     lease: options.lease ?? new SchedulerLeaseCoordinator(new PostgresSchedulerLeaseStore(database), options.leaseMs ?? 10 * 60_000),

@@ -147,6 +147,17 @@ describe("CatalogList (F2-G2)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("F2-J1: as abas quebram linha em tela estreita, sem caixa de rolagem lateral (gate de 390 px)", async () => {
+    setViewport(390);
+    renderWithClient(<CatalogList />);
+    const abas = await screen.findByRole("tablist");
+    expect(abas.className).toMatch(/\bflex-wrap\b/u);
+    expect(abas.className).not.toMatch(/\bmin-w-max\b/u);
+    for (let node = abas.parentElement; node; node = node.parentElement) {
+      expect(node.className, "nenhum ancestral com rolagem lateral").not.toMatch(/\boverflow-x-(auto|scroll)\b/u);
+    }
+  });
+
   it("?registro=<id> abre o item para editar e ?novo=1&tipo=servico abre um serviço novo", async () => {
     mocks.get.mockResolvedValue({ item: item({ id: "p9", name: "Feijão" }), warnings: [] });
     renderWithClient(<CatalogList />, "/dashboard/produtos?registro=p9");

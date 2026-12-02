@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Field } from "@/components/ds/Field";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
+import { isForbidden } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/features/catalog/fields";
@@ -48,9 +49,11 @@ type FormTarget = { opportunity: CrmOpportunity | null; stageId?: string };
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
+    // F2-J1: sem mudança, sem timer (o timer à toa atualizava a tela 300 ms depois de abrir, à toa).
+    if (Object.is(value, debounced)) return undefined;
     const timer = window.setTimeout(() => setDebounced(value), ms);
     return () => window.clearTimeout(timer);
-  }, [value, ms]);
+  }, [value, ms, debounced]);
   return debounced;
 }
 
@@ -259,6 +262,12 @@ function FunnelScreen() {
   let body;
   if (pipelines.isPending || (pipeline && opportunities.isPending)) {
     body = <ScreenState kind="loading" title="Carregando o funil…" />;
+  } else if (isForbidden(pipelines.error) || isForbidden(opportunities.error)) {
+    // F2-J1: 403 do servidor é falta de acesso, não falha: "Tentar de novo" não resolveria.
+    body = (
+      <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso ao funil"
+        description="O seu perfil não permite ver o funil. Peça acesso a quem administra a empresa." />
+    );
   } else if (pipelines.isError || opportunities.isError || !pipeline) {
     const info = crmErrorInfo(pipelines.error ?? opportunities.error);
     body = (

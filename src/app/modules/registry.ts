@@ -76,14 +76,14 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     id: "vendas", label: "Vendas", path: "/dashboard/vendas", icon: KanbanSquare, section: "vender",
     access: { resource: "sales", action: "view" },
     page: () => import("@/pages/SalesPage"),
-    // F2-G10: o atalho antigo /crm passa para o Funil na virada J1 (o Funil só ganha rota na F2).
-    showInMenu: true, availableFrom: "F1", legacyPaths: ["crm"],
+    showInMenu: true, availableFrom: "F1",
   },
   {
     id: "funil", label: "Funil", path: "/dashboard/funil", icon: KanbanSquare, section: "vender",
     access: { resource: "sales", action: "view" },
     page: () => import("@/pages/FunnelPage"),
-    showInMenu: true, availableFrom: "F2",
+    // F2-J1: o atalho antigo /crm e o Kanban antigo (/crm-kanban) levam ao Funil.
+    showInMenu: true, availableFrom: "F2", legacyPaths: ["crm", "crm-kanban", "dashboard/crm-kanban"],
   },
   {
     id: "produtos", label: "Produtos", path: "/dashboard/produtos", icon: Package, section: "vender",
@@ -133,7 +133,9 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     id: "contratos", label: "Contratos", path: "/dashboard/contratos", icon: FileSignature, section: "operar",
     access: { resource: "contracts", action: "view" },
     page: named(() => import("@/pages/ContractsPage"), "ContractsPage"),
-    showInMenu: true, availableFrom: "F1", legacyPaths: ["contratos"],
+    // F2-J1: os contratos moram na aba Contratos de Vendas (F2-I4); a tela só redireciona, então
+    // sai do menu e a rota fica para links, favoritos, busca (?registro=) e o atalho antigo.
+    showInMenu: false, availableFrom: "F1", legacyPaths: ["contratos"],
   },
 
   // ── Finanças ──────────────────────────────────────────────────────────────

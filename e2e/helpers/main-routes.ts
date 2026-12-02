@@ -1,12 +1,19 @@
 import { menuEntries } from "../../src/app/modules/registry";
-import { ACCESS_PROFILES_PATH, AUDIT_PATH } from "../../src/pages/settings/settings-navigation";
+import {
+  ACCESS_PROFILES_PATH,
+  AUDIT_PATH,
+  IMPORT_DATA_PATH,
+  PRIVACY_REQUESTS_PATH,
+  SALES_SETTINGS_PATH,
+} from "../../src/pages/settings/settings-navigation";
 
 /**
  * Rotas principais do app de empresa (F1-I2, reaproveitada pela I3).
  *
  * A lista nasce do registro único (`menuEntries()`): item novo no menu entra aqui sozinho. Por cima
  * vêm as telas que não estão no menu lateral mas fazem parte do primeiro dia do dono:
- * Configurações > Usuários e perfis, Configurações > Auditoria e o Onboarding.
+ * Configurações > Usuários e perfis, Configurações > Auditoria e o Onboarding. F2-J1: as telas da F2
+ * fora do menu lateral (formulário único de vendas e as três de Configurações) entram também.
  */
 export interface MainRoute {
   /** Identificador estável, bom para nome de teste e de arquivo. */
@@ -23,6 +30,10 @@ const EXTRA_ROUTES: readonly MainRoute[] = [
   { id: "usuarios-e-perfis", label: "Usuários e perfis", path: ACCESS_PROFILES_PATH, origin: "extra" },
   { id: "auditoria", label: "Auditoria", path: AUDIT_PATH, origin: "extra" },
   { id: "onboarding", label: "Onboarding", path: "/onboarding", origin: "extra" },
+  { id: "venda-nova", label: "Nova venda", path: "/dashboard/vendas/novo", origin: "extra" },
+  { id: "config-vendas", label: "Configurações › Vendas", path: SALES_SETTINGS_PATH, origin: "extra" },
+  { id: "importar-dados", label: "Importar dados", path: IMPORT_DATA_PATH, origin: "extra" },
+  { id: "privacidade-titulares", label: "Pedidos de titulares", path: PRIVACY_REQUESTS_PATH, origin: "extra" },
 ];
 
 /** Todas as rotas principais, sem repetição de caminho, na ordem do menu e depois as extras. */
