@@ -2,7 +2,7 @@ import { decideAccess } from '../../access-control/access-policy.js';
 
 import type { AccessDenialCode, AccessTarget } from '../../access-control/access-policy.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
-import type { PartyDocument, PartyRole } from '../../parties/index.js';
+import type { PartyDocument, PartyDocumentSearchPolicy, PartyEditReach, PartyRole } from '../../parties/index.js';
 
 /**
  * F2-B3: quem vê, cria, edita e exclui cada pessoa. Função pura (não lê banco nem requisição) sobre
@@ -106,6 +106,20 @@ export function partyListScope(actorId: string, access: EffectiveAccess, role: P
   if (access.isOwner === true) return { mode: 'all' };
   const viewGrants = access.grants.filter((grant) => grant.resource === resource && grant.actions.includes('view'));
   return viewGrants.some((grant) => grant.ownOnly !== true) ? { mode: 'all' } : { mode: 'own', ownerId: actorId };
+}
+
+/**
+ * F2-FIX2 (LGPD): onde o CPF pode casar na busca — o alcance de `edit` em cada recurso de pessoas,
+ * perguntado ao próprio avaliador da F1 (registro de outro dono → `all`; só o do próprio → `own`).
+ * Mesmo critério da máscara (`shouldMaskPartyDocument`): quem vê o CPF mascarado não o acha pela busca.
+ */
+export function partyDocumentSearchPolicy(actorId: string, access: EffectiveAccess): PartyDocumentSearchPolicy {
+  const reach = (resource: AccessResource): PartyEditReach => {
+    const foreign = decideAccess(actorId, access, target(resource, 'edit', `${actorId}\u0000outro-dono`));
+    if (foreign.allowed) return 'all';
+    return decideAccess(actorId, access, target(resource, 'edit', actorId)).allowed ? 'own' : 'none';
+  };
+  return { actorId, customers: reach('customers'), suppliers: reach('suppliers') };
 }
 
 /** `***.456.789-**`: só os 6 dígitos do meio (11 dígitos já normalizados). */

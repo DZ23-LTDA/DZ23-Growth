@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { drizzlePartiesStore } from '../api/src/parties/index.js';
+import { PartiesService, drizzlePartiesStore } from '../api/src/parties/index.js';
 import { registerPartiesRoutes } from '../api/src/plugins/parties.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -257,5 +257,73 @@ describeWithDatabase('F2-B3: API de pessoas no PostgreSQL', () => {
     expect((await call('donoA', 'GET', `/api/parties/${id}`)).statusCode).toBe(404);
     const audit = await admin.query('SELECT action FROM public.audit_trail WHERE tenant_id = $1 AND record_id = $2 ORDER BY occurred_at', [tenantId, id]);
     expect(audit.rows.map((item: { action: string }) => item.action)).toEqual(expect.arrayContaining(['party.create', 'party.update', 'party.delete']));
+  });
+
+  /*
+   * F2-FIX2 (auditoria DeepSeek da onda 2), no Postgres: a busca do banco (search_text com índice
+   * de trigrama) não deixa quem vê o CPF mascarado confirmá-lo; by-document e 409 também não.
+   */
+  const CPF_DUPLA = '111.444.777-35';
+  const CPF_PROPRIO = '123.456.789-09';
+
+  async function total(key: UserKey, role: string, q: string): Promise<number> {
+    const response = await call(key, 'GET', `/api/parties?role=${role}&q=${encodeURIComponent(q)}`);
+    expect(response.statusCode, response.body).toBe(200);
+    return json(response).data.total!;
+  }
+
+  it('F2-FIX2: busca por CPF inteiro não casa para quem vê o CPF mascarado (leitura; vendedor diante de cliente+fornecedor); casa para quem edita; nome continua', async () => {
+    const created = await call('donoA', 'POST', '/api/parties', { idempotencyKey: `f2fix2-${randomUUID()}`, kind: 'pf', roles: ['customer', 'supplier'], name: `Dupla Oculta ${run}`, document: CPF_DUPLA });
+    expect(created.statusCode, created.body).toBe(201);
+    for (const q of ['11144477735', CPF_DUPLA]) {
+      expect(await total('leituraA', 'customer', q), `leitura ${q}`).toBe(0);
+      // Vendedor vê (cliente), mas não edita (fornecedor): CPF mascarado → não casa.
+      expect(await total('vendedorA', 'customer', q), `vendedor ${q}`).toBe(0);
+      expect(await total('donoA', 'customer', q), `dono ${q}`).toBe(1);
+    }
+    expect(await total('leituraA', 'customer', `Dupla Oculta ${run}`)).toBe(1);
+    expect(await total('vendedorA', 'customer', `dupla oculta ${run}`)).toBe(1);
+    // CNPJ não é dado pessoal: quem só vê continua achando.
+    const company = await call('donoA', 'POST', '/api/parties', supplier({ document: '33.444.555/0001-81', name: `Fornecedor CNPJ ${run}` }));
+    expect(company.statusCode, company.body).toBe(201);
+    expect(await total('leituraA', 'supplier', '33444555000181')).toBe(1);
+    expect(await total('leituraA', 'supplier', '33.444.555/0001-81')).toBe(1);
+    // by-document: o mesmo 404 do inexistente para quem vê o CPF mascarado.
+    expect((await call('leituraA', 'GET', '/api/parties/by-document/11144477735')).statusCode).toBe(404);
+    expect((await call('vendedorA', 'GET', '/api/parties/by-document/11144477735')).statusCode).toBe(404);
+    expect((await call('donoA', 'GET', '/api/parties/by-document/11144477735')).statusCode).toBe(200);
+  });
+
+  it('F2-FIX2: "só os seus" acha o CPF do próprio cadastro (ramo owner_id = ator no SQL)', async () => {
+    const mine = await call('proprioA', 'POST', '/api/parties', { idempotencyKey: `f2fix2-${randomUUID()}`, kind: 'pf', roles: ['customer'], name: `CPF Próprio ${run}`, document: CPF_PROPRIO });
+    expect(mine.statusCode, mine.body).toBe(201);
+    expect(await total('proprioA', 'customer', '12345678909')).toBe(1);
+    expect(await total('proprioA', 'customer', CPF_PROPRIO)).toBe(1);
+  });
+
+  it('F2-FIX2: 409 de CPF que quem cria vê só mascarado → PARTY_DOCUMENT_UNAVAILABLE genérico; dono recebe o atalho', async () => {
+    const response = await call('vendedorA', 'POST', '/api/parties', { idempotencyKey: `f2fix2-${randomUUID()}`, kind: 'pf', roles: ['customer'], name: 'Tentativa', document: CPF_DUPLA });
+    expect(response.statusCode).toBe(409);
+    expect(json(response).error).toMatchObject({ code: 'PARTY_DOCUMENT_UNAVAILABLE', details: {} });
+    expect(JSON.parse(response.body).error.message).toBe('Não foi possível usar este documento. Peça a quem administra os cadastros.');
+    const owner = await call('donoA', 'POST', '/api/parties', { idempotencyKey: `f2fix2-${randomUUID()}`, kind: 'pf', roles: ['customer'], name: 'Tentativa', document: CPF_DUPLA });
+    expect(json(owner).error?.code).toBe('PARTY_DOCUMENT_DUPLICATE');
+    expect(json(owner).error?.details).toHaveProperty('existingId');
+  });
+
+  it('F2-FIX2: troca de papéis calculada sobre a linha travada no Postgres (papel ganho no meio não se perde)', async () => {
+    const created = await call('donoA', 'POST', '/api/parties', supplier({ document: undefined, roles: ['customer'], name: `Papéis ${run}` }));
+    expect(created.statusCode, created.body).toBe(201);
+    const id = json(created).data.id!;
+    const service = new PartiesService(drizzlePartiesStore(partiesDatabase));
+    const context = { scope: { tenantId, companyId: companyA }, actorId: users.donoA, audit: async () => undefined, canSee: () => true };
+    const stale = (await service.get(context.scope, id))!;
+    await service.changeRoles(context, id, stale, { add: ['supplier'] }, () => undefined);
+    const seen: string[][] = [];
+    const after = await service.changeRoles(context, id, stale, { add: ['carrier'] }, (locked) => { seen.push(locked.roles); });
+    expect(after.roles).toEqual(['customer', 'supplier', 'carrier']);
+    expect(seen).toEqual([['customer', 'supplier']]);
+    const row = await admin.query('SELECT roles FROM public.parties WHERE id = $1', [id]);
+    expect(row.rows[0].roles).toEqual(['customer', 'supplier', 'carrier']);
   });
 });

@@ -65,6 +65,7 @@ const CONSTRAINT_ERRORS: Record<string, SalesErrorCode> = {
   sales_documents_number_key: 'SALES_NUMBER_DUPLICATE',
   uq_sales_documents_source: 'SALES_SOURCE_ALREADY_CONVERTED',
   sales_documents_party_fkey: 'SALES_PARTY_NOT_FOUND',
+  sales_documents_opportunity_fkey: 'SALES_INVALID',
   sales_documents_salesperson_fkey: 'SALES_SALESPERSON_NOT_FOUND',
   sales_documents_price_list_fkey: 'SALES_PRICE_LIST_NOT_FOUND',
   sales_documents_source_fkey: 'SALES_SOURCE_NOT_FOUND',

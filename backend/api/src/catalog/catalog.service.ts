@@ -128,7 +128,10 @@ export interface CatalogFiscalChecker {
   lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string }): Promise<{ code: string; description: string; valid: boolean }>;
 }
 
-export type CatalogWarningCode = CatalogIssue['code'] | 'FISCAL_CODES_UNVERIFIED';
+export type CatalogWarningCode = CatalogIssue['code'] | 'FISCAL_CODES_UNVERIFIED' | 'FISCAL_WARNINGS_UNAVAILABLE';
+
+/** F2-FIX2: reconfere o acesso com o item TRAVADO na transação (lança para negar e desfazer). */
+export type CatalogItemAuthorizer = (locked: CatalogItem) => void | Promise<void>;
 
 export interface CatalogWarning {
   code: CatalogWarningCode;
@@ -179,6 +182,7 @@ const FISCAL_FIELDS: ReadonlyArray<{ field: FiscalField; type: FiscalCodeType; l
 ];
 
 const UNVERIFIED_MESSAGE = 'A tabela oficial deste código ainda não foi carregada: conferimos só o formato. Revise quando a tabela estiver disponível.';
+const WARNINGS_UNAVAILABLE_MESSAGE = 'Item salvo. Não deu para conferir agora os códigos fiscais nas tabelas oficiais; abra o item de novo em instantes para ver os avisos.';
 
 export interface CatalogServiceOptions<Tx> {
   backend: CatalogBackend<Tx>;
@@ -215,18 +219,27 @@ export class CatalogService<Tx> {
     return item;
   }
 
-  /** Avisos do item gravado: regras (NCM_MISSING…) e códigos não conferidos (tabela vazia). */
+  /**
+   * Avisos do item gravado: regras (NCM_MISSING…) e códigos não conferidos (tabela vazia).
+   * F2-FIX2: NUNCA lança. Roda depois do commit da escrita (e na leitura): se a tabela fiscal não
+   * responder, a resposta segue 2xx com o aviso FISCAL_WARNINGS_UNAVAILABLE no lugar dos avisos
+   * fiscais — escrita gravada nunca vira 503.
+   */
   async warningsFor(scope: CatalogScope, item: CatalogItem): Promise<CatalogWarning[]> {
     const rules = validateCatalogItem(mergeCatalogPatch(item, {}))
       .filter((issue) => issue.severity === 'warning')
       .map((issue) => ({ code: issue.code, severity: 'warning' as const, ...(issue.field ? { field: issue.field } : {}), message: issue.message }));
     const unverified: CatalogWarning[] = [];
-    for (const { field, type } of FISCAL_FIELDS) {
-      const code = item.fiscal[field];
-      if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
-      if (!(await this.hasTable(scope, type))) {
-        unverified.push({ code: 'FISCAL_CODES_UNVERIFIED', severity: 'warning', field: `fiscal.${field}`, message: UNVERIFIED_MESSAGE });
+    try {
+      for (const { field, type } of FISCAL_FIELDS) {
+        const code = item.fiscal[field];
+        if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
+        if (!(await this.fiscal.hasTable({ tenantId: scope.tenantId }, type))) {
+          unverified.push({ code: 'FISCAL_CODES_UNVERIFIED', severity: 'warning', field: `fiscal.${field}`, message: UNVERIFIED_MESSAGE });
+        }
       }
+    } catch {
+      return [...rules, { code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning', message: WARNINGS_UNAVAILABLE_MESSAGE }];
     }
     return [...rules, ...unverified];
   }
@@ -253,11 +266,13 @@ export class CatalogService<Tx> {
     return { item, warnings: await this.warningsFor(ctx.scope, item), replayed: false };
   }
 
-  async update(ctx: CatalogContext<Tx>, id: string, patch: CatalogItemPatch): Promise<CatalogItemResult> {
+  /** `authorize` (F2-FIX2): reconfere o perfil com o item travado, antes de gravar, na mesma transação. */
+  async update(ctx: CatalogContext<Tx>, id: string, patch: CatalogItemPatch, authorize?: CatalogItemAuthorizer): Promise<CatalogItemResult> {
     const current = await this.get(ctx.scope, id);
     const normalized: CatalogItemPatch = patch.fiscal === undefined ? patch : { ...patch, fiscal: normalizeFiscalInput(patch.fiscal) };
     if (normalized.fiscal !== undefined) await this.assertFiscalCodes(ctx.scope, normalized.fiscal, current.fiscal);
     const { after } = await this.backend.transaction(ctx.scope, async (tx) => {
+      if (authorize) await authorize(await this.repository.lock(tx, ctx.scope, id));
       const changed = await this.repository.update(tx, ctx.scope, id, normalized, ctx.actorId);
       await ctx.audit([itemEvent('catalog.item.update', changed.after, `Item alterado: ${changed.after.name} (código ${changed.after.sku}).`, changed.before, changed.after)], tx);
       return changed;
@@ -265,11 +280,14 @@ export class CatalogService<Tx> {
     return { item: after, warnings: await this.warningsFor(ctx.scope, after) };
   }
 
-  async remove(ctx: CatalogContext<Tx>, id: string): Promise<void> {
-    const current = await this.get(ctx.scope, id);
+  /** `authorize` (F2-FIX2): reconfere o perfil com o item travado; a trilha grava o estado travado. */
+  async remove(ctx: CatalogContext<Tx>, id: string, authorize?: CatalogItemAuthorizer): Promise<void> {
+    await this.get(ctx.scope, id);
     await this.backend.transaction(ctx.scope, async (tx) => {
+      const locked = await this.repository.lock(tx, ctx.scope, id);
+      if (authorize) await authorize(locked);
       await this.repository.softDelete(tx, ctx.scope, id, ctx.actorId);
-      await ctx.audit([itemEvent('catalog.item.delete', current, `Item excluído: ${current.name} (código ${current.sku}).`, current, undefined)], tx);
+      await ctx.audit([itemEvent('catalog.item.delete', locked, `Item excluído: ${locked.name} (código ${locked.sku}).`, locked, undefined)], tx);
     });
   }
 
@@ -394,6 +412,9 @@ export class CatalogService<Tx> {
       const changes = buildPriceAdjustmentRows(targets, payload).filter((row) => row.afterCents !== row.beforeCents);
       const updated = await this.repository.applySalePrices(tx, ctx.scope, changes, ctx.actorId);
       if (updated !== changes.length) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_STALE');
+      // F2-FIX2: kits "soma" que usam os itens reajustados acompanham, na mesma transação.
+      const kits = await this.repository.recalculateSumKits(tx, ctx.scope, changes, ctx.actorId);
+      const kitsSummary = kits === 0 ? '' : `; ${kits} ${kits === 1 ? 'kit' : 'kits'} "soma" recalculado${kits === 1 ? '' : 's'}`;
       const filterSummary = {
         ...(payload.filter.categoryId ? { categoryId: payload.filter.categoryId } : {}),
         ...(payload.filter.type ? { type: payload.filter.type } : {}),
@@ -403,8 +424,8 @@ export class CatalogService<Tx> {
         action: PRICE_ADJUSTMENT_AUDIT.action,
         resource: PRICE_ADJUSTMENT_AUDIT.resource,
         recordId: keyHash,
-        summary: `Reajuste de preço em lote: ${updated} ${updated === 1 ? 'item' : 'itens'} (${describeRule(payload)}).`,
-        after: { updatedCount: updated, mode: payload.mode, value: payload.value, rounding: payload.rounding, filter: filterSummary },
+        summary: `Reajuste de preço em lote: ${updated} ${updated === 1 ? 'item' : 'itens'} (${describeRule(payload)})${kitsSummary}.`,
+        after: { updatedCount: updated, kitsRecalculated: kits, mode: payload.mode, value: payload.value, rounding: payload.rounding, filter: filterSummary },
       }], tx);
       return { result: { updated }, replayed: false };
     });

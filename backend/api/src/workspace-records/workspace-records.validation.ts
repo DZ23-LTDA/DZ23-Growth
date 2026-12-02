@@ -153,8 +153,23 @@ export function validateWorkspaceDomainRecord(resource: WorkspaceRecordResource,
  *
  * `change`: corpo da criação/edição; `null` = exclusão. `previous`: o registro antes (ausente na criação).
  */
-export const SALE_RECEIVABLE_LOCKED_FIELDS = ['amount', 'amountCents', 'customer', 'partyId', 'saleId', 'origin', 'installment'] as const;
+export const SALE_RECEIVABLE_LOCKED_FIELDS = ['amount', 'amountCents', 'customer', 'partyId', 'saleId', 'origin', 'installment', 'direction', 'effectKey'] as const;
+/**
+ * F2-FIX1 (achados 1 e 6 da auditoria da onda 3): o título a pagar do pagamento de comissão
+ * (`origin: 'comissao'`, criado por `commission-payables.adapter.ts`) trava como o da venda. Excluir,
+ * mudar valor ou trocar o vendedor dele deixava cancelar o pagamento e pagar a comissão de novo. A
+ * baixa continua livre; o cancelamento do pagamento é pelas Comissões. Nos dois, título cancelado não
+ * reabre (cancelada → aberta/paga): a venda/o pagamento cancelado já devolveu o efeito.
+ */
+/**
+ * F2-FIX3 (achado 3): o vencimento (`dueAt`) do título da comissão também trava — valor e vencimento
+ * devem bater com o pagamento (`commission_payouts`). O mesmo dia em outro formato (data ou data e
+ * hora) conta como igual (o formulário do Financeiro reenvia o título inteiro).
+ */
+export const COMMISSION_PAYABLE_LOCKED_FIELDS = ['amount', 'amountCents', 'customer', 'partyId', 'salespersonId', 'payoutId', 'origin', 'direction', 'effectKey', 'dueAt'] as const;
 const SALE_RECEIVABLE_NUMERIC_FIELDS = new Set<string>(['amount', 'amountCents', 'installment']);
+const DATE_FIELDS = new Set<string>(['dueAt']);
+const CANCELLED_STATUSES = new Set<unknown>(['cancelada', 'cancelado']);
 
 export function assertFinanceRecordChange(
   resource: WorkspaceRecordResource,
@@ -163,15 +178,22 @@ export function assertFinanceRecordChange(
 ): void {
   if (resource !== 'finance') return;
   if (previous?.origin === 'venda') {
-    const changed = change === null
-      || SALE_RECEIVABLE_LOCKED_FIELDS.some((field) => Object.prototype.hasOwnProperty.call(change, field) && !sameFieldValue(field, previous[field], change[field]));
-    if (changed) {
-      const saleNumber = previous.saleNumber;
-      const origin = typeof saleNumber === 'number' || (typeof saleNumber === 'string' && saleNumber.trim() !== '')
-        ? `da Venda nº ${String(saleNumber).trim()}`
-        : 'de uma venda';
-      throw new WorkspaceRecordValidationError('RECEIVABLE_FROM_SALE_LOCKED', `Este título veio ${origin}. Altere pela venda.`, 409);
+    const saleNumber = previous.saleNumber;
+    const origin = typeof saleNumber === 'number' || (typeof saleNumber === 'string' && saleNumber.trim() !== '')
+      ? `da Venda nº ${String(saleNumber).trim()}`
+      : 'de uma venda';
+    assertLockedTitle(previous, change, SALE_RECEIVABLE_LOCKED_FIELDS, 'RECEIVABLE_FROM_SALE_LOCKED', `Este título veio ${origin}`, 'Altere pela venda.');
+    // F2-FIX3 (achado 1): cancelar o título da venda é só pelo cancelamento da venda. Cancelado aqui,
+    // a parcela saía do esperado e a comissão "por recebimento" era liberada sem o dinheiro entrar.
+    if (change !== null && isCancelled(change.status) && !isCancelled(previous.status)) {
+      throw new WorkspaceRecordValidationError('RECEIVABLE_FROM_SALE_LOCKED',
+        `Este título veio ${origin} e só é cancelado pelo cancelamento da venda. Cancele a venda em Vendas.`, 409);
     }
+    return;
+  }
+  if (previous?.origin === 'comissao') {
+    assertLockedTitle(previous, change, COMMISSION_PAYABLE_LOCKED_FIELDS, 'PAYABLE_FROM_COMMISSION_LOCKED',
+      'Este título veio de um pagamento de comissão', 'Altere pelas Comissões (cancele o pagamento lá).');
     return;
   }
   if (change?.origin === 'venda') {
@@ -181,15 +203,63 @@ export function assertFinanceRecordChange(
       422,
     );
   }
+  if (change?.origin === 'comissao') {
+    throw new WorkspaceRecordValidationError(
+      'PAYABLE_COMMISSION_ORIGIN_RESERVED',
+      'Título com origem "comissao" só nasce pelo pagamento de comissão. Pague em Comissões ou use outra origem.',
+      422,
+    );
+  }
+}
+
+/** Título travado: exclusão, campo travado com outro valor ou reabertura de cancelado → 409. */
+function assertLockedTitle(
+  previous: WorkspaceRecordData,
+  change: WorkspaceRecordData | null,
+  lockedFields: readonly string[],
+  code: string,
+  origin: string,
+  nextStep: string,
+): void {
+  const changed = change === null
+    || lockedFields.some((field) => Object.prototype.hasOwnProperty.call(change, field) && !sameFieldValue(field, previous[field], change[field]));
+  if (changed || change === null) throw new WorkspaceRecordValidationError(code, `${origin}. ${nextStep}`, 409);
+  const reopened = CANCELLED_STATUSES.has(previous.status)
+    && Object.prototype.hasOwnProperty.call(change, 'status') && !CANCELLED_STATUSES.has(change.status);
+  if (reopened) throw new WorkspaceRecordValidationError(code, `${origin} e foi cancelado; título cancelado não pode ser reaberto. ${nextStep}`, 409);
+}
+
+function isCancelled(status: unknown): boolean {
+  return typeof status === 'string' && CANCELLED_STATUSES.has(status.trim().toLowerCase());
 }
 
 function sameFieldValue(field: string, before: unknown, after: unknown): boolean {
+  if (DATE_FIELDS.has(field)) {
+    const left = calendarDay(before);
+    const right = calendarDay(after);
+    if (left !== null && right !== null) return left === right;
+  }
   if (SALE_RECEIVABLE_NUMERIC_FIELDS.has(field)) {
     const left = typeof before === 'string' ? Number(before.trim()) : before;
     const right = typeof after === 'string' ? Number(after.trim()) : after;
     if (typeof left === 'number' && typeof right === 'number' && Number.isFinite(left) && Number.isFinite(right)) return left === right;
   }
   return JSON.stringify(before) === JSON.stringify(after);
+}
+
+const BUSINESS_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * Dia do vencimento (AAAA-MM-DD): data pura como está; data e hora ISO, o dia em São Paulo (o que a
+ * tela mostra — `2027-01-10T00:00:00.000Z` é dia 09 aqui). Outra coisa: `null` (compara o texto).
+ */
+function calendarDay(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(text)) return text;
+  if (!/^\d{4}-\d{2}-\d{2}T/u.test(text)) return null;
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? null : BUSINESS_DAY.format(parsed);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

@@ -264,3 +264,31 @@ describe('F2-C5: funções puras do título', () => {
     expect(receivableStatusOf({ status: 'desconhecida' }, '2026-12-10')).toBe('aberta');
   });
 });
+
+/*
+ * F2-FIX3 (achado 5 da revisão da onda 3): título com situação vazia ou desconhecida conta como ABERTO
+ * nos dois lados — na venda (`statusForSale`) e no valor em aberto do cliente (`openAmountForParty`,
+ * limite de crédito). Antes a venda o via aberto e o limite o ignorava (exposição subestimada).
+ */
+describe('F2-FIX3: situação vazia ou desconhecida é aberta também no valor em aberto do cliente', () => {
+  it('sem situação, situação vazia, rascunho ou desconhecida: soma no valor em aberto (como a venda já a vê aberta)', async () => {
+    const { store, adapter } = setup();
+    const { receivableIds } = await adapter.createForSale(txA, { sale: sale(), party, effectKey: `sale:${SALE_ID}:receivables` });
+    store.patchRecord(scopeA, receivableIds[0]!, { status: '' });
+    store.patchRecord(scopeA, receivableIds[1]!, { status: 'rascunho' });
+    store.patchRecord(scopeA, receivableIds[2]!, { status: 'em análise', paidAmount: 1 });
+    expect((await adapter.statusForSale(scopeA, SALE_ID)).map((item) => item.status)).toEqual(['vencida', 'aberta', 'aberta']);
+    // Avulso da mesma pessoa sem o campo `status`: também aberto.
+    store.seedRecord(scopeA, { direction: 'receber', partyId: PARTY_ID, amount: 20 });
+    expect(await adapter.openAmountForParty(scopeA, PARTY_ID)).toBe(10000 - 100 + 2000);
+  });
+
+  it('paga e cancelada continuam fora (inclusive com maiúsculas e espaços), como na venda', async () => {
+    const { store, adapter } = setup();
+    const { receivableIds } = await adapter.createForSale(txA, { sale: sale(), party, effectKey: `sale:${SALE_ID}:receivables` });
+    store.patchRecord(scopeA, receivableIds[0]!, { status: ' Paga ' });
+    store.patchRecord(scopeA, receivableIds[1]!, { status: 'CANCELADA' });
+    expect((await adapter.statusForSale(scopeA, SALE_ID)).map((item) => item.status)).toEqual(['paga', 'cancelada', 'aberta']);
+    expect(await adapter.openAmountForParty(scopeA, PARTY_ID)).toBe(3333);
+  });
+});

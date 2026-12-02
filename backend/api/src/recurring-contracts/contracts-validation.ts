@@ -9,6 +9,7 @@ import {
   CONTRACT_DISCOUNT_TYPES,
   CONTRACT_PAYMENT_METHODS,
   CONTRACT_STATUSES,
+  CONTRACT_TRANSITIONS,
   ContractError,
   MAX_CONTRACT_ITEMS,
   MAX_CONTRACT_NUMBER,
@@ -21,6 +22,7 @@ import type {
   ContractBilling,
   ContractErrorCode,
   ContractItemInput,
+  ContractStatus,
   RecurringContract,
 } from './contracts.types.js';
 
@@ -196,6 +198,16 @@ export function validateAdjustment(adjustment: Omit<ContractAdjustmentRecord, 'c
   check(adjustment.decidedAt === undefined || isIsoTimestamp(adjustment.decidedAt), 'CONTRACT_ADJUSTMENT_INVALID');
   check(optionalText(adjustment.decidedBy, 200), 'CONTRACT_ADJUSTMENT_INVALID');
   check(optionalText(adjustment.note, 1000, 0), 'CONTRACT_ADJUSTMENT_INVALID');
+}
+
+/** F2-D3: a transição `from → to` está na tabela (mesmo estado não é transição). */
+export function contractTransitionAllowed(from: ContractStatus, to: ContractStatus): boolean {
+  return CONTRACT_TRANSITIONS.some(([source, target]) => source === from && target === to);
+}
+
+/** F2-D3: recusa com `CONTRACT_TRANSITION_INVALID` o que o gatilho do banco também recusa. */
+export function assertContractTransition(from: ContractStatus, to: ContractStatus): void {
+  if (from !== to && !contractTransitionAllowed(from, to)) throw new ContractError('CONTRACT_TRANSITION_INVALID');
 }
 
 /**

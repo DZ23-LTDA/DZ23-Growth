@@ -29,7 +29,8 @@ export interface ReceivablesPort<Tx = DatabaseTransaction> {
   createForSale(tx: Tx, input: { sale: SalesDocument; party: { id: string; name: string }; effectKey: string }): Promise<{ receivableIds: string[] }>;
   /** Cancela as contas em aberto da venda; as pagas ficam (e são contadas em `paid`). */
   cancelForSale(tx: Tx, input: { saleId: string; reason: string }): Promise<{ cancelled: number; paid: number }>;
-  statusForSale(scope: Scope, saleId: string): Promise<SaleReceivableStatus[]>;
+  /** Estado das parcelas; com `tx` lê na transação de quem chama (F2-FIX1: o pagamento de comissão). */
+  statusForSale(scope: Scope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]>;
   /** Valor em aberto do cliente (centavos), para o limite de crédito da venda. */
   openAmountForParty(scope: Scope, partyId: string): Promise<number>;
 }

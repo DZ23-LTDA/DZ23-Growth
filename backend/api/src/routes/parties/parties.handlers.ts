@@ -24,6 +24,7 @@ import {
   decidePartyEdit,
   decidePartyView,
   maskPartyCpf,
+  partyDocumentSearchPolicy,
   partyListScope,
   shouldMaskPartyDocument,
 } from './party-access.js';
@@ -100,6 +101,7 @@ function writeContext(request: FastifyRequest, dependencies: PartiesRouteDepende
     scope,
     actorId,
     canSee: (party) => decidePartyView(actorId, access, party).allowed,
+    canSeeDocument: (party) => !shouldMaskPartyDocument(actorId, access, party),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
@@ -128,6 +130,8 @@ export async function handleListParties(request: FastifyRequest, dependencies: P
     ...(query.tag !== undefined ? { tag: query.tag } : {}),
     ...(query.active !== undefined ? { active: query.active } : {}),
     ...(reach.mode === 'own' ? { ownerId: reach.ownerId } : {}),
+    // F2-FIX2 (LGPD): o CPF só casa na busca onde quem pesquisa o vê inteiro (a máscara não vira oráculo).
+    ...(access.isOwner === true ? {} : { documentSearch: partyDocumentSearchPolicy(actorId, access) }),
     page: query.page,
     pageSize: query.pageSize,
   });
@@ -161,6 +165,8 @@ export async function handleFindPartyByDocument(request: FastifyRequest, depende
   }
   // Quem não pode ver o cadastro recebe o mesmo 404 do inexistente (não revela que existe).
   if (!found || !decidePartyView(actorId, access, found).allowed) throw partyNotFound();
+  // F2-FIX2 (LGPD): quem vê o CPF desta pessoa mascarado também não o confirma por aqui (mesmo 404).
+  if (shouldMaskPartyDocument(actorId, access, found)) throw partyNotFound();
   return successResponse({ id: found.id, name: found.name, roles: found.roles }, request.id);
 }
 

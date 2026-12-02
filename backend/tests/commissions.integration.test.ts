@@ -9,6 +9,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { CommissionWriteContext } from '../api/src/commissions/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
@@ -117,17 +118,9 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1 AND reversed_entry_id IS NOT NULL', [tenantId]);
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1', [tenantId]);
     await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
-    await admin.query('BEGIN');
-    await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents DISABLE TRIGGER USER');
-    for (const nameOf of ['sales_document_events', 'sales_document_installments', 'sales_document_items', 'sales_documents']) {
-      await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
-    }
-    await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents ENABLE TRIGGER USER');
-    await admin.query('COMMIT');
+    // F2-FIX3 (item 7): trava as tabelas de venda SEM ESPERAR e tenta de novo (padrão da C8), para não
+    // entrar em impasse com as outras suítes de integração que rodam ao mesmo tempo no mesmo banco.
+    await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const nameOf of ['commission_rules', 'salespeople', 'catalog_items', 'catalog_categories', 'parties']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
@@ -160,6 +153,7 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     scope: scopeA,
     actorId: actor,
     audit: async (event) => { audited.push(event.action); },
+    authorize: () => undefined,
   });
 
   /** Tira do caminho as entradas pendentes dos testes anteriores (cada teste paga só as suas). */

@@ -40,16 +40,19 @@ const config = ConfigService.fromEnv(validEnv());
 
 const LUCAS = '44444444-4444-4444-8444-444444444444';
 const ANA = '55555555-5555-4555-8555-555555555555';
+const BETO = '66666666-6666-4666-8666-666666666666';
 const ITEM_A = '7dabba9b-10ab-4be7-9eaa-f2cfa88a7262';
 const ITEM_B = '069854db-e43c-49ca-8c97-8ca3e202697d';
 
-const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' }> = {
+const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' | 'aprova_proprias' }> = {
   dono: { id: 'user-dono', companyRole: 'company_owner', tenantRole: 'tenant_owner', preset: 'dono' },
   financeiro: { id: 'user-financeiro', companyRole: 'operator', tenantRole: 'operator', preset: 'financeiro' },
   contador: { id: 'user-contador', companyRole: 'operator', tenantRole: 'operator', preset: 'contador' },
   vendedor: { id: 'user-lucas', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   vendedora: { id: 'user-ana', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   vazio: { id: 'user-vazio', companyRole: 'operator', tenantRole: 'operator', preset: 'vazio' },
+  // F2-FIX1 (achado 2): vê e paga comissões, mas "só as suas" (dono = usuário do vendedor do pagamento).
+  beto: { id: 'user-beto', companyRole: 'operator', tenantRole: 'operator', preset: 'aprova_proprias' },
 };
 
 const apps: FastifyInstance[] = [];
@@ -104,19 +107,30 @@ async function buildFixture(options: FixtureOptions = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
+  const ownApprover = access.addProfile(scopeA, { name: 'Aprova só as suas', grants: [{ resource: 'commissions', actions: ['view', 'approve'], ownOnly: true }] });
   for (const actor of Object.values(actors)) {
-    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : presets[actor.preset] });
+    const profileId = actor.preset === 'vazio' ? empty : actor.preset === 'aprova_proprias' ? ownApprover : presets[actor.preset];
+    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: profileId });
   }
   const pricing = new InMemoryPricingRepository();
   await pricing.transaction(async (tx) => {
     await pricing.createSalesperson(tx, scopeA, { id: LUCAS, name: 'Lucas', userId: 'user-lucas', active: true }, 'user-dono');
     await pricing.createSalesperson(tx, scopeA, { id: ANA, name: 'Ana', userId: 'user-ana', active: true }, 'user-dono');
+    await pricing.createSalesperson(tx, scopeA, { id: BETO, name: 'Beto', userId: 'user-beto', active: true }, 'user-dono');
     await pricing.createCommissionRule(tx, scopeA, { salespersonId: null, scope: 'geral', percentBp: 500, base: 'faturamento', active: true }, 'user-dono');
     await pricing.createCommissionRule(tx, scopeA, { salespersonId: LUCAS, scope: 'item', itemId: ITEM_A, percentBp: 1000, base: 'faturamento', active: true }, 'user-dono');
   });
   const receivables = new Map<string, SaleReceivableStatus[]>();
+  // F2-FIX1 (achado 3): cada leitura das parcelas guarda se veio com a transação do pagamento.
+  const receivableReads: Array<{ saleId: string; withTransaction: boolean }> = [];
+  const reader = {
+    statusForSale: async (_scope: unknown, saleId: string, tx?: unknown) => {
+      receivableReads.push({ saleId, withTransaction: tx !== undefined });
+      return receivables.get(saleId) ?? [];
+    },
+  };
   const store: InMemoryCommissionStore = inMemoryCommissionStore({ pricing });
-  const port = new CommissionsService(store, { receivables: { statusForSale: async (_scope, saleId) => receivables.get(saleId) ?? [] } });
+  const port = new CommissionsService(store, { receivables: reader });
   const auditStore = new InMemoryAuditTrailStore();
 
   const app = Fastify();
@@ -150,14 +164,14 @@ async function buildFixture(options: FixtureOptions = {}) {
   await registerErrorHandlerPlugin(app);
   await registerCommissionsRoutes(app, {
     store,
-    receivables: { statusForSale: async (_scope, saleId) => receivables.get(saleId) ?? [] },
+    receivables: reader,
     audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }),
   });
   await app.ready();
 
   const confirm = (document: SalesDocument) => store.transaction(scopeA, (tx) => port.onSaleConfirmed(tx, document));
   const cancel = (saleId: string) => store.transaction(scopeA, (tx) => port.onSaleCancelled(tx, saleId));
-  return { app, store, port, receivables, auditStore, confirm, cancel };
+  return { app, store, port, receivables, receivableReads, auditStore, confirm, cancel };
 }
 
 type Body = { data: any; error: { code: string; message: string; details?: any } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
@@ -412,5 +426,106 @@ describe('F2-C6: inventário de acesso', () => {
     await registerCommissionsRoutes(app, { store: inMemoryCommissionStore({ pricing: new InMemoryPricingRepository() }), receivables: { statusForSale: async () => [] } });
     await app.ready();
     expect(registered.sort()).toEqual(Object.keys(commissionsRouteAccess.routes).sort());
+  });
+});
+
+describe('F2-FIX1: pagamento de comissão (achados 1, 2 e 3 da auditoria da onda 3)', () => {
+  it('título do pagamento excluído (ou sumido) no Financeiro: cancelar o pagamento falha fechado (409) e nada volta a pagar', async () => {
+    const { app, store, confirm } = await buildFixture();
+    await confirm(sale());
+    const created = (await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.data.payout;
+    store.payables.markDeleted(created.payableRecordId);
+    const refused = await call(app, 'financeiro', 'POST', `/api/commissions/payouts/${created.id}/cancel`, { reason: 'título sumiu' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error?.code).toBe('COMMISSION_PAYOUT_PAYABLE_MISSING');
+    expect(store.repository.snapshot().payouts.map((item) => item.status)).toEqual(['aberto']);
+    expect(store.repository.snapshot().entries.map((entry) => [entry.status, entry.paidCents])).toEqual([['paga', 5400], ['paga', 1800]]);
+    // Sem o cancelamento, a comissão não fica "a pagar" de novo: segundo pagamento não acha nada.
+    expect((await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.error?.code).toBe('COMMISSION_NOTHING_TO_PAY');
+  });
+
+  it('"só as suas" com commissions.approve: paga e cancela só o pagamento do próprio vendedor; de outro → 403 e nada gravado', async () => {
+    const { app, store, confirm } = await buildFixture();
+    await confirm(sale());
+    await confirm(sale({ salespersonId: BETO, lines: [[ITEM_B, 20000, 0]] }));
+
+    const other = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(LUCAS));
+    expect(other.status).toBe(403);
+    expect(other.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(store.payables.records()).toEqual([]);
+    expect(store.repository.snapshot().payouts).toEqual([]);
+
+    const unknown = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(uuid(4243)));
+    expect(unknown.status).toBe(403);
+
+    const own = await call(app, 'beto', 'POST', '/api/commissions/payouts', payout(BETO));
+    expect(own.status, JSON.stringify(own.body)).toBe(201);
+    expect(own.body.data.payout).toMatchObject({ salespersonId: BETO, totalCents: 1000 });
+
+    const lucasPayout = (await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.data.payout;
+    const cancelOther = await call(app, 'beto', 'POST', `/api/commissions/payouts/${lucasPayout.id}/cancel`, {});
+    expect(cancelOther.status).toBe(403);
+    expect(cancelOther.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(store.repository.snapshot().payouts.find((item) => item.id === lucasPayout.id)?.status).toBe('aberto');
+
+    const cancelOwn = await call(app, 'beto', 'POST', `/api/commissions/payouts/${own.body.data.payout.id}/cancel`, {});
+    expect(cancelOwn.status, JSON.stringify(cancelOwn.body)).toBe(200);
+    expect(cancelOwn.body.data.payout.status).toBe('cancelado');
+  });
+
+  it('a leitura das parcelas do pagamento usa a transação do pagamento (não pede outra conexão com a transação aberta)', async () => {
+    const { app, store, receivables, receivableReads, confirm } = await buildFixture();
+    await store.directory.pricing.transaction(async (tx) => {
+      await store.directory.pricing.createCommissionRule(tx, scopeA, { salespersonId: ANA, scope: 'geral', percentBp: 1000, base: 'recebimento', active: true }, 'user-dono');
+    });
+    const document = sale({ salespersonId: ANA, lines: [[ITEM_B, 100000, 0]], freightCents: 0 });
+    await confirm(document);
+    receivables.set(document.id, [{ installment: 1, receivableId: 'r1', status: 'paga', amountCents: 100000, paidCents: 100000, dueDate: '2026-12-02' }]);
+    receivableReads.length = 0;
+    const paid = await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(ANA));
+    expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+    expect(paid.body.data.payout.totalCents).toBe(10000);
+    expect(receivableReads).toEqual([{ saleId: document.id, withTransaction: true }]);
+  });
+});
+
+/*
+ * F2-FIX3 (achado 2 da revisão da onda 3): cancelar o pagamento de comissão só sem NENHUM valor pago
+ * no título do Financeiro. Título `aberta` com baixa parcial (`paidAmount`/`paidAmountCents` > 0)
+ * era cancelado e as entradas voltavam a "não pagas", permitindo pagar a comissão de novo.
+ */
+describe('F2-FIX3: cancelar pagamento com baixa parcial no Financeiro', () => {
+  it('título aberto com baixa parcial (em reais ou em centavos) → 409 e nada é desfeito; sem valor pago cancela', async () => {
+    const { app, store, confirm } = await buildFixture();
+    await confirm(sale());
+    const created = (await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.data.payout;
+    for (const partial of [{ paidAmount: 10 }, { paidAmount: '0.01' }, { paidAmountCents: 1 }]) {
+      store.payables.patchData(created.payableRecordId, partial);
+      const refused = await call(app, 'financeiro', 'POST', `/api/commissions/payouts/${created.id}/cancel`, { reason: 'valor errado' });
+      expect(refused.status, JSON.stringify(partial)).toBe(409);
+      expect(refused.body.error).toMatchObject({
+        code: 'COMMISSION_PAYOUT_PARTIALLY_PAID',
+        message: 'O título deste pagamento já tem valor pago no Financeiro. Estorne a baixa lá primeiro e depois cancele o pagamento.',
+      });
+      expect(store.payables.records()[0]).toMatchObject({ status: 'aberta' });
+      expect(store.repository.snapshot().payouts.map((item) => item.status)).toEqual(['aberto']);
+      expect(store.repository.snapshot().entries.map((entry) => [entry.status, entry.paidCents])).toEqual([['paga', 5400], ['paga', 1800]]);
+      store.payables.patchData(created.payableRecordId, { paidAmount: undefined, paidAmountCents: undefined });
+    }
+    // Sem valor pago (zero ou vazio): cancela como antes.
+    store.payables.patchData(created.payableRecordId, { paidAmount: 0, paidAmountCents: 0 });
+    const cancelled = await call(app, 'financeiro', 'POST', `/api/commissions/payouts/${created.id}/cancel`, { reason: 'valor errado' });
+    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200);
+  });
+
+  it('título cancelado no Financeiro mas com valor pago também é recusado (o dinheiro já saiu)', async () => {
+    const { app, store, confirm } = await buildFixture();
+    await confirm(sale());
+    const created = (await call(app, 'financeiro', 'POST', '/api/commissions/payouts', payout(LUCAS))).body.data.payout;
+    store.payables.patchData(created.payableRecordId, { status: 'cancelada', paidAmount: 30 });
+    const refused = await call(app, 'financeiro', 'POST', `/api/commissions/payouts/${created.id}/cancel`, {});
+    expect(refused.status).toBe(409);
+    expect(refused.body.error?.code).toBe('COMMISSION_PAYOUT_PARTIALLY_PAID');
+    expect(store.repository.snapshot().entries.every((entry) => entry.status === 'paga')).toBe(true);
   });
 });

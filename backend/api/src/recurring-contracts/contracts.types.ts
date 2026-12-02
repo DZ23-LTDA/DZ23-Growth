@@ -9,7 +9,10 @@
  * Quem decide transição de estado, ativação, prévia e geração é a API (D3) e o gerador (D4); aqui
  * só a forma e o armazenamento.
  */
+import { PAYMENT_METHODS } from '../../../shared/src/sales.js';
+
 import type { BillingFrequency, ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
+import type { PaymentMethod } from '../../../shared/src/sales.js';
 
 export { BILLING_FREQUENCIES } from '../../../shared/src/recurrence.js';
 export type { BillingFrequency, ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
@@ -23,9 +26,27 @@ export const ADJUSTMENT_INDEXES = ['ipca', 'igpm', 'inpc'] as const;
 export type AdjustmentMode = (typeof ADJUSTMENT_MODES)[number];
 export type AdjustmentIndex = (typeof ADJUSTMENT_INDEXES)[number];
 
-/** Mesma lista do `PaymentMethod` de vendas (C2, backend/shared/src/sales.ts). */
-export const CONTRACT_PAYMENT_METHODS = ['boleto', 'pix', 'cartao_credito', 'cartao_debito', 'dinheiro', 'transferencia', 'a_combinar', 'outro'] as const;
-export type ContractPaymentMethod = (typeof CONTRACT_PAYMENT_METHODS)[number];
+/**
+ * F2-D3: a forma de pagamento do contrato É o `PaymentMethod` de vendas (C2, backend/shared/src/sales.ts),
+ * não uma lista própria: a cobrança gerada (D4) vira venda com a mesma forma. Os nomes ficam como
+ * apelidos para quem já os usava (CHECK da 000800 conferido no teste estático contra esta lista).
+ */
+export const CONTRACT_PAYMENT_METHODS = PAYMENT_METHODS;
+export type ContractPaymentMethod = PaymentMethod;
+
+/**
+ * F2-D3: transições de estado permitidas (de → para). Ativar, suspender, retomar e encerrar (ativo
+ * ou suspenso); encerrado é final e nada volta a rascunho. A MESMA tabela está no banco
+ * (`dz23_private.sales_contract_transition_allowed`, migração 20261202001450, gatilho
+ * `trg_sales_contracts_guard`); o teste estático confere que são iguais.
+ */
+export const CONTRACT_TRANSITIONS = [
+  ['rascunho', 'ativo'],
+  ['ativo', 'suspenso'],
+  ['suspenso', 'ativo'],
+  ['ativo', 'encerrado'],
+  ['suspenso', 'encerrado'],
+] as const satisfies ReadonlyArray<readonly [ContractStatus, ContractStatus]>;
 
 export const CONTRACT_DISCOUNT_TYPES = ['valor', 'percentual'] as const;
 export type ContractDiscountType = (typeof CONTRACT_DISCOUNT_TYPES)[number];
@@ -171,7 +192,8 @@ export type ContractErrorCode =
   | 'CONTRACT_BILLING_INVALID'
   | 'CONTRACT_BILLING_NOT_FOUND'
   | 'CONTRACT_ADJUSTMENT_INVALID'
-  | 'CONTRACT_ADJUSTMENT_NOT_FOUND';
+  | 'CONTRACT_ADJUSTMENT_NOT_FOUND'
+  | 'CONTRACT_TRANSITION_INVALID';
 
 const messages: Record<ContractErrorCode, string> = {
   CONTRACT_INVALID: 'Contrato inválido: confira a pessoa, a data de início, o dia de vencimento (1 a 31), o fim (data depois do início ou de 1 a 1.000 cobranças), o desconto e o reajuste (mês de 1 a 12).',
@@ -187,6 +209,7 @@ const messages: Record<ContractErrorCode, string> = {
   CONTRACT_BILLING_NOT_FOUND: 'Cobrança do contrato não encontrada. Atualize a tela e tente de novo.',
   CONTRACT_ADJUSTMENT_INVALID: 'Reajuste inválido: índice só no modo por índice, acumulado acima de −100 % com até 6 casas, e valor reajustado quando o reajuste é proposto ou aplicado.',
   CONTRACT_ADJUSTMENT_NOT_FOUND: 'Reajuste não encontrado. Atualize a tela e tente de novo.',
+  CONTRACT_TRANSITION_INVALID: 'Essa mudança de situação não é permitida: rascunho só ativa, ativo suspende ou encerra, suspenso retoma ou encerra, e encerrado é final. Atualize a tela e confira a situação do contrato.',
 };
 
 /** Erro de domínio `{ code, message }` com próxima ação, para a API (D3) responder 404/409/422. */

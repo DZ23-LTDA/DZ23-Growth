@@ -80,7 +80,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido: data fo
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite ver (commissions.view) ou pagar (commissions.approve) comissões');
 const E404 = errorEnvelope(404, ['COMMISSION_PAYOUT_NOT_FOUND'], 'Pagamento não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['COMMISSION_IDEMPOTENCY_KEY_REUSED', 'COMMISSION_PAYOUT_NOT_OPEN', 'COMMISSION_PAYOUT_ALREADY_PAID', 'COMMISSION_PAYOUT_HAS_REVERSED_SALE'], 'Chave usada em outro pagamento, pagamento não aberto, título já pago ou com venda estornada');
+const E409 = errorEnvelope(409, ['COMMISSION_IDEMPOTENCY_KEY_REUSED', 'COMMISSION_PAYOUT_NOT_OPEN', 'COMMISSION_PAYOUT_ALREADY_PAID', 'COMMISSION_PAYOUT_HAS_REVERSED_SALE', 'COMMISSION_PAYOUT_PAYABLE_MISSING', 'COMMISSION_PAYOUT_PARTIALLY_PAID'], 'Chave usada em outro pagamento, pagamento não aberto, título já pago (inteiro ou em parte), com venda estornada ou título sumido do Financeiro (falha fechada)');
 const E422 = errorEnvelope(422, ['COMMISSION_PERIOD_INVALID', 'COMMISSION_SALESPERSON_NOT_FOUND', 'COMMISSION_NOTHING_TO_PAY'], 'Período invertido, vendedor de fora da empresa ou nada liberado a pagar');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 

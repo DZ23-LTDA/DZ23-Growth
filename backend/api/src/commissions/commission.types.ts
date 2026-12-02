@@ -100,7 +100,9 @@ export type CommissionErrorCode =
   | 'COMMISSION_PAYOUT_NOT_FOUND'
   | 'COMMISSION_PAYOUT_NOT_OPEN'
   | 'COMMISSION_PAYOUT_ALREADY_PAID'
-  | 'COMMISSION_PAYOUT_HAS_REVERSED_SALE';
+  | 'COMMISSION_PAYOUT_HAS_REVERSED_SALE'
+  | 'COMMISSION_PAYOUT_PAYABLE_MISSING'
+  | 'COMMISSION_PAYOUT_PARTIALLY_PAID';
 
 const errors: Record<CommissionErrorCode, { status: number; message: string }> = {
   COMMISSION_INVALID: { status: 422, message: 'Comissão inválida: confira valores, percentual (0 a 100 %) e datas.' },
@@ -113,6 +115,8 @@ const errors: Record<CommissionErrorCode, { status: number; message: string }> =
   COMMISSION_PAYOUT_NOT_OPEN: { status: 409, message: 'Este pagamento não está em aberto. Atualize a lista.' },
   COMMISSION_PAYOUT_ALREADY_PAID: { status: 409, message: 'O título deste pagamento já foi pago no Financeiro. Estorne o pagamento lá primeiro.' },
   COMMISSION_PAYOUT_HAS_REVERSED_SALE: { status: 409, message: 'Este pagamento inclui comissão de venda cancelada, já compensada por estorno. Não dá para cancelar; ajuste no próximo pagamento.' },
+  COMMISSION_PAYOUT_PARTIALLY_PAID: { status: 409, message: 'O título deste pagamento já tem valor pago no Financeiro. Estorne a baixa lá primeiro e depois cancele o pagamento.' },
+  COMMISSION_PAYOUT_PAYABLE_MISSING: { status: 409, message: 'O título deste pagamento não está mais no Financeiro, então não dá para saber se a comissão foi paga. Nada foi desfeito; peça ao suporte do DZ23 para conferir.' },
 };
 
 /** Erro de domínio: `{ code, message }` com próxima ação; o tratador de erros usa `statusCode`. */

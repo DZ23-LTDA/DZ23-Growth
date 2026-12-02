@@ -193,6 +193,16 @@ describe('F2-C6: releasedCents e payableCents', () => {
     expect(releasedCents(entry({ baseMode: 'recebimento' }), [installment(1, 47500, 99999, 'paga'), installment(2, 47500, 0, 'cancelada')])).toBe(5400);
   });
 
+  it('F2-FIX3 (achado 1): parcela cancelada fora da venda (comissão não estornada) não sai do esperado nem libera o resto', () => {
+    const base = entry({ baseMode: 'recebimento' });
+    // Venda em 2 parcelas, 1ª recebida e a 2ª cancelada no Financeiro: só a metade recebida libera.
+    expect(releasedCents(base, [installment(1, 47500, 47500, 'paga'), installment(2, 47500, 0, 'cancelada')])).toBe(2700);
+    // Título sumido do Financeiro também aparece como cancelado: não conta como recebido.
+    expect(releasedCents(base, [installment(1, 47500, 0, 'cancelada'), installment(2, 47500, 0, 'cancelada')])).toBe(0);
+    // Pago em parte e depois cancelado: libera só o que entrou.
+    expect(releasedCents(base, [installment(1, 47500, 47500, 'paga'), installment(2, 47500, 23750, 'cancelada')])).toBe(4050);
+  });
+
   it('recebimento proporcional arredonda pelo rateio (soma exata com o não liberado)', () => {
     const odd = entry({ baseMode: 'recebimento', amountCents: 1001 });
     expect(releasedCents(odd, [installment(1, 30000, 10000, 'aberta')])).toBe(334);

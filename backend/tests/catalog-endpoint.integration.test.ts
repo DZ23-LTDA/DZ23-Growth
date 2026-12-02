@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
-import { postgresCatalogBackend } from '../api/src/catalog/index.js';
+import { CatalogService, postgresCatalogBackend } from '../api/src/catalog/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FiscalReferenceService, InMemoryFiscalReferenceRepository, readFiscalReferenceDirectory } from '../api/src/fiscal-reference/index.js';
@@ -236,5 +236,81 @@ describeWithDatabase('F2-B4: API do catálogo no PostgreSQL', () => {
     expect(response.body.error?.code).toBe('PRICE_ADJUSTMENT_STALE');
     expect(await storedPrice(a)).toBe('5.00');
     expect(await storedPrice(b)).toBe('7.50');
+  });
+
+  /* F2-FIX2 (auditoria DeepSeek da onda 2), catálogo no Postgres. */
+  it('F2-FIX2: reajuste recalcula na mesma transação o kit "soma" que seguia o item; preço negociado no kit não muda', async () => {
+    const component = (await call(app, 'POST', '/api/catalog/items', product({ salePriceCents: 1000 }))).body.data.item.id as string;
+    const other = (await call(app, 'POST', '/api/catalog/items', product({ salePriceCents: 300 }))).body.data.item.id as string;
+    const follow = await call(app, 'POST', '/api/catalog/items', product({
+      type: 'kit', unit: 'KIT',
+      kit: { pricing: 'soma', components: [{ componentItemId: component, quantity: '2', unitPriceCents: 1000 }, { componentItemId: other, quantity: '1', unitPriceCents: 300 }] },
+    }));
+    expect(follow.status, JSON.stringify(follow.body)).toBe(201);
+    const negotiated = await call(app, 'POST', '/api/catalog/items', product({
+      type: 'kit', unit: 'KIT', kit: { pricing: 'soma', components: [{ componentItemId: component, quantity: '1', unitPriceCents: 800 }] },
+    }));
+    const followId = follow.body.data.item.id as string;
+    const negotiatedId = negotiated.body.data.item.id as string;
+    expect(await storedPrice(followId)).toBe('23.00');
+
+    const preview = await call(app, 'POST', '/api/catalog/price-adjustments/preview', { filter: { itemIds: [component] }, mode: 'percentual', value: 1000, rounding: 'nenhum' });
+    const applied = await call(app, 'POST', '/api/catalog/price-adjustments', { previewToken: preview.body.data.previewToken, idempotencyKey: key() });
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    expect(applied.body.data).toEqual({ updated: 1 });
+    expect(await storedPrice(component)).toBe('11.00');
+    expect(await storedPrice(followId)).toBe('25.00');
+    expect(await storedPrice(negotiatedId)).toBe('8.00');
+    const lines = await admin.query<{ kit: string; unit_price: string }>(
+      'SELECT kit_item_id::text AS kit, unit_price::text AS unit_price FROM public.catalog_kit_components c WHERE component_item_id = $1 ORDER BY c.unit_price',
+      [component],
+    );
+    expect(lines.rows).toEqual([{ kit: negotiatedId, unit_price: '8.00' }, { kit: followId, unit_price: '11.00' }]);
+    const event = await admin.query<{ summary: string }>(
+      "SELECT summary FROM public.audit_trail WHERE tenant_id = $1 AND company_id = $2 AND action = 'catalog.price_adjustment' AND summary LIKE '%kit%'",
+      [tenantId, companyA],
+    );
+    expect(event.rows.map((row) => row.summary)).toEqual([expect.stringContaining('1 kit "soma" recalculado')]);
+  });
+
+  function directService(fiscal: ConstructorParameters<typeof CatalogService>[0]['fiscal']) {
+    return new CatalogService({ backend: postgresCatalogBackend(database), fiscal, tokenSecret: 'segredo-de-teste-fix2-com-32-caracteres', now: () => TODAY.getTime() });
+  }
+  const ctx = () => ({ scope: { tenantId, companyId: companyA }, actorId: owner.id, audit: async () => undefined });
+
+  it('F2-FIX2: tabela fiscal fora do ar depois do commit não vira erro: item gravado e aviso FISCAL_WARNINGS_UNAVAILABLE', async () => {
+    let calls = 0;
+    const service = directService({
+      hasTable: async () => {
+        calls += 1;
+        if (calls === 1) return true;
+        throw new Error('tabela fiscal fora do ar');
+      },
+      lookup: async (_scope, input) => ({ code: input.code, description: 'Arroz', valid: true }),
+    });
+    const body = product();
+    const { idempotencyKey, ...input } = body;
+    const result = await service.create(ctx(), input as Parameters<typeof service.create>[1], idempotencyKey);
+    expect(result.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning' })]);
+    expect((await admin.query('SELECT 1 FROM public.catalog_items WHERE id = $1', [result.item.id])).rowCount).toBe(1);
+    const updated = await service.update(ctx(), result.item.id, { salePriceCents: 4990 });
+    expect(updated.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE' })]);
+    expect(await storedPrice(result.item.id)).toBe('49.90');
+  });
+
+  it('F2-FIX2: o dono é reconferido com a linha travada (dono trocado depois da leitura → nada muda)', async () => {
+    const service = directService({ hasTable: async () => false, lookup: async () => { throw new Error('não usado'); } });
+    const id = (await call(app, 'POST', '/api/catalog/items', product({ salePriceCents: 1500 }))).body.data.item.id as string;
+    const seenAtRoute = owner.id;
+    // Outra requisição troca o dono depois que a rota conferiu (o item lido antes ainda é do owner).
+    await admin.query("UPDATE public.catalog_items SET owner_id = 'outro-dono' WHERE id = $1", [id]);
+    const sameOwner = (locked: { ownerId: string }) => {
+      if (locked.ownerId !== seenAtRoute) throw new Error('ACCESS_OWN_ONLY');
+    };
+    await expect(service.update(ctx(), id, { salePriceCents: 1 }, sameOwner)).rejects.toThrow('ACCESS_OWN_ONLY');
+    expect(await storedPrice(id)).toBe('15.00');
+    await expect(service.remove(ctx(), id, sameOwner)).rejects.toThrow('ACCESS_OWN_ONLY');
+    const row = await admin.query<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM public.catalog_items WHERE id = $1', [id]);
+    expect(row.rows[0]!.deleted).toBe(false);
   });
 });

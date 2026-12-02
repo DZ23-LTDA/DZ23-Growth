@@ -175,13 +175,13 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'SALES_INVALID', 'SALES_PATCH_EMPTY'], 'Pedido inválido: campo fora do formato ou nada para alterar');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'SALES_DISCOUNT_APPROVAL_REQUIRED'],
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'SALES_DISCOUNT_APPROVAL_REQUIRED'],
   'O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve');
 const E404 = errorEnvelope(404, ['SALES_DOCUMENT_NOT_FOUND'], 'Documento não encontrado (ou de outra empresa, ou de outro vendedor para "só os seus")');
 const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CREDIT_LIMIT_EXCEEDED', 'SALE_HAS_PAYMENTS', 'SALES_IDEMPOTENCY_KEY_REUSED',
   'SALES_NUMBER_DUPLICATE', 'SALES_SOURCE_ALREADY_CONVERTED', 'SALES_ID_DUPLICATE'],
   'Documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason) ou venda com parcela recebida');
-const E422 = errorEnvelope(422, ['SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
+const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
   'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS'],
   'Cliente, item, vendedor ou tabela inválidos, ou valores e parcelas que não fecham');

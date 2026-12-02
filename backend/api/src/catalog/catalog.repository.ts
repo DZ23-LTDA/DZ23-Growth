@@ -14,7 +14,7 @@ import {
   prepareCategory,
   skusToCheck,
 } from './catalog-prepare.js';
-import { catalogIssue } from './catalog-rules.js';
+import { catalogIssue, kitPriceCents } from './catalog-rules.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -281,6 +281,60 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
       updated += result.rows.length;
     }
     return updated;
+  }
+
+  /** F2-FIX2: kits "soma" que seguiam o preço dos itens reajustados (ver o contrato em catalog.types.ts). */
+  async recalculateSumKits(tx: DatabaseTransaction, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number> {
+    const checked = assertScope(scope);
+    const valid = changes.filter((change) => UUID_PATTERN.test(change.id) && change.afterCents !== change.beforeCents);
+    const kitIds = new Set<string>();
+    for (let start = 0; start < valid.length; start += 1000) {
+      const chunk = valid.slice(start, start + 1000);
+      const values = sql.join(chunk.map((change) => sql`(${change.id}::uuid, ${centsToNumeric(change.beforeCents)}::numeric, ${centsToNumeric(change.afterCents)}::numeric)`), sql`, `);
+      // Só o componente que estava com o preço de antes do item (seguia o item) e sem variação com
+      // preço próprio; o kit precisa ser "soma", vivo e desta empresa.
+      const result = await tx.execute(sql`
+        UPDATE public.catalog_kit_components AS c SET unit_price = v.after_price, updated_by = ${actorId}
+          FROM (VALUES ${values}) AS v(id, before_price, after_price), public.catalog_items AS k
+         WHERE c.tenant_id = ${checked.tenantId} AND c.company_id = ${checked.companyId} AND c.deleted_at IS NULL
+           AND c.component_item_id = v.id AND c.unit_price = v.before_price
+           AND k.tenant_id = c.tenant_id AND k.company_id = c.company_id AND k.id = c.kit_item_id
+           AND k.deleted_at IS NULL AND k.type = 'kit' AND k.kit_pricing = 'soma'
+           AND (c.component_variant_id IS NULL OR EXISTS (
+             SELECT 1 FROM public.catalog_item_variants cv
+              WHERE cv.tenant_id = c.tenant_id AND cv.company_id = c.company_id AND cv.item_id = c.component_item_id
+                AND cv.id = c.component_variant_id AND cv.sale_price IS NULL))
+        RETURNING c.kit_item_id::text AS kit_item_id
+      `);
+      for (const row of result.rows as Row[]) kitIds.add(String(row.kit_item_id));
+    }
+    if (kitIds.size === 0) return 0;
+    const ids = [...kitIds].sort();
+    // Trava os kits (ordem estável) e recalcula pelo mesmo cálculo da criação/edição (kitPriceCents).
+    await tx.execute(sql`
+      SELECT id FROM public.catalog_items
+       WHERE tenant_id = ${checked.tenantId} AND company_id = ${checked.companyId} AND deleted_at IS NULL
+         AND id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
+       ORDER BY id
+       FOR UPDATE
+    `);
+    let recalculated = 0;
+    for (const kit of await this.loadItems(tx, checked, ids)) {
+      if (kit.type !== 'kit' || kit.kit?.pricing !== 'soma') continue;
+      const next = kitPriceCents(kit);
+      if (next === kit.salePriceCents) continue;
+      await tx.execute(sql`
+        UPDATE public.catalog_items SET sale_price = ${centsToNumeric(next)}::numeric, updated_by = ${actorId}
+         WHERE tenant_id = ${checked.tenantId} AND company_id = ${checked.companyId} AND id = ${kit.id}::uuid AND deleted_at IS NULL
+      `);
+      recalculated += 1;
+    }
+    return recalculated;
+  }
+
+  /** F2-FIX2: item vivo travado na transação de quem chama (reconferência de acesso pelo dono). */
+  lock(tx: DatabaseTransaction, scope: CatalogScope, id: string): Promise<CatalogItem> {
+    return this.lockItem(tx, assertScope(scope), id);
   }
 
   async listCategories(scope: CatalogScope): Promise<CatalogCategory[]> {

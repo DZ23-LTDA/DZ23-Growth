@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import Fastify from 'fastify';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { catalogRouteAccess } from '../api/src/access-control/route-inventory/f2-catalogo.js';
@@ -48,13 +48,15 @@ const config = ConfigService.fromEnv(validEnv());
 
 const KNOWN = { ncm: '10061010', cest: '0100100', nbs: '101011100', cclasstrib: '000001' } as const;
 
-const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' }> = {
+const actors: Record<string, { id: string; companyRole: string; tenantRole: string; preset: PresetProfileKey | 'vazio' | 'proprio' }> = {
   dono: { id: 'user-dono', companyRole: 'company_owner', tenantRole: 'tenant_owner', preset: 'dono' },
   comprador: { id: 'user-comprador', companyRole: 'operator', tenantRole: 'operator', preset: 'comprador' },
   comprador2: { id: 'user-comprador-2', companyRole: 'operator', tenantRole: 'operator', preset: 'comprador' },
   vendedor: { id: 'user-vendedor', companyRole: 'operator', tenantRole: 'operator', preset: 'vendedor' },
   leitura: { id: 'user-leitura', companyRole: 'operator', tenantRole: 'operator', preset: 'somente_leitura' },
   vazio: { id: 'user-vazio', companyRole: 'operator', tenantRole: 'operator', preset: 'vazio' },
+  // F2-FIX2: produtos "só os seus" (ver, criar, editar e excluir só o que é dele).
+  proprio: { id: 'user-proprio', companyRole: 'operator', tenantRole: 'operator', preset: 'proprio' },
 };
 
 let sampleRows: FiscalReferenceRow[] = [];
@@ -90,8 +92,10 @@ async function buildFixture(options: FixtureOptions = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const empty = access.addProfile(scopeA, { name: 'Sem nada', grants: [] });
+  const ownOnly = access.addProfile(scopeA, { name: 'Produtos só os seus', grants: [{ resource: 'products', actions: ['view', 'create', 'edit', 'delete'], ownOnly: true }] });
   for (const actor of Object.values(actors)) {
-    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: actor.preset === 'vazio' ? empty : presets[actor.preset] });
+    const profile = actor.preset === 'vazio' ? empty : actor.preset === 'proprio' ? ownOnly : presets[actor.preset];
+    access.addMember(scopeA, { userId: actor.id, companyRole: actor.companyRole, tenantRole: actor.tenantRole, accessProfileId: profile });
   }
   const repository = new InMemoryCatalogRepository();
   const store = new InMemoryAuditTrailStore();
@@ -521,5 +525,103 @@ describe('F2-B4: reajuste de preço em lote', () => {
     expect(byIds.body.data.rows).toEqual([expect.objectContaining({ id: b.id, beforeCents: 2000, afterCents: 2100 })]);
     const kits = await call(app, 'dono', 'POST', '/api/catalog/price-adjustments/preview', { filter: { type: 'kit' }, mode: 'somar', value: 100, rounding: 'nenhum' });
     expect(kits.body.data).toMatchObject({ count: 0, rows: [] });
+  });
+});
+
+/*
+ * F2-FIX2 (auditoria DeepSeek da onda 2), catálogo:
+ *   - item 3: avisos fiscais depois do commit não transformam escrita gravada em 503;
+ *   - item 4: reajuste em lote recalcula, na mesma transação, o preço dos kits "soma" que usam
+ *     os itens reajustados (componente que seguia o preço do item acompanha; preço negociado no
+ *     kit fica como está);
+ *   - item 5: o dono do item é reconferido com a linha travada, dentro da transação.
+ */
+describe('F2-FIX2: catálogo', () => {
+  it('tabela fiscal fora do ar depois de gravar: 201/200 com o item gravado e o aviso FISCAL_WARNINGS_UNAVAILABLE (não 503)', async () => {
+    const { app, repository, fiscalRepository, store } = await buildFixture();
+    const real = fiscalRepository.hasAny.bind(fiscalRepository);
+    let calls = 0;
+    // 1ª consulta (validação antes de gravar) responde; as seguintes (avisos depois do commit) falham.
+    vi.spyOn(fiscalRepository, 'hasAny').mockImplementation(async (type) => {
+      calls += 1;
+      if (calls === 1) return real(type);
+      throw new Error('tabela fiscal fora do ar');
+    });
+    const created = await call(app, 'dono', 'POST', '/api/catalog/items', product());
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.data.item.id as string;
+    expect(await repository.get(scopeA, id)).not.toBeNull();
+    expect(created.body.data.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning' })]);
+
+    // PATCH sem código fiscal novo: grava e responde 200 mesmo com a tabela fora do ar.
+    const patched = await call(app, 'dono', 'PATCH', `/api/catalog/items/${id}`, { salePriceCents: 4990 });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+    expect(patched.body.data.item.salePriceCents).toBe(4990);
+    expect((await repository.get(scopeA, id))?.salePriceCents).toBe(4990);
+    expect(patched.body.data.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE' })]);
+    expect(store.rows.map((row) => row.action)).toEqual(['catalog.item.create', 'catalog.item.update']);
+
+    // Duplicar e ler o detalhe também não viram 503.
+    const copy = await call(app, 'dono', 'POST', `/api/catalog/items/${id}/duplicate`, {});
+    expect(copy.status, JSON.stringify(copy.body)).toBe(201);
+    expect((await call(app, 'dono', 'GET', `/api/catalog/items/${id}`)).status).toBe(200);
+  });
+
+  it('reajuste em lote recalcula na mesma transação o kit "soma" que usa o item reajustado; preço negociado no kit não muda', async () => {
+    const { app, repository, store } = await buildFixture();
+    const component = await create(app, { name: 'Componente', salePriceCents: 1000 });
+    const other = await create(app, { name: 'Outro componente', salePriceCents: 300 });
+    const followKit = await create(app, {
+      type: 'kit', unit: 'KIT', name: 'Kit que segue',
+      kit: { pricing: 'soma', components: [{ componentItemId: component.id, quantity: '2', unitPriceCents: 1000 }, { componentItemId: other.id, quantity: '1', unitPriceCents: 300 }] },
+    });
+    const negotiatedKit = await create(app, {
+      type: 'kit', unit: 'KIT', name: 'Kit negociado',
+      kit: { pricing: 'soma', components: [{ componentItemId: component.id, quantity: '1', unitPriceCents: 800 }] },
+    });
+    expect(followKit.salePriceCents).toBe(2300);
+    expect(negotiatedKit.salePriceCents).toBe(800);
+
+    const preview = await call(app, 'dono', 'POST', '/api/catalog/price-adjustments/preview', { filter: { itemIds: [component.id] }, mode: 'percentual', value: 1000, rounding: 'nenhum' });
+    expect(preview.body.data.rows).toEqual([expect.objectContaining({ id: component.id, beforeCents: 1000, afterCents: 1100 })]);
+    const applied = await call(app, 'dono', 'POST', '/api/catalog/price-adjustments', { previewToken: preview.body.data.previewToken, idempotencyKey: key() });
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    expect(applied.body.data).toEqual({ updated: 1 });
+
+    const kit = await repository.get(scopeA, followKit.id);
+    expect(kit?.kit?.components.map((entry) => entry.unitPriceCents)).toEqual([1100, 300]);
+    expect(kit?.salePriceCents).toBe(2500);
+    const negotiated = await repository.get(scopeA, negotiatedKit.id);
+    expect(negotiated?.kit?.components.map((entry) => entry.unitPriceCents)).toEqual([800]);
+    expect(negotiated?.salePriceCents).toBe(800);
+    const event = store.rows.find((row) => row.action === 'catalog.price_adjustment');
+    expect(event?.summary).toContain('1 kit');
+  });
+
+  it('PATCH e DELETE reconferem o dono com o item travado: dono trocado no meio → 403 ACCESS_OWN_ONLY e nada muda', async () => {
+    const { app, repository, store } = await buildFixture();
+    const mine = await create(app, { name: 'Meu item' }, 'proprio');
+    const internals = repository as unknown as { state: { items: Map<string, { item: { ownerId: string } }> } };
+    const original = repository.get.bind(repository);
+    // A rota lê o item (dono = proprio) e confere; logo depois o dono muda (outra requisição).
+    const steal = () => vi.spyOn(repository, 'get').mockImplementationOnce(async (scope, id) => {
+      const found = await original(scope, id);
+      internals.state.items.get(id)!.item.ownerId = 'user-dono';
+      return found;
+    });
+
+    steal();
+    const patched = await call(app, 'proprio', 'PATCH', `/api/catalog/items/${mine.id}`, { salePriceCents: 1 });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(403);
+    expect(patched.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect((await original(scopeA, mine.id))?.salePriceCents).toBe(2990);
+
+    internals.state.items.get(mine.id)!.item.ownerId = actors.proprio!.id;
+    steal();
+    const deleted = await call(app, 'proprio', 'DELETE', `/api/catalog/items/${mine.id}`);
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(403);
+    expect(deleted.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(await original(scopeA, mine.id)).not.toBeNull();
+    expect(store.rows.map((row) => row.action)).toEqual(['catalog.item.create']);
   });
 });

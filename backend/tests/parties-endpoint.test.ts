@@ -66,6 +66,7 @@ const PROFILES: Record<string, EffectiveAccess> = {
 };
 
 const COMPRADOR = 'atendente-1';
+const PARTY_DOCUMENT_UNAVAILABLE_MESSAGE = 'Não foi possível usar este documento. Peça a quem administra os cadastros.';
 const SO_OS_SEUS = 'contador-1';
 
 type Fixture = Awaited<ReturnType<typeof buildFixture>>;
@@ -244,7 +245,9 @@ describe('F2-B3: POST /api/parties', () => {
     await create(fixture, COMPRADOR, supplierPayload());
     const response = await create(fixture, 'vendedor-1', supplierPayload({ roles: ['customer'] }));
     expect(response.statusCode).toBe(409);
-    expect(body(response).error?.code).toBe('PARTY_DOCUMENT_DUPLICATE');
+    // F2-FIX2: genérico — não afirma que existe cadastro com este documento.
+    expect(body(response).error?.code).toBe('PARTY_DOCUMENT_UNAVAILABLE');
+    expect(body(response).error?.message).toBe(PARTY_DOCUMENT_UNAVAILABLE_MESSAGE);
     expect(body(response).error?.details).toEqual({});
   });
 
@@ -466,7 +469,8 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
   it('toda rota registrada de /api/parties tem decisão no fragmento f2-pessoas (e nenhuma sobra)', async () => {
     const fixture = await buildFixture();
     const registered = [...new Set(fixture.app.routePolicyInventory
-      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && route.method !== 'HEAD')
+      // F2-B5 (/credit-checks) e F2-C8 (/:id/summary) têm fragmentos próprios (f2-credito, f2-relatorios-vendas).
+      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && route.method !== 'HEAD')
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(partiesRouteAccess.routes).sort());
     expect(partiesRouteAccess.name).toBe('f2-pessoas');
@@ -494,3 +498,71 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
   });
 });
 
+
+/*
+ * F2-FIX2 (auditoria DeepSeek da onda 2): o CPF mascarado (`***.456.789-**`) não pode ser confirmado
+ * por outro caminho — busca `?q=`, by-document ou a mensagem do 409.
+ */
+describe('F2-FIX2: CPF mascarado não vira oráculo', () => {
+  // Vê todos os clientes, mas cria e edita só os seus: o CPF dos alheios sai mascarado.
+  const MISTO = 'financeiro-1';
+  const MIXED_PROFILES: Record<string, EffectiveAccess> = {
+    ...PROFILES,
+    [MISTO]: grants([['customers', ['view']], ['customers', ['create', 'edit'], true]]),
+  };
+
+  async function search(fixture: Fixture, actor: string, role: string, q: string) {
+    const response = await sendAs(fixture.app, actor, { method: 'GET', url: `/api/parties?role=${role}&q=${encodeURIComponent(q)}` });
+    expect(response.statusCode, response.body).toBe(200);
+    return body(response).data;
+  }
+
+  it('quem vê o CPF mascarado não acha a pessoa pelo CPF inteiro (com ou sem máscara); nome e e-mail continuam achando', async () => {
+    const fixture = await buildFixture();
+    await create(fixture, 'admin-1', customerPfPayload());
+    for (const q of ['12345678909', CPF]) {
+      expect((await search(fixture, 'leitura-1', 'customer', q)).total, q).toBe(0);
+      expect((await search(fixture, 'vendedor-1', 'customer', q)).total, q).toBe(1);
+    }
+    expect((await search(fixture, 'leitura-1', 'customer', 'silva')).total).toBe(1);
+    expect((await search(fixture, 'leitura-1', 'customer', 'joao@exemplo')).total).toBe(1);
+  });
+
+  it('CNPJ (não é dado pessoal, nunca mascarado) continua pesquisável por quem só vê', async () => {
+    const fixture = await buildFixture();
+    await create(fixture, 'admin-1', supplierPayload());
+    expect((await search(fixture, 'leitura-1', 'supplier', '11222333000181')).total).toBe(1);
+    expect((await search(fixture, 'leitura-1', 'supplier', CNPJ)).total).toBe(1);
+  });
+
+  it('perfil que vê todos e edita só os seus: o CPF do próprio cadastro casa, o do alheio não', async () => {
+    const fixture = await buildFixture({ profiles: MIXED_PROFILES });
+    await create(fixture, 'admin-1', customerPfPayload());
+    const own = await create(fixture, MISTO, customerPfPayload({ name: 'Maria Própria', document: '529.982.247-25' }));
+    expect(own.statusCode, own.body).toBe(201);
+    expect((await search(fixture, MISTO, 'customer', '12345678909')).total).toBe(0);
+    const mine = await search(fixture, MISTO, 'customer', '52998224725');
+    expect(mine.items?.map((item) => item.name)).toEqual(['Maria Própria']);
+    expect((await search(fixture, MISTO, 'customer', 'silva')).total).toBe(1);
+  });
+
+  it('by-document com o CPF de pessoa cujo CPF sai mascarado para quem pergunta: 404 (igual ao inexistente)', async () => {
+    const fixture = await buildFixture();
+    await create(fixture, 'admin-1', customerPfPayload());
+    const masked = await sendAs(fixture.app, 'leitura-1', { method: 'GET', url: '/api/parties/by-document/12345678909' });
+    expect(masked.statusCode).toBe(404);
+    expect(errorCode(masked.body)).toBe('PARTY_NOT_FOUND');
+    expect((await sendAs(fixture.app, 'vendedor-1', { method: 'GET', url: '/api/parties/by-document/12345678909' })).statusCode).toBe(200);
+  });
+
+  it('409 de CPF de pessoa que quem cria vê só mascarada: genérico PARTY_DOCUMENT_UNAVAILABLE, sem id, nome nem "já existe"', async () => {
+    const fixture = await buildFixture({ profiles: MIXED_PROFILES });
+    await create(fixture, 'admin-1', customerPfPayload());
+    const response = await create(fixture, MISTO, customerPfPayload({ name: 'Outro João' }));
+    expect(response.statusCode).toBe(409);
+    expect(body(response).error).toMatchObject({ code: 'PARTY_DOCUMENT_UNAVAILABLE', message: PARTY_DOCUMENT_UNAVAILABLE_MESSAGE, details: {} });
+    // Quem edita a pessoa continua recebendo o atalho "Abrir cadastro?".
+    const editor = await create(fixture, 'vendedor-1', customerPfPayload({ name: 'Outro João' }));
+    expect(body(editor).error?.code).toBe('PARTY_DOCUMENT_DUPLICATE');
+  });
+});

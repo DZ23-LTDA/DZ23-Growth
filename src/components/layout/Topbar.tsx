@@ -61,8 +61,12 @@ function UserMenu() {
     toast.success("Sessão encerrada");
     navigate("/auth/login", { replace: true });
   }
-  const displayName = user?.name ?? profile.name;
-  const displayEmail = user?.email ?? profile.email;
+  // F02-FIX4 item 3: sem nome da pessoa, rótulo neutro — nunca um perfil fictício.
+  const displayName = user?.name?.trim() || profile.name.trim();
+  const displayEmail = user?.email?.trim() || profile.email.trim();
+  const triggerLabel = displayName ? `Conta de ${displayName}` : "Sua conta";
+  const shortName = displayName ? displayName.split(" ")[0] : "Sua conta";
+  const initial = displayName ? displayName.slice(0, 1).toUpperCase() : undefined;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -70,27 +74,29 @@ function UserMenu() {
           variant="secondary"
           className="h-10 shrink-0 gap-2 pl-1.5 pr-3"
           data-testid="user-menu-trigger"
-          aria-label={`Conta de ${displayName}`}
+          aria-label={triggerLabel}
         >
           {/* A inicial é desenhada por CSS (`content`), não por texto: o nome do botão é "Conta de …"
               e o texto visível precisa estar contido nele (WCAG 2.5.3). */}
           <span
             aria-hidden="true"
-            data-initial={profile.avatarDataUrl ? undefined : displayName.slice(0, 1).toUpperCase()}
+            data-initial={profile.avatarDataUrl ? undefined : initial}
             className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-primary text-xs font-semibold text-primary-foreground before:content-[attr(data-initial)]"
           >
             {profile.avatarDataUrl ? (
               <img src={profile.avatarDataUrl} alt="" className="h-full w-full object-cover" />
-            ) : null}
+            ) : initial ? null : (
+              <User className="h-4 w-4" />
+            )}
           </span>
-          <span className="hidden text-sm font-medium md:inline">{displayName.split(" ")[0]}</span>
+          <span className="hidden text-sm font-medium md:inline">{shortName}</span>
           <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60 max-w-[calc(100vw-2rem)]">
         <DropdownMenuLabel className="space-y-0.5">
-          <p className="text-sm">{displayName}</p>
-          <p className="text-xs font-normal text-muted-foreground">{displayEmail}</p>
+          <p className="text-sm">{displayName || "Sua conta"}</p>
+          {displayEmail ? <p className="text-xs font-normal text-muted-foreground">{displayEmail}</p> : null}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => navigate(APP_ROUTES.accountSettings)}>

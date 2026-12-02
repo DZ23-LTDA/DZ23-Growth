@@ -178,10 +178,10 @@ export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements Receiv
     return { cancelled, paid };
   }
 
-  async statusForSale(scope: SalesScope, saleId: string): Promise<SaleReceivableStatus[]> {
+  async statusForSale(scope: SalesScope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]> {
     if (!isUuid(saleId)) return [];
     const today = businessDate(this.now(), this.timeZone);
-    const linked = await this.store.linkedReceivables(scope, saleId);
+    const linked = await this.store.linkedReceivables(scope, saleId, tx);
     return linked.map(({ link, receivable }) => {
       const data = receivable?.data ?? {};
       const gone = !receivable || receivable.deleted;
@@ -200,10 +200,13 @@ export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements Receiv
 
   async openAmountForParty(scope: SalesScope, partyId: string): Promise<number> {
     const records = await this.store.receivablesForParty(scope, partyId);
+    const today = businessDate(this.now(), this.timeZone);
     let open = 0;
     for (const record of records) {
       if (record.deleted || record.data.direction !== 'receber' || record.data.partyId !== partyId) continue;
-      const status = storedStatus(record.data);
+      // F2-FIX3 (achado 5): a mesma regra da venda (`receivableStatusOf`): situação vazia ou
+      // desconhecida conta como aberta; só paga e cancelada ficam fora do valor em aberto.
+      const status = receivableStatusOf(record.data, today, this.timeZone);
       if (status !== 'aberta' && status !== 'vencida') continue;
       open += Math.max(0, amountCentsOf(record.data) - paidCentsOf(record.data));
     }

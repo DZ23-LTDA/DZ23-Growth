@@ -24,6 +24,8 @@ import type {
   PartyContact,
   PartyCreditStatus,
   PartyDocument,
+  PartyDocumentSearchPolicy,
+  PartyEditReach,
   PartyInput,
   PartyKind,
   PartyListQuery,
@@ -296,6 +298,45 @@ export function partySearchPatterns(search: string | undefined): { term: string;
   return { term: escapeLikePattern(trimmed), compact: compactSearchTerm(trimmed) };
 }
 
+/**
+ * F2-FIX2 (LGPD): o documento da pessoa pode casar na busca de quem pesquisa? CNPJ (e pessoa sem
+ * documento): sim. CPF: só se quem pesquisa EDITA a pessoa — o mesmo critério que decide a máscara
+ * (`shouldMaskPartyDocument`): `edit` em todos os recursos dos papéis, com "só os seus" valendo só
+ * para o próprio dono. Sem papel nenhum (o banco recusa): não.
+ */
+export function partyDocumentSearchAllowed(policy: PartyDocumentSearchPolicy | undefined, party: Pick<Party, 'roles' | 'ownerId' | 'document'>): boolean {
+  if (policy === undefined || party.document?.kind !== 'cpf') return true;
+  if (party.roles.length === 0) return false;
+  const reaches = (reach: PartyEditReach) => reach === 'all' || (reach === 'own' && party.ownerId === policy.actorId);
+  if (party.roles.includes('customer') && !reaches(policy.customers)) return false;
+  if ((party.roles.includes('supplier') || party.roles.includes('carrier')) && !reaches(policy.suppliers)) return false;
+  return true;
+}
+
+/** Texto de busca SEM o documento (nome, fantasia, e-mail, telefones): o que vale para quem não vê o CPF. */
+export function buildPartySearchTextWithoutDocument(source: PartySearchSource): string {
+  return buildPartySearchText({ ...source, document: null });
+}
+
+/** O mesmo `partyDocumentSearchAllowed` em SQL, sobre as colunas da linha (o ator vai como parâmetro). */
+function documentSearchAllowedSql(policy: PartyDocumentSearchPolicy): SQL {
+  const reach = (value: PartyEditReach): SQL => (value === 'all' ? sql`true` : value === 'own' ? sql`${parties.ownerId} = ${policy.actorId}` : sql`false`);
+  return sql`(${parties.documentKind} IS DISTINCT FROM 'cpf' OR (
+    pg_catalog.cardinality(${parties.roles}) > 0
+    AND (NOT ('customer' = ANY(${parties.roles})) OR ${reach(policy.customers)})
+    AND (NOT (${parties.roles} && ARRAY['supplier', 'carrier']::text[]) OR ${reach(policy.suppliers)})
+  ))`;
+}
+
+/**
+ * Texto de busca sem o documento, em SQL: a mesma regra de `dz23_private.party_search_text` com o
+ * documento nulo (só funções que o dz23_app pode executar: search_normalize e search_compact).
+ */
+const PARTY_SEARCH_TEXT_WITHOUT_DOCUMENT = sql`pg_catalog.left(pg_catalog.concat_ws(' ',
+  NULLIF(dz23_private.search_normalize(pg_catalog.concat_ws(' ', ${parties.name}, ${parties.tradeName}, ${parties.email}, ${parties.phone}, ${parties.mobile})), ''),
+  NULLIF(dz23_private.search_compact(${parties.phone}), ''),
+  NULLIF(dz23_private.search_compact(${parties.mobile}), '')), 4000)`;
+
 /* ------------------------------------------------------------------------------------------------
  * Dinheiro: numeric(14,2) no banco, centavos inteiros no código (sem float).
  * ---------------------------------------------------------------------------------------------- */
@@ -482,9 +523,15 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
         const normalized = await tx.execute(sql`SELECT dz23_private.search_normalize(${patterns.term}) AS term`);
         const term = (normalized.rows[0] as { term?: unknown } | undefined)?.term;
         if (typeof term !== 'string' || term === '') return { items: [], total: 0 };
-        conditions.push(patterns.compact
-          ? sql`(${parties.searchText} LIKE ${`%${term}%`} OR ${parties.searchText} LIKE ${`%${patterns.compact}%`})`
-          : sql`${parties.searchText} LIKE ${`%${term}%`}`);
+        const matches = (text: SQL | typeof parties.searchText): SQL => (patterns.compact
+          ? sql`(${text} LIKE ${`%${term}%`} OR ${text} LIKE ${`%${patterns.compact}%`})`
+          : sql`${text} LIKE ${`%${term}%`}`);
+        // O índice (trigrama em search_text) filtra; para quem não vê o CPF da linha, a mesma busca
+        // precisa casar também no texto SEM o documento (F2-FIX2: a máscara não vira oráculo).
+        conditions.push(matches(parties.searchText));
+        if (query.documentSearch !== undefined) {
+          conditions.push(sql`(${documentSearchAllowedSql(query.documentSearch)} OR ${matches(PARTY_SEARCH_TEXT_WITHOUT_DOCUMENT)})`);
+        }
       }
       const where = and(...conditions);
       const [totalRow] = await tx.select({ total: count() }).from(parties).where(where);

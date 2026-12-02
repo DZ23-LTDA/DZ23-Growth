@@ -1,7 +1,7 @@
 import { SignJWT } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 
-import { FIX13_ACCESS_CHECKED_ROUTES, FIX16_ACCESS_CHECKED_ROUTES } from '../api/src/plugins/openapi-access-responses.js';
+import { ROUTE_ACCESS_INVENTORY } from '../api/src/access-control/route-access-inventory.js';
 import { enrichOpenApiRouteSchema } from '../api/src/plugins/openapi-metadata.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -103,9 +103,13 @@ describe('F1-FIX13: OpenAPI declara 403 do perfil e 409 do perfil pronto ausente
         return !document.paths[openApiPath(path)]?.[method.toLowerCase()]?.responses?.['403']?.description?.includes('ACCESS_ACTION_DENIED');
       });
       expect(undocumented, 'rotas que negam pelo perfil sem 403 na OpenAPI').toEqual([]);
-      // E a lista da produção não sobra: toda entrada nega de fato.
-      const stale = [...FIX13_ACCESS_CHECKED_ROUTES, ...FIX16_ACCESS_CHECKED_ROUTES].map(([method, url]) => `${method} ${url}`).filter((route) => !denying.includes(route));
-      expect(stale, 'entradas da lista que não negam pelo perfil').toEqual([]);
+      // E a fonte da documentação não sobra: F2-H5 trocou as listas manuais da FIX13/FIX16 pelo
+      // inventário de acesso; toda rota destas famílias marcada `deny` no inventário nega de fato.
+      const stale = routes.filter((route) => {
+        const decision = ROUTE_ACCESS_INVENTORY[route];
+        return decision?.kind === 'profile' && decision.probe === 'deny';
+      }).filter((route) => !denying.includes(route));
+      expect(stale, 'rotas deny do inventário que não negam pelo perfil').toEqual([]);
       const membership = document.paths['/api/users/{id}/membership']?.patch;
       expect(membership?.responses?.['409']?.description).toContain('ACCESS_PRESET_MISSING');
     } finally {

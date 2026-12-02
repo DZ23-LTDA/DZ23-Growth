@@ -278,3 +278,58 @@ describe('F2-B5: dependências do app de teste (junção helpers/app.ts)', () =>
     expect(creditChecksForTestApp({})).toEqual({});
   });
 });
+
+describe('F2-FIX1: consulta de crédito (achados 4 e 5 da auditoria da onda 3)', () => {
+  it('chave de envio já usada em consulta de OUTRA pessoa: 409 ANTES de chamar o provedor (nada cobrado, nada gravado)', async () => {
+    const fixture = await buildFixture();
+    const other = await fixture.partiesStore.repository.create(undefined, SCOPE, {
+      kind: 'pj', roles: ['customer'], name: 'Outro Cliente Ltda', document: { kind: 'cnpj', value: cnpjEndingWith(1) },
+    }, 'dono-1');
+    const shared = key();
+    expect((await post(fixture, 'financeiro-1', { confirmCost: true, idempotencyKey: shared })).statusCode).toBe(201);
+    expect(fixture.calls.count).toBe(1);
+
+    for (const payload of [{ confirmCost: true, idempotencyKey: shared }, { confirmCost: true, force: true, idempotencyKey: shared }]) {
+      const reused = await post(fixture, 'financeiro-1', payload, other.id);
+      expect(reused.statusCode, JSON.stringify(payload)).toBe(409);
+      expect(errorCode(reused.body)).toBe('CREDIT_IDEMPOTENCY_KEY_REUSED');
+    }
+    // Outra pessoa que pede, mesma chave e mesma pessoa consultada: também é outra consulta → 409 sem cobrar.
+    expect((await post(fixture, 'dono-1', { confirmCost: true, force: true, idempotencyKey: shared })).statusCode).toBe(409);
+    expect(fixture.calls.count).toBe(1);
+    expect(fixture.store.checks()).toHaveLength(1);
+  });
+
+  it('pessoa anonimizada (LGPD): histórico não é servido, consulta recente não é reaproveitada e nova consulta é recusada (nada cobrado)', async () => {
+    const fixture = await buildFixture();
+    const replayKey = key();
+    expect((await post(fixture, 'financeiro-1', { confirmCost: true, idempotencyKey: replayKey })).statusCode).toBe(201);
+    expect(fixture.calls.count).toBe(1);
+
+    const realGet = fixture.store.getParty.bind(fixture.store);
+    const realLock = fixture.store.lockParty.bind(fixture.store);
+    const anonymize = <T extends { anonymized: boolean; document: unknown } | null>(party: T): T => (party ? { ...party, anonymized: true, document: null } : party);
+    // Pessoa anonimizada (H3): a mesma pessoa, agora com anonymized_at e sem documento.
+    Object.assign(fixture.store, {
+      getParty: async (scope: typeof SCOPE, id: string) => anonymize(await realGet(scope, id)),
+      lockParty: async (tx: unknown, scope: typeof SCOPE, id: string) => anonymize(await realLock(tx, scope, id)),
+    });
+
+    const history = await sendAs(fixture.app, 'financeiro-1', { method: 'GET', url: url(fixture.customer.id) });
+    expect(history.statusCode).toBe(200);
+    expect(body(history).data.items).toEqual([]);
+
+    for (const payload of [
+      { confirmCost: true, idempotencyKey: key() },
+      { confirmCost: true, idempotencyKey: replayKey },
+      { confirmCost: true, force: true, idempotencyKey: key() },
+    ]) {
+      const response = await post(fixture, 'financeiro-1', payload);
+      expect(response.statusCode, JSON.stringify(payload)).toBe(422);
+      expect(errorCode(response.body)).toBe('CREDIT_PARTY_ANONYMIZED');
+      expect(body(response).data).toBeNull();
+    }
+    expect(fixture.calls.count).toBe(1);
+    expect(fixture.store.checks()).toHaveLength(1);
+  });
+});

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { PricingError } from '../pricing/pricing.types.js';
@@ -25,6 +26,7 @@ import type {
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { SalesFinanceRefField, SalesFinanceRefs, SalesFinanceRefsLookup } from '../finance/sales-finance-refs.js';
 import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
@@ -71,7 +73,9 @@ export type SalesApiErrorCode =
   | 'SEQUENCE_INVALID_KIND'
   | 'SEQUENCE_SCOPE_REQUIRED'
   | 'ACCESS_OWN_ONLY'
-  | 'ACCESS_ACTION_DENIED';
+  | 'ACCESS_ACTION_DENIED'
+  | 'ACCESS_SCOPE_DENIED'
+  | 'SALES_FINANCE_REF_UNKNOWN';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -184,6 +188,11 @@ export interface SalesLookups {
   parties: Pick<PartiesRepository<unknown>, 'get'>;
   catalog: Pick<CatalogRepository<unknown>, 'get'>;
   pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson'>;
+  /**
+   * F2-FIX3 (achado 6): confere se categoria, centro de custo e conta da venda são desta empresa.
+   * O Postgres (`postgresSalesLookups`) sempre tem; app de teste sem ela não confere a existência.
+   */
+  finance?: SalesFinanceRefsLookup;
 }
 
 export function postgresSalesLookups(database: DatabaseService): SalesLookups {
@@ -191,7 +200,14 @@ export function postgresSalesLookups(database: DatabaseService): SalesLookups {
     parties: new DrizzlePartiesRepository(database),
     catalog: new DrizzleCatalogRepository(database),
     pricing: new DrizzlePricingRepository(database) as unknown as SalesLookups['pricing'],
+    finance: new DrizzleSalesFinanceRefs(database),
   };
+}
+
+/** Escopo de conta bancária e centro de custo do perfil de quem age (`"all"` = sem limite). */
+export interface SalesFinanceScopes {
+  bankAccountIds: 'all' | readonly string[];
+  costCenterIds: 'all' | readonly string[];
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -266,6 +282,12 @@ export interface SalesContext {
    * fazer `action` num documento com este dono. Reconferido dentro da transação, com a linha travada.
    */
   authorize: (ownerId: string, action: SalesRecordAction) => void;
+  /**
+   * F2-FIX3 (achado 6): escopo de conta bancária e centro de custo do perfil (o mesmo do Financeiro
+   * da F1). A rota sempre informa; sem ele (chamada interna, ex.: contrato gerando venda) não há limite
+   * de escopo — a existência na empresa continua conferida.
+   */
+  financeScopes?: SalesFinanceScopes;
 }
 
 export type SalesServiceOptions<Tx> = {
@@ -712,6 +734,7 @@ export class SalesService<Tx = unknown> {
     const salesperson = command.salespersonId === undefined ? null : await this.salesperson(scope, command.salespersonId);
     const ownerId = salesperson?.userId ?? actorId;
     context.authorize(ownerId, 'create');
+    await this.assertFinanceRefs(context, command);
 
     const issueDate = command.issueDate ?? this.today();
     const priceList = await this.priceListFor(scope, command.priceListId, party);
@@ -760,6 +783,21 @@ export class SalesService<Tx = unknown> {
     return { draft, party, totalCents: computed.totals.totalCents };
   }
 
+  /**
+   * F2-FIX3 (achado 6): categoria, centro de custo e conta que vão para o título a receber. Primeiro o
+   * escopo do perfil (403, sem revelar se o id existe), depois a existência na empresa (422).
+   */
+  private async assertFinanceRefs(context: SalesContext, refs: SalesFinanceRefs): Promise<void> {
+    if (!SALES_FINANCE_REF_FIELDS.some((field) => typeof refs[field] === 'string' && refs[field] !== '')) return;
+    const scopes = context.financeScopes;
+    if (scopes && (!withinFinanceScope(scopes.bankAccountIds, refs.bankAccountId) || !withinFinanceScope(scopes.costCenterIds, refs.costCenterId))) {
+      throw new SalesApiError(403, 'ACCESS_SCOPE_DENIED',
+        'A conta bancária ou o centro de custo escolhido está fora do seu acesso. Escolha um que você pode usar ou peça ao dono da empresa.');
+    }
+    const unknown = this.lookups.finance ? await this.lookups.finance.unknownRefs(context.scope, refs) : [];
+    if (unknown.length > 0) throw financeRefsUnknown(unknown);
+  }
+
   /** Conversão/faturamento: copia o documento de origem; parcelas do pedido de conversão, da origem ou padrão. */
   private prepareFromSource(
     context: SalesContext,
@@ -786,6 +824,11 @@ export class SalesService<Tx = unknown> {
     const patch: Record<string, unknown> = { ...command };
     const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
     if (!editable) return patch as SalesDocumentPatch; // o repositório decide (SALE_LOCKED / só observações e vendedor)
+    await this.assertFinanceRefs(context, {
+      ...(typeof command.financeCategoryId === 'string' ? { financeCategoryId: command.financeCategoryId } : {}),
+      ...(typeof command.costCenterId === 'string' ? { costCenterId: command.costCenterId } : {}),
+      ...(typeof command.bankAccountId === 'string' ? { bankAccountId: command.bankAccountId } : {}),
+    });
 
     const party = command.partyId === undefined ? null : await this.customer(scope, command.partyId);
     if (command.salespersonId !== undefined && command.salespersonId !== null) {
@@ -1012,4 +1055,32 @@ function snapshot(doc: SalesDocument): Record<string, unknown> {
 
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
+}
+
+/** Campo vazio não pede escopo; `"all"` libera; lista libera só o id dela; outra coisa nega (falha fechada). */
+function withinFinanceScope(allowed: unknown, id: string | undefined): boolean {
+  if (id === undefined || id === '') return true;
+  if (allowed === 'all') return true;
+  return Array.isArray(allowed) && allowed.includes(id);
+}
+
+const FINANCE_REF_LABEL: Record<SalesFinanceRefField, { name: string; feminine: boolean }> = {
+  financeCategoryId: { name: 'categoria financeira', feminine: true },
+  costCenterId: { name: 'centro de custo', feminine: false },
+  bankAccountId: { name: 'conta bancária', feminine: true },
+};
+
+/** 422 em pt-BR nomeando o que não é desta empresa. */
+function financeRefsUnknown(fields: readonly SalesFinanceRefField[]): SalesApiError {
+  const labels = fields.map((field) => FINANCE_REF_LABEL[field]);
+  let message: string;
+  if (labels.length === 1) {
+    const { name, feminine } = labels[0]!;
+    message = `${feminine ? 'A' : 'O'} ${name} escolhid${feminine ? 'a' : 'o'} não é desta empresa. Escolha ${feminine ? 'uma' : 'um'} da lista do Financeiro.`;
+  } else {
+    const named = labels.map(({ name, feminine }) => `${feminine ? 'a' : 'o'} ${name}`);
+    const list = `${named.slice(0, -1).join(', ')} e ${named.at(-1)!}`;
+    message = `${list.charAt(0).toUpperCase()}${list.slice(1)} escolhidos não são desta empresa. Escolha da lista do Financeiro.`;
+  }
+  return new SalesApiError(422, 'SALES_FINANCE_REF_UNKNOWN', message, { fields: [...fields] });
 }

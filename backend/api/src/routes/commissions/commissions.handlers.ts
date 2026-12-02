@@ -87,6 +87,11 @@ function writeContext(request: FastifyRequest, dependencies: CommissionsRouteDep
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);
     },
+    // F2-FIX1 (achado 2): `commissions.approve` com "só os seus" paga/cancela só o pagamento do
+    // próprio vendedor (dono = usuário do vendedor). Decidido na transação, com o vendedor travado.
+    authorize: async (ownerUserId) => {
+      await requireAccess(request, { resource: 'commissions', action: 'approve', record: ownerUserId === undefined ? {} : { ownerId: ownerUserId } });
+    },
   };
 }
 

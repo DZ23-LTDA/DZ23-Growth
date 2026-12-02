@@ -186,7 +186,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PARTY_DOCUMENT_INVALID', '
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação nos recursos dos papéis da pessoa (cliente → customers; fornecedor e transportadora → suppliers)');
 const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND'], 'Cadastro não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['PARTY_DOCUMENT_DUPLICATE', 'PARTY_IN_USE', 'PARTY_IDEMPOTENCY_KEY_REUSED'], 'Documento já cadastrado (details.existingId/existingName quando a pessoa pode ver o cadastro) ou pessoa em uso');
+const E409 = errorEnvelope(409, ['PARTY_DOCUMENT_DUPLICATE', 'PARTY_DOCUMENT_UNAVAILABLE', 'PARTY_IN_USE', 'PARTY_IDEMPOTENCY_KEY_REUSED'], 'Documento já cadastrado (PARTY_DOCUMENT_DUPLICATE com details.existingId/existingName só para quem vê o cadastro e o documento inteiro; senão PARTY_DOCUMENT_UNAVAILABLE genérico) ou pessoa em uso');
 const E422 = errorEnvelope(422, ['PARTY_ROLE_REQUIRED'], 'A pessoa precisa de ao menos um papel');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 

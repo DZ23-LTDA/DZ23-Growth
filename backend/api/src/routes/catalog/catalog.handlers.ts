@@ -108,7 +108,8 @@ export async function handleUpdateCatalogItem(request: FastifyRequest, dependenc
   const current = await run(() => dependencies.service.get(session.scope, id));
   await requireItemAccess(request, current, 'edit');
   const patch = updateCatalogItemBodySchema.parse(request.body ?? {});
-  const result = await run(() => dependencies.service.update(contextOf(request, dependencies, session), id, patch as CatalogItemPatch), 'item');
+  // F2-FIX2: o dono é reconferido com o item travado, dentro da transação (dono trocado no meio → 403).
+  const result = await run(() => dependencies.service.update(contextOf(request, dependencies, session), id, patch as CatalogItemPatch, (locked) => requireItemAccess(request, locked, 'edit')), 'item');
   return successResponse(result, request.id);
 }
 
@@ -117,7 +118,7 @@ export async function handleDeleteCatalogItem(request: FastifyRequest, reply: Fa
   const id = idParam(request);
   const current = await run(() => dependencies.service.get(session.scope, id));
   await requireItemAccess(request, current, 'delete');
-  await run(() => dependencies.service.remove(contextOf(request, dependencies, session), id), 'item');
+  await run(() => dependencies.service.remove(contextOf(request, dependencies, session), id, (locked) => requireItemAccess(request, locked, 'delete')), 'item');
   return reply.status(204).send();
 }
 

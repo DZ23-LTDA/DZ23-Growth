@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { hkdfSync } from 'node:crypto';
 
 import { creditProviderNotConfigured, creditStatusFor, isCreditReport, CreditProviderError } from './credit-check.port.js';
 
@@ -33,6 +33,7 @@ export type CreditApiErrorCode =
   | 'CREDIT_COST_CONFIRMATION_REQUIRED'
   | 'CREDIT_PARTY_DOCUMENT_REQUIRED'
   | 'CREDIT_IDEMPOTENCY_KEY_REUSED'
+  | 'CREDIT_PARTY_ANONYMIZED'
   | 'PARTY_NOT_FOUND'
   | 'ACCESS_ACTION_DENIED';
 
@@ -60,11 +61,18 @@ export function creditPartyNotFound(): CreditApiError {
  * Formato UUID versão 8 (RFC 9562, definido pela aplicação), como o id idempotente das pessoas (B3).
  */
 export function idempotentCreditCheckId(scope: PartyScope, actorId: string, partyId: string, idempotencyKey: string): string {
-  const hex = createHash('sha256')
-    .update(`f2-b5:credit-check\u0000${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${partyId}\u0000${idempotencyKey}`)
-    .digest('hex');
+  // Derivação determinística (HKDF-SHA256, 16 bytes): mesma entrada → mesmo id. Não é hash de senha
+  // (CodeQL js/insufficient-password-hash): é a chave de idempotência virando identificador. A troca
+  // de derivação (v1 era SHA-256 direto) não quebra repetição antiga: o replay é decidido pela CHAVE
+  // gravada (`findByIdempotencyKey`), não pelo id.
+  const material = `f2-b5:credit-check\u0000${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${partyId}\u0000${idempotencyKey}`;
+  const hex = Buffer.from(hkdfSync('sha256', material, 'dz23:credit-check-id:v2', '', 16)).toString('hex');
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function creditPartyAnonymized(): CreditApiError {
+  return new CreditApiError(422, 'CREDIT_PARTY_ANONYMIZED', 'Este cadastro foi anonimizado (LGPD). A consulta de crédito e o histórico dele não ficam mais disponíveis.');
 }
 
 export type CreditAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
@@ -119,17 +127,25 @@ export class CreditCheckService<Tx = unknown> {
       const party = await this.store.lockParty(tx, scope, partyId);
       if (!party) throw creditPartyNotFound();
       context.authorize(party);
+      // F2-FIX1 (achado 5, LGPD): pessoa anonimizada não é consultada, nem por repetição, nem por
+      // reaproveitamento da consulta recente (que traria o resultado de quem foi anonimizado).
+      if (party.anonymized) throw creditPartyAnonymized();
 
-      // Repetição da mesma chave: a mesma consulta, sem nova cobrança nem nova auditoria.
-      const replay = await this.store.findById(tx, scope, id);
-      if (replay) return { check: replay, reused: false };
+      // F2-FIX1 (achado 4): a chave é conferida ANTES do provedor (a trava da chave fica até o fim da
+      // transação). Mesma chave, mesma pessoa consultada e mesmo pedinte: a mesma consulta, sem nova
+      // cobrança nem nova auditoria. Mesma chave em outra consulta: 409 sem chamar (e pagar) o provedor.
+      const sameKey = await this.store.findByIdempotencyKey(tx, scope, command.idempotencyKey);
+      if (sameKey) {
+        if (sameKey.partyId === partyId && sameKey.requestedBy === actorId) return { check: sameKey, reused: false };
+        throw idempotencyKeyReused();
+      }
 
       if (!command.force) {
         const recent = await this.store.latestSince(tx, scope, partyId, new Date(this.now().getTime() - CREDIT_REUSE_WINDOW_DAYS * DAY_MS));
         if (recent) return { check: recent, reused: true };
       }
 
-      if (!party.document || party.anonymized) {
+      if (!party.document) {
         throw new CreditApiError(422, 'CREDIT_PARTY_DOCUMENT_REQUIRED', 'Esta pessoa não tem CPF nem CNPJ no cadastro. Preencha o documento para consultar o crédito.');
       }
       if (!this.provider) throw creditProviderNotConfigured();
@@ -144,9 +160,7 @@ export class CreditCheckService<Tx = unknown> {
         check = await this.store.insert(tx, scope, { id, partyId, report, requestedBy: actorId, idempotencyKey: command.idempotencyKey, createdAt: this.now() });
       } catch (error) {
         // Mesma chave com outra pessoa consultada (id diferente, chave igual): recusa sem gravar.
-        if (isIdempotencyConflict(error)) {
-          throw new CreditApiError(409, 'CREDIT_IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada em outra consulta. Recarregue a tela e consulte de novo.');
-        }
+        if (isIdempotencyConflict(error)) throw idempotencyKeyReused();
         throw error;
       }
       await this.store.setPartyCreditStatus(tx, scope, partyId, creditStatusFor(report.recommendation), actorId);
@@ -162,6 +176,10 @@ export class CreditCheckService<Tx = unknown> {
       return { check, reused: false };
     });
   }
+}
+
+function idempotencyKeyReused(): CreditApiError {
+  return new CreditApiError(409, 'CREDIT_IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada em outra consulta. Recarregue a tela e consulte de novo.');
 }
 
 function isIdempotencyConflict(error: unknown): boolean {

@@ -1,4 +1,4 @@
-import { applyPatch, isUuid, normalizeAccumulated, validateAdjustment, validateBilling, validateContract } from './contracts-validation.js';
+import { applyPatch, assertContractTransition, isUuid, normalizeAccumulated, validateAdjustment, validateBilling, validateContract } from './contracts-validation.js';
 import {
   adjustmentFromInput,
   billingFromInput,
@@ -111,6 +111,8 @@ export class InMemoryContractsRepository implements ContractsRepository<InMemory
     const { items, createdAt, updatedAt: _updatedAt, createdBy, updatedBy: _updatedBy, ...header } = before;
     const next: ContractHeader = patchContractHeader(header, patch);
     validateContract(next);
+    // F2-D3: a mesma tabela de transições do gatilho trg_sales_contracts_guard (migração 001450).
+    assertContractTransition(before.status, next.status);
     const nextItems = patch.items === undefined ? items : prepareContractItems(patch.items);
     stored.value = { ...structuredClone(next), items: nextItems, createdAt, createdBy, updatedAt: this.now(), updatedBy: actorId };
     return { before, after: structuredClone(stored.value) };

@@ -86,24 +86,3 @@ export interface ValidationResult {
   message: string;
   details?: Record<string, string>;
 }
-
-export type ByoProviderType = "barcode";
-
-export interface ByoProviderConfig {
-  type: ByoProviderType;
-  provider: string;
-  endpoint?: string;
-  apiKeyMasked?: string;
-  enabled: boolean;
-  updatedAt: string;
-}
-
-export interface PublicApiHistoryItem {
-  id: string;
-  type: string; // cep, cnpj, imei...
-  input: string;
-  summary: string;
-  status: "ok" | "error" | "cache" | "mock";
-  provider?: string;
-  timestamp: string;
-}

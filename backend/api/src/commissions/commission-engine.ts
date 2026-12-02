@@ -77,6 +77,12 @@ type ReleaseSubject = Pick<CommissionEntry, 'kind' | 'status' | 'baseMode' | 'am
  *   - faturamento: tudo, desde a confirmação;
  *   - recebimento: proporcional ao recebido da venda (rateio do valor entre recebido e a receber),
  *     nunca acima do valor. Sem parcelas conhecidas: nada.
+ *
+ * F2-FIX3 (achado 1): o esperado é a soma de TODAS as parcelas, inclusive as canceladas. Com a
+ * comissão ainda não estornada a venda não foi cancelada (o cancelamento da venda estorna a comissão
+ * antes, e quem vale então é o ramo `estornada`), então parcela cancelada aqui foi cancelada fora do
+ * fluxo da venda (ou o título sumiu): não conta como recebida nem tira valor do esperado. Falha para
+ * o lado seguro: nunca libera comissão de dinheiro que não entrou.
  */
 export function releasedCents(entry: ReleaseSubject, receivables: readonly SaleReceivableStatus[]): number {
   if (entry.kind === 'estorno') return entry.amountCents;
@@ -86,7 +92,7 @@ export function releasedCents(entry: ReleaseSubject, receivables: readonly SaleR
   let expected = 0;
   for (const installment of receivables) {
     received += Math.max(0, installment.paidCents);
-    if (installment.status !== 'cancelada') expected += Math.max(0, installment.amountCents);
+    expected += Math.max(0, installment.amountCents);
   }
   if (received <= 0) return 0;
   if (received >= expected) return entry.amountCents;

@@ -139,6 +139,7 @@ export type PartyApiErrorCode =
   | 'PARTY_DOCUMENT_INVALID'
   | 'PARTY_IE_INVALID'
   | 'PARTY_DOCUMENT_DUPLICATE'
+  | 'PARTY_DOCUMENT_UNAVAILABLE'
   | 'PARTY_ROLE_REQUIRED'
   | 'PARTY_NOT_FOUND'
   | 'PARTY_IN_USE'
@@ -172,6 +173,16 @@ export function partyDefaultNotFound(field: PartyDefaultField): PartyApiError {
   return field === 'defaultPriceListId'
     ? new PartyApiError(422, 'PARTY_DEFAULT_PRICE_LIST_NOT_FOUND', 'A tabela de preço padrão não existe nesta empresa (ou foi excluída). Escolha outra tabela ou deixe em branco.', { field })
     : new PartyApiError(422, 'PARTY_DEFAULT_SALESPERSON_NOT_FOUND', 'O vendedor padrão não existe nesta empresa (ou foi excluído). Escolha outro vendedor ou deixe em branco.', { field });
+}
+
+/**
+ * F2-FIX2 (decisão): documento que bate no índice único, mas cujo cadastro (ou CPF inteiro) quem pede
+ * não pode ver. A unicidade continua (um documento por empresa), mas a resposta NÃO afirma que existe
+ * cadastro: 409 genérico, igual para qualquer conflito desse tipo, sem id, nome nem "já existe".
+ * Custo: quem não vê o cadastro não ganha o atalho "Abrir cadastro?" e precisa pedir ao administrador.
+ */
+export function partyDocumentUnavailable(): PartyApiError {
+  return new PartyApiError(409, 'PARTY_DOCUMENT_UNAVAILABLE', 'Não foi possível usar este documento. Peça a quem administra os cadastros.');
 }
 
 export function partyRoleRequired(): PartyApiError {
@@ -269,6 +280,11 @@ export type PartyWriteContext = {
   audit: PartyAuditWriter;
   /** A pessoa que pede vê este cadastro? (409 só revela id e nome de quem ela pode ver.) */
   canSee: (party: Party) => boolean;
+  /**
+   * F2-FIX2 (LGPD): a pessoa que pede vê o DOCUMENTO deste cadastro inteiro (CPF sem máscara)?
+   * Ausente = não (falha fechada): o 409 de documento repetido sai genérico.
+   */
+  canSeeDocument?: (party: Party) => boolean;
 };
 
 export type PartyAuthorizer = (current: Party) => void;
@@ -370,9 +386,14 @@ export class PartiesService<Tx = unknown> {
     }), patch.document?.kind ?? current.document?.kind, refs);
   }
 
+  /**
+   * F2-FIX2: os papéis novos saem da linha TRAVADA na transação (não de `current`, lido antes):
+   * papel dado ou tirado por outra alteração no meio não se perde. `current` só valida o pedido
+   * cedo (sem nenhum papel sobrando → 422 antes de abrir a transação).
+   */
   async changeRoles(context: PartyWriteContext, id: string, current: Party, command: PartyRolesCommand, authorize: PartyAuthorizer): Promise<Party> {
-    const roles = nextRoles(current.roles, command);
-    return this.write(context, id, { roles }, authorize, (before, after) => ({
+    nextRoles(current.roles, command);
+    return this.write(context, id, (locked) => ({ roles: nextRoles(locked.roles, command) }), authorize, (before, after) => ({
       action: 'party.roles',
       resource: 'parties',
       recordId: id,
@@ -411,7 +432,7 @@ export class PartiesService<Tx = unknown> {
   private async write(
     context: PartyWriteContext,
     id: string,
-    patch: PartyPatch,
+    patch: PartyPatch | ((locked: Party) => PartyPatch),
     authorize: PartyAuthorizer,
     event: (before: Party, after: Party) => AuditEvent,
     documentKind: PartyDocument['kind'] | undefined,
@@ -420,7 +441,11 @@ export class PartiesService<Tx = unknown> {
     try {
       return await this.store.transaction(context.scope, async (tx) => {
         await this.assertDefaults(tx, context.scope, refs);
-        const { before, after } = await this.store.repository.update(tx, context.scope, id, patch, context.actorId);
+        // Alteração que depende do estado gravado: trava e relê (update vazio), depois calcula.
+        const resolved = typeof patch === 'function'
+          ? patch((await this.store.repository.update(tx, context.scope, id, {}, context.actorId)).before)
+          : patch;
+        const { before, after } = await this.store.repository.update(tx, context.scope, id, resolved, context.actorId);
         // `before` foi lido com a linha travada: se os papéis mudaram desde a checagem da rota, a
         // decisão é refeita aqui e a alteração é desfeita se não valer mais.
         authorize(before);
@@ -491,13 +516,14 @@ export class PartiesService<Tx = unknown> {
       case 'PARTY_DOCUMENT_DUPLICATE': {
         const existing = error.existingId ? await this.store.repository.get(context.scope, error.existingId) : null;
         const label = documentLabel(existing?.document?.kind ?? documentKind);
-        if (existing && context.canSee(existing)) {
+        // Só quem vê o cadastro E o documento dele inteiro recebe "já existe" com o atalho.
+        if (existing && context.canSee(existing) && context.canSeeDocument?.(existing) === true) {
           return new PartyApiError(409, 'PARTY_DOCUMENT_DUPLICATE', `Já existe um cadastro com este ${label}. Abrir cadastro?`, {
             existingId: existing.id,
             existingName: existing.name,
           });
         }
-        return new PartyApiError(409, 'PARTY_DOCUMENT_DUPLICATE', `Já existe um cadastro com este ${label}, que você não tem permissão para ver. Peça acesso a um administrador.`);
+        return partyDocumentUnavailable();
       }
       case 'PARTY_INVALID':
         if (error.field === 'document') return new PartyApiError(400, 'PARTY_DOCUMENT_INVALID', error.message, { field: 'document' });

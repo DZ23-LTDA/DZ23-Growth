@@ -6,7 +6,11 @@ import { creditRouteAccess } from './f2-credito.js';
 import { pricingRouteAccess } from './f2-precos.js';
 import { commissionsRouteAccess } from './f2-comissoes.js';
 import { salesRouteAccess } from './f2-vendas.js';
+import { contractsRouteAccess } from './f2-contratos.js';
+import { importsRouteAccess } from './f2-importacoes.js';
 import type { RouteAccessDecision } from './builders.js';
+import { salesReportsRouteAccess } from './f2-relatorios-vendas.js';
+import { crmRouteAccess } from './f2-funil.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -30,7 +34,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

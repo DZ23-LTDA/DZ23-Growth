@@ -1,7 +1,7 @@
 import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { successResponse } from '../../core/responses.js';
-import { canApproveSales, decideSalesRecord, salesListScope } from '../../sales/sales-access.js';
+import { canApproveSales, decideSalesRecord, salesFinanceScopes, salesListScope } from '../../sales/sales-access.js';
 import { salesDocumentNotFound } from '../../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
@@ -78,6 +78,7 @@ function context(request: FastifyRequest, dependencies: SalesRouteDependencies, 
     scope,
     actorId,
     canApprove: canApproveSales(actorId, access),
+    financeScopes: salesFinanceScopes(access),
     audit: async (event, transaction) => {
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, request, event, transaction);

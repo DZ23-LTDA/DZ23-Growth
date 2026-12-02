@@ -14,7 +14,7 @@ import { CommissionError } from './commission.types.js';
 import type { SalesDocument } from '../../../shared/src/sales.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
-import type { CommissionsPort, ReceivablesPort, SaleReceivableStatus } from '../sales/index.js';
+import type { CommissionsPort, SaleReceivableStatus, SalesScope } from '../sales/index.js';
 import type { CommissionEntryChange, CommissionListQuery, CommissionPageQuery, CommissionStore } from './commission.repository.js';
 import type {
   CommissionEntry,
@@ -24,8 +24,14 @@ import type {
   CommissionSummaryRow,
 } from './commission.types.js';
 
-/** O que a comissão lê dos recebíveis da venda (C5): só o estado das parcelas. */
-export type CommissionReceivablesReader = Pick<ReceivablesPort, 'statusForSale'>;
+/**
+ * O que a comissão lê dos recebíveis da venda (C5): só o estado das parcelas. F2-FIX1 (achado 3): no
+ * pagamento a leitura recebe a transação do pagamento (`tx`), para não pedir outra conexão ao pool
+ * com a transação aberta e as entradas travadas; sem `tx` (lista e resumo) abre o próprio escopo.
+ */
+export interface CommissionReceivablesReader<Tx = DatabaseTransaction> {
+  statusForSale(scope: SalesScope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]>;
+}
 
 export type CommissionAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
 
@@ -34,6 +40,12 @@ export type CommissionWriteContext = {
   actorId: string;
   /** Grava na trilha na transação da mudança; falha desfaz tudo. */
   audit: CommissionAuditWriter;
+  /**
+   * F2-FIX1 (achado 2): decide, DENTRO da transação, se quem pede pode pagar/cancelar o pagamento do
+   * vendedor. Recebe o dono do pagamento: o usuário do vendedor (`undefined` se o vendedor não tem
+   * usuário ou não existe). Nega lançando (403); nada foi gravado ainda.
+   */
+  authorize: (ownerUserId: string | undefined) => void | Promise<void>;
 };
 
 export type CreatePayoutInput = { salespersonId: string; from: string; to: string; dueDate: string; idempotencyKey: string };
@@ -61,7 +73,7 @@ export const COMMISSION_SYSTEM_ACTOR = 'dz23:vendas';
 export class CommissionsService<Tx = DatabaseTransaction> implements CommissionsPort<Tx> {
   constructor(
     private readonly store: CommissionStore<Tx>,
-    private readonly options: { receivables: CommissionReceivablesReader },
+    private readonly options: { receivables: CommissionReceivablesReader<Tx> },
   ) {}
 
   async onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void> {
@@ -138,15 +150,21 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
 
   async cancelPayout(context: CommissionWriteContext, id: string, input: { reason?: string }): Promise<CommissionPayout> {
     const { scope, actorId } = context;
-    const { repository, payables } = this.store;
+    const { repository, directory, payables } = this.store;
     return this.store.transaction(scope, async (tx) => {
       const payout = await repository.lockPayout(tx, scope, id);
       if (!payout) throw new CommissionError('COMMISSION_PAYOUT_NOT_FOUND');
+      // Dono do pagamento = usuário do vendedor dele ("só os seus" cancela só o do próprio vendedor).
+      await context.authorize((await directory.salesperson(scope, payout.salespersonId, tx))?.userId ?? undefined);
       await repository.lockSalesperson(tx, scope, payout.salespersonId);
       if (payout.status !== 'aberto') throw new CommissionError('COMMISSION_PAYOUT_NOT_OPEN');
       const title = await payables.statusOf(tx, scope, payout.payableRecordId);
-      // Só com o título aberto (ou já cancelado/removido no Financeiro); pago ou desconhecido: recusa.
-      if (title !== null && title !== 'aberta' && title !== 'cancelada') throw new CommissionError('COMMISSION_PAYOUT_ALREADY_PAID');
+      // Só com o título aberto ou cancelado no Financeiro. Título apagado ou ausente: falha FECHADA
+      // (sem ele não dá para saber se a comissão foi paga); pago ou desconhecido: recusa.
+      if (title === null || title === 'removida') throw new CommissionError('COMMISSION_PAYOUT_PAYABLE_MISSING');
+      // F2-FIX3 (achado 2): baixa parcial (qualquer valor pago) também recusa — o dinheiro já saiu.
+      if (title === 'parcial') throw new CommissionError('COMMISSION_PAYOUT_PARTIALLY_PAID');
+      if (title !== 'aberta' && title !== 'cancelada') throw new CommissionError('COMMISSION_PAYOUT_ALREADY_PAID');
       const lines = await repository.payoutLines(tx, scope, payout.id);
       const entries = new Map((await repository.lockEntries(tx, scope, lines.map((line) => line.entryId))).map((entry) => [entry.id, entry]));
       const changes: CommissionEntryChange[] = [];
@@ -179,12 +197,15 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     const { repository, directory, payables } = this.store;
     // Pagamentos do mesmo vendedor em fila: o segundo vê o que o primeiro pagou (e a chave dele).
     await repository.lockSalesperson(tx, scope, input.salespersonId);
+    const salesperson = await directory.salesperson(scope, input.salespersonId, tx);
+    // Antes até da repetição pela chave: "só os seus" não vê nem paga pagamento de outro vendedor.
+    await context.authorize(salesperson?.userId ?? undefined);
     const existing = await repository.findPayoutByKey(tx, scope, input.idempotencyKey);
     if (existing) return { payout: replayOrRefuse(existing, input), replayed: true };
-    const salesperson = await directory.salesperson(scope, input.salespersonId, tx);
     if (!salesperson) throw new CommissionError('COMMISSION_SALESPERSON_NOT_FOUND');
     const entries = await repository.lockPayable(tx, scope, { salespersonId: input.salespersonId, from: input.from, to: input.to });
-    const plan = planPayout(entries, await this.receivablesFor(scope, entries));
+    // Parcelas lidas NA transação do pagamento (mesma conexão; não segura uma segunda do pool).
+    const plan = planPayout(entries, await this.receivablesFor(scope, entries, tx));
     const payoutId = randomUUID();
     const ownerId = salesperson.userId ?? actorId;
     const { recordId } = await payables.createForPayout(tx, scope, {
@@ -235,10 +256,19 @@ export class CommissionsService<Tx = DatabaseTransaction> implements Commissions
     return { payout, replayed: false };
   }
 
-  /** Parcelas das vendas cujo liberado depende do recebimento (uma leitura por venda). */
-  private async receivablesFor(scope: CommissionScope, entries: readonly CommissionEntry[]): Promise<Map<string, SaleReceivableStatus[]>> {
+  /**
+   * Parcelas das vendas cujo liberado depende do recebimento (uma leitura por venda). Com `tx`, em
+   * série na conexão da transação (uma conexão não roda consultas em paralelo); sem `tx`, em paralelo.
+   */
+  private async receivablesFor(scope: CommissionScope, entries: readonly CommissionEntry[], tx?: Tx): Promise<Map<string, SaleReceivableStatus[]>> {
     const saleIds = salesNeedingReceivables(entries);
-    const statuses = await Promise.all(saleIds.map((saleId) => this.options.receivables.statusForSale(scope, saleId)));
+    const reader = this.options.receivables;
+    if (tx !== undefined) {
+      const inTransaction = new Map<string, SaleReceivableStatus[]>();
+      for (const saleId of saleIds) inTransaction.set(saleId, await reader.statusForSale(scope, saleId, tx));
+      return inTransaction;
+    }
+    const statuses = await Promise.all(saleIds.map((saleId) => reader.statusForSale(scope, saleId)));
     return new Map(saleIds.map((saleId, index) => [saleId, statuses[index]!]));
   }
 }

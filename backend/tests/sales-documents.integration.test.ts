@@ -9,6 +9,7 @@ import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { DEFAULT_SALES_SETTINGS } from '../shared/src/sales.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
@@ -107,22 +108,9 @@ describeWithDatabase('F2-C2: documentos de venda no PostgreSQL', () => {
   });
 
   async function cleanup(): Promise<void> {
-    // Os gatilhos de guarda também valem para o dono (dz23_migrator): a limpeza do teste os desliga
-    // só dentro desta transação (o ALTER volta no mesmo COMMIT).
-    await admin.query('BEGIN');
-    await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents DISABLE TRIGGER USER');
-    for (const nameOf of ['sales_document_events', 'sales_document_installments', 'sales_document_items']) {
-      await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
-    }
-    await admin.query('DELETE FROM public.sales_documents WHERE tenant_id = $1 AND source_document_id IS NOT NULL', [tenantId]);
-    await admin.query('DELETE FROM public.sales_documents WHERE tenant_id = $1', [tenantId]);
-    await admin.query('DELETE FROM public.sales_settings WHERE tenant_id = $1', [tenantId]);
-    await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents ENABLE TRIGGER USER');
-    await admin.query('COMMIT');
+    // F2-FIX3 (item 7): trava as tabelas de venda SEM ESPERAR e tenta de novo (padrão da C8), para não
+    // entrar em impasse com as outras suítes de integração que rodam ao mesmo tempo no mesmo banco.
+    await deleteSalesDocumentsOfTenant(admin, tenantId, { extraStatements: [['DELETE FROM public.sales_settings WHERE tenant_id = $1', [tenantId]]] });
     await admin.query('DELETE FROM public.catalog_item_variants WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);

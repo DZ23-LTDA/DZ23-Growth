@@ -9,8 +9,6 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { SerasaAdapter, drizzleCreditChecksStore } from '../api/src/credit/index.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { drizzlePartiesStore } from '../api/src/parties/index.js';
-import { registerCreditChecksRoutes } from '../api/src/plugins/credit-checks.js';
-import { registerPartiesRoutes } from '../api/src/plugins/parties.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { startSerasaSimulator, type SerasaSimulator } from '../scripts/simuladores/serasa-simulador.js';
 import { buildTestApp } from './helpers/app.js';
@@ -83,11 +81,9 @@ describeWithDatabase('F2-B5: consulta de crédito no PostgreSQL', () => {
         moduleAccess: new InMemoryWorkspaceModuleAccessService(),
         billing: cobrancaComPlanoPara('business', [{ tenantId, companyId: companyA }, { tenantId, companyId: companyB }]),
         parties,
+        creditChecks: credit,
       },
     );
-    // Junção (app.ts/helpers/app.ts): antes de aplicada, o próprio teste registra as rotas com as mesmas dependências.
-    if (!context.app.hasRoute({ method: 'GET', url: '/api/parties' })) await registerPartiesRoutes(context.app, parties);
-    if (!context.app.hasRoute({ method: 'POST', url: '/api/parties/:id/credit-checks' })) await registerCreditChecksRoutes(context.app, credit);
     await context.app.ready();
   }, 120_000);
 

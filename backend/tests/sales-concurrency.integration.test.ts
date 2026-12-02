@@ -9,6 +9,7 @@ import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesApiError, SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 import { RecordingCommissionsPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -100,19 +101,9 @@ describeWithDatabase('F2-C4: vendas no PostgreSQL (concorrência e transação �
   });
 
   async function cleanup(): Promise<void> {
-    await admin.query('BEGIN');
-    await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments DISABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents DISABLE TRIGGER USER');
-    for (const table of ['sales_document_events', 'sales_document_installments', 'sales_document_items']) {
-      await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
-    }
-    await admin.query('DELETE FROM public.sales_documents WHERE tenant_id = $1 AND source_document_id IS NOT NULL', [tenantId]);
-    await admin.query('DELETE FROM public.sales_documents WHERE tenant_id = $1', [tenantId]);
-    await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_document_installments ENABLE TRIGGER USER');
-    await admin.query('ALTER TABLE public.sales_documents ENABLE TRIGGER USER');
-    await admin.query('COMMIT');
+    // F2-FIX3 (item 7): trava as tabelas de venda SEM ESPERAR e tenta de novo (padrão da C8), para não
+    // entrar em impasse com as outras suítes de integração que rodam ao mesmo tempo no mesmo banco.
+    await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('DELETE FROM public.sales_settings WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);

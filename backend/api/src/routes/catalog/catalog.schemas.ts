@@ -169,7 +169,7 @@ export const catalogRouteSchemas = {
   createItem: {
     tags, security,
     summary: 'Cadastra item do catálogo (idempotente)',
-    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED). Exige produtos: criar.`,
+    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED; FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.`,
     response: writeErrors,
   },
   updateItem: {
@@ -199,7 +199,7 @@ export const catalogRouteSchemas = {
   applyPriceAdjustment: {
     tags, security,
     summary: 'Aplica o reajuste de preço em lote da prévia (idempotente)',
-    description: 'Corpo { previewToken, idempotencyKey }. Resposta { updated }. A mesma chave devolve o mesmo resultado sem reaplicar; preço mudado depois da prévia → 409 PRICE_ADJUSTMENT_STALE. Exige produtos: editar.',
+    description: 'Corpo { previewToken, idempotencyKey }. Resposta { updated }. A mesma chave devolve o mesmo resultado sem reaplicar; preço mudado depois da prévia → 409 PRICE_ADJUSTMENT_STALE. Kit com preço "soma" cujo componente seguia o preço do item reajustado é recalculado na mesma transação (preço negociado no kit não muda). Exige produtos: editar.',
     response: writeErrors,
   },
 } as const;

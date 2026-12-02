@@ -1,0 +1,6 @@
+Nome;CPF;E-mail;Cidade
+João da Silva Sintético;27182800772;joao@exemplo.test;São José
+Ana Sintética;27182800853;ana@exemplo.test;Curitiba
+Carlos Inválido;12345678900;carlos@exemplo.test;Recife
+Beatriz Sintética;27182800934;bia@exemplo.test;Natal
+João Repetido;27182800772;outro@exemplo.test;Belém

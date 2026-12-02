@@ -41,3 +41,20 @@ export function salesListScope(actorId: string, access: EffectiveAccess): SalesL
   const grants = access.grants.filter((grant) => grant.resource === 'sales' && grant.actions.includes('view'));
   return grants.some((grant) => grant.ownOnly !== true) ? { mode: 'all' } : { mode: 'own', ownerId: actorId };
 }
+
+/**
+ * F2-FIX3 (achado 6): escopo de conta bancária e centro de custo do perfil para a venda — o mesmo
+ * critério do Financeiro da F1 (`decideAccess`, `withinScope`): dono vê tudo; o perfil, as listas
+ * dele (`"all"` = sem limite); escopo ausente ou malformado nega tudo (falha fechada).
+ */
+export function salesFinanceScopes(access: EffectiveAccess): { bankAccountIds: 'all' | string[]; costCenterIds: 'all' | string[] } {
+  if (access?.isOwner === true) return { bankAccountIds: 'all', costCenterIds: 'all' };
+  const scopes = access?.scopes as unknown;
+  const pick = (value: unknown): 'all' | string[] => {
+    if (value === 'all') return 'all';
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id !== '') : [];
+  };
+  if (!scopes || typeof scopes !== 'object') return { bankAccountIds: [], costCenterIds: [] };
+  const record = scopes as { bankAccountIds?: unknown; costCenterIds?: unknown };
+  return { bankAccountIds: pick(record.bankAccountIds), costCenterIds: pick(record.costCenterIds) };
+}

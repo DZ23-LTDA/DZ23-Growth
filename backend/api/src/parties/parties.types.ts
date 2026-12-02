@@ -143,8 +143,24 @@ export interface PartyListQuery {
   active?: boolean;
   /** F2-B3: só os cadastros deste dono (perfil "só os seus"); a lista e o total saem filtrados. */
   ownerId?: string;
+  /**
+   * F2-FIX2 (LGPD): quem pode achar a pessoa pelo DOCUMENTO na busca. Ausente = todos (uso interno).
+   * Presente: o CPF só casa nas pessoas cujo CPF quem pesquisa vê inteiro (as que ela pode editar);
+   * nas outras a busca vale só para nome, nome fantasia, e-mail e telefones. CNPJ sempre casa.
+   */
+  documentSearch?: PartyDocumentSearchPolicy;
   page: number;
   pageSize: number;
+}
+
+/** Alcance de `edit` num recurso de pessoas: em todas, só nas do próprio dono, ou em nenhuma. */
+export type PartyEditReach = 'all' | 'own' | 'none';
+
+/** F2-FIX2: o CPF casa na busca só onde quem pesquisa edita a pessoa (o mesmo critério da máscara). */
+export interface PartyDocumentSearchPolicy {
+  actorId: string;
+  customers: PartyEditReach;
+  suppliers: PartyEditReach;
 }
 
 export interface PartyListResult { items: Party[]; total: number }

@@ -6,6 +6,7 @@ import { toCents } from '../../../shared/src/money.js';
 
 import {
   applyPatch,
+  assertContractTransition,
   isUuid,
   normalizeAccumulated,
   normalizeQuantity,
@@ -242,6 +243,8 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
     const { items: _items, createdAt: _createdAt, updatedAt: _updatedAt, createdBy: _createdBy, updatedBy: _updatedBy, ...header } = before;
     const next = patchContractHeader(header, patch);
     validateContract(next);
+    // F2-D3: recusa antes do banco; o gatilho trg_sales_contracts_guard (001450) é a última linha.
+    assertContractTransition(before.status, next.status);
     const items = patch.items === undefined ? null : prepareContractItems(patch.items);
     await guard(tx.update(salesContracts)
       .set({ ...contractColumns(next), updatedBy: actorId, updatedAt: sql`pg_catalog.now()` })
@@ -413,9 +416,9 @@ export class DrizzleContractsRepository implements ContractsRepository<DatabaseT
   }
 }
 
-type PgFailure = { code?: string; constraint?: string; cause?: PgFailure };
+type PgFailure = { code?: string; constraint?: string; message?: string; cause?: PgFailure };
 
-/** Traduz a recusa do banco (único, FK, CHECK) para `ContractError`; o resto sobe como veio. */
+/** Traduz a recusa do banco (único, FK, CHECK, gatilho de transição da F2-D3) para `ContractError`; o resto sobe como veio. */
 async function guard<T>(operation: PromiseLike<T>): Promise<T> {
   try {
     return await operation;
@@ -427,6 +430,8 @@ async function guard<T>(operation: PromiseLike<T>): Promise<T> {
     const constraint = failure?.constraint;
     if (failure?.code === '23505' && constraint && UNIQUE_ERRORS[constraint]) throw new ContractError(UNIQUE_ERRORS[constraint]!);
     if (failure?.code === '23503' && constraint && FOREIGN_KEY_ERRORS[constraint]) throw new ContractError(FOREIGN_KEY_ERRORS[constraint]!);
+    // F2-D3: o gatilho trg_sales_contracts_guard (001450) recusa transição fora da tabela (23514, sem constraint).
+    if (failure?.code === '23514' && failure.message === 'CONTRACT_TRANSITION_INVALID') throw new ContractError('CONTRACT_TRANSITION_INVALID');
     if (failure?.code === '23514' && constraint) {
       const match = CHECK_ERRORS.find(([prefix]) => constraint.startsWith(prefix));
       if (match) throw new ContractError(match[1]);

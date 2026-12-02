@@ -12,6 +12,7 @@ import {
   searchNormalize,
   skusToCheck,
 } from './catalog-prepare.js';
+import { kitPriceCents } from './catalog-rules.js';
 
 import type { PreparedCatalogItem } from './catalog-prepare.js';
 import type {
@@ -209,6 +210,44 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
       updated += 1;
     }
     return updated;
+  }
+
+  /** F2-FIX2: o mesmo do Postgres — componente que seguia o item acompanha; kit "soma" recalculado. */
+  async recalculateSumKits(tx: InMemoryCatalogTransaction, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number> {
+    this.assertOpen(tx);
+    void actorId;
+    const key = scopeKey(assertScope(scope));
+    const byItem = new Map(changes.filter((change) => change.afterCents !== change.beforeCents).map((change) => [change.id, change] as const));
+    let recalculated = 0;
+    for (const stored of this.state.items.values()) {
+      const kit = stored.item.kit;
+      if (stored.scopeKey !== key || stored.deleted || stored.item.type !== 'kit' || kit?.pricing !== 'soma') continue;
+      let touched = false;
+      const components = kit.components.map((component) => {
+        const change = byItem.get(component.componentItemId);
+        if (!change || component.unitPriceCents !== change.beforeCents) return component;
+        if (component.componentVariantId !== undefined) {
+          const variant = this.state.items.get(component.componentItemId)?.item.variants.find((candidate) => candidate.id === component.componentVariantId);
+          if (variant?.salePriceCents !== undefined) return component;
+        }
+        touched = true;
+        return { ...component, unitPriceCents: change.afterCents };
+      });
+      if (!touched) continue;
+      const next = { ...stored.item, kit: { ...kit, components } };
+      const price = kitPriceCents(next);
+      stored.item = { ...next, salePriceCents: price, updatedAt: this.now() };
+      if (price !== next.salePriceCents) recalculated += 1;
+    }
+    return recalculated;
+  }
+
+  /** F2-FIX2: item vivo da empresa, na transação aberta (em memória as transações já são em série). */
+  async lock(tx: InMemoryCatalogTransaction, scope: CatalogScope, id: string): Promise<CatalogItem> {
+    this.assertOpen(tx);
+    const stored = this.findItem(assertScope(scope), id);
+    if (!stored) throw new CatalogError('CATALOG_ITEM_NOT_FOUND');
+    return clone(stored.item);
   }
 
   async listCategories(scope: CatalogScope): Promise<CatalogCategory[]> {

@@ -15,7 +15,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type { EffectiveAccess } from "../../backend/shared/src/access-control";
 import { clearDrafts } from "@/features/drafts/draft-storage";
-import { isPlatformPermission, type AppRole, type PlatformPermission, type User } from "@/types/auth";
+import type { AppRole, PlatformPermission, User } from "@/types/auth";
 import type { Company, Membership, Tenant } from "@/types/tenant";
 
 export interface AuthSessionInput {
@@ -61,11 +61,20 @@ interface AuthState extends AuthSessionInput {
   hasAnyPermission: (perms: PlatformPermission[]) => boolean;
 }
 
-/** Sessão salva por versões antigas: do usuário, só ficam as permissões da plataforma. */
-function onlyPlatformPermissionsOfUser(user: unknown): unknown {
-  if (!user || typeof user !== "object") return user;
-  const permissions = (user as { permissions?: unknown }).permissions;
-  return { ...user, permissions: Array.isArray(permissions) ? permissions.filter(isPlatformPermission) : [] };
+/** O mínimo para reabrir a sessão: ids opacos, nenhum dado pessoal. */
+type PersistedAuthState = Pick<AuthState, "sessionId" | "selectedTenantId" | "selectedCompanyId">;
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function pickPersistedSession(source: unknown): PersistedAuthState {
+  const state = source && typeof source === "object" ? (source as Record<string, unknown>) : {};
+  return {
+    sessionId: stringOrNull(state.sessionId),
+    selectedTenantId: stringOrNull(state.selectedTenantId),
+    selectedCompanyId: stringOrNull(state.selectedCompanyId),
+  };
 }
 
 const EMPTY: AuthSessionInput & { selectedTenantId: null; selectedCompanyId: null } = {
@@ -132,6 +141,8 @@ export const useAuthStore = create<AuthState>()(
       markReady: () => set({ ready: true }),
       clear: () => {
         set({ ...EMPTY, ready: true });
+        // F02-FIX4 item 2: sem sessão, nada de autenticação fica no navegador (nem a chave vazia).
+        useAuthStore.persist.clearStorage();
         // F1-FIX3 item 11: logout, sessão expirada ou revogada passam por aqui; rascunhos de
         // formulário não ficam no navegador depois que a sessão sai.
         clearDrafts();
@@ -153,40 +164,13 @@ export const useAuthStore = create<AuthState>()(
     {
       name: "dz23.auth",
       storage: createJSONStorage(() => localStorage),
-      // v3 (F1-C5): `permissions` guarda só as da plataforma; o acesso na empresa é `access`,
-      // que só vale depois de o `/me` confirmar (o salvo por versões antigas é descartado).
-      version: 3,
-      migrate: (persisted) => {
-        if (!persisted || typeof persisted !== "object") return persisted as AuthState;
-        const legacy = persisted as Record<string, unknown>;
-        const { accessToken: _accessToken, refreshToken: _refreshToken, ...safe } = legacy;
-        void _accessToken;
-        void _refreshToken;
-        return {
-          ...safe,
-          user: onlyPlatformPermissionsOfUser(safe.user),
-          permissions: Array.isArray(safe.permissions) ? safe.permissions.filter(isPlatformPermission) : [],
-          access: null,
-          accessCompanyId: null,
-          accessToken: null,
-        } as unknown as AuthState;
-      },
-      partialize: (s) => ({
-        sessionId: s.sessionId,
-        expiresAt: s.expiresAt,
-        user: s.user,
-        tenant: s.tenant,
-        companies: s.companies,
-        memberships: s.memberships,
-        permissions: s.permissions,
-        effectiveRole: s.effectiveRole,
-        access: s.access,
-        accessCompanyId: s.accessCompanyId,
-        onboardingRequired: s.onboardingRequired,
-        nextRoute: s.nextRoute,
-        selectedTenantId: s.selectedTenantId,
-        selectedCompanyId: s.selectedCompanyId,
-      }),
+      // v4 (F02-FIX4 item 2): só o que reabre a sessão fica no navegador — o id da sessão e a
+      // empresa escolhida. Nome, e-mail, empresas, vínculos, permissões e acesso voltam pelo
+      // `/me` a cada abertura (o AuthProvider já espera o `/me` antes de liberar as rotas).
+      // O salvo por versões antigas (v0–v3) perde todo o resto na migração.
+      version: 4,
+      migrate: (persisted) => pickPersistedSession(persisted) as unknown as AuthState,
+      partialize: (s) => pickPersistedSession(s),
     },
   ),
 );

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { compactSearchTerm } from '../search/search-text.js';
 import {
   buildPartySearchText,
+  buildPartySearchTextWithoutDocument,
   canonicalDocument,
   clampPage,
   dropUndefined,
@@ -10,6 +11,7 @@ import {
   mergePartyPatch,
   normalizePartyInput,
   normalizePartySearchTerm,
+  partyDocumentSearchAllowed,
 } from './parties.repository.js';
 import { PARTY_ROLES, PartiesRepositoryError } from './parties.types.js';
 
@@ -84,7 +86,10 @@ export class InMemoryPartiesRepository implements PartiesRepository<unknown> {
       .filter((row) => tag === '' || row.party.tags.includes(tag))
       .filter((row) => query.active === undefined || row.party.active === query.active)
       .filter((row) => query.ownerId === undefined || row.party.ownerId === query.ownerId)
-      .filter((row) => term === null || (term !== '' && (row.searchText.includes(term) || (compact !== null && row.searchText.includes(compact)))))
+      .filter((row) => term === null || (term !== '' && matchesSearch(row.searchText, term, compact)))
+      // F2-FIX2: para quem não vê o CPF da pessoa, a busca vale só fora do documento.
+      .filter((row) => term === null || partyDocumentSearchAllowed(query.documentSearch, row.party)
+        || matchesSearch(buildPartySearchTextWithoutDocument(row.party), term, compact))
       .sort((left, right) => compareText(normalizePartySearchTerm(left.party.name), normalizePartySearchTerm(right.party.name))
         || compareText(left.party.name, right.party.name) || compareText(left.party.id, right.party.id));
     return { items: matches.slice(offset, offset + pageSize).map((row) => structuredClone(row.party)), total: matches.length };
@@ -237,6 +242,11 @@ function scopeKey(scope: PartyScope): string {
 
 function refKey(scope: PartyScope, id: string): string {
   return JSON.stringify([scope.tenantId, scope.companyId, id]);
+}
+
+/** O mesmo LIKE do banco: termo normalizado ou a forma compacta (documento/telefone com máscara). */
+function matchesSearch(text: string, term: string, compact: string | null): boolean {
+  return text.includes(term) || (compact !== null && text.includes(compact));
 }
 
 /** Ordem por código de ponto, como o ORDER BY ... COLLATE "C" do banco. */

@@ -233,6 +233,13 @@ export interface CatalogPriceChange {
 export interface CatalogPriceWriter<Tx> {
   listPriceTargets(tx: Tx, scope: CatalogScope, filter: CatalogPriceTargetFilter, options: { limit: number; lock?: boolean }): Promise<CatalogPriceTarget[]>;
   applySalePrices(tx: Tx, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number>;
+  /**
+   * F2-FIX2: depois de `applySalePrices`, na mesma transação. Componente de kit "soma" que seguia o
+   * preço do item reajustado (preço no kit = preço de antes do item, sem variação com preço próprio)
+   * passa para o preço novo, e o preço do kit é recalculado (soma de quantidade × preço no kit).
+   * Componente com preço negociado no kit fica como está. Devolve quantos kits mudaram de preço.
+   */
+  recalculateSumKits(tx: Tx, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number>;
 }
 
 export interface CatalogSkuMatch {
@@ -250,6 +257,8 @@ export interface CatalogRepository<Tx> {
   findBySku(scope: CatalogScope, sku: string): Promise<CatalogSkuMatch | null>;
   create(tx: Tx, scope: CatalogScope, input: CatalogItemInput, actorId: string, options?: CatalogCreateOptions): Promise<CatalogItem>;
   update(tx: Tx, scope: CatalogScope, id: string, patch: CatalogItemPatch, actorId: string): Promise<{ before: CatalogItem; after: CatalogItem }>;
+  /** F2-FIX2: trava o item vivo na transação (FOR UPDATE) e o devolve; inexistente → CATALOG_ITEM_NOT_FOUND. */
+  lock(tx: Tx, scope: CatalogScope, id: string): Promise<CatalogItem>;
   softDelete(tx: Tx, scope: CatalogScope, id: string, actorId: string): Promise<void>;
   /** Componente de kit ativo ou item usado em tabela de preço, venda ou contrato (tabelas futuras toleradas). */
   isReferenced(scope: CatalogScope, id: string): Promise<boolean>;

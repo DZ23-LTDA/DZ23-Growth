@@ -325,3 +325,41 @@ describe('ambiente da consulta de crédito', () => {
     expect(() => loadEnv(validEnv({ CREDIT_PROVIDER: 'equifax' }))).toThrow();
   });
 });
+
+/*
+ * F2-FIX3 (achado 4 da revisão da onda 3): chave de envio reutilizada para OUTRA pessoa consultada é
+ * recusada (409) ANTES de chamar o provedor pago — em série e em pedidos simultâneos. O contador de
+ * chamadas do provedor prova que nada foi cobrado. (A correção entrou na F2-FIX1, acb5978d; este é o
+ * teste de regressão no serviço, sem HTTP.)
+ */
+describe('F2-FIX3: chave reutilizada para outra pessoa não chama o provedor', () => {
+  it('em série: 2ª pessoa com a mesma chave → 409 CREDIT_IDEMPOTENCY_KEY_REUSED e o provedor foi chamado 1 vez', async () => {
+    const provider = fakeProvider();
+    const { service, parties, party, store, context } = await setup({ provider });
+    const other = await parties.repository.create(undefined, SCOPE, { kind: 'pj', roles: ['customer'], name: 'Outra Pessoa Ltda', document: { kind: 'cnpj', value: cnpjEndingWith(7) } }, 'dono-b5');
+    await service.request(context(), party.id, { confirmCost: true, idempotencyKey: 'chave-fix3-0001' });
+    expect(provider.calls).toBe(1);
+    for (const force of [false, true]) {
+      const error = await apiError(service.request(context(), other.id, { confirmCost: true, force, idempotencyKey: 'chave-fix3-0001' }));
+      expect(error).toMatchObject({ statusCode: 409, code: 'CREDIT_IDEMPOTENCY_KEY_REUSED' });
+    }
+    expect(provider.calls).toBe(1);
+    expect(store.checks().map((check) => check.partyId)).toEqual([party.id]);
+  });
+
+  it('simultâneos: mesma chave para 2 pessoas → uma consulta, um 409, uma cobrança só', async () => {
+    const provider = fakeProvider(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return report();
+    });
+    const { service, parties, party, store, context } = await setup({ provider });
+    const other = await parties.repository.create(undefined, SCOPE, { kind: 'pj', roles: ['customer'], name: 'Outra Pessoa Ltda', document: { kind: 'cnpj', value: cnpjEndingWith(8) } }, 'dono-b5');
+    const command = { confirmCost: true, force: true, idempotencyKey: 'chave-fix3-0002' };
+    const results = await Promise.allSettled([service.request(context(), party.id, command), service.request(context(), other.id, command)]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const rejected = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ statusCode: 409, code: 'CREDIT_IDEMPOTENCY_KEY_REUSED' });
+    expect(provider.calls).toBe(1);
+    expect(store.checks()).toHaveLength(1);
+  });
+});

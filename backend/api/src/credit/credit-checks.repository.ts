@@ -85,6 +85,12 @@ export interface CreditChecksStore<Tx = unknown> {
   lockParty(tx: Tx, scope: PartyScope, partyId: string): Promise<CreditParty | null>;
   setPartyCreditStatus(tx: Tx, scope: PartyScope, partyId: string, status: Exclude<PartyCreditStatus, 'sem_consulta'>, actorId: string): Promise<void>;
   findById(tx: Tx, scope: PartyScope, id: string): Promise<CreditCheck | null>;
+  /**
+   * F2-FIX1: a consulta gravada com esta chave na empresa (inclusive de outra pessoa), ANTES de chamar
+   * o provedor. No Postgres trava a chave (advisory lock da transação): pedidos simultâneos com a mesma
+   * chave para pessoas diferentes entram em fila e só um chega ao provedor.
+   */
+  findByIdempotencyKey(tx: Tx, scope: PartyScope, idempotencyKey: string): Promise<CreditCheck | null>;
   /** A consulta mais nova da pessoa feita a partir de `since`. */
   latestSince(tx: Tx, scope: PartyScope, partyId: string, since: Date): Promise<CreditCheck | null>;
   insert(tx: Tx, scope: PartyScope, check: NewCreditCheck): Promise<CreditCheck>;
@@ -193,6 +199,13 @@ export function drizzleCreditChecksStore(database: DatabaseService): CreditCheck
       const [row] = await tx.select().from(creditChecks).where(and(byScope(scope), eq(creditChecks.id, id)));
       return row ? fromRow(row) : null;
     },
+    async findByIdempotencyKey(tx, scope, idempotencyKey) {
+      await tx.execute(sql`
+        SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`credit-checks:${scope.tenantId}:${scope.companyId}:${idempotencyKey}`}, 0))
+      `);
+      const [row] = await tx.select().from(creditChecks).where(and(byScope(scope), eq(creditChecks.idempotencyKey, idempotencyKey)));
+      return row ? fromRow(row) : null;
+    },
     async latestSince(tx, scope, partyId, since) {
       const [row] = await tx.select().from(creditChecks)
         .where(and(byScope(scope), eq(creditChecks.partyId, partyId), isNull(creditChecks.deletedAt), gte(creditChecks.createdAt, since)))
@@ -288,6 +301,10 @@ export function inMemoryCreditChecksStore(partiesStore: InMemoryPartiesStore): I
     },
     async findById(_tx, scope, id) {
       const row = rows.find((item) => inScope(item, scope) && item.check.id === id);
+      return row ? structuredClone(row.check) : null;
+    },
+    async findByIdempotencyKey(_tx, scope, idempotencyKey) {
+      const row = rows.find((item) => inScope(item, scope) && item.idempotencyKey === idempotencyKey);
       return row ? structuredClone(row.check) : null;
     },
     async latestSince(_tx, scope, partyId, since) {

@@ -118,7 +118,14 @@ import { createSalesReceivablesAdapter } from './finance/sales-receivables.adapt
 import { registerCommissionsRoutes } from './plugins/commissions.js';
 import type { CommissionsPluginDependencies } from './plugins/commissions.js';
 import { registerSalesRoutes } from './plugins/sales.js';
+import { registerSalesReportsRoutes } from './plugins/sales-reports.js';
+import { registerCrmRoutes } from './plugins/crm.js';
+import type { CrmPluginDependencies } from './plugins/crm.js';
 import type { SalesPluginDependencies } from './plugins/sales.js';
+import { registerRecurringContractsRoutes } from './plugins/recurring-contracts.js';
+import type { RecurringContractsPluginDependencies } from './plugins/recurring-contracts.js';
+import { registerImportsRoutes } from './plugins/imports.js';
+import type { ImportsPluginDependencies } from './plugins/imports.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -194,6 +201,12 @@ export async function buildApp(
   commissions?: CommissionsPluginDependencies,
   // F2-C4: vendas (app de teste: portas e repositórios em memória). Padrão: Postgres + C5 + C6.
   sales: Partial<SalesPluginDependencies> = {},
+  // F2-D3: contratos recorrentes (app de teste: em memória). Padrão: Postgres + cache de índices (D2), só leitura.
+  recurringContracts: RecurringContractsPluginDependencies = {},
+  // F2-E1: importação por planilha (app de teste: em memória). Padrão: Postgres.
+  imports: ImportsPluginDependencies = {},
+  // F2-C7: funil injetável (app de teste: em memória). Padrão: Postgres + as mesmas portas das vendas.
+  crm: Partial<CrmPluginDependencies> = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -298,7 +311,25 @@ export async function buildApp(
     receivables: sales.receivables ?? salesReceivables,
     commissions: sales.commissions ?? commissionsService,
   });
+  await registerCrmRoutes(app, {
+    ...crm,
+    sales: crm.sales ?? {
+      ...sales,
+      receivables: sales.receivables ?? salesReceivables,
+      commissions: sales.commissions ?? commissionsService,
+    },
+  });
+  // F2-C8: relatório de vendas e resumo do cliente, sobre os mesmos repositórios das vendas, pessoas e consultas de crédito.
+  await registerSalesReportsRoutes(app, {
+    receivables: sales.receivables ?? salesReceivables,
+    ...(sales.store ? { sales: sales.store.repository } : {}),
+    ...(sales.lookups ? { salespeople: sales.lookups.pricing } : {}),
+    ...(parties.store ? { parties: parties.store.repository } : {}),
+    ...(creditChecks.store ? { creditChecks: creditChecks.store } : {}),
+  });
+  await registerRecurringContractsRoutes(app, recurringContracts);
   await registerCreditChecksRoutes(app, creditChecks);
+  await registerImportsRoutes(app, imports);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);

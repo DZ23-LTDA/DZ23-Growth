@@ -81,10 +81,16 @@ import type { CommissionsPluginDependencies } from '../../api/src/plugins/commis
 import { InMemoryCatalogRepository } from '../../api/src/catalog/index.js';
 import { inMemorySalesStore } from '../../api/src/sales/sales.service.js';
 import type { SalesPluginDependencies } from '../../api/src/plugins/sales.js';
+import { inMemoryContractsStore } from '../../api/src/recurring-contracts/contracts.service.js';
+import type { RecurringContractsPluginDependencies } from '../../api/src/plugins/recurring-contracts.js';
+import { inMemoryImportBackend } from '../../api/src/imports/import.backend.js';
+import type { ImportsPluginDependencies } from '../../api/src/plugins/imports.js';
 import { RecordingCommissionsPort, RecordingReceivablesPort } from './sales-test-ports.js';
 import type { PartiesPluginDependencies } from '../../api/src/plugins/parties.js';
 import { creditChecksForTestApp } from './credit-checks.js';
 import type { CreditChecksPluginDependencies } from '../../api/src/plugins/credit-checks.js';
+import { inMemoryCrmStore } from '../../api/src/crm/index.js';
+import type { CrmPluginDependencies } from '../../api/src/plugins/crm.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -97,6 +103,12 @@ export type BuildTestAppOptions = {
   commissions?: CommissionsPluginDependencies;
   /** F2-C4: dependências da API de vendas (padrão: em memória, com portas que só registram). */
   sales?: Partial<SalesPluginDependencies>;
+  /** F2-D3: dependências da API de contratos recorrentes (padrão: em memória, sem índice no cache). */
+  recurringContracts?: RecurringContractsPluginDependencies;
+  /** F2-E1: dependências da importação por planilha (padrão: em memória, sobre as pessoas do app de teste). */
+  imports?: ImportsPluginDependencies;
+  /** F2-C7: dependências do funil (padrão: em memória, com as mesmas vendas em memória). */
+  crm?: Partial<CrmPluginDependencies>;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -239,6 +251,12 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   const partiesRepository = new InMemoryPartiesRepository();
   const pricingBackend = inMemoryPricingApiBackend({ parties: partiesRepository });
   const partiesDependencies = options.parties ?? { store: inMemoryPartiesStore(partiesRepository, pricingPartyDefaults(pricingBackend.memory.pricing)) };
+  const salesDependencies = options.sales ?? {
+    receivables: new RecordingReceivablesPort(),
+    commissions: new RecordingCommissionsPort(),
+    store: inMemorySalesStore(),
+    lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
+  };
   const app = await buildApp(
     config,
     database,
@@ -275,12 +293,14 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.creditChecks ?? creditChecksForTestApp(partiesDependencies),
     options.pricing ?? { backend: pricingBackend },
     options.commissions ?? { store: inMemoryCommissionStore({ pricing: new InMemoryPricingRepository() }), receivables: { statusForSale: async () => [] } },
-    options.sales ?? {
-      receivables: new RecordingReceivablesPort(),
-      commissions: new RecordingCommissionsPort(),
-      store: inMemorySalesStore(),
+    salesDependencies,
+    options.recurringContracts ?? {
+      store: inMemoryContractsStore(),
       lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
+      indexProjection: { latestAccumulated12m: async () => null },
     },
+    options.imports ?? { backend: inMemoryImportBackend({ parties: partiesRepository, catalog: new InMemoryCatalogRepository() }) },
+    options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
   );
 
   return {
