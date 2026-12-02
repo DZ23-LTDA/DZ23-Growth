@@ -115,7 +115,7 @@ describe('InMemorySalesRepository', () => {
     ]);
   });
 
-  it('edição: orçamento editável recalcula totais; venda confirmada só muda observações e vendedor', async () => {
+  it('edição: orçamento editável recalcula totais; venda confirmada só muda observações (F2-FIX16: vendedor não)', async () => {
     const repository = new InMemorySalesRepository();
     const quote = await repository.transaction((tx) => repository.create(tx, scopeA, draft({ installments: [] }), actor));
     const edited = await repository.transaction((tx) => repository.update(tx, scopeA, quote.id, {
@@ -132,8 +132,13 @@ describe('InMemorySalesRepository', () => {
     expect(cleared.after.notes).toBe('Entrega rápida');
 
     const sale = await repository.transaction((tx) => repository.create(tx, scopeA, draft({ kind: 'venda', installments: [] }), actor));
-    const notes = await repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { notes: 'Ligar antes', internalNotes: 'VIP', salespersonId: SELLER }, actor));
-    expect(notes.after).toEqual(expect.objectContaining({ notes: 'Ligar antes', internalNotes: 'VIP', salespersonId: SELLER, totals: sale.totals }));
+    const notes = await repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { notes: 'Ligar antes', internalNotes: 'VIP' }, actor));
+    expect(notes.after).toEqual(expect.objectContaining({ notes: 'Ligar antes', internalNotes: 'VIP', totals: sale.totals }));
+    // F2-FIX16: venda confirmada SEM vendedor aceita ligar um (o PDV liga e gera a comissão junto); trocar depois, não.
+    const attached = await repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { salespersonId: SELLER }, actor));
+    expect(attached.after.salespersonId).toBe(SELLER);
+    expect(await codeOf(repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { salespersonId: SELLER }, actor)))).toBe('SALE_LOCKED');
+    expect(await codeOf(repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { salespersonId: null }, actor)))).toBe('SALE_LOCKED');
     expect(await codeOf(repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { freightCents: 0 }, actor)))).toBe('SALE_LOCKED');
     expect(await codeOf(repository.transaction((tx) => repository.update(tx, scopeA, sale.id, { notes: 'x', partyId: PARTY }, actor)))).toBe('SALE_LOCKED');
   });

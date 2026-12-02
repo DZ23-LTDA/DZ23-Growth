@@ -247,5 +247,16 @@ export function catalogErrorInfo(error: unknown): CatalogErrorInfo {
     }
   }
   if (typeof details.field === "string") fieldErrors[details.field] ??= apiError.message;
-  return { serverCode, message: apiError.message, fieldErrors };
+  // F2-FIX15: variação já usada (venda, contrato, PDV, kit...) não sai do item: o aviso vai para a
+  // lista de variações, com o texto amigável se o servidor não mandou mensagem.
+  const friendly = serverCode ? FRIENDLY_MESSAGES[serverCode] : undefined;
+  const message = apiError.message.trim() === "" && friendly ? friendly : apiError.message;
+  if (serverCode === "VARIANT_IN_USE") fieldErrors.variants ??= message;
+  return { serverCode, message, fieldErrors };
 }
+
+/** F2-FIX15: texto amigável quando o servidor não mandou mensagem (mesmo texto do backend). */
+const FRIENDLY_MESSAGES: Readonly<Record<string, string>> = {
+  VARIANT_IN_USE: "Esta variação já foi usada (venda, orçamento, contrato, PDV, compra, tabela de preço, kit ou estoque). Inative a variação em vez de excluir.",
+  CATEGORY_CYCLE: "A categoria-pai escolhida fica dentro desta categoria (formaria um ciclo). Escolha outra categoria-pai.",
+};

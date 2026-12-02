@@ -19,5 +19,6 @@ export const importsRouteAccess: RouteAccessFragment = {
     'POST /api/imports/:id/commit': deny([['data_imports', 'create']], 'F2-E1: depois, create no destino (e edit com duplicateMode=atualizar; registro de outro dono com "só os seus" é pulado).'),
     'DELETE /api/imports/:id': deny([['data_imports', 'delete']], 'F2-E1: depois, delete no destino; registro que quem pede não pode excluir fica, com o motivo.'),
     'GET /api/imports/templates/:file': deny([['data_imports', 'view']]),
+    'GET /api/legacy-migration-report': deny([['settings', 'edit']], 'F2-FIX16: o que o corte do legado não trouxe (contagem e lista); só quem administra a empresa.'),
   },
 };

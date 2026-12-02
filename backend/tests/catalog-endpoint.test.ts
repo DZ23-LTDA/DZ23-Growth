@@ -649,3 +649,39 @@ describe('F2-FIX14: código exato (leitor do Caixa)', () => {
     expect((await call(app, 'leitura', 'GET', `/api/catalog/items?code=${'9'.repeat(201)}`)).status).toBe(400);
   });
 });
+
+describe('F2-FIX15: variação em uso e ciclo de categoria pela API', () => {
+  it('PATCH que tira variação usada num kit: 409 VARIANT_IN_USE com a mensagem em português; nada muda', async () => {
+    const { app } = await buildFixture();
+    const created = await call(app, 'dono', 'POST', '/api/catalog/items', product({
+      format: 'com_variacao', variants: [{ attributes: { Cor: 'Azul' }, sku: `AZ-${++keySequence}` }, { attributes: { Cor: 'Preta' }, sku: `PR-${++keySequence}` }],
+    }));
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const item = created.body.data.item as { id: string; variants: Array<{ id: string; attributes: Record<string, string>; sku: string }> };
+    const [blue, black] = item.variants;
+    const kit = await call(app, 'dono', 'POST', '/api/catalog/items', product({
+      type: 'kit', kit: { pricing: 'fixo', components: [{ componentItemId: item.id, componentVariantId: blue!.id, quantity: '1', unitPriceCents: 2990 }] },
+    }));
+    expect(kit.status, JSON.stringify(kit.body)).toBe(201);
+    const response = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { variants: [{ id: black!.id, attributes: black!.attributes, sku: black!.sku }] });
+    expect(response.status).toBe(409);
+    expect(response.body.error).toMatchObject({
+      code: 'VARIANT_IN_USE',
+      message: 'Esta variação já foi usada (venda, orçamento, contrato, PDV, compra, tabela de preço, kit ou estoque). Inative a variação em vez de excluir.',
+    });
+    const after = await call(app, 'dono', 'GET', `/api/catalog/items/${item.id}`);
+    expect((after.body.data.item as { variants: unknown[] }).variants).toHaveLength(2);
+  });
+
+  it('PATCH de categoria com pai dentro dela (A→B→A): 409 CATEGORY_CYCLE com a mensagem em português', async () => {
+    const { app } = await buildFixture();
+    const a = (await call(app, 'dono', 'POST', '/api/catalog/categories', { name: 'Bebidas' })).body.data.category.id as string;
+    const b = (await call(app, 'dono', 'POST', '/api/catalog/categories', { name: 'Refrigerantes', parentId: a })).body.data.category.id as string;
+    const response = await call(app, 'dono', 'PATCH', `/api/catalog/categories/${a}`, { parentId: b });
+    expect(response.status).toBe(409);
+    expect(response.body.error).toMatchObject({
+      code: 'CATEGORY_CYCLE',
+      message: 'A categoria-pai escolhida fica dentro desta categoria (formaria um ciclo). Escolha outra categoria-pai.',
+    });
+  });
+});

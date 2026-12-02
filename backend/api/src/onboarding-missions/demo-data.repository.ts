@@ -48,6 +48,9 @@ const CRM_SYSTEM_ACTOR = 'system:crm';
  *   - registros genéricos (tarefas, compromissos): `data -> '__demo' = true` E `__demoBatchId` = lote.
  * Orçamento consome número da sequência de orçamentos (a numeração só avança; o número fica usado).
  * Nada de venda, título a receber, comissão ou movimento de estoque.
+ * F2-FIX16: orçamento de demonstração já travado (convertido, recusado, decidido pelo link) sai pela
+ * exceção fechada do gatilho (chave local `dz23.demo_removal`, só para `is_demo`); pessoa e item de
+ * demonstração que um registro real passou a usar FICAM, e a resposta diz quantos (`kept`).
  */
 export class PostgresDemoDataRepository implements DemoDataRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -102,8 +105,19 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
 
       const records = demoRecordsOf(settings?.demo_records);
       let removed = 0;
+      let kept = 0;
       for (const table of DEMO_TABLES) {
         if (records[table].length === 0) continue;
+        if (table === 'catalog_items' || table === 'parties') {
+          const outcome = await this.removeUnused(transaction, scope, table, records[table]);
+          removed += outcome.removed;
+          kept += outcome.kept;
+          continue;
+        }
+        // F2-FIX16 (I-4): orçamento de demonstração convertido, recusado ou decidido pelo link fica travado;
+        // a chave local da transação libera só a remoção lógica de documento `is_demo` (gatilho
+        // sales_document_guard, 20261202003200) e é desligada logo depois.
+        if (table === 'sales_documents') await transaction.execute(sql`SELECT pg_catalog.set_config('dz23.demo_removal', 'on', true)`);
         const rows = await transaction.execute(sql`
           UPDATE ${sql.raw(`public.${table}`)}
           SET deleted_at = now(), updated_by = ${actorId}, updated_at = now()
@@ -111,6 +125,7 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
             AND is_demo AND id = ANY(${uuidArray(records[table])})
           RETURNING id
         `);
+        if (table === 'sales_documents') await transaction.execute(sql`SELECT pg_catalog.set_config('dz23.demo_removal', '', true)`);
         removed += rows.rows.length;
       }
       const workspace = await transaction.execute(sql`
@@ -130,10 +145,50 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
             updated_at = now()
         WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND deleted_at IS NULL
       `);
-      const result: DemoRemoveResult = { batchId, removed };
+      const result: DemoRemoveResult = { batchId, removed, kept };
       await onWritten?.(result, transaction);
       return result;
     });
+  }
+
+  /**
+   * F2-FIX16 (I-4): pessoa ou item de demonstração que um registro REAL (não demonstração, não excluído)
+   * passou a usar fica — venda, pedido, orçamento, contrato, oportunidade, título do Financeiro (pessoa);
+   * linha de documento, item de contrato, tabela de preço ou kit (item). As linhas do lote são travadas
+   * (FOR UPDATE) antes da conferência: quem está gravando uma venda com elas segura a trava da FK
+   * (FOR KEY SHARE) e a conferência espera o commit e enxerga a venda nova (sem corrida).
+   */
+  private async removeUnused(transaction: DatabaseTransaction, scope: DemoScope & { actorId: string }, table: 'catalog_items' | 'parties', ids: readonly string[]): Promise<{ removed: number; kept: number }> {
+    const { tenantId, companyId, actorId } = scope;
+    const locked = await transaction.execute(sql`
+      SELECT id FROM ${sql.raw(`public.${table}`)}
+      WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND deleted_at IS NULL AND is_demo AND id = ANY(${uuidArray(ids)})
+      ORDER BY id
+      FOR UPDATE
+    `);
+    if (locked.rows.length === 0) return { removed: 0, kept: 0 };
+    const unused = table === 'parties'
+      ? sql`NOT EXISTS (SELECT 1 FROM public.sales_documents d WHERE d.tenant_id = t.tenant_id AND d.company_id = t.company_id AND d.party_id = t.id AND d.deleted_at IS NULL AND NOT d.is_demo)
+          AND NOT EXISTS (SELECT 1 FROM public.sales_contracts c WHERE c.tenant_id = t.tenant_id AND c.company_id = t.company_id AND c.party_id = t.id AND c.deleted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM public.crm_opportunities o WHERE o.tenant_id = t.tenant_id AND o.company_id = t.company_id AND o.party_id = t.id AND o.deleted_at IS NULL AND NOT o.is_demo)
+          AND NOT EXISTS (SELECT 1 FROM public.workspace_records w WHERE w.tenant_id = t.tenant_id AND w.company_id = t.company_id AND w.resource = 'finance'
+                           AND w.deleted_at IS NULL AND w.data ->> 'partyId' = t.id::text)`
+      : sql`NOT EXISTS (SELECT 1 FROM public.sales_document_items i JOIN public.sales_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+                         WHERE i.tenant_id = t.tenant_id AND i.company_id = t.company_id AND i.item_id = t.id AND d.deleted_at IS NULL AND NOT d.is_demo)
+          AND NOT EXISTS (SELECT 1 FROM public.sales_contract_items ci JOIN public.sales_contracts c ON c.tenant_id = ci.tenant_id AND c.company_id = ci.company_id AND c.id = ci.contract_id
+                         WHERE ci.tenant_id = t.tenant_id AND ci.company_id = t.company_id AND ci.item_id = t.id AND c.deleted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM public.price_list_items p WHERE p.tenant_id = t.tenant_id AND p.company_id = t.company_id AND p.item_id = t.id)
+          AND NOT EXISTS (SELECT 1 FROM public.catalog_kit_components k JOIN public.catalog_items kit ON kit.tenant_id = k.tenant_id AND kit.company_id = k.company_id AND kit.id = k.kit_item_id
+                         WHERE k.tenant_id = t.tenant_id AND k.company_id = t.company_id AND k.component_item_id = t.id AND k.deleted_at IS NULL
+                           AND kit.deleted_at IS NULL AND NOT kit.is_demo)`;
+    const removed = await transaction.execute(sql`
+      UPDATE ${sql.raw(`public.${table}`)} AS t
+      SET deleted_at = now(), updated_by = ${actorId}, updated_at = now()
+      WHERE t.tenant_id = ${tenantId} AND t.company_id = ${companyId} AND t.deleted_at IS NULL AND t.is_demo
+        AND t.id = ANY(${uuidArray(ids)}) AND ${unused}
+      RETURNING t.id
+    `);
+    return { removed: removed.rows.length, kept: locked.rows.length - removed.rows.length };
   }
 
   private async readSettings(transaction: DatabaseTransaction, scope: DemoScope, lock: boolean): Promise<SettingsRow | undefined> {

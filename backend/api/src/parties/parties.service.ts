@@ -169,6 +169,11 @@ export function partyNotFound(): PartyApiError {
   return new PartyApiError(404, 'PARTY_NOT_FOUND', 'Cadastro não encontrado. Confira o endereço ou volte para a lista.');
 }
 
+/** Pessoa com venda, contrato ou oportunidade: 409 com a orientação de inativar. */
+export function partyInUse(): PartyApiError {
+  return new PartyApiError(409, 'PARTY_IN_USE', 'Esta pessoa tem vendas. Inative em vez de excluir.');
+}
+
 /**
  * F2-FIX7 (H3, LGPD): pessoa anonimizada (`anonymized_at`) só é lida; alterar, trocar papéis ou
  * excluir → 409. Conferido antes da transação e de novo na linha travada (anonimizada no meio).
@@ -419,18 +424,22 @@ export class PartiesService<Tx = unknown> {
     }), current.document?.kind);
   }
 
-  /** Exclusão lógica. Pessoa com vendas, contratos ou oportunidades: 409 (inativar em vez de excluir). */
+  /**
+   * Exclusão lógica. Pessoa com vendas, contratos ou oportunidades: 409 (inativar em vez de excluir).
+   * F2-FIX15: "em uso" é conferido DENTRO da transação, depois de travar a pessoa (FOR UPDATE): venda
+   * concorrente que já pegou a trava da pessoa termina antes e é vista; a que chega depois espera e o
+   * banco a recusa (pessoa excluída, gatilho trg_*_party_alive). O gatilho trg_parties_delete_guard
+   * ainda recusa no banco (PARTY_IN_USE → mesmo 409) se algo escapar daqui.
+   */
   async remove(context: PartyWriteContext, current: Party, authorize: PartyAuthorizer): Promise<void> {
     assertNotAnonymized(current);
-    if (await this.store.repository.isReferenced(context.scope, current.id)) {
-      throw new PartyApiError(409, 'PARTY_IN_USE', 'Esta pessoa tem vendas. Inative em vez de excluir.');
-    }
     try {
       await this.store.transaction(context.scope, async (tx) => {
         // Trava e relê dentro da transação: a decisão vale para o estado que será excluído.
         const { before } = await this.store.repository.update(tx, context.scope, current.id, {}, context.actorId);
         assertNotAnonymized(before);
         authorize(before);
+        if (await this.store.repository.isReferenced(context.scope, current.id, tx)) throw partyInUse();
         await this.store.repository.softDelete(tx, context.scope, current.id, context.actorId);
         await context.audit({
           action: 'party.delete',
@@ -551,6 +560,8 @@ export class PartiesService<Tx = unknown> {
         return new PartyApiError(400, 'PARTY_INVALID', error.message, error.field ? { field: error.field } : {});
       case 'PARTY_ID_CONFLICT':
         return new PartyApiError(409, 'PARTY_IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada. Recarregue a tela e envie de novo.');
+      case 'PARTY_IN_USE':
+        return partyInUse();
       default:
         return error;
     }

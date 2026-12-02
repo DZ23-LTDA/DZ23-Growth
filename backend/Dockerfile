@@ -50,6 +50,9 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/.env.production.example ./
 COPY --from=build /app/docs ./docs
 COPY --from=build /app/api/src/database/migration/scripts ./api/src/database/migration/scripts
+# F2-A5/FIX15: tabelas fiscais oficiais (NCM, CEST, NBS, cClassTrib) para a carga dentro do contêiner:
+# node dist/scripts/importar-tabelas-fiscais.js (lê /app/data/tabelas-fiscais; DATABASE_MIGRATION_URL).
+COPY --from=build /app/data/tabelas-fiscais ./data/tabelas-fiscais
 COPY --from=build /app/api/src/plugins/internal-routes.ts ./api/src/plugins/internal-routes.ts
 COPY --from=build /app/api/src/routes/system.ts ./api/src/routes/system.ts
 EXPOSE 3333

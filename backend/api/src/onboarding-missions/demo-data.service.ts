@@ -23,7 +23,11 @@ export type DemoScope = { tenantId: string; companyId: string };
 export type DemoStatus = { loaded: boolean; records: number };
 
 export type DemoLoadResult = { batchId: string; created: number; branch: BusinessBranch | null };
-export type DemoRemoveResult = { batchId: string | null; removed: number };
+/**
+ * `kept` (F2-FIX16): pessoas e itens de demonstração que ficaram porque um registro real passou a usá-los
+ * (venda, contrato, oportunidade, título, tabela de preço, kit). Ausente = nenhum ficou.
+ */
+export type DemoRemoveResult = { batchId: string | null; removed: number; kept?: number };
 
 export type DemoLoadInput = {
   batchId: string;
@@ -84,8 +88,9 @@ export class DemoDataService {
     return result;
   }
 
-  async remove(scope: DemoScope & { actorId: string }, onWritten?: DemoWrittenHook<DemoRemoveResult>): Promise<{ removed: number }> {
+  /** `{ removed }` e, quando algo ficou por estar em uso por registro real, `kept` (F2-FIX16). */
+  async remove(scope: DemoScope & { actorId: string }, onWritten?: DemoWrittenHook<DemoRemoveResult>): Promise<{ removed: number; kept?: number }> {
     const result = await this.repository.remove(scope, onWritten);
-    return { removed: result.removed };
+    return { removed: result.removed, ...(result.kept ? { kept: result.kept } : {}) };
   }
 }

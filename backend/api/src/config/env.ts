@@ -279,8 +279,17 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     if (!isLoopbackUrl(value.BCB_SGS_BASE_URL)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'INDEX_RATES_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador roda em 127.0.0.1, localhost ou ::1.' });
     }
-  } else if (value.INDEX_RATES_PROVIDER === 'bcb' && new URL(value.BCB_SGS_BASE_URL).protocol !== 'https:') {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_MUST_USE_HTTPS: o SGS do Banco Central só é consultado por https.' });
+  } else if (value.INDEX_RATES_PROVIDER === 'bcb') {
+    const bcbUrl = new URL(value.BCB_SGS_BASE_URL);
+    if (bcbUrl.protocol !== 'https:') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_MUST_USE_HTTPS: o SGS do Banco Central só é consultado por https.' });
+    }
+    // F2-FIX15: em produção, só o host oficial (sem porta e sem usuário/senha) — índice de reajuste
+    // vindo de outro servidor mudaria o valor cobrado nos contratos.
+    if (value.NODE_ENV === 'production'
+      && (bcbUrl.hostname !== 'api.bcb.gov.br' || bcbUrl.port !== '' || bcbUrl.username !== '' || bcbUrl.password !== '')) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['BCB_SGS_BASE_URL'], message: 'BCB_SGS_BASE_URL_HOST_NOT_ALLOWED: em produção o SGS do Banco Central é só https://api.bcb.gov.br.' });
+    }
   }
   if (value.CREDIT_PROVIDER === 'simulador') {
     if (value.NODE_ENV === 'production') {

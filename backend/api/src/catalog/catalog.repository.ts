@@ -54,6 +54,22 @@ const FUTURE_ITEM_REFERENCES: ReadonlyArray<{ table: string; column: string }> =
   { table: 'sales_contract_items', column: 'item_id' },
 ];
 
+/**
+ * F2-FIX15 (item 28): onde uma VARIAÇÃO é usada — linha de venda/orçamento/pedido (o PDV espelha em
+ * Vendas), item de contrato, tabela de preço, saldo de estoque e componente de kit. Compras e linha do
+ * PDV ainda não guardam variação (tabelas futuras: só contam se a coluna existir). Variação usada não
+ * sai do item (VARIANT_IN_USE): inativa-se.
+ */
+const VARIANT_REFERENCES: ReadonlyArray<{ table: string; column: string }> = [
+  { table: 'sales_document_items', column: 'variant_id' },
+  { table: 'sales_contract_items', column: 'variant_id' },
+  { table: 'price_list_items', column: 'variant_id' },
+  { table: 'inventory_item_stock', column: 'variant_id' },
+  { table: 'catalog_kit_components', column: 'component_variant_id' },
+  { table: 'pos_sale_items', column: 'variant_id' },
+  { table: 'purchase_order_items', column: 'variant_id' },
+];
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 type Row = Record<string, unknown>;
@@ -176,6 +192,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
       const kept = new Set(prepared.variants.flatMap((variant) => (variant.id ? [variant.id] : [])));
       const removed = before.variants.filter((variant) => !kept.has(variant.id)).map((variant) => variant.id);
       if (removed.length > 0) {
+        if (await this.variantsInUse(tx, checked, id, removed)) throw new CatalogError('VARIANT_IN_USE');
         await tx.execute(sql`
           UPDATE public.catalog_item_variants SET deleted_at = pg_catalog.now(), updated_by = ${actorId}
            WHERE tenant_id = ${checked.tenantId} AND company_id = ${checked.companyId} AND item_id = ${id}::uuid
@@ -580,6 +597,40 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
     return false;
   }
 
+  /**
+   * F2-FIX15: alguma das variações (do item travado) está em uso? Trava as linhas das variações antes
+   * (FOR UPDATE): gravação concorrente que já apontou para elas termina antes e é vista aqui.
+   */
+  private async variantsInUse(tx: DatabaseTransaction, scope: CatalogScope, itemId: string, variantIds: readonly string[]): Promise<boolean> {
+    const ids = variantIds.filter((variantId) => UUID_PATTERN.test(variantId));
+    if (ids.length === 0) return false;
+    const idList = sql.join(ids.map((variantId) => sql`${variantId}::uuid`), sql`, `);
+    await tx.execute(sql`
+      SELECT id FROM public.catalog_item_variants
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND item_id = ${itemId}::uuid AND id IN (${idList})
+       FOR UPDATE
+    `);
+    const existing = await tx.execute(sql`
+      SELECT c.relname AS table_name, a.attname AS column_name
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND NOT a.attisdropped
+       WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+         AND (c.relname, a.attname) IN (${sql.join(VARIANT_REFERENCES.map((ref) => sql`(${ref.table}, ${ref.column})`), sql`, `)})
+    `);
+    for (const row of existing.rows as Row[]) {
+      const reference = VARIANT_REFERENCES.find((ref) => ref.table === row.table_name && ref.column === row.column_name);
+      if (!reference) continue;
+      // Nomes da lista fixa acima (nunca da requisição); o RLS de cada tabela restringe à empresa.
+      const found = await tx.execute(sql`
+        SELECT 1 FROM ${sql.identifier('public')}.${sql.identifier(reference.table)}
+         WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND ${sql.identifier(reference.column)} IN (${idList}) LIMIT 1
+      `);
+      if (found.rows.length > 0) return true;
+    }
+    return false;
+  }
+
   private async assertCategory(tx: DatabaseTransaction, scope: CatalogScope, prepared: CatalogCategoryInput, selfId: string | null): Promise<void> {
     if (prepared.parentId !== undefined) {
       if (prepared.parentId === selfId) throw new CatalogError('CATEGORY_INVALID');
@@ -588,6 +639,21 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
          WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${prepared.parentId}::uuid AND deleted_at IS NULL
       `) : { rows: [] };
       if (parent.rows.length === 0) throw new CatalogError('CATEGORY_NOT_FOUND');
+      if (selfId !== null) {
+        // F2-FIX15 (item 29): a categoria-pai não pode estar dentro desta (A>B>A, A>B>C>A). O gatilho
+        // trg_catalog_categories_cycle_guard confere de novo no banco, sob trava por empresa.
+        const cycle = await tx.execute(sql`
+          WITH RECURSIVE ancestors(id, depth) AS (
+            SELECT parent_id, 1 FROM public.catalog_categories
+             WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${prepared.parentId}::uuid
+            UNION
+            SELECT c.parent_id, a.depth + 1 FROM public.catalog_categories c JOIN ancestors a ON c.id = a.id
+             WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND a.depth < 10000
+          )
+          SELECT 1 FROM ancestors WHERE id = ${selfId}::uuid LIMIT 1
+        `);
+        if (cycle.rows.length > 0) throw new CatalogError('CATEGORY_CYCLE');
+      }
     }
     const duplicate = await tx.execute(sql`
       SELECT 1 FROM public.catalog_categories
@@ -621,6 +687,7 @@ async function mapDatabaseError<T>(work: () => Promise<T>): Promise<T> {
     }
     if (pg.code === '23503' && /catalog_items_category_fkey|catalog_categories_parent_fkey/u.test(text)) throw new CatalogError('CATEGORY_NOT_FOUND');
     if (/CATALOG_TYPE_IMMUTABLE/u.test(text)) throw new CatalogError('TYPE_IMMUTABLE');
+    if (pg.code === '23514' && /CATEGORY_CYCLE/u.test(text)) throw new CatalogError('CATEGORY_CYCLE');
     throw error;
   }
 }

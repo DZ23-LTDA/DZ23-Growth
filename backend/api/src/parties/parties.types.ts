@@ -174,14 +174,19 @@ export interface PartiesRepository<Tx> {
   create(tx: Tx, scope: PartyScope, input: PartyInput, actorId: string): Promise<Party>;
   update(tx: Tx, scope: PartyScope, id: string, patch: PartyPatch, actorId: string): Promise<{ before: Party; after: Party }>;
   softDelete(tx: Tx, scope: PartyScope, id: string, actorId: string): Promise<void>;
-  /** Vendas, contratos e oportunidades que apontam para a pessoa (tabela ainda ausente conta como "sem referência"). */
-  isReferenced(scope: PartyScope, id: string): Promise<boolean>;
+  /**
+   * Vendas, contratos e oportunidades que apontam para a pessoa (tabela ainda ausente conta como "sem
+   * referência"). F2-FIX15: com `tx`, a conferência roda NA transação de quem chama (a exclusão, com a
+   * pessoa já travada); sem `tx`, abre uma leitura própria (tela, desfazer da importação).
+   */
+  isReferenced(scope: PartyScope, id: string, tx?: Tx): Promise<boolean>;
 }
 
 export type PartiesRepositoryErrorCode =
   | 'PARTY_DOCUMENT_DUPLICATE'
   | 'PARTY_NOT_FOUND'
   | 'PARTY_ID_CONFLICT'
+  | 'PARTY_IN_USE'
   | 'PARTY_INVALID';
 
 export class PartiesRepositoryError extends Error {

@@ -84,9 +84,10 @@ describe('edição', () => {
     expect(codeOf(() => assertEditable({ kind: 'pedido', status: 'faturado' }, ['items']))).toBe('SALE_LOCKED');
   });
 
-  it('venda confirmada só muda observações, observações internas e vendedor (SALE_LOCKED no resto)', () => {
+  it('venda confirmada só muda observações e observações internas (SALE_LOCKED no resto; F2-FIX16: vendedor também)', () => {
     const sale = { kind: 'venda', status: 'confirmada' } as const;
-    expect(() => assertEditable(sale, ['notes', 'internalNotes', 'salespersonId'])).not.toThrow();
+    expect(() => assertEditable(sale, ['notes', 'internalNotes'])).not.toThrow();
+    expect(codeOf(() => assertEditable(sale, ['notes', 'salespersonId']))).toBe('SALE_LOCKED');
     expect(codeOf(() => assertEditable(sale, ['notes', 'items']))).toBe('SALE_LOCKED');
     expect(codeOf(() => assertEditable(sale, ['partyId']))).toBe('SALE_LOCKED');
     expect(codeOf(() => assertEditable(sale))).toBe('SALE_LOCKED');

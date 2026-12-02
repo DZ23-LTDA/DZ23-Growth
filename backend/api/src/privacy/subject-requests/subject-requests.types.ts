@@ -194,6 +194,12 @@ export interface AnonymizationOutcome {
     salesDocuments: number;
     /** F2-FIX13: reajustes dos contratos da pessoa com a observação apagada. */
     contractAdjustments: number;
+    /** F2-FIX16: links públicos dos orçamentos da pessoa revogados e/ou com a decisão redigida (nome, comentário, IP). */
+    quoteLinks: number;
+    /** F2-FIX16: envios do link por e-mail com o destinatário mascarado trocado por "removido (LGPD)". */
+    quoteEmails: number;
+    /** F2-FIX16: eventos da decisão pelo link com o motivo (nome e comentário digitados) trocado pelo genérico. */
+    quoteDecisionEvents: number;
   };
 }
 

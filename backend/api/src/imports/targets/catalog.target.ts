@@ -7,11 +7,15 @@ import type { ImportTargetDefinition, NormalizeOutcome, RowValues } from './targ
 
 /**
  * F2-E1: linha da planilha → item simples do catálogo (produto ou serviço). Preço pela A3 (centavos,
- * valor ambíguo recusado); NCM/CEST/NBS com ou sem máscara (A5, só formato — a conferência contra a
- * tabela oficial é da tela do item, B4); no fim, as regras do catálogo (B2) decidem o resto.
+ * valor ambíguo recusado); NCM/CEST/NBS com ou sem máscara (A5); no fim, as regras do catálogo (B2)
+ * decidem o resto. F2-FIX15: o NCM e o CEST também são conferidos na tabela oficial carregada na A5
+ * (`fiscalCodes`, consultado pelo motor da importação), como na tela do item (B4).
  * Variação e kit não entram por planilha: cadastre na tela do item.
  */
 const FISCAL_COLUMNS = { ncm: 'ncm', cest: 'cest', nbs: 'nbs' } as const;
+
+/** F2-FIX15: códigos conferidos na tabela oficial na prévia da importação. */
+const OFFICIAL_TABLE_CODES = [{ field: 'ncm', label: 'NCM' }, { field: 'cest', label: 'CEST' }] as const;
 
 /** Campo da regra do catálogo → campo da planilha. */
 const RULE_FIELD: Readonly<Record<string, string>> = {
@@ -98,6 +102,13 @@ export function catalogTarget(target: 'produtos' | 'servicos'): ImportTargetDefi
         keyLabel: 'código (SKU)',
         keyColumn: values.get('sku')?.column ?? null,
       };
+    },
+    fiscalCodes(normalized) {
+      const fiscal = (normalized as unknown as CatalogItemInput).fiscal ?? {};
+      return OFFICIAL_TABLE_CODES.flatMap(({ field, label }) => {
+        const code = fiscal[field];
+        return typeof code === 'string' && code !== '' ? [{ field, type: field, label, code }] : [];
+      });
     },
   };
 }

@@ -95,6 +95,18 @@ describe("catalogErrorInfo", () => {
     expect(catalogErrorInfo(error).fieldErrors).toEqual({ "variants.1.sku": "Este código (SKU) já está em uso" });
   });
 
+  it("F2-FIX15: variação em uso aponta a lista de variações, com a mensagem do servidor", () => {
+    const message = "Esta variação já foi usada (venda, orçamento, contrato, PDV, compra, tabela de preço, kit ou estoque). Inative a variação em vez de excluir.";
+    const error = new ApiError({ code: "conflict", httpStatus: 409, message, details: { serverCode: "VARIANT_IN_USE" } });
+    expect(catalogErrorInfo(error)).toEqual({ serverCode: "VARIANT_IN_USE", message, fieldErrors: { variants: message } });
+  });
+
+  it("F2-FIX15: variação em uso sem mensagem do servidor usa o texto amigável", () => {
+    const error = new ApiError({ code: "conflict", httpStatus: 409, message: "", details: { serverCode: "VARIANT_IN_USE" } });
+    expect(catalogErrorInfo(error).fieldErrors.variants).toMatch(/Inative a variação em vez de excluir/u);
+    expect(catalogErrorInfo(error).message).toMatch(/Inative a variação em vez de excluir/u);
+  });
+
   it("erro sem detalhe fica só com a mensagem", () => {
     expect(catalogErrorInfo(new Error("falhou"))).toEqual({ serverCode: undefined, message: "falhou", fieldErrors: {} });
   });

@@ -170,15 +170,21 @@ const PATCHABLE = new Set<string>([
 
 /**
  * Aplica a alteração sobre o documento atual e confere tudo de novo. Campo informado conta como
- * alterado (mesmo com o mesmo valor): na venda confirmada só passam `notes`, `internalNotes` e
- * `salespersonId` (`SALE_LOCKED`).
+ * alterado (mesmo com o mesmo valor): na venda confirmada só passam `notes` e `internalNotes`
+ * (`SALE_LOCKED`) — e o vendedor só quando a venda ainda não tem nenhum (F2-FIX16).
  */
 export function mergeSalesPatch(current: SalesDocument, patch: SalesDocumentPatch, legacySource?: string): PreparedSalesDocument {
   if (!patch || typeof patch !== 'object') throw invalid();
   const fields = Object.keys(patch).filter((key) => (patch as Record<string, unknown>)[key] !== undefined);
   if (fields.some((field) => !PATCHABLE.has(field))) throw invalid();
   if (fields.length === 0) throw invalid();
-  assertEditable(current, fields);
+  // F2-FIX16: o vendedor da venda confirmada não muda; a única exceção é LIGAR o vendedor numa venda
+  // que ficou sem nenhum (o PDV, quando o vendedor é cadastrado depois da venda, liga e gera a comissão
+  // na mesma transação). A tela de Vendas nem chega aqui com o vendedor (SalesService.lockedPatch).
+  const attachingSalesperson = current.kind === 'venda' && current.status === 'confirmada' && !current.salespersonId
+    && typeof (patch as Record<string, unknown>).salespersonId === 'string';
+  const locked = attachingSalesperson ? fields.filter((field) => field !== 'salespersonId') : fields;
+  if (locked.length > 0 || !attachingSalesperson) assertEditable(current, locked);
   const draft = draftFromDocument(current, legacySource) as unknown as Record<string, unknown>;
   for (const field of fields) {
     const value = (patch as Record<string, unknown>)[field];

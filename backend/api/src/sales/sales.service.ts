@@ -2,6 +2,7 @@ import { hkdfSync, randomUUID } from 'node:crypto';
 
 import { and, eq, isNull } from 'drizzle-orm';
 
+import { MoneyError, multiplyQuantity } from '../../../shared/src/money.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
@@ -18,7 +19,7 @@ import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
 import { isUuid } from './sales-prepare.js';
 import { DrizzleSalesRepository } from './sales.repository.js';
-import { addDays, computeTotals, defaultInstallments } from './sales-totals.js';
+import { addDays, canonicalQuantity, computeTotals, defaultInstallments } from './sales-totals.js';
 
 import type {
   SalesDiscount,
@@ -71,6 +72,7 @@ export type SalesApiErrorCode =
   | 'SALE_HAS_PAYMENTS'
   | 'SALES_INVALID_TRANSITION'
   | 'SALES_IDEMPOTENCY_KEY_REUSED'
+  | 'IDEMPOTENCY_KEY_REUSED'
   | 'SALES_PATCH_EMPTY'
   | 'SALES_DOCUMENT_CHANGED'
   | 'SEQUENCE_CANNOT_GO_BACK'
@@ -412,17 +414,18 @@ export class SalesService<Tx = unknown> {
     const { scope, actorId } = context;
     const id = idempotentSalesId(scope, actorId, 'create', input.idempotencyKey);
     const replay = await this.store.repository.get(scope, id);
-    if (replay) return this.visibleReplay(context, replay);
+    if (replay) return sameCreateRequest(this.visibleReplay(context, replay), input);
     try {
       const settings = await this.store.repository.getSettings(scope);
-      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual' });
+      // F2-FIX16 (I-1): na criação pela tela/API a alçada mede o preço digitado contra o de referência.
+      const prepared = await this.prepareNew(context, input.kind, input, settings, { id, origin: input.origin ?? 'manual', referencePricing: true });
       return await this.store.transaction(scope, async (tx) => {
         if (input.kind === 'venda') return this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
         return this.insertOpen(tx, context, input.kind, prepared);
       });
     } catch (error) {
       const winner = await this.raceWinner(error, () => this.store.repository.get(scope, id));
-      if (winner) return this.visibleReplay(context, winner);
+      if (winner) return sameCreateRequest(this.visibleReplay(context, winner), input);
       throw translateSalesError(error);
     }
   }
@@ -855,7 +858,7 @@ export class SalesService<Tx = unknown> {
     kind: SalesDocumentKind,
     command: SalesDocumentCommand,
     settings: SalesSettings,
-    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; inheritedApproval?: string },
+    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; inheritedApproval?: string; referencePricing?: boolean },
   ): Promise<Prepared> {
     const { scope, actorId } = context;
     const party = await this.customer(scope, command.partyId);
@@ -866,12 +869,15 @@ export class SalesService<Tx = unknown> {
 
     const issueDate = command.issueDate ?? this.today();
     const priceList = await this.priceListFor(scope, command.priceListId, party);
-    const items = await this.lines(scope, command.items, priceList, issueDate);
+    const { items, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
     const computed = computeTotals({
       items, ...(command.discount ? { discount: command.discount } : {}),
       freightCents: command.freightCents ?? 0, otherCostsCents: command.otherCostsCents ?? 0,
     });
-    const approvedDiscountBy = this.discountApproval(context, computed, settings, extra.inheritedApproval);
+    // F2-FIX16: a conversão não remede o preço contra a referência de hoje (o catálogo pode ter subido
+    // depois do orçamento); a aprovação da origem segue no destino, para a trilha mostrar quem liberou.
+    const approvedDiscountBy = this.discountApproval(context, computed, settings, extra.inheritedApproval,
+      extra.referencePricing ? { items, referenceUnitCents } : undefined) ?? extra.inheritedApproval;
 
     let installments = command.installments;
     if (kind === 'venda' && (installments === undefined || installments.length === 0)) {
@@ -951,7 +957,7 @@ export class SalesService<Tx = unknown> {
     const { scope } = context;
     const patch: Record<string, unknown> = { ...command };
     const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
-    if (!editable) return this.lockedPatch(scope, current, command);
+    if (!editable) return this.lockedPatch(current, command);
     await this.assertFinanceRefs(context, {
       ...(typeof command.financeCategoryId === 'string' ? { financeCategoryId: command.financeCategoryId } : {}),
       ...(typeof command.costCenterId === 'string' ? { costCenterId: command.costCenterId } : {}),
@@ -969,36 +975,36 @@ export class SalesService<Tx = unknown> {
     if (command.priceListId !== undefined && command.priceListId !== null) await this.priceListFor(scope, command.priceListId, null);
 
     const moneyChanged = command.items !== undefined || command.discount !== undefined;
-    if (command.items !== undefined) {
+    if (moneyChanged) {
       const on = command.issueDate ?? current.issueDate;
       const listId = command.priceListId === undefined ? current.priceListId : command.priceListId ?? undefined;
       const priceList = await this.priceListFor(scope, listId, party ?? await this.lookups.parties.get(scope, current.partyId));
-      patch.items = await this.lines(scope, command.items, priceList, on);
-    }
-    if (moneyChanged) {
-      const items = (patch.items as SalesDraftItem[] | undefined) ?? current.items;
+      // F2-FIX16 (I-1): linhas novas trazem a referência; as gravadas são medidas contra a referência de hoje.
+      const priced: PricedLines = command.items !== undefined
+        ? await this.lines(scope, command.items, priceList, on)
+        : { items: current.items, referenceUnitCents: await this.referenceUnits(scope, current.items, priceList, on) };
+      if (command.items !== undefined) patch.items = priced.items;
       const discount = command.discount === undefined ? current.discount : command.discount ?? undefined;
       const computed = computeTotals({
-        items, ...(discount ? { discount } : {}),
+        items: priced.items, ...(discount ? { discount } : {}),
         freightCents: command.freightCents ?? current.freightCents, otherCostsCents: command.otherCostsCents ?? current.otherCostsCents,
       });
-      const approval = this.discountApproval(context, computed, settings, undefined);
+      const approval = this.discountApproval(context, computed, settings, undefined, priced);
       patch.approvedDiscountBy = approval ?? (current.approvedDiscountBy ? null : undefined);
     }
     return withoutUndefined(patch) as SalesDocumentPatch;
   }
 
   /**
-   * F2-FIX6: documento travado. Só a venda confirmada aceita edição, e só de observações e vendedor
-   * (whitelist aqui, não só no repositório); o vendedor é conferido como na edição normal e o dono não
-   * muda (a venda já gerou recebíveis e comissão no nome dele). Qualquer outro campo, ou documento
-   * travado de outro tipo: 409 SALE_LOCKED, nada gravado.
+   * F2-FIX6: documento travado. Só a venda confirmada aceita edição, e só das observações (whitelist
+   * aqui, não só no repositório). F2-FIX16 (I-2): o vendedor também trava — a venda já gerou recebíveis
+   * e comissão no nome dele e conta no relatório "por vendedor"; corrigir é cancelar e refazer.
+   * Qualquer outro campo, ou documento travado de outro tipo: 409 SALE_LOCKED, nada gravado.
    */
-  private async lockedPatch(scope: SalesScope, current: SalesDocument, command: SalesPatchCommand): Promise<SalesDocumentPatch> {
+  private lockedPatch(current: SalesDocument, command: SalesPatchCommand): SalesDocumentPatch {
     const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
     const confirmedSale = current.kind === 'venda' && current.status === 'confirmada';
     if (!confirmedSale || fields.some((field) => !CONFIRMED_SALE_FIELDS.has(field))) throw new SalesError('SALE_LOCKED');
-    if (typeof command.salespersonId === 'string') await this.salesperson(scope, command.salespersonId);
     const patch: Record<string, unknown> = {};
     for (const field of fields) patch[field] = (command as Record<string, unknown>)[field];
     return patch as SalesDocumentPatch;
@@ -1006,12 +1012,34 @@ export class SalesService<Tx = unknown> {
 
   /**
    * Desconto total (linhas + cabeçalho) acima de `max_discount_bp` sobre o bruto exige `sales.approve`.
-   * Com ela grava quem aprovou; documento convertido herda a aprovação da origem.
+   * F2-FIX16 (I-1): com `reference` (criação e edição pela tela/API), também o desconto EFETIVO de cada
+   * linha contra o preço de referência (tabela/variação/item, o mesmo que o formulário sugere):
+   * 1 − (total da linha − parte do desconto do cabeçalho) ÷ (preço de referência × quantidade). Preço
+   * digitado abaixo da referência conta como desconto. Linha sem referência: só o desconto informado.
+   * A comissão segue sobre o valor real (não muda aqui). Com ela grava quem aprovou; documento
+   * convertido herda a aprovação da origem.
    */
-  private discountApproval(context: SalesContext, computed: ReturnType<typeof computeTotals>, settings: SalesSettings, inherited: string | undefined): string | undefined {
+  private discountApproval(
+    context: SalesContext,
+    computed: ReturnType<typeof computeTotals>,
+    settings: SalesSettings,
+    inherited: string | undefined,
+    reference?: { items: readonly SalesDraftItem[]; referenceUnitCents: ReadonlyArray<number | null> },
+  ): string | undefined {
+    const maxBp = BigInt(settings.maxDiscountBp);
     const gross = computed.items.reduce((total, line) => total + BigInt(line.grossCents), 0n);
     const discount = computed.items.reduce((total, line) => total + BigInt(line.discountCents), 0n) + BigInt(computed.totals.discountCents);
-    if (discount === 0n || discount * 10000n <= BigInt(settings.maxDiscountBp) * gross) return undefined;
+    const typedExceeded = discount !== 0n && discount * 10000n > maxBp * gross;
+    const effectiveExceeded = reference !== undefined && computed.items.some((line, index) => {
+      const unit = reference.referenceUnitCents[index];
+      const item = reference.items[index];
+      if (unit === null || unit === undefined || !item) return false;
+      const referenceGross = BigInt(referenceLineCents(unit, item.quantity));
+      if (referenceGross <= 0n) return false;
+      const net = BigInt(line.lineTotalCents - line.allocatedDiscountCents);
+      return (referenceGross - net) * 10000n > maxBp * referenceGross;
+    });
+    if (!typedExceeded && !effectiveExceeded) return undefined;
     if (inherited) return inherited;
     if (!context.canApprove) {
       throw new SalesApiError(403, 'SALES_DISCOUNT_APPROVAL_REQUIRED', 'O desconto passa do limite que você pode dar. Peça a quem aprova descontos.', {
@@ -1051,12 +1079,17 @@ export class SalesService<Tx = unknown> {
     return null;
   }
 
-  /** Linhas: item e variação ativos do catálogo; preço, descrição e custo do catálogo quando não vêm. */
-  private async lines(scope: SalesScope, commands: readonly SalesItemCommand[], priceList: PriceList | null, on: string): Promise<SalesDraftItem[]> {
+  /**
+   * Linhas: item e variação ativos do catálogo; preço, descrição e custo do catálogo quando não vêm.
+   * F2-FIX16: devolve também o preço de referência de cada linha (o mesmo `resolveUnitPrice` que sugere
+   * o preço), para a alçada medir o preço digitado.
+   */
+  private async lines(scope: SalesScope, commands: readonly SalesItemCommand[], priceList: PriceList | null, on: string): Promise<PricedLines> {
     if (!Array.isArray(commands) || commands.length === 0) throw new SalesError('SALES_ITEMS_REQUIRED');
     if (commands.length > SALES_LIMITS.maxItems) throw new SalesError('SALES_TOO_MANY_ITEMS');
     const cache = new Map<string, CatalogItem | null>();
     const lines: SalesDraftItem[] = [];
+    const referenceUnitCents: number[] = [];
     for (const command of commands) {
       if (!isUuid(command.itemId) || (command.variantId !== undefined && !isUuid(command.variantId))) throw itemNotFound();
       const key = command.itemId.toLowerCase();
@@ -1068,9 +1101,11 @@ export class SalesService<Tx = unknown> {
       if (!item.active || (variant && !variant.active)) {
         throw new SalesApiError(422, 'SALES_ITEM_INACTIVE', `O item "${item.name}" está inativo. Reative no catálogo ou escolha outro item.`, { itemId: item.id });
       }
-      const unitPriceCents = command.unitPriceCents ?? resolveUnitPrice({
+      const referenceCents = resolveUnitPrice({
         item: pricingItem(item), ...(variant ? { variantId: variant.id } : {}), priceList, on,
       }).unitPriceCents;
+      const unitPriceCents = command.unitPriceCents ?? referenceCents;
+      referenceUnitCents.push(referenceCents);
       const description = command.description?.trim() || describe(item, variant);
       const costCents = variant?.costPriceCents ?? item.costPriceCents;
       lines.push(withoutUndefined({
@@ -1083,7 +1118,32 @@ export class SalesService<Tx = unknown> {
         costCents,
       }) as SalesDraftItem);
     }
-    return lines;
+    return { items: lines, referenceUnitCents };
+  }
+
+  /**
+   * F2-FIX16: preço de referência de linhas já gravadas (edição que muda só o desconto). Item ou variação
+   * que sumiu do catálogo (ou inativo): sem referência (`null`) — vale só o desconto informado.
+   */
+  private async referenceUnits(scope: SalesScope, items: ReadonlyArray<{ itemId: string; variantId?: string }>, priceList: PriceList | null, on: string): Promise<Array<number | null>> {
+    const cache = new Map<string, CatalogItem | null>();
+    const units: Array<number | null> = [];
+    for (const line of items) {
+      if (!isUuid(line.itemId) || (line.variantId !== undefined && !isUuid(line.variantId))) {
+        units.push(null);
+        continue;
+      }
+      const key = line.itemId.toLowerCase();
+      if (!cache.has(key)) cache.set(key, await this.lookups.catalog.get(scope, key));
+      const item = cache.get(key);
+      const variant = line.variantId === undefined ? undefined : item?.variants.find((candidate) => candidate.id === line.variantId!.toLowerCase());
+      if (!item || !item.active || (line.variantId !== undefined && (!variant || !variant.active))) {
+        units.push(null);
+        continue;
+      }
+      units.push(resolveUnitPrice({ item: pricingItem(item), ...(variant ? { variantId: variant.id } : {}), priceList, on }).unitPriceCents);
+    }
+    return units;
   }
 
   /** Trava o documento lido antes da transação; se mudou no meio (outra pessoa salvou), 409. */
@@ -1122,6 +1182,64 @@ export class SalesService<Tx = unknown> {
     if (!(error instanceof SalesError) || (error.code !== 'SALES_ID_DUPLICATE' && error.code !== 'SALES_SOURCE_ALREADY_CONVERTED')) return null;
     return read();
   }
+}
+
+type PricedLines = { items: SalesDraftItem[]; referenceUnitCents: Array<number | null> };
+
+/** Preço de referência × quantidade, ao centavo (o mesmo arredondamento da linha). Quantidade estranha: 0 (sem referência). */
+function referenceLineCents(unitCents: number, quantity: string): number {
+  try {
+    return multiplyQuantity(unitCents, quantity);
+  } catch (error) {
+    if (error instanceof MoneyError) return 0;
+    throw error;
+  }
+}
+
+function sameId(a: string | undefined, b: string | undefined): boolean {
+  return (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+}
+
+function sameQuantity(stored: string, sent: unknown): boolean {
+  if (typeof sent !== 'string') return false;
+  try {
+    return canonicalQuantity(stored) === canonicalQuantity(sent);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * F2-FIX16 (M-5): a repetição com a mesma `idempotencyKey` só devolve o documento quando o pedido é o
+ * mesmo — tipo, cliente, itens (item, variação, quantidade, preço e desconto informados), desconto do
+ * cabeçalho, frete e outros custos (e vendedor, tabela e data, quando vieram). Outro corpo: 422
+ * IDEMPOTENCY_KEY_REUSED, em vez de devolver calado o documento antigo como se fosse o novo.
+ */
+function sameCreateRequest(doc: SalesDocument, input: SalesDocumentCommand & { kind: SalesDocumentKind }): SalesDocument {
+  const items = Array.isArray(input.items) ? input.items : [];
+  const same = doc.kind === input.kind
+    && sameId(doc.partyId, input.partyId)
+    && (input.salespersonId === undefined || sameId(doc.salespersonId, input.salespersonId))
+    && (input.priceListId === undefined || sameId(doc.priceListId, input.priceListId))
+    && (input.issueDate === undefined || doc.issueDate === input.issueDate)
+    && doc.items.length === items.length
+    && items.every((item, index) => {
+      const stored = doc.items[index]!;
+      return sameId(stored.itemId, item.itemId)
+        && (item.variantId === undefined ? stored.variantId === undefined : sameId(stored.variantId, item.variantId))
+        && sameQuantity(stored.quantity, item.quantity)
+        && (item.unitPriceCents === undefined || stored.unitPriceCents === item.unitPriceCents)
+        && (item.discountCents ?? 0) === (stored.discountCents ?? 0);
+    })
+    && (input.discount && input.discount.value > 0
+      ? doc.discount.type === input.discount.type && doc.discount.value === input.discount.value
+      : doc.discount.value === 0)
+    && (input.freightCents ?? 0) === doc.freightCents
+    && (input.otherCostsCents ?? 0) === doc.otherCostsCents;
+  if (!same) {
+    throw new SalesApiError(422, 'IDEMPOTENCY_KEY_REUSED', 'Esta chave de envio já foi usada com outros dados. Recarregue a tela e salve de novo.');
+  }
+  return doc;
 }
 
 function documentChanged(): SalesApiError {

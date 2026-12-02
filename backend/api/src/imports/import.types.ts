@@ -65,7 +65,7 @@ export interface RowError {
   column: string | null;
   field: string | null;
   message: string;
-  code?: 'duplicate_sheet' | 'duplicate_database' | 'formula' | 'required';
+  code?: 'duplicate_sheet' | 'duplicate_database' | 'formula' | 'required' | 'fiscal_unknown' | 'fiscal_expired';
 }
 
 export interface ImportCounts {

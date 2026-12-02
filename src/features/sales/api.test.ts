@@ -82,4 +82,9 @@ describe("API de vendas no navegador (F2-G3)", () => {
     const locked = salesErrorInfo(new ApiError({ code: "conflict", httpStatus: 409, message: "Travado.", details: { serverCode: "SALE_LOCKED" } }));
     expect(locked.nextAction).toBe("Este documento já foi confirmado. Atualize a tela; para mudar valores, cancele e faça outro.");
   });
+
+  it("F2-FIX16: mesma chave de envio com outros dados (422 IDEMPOTENCY_KEY_REUSED) pede para recarregar e salvar de novo", () => {
+    const reused = salesErrorInfo(new ApiError({ code: "validation", httpStatus: 422, message: "Esta chave de envio já foi usada com outros dados.", details: { serverCode: "IDEMPOTENCY_KEY_REUSED" } }));
+    expect(reused).toMatchObject({ serverCode: "IDEMPOTENCY_KEY_REUSED", httpStatus: 422, nextAction: "Recarregue a tela e salve de novo." });
+  });
 });

@@ -9,6 +9,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const RAIZ = resolve(import.meta.dirname, '..', '..');
+const SRC = resolve(RAIZ, 'src');
 const ROTAS = resolve(RAIZ, 'e2e', 'helpers', 'main-routes.ts');
 const SESSAO = resolve(RAIZ, 'e2e', 'helpers', 'owner-session.ts');
 const COM_EXTENSAO = /\.[cm]?[jt]sx?$/u;
@@ -21,9 +22,11 @@ function registrarGanchoTs() {
   registerHooks({
     resolve(especificador, contexto, proximo) {
       const relativo = especificador.startsWith('./') || especificador.startsWith('../');
+      // F2-J3: o apelido `@/` do Vite/tsconfig aponta para `src/` (ex.: settings-navigation.ts).
+      const apelido = especificador.startsWith('@/');
       const pai = contexto.parentURL;
-      if (relativo && pai?.startsWith('file:') && pai.endsWith('.ts') && !COM_EXTENSAO.test(especificador)) {
-        const base = resolve(dirname(fileURLToPath(pai)), especificador);
+      if ((relativo || apelido) && pai?.startsWith('file:') && pai.endsWith('.ts') && !COM_EXTENSAO.test(especificador)) {
+        const base = apelido ? resolve(SRC, especificador.slice(2)) : resolve(dirname(fileURLToPath(pai)), especificador);
         for (const candidato of [`${base}.ts`, resolve(base, 'index.ts')]) {
           if (existsSync(candidato)) return proximo(pathToFileURL(candidato).href, contexto);
         }

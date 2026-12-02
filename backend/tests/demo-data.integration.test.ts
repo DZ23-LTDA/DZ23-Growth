@@ -287,7 +287,8 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     realIds.forged = await record(companyA, 'tasks', { title: 'Tarefa real com lote copiado', __demoBatchId: batchId });
     // Outro recurso com a marca e o lote atual (não é recurso de demonstração): fica.
     realIds.otherResource = await record(companyA, 'finance', { description: 'Lançamento real', __demo: true, __demoBatchId: batchId });
-    // Orçamento real criado depois da carga, para um cliente de demonstração (o cliente sai; o orçamento real fica).
+    // Orçamento real criado depois da carga, para um cliente e um item de demonstração. F2-FIX16 (I-4): o
+    // cliente e o item FICAM (em uso por registro real; a resposta conta em `kept`) e o orçamento real fica.
     const demoParty = (state?.demoRecords as Record<string, string[]>).parties[0]!;
     const demoItem = (state?.demoRecords as Record<string, string[]>).catalog_items[0]!;
     realIds.realQuote = randomUUID();
@@ -309,12 +310,12 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
       client.release();
     }
 
-    expect(await demo.remove(scope(companyA), trail(companyA, 'demo.remove'))).toEqual({ removed: 20 });
+    expect(await demo.remove(scope(companyA), trail(companyA, 'demo.remove'))).toEqual({ removed: 18, kept: 2 });
 
     const remaining = await activeRows(companyA);
     expect(remaining.map((row) => row.id).sort()).toEqual([realIds.oldBatch, realIds.textFlag, realIds.forged, realIds.otherResource].sort());
     const domain = await domainRows(companyA);
-    expect(domain.map((row) => row.id).sort()).toEqual([realIds.party, realIds.strayDemoParty, realIds.realQuote].sort());
+    expect(domain.map((row) => row.id).sort()).toEqual([realIds.party, realIds.strayDemoParty, realIds.realQuote, demoParty, demoItem].sort());
     expect(await onboardingState(companyA)).toEqual({ dismissedMissions: ['whatsapp'], outraChave: 1 });
     expect(await demo.status(scope(companyA))).toEqual({ loaded: false, records: 0 });
     // Remoção lógica: as linhas continuam, com deleted_at.
@@ -323,7 +324,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
               (SELECT count(*) FROM public.sales_documents WHERE tenant_id = $1 AND company_id = $2 AND deleted_at IS NOT NULL AND is_demo)::int AS quotes`,
       [tenantId, companyA],
     );
-    expect(deleted.rows[0]).toEqual({ parties: 5, quotes: 2 });
+    expect(deleted.rows[0]).toEqual({ parties: 4, quotes: 2 });
     // A da B segue inteira, e o cliente real da B também.
     expect(await demo.status(scope(companyB))).toEqual({ loaded: true, records: 20 });
     expect((await domainRows(companyB)).map((row) => row.id)).toContain(realIds.partyB);
@@ -357,7 +358,8 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     await expect(demo.load(scope(companyA), failing)).rejects.toThrow(/trilha fora do ar/u);
     expect(await demo.status(scope(companyA))).toEqual({ loaded: false, records: 0 });
     expect((await onboardingState(companyA))?.demoBatchId).toBeUndefined();
-    expect(countBy(await domainRows(companyA))).toEqual({ parties: 1 }); // só a linha de fora do lote
+    // A linha de fora do lote e (F2-FIX16) o cliente e o item de demonstração que ficaram por estarem em uso.
+    expect(countBy(await domainRows(companyA))).toEqual({ parties: 2, catalog_items: 1 });
     const after = await fixtures.query('SELECT next_value::int AS next FROM public.document_sequences WHERE tenant_id = $1 AND company_id = $2 AND kind = $3', [tenantId, companyA, 'orcamento']);
     expect(after.rows).toEqual(before.rows);
   });
@@ -386,7 +388,8 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
       await otherDatabase.shutdown();
     }
     expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 20 });
-    expect(countBy(await domainRows(companyA))).toEqual({ parties: 6, catalog_items: 5, crm_opportunities: 3, sales_documents: 2 });
+    // F2-FIX16: mais o cliente e o item de demonstração do lote anterior que ficaram por uso real.
+    expect(countBy(await domainRows(companyA))).toEqual({ parties: 7, catalog_items: 6, crm_opportunities: 3, sales_documents: 2 });
   });
 
   it('empresa ainda sem configurações: a carga cria a linha, o funil padrão e usa o conjunto padrão (misto)', async () => {

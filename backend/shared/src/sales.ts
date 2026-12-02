@@ -65,8 +65,11 @@ export const SALES_EDITABLE_STATUSES = {
   venda: [],
 } as const satisfies { [K in SalesDocumentKind]: ReadonlyArray<SalesStatusOf<K>> };
 
-/** Venda confirmada: só estes campos mudam (o resto é `SALE_LOCKED`). */
-export const SALE_CONFIRMED_EDITABLE_FIELDS = ['notes', 'internalNotes', 'salespersonId'] as const;
+/**
+ * Venda confirmada: só estes campos mudam (o resto é `SALE_LOCKED`). F2-FIX16: o vendedor saiu — a
+ * venda já gerou comissão e conta no relatório "por vendedor"; para corrigir, cancele e refaça.
+ */
+export const SALE_CONFIRMED_EDITABLE_FIELDS = ['notes', 'internalNotes'] as const;
 export type SaleConfirmedEditableField = (typeof SALE_CONFIRMED_EDITABLE_FIELDS)[number];
 
 /** Estado "cancelado" de cada tipo (o orçamento não se cancela: é recusado ou expira). */

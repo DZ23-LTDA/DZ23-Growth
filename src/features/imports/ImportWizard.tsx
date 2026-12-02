@@ -38,6 +38,7 @@ import { ColumnMapper } from "./ColumnMapper";
 import { SOURCE_LABELS, TARGET_INFO, fieldOptions, sourcesFor } from "./fields";
 import { Counter, ImportResult } from "./ImportResult";
 import { importKeys } from "./keys";
+import { LegacyMigrationNotice } from "./LegacyMigrationNotice";
 import { duplicatedFields } from "./mapping";
 
 type Step = "escolher" | "enviar" | "conferir" | "importar" | "resultado";
@@ -280,6 +281,7 @@ export function ImportWizard({ initialTarget, initialBatchId, onBatchChange }: I
 
   return (
     <div className="space-y-5">
+      <LegacyMigrationNotice />
       <ol aria-label="Etapas da importação" className="flex flex-wrap items-center gap-x-1 gap-y-2 text-sm">
         {STEPS.map((item, index) => {
           const isCurrent = item.id === step;
@@ -341,7 +343,7 @@ export function ImportWizard({ initialTarget, initialBatchId, onBatchChange }: I
                         className="mt-1 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed"
                       />
                       <div className="min-w-0">
-                        <label htmlFor={optionId} className={cn("font-medium text-foreground", allowed ? "cursor-pointer" : "cursor-not-allowed")}>
+                        <label htmlFor={optionId} className={cn("inline-block min-h-[24px] font-medium text-foreground", allowed ? "cursor-pointer" : "cursor-not-allowed")}>
                           {TARGET_INFO[option].label}
                         </label>
                         <p id={descriptionId} className="text-xs text-muted-foreground">
@@ -571,7 +573,7 @@ export function ImportWizard({ initialTarget, initialBatchId, onBatchChange }: I
                       className="mt-1 size-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed"
                     />
                     <div className="min-w-0">
-                      <label htmlFor={optionId} className="cursor-pointer font-medium text-foreground">{label}</label>
+                      <label htmlFor={optionId} className="inline-block min-h-[24px] cursor-pointer font-medium text-foreground">{label}</label>
                       <p id={`${optionId}-d`} className="text-xs text-muted-foreground">{help}</p>
                     </div>
                   </div>

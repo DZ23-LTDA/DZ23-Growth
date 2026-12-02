@@ -1,3 +1,4 @@
+import type { FiscalCodeType } from '../../../../shared/src/fiscal-codes.js';
 import { MoneyError, toCents } from '../../../../shared/src/money.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -29,11 +30,29 @@ export interface NormalizeOutcome {
   keyColumn: string | null;
 }
 
+/** F2-FIX15: código fiscal da linha a conferir na tabela oficial (A5). */
+export interface ImportFiscalCode {
+  /** Campo da planilha (para achar a coluna do erro). */
+  field: string;
+  type: FiscalCodeType;
+  label: string;
+  code: string;
+}
+
 export interface ImportTargetDefinition {
   readonly target: ImportTarget;
   /** Gravador usado: pessoas ou catálogo. */
   readonly writer: 'parties' | 'catalog';
   normalize(values: RowValues): NormalizeOutcome;
+  /** F2-FIX15: códigos fiscais do registro normalizado que a tabela oficial confere (catálogo). */
+  fiscalCodes?(normalized: Record<string, unknown>): ImportFiscalCode[];
+}
+
+/** F2-FIX15: a mesma consulta da tela do item (FiscalReferenceService da A5). */
+export interface ImportFiscalChecker {
+  hasTable(scope: { tenantId: string }, type: FiscalCodeType): Promise<boolean>;
+  /** Código exato; lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
+  lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string }): Promise<{ code: string; description: string; valid: boolean }>;
 }
 
 /** Registro que já existe na empresa com a mesma chave. */

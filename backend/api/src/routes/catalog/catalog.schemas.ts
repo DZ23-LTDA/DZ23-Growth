@@ -147,7 +147,7 @@ const common = {
 const writeErrors = {
   ...common,
   404: errorEnvelope(404, ['CATALOG_ITEM_NOT_FOUND', 'CATEGORY_NOT_FOUND'], 'Item ou categoria não encontrado nesta empresa'),
-  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED'], 'Conflito com o que já está gravado'),
+  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED'], 'Conflito com o que já está gravado'),
   422: errorEnvelope(422, ['CATALOG_ITEM_INVALID', 'FISCAL_CODE_UNKNOWN', 'FISCAL_CODE_EXPIRED', 'TYPE_IMMUTABLE', 'VARIANT_NOT_FOUND', 'CATEGORY_INVALID', 'CATEGORY_NOT_FOUND', 'PRICE_ADJUSTMENT_INVALID', 'PRICE_ADJUSTMENT_NEGATIVE', 'PRICE_ADJUSTMENT_OUT_OF_RANGE', 'PRICE_ADJUSTMENT_TOO_LARGE'], 'Regra do catálogo ou código fiscal fora da tabela oficial'),
   503: errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'CATALOG_FISCAL_UNAVAILABLE'], 'A trilha de auditoria ou a tabela fiscal não respondeu; nada foi gravado'),
 } as const;

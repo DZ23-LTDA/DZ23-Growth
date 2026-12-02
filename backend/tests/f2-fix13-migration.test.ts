@@ -30,9 +30,10 @@ function block(source: string, start: string, end: string): string {
 }
 
 /** Toda função SECURITY DEFINER criada nas migrações da F2 (20261202*), com a assinatura de tipos. */
-function f2SecurityDefinerFunctions(): string[] {
+/** F2-FIX16: `upTo` limita às migrações até a FIX13 (as posteriores conferem o próprio dono no fim). */
+function f2SecurityDefinerFunctions(upTo?: string): string[] {
   const found = new Set<string>();
-  const files = readdirSync(scriptsDir).filter((file) => /^20261202\d+_.+\.sql$/u.test(file));
+  const files = readdirSync(scriptsDir).filter((file) => /^20261202\d+_.+\.sql$/u.test(file) && (upTo === undefined || file <= upTo));
   for (const file of files) {
     const source = read(new URL(file, scriptsDir));
     const pattern = /CREATE (?:OR REPLACE )?FUNCTION ([a-z0-9_]+\.[a-z0-9_]+)\(([^)]*)\)\s+RETURNS[\s\S]*?(?:AS \$[a-z_]*\$)/gu;
@@ -76,7 +77,14 @@ describe(`migração ${name}`, () => {
     const check = block(migration, 'DO $f2_fix13_check$', '$f2_fix13_check$;');
     expect(check).toContain('p.proowner');
     expect(check).toContain("rolname = 'dz23_migrator'");
-    for (const signature of functions) expect(check, signature).toContain(`'${signature}'`);
+    // A conferência da FIX13 cobre as funções até ela; as de migrações posteriores (F2-FIX16 em diante)
+    // são conferidas (dono e proowner) no bloco final da própria migração que as cria.
+    for (const signature of f2SecurityDefinerFunctions(name)) expect(check, signature).toContain(`'${signature}'`);
+    for (const file of readdirSync(scriptsDir).filter((item) => /^20261202\d+_.+\.sql$/u.test(item) && item > name)) {
+      const source = read(new URL(file, scriptsDir));
+      const later = functions.filter((signature) => source.includes(`ALTER FUNCTION ${signature} OWNER TO dz23_migrator;`));
+      if (later.length > 0) expect(source, file).toMatch(/p\.proowner = v_migrator/u);
+    }
   });
 
   it('item 6: motivo em branco do histórico de etapas não é sobrescrito', () => {

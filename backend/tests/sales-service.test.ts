@@ -387,7 +387,7 @@ describe('F2-C4: cancelar, status, editar e duplicar', () => {
     expect(events.filter((event) => event.action === 'sales.quote.status')).toHaveLength(2);
   });
 
-  it('venda confirmada: só observações e vendedor mudam (SALE_LOCKED no resto)', async () => {
+  it('venda confirmada: só observações mudam (SALE_LOCKED no resto; F2-FIX16: vendedor também)', async () => {
     const sale = await f.service.create(context(), { kind: 'venda', idempotencyKey: 'venda-edit-1', ...quote() });
     expect(await errorOf(f.service.update(context(), sale.id, { freightCents: 100 }))).toMatchObject({ statusCode: 409, code: 'SALE_LOCKED' });
     const noted = await f.service.update(context(), sale.id, { notes: 'Entregue', internalNotes: 'ok' });

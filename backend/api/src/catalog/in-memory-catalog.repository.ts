@@ -40,9 +40,14 @@ import type {
  */
 export type CatalogItemReferenceSource = (scope: CatalogScope, itemId: string) => boolean | Promise<boolean>;
 
+/** F2-FIX15: fonte de uso de uma VARIAÇÃO (venda, contrato, tabela de preço, estoque...). */
+export type CatalogVariantReferenceSource = (scope: CatalogScope, variantId: string) => boolean | Promise<boolean>;
+
 export type InMemoryCatalogOptions = {
   /** Sem fontes, só o kit conta (app de teste que não liga preços, vendas e contratos). */
   references?: readonly CatalogItemReferenceSource[];
+  /** F2-FIX15: sem fontes, só o componente de kit conta como uso da variação. */
+  variantReferences?: readonly CatalogVariantReferenceSource[];
 };
 
 /** Transação em memória: só vale enquanto `InMemoryCatalogRepository.transaction` roda. */
@@ -64,9 +69,11 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
   private transactionCount = 0;
   private clock = 0;
   private readonly references: readonly CatalogItemReferenceSource[];
+  private readonly variantReferences: readonly CatalogVariantReferenceSource[];
 
   constructor(options: InMemoryCatalogOptions = {}) {
     this.references = options.references ?? [];
+    this.variantReferences = options.variantReferences ?? [];
   }
 
   transaction<T>(work: (tx: InMemoryCatalogTransaction) => Promise<T>): Promise<T> {
@@ -148,6 +155,10 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     const prepared = prepareCatalogItem(input, { components: this.componentInfo(checked, input), selfId: id });
     assertVariantIds(before, prepared);
     this.assertReferences(checked, prepared, id);
+    const kept = new Set(prepared.variants.flatMap((variant) => (variant.id ? [variant.id] : [])));
+    for (const variant of before.variants) {
+      if (!kept.has(variant.id) && await this.variantInUse(checked, variant.id)) throw new CatalogError('VARIANT_IN_USE');
+    }
     const after: CatalogItem = {
       ...toItemFields(prepared),
       id,
@@ -338,6 +349,28 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     return null;
   }
 
+  /** F2-FIX15: variação como componente de kit (vivo) ou apontada por uma fonte de uso. */
+  private async variantInUse(scope: CatalogScope, variantId: string): Promise<boolean> {
+    const key = scopeKey(scope);
+    const inKit = [...this.state.items.values()].some((stored) => stored.scopeKey === key && !stored.deleted
+      && (stored.item.kit?.components ?? []).some((component) => component.componentVariantId === variantId));
+    if (inKit) return true;
+    for (const source of this.variantReferences) {
+      if (await source(scope, variantId)) return true;
+    }
+    return false;
+  }
+
+  /** F2-FIX15: a categoria `ancestorId` está acima de `parentId` (ou é ela)? */
+  private isAncestor(scope: CatalogScope, ancestorId: string, parentId: string): boolean {
+    const seen = new Set<string>();
+    for (let current: string | undefined = parentId; current !== undefined && !seen.has(current); current = this.findCategory(scope, current)?.category.parentId) {
+      if (current === ancestorId) return true;
+      seen.add(current);
+    }
+    return false;
+  }
+
   private usedInKit(scope: CatalogScope, id: string): boolean {
     const key = scopeKey(scope);
     return [...this.state.items.values()].some((stored) => stored.scopeKey === key && !stored.deleted
@@ -348,6 +381,7 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     if (prepared.parentId !== undefined) {
       if (prepared.parentId === selfId) throw new CatalogError('CATEGORY_INVALID');
       if (!this.findCategory(scope, prepared.parentId)) throw new CatalogError('CATEGORY_NOT_FOUND');
+      if (selfId !== null && this.isAncestor(scope, selfId, prepared.parentId)) throw new CatalogError('CATEGORY_CYCLE');
     }
     const key = scopeKey(scope);
     const wanted = prepared.name.toLowerCase();

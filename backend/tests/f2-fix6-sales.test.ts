@@ -14,7 +14,7 @@ import type { SalesContext, SalesDocumentCommand } from '../api/src/sales/sales.
  * F2-FIX6 (auditoria DeepSeek da onda 3, vendas), sem banco:
  *   - cancelar de novo depois do sucesso devolve o documento já cancelado (idempotente, sem 409);
  *   - origem convertida/faturada cuja venda de destino foi cancelada volta a poder converter/faturar;
- *   - editar documento travado: só os campos permitidos (venda confirmada: observações e vendedor),
+ *   - editar documento travado: só os campos permitidos (venda confirmada: observações; F2-FIX16 tirou o vendedor),
  *     o vendedor é conferido, o resto é 409 SALE_LOCKED claro;
  *   - status do orçamento não sai de `convertido`;
  *   - limite de crédito conferido DENTRO da transação da venda (a corrida real está no teste de integração).
@@ -135,10 +135,10 @@ describe('F2-FIX6: editar documento travado', () => {
     expect((await f.service.get(scope, sale.id))?.notes).toBeUndefined();
   });
 
-  it('venda confirmada: o vendedor é conferido (inexistente → 422) e o válido é aceito', async () => {
+  it('venda confirmada: o vendedor não muda (F2-FIX16: 409 SALE_LOCKED, inexistente ou válido)', async () => {
     const sale = await f.service.create(context(), { kind: 'venda', idempotencyKey: 'fix6-venda-vend', ...doc() });
-    expect(await errorOf(f.service.update(context(), sale.id, { salespersonId: '00000000-0000-4000-8000-000000000099' }))).toMatchObject({ statusCode: 422, code: 'SALES_SALESPERSON_NOT_FOUND' });
-    expect((await f.service.update(context(), sale.id, { salespersonId: f.vendedor.id })).salespersonId).toBe(f.vendedor.id);
+    expect(await errorOf(f.service.update(context(), sale.id, { salespersonId: '00000000-0000-4000-8000-000000000099' }))).toMatchObject({ statusCode: 409, code: 'SALE_LOCKED' });
+    expect(await errorOf(f.service.update(context(), sale.id, { salespersonId: f.vendedor.id }))).toMatchObject({ statusCode: 409, code: 'SALE_LOCKED' });
   });
 
   it('orçamento convertido não aceita nem observação: 409 SALE_LOCKED', async () => {

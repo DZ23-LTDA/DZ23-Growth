@@ -127,6 +127,7 @@ import { registerRecurringContractsRoutes } from './plugins/recurring-contracts.
 import { registerRecurringContractsAdjustmentsRoutes } from './plugins/recurring-contracts-adjustments.js';
 import type { RecurringContractsPluginDependencies } from './plugins/recurring-contracts.js';
 import { registerImportsRoutes } from './plugins/imports.js';
+import { registerLegacyMigrationReportRoutes } from './plugins/legacy-migration-report.js';
 import type { ImportsPluginDependencies } from './plugins/imports.js';
 import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
 import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
@@ -357,6 +358,7 @@ export async function buildApp(
   await registerRecurringContractsAdjustmentsRoutes(app, recurringContracts);
   await registerCreditChecksRoutes(app, creditChecks);
   await registerImportsRoutes(app, imports);
+  await registerLegacyMigrationReportRoutes(app);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

@@ -29,6 +29,7 @@ export const ANONYMIZATION_ERASED_ITEMS: readonly string[] = Object.freeze([
   'nome, documento, e-mail, telefone e endereço no texto dos contratos com cobrança (nome e documento ficam só no registro de guarda)',
   'observação dos reajustes dos contratos',
   'observações dos orçamentos (o nome digitado no caixa vira genérico)',
+  'links públicos dos orçamentos (revogados), com o nome, o comentário e o IP de quem decidiu pelo link e o e-mail para onde o link foi enviado',
   'nome, documento, e-mail, telefone e endereço nas observações das vendas e pedidos (o texto fica; nome e documento só no registro de guarda)',
   'cópia antiga do cadastro, das oportunidades, dos orçamentos e dos contratos (sistema anterior)',
   'nome no histórico de atividade dessas cópias antigas',

@@ -25363,9 +25363,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -26052,9 +26054,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -26484,9 +26488,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -26918,9 +26924,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -27533,9 +27541,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -27967,9 +27977,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -28399,9 +28411,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -28823,9 +28837,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -29247,9 +29263,11 @@
                           "enum": [
                             "SKU_DUPLICATE",
                             "CATALOG_ITEM_IN_USE",
+                            "VARIANT_IN_USE",
                             "CATALOG_ITEM_ID_TAKEN",
                             "CATEGORY_DUPLICATE",
                             "CATEGORY_IN_USE",
+                            "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
                             "PRICE_ADJUSTMENT_EXPIRED"
                           ]
@@ -61211,6 +61229,87 @@
                         "details": {
                           "type": "object",
                           "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/legacy-migration-report": {
+      "get": {
+        "summary": "Registros do sistema anterior que não foram trazidos no corte do legado (contagem e lista)",
+        "tags": [
+          "imports"
+        ],
+        "description": "F2-FIX16. Resposta { notMigratedCount, items: [{ resource (contacts|products|pos-commission-rules|deals|pos-quotes|contracts), id, reason, label }], generatedAt }. Exige settings.edit.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
                         }
                       }
                     },

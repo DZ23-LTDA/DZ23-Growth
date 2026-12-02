@@ -490,6 +490,14 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         ARRAY(SELECT pg_catalog.jsonb_array_elements_text(${JSON.stringify(KEPT_LOST_REASONS_LIST)}::jsonb))) AS redacted
     `);
     const stageHistoryReasons = Number((history.rows[0] as { redacted: number | string }).redacted);
+    // F2-FIX16 (I-3/M-4): links públicos dos orçamentos da pessoa revogados; nome, comentário e IP da
+    // decisão, e-mail mascarado dos envios e motivo do evento da decisão pelo link redigidos — pela função
+    // SECURITY DEFINER (a decisão é final no gatilho e o app não tem UPDATE em eventos nem envios).
+    const quoteLinks = await tx.execute(sql`
+      SELECT dz23_private.privacy_redact_quote_links(${scope.tenantId}, ${scope.companyId}, ${id}) AS redacted
+    `);
+    const quoteRedacted = (quoteLinks.rows[0] as { redacted: { links?: number; emails?: number; events?: number } | string }).redacted;
+    const quoteCounts = typeof quoteRedacted === 'string' ? JSON.parse(quoteRedacted) as { links?: number; emails?: number; events?: number } : quoteRedacted;
     // F2-FIX10: a cópia antiga da pessoa em workspace_records (E3, trancada pela I3) e o retrato da
     // atividade dela — pela função SECURITY DEFINER (o gatilho dos recursos movidos segue fechado ao app).
     const legacy = await tx.execute(sql`
@@ -561,6 +569,9 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         stageHistoryReasons,
         salesDocuments,
         contractAdjustments: rowCount(adjustments),
+        quoteLinks: Number(quoteCounts.links ?? 0),
+        quoteEmails: Number(quoteCounts.emails ?? 0),
+        quoteDecisionEvents: Number(quoteCounts.events ?? 0),
       },
     };
   }
@@ -790,7 +801,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0 },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0 },
     };
   }
 }

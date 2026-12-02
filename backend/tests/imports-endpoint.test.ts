@@ -12,6 +12,8 @@ import { inMemoryImportBackend } from '../api/src/imports/index.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerImportsRoutes } from '../api/src/plugins/imports.js';
+import { registerLegacyMigrationReportRoutes } from '../api/src/plugins/legacy-migration-report.js';
+import { inMemoryLegacyMigrationReportReader } from '../api/src/legacy-migration-report/legacy-migration-report.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
 
@@ -95,6 +97,8 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
   });
   await registerErrorHandlerPlugin(app);
   await registerImportsRoutes(app, { backend, audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }) });
+  // F2-FIX16: o relatório do corte do legado mora no mesmo fragmento de acesso (f2-importacoes).
+  await registerLegacyMigrationReportRoutes(app, { reader: inMemoryLegacyMigrationReportReader() });
   await app.ready();
   return { app, parties, catalog, backend, auditStore };
 }
@@ -215,6 +219,7 @@ describe('F2-E1: permissão (data_imports e o recurso de destino)', () => {
       'POST /api/imports/:id/commit': `/api/imports/${id}/commit`,
       'DELETE /api/imports/:id': `/api/imports/${id}`,
       'GET /api/imports/templates/:file': '/api/imports/templates/clientes.csv',
+      'GET /api/legacy-migration-report': '/api/legacy-migration-report',
     };
     expect(Object.keys(importsRouteAccess.routes).sort()).toEqual(Object.keys(urls).sort());
     for (const [route, url] of Object.entries(urls)) {

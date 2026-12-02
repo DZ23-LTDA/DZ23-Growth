@@ -164,7 +164,7 @@ export class InMemoryPartiesRepository implements PartiesRepository<unknown> {
     row.deletedAt = this.now();
   }
 
-  async isReferenced(scope: PartyScope, id: string): Promise<boolean> {
+  async isReferenced(scope: PartyScope, id: string, _tx?: unknown): Promise<boolean> {
     return this.referenced.has(refKey(scope, id));
   }
 

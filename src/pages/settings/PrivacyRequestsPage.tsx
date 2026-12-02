@@ -200,7 +200,7 @@ export function PrivacyRequestsPage() {
             checked={dueSoonOnly}
             onChange={(event) => changeFilter(() => setDueSoonOnly(event.target.checked))}
           />
-          <label htmlFor={dueSoonId} className="cursor-pointer text-sm text-foreground">Só os que vencem em até 3 dias</label>
+          <label htmlFor={dueSoonId} className="inline-flex min-h-[24px] cursor-pointer items-center text-sm text-foreground">Só os que vencem em até 3 dias</label>
         </div>
       </div>
 

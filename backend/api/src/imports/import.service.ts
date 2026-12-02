@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { formatFiscalCode } from '../../../shared/src/fiscal-codes.js';
 import { IMPORT_LIMITS, IMPORT_SOURCES, ImportError, isFormulaLike } from './import.types.js';
 import { parseSpreadsheet } from './parsers/index.js';
 import { catalogTarget } from './targets/catalog.target.js';
@@ -447,6 +448,8 @@ export class ImportService<Tx = unknown> {
     const seen = new Map<string, number>();
     const evaluated: Array<ImportRow & { key: string | null; keyLabel: string; keyColumn: string | null }> = [];
 
+    // 1ª passada: normaliza (puro); 2ª: confere os códigos fiscais de uma vez; 3ª: estado e duplicados.
+    const prepared: Array<{ row: (typeof rows)[number]; errors: RowError[]; values: ReadonlyMap<string, CellValue>; outcome: ReturnType<ImportTargetDefinition['normalize']> }> = [];
     for (const row of rows) {
       const values = new Map<string, CellValue>();
       const errors: RowError[] = missing.map((column) => ({
@@ -469,6 +472,12 @@ export class ImportService<Tx = unknown> {
       }
       const outcome = definition.normalize(rowValues);
       errors.push(...outcome.errors);
+      prepared.push({ row, errors, values: rowValues, outcome });
+    }
+
+    await this.checkFiscalCodes(scope, definition, prepared);
+
+    for (const { row, errors, outcome } of prepared) {
       let status: ImportRowStatus = errors.length > 0 ? 'invalida' : 'valida';
       // FIX9: só linha válida reserva a chave. Uma linha inválida com o mesmo documento/SKU não pode
       // fazer a primeira válida virar "duplicada na planilha" (e ser pulada na gravação).
@@ -505,6 +514,46 @@ export class ImportService<Tx = unknown> {
       normalized: row.normalized === null ? null : { ...row.normalized, ...(key ? { _key: key } : {}) },
     }));
     return { rows: rowsOut, counts: countsOf(rowsOut) };
+  }
+
+  /**
+   * F2-FIX15 (item 37): NCM e CEST das linhas ainda sem erro conferidos na tabela oficial (A5), cada
+   * código distinto uma vez. Fora da tabela ou de vigência hoje: erro da linha, na coluna do código.
+   * Tabela do tipo ainda não carregada: só o formato (como a tela do item). Sem `fiscal` no backend:
+   * nada a conferir. Falha da consulta sobe (a prévia não sai com conferência pela metade).
+   */
+  private async checkFiscalCodes(
+    scope: ImportScope,
+    definition: ImportTargetDefinition,
+    prepared: ReadonlyArray<{ errors: RowError[]; values: ReadonlyMap<string, CellValue>; outcome: ReturnType<ImportTargetDefinition['normalize']> }>,
+  ): Promise<void> {
+    const fiscal = this.backend.fiscal;
+    if (!fiscal || !definition.fiscalCodes) return;
+    const tables = new Map<string, boolean>();
+    const verdicts = new Map<string, 'ok' | 'unknown' | 'expired'>();
+    for (const entry of prepared) {
+      if (entry.errors.length > 0 || entry.outcome.normalized === null) continue;
+      for (const item of definition.fiscalCodes(entry.outcome.normalized)) {
+        if (!tables.has(item.type)) tables.set(item.type, await fiscal.hasTable({ tenantId: scope.tenantId }, item.type));
+        if (!tables.get(item.type)) continue;
+        const cacheKey = `${item.type}:${item.code}`;
+        let verdict = verdicts.get(cacheKey);
+        if (verdict === undefined) {
+          try {
+            verdict = (await fiscal.lookup({ tenantId: scope.tenantId }, { type: item.type, code: item.code })).valid ? 'ok' : 'expired';
+          } catch (error) {
+            if ((error as { code?: unknown } | null)?.code !== 'FISCAL_CODE_NOT_FOUND') throw error;
+            verdict = 'unknown';
+          }
+          verdicts.set(cacheKey, verdict);
+        }
+        if (verdict === 'ok') continue;
+        const shown = formatFiscalCode(item.type, item.code);
+        entry.errors.push(verdict === 'unknown'
+          ? { column: entry.values.get(item.field)?.column ?? null, field: item.field, code: 'fiscal_unknown', message: `${item.label} ${shown} não existe na tabela oficial. Confira os dígitos ou busque o código pela descrição.` }
+          : { column: entry.values.get(item.field)?.column ?? null, field: item.field, code: 'fiscal_expired', message: `${item.label} ${shown} não vale mais na tabela oficial. Use o código atual (busque pela descrição).` });
+      }
+    }
   }
 
   private async *allRows(scope: ImportScope, id: string, statuses?: ImportRowStatus[]): AsyncGenerator<ImportRow> {

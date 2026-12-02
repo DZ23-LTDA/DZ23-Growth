@@ -34,6 +34,7 @@ interface ServerState {
   patches: Array<Record<string, unknown>>;
   uploads: FormData[];
   undo: Record<string, unknown>;
+  legacy: { notMigratedCount: number; items: Array<Record<string, unknown>>; generatedAt: string | null } | null;
 }
 
 const state = vi.hoisted(() => ({ s: {} as ServerState }));
@@ -48,6 +49,7 @@ function freshState(): ServerState {
     ],
     commits: [],
     patches: [],
+    legacy: null,
     uploads: [],
     undo: {
       removed: 2,
@@ -73,6 +75,9 @@ function routes() {
       }
       if (path === `/api/imports/${ID}/errors.csv`) return new Blob(["Linha;Situação;Erros\r\n4;invalida;CPF inválido"]);
       if (path.startsWith("/api/imports/templates/")) return new Blob(["Nome;CPF/CNPJ"]);
+      // F2-FIX16: relatório do corte do legado (aviso no topo da Importação). Sem relatório no teste, a
+      // resposta não chega (nenhuma atualização fora do act nos testes que não olham o aviso).
+      if (path === "/api/legacy-migration-report") return state.s.legacy ? ok(state.s.legacy) : new Promise(() => {});
       throw new Error(`GET inesperado ${path}`);
     },
     post: (path, body) => {
@@ -150,6 +155,12 @@ describe("ImportWizard — assistente de importação e migração (F2-G7)", () 
     for (const name of ["Clientes", "Fornecedores", "Produtos", "Serviços"]) expect(screen.getByRole("radio", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
     expect(screen.getByLabelText("De onde vem a planilha?")).toHaveValue("detectar");
     await expectNoAxeViolations(container);
+  });
+
+  it("F2-FIX16: com registros do sistema anterior não trazidos, o topo da Importação avisa quantos", async () => {
+    state.s.legacy = { notMigratedCount: 2, items: [{ resource: "deals", id: ID, reason: "cliente_nao_migrado", label: "Negócio antigo" }], generatedAt: "2026-12-02T10:00:00.000Z" };
+    renderWithProviders(<ImportWizard />);
+    expect(await screen.findByText("2 registros do sistema anterior não foram trazidos na migração.")).toBeInTheDocument();
   });
 
   it("Tiny só aparece para produtos; serviços não têm ERP (só modelo DZ23 ou outra planilha)", async () => {

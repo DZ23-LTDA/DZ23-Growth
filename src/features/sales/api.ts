@@ -457,6 +457,8 @@ const NEXT_ACTION: Record<string, string> = {
   SALES_INVALID_TRANSITION: "A situação mudou enquanto você editava. Atualize a tela e veja as ações disponíveis.",
   SALES_SOURCE_ALREADY_CONVERTED: "Abra a venda gerada em vez de converter de novo.",
   SALES_IDEMPOTENCY_KEY_REUSED: "Recarregue a tela e salve de novo.",
+  // F2-FIX16: a mesma chave de envio voltou com outros dados (o servidor não devolve mais o antigo calado).
+  IDEMPOTENCY_KEY_REUSED: "Recarregue a tela e salve de novo.",
   SALE_HAS_PAYMENTS: "Estorne o recebimento no Financeiro e depois cancele a venda.",
 };
 

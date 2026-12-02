@@ -35,9 +35,9 @@ export function isEditable(kind: SalesDocumentKind, status: string): boolean {
 }
 
 /**
- * Recusa a edição de documento travado (`SALE_LOCKED`). Venda confirmada aceita só `notes`,
- * `internalNotes` e `salespersonId`; sem a lista de campos, qualquer edição de documento travado é
- * recusada.
+ * Recusa a edição de documento travado (`SALE_LOCKED`). Venda confirmada aceita só `notes` e
+ * `internalNotes` (F2-FIX16: o vendedor não muda mais); sem a lista de campos, qualquer edição de
+ * documento travado é recusada.
  */
 export function assertEditable(doc: { kind: SalesDocumentKind; status: string }, changes?: readonly string[]): void {
   if (isEditable(doc.kind, doc.status)) return;

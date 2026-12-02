@@ -2,6 +2,7 @@ import { createManyCatalogItems, postgresCatalogLookup, repositoryCatalogLookup 
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { createManyParties, documentKey, postgresPartyLookup, repositoryPartyLookup } from '../parties/parties.bulk.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
+import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { DrizzleImportRepository, InMemoryImportRepository } from './import.repository.js';
 
 import type { CatalogBulkLookup } from '../catalog/catalog.bulk.js';
@@ -12,7 +13,7 @@ import type { PartyBulkLookup } from '../parties/parties.bulk.js';
 import type { InMemoryPartiesRepository } from '../parties/in-memory-parties.repository.js';
 import type { PartiesRepository, PartyDocument, PartyInput, PartyPatch, PartyRole } from '../parties/parties.types.js';
 import type { ImportRepository, ImportScope } from './import.types.js';
-import type { ImportBackendWriters, ImportTargetWriter } from './targets/target.js';
+import type { ImportBackendWriters, ImportFiscalChecker, ImportTargetWriter } from './targets/target.js';
 
 /**
  * F2-E1: onde a importação grava. Postgres: tudo (lote, linhas, pessoas/itens e a trilha) na MESMA
@@ -22,6 +23,8 @@ import type { ImportBackendWriters, ImportTargetWriter } from './targets/target.
 export interface ImportBackend<Tx = unknown> {
   readonly repository: ImportRepository<Tx>;
   readonly writers: ImportBackendWriters<Tx>;
+  /** F2-FIX15: tabela fiscal oficial (A5). Ausente: NCM/CEST conferidos só no formato. */
+  readonly fiscal?: ImportFiscalChecker;
   transaction<T>(scope: ImportScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
 }
@@ -117,6 +120,7 @@ export function postgresImportBackend(database: DatabaseService): ImportBackend<
       parties: partiesImportWriter(new DrizzlePartiesRepository(database), postgresPartyLookup(database), same),
       catalog: catalogImportWriter(new DrizzleCatalogRepository(database), postgresCatalogLookup(database), same),
     },
+    fiscal: new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(database) }),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
   };
@@ -130,10 +134,13 @@ export function inMemoryImportBackend(options: {
   parties: InMemoryPartiesRepository;
   catalog: InMemoryCatalogRepository;
   repository?: InMemoryImportRepository;
+  /** F2-FIX15: sem ela, NCM/CEST só no formato (app de teste sem tabela fiscal). */
+  fiscal?: ImportFiscalChecker;
 }): InMemoryImportBackend {
   const repository = options.repository ?? new InMemoryImportRepository();
   return {
     repository,
+    ...(options.fiscal ? { fiscal: options.fiscal } : {}),
     writers: {
       parties: partiesImportWriter<InMemoryImportTransaction, unknown>(options.parties, repositoryPartyLookup(options.parties), () => ({})),
       catalog: catalogImportWriter<InMemoryImportTransaction, InMemoryCatalogTransaction>(options.catalog, repositoryCatalogLookup(options.catalog), (tx) => tx.catalog),

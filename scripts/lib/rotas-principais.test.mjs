@@ -15,7 +15,19 @@ test("lê as rotas principais de main-routes.ts: absolutas, sem repetição, men
   assert.equal(caminhos[0], "/dashboard");
   assert.ok(caminhos.includes("/dashboard/configuracoes/usuarios-e-perfis"));
   assert.ok(caminhos.includes("/dashboard/configuracoes/auditoria"));
-  assert.equal(caminhos.at(-1), "/onboarding");
+  // F2-J1 acrescentou telas da F2 depois do Onboarding: as extras seguem no fim, em bloco.
+  assert.ok(caminhos.includes("/onboarding"));
+  const primeiraExtra = rotas.findIndex((rota) => rota.origin === "extra");
+  assert.ok(primeiraExtra > 0 && rotas.slice(primeiraExtra).every((rota) => rota.origin === "extra"), "extra fora do fim");
+});
+
+// F2-J3: `src/pages/settings/settings-navigation.ts` (importado por main-routes.ts desde a J1) usa o
+// apelido `@/` do Vite (`@/features/imports/paths`). Sem resolver o apelido, o Node para com
+// "Cannot find package '@/features'" e o `verify:responsivo` do `npm run check` cai inteiro.
+test("resolve o apelido @/ do src (telas da F2 fora do menu entram na lista)", async () => {
+  const caminhos = (await carregarRotasPrincipais()).map((rota) => rota.path);
+  assert.ok(caminhos.includes("/dashboard/vendas/novo"), "falta a venda nova");
+  assert.ok(caminhos.some((caminho) => caminho.startsWith("/dashboard/configuracoes/") && caminho.includes("import")), "falta Importar dados");
 });
 
 test("chamada de API vai para a simulação em qualquer host — nunca sai da máquina", () => {

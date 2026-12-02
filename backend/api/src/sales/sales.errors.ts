@@ -35,7 +35,7 @@ const messages: Record<SalesErrorCode, string> = {
   SALES_INSTALLMENTS_INVALID: 'Parcelas inválidas: numere de 1 em diante, sem repetir, com valor não negativo e forma de pagamento da lista (até 120).',
   SALES_INSTALLMENTS_MISMATCH: 'A soma das parcelas não bate com o total do documento. Ajuste os valores das parcelas.',
   SALES_TRANSITION_INVALID: 'Essa mudança de situação não é permitida para este documento. Atualize a tela e veja as ações disponíveis.',
-  SALE_LOCKED: 'Este documento não pode mais ser alterado (na venda confirmada, só observações e vendedor). Cancele e faça outro, se precisar.',
+  SALE_LOCKED: 'Este documento não pode mais ser alterado (na venda confirmada, só as observações). Cancele e faça outro, se precisar.',
   SALES_DOCUMENT_NOT_FOUND: 'Documento de venda não encontrado. Atualize a lista e tente de novo.',
   SALES_ID_DUPLICATE: 'Já existe um documento com esse identificador. Gere outro.',
   SALES_NUMBER_DUPLICATE: 'Esse número já foi usado neste tipo de documento. Tente salvar de novo para pegar o próximo número.',

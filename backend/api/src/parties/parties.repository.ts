@@ -381,7 +381,7 @@ export const PARTY_REFERENCE_SOURCES = [
   { table: 'crm_opportunities', column: 'party_id' },
 ] as const;
 
-type PgErrorLike = { code?: string; constraint?: string; cause?: PgErrorLike };
+type PgErrorLike = { code?: string; constraint?: string; message?: string; cause?: PgErrorLike };
 
 function pgError(error: unknown): PgErrorLike | null {
   let current = error as PgErrorLike | undefined;
@@ -598,16 +598,28 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
 
   async softDelete(tx: DatabaseTransaction, scope: PartyScope, id: string, actorId: string): Promise<void> {
     if (!UUID.test(id)) throw notFound();
-    const deleted = await tx.update(parties)
-      .set({ deletedAt: sql`pg_catalog.now()`, updatedBy: actorId })
-      .where(and(partyById(scope, id), isNull(parties.deletedAt)))
-      .returning({ id: parties.id });
+    let deleted: Array<{ id: string }>;
+    try {
+      deleted = await tx.update(parties)
+        .set({ deletedAt: sql`pg_catalog.now()`, updatedBy: actorId })
+        .where(and(partyById(scope, id), isNull(parties.deletedAt)))
+        .returning({ id: parties.id });
+    } catch (error) {
+      // F2-FIX15: o gatilho trg_parties_delete_guard recusa pessoa com venda, contrato ou oportunidade
+      // viva (corrida com a conferência da API, ou o desfazer da importação): erro de domínio, não 500.
+      const failure = pgError(error);
+      if (failure?.code === '23503' && failure.message === 'PARTY_IN_USE') {
+        throw new PartiesRepositoryError('PARTY_IN_USE', 'Esta pessoa tem vendas. Inative em vez de excluir.');
+      }
+      throw error;
+    }
     if (deleted.length === 0) throw notFound();
   }
 
-  async isReferenced(scope: PartyScope, id: string): Promise<boolean> {
+  async isReferenced(scope: PartyScope, id: string, transaction?: DatabaseTransaction): Promise<boolean> {
     if (!UUID.test(id)) return false;
-    return this.database.withTenantScope(scope, async (tx) => {
+    const run = <T>(work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> => (transaction ? work(transaction) : this.database.withTenantScope(scope, work));
+    return run(async (tx) => {
       const available = await tx.execute(sql`
         SELECT c.relname AS table_name
           FROM pg_catalog.pg_class c

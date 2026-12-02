@@ -133,6 +133,24 @@ describe("CatalogItemForm (F2-G2)", () => {
     expect(within(painel).getByLabelText("NBS")).toBeInTheDocument();
   });
 
+  it("F2-FIX15: tirar variação já usada mostra o aviso na lista de variações e mantém o painel aberto", async () => {
+    const message = "Esta variação já foi usada (venda, orçamento, contrato, PDV, compra, tabela de preço, kit ou estoque). Inative a variação em vez de excluir.";
+    mocks.update.mockRejectedValueOnce(new ApiError({ code: "conflict", httpStatus: 409, message, details: { serverCode: "VARIANT_IN_USE" } }));
+    const shirt: CatalogItem = {
+      ...SAVED, name: "Camiseta", sku: "CAM", format: "com_variacao",
+      variants: [{ id: "22222222-2222-4222-8222-222222222222", attributes: { Tamanho: "P" }, sku: "CAM-P", active: true }],
+    };
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithClient(<CatalogItemForm open onOpenChange={onOpenChange} target={{ kind: "edit", item: shirt }} categories={[]} />);
+    const painel = screen.getByRole("dialog", { name: "Editar Camiseta" });
+    await user.click(within(painel).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    const variacoes = within(painel).getByRole("heading", { name: "Variações" }).closest("section")!;
+    expect(await within(variacoes as HTMLElement).findByText(message)).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
   it("edição envia PATCH sem o tipo", async () => {
     mocks.update.mockResolvedValue({ item: { ...SAVED, name: "Arroz tipo 1" }, warnings: [] });
     const user = userEvent.setup();
