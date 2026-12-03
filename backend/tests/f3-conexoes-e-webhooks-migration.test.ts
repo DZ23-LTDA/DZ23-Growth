@@ -146,7 +146,7 @@ describe(`F3-D3: migração ${name}`, () => {
       expect(sql, signature).toContain(`ALTER FUNCTION ${signature} OWNER TO dz23_migrator;`);
       expect(sql, signature).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
       expect(sql, signature).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO dz23_app;`);
-      expect(sql, signature).not.toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION ${signature.replace(/[().]/gu, '\\$&')} TO [^;]*dz23_scheduler`, 'u'));
+      expect(sql, signature).not.toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION ${signature.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&')} TO [^;]*dz23_scheduler`, 'u'));
     }
     const record = block(sql, 'CREATE FUNCTION dz23_private.record_provider_webhook_event(', '$;');
     expect(record).toContain('ON CONFLICT (provider, event_id) DO NOTHING');

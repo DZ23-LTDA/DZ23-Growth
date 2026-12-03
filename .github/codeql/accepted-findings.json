@@ -48,6 +48,14 @@
       "maxOccurrences": 1,
       "messageIncludes": "guards a sensitive",
       "rationale": "The hook intentionally performs optional identity enrichment; protected handlers independently enforce requireAuthentication and requirePermission, with anonymous 401 contract tests."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/banking/connections/connect-state.ts",
+      "primaryLocationLineHash": "183216b38b04b2fe:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "HMAC-SHA256 signs the Open Finance connect state (tenant, company, user id, one-time nonce, expiry) with a server key derived by HKDF; the input is an opaque user id, not a password, and nothing is stored or verified as a credential."
     }
   ]
 }
