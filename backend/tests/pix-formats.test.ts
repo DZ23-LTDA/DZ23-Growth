@@ -51,6 +51,52 @@ describe('isValidBrCode', () => {
     expect(isValidBrCode(42 as unknown as string)).toBe(false);
   });
 
+  // Auditoria Codex da onda 0 (MÉDIO): só o CRC certo não basta — exige os campos obrigatórios do
+  // Manual de Padrões para Iniciação do Pix (BCB): 00 = "01", 26–51 com GUI br.gov.bcb.pix (e chave 01
+  // ou URL 25), 52, 53 = "986", 58 = "BR", 59, 60 e 62 com o 05.
+  const withCrc = (body: string) => `${body}6304${crc16Ccitt(`${body}6304`)}`;
+  const BCB_BODY = BCB_STATIC_EXAMPLE.slice(0, -8);
+
+  it('recusa BR Code só com o CRC certo (0002016304AAE6)', () => {
+    expect(withCrc('000201')).toBe('0002016304AAE6');
+    expect(isValidBrCode('0002016304AAE6')).toBe(false);
+  });
+
+  it('a fixture reconstruída a partir do corpo continua válida', () => {
+    expect(withCrc(BCB_BODY)).toBe(BCB_STATIC_EXAMPLE);
+  });
+
+  it.each([
+    ['sem 26 (conta do recebedor)', BCB_BODY.replace('26580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-426655440000', '')],
+    ['26 com outro GUI', BCB_BODY.replace('0014br.gov.bcb.pix', '0014br.gov.xxx.pix')],
+    ['26 sem chave nem URL', BCB_BODY.replace('26580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-426655440000', '26180014br.gov.bcb.pix')],
+    ['sem 52', BCB_BODY.replace('52040000', '')],
+    ['53 diferente de 986', BCB_BODY.replace('5303986', '5303840')],
+    ['sem 53', BCB_BODY.replace('5303986', '')],
+    ['58 diferente de BR', BCB_BODY.replace('5802BR', '5802US')],
+    ['sem 59', BCB_BODY.replace('5913Fulano de Tal', '')],
+    ['sem 60', BCB_BODY.replace('6008BRASILIA', '')],
+    ['sem 62', BCB_BODY.replace('62070503***', '')],
+    ['62 sem 05', BCB_BODY.replace('62070503***', '62070803***')],
+    ['00 diferente de 01', `000202${BCB_BODY.slice(6)}`],
+    ['54 fora do formato decimal', BCB_BODY.replace('5303986', '53039865405abcde')],
+  ])('recusa com CRC certo: %s', (_name, body) => {
+    expect(isValidBrCode(withCrc(body))).toBe(false);
+  });
+
+  it('aceita cobrança dinâmica (URL no 25) com valor no 54', () => {
+    const dynamic = '000201010212' + '26510014br.gov.bcb.pix2529pix.exemplo.test/qr/v2/abc123'
+      + '5204000053039865406100.005802BR5913Fulano de Tal6008BRASILIA62070503***';
+    expect(isValidBrCode(withCrc(dynamic))).toBe(true);
+  });
+
+  it('aceita autorização do Pix Automático só com o template 80 (recorrência), sem 26', () => {
+    const recurrence = '000201' + '5204000053039865802BR5913Fulano de Tal6008BRASILIA62070503***'
+      + '80510014br.gov.bcb.pix2529pix.exemplo.test/rec/v2/abc12';
+    expect(isValidBrCode(withCrc(recurrence))).toBe(true);
+    expect(isValidBrCode(withCrc(recurrence.replace('0014br.gov.bcb.pix', '0014br.gov.xxx.pix')))).toBe(false);
+  });
+
   it('recusa CRC que não é o último campo', () => {
     const body = '00020163041D3D5802BR6304';
     expect(isValidBrCode(`${body}${crc16Ccitt(body)}`)).toBe(false);

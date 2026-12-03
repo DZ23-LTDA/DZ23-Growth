@@ -1,0 +1,44 @@
+/**
+ * F3-E3: porta do parceiro regulado (DEC-57). Estende a porta comum de pagamento (A2/E2) com o que
+ * só o parceiro faz: pagar boleto, mandar Pix (pagamentos em lote da E8) e listar boletos do DDA (D6).
+ *
+ * - `paymentId` (uuid do DZ23) é a chave de idempotência no parceiro: repetir não cria outro pagamento.
+ * - `providerPaymentId` volta com o recurso no prefixo (`bill:<id>` ou `transfer:<id>`), para que
+ *   `cancelPayment` e os eventos `payment.*` do webhook apontem o mesmo recurso sem consulta extra.
+ * - Valores em centavos inteiros; datas `AAAA-MM-DD`.
+ */
+
+import type { PaymentProvider } from '../payment-provider.port.js';
+
+export type PartnerPaymentStatus = 'agendado' | 'pago' | 'falhou';
+
+export interface PartnerPaymentResult {
+  providerPaymentId: string;
+  status: PartnerPaymentStatus;
+}
+
+export interface PartnerDdaBoleto {
+  providerBoletoId: string;
+  beneficiaryName: string;
+  beneficiaryDocument: string;
+  amountCents: number;
+  dueDate: string;
+  linhaDigitavel: string;
+}
+
+export interface PartnerPaymentProvider extends PaymentProvider {
+  /** `supports` inclui 'boleto_pix' e, se houver, 'pix'. */
+  payBoleto(input: { paymentId: string; linhaDigitavel: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult>;
+  payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult>;
+  cancelPayment(providerPaymentId: string): Promise<void>;
+  listDdaBoletos(input: { since: string }): Promise<PartnerDdaBoleto[]>;
+}
+
+/**
+ * Fonte dos boletos do DDA. O Asaas não expõe DDA na API (K1, fonte F10): sem fonte, o adaptador
+ * responde PAYMENT_PROVIDER_NOT_CONFIGURED. No modo simulador a fonte é o simulador local; a fonte
+ * real (Super DDA do Polp, K1 F34) entra atrás desta mesma interface.
+ */
+export interface PartnerDdaSource {
+  list(input: { since: string; signal?: AbortSignal }): Promise<PartnerDdaBoleto[]>;
+}

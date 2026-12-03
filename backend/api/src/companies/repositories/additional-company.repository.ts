@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { provisionCompanyAccessPresets } from '../../access-control/access.repository.js';
+import { provisionFinanceDefaults } from '../../finance/setup/setup.repository.js';
 import { workspaces } from '../../billing/provisioning/provisioning.schema.js';
 import { companies, companyMemberships } from '../../membership/index.js';
 import { resolveBusinessNichePackage } from '../../operational-onboarding/business-niche-packages.js';
@@ -83,6 +84,8 @@ export class DrizzleAdditionalCompanyRepository implements AdditionalCompanyRepo
         updatedAt: now,
       });
       await provisionCompanyAccessPresets(tx, { tenantId: input.tenantId, companyId });
+      // F3-B1: plano de categorias, "Caixa da empresa" e configurações do financeiro, na mesma transação.
+      await provisionFinanceDefaults(tx, { tenantId: input.tenantId, companyId });
       await tx.insert(companyMemberships).values({
         id: randomUUID(),
         tenantId: input.tenantId,

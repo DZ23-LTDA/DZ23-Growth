@@ -62,7 +62,8 @@ describe('DrizzleBillingProvisioningRepository', () => {
   it('creates and reads the tenant, company, user and workspace identities', async () => {
     const fake = new FakeClient(); const client = repository(fake);
     // F1-C3: createCompany chama provision_company_access_presets na mesma transação (uma execute a mais).
-    fake.executeRows.push([tenantRow], [tenantRow], [], [userRow], [userRow]);
+    // F3-B1: e, antes dela, f3_provision_finance_defaults (mais uma execute).
+    fake.executeRows.push([tenantRow], [tenantRow], [], [], [userRow], [userRow]);
     fake.reads.push([companyRow], [], [workspaceRow]);
     fake.writes.push([companyRow], [workspaceRow]);
     await expect(client.findTenantBySlug('empresa')).resolves.toEqual(tenantRow);
@@ -70,6 +71,7 @@ describe('DrizzleBillingProvisioningRepository', () => {
     await expect(client.findCompanyBySlug(tenantRow.id, 'matriz')).resolves.toEqual(companyRow);
     await expect(client.createCompany({ tenantId: tenantRow.id, slug: 'matriz', name: 'Matriz' })).resolves.toEqual(companyRow);
     expect(JSON.stringify(fake.executed.at(-1))).toContain('provision_company_access_presets');
+    expect(JSON.stringify(fake.executed.at(-2))).toContain('f3_provision_finance_defaults');
     await expect(client.findUserByEmail(onboarding.ownerEmail)).resolves.toEqual(userRow);
     await expect(client.createPendingUser({ email: onboarding.ownerEmail, name: onboarding.ownerName })).resolves.toEqual(userRow);
     const workspaceRef = { id: workspaceRow.id, tenantId: workspaceRow.tenantId, slug: workspaceRow.slug, name: workspaceRow.name, status: workspaceRow.status };
