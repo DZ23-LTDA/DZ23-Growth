@@ -115,15 +115,15 @@ export function normalizeInstant(value: string): string | null {
   const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?)?$/u.exec(value.trim());
   if (!match) return null;
   const [, date, time, fraction, zone] = match;
+  // A data tem de existir por si só, com ou sem hora: o Date "ajustaria" 2027-02-30 para 2 de março.
+  const day = new Date(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) return null;
   const iso = time
     ? `${date}T${time.length === 5 ? `${time}:00` : time}.${(fraction ?? '0').slice(0, 3).padEnd(3, '0')}${zone ?? 'Z'}`
     : `${date}T00:00:00.000Z`;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return null;
-  const out = parsed.toISOString();
-  // Recusa datas que o Date "ajusta" (ex.: 2027-02-30).
-  if (!time && out.slice(0, 10) !== date) return null;
-  return out;
+  return parsed.toISOString();
 }
 
 /** Data de lançamento: só a data vale como está; com hora, o dia de São Paulo daquele instante. */

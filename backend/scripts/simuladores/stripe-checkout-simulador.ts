@@ -16,7 +16,9 @@
  * Extras só do simulador:
  *   POST /__sim/sessions/{id}/pagar      marca paga e dispara `checkout.session.completed` assinado
  *                                        (`Stripe-Signature: t=…,v1=…`, HMAC-SHA256 com o segredo do webhook)
- *   POST /__sim/sessions/{id}/reembolsar dispara `charge.refunded` assinado
+ *   POST /__sim/sessions/{id}/reembolsar dispara `charge.refunded` assinado; como no Stripe, a cobrança só
+ *                                        traz o id do PaymentIntent e o metadata dele (`payment_intent_data[metadata]`),
+ *                                        nunca o id da sessão do Checkout
  *   descrição terminando em "falha" → 503; em "lento" → 12 s de atraso; `failNext`, `setDelay`,
  *   `breakNextBody` para o teste de contrato.
  * O evento é entregue por POST em `webhookUrl` (se houver) e devolvido no corpo da resposta.
@@ -48,6 +50,8 @@ type SimulatedSession = {
   currency: string;
   clientReferenceId: string | null;
   metadata: Record<string, string>;
+  /** `payment_intent_data[metadata][…]`: vai para o PaymentIntent e para a cobrança dele. */
+  paymentIntentMetadata: Record<string, string>;
   expiresAt: number;
   created: number;
   paymentIntentId: string;
@@ -180,7 +184,7 @@ export async function startStripeCheckoutSimulator(options: StripeCheckoutSimula
       currency: session.currency,
       payment_intent: session.paymentIntentId,
       refunded: true,
-      metadata: { dz23CheckoutSessionId: session.id, ...session.metadata },
+      metadata: { ...session.paymentIntentMetadata },
     }, session.account));
   };
 
@@ -229,9 +233,12 @@ export async function startStripeCheckoutSimulator(options: StripeCheckoutSimula
         return;
       }
       const metadata: Record<string, string> = {};
+      const paymentIntentMetadata: Record<string, string> = {};
       for (const [name, value] of Object.entries(form)) {
         const meta = /^metadata\[(.+)\]$/u.exec(name);
         if (meta) metadata[meta[1]!] = value;
+        const intentMeta = /^payment_intent_data\[metadata\]\[(.+)\]$/u.exec(name);
+        if (intentMeta) paymentIntentMetadata[intentMeta[1]!] = value;
       }
       const session: SimulatedSession = {
         id: `cs_test_${randomBytes(16).toString('hex')}`,
@@ -242,6 +249,7 @@ export async function startStripeCheckoutSimulator(options: StripeCheckoutSimula
         currency,
         clientReferenceId: form.client_reference_id ?? null,
         metadata,
+        paymentIntentMetadata,
         expiresAt,
         created: now,
         paymentIntentId: `pi_${randomBytes(12).toString('hex')}`,

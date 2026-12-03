@@ -152,6 +152,18 @@ describe('configuração e estado do provedor Pix', () => {
     expect(() => new PixBcbAdapter({ ...LOOPBACK_CONFIG, pixKey: 'não é chave' })).toThrow('PIX_KEY_INVALID');
   });
 
+  it('tokenUrl só na MESMA origem do PSP (protocolo, host e porta da raiz); outra origem é recusada antes de qualquer chamada', () => {
+    const psp = { ...LOOPBACK_CONFIG, network: 'psp' as const, baseUrl: 'https://pix.psp.example/api/v2', certificatePfx: Buffer.from('pfx-sintetico') };
+    expect(() => new PixBcbAdapter({ ...psp, tokenUrl: 'https://pix.psp.example/oauth/token' })).not.toThrow();
+    expect(() => new PixBcbAdapter({ ...psp, tokenUrl: 'https://pix.psp.example:443/oauth/token' })).not.toThrow();
+    expect(() => new PixBcbAdapter({ ...psp, tokenUrl: 'https://atacante.example/oauth/token' })).toThrow('PIX_TOKEN_URL_ORIGIN_MISMATCH');
+    expect(() => new PixBcbAdapter({ ...psp, tokenUrl: 'https://oauth.pix.psp.example/oauth/token' })).toThrow('PIX_TOKEN_URL_ORIGIN_MISMATCH');
+    expect(() => new PixBcbAdapter({ ...psp, tokenUrl: 'https://pix.psp.example:8443/oauth/token' })).toThrow('PIX_TOKEN_URL_ORIGIN_MISMATCH');
+    expect(() => new PixBcbAdapter({ ...LOOPBACK_CONFIG, tokenUrl: 'http://127.0.0.1:4631/oauth/token' })).toThrow('PIX_TOKEN_URL_ORIGIN_MISMATCH');
+    expect(() => new PixBcbAdapter({ ...LOOPBACK_CONFIG, tokenUrl: 'http://localhost:4630/oauth/token' })).toThrow('PIX_TOKEN_URL_ORIGIN_MISMATCH');
+    expect(() => new PixBcbAdapter({ ...LOOPBACK_CONFIG, tokenUrl: 'http://127.0.0.1:4630/outro/token' })).not.toThrow();
+  });
+
   it('none ou sem conexão → PAYMENT_PROVIDER_NOT_CONFIGURED 503 ("pronto, aguardando credencial")', () => {
     for (const run of [
       () => createPixProvider({ PAYMENT_PIX_PROVIDER: 'none', PIX_SIMULATOR_URL: 'http://127.0.0.1:4630' }, null),

@@ -23,6 +23,7 @@
 import { ConfigService } from '../config/config.service.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
 import { DatabaseService } from '../database/index.js';
+import { postgresFinanceWorkerHealthSink } from '../integrations/health/providers/finance-worker.health.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/index.js';
 import { FINANCE_JOBS } from './finance-jobs.js';
 import { FinanceWorkerRuntime, parseFinanceWorkerArgs, postgresFinanceCompanies } from './finance-worker.runtime.js';
@@ -79,6 +80,8 @@ try {
     logger,
     filter: args.filter,
     force: args.force,
+    // F3-F1: a saúde de cada (rotina, empresa) vai ao banco (dz23_scheduler) para o cartão "rotinas".
+    onHealth: postgresFinanceWorkerHealthSink(database.getSchedulerClient()),
   });
 } catch (error) {
   await database.shutdown();

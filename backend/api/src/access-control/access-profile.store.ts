@@ -56,10 +56,11 @@ export interface AccessProfileStore {
    */
   assignMemberProfile(scope: AccessScope, userId: string, profileId: string, check: (members: CompanyMemberAccess[]) => void | Promise<void>, audit?: StoreAudit<true>): Promise<boolean>;
   /**
-   * F1-FIX5 item 2.6: dos ids pedidos no escopo do perfil, os que NÃO são desta empresa. Ainda não
-   * há cadastro próprio de contas bancárias: vale conta usada em algum registro da empresa
-   * (`bankAccountId`); centro de custo vale se é um cadastro de centro de custo da empresa ou se já
-   * foi usado em algum registro dela (`costCenterId`).
+   * F1-FIX5 item 2.6: dos ids pedidos no escopo do perfil, os que NÃO são desta empresa.
+   * F3-B4: vale conta do cadastro do financeiro (`fin_bank_accounts`) e centro de custo do cadastro
+   * (`fin_cost_centers`) desta empresa, ativos ou não. Até o corte do legado (C5) vale também o id
+   * antigo do JSON: conta usada em algum registro da empresa (`bankAccountId`); centro de custo do
+   * recurso `finance-cost-centers` ou usado em algum registro dela (`costCenterId`).
    */
   unknownScopeIds(scope: AccessScope, scopes: AccessScopes): Promise<{ bankAccountIds: string[]; costCenterIds: string[] }>;
 }
@@ -107,6 +108,11 @@ export class DatabaseAccessProfileStore implements AccessProfileStore {
     return this.database.withTenantScope(scope, async (transaction) => {
       const client = transaction as unknown as Client;
       const knownBank = bank.length === 0 ? [] : ((await client.execute(sql`
+        SELECT account.id::text AS id
+          FROM public.fin_bank_accounts AS account
+         WHERE account.tenant_id = ${scope.tenantId} AND account.company_id = ${scope.companyId}
+           AND account.id::text = ANY(${boundTextArray(bank)})
+        UNION
         SELECT DISTINCT record.data->>'bankAccountId' AS id
           FROM public.workspace_records AS record
          WHERE record.tenant_id = ${scope.tenantId} AND record.company_id = ${scope.companyId}
@@ -114,6 +120,11 @@ export class DatabaseAccessProfileStore implements AccessProfileStore {
            AND record.data->>'bankAccountId' = ANY(${boundTextArray(bank)})
       `)).rows as Array<{ id: string }>).map((row) => row.id);
       const knownCost = cost.length === 0 ? [] : ((await client.execute(sql`
+        SELECT center.id::text AS id
+          FROM public.fin_cost_centers AS center
+         WHERE center.tenant_id = ${scope.tenantId} AND center.company_id = ${scope.companyId}
+           AND center.id::text = ANY(${boundTextArray(cost)})
+        UNION
         SELECT record.id::text AS id
           FROM public.workspace_records AS record
          WHERE record.tenant_id = ${scope.tenantId} AND record.company_id = ${scope.companyId}

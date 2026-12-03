@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { IntegrationCard } from "@/components/integrations/IntegrationCard";
+import { ProviderHealthSection } from "@/features/integrations/ProviderHealthSection";
 import { listProviders } from "@/services/integrations.service";
 import {
   CATEGORY_LABELS,
@@ -259,6 +260,9 @@ export function IntegrationsIndexPage() {
           </div>
         </ScreenBody>
       </section>
+
+      {/* F3-F1 (item 27 da F2): provedores do financeiro e da cobrança, com o estado que o servidor informa. */}
+      <ProviderHealthSection />
 
       <section aria-labelledby="disponiveis-para-conectar" className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

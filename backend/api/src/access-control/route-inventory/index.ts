@@ -15,6 +15,9 @@ import { contractAdjustmentsRouteAccess } from './f2-contratos-reajuste.js';
 import { lgpdTitularRouteAccess } from './f2-lgpd-titular.js';
 import { quoteShareRouteAccess } from './f2-orcamento-link.js';
 import { partyReceivablesRouteAccess } from './f2-recebiveis-pessoa.js';
+import { financeSetupRouteAccess } from './f3-cadastros-financeiros.js';
+import { bankStatementsRouteAccess } from './f3-extratos.js';
+import { integrationHealthRouteAccess } from './f3-saude-integracoes.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -38,7 +41,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

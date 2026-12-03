@@ -38,6 +38,8 @@ export interface PixBcbSimulator {
   /** Quantas cobranças (cob + cobv + cobr) existem. */
   chargeCount(): number;
   pay(txid: string, options?: { valorCents?: number }): Promise<{ endToEndId: string; delivered: number | null }>;
+  /** Marca a cobrança CONCLUIDA SEM o array `pix` (resposta incompleta de PSP), sem webhook. */
+  concludeWithoutPix(txid: string): void;
   authorizeMandate(idRec: string): Promise<{ delivered: number | null }>;
   rejectMandate(idRec: string): Promise<{ delivered: number | null }>;
   setDelay(ms: number): void;
@@ -428,6 +430,12 @@ export async function startPixBcbSimulator(options: PixBcbSimulatorOptions = {})
     requests,
     chargeCount: () => charges.size,
     pay: (txid, payOptions = {}) => payCharge(txid, payOptions.valorCents),
+    concludeWithoutPix(txid) {
+      const stored = charges.get(txid);
+      if (!stored) throw new Error('SIM_CHARGE_NOT_FOUND');
+      stored.data.status = 'CONCLUIDA';
+      delete stored.data.pix;
+    },
     authorizeMandate: (idRec) => decideRec(idRec, 'APROVADA'),
     rejectMandate: (idRec) => decideRec(idRec, 'REJEITADA'),
     setDelay(ms: number) {

@@ -70,6 +70,11 @@ export type FinanceWorkerDeps = {
   force?: boolean;
   /** Dono das marcas de frequência (padrão: um por processo). */
   holderId?: string;
+  /**
+   * F3-F1: avisado depois de cada (rotina, empresa) que rodou, para gravar a saúde fora do processo
+   * (`postgresFinanceWorkerHealthSink`). Erro dele só vira aviso no log; a rodada segue.
+   */
+  onHealth?: (record: FinanceWorkerHealthRecord) => Promise<void>;
 };
 
 export const FINANCE_LEASE_PREFIX = 'finance';
@@ -80,13 +85,46 @@ const JOB_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const MAX_JOB_NAME = 60;
 
 type JobHealth = { lastSuccessAt: string | null; lastFailureAt: string | null; consecutiveFailures: number };
-const health = new Map<string, JobHealth>();
 
-/** Saúde por rotina neste processo (lida pelo cartão de saúde das integrações). */
-export function financeWorkerHealth(): Array<{ job: string; lastSuccessAt: string | null; lastFailureAt: string | null; consecutiveFailures: number }> {
-  return [...health.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([job, value]) => ({ job, ...value }));
+/**
+ * F3-F1 (MÉDIO da auditoria da onda 0): saúde guardada por (rotina, inquilino, empresa). Antes era só
+ * por rotina, e o sucesso de uma empresa zerava a falha de outra.
+ */
+const health = new Map<string, { job: string; tenantId: string; companyId: string } & JobHealth>();
+
+export type FinanceWorkerHealthEntry = { job: string; tenantId: string; companyId: string } & JobHealth;
+export type FinanceWorkerJobHealth = { job: string; failingCompanies: number } & JobHealth;
+
+/** Saúde por rotina e empresa neste processo. */
+export function financeWorkerHealth(): FinanceWorkerHealthEntry[] {
+  return [...health.values()]
+    .map((value) => ({ ...value }))
+    .sort((left, right) => left.job.localeCompare(right.job) || left.tenantId.localeCompare(right.tenantId) || left.companyId.localeCompare(right.companyId));
+}
+
+/**
+ * O PIOR estado de cada rotina (lido pelo cartão de saúde): mais falhas seguidas; empate → sucesso mais
+ * antigo. `scope` limita a uma empresa (a tela de uma empresa não vê a falha de outra).
+ */
+export function financeWorkerJobHealth(scope?: FinanceWorkerScope): FinanceWorkerJobHealth[] {
+  const byJob = new Map<string, FinanceWorkerHealthEntry[]>();
+  for (const entry of financeWorkerHealth()) {
+    if (scope && (entry.tenantId !== scope.tenantId || entry.companyId !== scope.companyId)) continue;
+    byJob.set(entry.job, [...(byJob.get(entry.job) ?? []), entry]);
+  }
+  return [...byJob.entries()].map(([job, entries]) => {
+    const worst = [...entries].sort((left, right) =>
+      right.consecutiveFailures - left.consecutiveFailures
+      || (left.lastSuccessAt ?? '').localeCompare(right.lastSuccessAt ?? ''))[0]!;
+    const lastFailureAt = entries.map((item) => item.lastFailureAt).filter((at): at is string => at !== null).sort().at(-1) ?? null;
+    return {
+      job,
+      lastSuccessAt: worst.lastSuccessAt,
+      lastFailureAt,
+      consecutiveFailures: worst.consecutiveFailures,
+      failingCompanies: entries.filter((item) => item.consecutiveFailures > 0).length,
+    };
+  });
 }
 
 /** Só para testes. */
@@ -94,12 +132,18 @@ export function resetFinanceWorkerHealth(): void {
   health.clear();
 }
 
-function recordHealth(job: string, at: Date, ok: boolean): void {
-  const current = health.get(job) ?? { lastSuccessAt: null, lastFailureAt: null, consecutiveFailures: 0 };
-  health.set(job, ok
+function recordHealth(job: string, scope: FinanceWorkerScope, at: Date, ok: boolean): JobHealth {
+  const key = `${job}\u0000${scope.tenantId}\u0000${scope.companyId}`;
+  const current = health.get(key) ?? { job, tenantId: scope.tenantId, companyId: scope.companyId, lastSuccessAt: null, lastFailureAt: null, consecutiveFailures: 0 };
+  const next = ok
     ? { ...current, lastSuccessAt: at.toISOString(), consecutiveFailures: 0 }
-    : { ...current, lastFailureAt: at.toISOString(), consecutiveFailures: current.consecutiveFailures + 1 });
+    : { ...current, lastFailureAt: at.toISOString(), consecutiveFailures: current.consecutiveFailures + 1 };
+  health.set(key, next);
+  return next;
 }
+
+/** O que o worker avisa a cada (rotina, empresa) — gravado no banco por quem liga (`onHealth`). */
+export type FinanceWorkerHealthRecord = { job: string; scope: FinanceWorkerScope; ok: boolean; at: Date; code?: string };
 
 const SAO_PAULO_HOUR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23' });
 
@@ -206,12 +250,29 @@ export class FinanceWorkerRuntime {
       return;
     }
     if (outcome.kind === 'error') {
-      recordHealth(job.name, now, false);
+      recordHealth(job.name, scope, now, false);
+      await this.notifyHealth({ job: job.name, scope: { ...scope }, ok: false, at: now, code: outcome.code });
       report.ran.push({ job: job.name, companyId: scope.companyId, processed: 0, failed: 0, error: outcome.code });
       return;
     }
-    recordHealth(job.name, now, true);
+    recordHealth(job.name, scope, now, true);
+    await this.notifyHealth({ job: job.name, scope: { ...scope }, ok: true, at: now });
     report.ran.push({ job: job.name, companyId: scope.companyId, processed: outcome.processed, failed: outcome.failed });
+  }
+
+  private async notifyHealth(record: FinanceWorkerHealthRecord): Promise<void> {
+    if (!this.deps.onHealth) return;
+    try {
+      await this.deps.onHealth(record);
+    } catch (error) {
+      this.deps.logger.warn({
+        event: 'financeiro.health_record_failed',
+        job: record.job,
+        tenantId: record.scope.tenantId,
+        companyId: record.scope.companyId,
+        code: errorCode(error),
+      }, 'não foi possível gravar a saúde da rotina');
+    }
   }
 
   private logFailure(job: FinanceJob, scope: FinanceWorkerScope, code: string, error: unknown): void {

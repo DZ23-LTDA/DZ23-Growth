@@ -43,6 +43,7 @@ export const STRIPE_CARD_TIMEOUT_MS = 10_000;
 export const STRIPE_BRL_MINIMUM_CENTS = 50;
 const MIN_EXPIRES_SECONDS = 30 * 60;
 const MAX_EXPIRES_SECONDS = 24 * 60 * 60;
+const EXPIRES_ROUNDING_SECONDS = 60 * 60;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const USER_AGENT = 'DZ23/1.0 (https://dz23.com.br; suporte@dz23.com.br)';
 
@@ -97,6 +98,11 @@ function safeCents(value: unknown): number {
   return value;
 }
 
+/** `chargeId` do DZ23 vindo do metadata do Stripe (mesmo limite da criação: 1 a 200 caracteres). */
+function isChargeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200;
+}
+
 function assertBrl(currency: unknown): void {
   if (currency !== 'brl') throw invalidResponse();
 }
@@ -149,17 +155,13 @@ export class StripeCardLinkAdapter implements PaymentProvider {
     if (!Number.isInteger(maxInstallments) || maxInstallments < 1 || maxInstallments > STRIPE_CARD_MAX_INSTALLMENTS) {
       throw rejected('O número de parcelas vai de 1 a 12.');
     }
-    const expiresIn = input.expiresInSeconds ?? MAX_EXPIRES_SECONDS;
-    if (!Number.isInteger(expiresIn) || expiresIn < MIN_EXPIRES_SECONDS || expiresIn > MAX_EXPIRES_SECONDS) {
-      throw rejected('O link de cartão vale de 30 minutos a 24 horas. Ajuste a validade e gere de novo.');
-    }
+    const expiresAt = this.expiresAtSeconds(input);
     const description = input.description.trim();
     if (!description || description.length > 250) throw rejected('A descrição da cobrança precisa ter de 1 a 250 caracteres.');
     if (!input.chargeId || input.chargeId.length > 200) throw rejected('Identificador da cobrança inválido.');
     const config = this.configured();
     if (!config) throw notConfigured();
 
-    const expiresAt = Math.floor(this.now().getTime() / 1000) + expiresIn;
     const form = new URLSearchParams();
     form.set('mode', 'payment');
     form.set('payment_method_types[0]', 'card');
@@ -181,6 +183,30 @@ export class StripeCardLinkAdapter implements PaymentProvider {
 
     const session = await this.request(config, 'POST', '/v1/checkout/sessions', form, input.chargeId);
     return this.toCharge(session);
+  }
+
+  /**
+   * `expires_at` DETERMINÍSTICO para o mesmo `chargeId` (a Idempotency-Key): o Stripe responde
+   * `idempotency_error` se a mesma chave voltar com outro corpo. Preferência: `expiresAt` dado por quem chama
+   * (a E1 grava na cobrança e repete igual). Sem ele: `agora + validade` arredondado para baixo à hora cheia
+   * (estável para novas tentativas na mesma hora); se isso ficar abaixo do mínimo de 30 min, sobe uma hora.
+   */
+  private expiresAtSeconds(input: CreateChargeInput): number {
+    const nowSeconds = Math.floor(this.now().getTime() / 1000);
+    if (input.expiresAt !== undefined) {
+      const parsed = typeof input.expiresAt === 'string' ? Date.parse(input.expiresAt) : Number.NaN;
+      if (!Number.isFinite(parsed)) throw rejected('Validade do link de cartão inválida.');
+      const seconds = Math.floor(parsed / 1000);
+      if (seconds <= nowSeconds) throw rejected('A validade deste link de cartão já passou. Gere uma cobrança nova.');
+      if (seconds > nowSeconds + MAX_EXPIRES_SECONDS) throw rejected('O link de cartão vale no máximo 24 horas. Ajuste a validade e gere de novo.');
+      return seconds;
+    }
+    const expiresIn = input.expiresInSeconds ?? MAX_EXPIRES_SECONDS;
+    if (!Number.isInteger(expiresIn) || expiresIn < MIN_EXPIRES_SECONDS || expiresIn > MAX_EXPIRES_SECONDS) {
+      throw rejected('O link de cartão vale de 30 minutos a 24 horas. Ajuste a validade e gere de novo.');
+    }
+    const rounded = Math.floor((nowSeconds + expiresIn) / EXPIRES_ROUNDING_SECONDS) * EXPIRES_ROUNDING_SECONDS;
+    return rounded < nowSeconds + MIN_EXPIRES_SECONDS ? rounded + EXPIRES_ROUNDING_SECONDS : rounded;
   }
 
   async getCharge(providerChargeId: string): Promise<ProviderCharge> {
@@ -234,11 +260,19 @@ export class StripeCardLinkAdapter implements PaymentProvider {
         return [{ eventId, type: 'charge.paid', providerChargeId: object.id, paidCents: safeCents(object.amount_received), paidAt: occurredAt }];
       }
       case 'charge.refunded': {
+        // No Stripe real o `charge.refunded` não traz o id da sessão do Checkout. O que liga o estorno à
+        // cobrança é o `chargeId` do DZ23 que o adaptador grava em `payment_intent_data[metadata]`: lido do
+        // metadata da cobrança (herdado do PaymentIntent) ou do PaymentIntent expandido. Só depois os fallbacks.
         const metadata = isRecord(object.metadata) ? object.metadata : {};
+        const paymentIntent = isRecord(object.payment_intent) ? object.payment_intent : null;
+        const intentMetadata = paymentIntent && isRecord(paymentIntent.metadata) ? paymentIntent.metadata : {};
+        const chargeId = [metadata.chargeId, intentMetadata.chargeId].find(isChargeId);
+        const paymentIntentId = typeof object.payment_intent === 'string' ? object.payment_intent
+          : paymentIntent && typeof paymentIntent.id === 'string' ? paymentIntent.id : null;
         const sessionId = typeof metadata.dz23CheckoutSessionId === 'string' ? metadata.dz23CheckoutSessionId : null;
-        const providerChargeId = sessionId ?? (typeof object.payment_intent === 'string' ? object.payment_intent : null);
+        const providerChargeId = chargeId ? paymentIntentId ?? sessionId : sessionId ?? paymentIntentId;
         if (!providerChargeId) throw invalidResponse();
-        return [{ eventId, type: 'charge.refunded', providerChargeId, occurredAt }];
+        return [{ eventId, type: 'charge.refunded', providerChargeId, ...(chargeId ? { chargeId } : {}), occurredAt }];
       }
       default:
         return [];

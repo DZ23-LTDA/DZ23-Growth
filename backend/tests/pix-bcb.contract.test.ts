@@ -138,6 +138,15 @@ describe('contrato API Pix do BCB — cobrança imediata (cob)', () => {
     expect(lastRequest('PATCH', `/v2/cob/${txid}`).body).toEqual({ status: 'REMOVIDA_PELO_USUARIO_RECEBEDOR' });
     expect((await adapter().getCharge(txid)).status).toBe('cancelada');
   });
+
+  it('PSP diz CONCLUIDA sem o array pix → continua ativa, sem valor pago (nunca "paga" sem valor; a reconsulta decide)', async () => {
+    const chargeId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a90';
+    const created = await adapter().createCharge(chargeInput({ chargeId }));
+    simulator.concludeWithoutPix(created.providerChargeId);
+    const fetched = await adapter().getCharge(created.providerChargeId);
+    expect(fetched.status).toBe('ativa');
+    expect(fetched.paidCents).toBeUndefined();
+  });
 });
 
 describe('contrato API Pix do BCB — cobrança com vencimento (cobv)', () => {
@@ -328,15 +337,22 @@ describe('contrato API Pix do BCB — Pix Automático (rec, solicrec, cobr)', ()
     await adapter().cancelMandate(idRec);
     expect(lastRequest('PATCH', `/v2/rec/${idRec}`).body).toEqual({ status: 'CANCELADA' });
 
-    const other = await adapter().createMandate({
+    // A API Pix 2.10.0 só tem valor.valorRec (fixo) ou valor.valorMinimoRecebedor (PISO); não há teto do
+    // recebedor (o limite máximo é do pagador, no app do banco). Valor máximo é recusado, nunca mandado trocado.
+    const base = {
       mandateId: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a72', contractRef: 'CT-2027-0002',
-      payer: { name: 'Empresa Cliente', document: { kind: 'cnpj', value: '11222333000181' }, email: null, phone: null, address: null },
-      frequency: 'trimestral', startDate: '2027-04-10', endDate: '2028-04-10', fixedAmountCents: null, maxAmountCents: 50000,
-    });
-    expect(lastRequest('POST', '/v2/rec').body).toMatchObject({
-      calendario: { dataInicial: '2027-04-10', dataFinal: '2028-04-10', periodicidade: 'TRIMESTRAL' },
-      valor: { valorMinimoRecebedor: '500.00' },
-    });
+      payer: { name: 'Empresa Cliente', document: { kind: 'cnpj' as const, value: '11222333000181' }, email: null, phone: null, address: null },
+      frequency: 'trimestral' as const, startDate: '2027-04-10', endDate: '2028-04-10', fixedAmountCents: null,
+    };
+    const before = simulator.requests.length;
+    const refused = await errorOf(adapter().createMandate({ ...base, maxAmountCents: 50000 }));
+    expect(refused.code).toBe('PAYMENT_PROVIDER_REJECTED');
+    expect(simulator.requests.length).toBe(before);
+
+    const other = await adapter().createMandate({ ...base, maxAmountCents: null });
+    const recBody = lastRequest('POST', '/v2/rec').body as Record<string, unknown>;
+    expect(recBody).toMatchObject({ calendario: { dataInicial: '2027-04-10', dataFinal: '2028-04-10', periodicidade: 'TRIMESTRAL' } });
+    expect(recBody.valor).toBeUndefined();
     await simulator.rejectMandate(other.providerMandateId);
     const delivery = deliveries.find((item) => item.path.endsWith('/rec') && item.body.includes(other.providerMandateId));
     expect(adapter().verifyWebhook(Buffer.from(delivery!.body), {})[0]).toMatchObject({ type: 'mandate.rejected', providerMandateId: other.providerMandateId });

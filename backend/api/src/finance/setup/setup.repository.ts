@@ -148,6 +148,7 @@ export type FinanceSetupErrorCode =
   | 'FINANCE_CATEGORY_CYCLE'
   | 'FINANCE_CATEGORY_DEPTH'
   | 'FINANCE_CATEGORY_KIND_MISMATCH'
+  | 'FINANCE_CATEGORY_IN_USE'
   | 'FINANCE_CATEGORY_NAME_DUPLICATE'
   | 'FINANCE_COST_CENTER_NAME_DUPLICATE'
   | 'FINANCE_COST_CENTER_CODE_DUPLICATE'
@@ -167,6 +168,8 @@ const ERRORS: Record<FinanceSetupErrorCode, { status: number; message: string }>
   FINANCE_CATEGORY_CYCLE: { status: 422, message: 'Uma categoria não pode ficar dentro dela mesma nem de uma filha. Escolha outra categoria-mãe.' },
   FINANCE_CATEGORY_DEPTH: { status: 422, message: `As categorias vão até ${MAX_CATEGORY_DEPTH} níveis. Escolha uma categoria-mãe mais acima.` },
   FINANCE_CATEGORY_KIND_MISMATCH: { status: 422, message: 'A categoria e a categoria-mãe precisam ser do mesmo tipo (receita ou despesa).' },
+  // Gatilho fin_category_in_use_guard da B2 (HINT DZ23_FINANCE_CATEGORY_IN_USE), traduzido por translateFinanceSetupError.
+  FINANCE_CATEGORY_IN_USE: { status: 409, message: 'Esta categoria já tem lançamentos: não dá para trocar entre receita e despesa. Crie outra categoria.' },
   FINANCE_CATEGORY_NAME_DUPLICATE: { status: 409, message: 'Já existe uma categoria com este nome no mesmo nível. Use outro nome.' },
   FINANCE_COST_CENTER_NAME_DUPLICATE: { status: 409, message: 'Já existe um centro de custo com este nome. Use outro nome.' },
   FINANCE_COST_CENTER_CODE_DUPLICATE: { status: 409, message: 'Já existe um centro de custo com este código. Use outro código.' },

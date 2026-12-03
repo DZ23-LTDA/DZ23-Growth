@@ -7,6 +7,7 @@ import { FINANCE_JOBS } from '../api/src/scheduler/finance-jobs.js';
 import {
   FinanceWorkerRuntime,
   financeWorkerHealth,
+  financeWorkerJobHealth,
   parseFinanceWorkerArgs,
   postgresFinanceCompanies,
   resetFinanceWorkerHealth,
@@ -248,7 +249,7 @@ describe('F3-F2: worker do financeiro', () => {
     expect(lateCalls).toHaveLength(0);
   });
 
-  it('a saúde por rotina conta sucesso, falha e falhas seguidas', async () => {
+  it('a saúde é por rotina E empresa: o sucesso de uma empresa não zera a falha de outra (F3-F1)', async () => {
     const calls: Calls = [];
     const clock = { now: NOON };
     const { worker } = runtime([job('rotina-a', calls, { failFor: ['empresa-a', 'empresa-b'] }), job('rotina-b', calls)], { clock });
@@ -258,13 +259,54 @@ describe('F3-F2: worker do financeiro', () => {
 
     const health = financeWorkerHealth();
     expect(health).toEqual([
-      { job: 'rotina-a', lastSuccessAt: NOON.toISOString(), lastFailureAt: NOON.toISOString(), consecutiveFailures: 0 },
-      { job: 'rotina-b', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0 },
+      { job: 'rotina-a', tenantId: 'tenant-1', companyId: 'empresa-a', lastSuccessAt: null, lastFailureAt: NOON.toISOString(), consecutiveFailures: 1 },
+      { job: 'rotina-a', tenantId: 'tenant-1', companyId: 'empresa-b', lastSuccessAt: null, lastFailureAt: NOON.toISOString(), consecutiveFailures: 1 },
+      { job: 'rotina-a', tenantId: 'tenant-2', companyId: 'empresa-c', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0 },
+      { job: 'rotina-b', tenantId: 'tenant-1', companyId: 'empresa-a', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0 },
+      { job: 'rotina-b', tenantId: 'tenant-1', companyId: 'empresa-b', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0 },
+      { job: 'rotina-b', tenantId: 'tenant-2', companyId: 'empresa-c', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0 },
     ]);
 
     clock.now = new Date(NOON.getTime() + 60_000);
     await worker.tick(); // a e b de rotina-a tentam de novo e falham; c não está vencida
-    expect(financeWorkerHealth().find((item) => item.job === 'rotina-a')).toMatchObject({ consecutiveFailures: 2, lastFailureAt: clock.now.toISOString() });
+    clock.now = new Date(NOON.getTime() + 120_000);
+    await worker.tick();
+    const failing = financeWorkerHealth().find((item) => item.job === 'rotina-a' && item.companyId === 'empresa-a');
+    expect(failing).toMatchObject({ consecutiveFailures: 3, lastFailureAt: clock.now.toISOString() });
+    // empresa-c (que funcionou) segue com 0; o pior estado da rotina mostra a falha.
+    expect(financeWorkerHealth().find((item) => item.job === 'rotina-a' && item.companyId === 'empresa-c')).toMatchObject({ consecutiveFailures: 0 });
+    expect(financeWorkerJobHealth()).toEqual([
+      { job: 'rotina-a', lastSuccessAt: null, lastFailureAt: clock.now.toISOString(), consecutiveFailures: 3, failingCompanies: 2 },
+      { job: 'rotina-b', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0, failingCompanies: 0 },
+    ]);
+    // Visão de uma empresa só: a C não vê a falha da A.
+    expect(financeWorkerJobHealth({ tenantId: 'tenant-2', companyId: 'empresa-c' })).toEqual([
+      { job: 'rotina-a', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0, failingCompanies: 0 },
+      { job: 'rotina-b', lastSuccessAt: NOON.toISOString(), lastFailureAt: null, consecutiveFailures: 0, failingCompanies: 0 },
+    ]);
+  });
+
+  it('avisa cada resultado ao gravador de saúde (onHealth) e falha dele não derruba a rodada', async () => {
+    const calls: Calls = [];
+    const clock = { now: NOON };
+    const seen: Array<{ job: string; companyId: string; ok: boolean }> = [];
+    const store = new MemoryLeaseStore(() => clock.now);
+    const worker = new FinanceWorkerRuntime({
+      jobs: [job('rotina-a', calls, { failFor: ['empresa-a'] })],
+      lease: new SchedulerLeaseCoordinator(store, 60_000, 'instancia-1', () => clock.now.getTime()),
+      slots: store,
+      database,
+      listCompanies: async () => [A, B],
+      clock: () => clock.now,
+      logger: silentLogger,
+      onHealth: async (record) => {
+        seen.push({ job: record.job, companyId: record.scope.companyId, ok: record.ok });
+        if (record.scope.companyId === 'empresa-b') throw new Error('banco do gravador fora');
+      },
+    });
+    const report = await worker.tick();
+    expect(seen).toEqual([{ job: 'rotina-a', companyId: 'empresa-a', ok: false }, { job: 'rotina-a', companyId: 'empresa-b', ok: true }]);
+    expect(report.ran).toHaveLength(2);
   });
 
   it('lista de empresas que cai derruba a rodada inteira (nada roda pela metade)', async () => {

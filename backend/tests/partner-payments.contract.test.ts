@@ -138,6 +138,25 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
       expect(typeof body.customer).toBe('string');
     });
 
+    it.each(['erro', 'vazio'] as const)('boleto híbrido sem QR Pix (%s) → aceita como boleto puro, sem copia e cola, sem falhar depois de criado', async (mode) => {
+      const chargeId = uuid(mode === 'erro' ? 111 : 112);
+      simulator.failNextPixQrCode(mode);
+      const created = await adapter().createCharge(charge({ chargeId }));
+      expect(created.status).toBe('ativa');
+      expect(isValidLinhaDigitavel(created.linhaDigitavel!)).toBe(true);
+      expect(created.pixCopiaECola).toBeUndefined();
+      // Nova tentativa acha a mesma cobrança (nada duplicado) e agora com o QR.
+      const again = await adapter().createCharge(charge({ chargeId }));
+      expect(again.providerChargeId).toBe(created.providerChargeId);
+      expect(isValidBrCode(again.pixCopiaECola!)).toBe(true);
+    });
+
+    it('cobrança Pix pura sem QR continua recusada (sem QR não há como pagar)', async () => {
+      simulator.failNextPixQrCode('vazio');
+      const error = await errorOf(adapter().createCharge(charge({ chargeId: uuid(113), kind: 'pix', dueDate: null })));
+      expect(error.code).toBe('PAYMENT_PROVIDER_INVALID_RESPONSE');
+    });
+
     it('a mesma chargeId duas vezes → uma cobrança só no parceiro (consulta por externalReference)', async () => {
       const first = await adapter().createCharge(charge({ chargeId: uuid(102) }));
       const before = simulator.requests.length;
@@ -335,6 +354,92 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
       expect(error.code).toBe('PAYMENT_PROVIDER_REJECTED');
       const calls = simulator.requests.slice(before).map((request) => `${request.method} ${request.path}`);
       expect(calls.at(-1)).toMatch(/^POST \/v3\/bill\/[^/]+\/cancel$/u);
+      expect(simulator.billByReference(uuid(306))?.status).toBe('CANCELLED');
+    });
+
+    it('valor acima do aprovado e o cancelamento cai por rede → PAYMENT_CANCEL_UNCONFIRMED (502), nunca "cancelado" nem "agendado"', async () => {
+      const linha = simulator.sampleLinhaDigitavel({ amountCents: 8_100, dueDate: '2027-04-10' });
+      simulator.addBillSurchargeCents(200);
+      simulator.dropNextCancel();
+      const error = await errorOf(adapter().payBoleto({ paymentId: uuid(312), linhaDigitavel: linha, amountCents: 8_100, scheduledFor: '2027-04-10', description: 'Boleto vencido sintético' }));
+      expect(error.code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+      expect(error.statusCode).toBe(502);
+      expect(error.message).not.toMatch(/foi cancelado/u);
+      // O parceiro continua com o pagamento agendado acima do aprovado: é isso que precisa de humano.
+      expect(simulator.billByReference(uuid(312))?.status).toBe('PENDING');
+    });
+
+    it('nova tentativa com o mesmo paymentId acha o pagamento acima do aprovado → cancela e recusa (não devolve "agendado")', async () => {
+      const linha = simulator.sampleLinhaDigitavel({ amountCents: 8_200, dueDate: '2027-04-10' });
+      const input = { paymentId: uuid(313), linhaDigitavel: linha, amountCents: 8_200, scheduledFor: '2027-04-10', description: 'Boleto vencido sintético' };
+      simulator.addBillSurchargeCents(300);
+      simulator.dropNextCancel();
+      expect((await errorOf(adapter().payBoleto(input))).code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+
+      // Segunda tentativa: o cancelamento cai de novo → continua inconclusivo.
+      simulator.dropNextCancel();
+      expect((await errorOf(adapter().payBoleto(input))).code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+      expect(simulator.billByReference(uuid(313))?.status).toBe('PENDING');
+
+      // Terceira: o cancelamento passa → recusa (valor diferente), o pagamento fica cancelado e nada novo é criado.
+      const before = simulator.requests.length;
+      const refused = await errorOf(adapter().payBoleto(input));
+      expect(refused.code).toBe('PAYMENT_PROVIDER_REJECTED');
+      expect(simulator.billByReference(uuid(313))?.status).toBe('CANCELLED');
+      expect(simulator.requests.slice(before).some((request) => request.method === 'POST' && request.path === '/v3/bill')).toBe(false);
+
+      // Quarta: o cancelado não trava a nova tentativa → cria outro pagamento (aqui sem acréscimo: agendado).
+      const fourth = await adapter().payBoleto(input);
+      expect(fourth.status).toBe('agendado');
+      expect(simulator.billByReference(uuid(313))?.status).toBe('PENDING');
+      expect(`bill:${simulator.billByReference(uuid(313))?.id as string}`).toBe(fourth.providerPaymentId);
+    });
+
+    it('pagamento cancelado no parceiro não trava a nova tentativa (boleto e Pix): cria outro, nunca devolve o cancelado', async () => {
+      const linha = simulator.sampleLinhaDigitavel({ amountCents: 8_600, dueDate: '2027-04-10' });
+      const input = { paymentId: uuid(317), linhaDigitavel: linha, amountCents: 8_600, scheduledFor: '2027-04-10', description: 'x' };
+      const first = await adapter().payBoleto(input);
+      await adapter().cancelPayment(first.providerPaymentId);
+      const retry = await adapter().payBoleto(input);
+      expect(retry.status).toBe('agendado');
+      expect(retry.providerPaymentId).not.toBe(first.providerPaymentId);
+
+      const pix = { paymentId: uuid(318), pixKey: 'fornecedor@exemplo.test', amountCents: 700, scheduledFor: '2027-04-10', description: 'x' };
+      const sent = await adapter().payPix(pix);
+      await adapter().cancelPayment(sent.providerPaymentId);
+      const again = await adapter().payPix(pix);
+      expect(again.status).toBe('agendado');
+      expect(again.providerPaymentId).not.toBe(sent.providerPaymentId);
+    });
+
+    it('nova tentativa com o mesmo paymentId e OUTRA linha digitável (mesmo valor) → cancela o pagamento existente e recusa', async () => {
+      const linha = simulator.sampleLinhaDigitavel({ amountCents: 8_300, dueDate: '2027-04-10' });
+      const other = simulator.sampleLinhaDigitavel({ amountCents: 8_300, dueDate: '2027-04-11' });
+      expect(other).not.toBe(linha);
+      const first = await adapter().payBoleto({ paymentId: uuid(314), linhaDigitavel: linha, amountCents: 8_300, scheduledFor: '2027-04-10', description: 'x' });
+      expect(first.status).toBe('agendado');
+      const error = await errorOf(adapter().payBoleto({ paymentId: uuid(314), linhaDigitavel: other, amountCents: 8_300, scheduledFor: '2027-04-10', description: 'x' }));
+      expect(error.code).toBe('PAYMENT_PROVIDER_REJECTED');
+      expect(simulator.billByReference(uuid(314))?.status).toBe('CANCELLED');
+    });
+
+    it('nova tentativa com o mesmo paymentId e OUTRO valor aprovado → cancela e recusa', async () => {
+      const linha = simulator.sampleLinhaDigitavel({ amountCents: 8_400, dueDate: '2027-04-10' });
+      await adapter().payBoleto({ paymentId: uuid(315), linhaDigitavel: linha, amountCents: 8_400, scheduledFor: '2027-04-10', description: 'x' });
+      // Boleto sem valor embutido não existe no simulador; a divergência aqui é do valor aprovado contra o registrado.
+      const error = await errorOf(adapter().payBoleto({ paymentId: uuid(315), linhaDigitavel: simulator.sampleLinhaDigitavel({ amountCents: 8_500, dueDate: '2027-04-10' }), amountCents: 8_500, scheduledFor: '2027-04-10', description: 'x' }));
+      expect(error.code).toBe('PAYMENT_PROVIDER_REJECTED');
+      expect(simulator.billByReference(uuid(315))?.status).toBe('CANCELLED');
+    });
+
+    it('Pix enviado: transferência existente com outro valor → cancela e recusa; cancelamento que cai → PAYMENT_CANCEL_UNCONFIRMED', async () => {
+      const base = { pixKey: 'fornecedor@exemplo.test', scheduledFor: '2027-04-10', description: 'Pix sintético' };
+      await adapter().payPix({ ...base, paymentId: uuid(316), amountCents: 1_000 });
+      simulator.dropNextCancel();
+      expect((await errorOf(adapter().payPix({ ...base, paymentId: uuid(316), amountCents: 1_001 }))).code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+      expect(simulator.transferByReference(uuid(316))?.status).toBe('PENDING');
+      expect((await errorOf(adapter().payPix({ ...base, paymentId: uuid(316), amountCents: 1_001 }))).code).toBe('PAYMENT_PROVIDER_REJECTED');
+      expect(simulator.transferByReference(uuid(316))?.status).toBe('CANCELLED');
     });
 
     it('payPix com a mesma paymentId duas vezes → uma transferência só; chave e tipo no formato do contrato', async () => {

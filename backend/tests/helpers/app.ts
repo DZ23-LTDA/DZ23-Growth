@@ -95,6 +95,12 @@ import { inMemoryPrivacySubjectsStore } from '../../api/src/privacy/subject-requ
 import type { PrivacySubjectsPluginDependencies } from '../../api/src/plugins/privacy-subjects.js';
 import { InMemoryQuoteShareLinks, SimulatedQuoteEmailSender } from '../../api/src/sales/quote-share.service.js';
 import type { SalesQuoteSharePluginDependencies } from '../../api/src/plugins/sales-quote-share.js';
+import { inMemoryFinanceSetupBackend } from '../../api/src/finance/setup/setup.service.js';
+import type { FinanceSetupPluginDependencies } from '../../api/src/plugins/finance-setup.js';
+import { InMemoryStatementsRepository } from '../../api/src/banking/statements/index.js';
+import type { BankingStatementsPluginDependencies } from '../../api/src/plugins/banking-statements.js';
+import { FINANCE_WORKER_HEALTH_PREFIX, ProviderHealthRegistry, createProviderHealthEntries, inMemoryProviderHealthStore } from '../../api/src/integrations/health/index.js';
+import type { IntegrationHealthPluginDependencies } from '../../api/src/plugins/integration-health.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -117,6 +123,12 @@ export type BuildTestAppOptions = {
   privacySubjects?: PrivacySubjectsPluginDependencies;
   /** F2-C9: dependências do orçamento por link (padrão: em memória, simulador de e-mail). */
   quoteShare?: SalesQuoteSharePluginDependencies;
+  /** F3-B4: dependências dos cadastros do financeiro (padrão: em memória, sem padrões provisionados). */
+  financeSetup?: FinanceSetupPluginDependencies;
+  /** F3-D1: dependências dos extratos (padrão: em memória, sem contas bancárias). */
+  bankingStatements?: BankingStatementsPluginDependencies;
+  /** F3-F1: dependências do cartão de saúde das integrações (padrão: guarda em memória, entradas do registro com o ambiente de teste). */
+  integrationHealth?: IntegrationHealthPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -311,6 +323,9 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
     options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
+    options.financeSetup ?? { backend: inMemoryFinanceSetupBackend() },
+    options.bankingStatements ?? { repository: new InMemoryStatementsRepository() },
+    options.integrationHealth ?? { registry: inMemoryIntegrationHealthRegistry(config) },
   );
 
   return {
@@ -357,4 +372,14 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       await app.close();
     },
   };
+}
+
+/** F3-F1: registro de saúde do app de teste — guarda em memória, entradas reais com o ambiente de teste. */
+function inMemoryIntegrationHealthRegistry(config: ConfigService): ProviderHealthRegistry {
+  const store = inMemoryProviderHealthStore();
+  const entries = createProviderHealthEntries({
+    env: config.env,
+    workerRows: async (scope) => (await store.list(scope)).filter((row) => row.providerId.startsWith(FINANCE_WORKER_HEALTH_PREFIX)),
+  });
+  return new ProviderHealthRegistry({ entries, store });
 }

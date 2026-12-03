@@ -167,6 +167,50 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
     expect(simulator.sessionCount(charge.chargeId)).toBe(1);
   });
 
+  it('expiresAt dado por quem chama: duas chamadas iguais com o relógio andando mandam corpo IDÊNTICO (sem idempotency_error)', async () => {
+    const real = Date.now();
+    let clock = real;
+    const provider = adapter({ now: () => new Date(clock) });
+    const expiresAt = new Date(Math.floor((real + 2 * 3600_000) / 1000) * 1000).toISOString();
+    const charge = input({ expiresAt });
+    const before = simulator.requests.length;
+    const first = await provider.createCharge(charge);
+    clock = real + 50 * 60_000;
+    const second = await provider.createCharge(charge);
+    const posts = simulator.requests.slice(before).filter((request) => request.method === 'POST' && request.path === '/v1/checkout/sessions');
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.form).toEqual(posts[0]!.form);
+    expect(posts[0]!.form.expires_at).toBe(String(Date.parse(expiresAt) / 1000));
+    expect(second.providerChargeId).toBe(first.providerChargeId);
+    expect(simulator.sessionCount(charge.chargeId)).toBe(1);
+  });
+
+  it('sem expiresAt, a expiração é arredondada para a hora cheia: repetir na mesma hora manda corpo IDÊNTICO', async () => {
+    const real = Date.now();
+    const hourStart = real - (real % 3600_000);
+    let clock = hourStart + 1_000;
+    const provider = adapter({ now: () => new Date(clock) });
+    const charge = input();
+    const before = simulator.requests.length;
+    const first = await provider.createCharge(charge);
+    clock = hourStart + 50 * 60_000;
+    const second = await provider.createCharge(charge);
+    const posts = simulator.requests.slice(before).filter((request) => request.method === 'POST' && request.path === '/v1/checkout/sessions');
+    expect(posts[1]!.form).toEqual(posts[0]!.form);
+    expect(Number(posts[0]!.form.expires_at) % 3600).toBe(0);
+    expect(second.providerChargeId).toBe(first.providerChargeId);
+  });
+
+  it('expiresAt inválido, já vencido ou além de 24 h → 422 sem chamar o Stripe', async () => {
+    const before = simulator.requests.length;
+    const now = Date.now();
+    for (const expiresAt of ['amanhã', new Date(now - 1_000).toISOString(), new Date(now + 25 * 3600_000).toISOString()]) {
+      const error = await errorOf(adapter().createCharge(input({ expiresAt })));
+      expect(error.code).toBe('PAYMENT_PROVIDER_REJECTED');
+    }
+    expect(simulator.requests.length).toBe(before);
+  });
+
   it.each([13, 0, 2.5])('maxInstallments %s → 422 sem chamar o Stripe', async (maxInstallments) => {
     const before = simulator.requests.length;
     const error = await errorOf(adapter().createCharge(input({ maxInstallments })));
@@ -243,8 +287,19 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
     expect(check(eventBody('checkout.session.async_payment_succeeded', { id: 'cs_test_async', object: 'checkout.session', status: 'complete', payment_status: 'paid', amount_total: 5000, currency: 'brl' }))).toEqual([
       { eventId: expect.any(String), type: 'charge.paid', providerChargeId: 'cs_test_async', paidCents: 5000, paidAt: '2027-01-15T08:00:00.000Z' },
     ]);
-    expect(check(eventBody('charge.refunded', { id: 'ch_1', object: 'charge', payment_intent: 'pi_1', metadata: { dz23CheckoutSessionId: 'cs_test_ref' } }))).toEqual([
+    // Estorno: o chargeId do DZ23 vem do metadata da cobrança (herdado do PaymentIntent) ou do PaymentIntent expandido.
+    expect(check(eventBody('charge.refunded', { id: 'ch_1', object: 'charge', payment_intent: 'pi_1', metadata: { chargeId: 'dz23-charge-1', dz23Surface: 'checkout' } }))).toEqual([
+      { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'pi_1', chargeId: 'dz23-charge-1', occurredAt: '2027-01-15T08:00:00.000Z' },
+    ]);
+    expect(check(eventBody('charge.refunded', { id: 'ch_2', object: 'charge', payment_intent: { id: 'pi_2r', object: 'payment_intent', metadata: { chargeId: 'dz23-charge-2' } }, metadata: {} }))).toEqual([
+      { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'pi_2r', chargeId: 'dz23-charge-2', occurredAt: '2027-01-15T08:00:00.000Z' },
+    ]);
+    // Sem chargeId em lugar nenhum: só os fallbacks (sessão gravada no metadata, depois o PaymentIntent).
+    expect(check(eventBody('charge.refunded', { id: 'ch_3', object: 'charge', payment_intent: 'pi_3r', metadata: { dz23CheckoutSessionId: 'cs_test_ref' } }))).toEqual([
       { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'cs_test_ref', occurredAt: '2027-01-15T08:00:00.000Z' },
+    ]);
+    expect(check(eventBody('charge.refunded', { id: 'ch_4', object: 'charge', payment_intent: 'pi_4r', metadata: {} }))).toEqual([
+      { eventId: expect.any(String), type: 'charge.refunded', providerChargeId: 'pi_4r', occurredAt: '2027-01-15T08:00:00.000Z' },
     ]);
     // Sessão concluída ainda sem pagamento (método assíncrono): nada a baixar.
     expect(check(eventBody('checkout.session.completed', { id: 'cs_test_unpaid', object: 'checkout.session', status: 'complete', payment_status: 'unpaid', amount_total: 5000, currency: 'brl' }))).toEqual([]);
@@ -254,6 +309,21 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
       { eventId: expect.any(String), type: 'charge.paid', providerChargeId: 'pi_3', paidCents: 7000, paidAt: '2027-01-15T08:00:00.000Z' },
     ]);
     expect(check(eventBody('account.updated', { id: ACCOUNT, object: 'account' }))).toEqual([]);
+  });
+
+  it('estorno no simulador (como no Stripe real, sem id da sessão no metadata) casa com a cobrança pelo chargeId do DZ23', async () => {
+    const provider = adapter();
+    const charge = input({ amountCents: 4_321 });
+    const created = await provider.createCharge(charge);
+    await pay(created.providerChargeId);
+    const response = await fetch(`${simulator.url}/__sim/sessions/${created.providerChargeId}/reembolsar`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    const refund = (await response.json()) as { eventId: string; body: string; signature: string };
+    expect(refund.body).not.toContain('dz23CheckoutSessionId');
+    expect(refund.body).not.toContain(created.providerChargeId);
+    expect(provider.verifyWebhook(Buffer.from(refund.body), { 'stripe-signature': refund.signature })).toEqual([
+      { eventId: refund.eventId, type: 'charge.refunded', providerChargeId: expect.stringMatching(/^pi_/u), chargeId: charge.chargeId, occurredAt: expect.any(String) },
+    ]);
   });
 
   it('pagamento em moeda diferente de BRL é recusado como resposta inválida (nunca baixa valor convertido)', async () => {

@@ -133,6 +133,12 @@ import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
 import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
 import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
+import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
+import type { FinanceSetupPluginDependencies } from './plugins/finance-setup.js';
+import { registerBankingStatementsRoutes } from './plugins/banking-statements.js';
+import type { BankingStatementsPluginDependencies } from './plugins/banking-statements.js';
+import { registerIntegrationHealthRoutes } from './plugins/integration-health.js';
+import type { IntegrationHealthPluginDependencies } from './plugins/integration-health.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -218,6 +224,12 @@ export async function buildApp(
   privacySubjects: PrivacySubjectsPluginDependencies = {},
   // F2-C9: orçamento por link (app de teste: em memória, com o simulador de e-mail). Padrão: Postgres, sem e-mail (503).
   quoteShare: SalesQuoteSharePluginDependencies = {},
+  // F3-B4: cadastros do financeiro injetáveis (app de teste: em memória). Padrão: Postgres.
+  financeSetup: FinanceSetupPluginDependencies = {},
+  // F3-D1: extratos (OFX/CSV) injetáveis (app de teste: em memória). Padrão: Postgres.
+  bankingStatements: BankingStatementsPluginDependencies = {},
+  // F3-F1: cartão de saúde das integrações (app de teste: guarda em memória). Padrão: Postgres + PROVIDER_HEALTH_FACTORIES.
+  integrationHealth: IntegrationHealthPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -359,6 +371,12 @@ export async function buildApp(
   await registerCreditChecksRoutes(app, creditChecks);
   await registerImportsRoutes(app, imports);
   await registerLegacyMigrationReportRoutes(app);
+  // F3-B4: categorias, centros de custo, contas bancárias e configurações do financeiro.
+  await registerFinanceSetupRoutes(app, financeSetup);
+  // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
+  await registerBankingStatementsRoutes(app, bankingStatements);
+  // F3-F1: cartão de saúde das integrações (usa app.integrationConnections, registrado antes).
+  await registerIntegrationHealthRoutes(app, integrationHealth);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

@@ -73,6 +73,17 @@ export interface PartnerSimulator {
   corruptNextIdentificationField(): void;
   /** Próximo pague-contas criado sai com este acréscimo (juros/multa do banco emissor). */
   addBillSurchargeCents(cents: number): void;
+  /**
+   * Próximo GET /v3/payments/:id/pixQrCode sem QR: `erro` → 400 (conta sem chave Pix no parceiro); `vazio` → 200
+   * com `payload` vazio. O boleto continua válido.
+   */
+  failNextPixQrCode(mode: 'erro' | 'vazio'): void;
+  /** Próximo cancelamento (pague-contas ou transferência) cai por rede: a conexão fecha sem resposta e nada muda. */
+  dropNextCancel(): void;
+  /** Estado atual do pague-contas com este externalReference (cópia), ou null. */
+  billByReference(externalReference: string): Json | null;
+  /** Estado atual da transferência com este externalReference (cópia), ou null. */
+  transferByReference(externalReference: string): Json | null;
   /** Linha digitável de cobrança válida (sintética) com valor e vencimento embutidos. */
   sampleLinhaDigitavel(input: { amountCents: number; dueDate: string }): string;
   payBoleto(paymentId: string): Promise<WebhookDelivery>;
@@ -230,7 +241,9 @@ export async function startPartnerSimulator(options: {
   let sequence = 0;
   let nextForced: { status: number; body: unknown } | null = null;
   let corruptNextField = false;
+  let qrFailure: 'erro' | 'vazio' | null = null;
   let billSurchargeCents = 0;
+  let dropCancel = false;
 
   const next = () => {
     sequence += 1;
@@ -395,6 +408,12 @@ export async function startPartnerSimulator(options: {
         return send(response, 200, { identificationField: linha, nossoNumero: payment.nossoNumero, barCode: payment.__barcode });
       }
       if (paymentMatch[2] === 'pixQrCode' && method === 'GET') {
+        if (qrFailure) {
+          const mode = qrFailure;
+          qrFailure = null;
+          if (mode === 'erro') return send(response, 400, errors('invalid_action', 'Não há chave Pix cadastrada para gerar o QR Code (simulador).'));
+          return send(response, 200, { encodedImage: '', payload: '', expirationDate: null });
+        }
         return send(response, 200, {
           encodedImage: '',
           payload: buildBrCode({ amountCents: toCents(payment.value as number), location: `pix.simulador.local/qr/v2/${payment.id as string}` }),
@@ -425,6 +444,13 @@ export async function startPartnerSimulator(options: {
       return send(response, 200, bill);
     }
     const billCancel = /^\/v3\/bill\/([^/]+)\/cancel$/u.exec(path);
+    const transferCancel = /^\/v3\/transfers\/([^/]+)\/cancel$/u.exec(path);
+    if (dropCancel && ((billCancel && method === 'POST') || (transferCancel && method === 'DELETE'))) {
+      // Falha de rede depois do pedido: o cliente não recebe resposta e o registro continua como estava.
+      dropCancel = false;
+      response.socket?.destroy();
+      return undefined;
+    }
     if (billCancel && method === 'POST') {
       const bill = bills.find((item) => item.id === billCancel[1]);
       if (!bill) return send(response, 404, errors('not_found', 'Pagamento de conta não encontrado.'));
@@ -448,7 +474,6 @@ export async function startPartnerSimulator(options: {
       transfers.push(transfer);
       return send(response, 200, transfer);
     }
-    const transferCancel = /^\/v3\/transfers\/([^/]+)\/cancel$/u.exec(path);
     if (transferCancel && method === 'DELETE') {
       const transfer = transfers.find((item) => item.id === transferCancel[1]);
       if (!transfer) return send(response, 404, errors('not_found', 'Transferência não encontrada.'));
@@ -522,6 +547,21 @@ export async function startPartnerSimulator(options: {
     },
     addBillSurchargeCents(cents) {
       billSurchargeCents = cents;
+    },
+    failNextPixQrCode(mode) {
+      qrFailure = mode;
+    },
+    dropNextCancel() {
+      dropCancel = true;
+    },
+    billByReference(externalReference) {
+      // O mais recente: uma nova tentativa depois de cancelado cria outro registro com a mesma referência.
+      const bill = [...bills].reverse().find((item) => item.externalReference === externalReference);
+      return bill ? { ...bill } : null;
+    },
+    transferByReference(externalReference) {
+      const transfer = [...transfers].reverse().find((item) => item.externalReference === externalReference);
+      return transfer ? { ...transfer } : null;
     },
     sampleLinhaDigitavel,
     payBoleto,

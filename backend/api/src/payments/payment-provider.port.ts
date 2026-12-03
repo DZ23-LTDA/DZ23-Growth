@@ -26,6 +26,12 @@ export interface CreateChargeInput {
   amountCents: number;
   dueDate: string | null;
   expiresInSeconds?: number;
+  /**
+   * Instante ISO em que o link deixa de valer, fixado por quem chama (a E1 grava na cobrança e repete igual):
+   * deixa o corpo idêntico em toda nova tentativa com a mesma chave de idempotência. Tem precedência sobre
+   * `expiresInSeconds` (hoje só o cartão usa).
+   */
+  expiresAt?: string;
   payer: ChargePayer;
   description: string;
   terms: ChargeTerms;
@@ -49,7 +55,8 @@ export interface ProviderCharge {
 
 export type PaymentWebhookEvent =
   | { eventId: string; type: 'charge.paid'; providerChargeId: string; paidCents: number; paidAt: string; endToEndId?: string }
-  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; occurredAt: string }
+  /** `chargeId`: id do DZ23 quando o provedor o devolve (metadata); a E5 casa por ele antes do `providerChargeId`. */
+  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string }
   | { eventId: string; type: 'mandate.authorized' | 'mandate.rejected' | 'mandate.cancelled'; providerMandateId: string; occurredAt: string }
   | { eventId: string; type: 'payment.executed' | 'payment.failed'; providerPaymentId: string; occurredAt: string; failureReason?: string };
 
@@ -89,6 +96,8 @@ export type PaymentProviderErrorCode =
   | 'PAYMENT_PROVIDER_REJECTED'
   | 'PAYMENT_PROVIDER_INVALID_RESPONSE'
   | 'PAYMENT_WEBHOOK_SIGNATURE_INVALID'
+  /** O provedor tem um pagamento divergente do aprovado e o cancelamento não foi confirmado: precisa de humano. */
+  | 'PAYMENT_CANCEL_UNCONFIRMED'
   | 'PIX_AUTOMATICO_WINDOW';
 
 export class PaymentProviderError extends Error {

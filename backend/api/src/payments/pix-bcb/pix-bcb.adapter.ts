@@ -102,7 +102,7 @@ export interface PixBcbAdapterOptions {
   network: PixBcbNetwork;
   /** Raiz da API Pix do PSP, sem `/v2`. */
   baseUrl: string;
-  /** Endpoint OAuth2; padrão `{baseUrl}/oauth/token`. */
+  /** Endpoint OAuth2; padrão `{baseUrl}/oauth/token`. Só na mesma origem da `baseUrl` (senão `PIX_TOKEN_URL_ORIGIN_MISMATCH`). */
   tokenUrl?: string;
   clientId: string;
   clientSecret: string;
@@ -353,6 +353,9 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     this.network = options.network;
     this.baseUrl = this.checkUrl(options.baseUrl);
     this.tokenUrl = options.tokenUrl ? this.checkUrl(options.tokenUrl) : `${this.baseUrl}/oauth/token`;
+    // O segredo do cliente e o certificado só vão para a MESMA origem do PSP (protocolo, host e porta):
+    // quem edita a conexão sem saber o segredo não consegue mandá-lo para um host seu.
+    if (new URL(this.tokenUrl).origin !== new URL(this.baseUrl).origin) throw new Error('PIX_TOKEN_URL_ORIGIN_MISMATCH');
     if (options.network === 'psp' && (!options.certificatePfx || options.certificatePfx.length === 0)) {
       throw new Error('PIX_CERTIFICATE_REQUIRED');
     }
@@ -545,8 +548,11 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     if (!isIsoDate(input.startDate) || (input.endDate !== null && (!isIsoDate(input.endDate) || input.endDate < input.startDate))) {
       throw rejected('Datas da recorrência inválidas: AAAA-MM-DD, com o fim depois do início.');
     }
-    if (input.fixedAmountCents !== null && input.maxAmountCents !== null) {
-      throw rejected('Recorrência de valor fixo não leva valor máximo: informe só um dos dois.');
+    // API Pix 2.10.0 (RecSolicitada): só `valor.valorRec` (fixo) ou `valor.valorMinimoRecebedor` (PISO). Não há
+    // teto definido pelo recebedor (o limite máximo é do pagador, no app do banco): o valor máximo é recusado,
+    // nunca mandado como valor mínimo.
+    if (input.maxAmountCents !== null) {
+      throw rejected('O Pix Automático do Banco Central não aceita valor máximo definido pela empresa: o limite é escolhido pelo pagador no app do banco. Use valor fixo ou deixe sem valor.');
     }
     const frequency = PERIODICIDADE[input.frequency];
     if (!frequency) throw rejected('Periodicidade do Pix Automático inválida.');
@@ -564,7 +570,6 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     };
     if (input.endDate !== null) body.calendario.dataFinal = input.endDate;
     if (input.fixedAmountCents !== null) body.valor = { valorRec: centsToValor(input.fixedAmountCents) };
-    else if (input.maxAmountCents !== null) body.valor = { valorMinimoRecebedor: centsToValor(input.maxAmountCents) };
 
     const result = await this.api('POST', '/v2/rec', body);
     if (result.status !== 201 && result.status !== 200) throw mapFailure(result);
@@ -723,9 +728,9 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     }
 
     if (status === 'CONCLUIDA') {
-      charge.status = 'paga';
+      // Sem o array `pix` não há valor pago: continua "ativa" (sem baixa) até a reconsulta trazer o pagamento.
       const paid = readPaid(record.pix);
-      if (paid) Object.assign(charge, paid);
+      if (paid) Object.assign(charge, paid, { status: 'paga' });
     } else if (status === 'REMOVIDA_PELO_USUARIO_RECEBEDOR' || status === 'REMOVIDA_PELO_PSP') {
       charge.status = 'cancelada';
     } else if (status === 'ATIVA') {
@@ -748,9 +753,9 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
       case 'ATIVA':
         break;
       case 'CONCLUIDA': {
-        charge.status = 'paga';
+        // Sem o array `pix` não há valor pago: continua "ativa" (sem baixa) até a reconsulta trazer o pagamento.
         const paid = readPaid(record.pix);
-        if (paid) Object.assign(charge, paid);
+        if (paid) Object.assign(charge, paid, { status: 'paga' });
         break;
       }
       case 'EXPIRADA':

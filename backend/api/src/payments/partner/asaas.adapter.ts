@@ -149,6 +149,11 @@ const authError = () => error('PAYMENT_PROVIDER_AUTH', 502, 'O parceiro de cobra
 const timeoutError = () => error('PAYMENT_PROVIDER_TIMEOUT', 504, 'O parceiro de cobrança não respondeu em 10 segundos. Confira o estado da operação antes de tentar de novo.');
 const unavailableError = () => error('PAYMENT_PROVIDER_UNAVAILABLE', 503, 'O parceiro de cobrança está fora do ar agora. Tente de novo em alguns minutos.');
 const signatureInvalid = () => error('PAYMENT_WEBHOOK_SIGNATURE_INVALID', 400, 'Aviso recusado.');
+/**
+ * Estado inconclusivo: o parceiro tem um pagamento divergente do aprovado e o DZ23 não conseguiu confirmar o
+ * cancelamento (ou ele já foi executado). Nunca é "cancelado" nem sucesso: a E8 trata como "precisa de humano".
+ */
+const cancelUnconfirmed = (message: string) => error('PAYMENT_CANCEL_UNCONFIRMED', 502, message);
 
 class ResponseTooLargeError extends Error {}
 
@@ -340,7 +345,13 @@ export class AsaasAdapter implements PartnerPaymentProvider {
 
     return this.withDeadline(async (deadline) => {
       const existing = await this.findByReference('/v3/bill', input.paymentId, deadline);
-      if (existing) return this.billResult(existing);
+      if (existing) {
+        const found = this.billResult(existing);
+        const sameLine = typeof existing.identificationField === 'string' && normalizeLinhaDigitavel(existing.identificationField) === linha;
+        if (sameLine && decimalToCents(existing.value) === input.amountCents) return found;
+        // Mesma regra do pagamento novo: o que está no parceiro não é o que foi aprovado → cancela e recusa.
+        return this.refuseDivergentPayment(found, deadline, 'Já existe no parceiro um pagamento com este identificador e outro valor ou outra linha digitável.');
+      }
       const created = await this.call('POST', '/v3/bill', deadline, {
         body: {
           identificationField: linha,
@@ -354,8 +365,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
       const result = this.billResult(created);
       if (decimalToCents(created.value) !== input.amountCents) {
         // Juros/multa do banco emissor mudaram o valor: dinheiro não sai acima do aprovado.
-        await this.call('POST', `/v3/bill/${encodeURIComponent(this.resourceId(result.providerPaymentId.slice('bill:'.length)))}/cancel`, deadline, { body: {} }).catch(() => undefined);
-        throw rejected('O parceiro calculou um valor diferente do aprovado (juros ou multa do boleto). O pagamento foi cancelado; aprove o novo valor.');
+        return this.refuseDivergentPayment(result, deadline, 'O parceiro calculou um valor diferente do aprovado (juros ou multa do boleto).');
       }
       return result;
     });
@@ -368,7 +378,11 @@ export class AsaasAdapter implements PartnerPaymentProvider {
 
     return this.withDeadline(async (deadline) => {
       const existing = await this.findByReference('/v3/transfers', input.paymentId, deadline);
-      if (existing) return this.transferResult(existing);
+      if (existing) {
+        const found = this.transferResult(existing);
+        if (decimalToCents(existing.value) === input.amountCents) return found;
+        return this.refuseDivergentPayment(found, deadline, 'Já existe no parceiro um Pix com este identificador e outro valor.');
+      }
       const immediate = input.scheduledFor <= businessToday(this.now());
       const created = await this.call('POST', '/v3/transfers', deadline, {
         body: {
@@ -384,8 +398,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
       if (!isRecord(created)) throw invalidResponse();
       const result = this.transferResult(created);
       if (decimalToCents(created.value) !== input.amountCents) {
-        await this.call('DELETE', `/v3/transfers/${encodeURIComponent(this.resourceId(result.providerPaymentId.slice('transfer:'.length)))}/cancel`, deadline).catch(() => undefined);
-        throw invalidResponse();
+        return this.refuseDivergentPayment(result, deadline, 'O parceiro registrou o Pix com valor diferente do aprovado.');
       }
       return result;
     });
@@ -548,7 +561,8 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     for (let page = 0; page < MAX_LOOKUP_PAGES; page += 1) {
       const found = await this.call('GET', path, deadline, { query: { offset: String(page * LOOKUP_PAGE_LIMIT), limit: String(LOOKUP_PAGE_LIMIT) } });
       if (!isRecord(found) || !Array.isArray(found.data)) throw invalidResponse();
-      const match = found.data.find((item) => isRecord(item) && item.externalReference === reference);
+      // Registro CANCELADO não é "o pagamento já feito": a nova tentativa segue e cria outro (nunca trava o retry).
+      const match = found.data.find((item) => isRecord(item) && item.externalReference === reference && item.status !== 'CANCELLED');
       if (isRecord(match)) return match;
       if (found.hasMore !== true) return null;
     }
@@ -567,8 +581,18 @@ export class AsaasAdapter implements PartnerPaymentProvider {
       charge.linhaDigitavel = linha;
       if (typeof field.barCode === 'string' && /^\d{44}$/u.test(field.barCode)) charge.barcode = field.barCode;
     }
-    const qr = await this.call('GET', `/v3/payments/${id}/pixQrCode`, deadline);
-    if (!isRecord(qr) || typeof qr.payload !== 'string' || !isValidBrCode(qr.payload)) throw invalidResponse();
+    let qr: unknown = null;
+    try {
+      qr = await this.call('GET', `/v3/payments/${id}/pixQrCode`, deadline);
+    } catch (caught) {
+      // Boleto híbrido já criado no parceiro: sem QR ele segue valendo como boleto puro (campo do Pix vazio);
+      // uma nova tentativa acha a mesma cobrança e busca o QR de novo. Cobrança só Pix sem QR não tem como pagar.
+      if (billingType === 'PIX' || !(caught instanceof PaymentProviderError)) throw caught;
+    }
+    if (!isRecord(qr) || typeof qr.payload !== 'string' || !isValidBrCode(qr.payload)) {
+      if (billingType === 'PIX') throw invalidResponse();
+      return charge;
+    }
     charge.pixCopiaECola = qr.payload;
     if (typeof qr.expirationDate === 'string' && qr.expirationDate.length > 0) charge.expiresAt = qr.expirationDate;
     return charge;
@@ -602,6 +626,32 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     const status = typeof transfer.status === 'string' ? TRANSFER_STATUS[transfer.status] : undefined;
     if (!status) throw invalidResponse();
     return { providerPaymentId: `transfer:${transfer.id}`, status };
+  }
+
+  /**
+   * Pagamento no parceiro diverge do aprovado: nunca devolve sucesso. Já falhou/cancelado → recusa; já pago →
+   * inconclusivo (o dinheiro saiu); agendado → cancela e só diz "cancelado" se o parceiro confirmar o
+   * cancelamento; qualquer falha ou resposta fora do contrato → inconclusivo (PAYMENT_CANCEL_UNCONFIRMED).
+   */
+  private async refuseDivergentPayment(found: PartnerPaymentResult, deadline: Deadline, reason: string): Promise<never> {
+    if (found.status === 'falhou') throw rejected(`${reason} Ele já está cancelado ou falhou no parceiro; nada foi pago. Aprove o novo valor.`);
+    if (found.status === 'pago') {
+      throw cancelUnconfirmed(`${reason} Ele já foi executado no parceiro. Confira o pagamento com o parceiro antes de qualquer nova tentativa.`);
+    }
+    const [kind, ...rest] = found.providerPaymentId.split(':');
+    const id = encodeURIComponent(this.resourceId(rest.join(':')));
+    let cancelled: unknown;
+    try {
+      cancelled = kind === 'bill'
+        ? await this.call('POST', `/v3/bill/${id}/cancel`, deadline, { body: {} })
+        : await this.call('DELETE', `/v3/transfers/${id}/cancel`, deadline);
+    } catch {
+      cancelled = null;
+    }
+    if (!isRecord(cancelled) || cancelled.status !== 'CANCELLED') {
+      throw cancelUnconfirmed(`${reason} O DZ23 pediu o cancelamento, mas o parceiro não confirmou: o pagamento pode continuar agendado. Confira no parceiro antes de qualquer nova tentativa.`);
+    }
+    throw rejected(`${reason} O pagamento foi cancelado no parceiro; aprove o novo valor.`);
   }
 
   private assertPaymentInput(input: { paymentId: string; amountCents: number; scheduledFor: string; description: string }): void {
