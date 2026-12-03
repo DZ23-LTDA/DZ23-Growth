@@ -1,6 +1,8 @@
 import type { FiscalCodeType } from '../../../../shared/src/fiscal-codes.js';
 import { MoneyError, toCents } from '../../../../shared/src/money.js';
 
+import type { EffectiveAccess } from '../../../../shared/src/access-control.js';
+import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { ImportScope, ImportTarget, RowError } from '../import.types.js';
 
@@ -39,11 +41,18 @@ export interface ImportFiscalCode {
   code: string;
 }
 
+/** Gravador de cada destino. F3-C7: títulos do financeiro e saldos iniciais das contas. */
+export type ImportWriterKind = 'parties' | 'catalog' | 'financeTitles' | 'bankBalances';
+
 export interface ImportTargetDefinition {
   readonly target: ImportTarget;
-  /** Gravador usado: pessoas ou catálogo. */
-  readonly writer: 'parties' | 'catalog';
-  normalize(values: RowValues): NormalizeOutcome;
+  /** Gravador usado. */
+  readonly writer: ImportWriterKind;
+  /**
+   * F3-C7: `context` é o que o gravador leu da empresa para a prévia (`ImportTargetWriter.context`):
+   * pessoas, categorias, centros, contas, escopo do perfil. Destinos sem leitura ignoram.
+   */
+  normalize(values: RowValues, context?: unknown): NormalizeOutcome;
   /** F2-FIX15: códigos fiscais do registro normalizado que a tabela oficial confere (catálogo). */
   fiscalCodes?(normalized: Record<string, unknown>): ImportFiscalCode[];
 }
@@ -63,14 +72,43 @@ export interface ExistingRecord {
   roles?: readonly string[];
   /** Catálogo: a chave bate numa variação (não se atualiza pela importação). */
   variant?: boolean;
+  /**
+   * F3-C7: registro que a importação nunca atualiza (título do financeiro: valor e baixa só pela tela,
+   * com trilha). Com "atualizar", a linha é pulada com esta mensagem.
+   */
+  immutable?: { message: string };
+  /** F3-C7: título do financeiro — direção (recurso de acesso) e se a importação deu baixa nele. */
+  finance?: { direction: 'receber' | 'pagar'; settled: boolean };
+}
+
+/**
+ * F3-C7: o que a gravação passa ao gravador além da transação. `access`: perfil de quem importa (escopo
+ * de conta e centro de custo, falha fechada); `audit`: grava o evento na MESMA transação do bloco;
+ * `record`: o registro normalizado da linha (o desfazer dos saldos volta ao valor de antes).
+ */
+export interface ImportWriteOptions {
+  access?: EffectiveAccess;
+  audit?: (event: AuditEvent) => Promise<void>;
+  record?: Record<string, unknown>;
+}
+
+/** F3-C7: o que a prévia passa ao gravador para ler a empresa (escopo do perfil e quem importa). */
+export interface ImportContextRequest {
+  actorId: string;
+  access?: EffectiveAccess;
 }
 
 export interface ImportTargetWriter<Tx> {
   /** Mensagem do "ficou porque está em uso" no desfazer. */
   readonly inUseMessage: string;
   findExisting(scope: ImportScope, keys: readonly string[]): Promise<Map<string, ExistingRecord>>;
+  /**
+   * F3-C7: leitura da empresa para normalizar as linhas (uma vez por prévia/remapeamento), com as linhas
+   * já mapeadas — o gravador lê só o que elas citam. Sem ele, `normalize` recebe `undefined`.
+   */
+  context?(scope: ImportScope, rows: readonly RowValues[], request: ImportContextRequest): Promise<unknown>;
   /** Cria na ordem recebida e devolve os ids na mesma ordem. */
-  createMany(tx: Tx, scope: ImportScope, records: readonly Record<string, unknown>[], actorId: string, batchId: string): Promise<string[]>;
+  createMany(tx: Tx, scope: ImportScope, records: readonly Record<string, unknown>[], actorId: string, batchId: string, options?: ImportWriteOptions): Promise<string[]>;
   update(tx: Tx, scope: ImportScope, existing: ExistingRecord, record: Record<string, unknown>, actorId: string): Promise<void>;
   /** Registros vivos (não excluídos) entre os ids pedidos. */
   getMany(scope: ImportScope, ids: readonly string[]): Promise<Map<string, ExistingRecord>>;
@@ -78,13 +116,16 @@ export interface ImportTargetWriter<Tx> {
    * Em uso (venda, contrato, kit...). F2-FIX17: no desfazer, chamado DENTRO da transação da remoção (`tx`),
    * com o registro travado — o que entrou em uso entre a listagem e a remoção fica.
    */
-  isReferenced(scope: ImportScope, id: string, tx?: Tx): Promise<boolean>;
-  remove(tx: Tx, scope: ImportScope, id: string, actorId: string): Promise<void>;
+  isReferenced(scope: ImportScope, id: string, tx?: Tx, record?: Record<string, unknown>): Promise<boolean>;
+  remove(tx: Tx, scope: ImportScope, id: string, actorId: string, options?: ImportWriteOptions): Promise<void>;
 }
 
 export interface ImportBackendWriters<Tx> {
   parties: ImportTargetWriter<Tx>;
   catalog: ImportTargetWriter<Tx>;
+  /** F3-C7: ausentes → 503 IMPORT_TARGET_UNAVAILABLE (ambiente sem o financeiro). */
+  financeTitles?: ImportTargetWriter<Tx>;
+  bankBalances?: ImportTargetWriter<Tx>;
 }
 
 export type ImportAuditTransaction = DatabaseTransaction | undefined;

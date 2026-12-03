@@ -93,6 +93,13 @@ const FORWARD_MIGRATIONS = [
   '20261203000700_f3_dre_gerencial.sql', // F3-B7: f3-dre-gerencial-migration.test.ts
   '20261203000800_f3_vinculo_venda_parcela.sql', // F3-C1: f3-vinculo-venda-parcela-migration.test.ts
   '20261203000900_f3_comissao_pdv_razao.sql', // F3-C2: f3-comissao-pdv-razao-migration.test.ts
+  '20261203001000_f3_migra_financeiro_legado.sql', // F3-C3: f3-migra-financeiro-legado-migration.test.ts
+  '20261203001050_f3_recorrencias.sql', // F3-B8: f3-recorrencias-migration.test.ts
+  '20261203001060_f3_importacao_financeira.sql', // F3-C7: f3-importacao-financeira-migration.test.ts
+  '20261203001100_f3_conciliacao.sql', // F3-D4: f3-conciliacao-migration.test.ts
+  '20261203001200_f3_pagamentos_sem_titulo.sql', // F3-E5: f3-pagamentos-sem-titulo-migration.test.ts
+  '20261203001300_f3_pix_automatico.sql', // F3-E6: f3-pix-automatico-migration.test.ts
+  '20261203001400_f3_lotes_e_alcadas.sql', // F3-E8: f3-lotes-e-alcadas-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

@@ -25,6 +25,11 @@ export function getSourceDefinition(id: ImportSource): ImportSourceDefinition | 
   return IMPORT_SOURCE_DEFINITIONS.find((definition) => definition.id === id);
 }
 
+/** F3-C7: destinos que a origem conhece (layout publicado); vazio para `dz23`/`planilha`. */
+export function getImportSourceTargets(id: ImportSource): readonly ImportTarget[] {
+  return getSourceDefinition(id)?.targets ?? [];
+}
+
 export function sourceLayout(id: ImportSource, target: ImportTarget): SourceLayout | undefined {
   return getSourceDefinition(id)?.layouts[target];
 }

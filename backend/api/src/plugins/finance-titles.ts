@@ -15,8 +15,10 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { chargesServiceFor } from './payments-charges.js';
 import { MAX_ATTACHMENT_BYTES } from '../finance/ledger/ledger.types.js';
+import { DrizzleReconciliationRepository, RuleCategorySuggester } from '../banking/reconciliation/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -114,8 +116,13 @@ function defaultCharges(app: FastifyInstance): InstallmentChargeCanceller | null
   };
 }
 
+/** Padrão no Postgres. F3-D4: a sugestão de categoria também usa as regras de conciliação (`regra_conciliacao`). */
+export function defaultFinanceTitlesBackend(database: DatabaseService): FinanceTitlesBackend<DatabaseTransaction> {
+  return postgresFinanceTitlesBackend(database, { rules: new RuleCategorySuggester(new DrizzleReconciliationRepository()) });
+}
+
 export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependencies: FinanceTitlesPluginDependencies = {}): Promise<void> {
-  const backend = dependencies.backend ?? (postgresFinanceTitlesBackend(app.database) as FinanceTitlesBackend<unknown>);
+  const backend = dependencies.backend ?? (defaultFinanceTitlesBackend(app.database) as FinanceTitlesBackend<unknown>);
   const attachments = dependencies.attachments ?? new StorageFinanceAttachmentStore(app.storage);
   const charges = dependencies.charges === undefined ? defaultCharges(app) : dependencies.charges;
   const service = new FinanceTitlesService<unknown>({ backend, attachments, charges, ...(dependencies.now ? { now: dependencies.now } : {}) });

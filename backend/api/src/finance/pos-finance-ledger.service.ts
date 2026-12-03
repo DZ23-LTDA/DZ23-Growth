@@ -36,7 +36,8 @@ import type { FinanceScope, FinanceSetupRepository } from './setup/setup.reposit
  *   `pos_finance_ledger_entries` guarda o vínculo com a parcela (`fin_installment_id`, migração 000900).
  * - Estorno do PDV (`pos_reversal`): estorna toda baixa ativa da parcela (a do PDV e a que o Financeiro
  *   tenha dado depois no fiado) e cancela a parcela — caixa e competência da venda voltam a zero. Venda
- *   anterior à C2 (título em workspace_records) é cancelada como na F2 até a C3 migrar o legado.
+ *   anterior à C2: a C3 copiou o título antigo para o razão com o MESMO id e ligou a linha à parcela, então
+ *   o estorno segue o mesmo caminho; linha que não migrou só registra a volta (está no relatório).
  * - Tudo na transação da venda (`db`), com a trilha na mesma transação (FinanceLedgerService). O ator
  *   é quem vendeu, com autoridade do sistema e `via: 'pdv'`: a conta do caixa é a configurada pela
  *   empresa, não uma escolha do operador.
@@ -82,8 +83,6 @@ export interface PosFinanceStore<Tx> {
   /** Linhas `pos_sale` da venda com a chave de efeito original, travadas (FOR UPDATE), na ordem dos pagamentos. */
   lockSaleEntries(tx: Tx, scope: FinanceScope, saleId: string, effectKey: string): Promise<PosFinanceEntry[]>;
   markReversed(tx: Tx, scope: FinanceScope, entryId: string): Promise<void>;
-  /** Venda anterior à C2: cancela o título antigo em workspace_records (como na F2). */
-  cancelLegacyRecord(tx: Tx, scope: FinanceScope, recordId: string, input: { reason: string; actorId: string; at: Date }): Promise<void>;
 }
 
 export interface PosFinanceDeps<Tx> {
@@ -186,10 +185,10 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
     const reason = `Venda do PDV cancelada: ${input.reason}`.slice(0, 500);
 
     for (const original of originals) {
+      // F3-C3: a linha antiga ganhou a parcela migrada (mesmo id do título antigo); linha que não migrou
+      // (sem parcela) só registra a volta — o título antigo está no relatório do que não migrou.
       if (original.finInstallmentId) {
         await this.reverseInstallment(tx, actor, scope, original.finInstallmentId, reason);
-      } else if (original.workspaceRecordId) {
-        await this.deps.store.cancelLegacyRecord(tx, scope, original.workspaceRecordId, { reason: input.reason, actorId: input.actorId, at: now });
       }
       await this.deps.store.markReversed(tx, scope, original.id);
       await this.deps.store.insertEntry(tx, scope, {
@@ -344,24 +343,6 @@ export class PostgresPosFinanceStore implements PosFinanceStore<ScopedDatabaseCl
         AND company_id = ${scope.companyId}
     `);
   }
-
-  async cancelLegacyRecord(db: ScopedDatabaseClient, scope: FinanceScope, recordId: string, input: { reason: string; actorId: string; at: Date }): Promise<void> {
-    const event = [{ at: input.at.toISOString(), kind: 'status', message: `Venda cancelada: ${input.reason}` }];
-    await db.execute(sql`
-      UPDATE workspace_records
-      SET data = jsonb_set(
-        jsonb_set(data, '{status}', '"cancelada"'::jsonb, true),
-        '{events}',
-        COALESCE(data->'events', '[]'::jsonb) || ${JSON.stringify(event)}::jsonb,
-        true
-      ), updated_by = ${input.actorId}, updated_at = ${input.at}
-      WHERE id = ${recordId}::uuid
-        AND tenant_id = ${scope.tenantId}
-        AND company_id = ${scope.companyId}
-        AND resource = 'finance'
-        AND deleted_at IS NULL
-    `);
-  }
 }
 
 /**
@@ -415,13 +396,12 @@ type StoredEntry = PosFinanceEntry & { scopeKey: string };
 export class InMemoryPosFinanceStore implements PosFinanceStore<unknown> {
   private readonly rows: StoredEntry[] = [];
   private readonly parties = new Map<string, string>();
-  private readonly legacyCancelled: Array<{ recordId: string; reason: string }> = [];
 
   addParty(scope: FinanceScope, partyId: string, name: string): void {
     this.parties.set(`${keyOf(scope)}\u0000${partyId.toLowerCase()}`, name);
   }
 
-  /** Linha da F2 (título em workspace_records, sem parcela no razão). */
+  /** Linha da F2 que não migrou na C3 (título antigo em workspace_records, sem parcela no razão). */
   addLegacyEntry(scope: FinanceScope, input: { saleId: string; effectKey: string; paymentIndex: number; paymentMethod: string; amount: number;
     status: PosFinanceEntryStatus; workspaceRecordId: string }): void {
     this.rows.push({ ...input, id: deterministicUuid(ID_INFO.entry, [scope.tenantId, scope.companyId, input.effectKey, String(input.paymentIndex)]),
@@ -430,10 +410,6 @@ export class InMemoryPosFinanceStore implements PosFinanceStore<unknown> {
 
   entries(scope: FinanceScope): PosFinanceEntry[] {
     return this.rows.filter((row) => row.scopeKey === keyOf(scope)).map(({ scopeKey: _scopeKey, ...row }) => ({ ...row }));
-  }
-
-  cancelledLegacyRecords(): Array<{ recordId: string; reason: string }> {
-    return this.legacyCancelled.map((row) => ({ ...row }));
   }
 
   async effectExists(_tx: unknown, scope: FinanceScope, effectKey: string): Promise<boolean> {
@@ -462,10 +438,6 @@ export class InMemoryPosFinanceStore implements PosFinanceStore<unknown> {
   async markReversed(_tx: unknown, scope: FinanceScope, entryId: string): Promise<void> {
     const row = this.rows.find((candidate) => candidate.scopeKey === keyOf(scope) && candidate.id === entryId);
     if (row) row.status = 'reversed';
-  }
-
-  async cancelLegacyRecord(_tx: unknown, _scope: FinanceScope, recordId: string, input: { reason: string }): Promise<void> {
-    this.legacyCancelled.push({ recordId, reason: input.reason });
   }
 }
 

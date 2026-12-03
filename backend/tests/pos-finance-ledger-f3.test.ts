@@ -207,7 +207,7 @@ describe('F3-C2: PosFinanceLedgerService no razão (memória)', () => {
     expect((await pdvTitles())[0]!.status).toBe('cancelada');
   });
 
-  it('venda anterior à C2 (título em workspace_records): o estorno cancela o título antigo, como na F2', async () => {
+  it('F3-C3: venda anterior à C2 sem parcela (título antigo que não migrou): o estorno registra a volta e não mexe no título antigo', async () => {
     const saleId = randomUUID();
     const effectKey = `pos-sale-effect:${scope.tenantId}:${scope.companyId}:legacy:${saleId}:finance`;
     const recordId = randomUUID();
@@ -215,7 +215,8 @@ describe('F3-C2: PosFinanceLedgerService no razão (memória)', () => {
 
     await pos.reverseSale({ db: tx, ...scope, saleId, effectKey: `${effectKey}_reversal`, originalEffectKey: effectKey, payments: [{ method: 'pix', amount: 20 }], total: 20,
       actorId: 'operadora-1', reason: 'antiga' });
-    expect(store.cancelledLegacyRecords()).toEqual([{ recordId, reason: 'antiga' }]);
+    // O adaptador antigo saiu: nenhum caminho grava em workspace_records.
+    expect('cancelLegacyRecord' in store).toBe(false);
     expect(store.entries(scope).map((row) => [row.movementType, row.status])).toEqual([['pos_sale', 'reversed'], ['pos_reversal', 'reversed']]);
     expect(await pdvTitles()).toHaveLength(0);
   });

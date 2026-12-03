@@ -80,6 +80,51 @@ const PRODUCTS: SourceLayout = {
   signature: ['Nome do produto'],
 };
 
+/**
+ * F3-C7: planilha modelo de lançamentos financeiros (Financeiro > Extrato de Movimentações > Importar >
+ * Por planilha manualmente). Fonte (ajuda pública, consultada em 03/12/2026):
+ * https://ajuda.contaazul.com/hc/pt-br/articles/45671579196685. Citados no texto, nesta ordem: "Data de
+ * Competência", "Data de Vencimento", "Data de Pagamento" (data da baixa; em branco = em aberto; não
+ * pode ser futura), "Valor" (saídas/contas a pagar com sinal de menos), "Categoria", "Descrição",
+ * "Cliente/Fornecedor", "CNPJ/CPF Cliente/Fornecedor", "Centro de custo" e "Observações". Uma linha por
+ * parcela; cada planilha é de UMA conta financeira (não há coluna de conta): a baixa vai para a conta
+ * padrão do DZ23, ou a pessoa mapeia outra coluna. Pagos e recebidos entram com o valor cheio.
+ * O arquivo modelo em si não foi baixado (os rótulos vêm do texto da ajuda).
+ */
+const FINANCE_TITLES: SourceLayout = {
+  fields: {
+    competence: ['Data de Competência'],
+    dueDate: ['Data de Vencimento'],
+    paidOn: ['Data de Pagamento'],
+    amount: ['Valor'],
+    category: ['Categoria'],
+    description: ['Descrição'],
+    party: ['Cliente/Fornecedor'],
+    partyDocument: ['CNPJ/CPF Cliente/Fornecedor', 'CPF/CNPJ Cliente/Fornecedor'],
+    costCenter: ['Centro de custo'],
+    notes: ['Observações'],
+  },
+  signature: ['Cliente/Fornecedor', 'CNPJ/CPF Cliente/Fornecedor', 'CPF/CNPJ Cliente/Fornecedor'],
+  auxiliary: [
+    { field: 'partyDocument', label: 'CNPJ/CPF da pessoa (Conta Azul)' },
+    { field: 'notes', label: 'Observações (Conta Azul)' },
+  ],
+};
+
+/** Data de pagamento sem valor pago = pago o valor cheio (o sinal do valor diz a direção). */
+function transformFinanceTitle(input: SourceRow): SourceTransformResult {
+  const row: SourceRow = { ...input };
+  const amount = cellText(row, 'amount');
+  // Na Conta Azul o sinal É a direção: positivo = entrada (a receber), negativo = saída (a pagar).
+  if (amount !== undefined && cellText(row, 'direction') === undefined) {
+    row.direction = { value: amount.startsWith('-') ? 'Pagar' : 'Receber', column: row.amount!.column };
+  }
+  if (cellText(row, 'paidOn') !== undefined && cellText(row, 'paidAmount') === undefined && amount !== undefined) {
+    row.paidAmount = { value: amount.replace(/^-\s*/u, ''), column: row.amount!.column };
+  }
+  return { row, errors: [] };
+}
+
 const PARTY_TARGETS = new Set(['clientes', 'fornecedores']);
 
 function transformParty(input: SourceRow): SourceTransformResult {
@@ -120,14 +165,17 @@ export const contaAzulSource: ImportSourceDefinition = defineSource({
     'https://ajuda.contaazul.com/hc/pt-br/articles/115007928328',
     'https://ajuda.contaazul.com/hc/pt-br/articles/25210437597965',
     'https://ajuda.contaazul.com/hc/pt-br/articles/45670706289677',
+    'https://ajuda.contaazul.com/hc/pt-br/articles/45671579196685',
   ],
   layouts: {
     clientes: partyLayout(['Nome do cliente', 'Nome do fornecedor', 'Nome']),
     fornecedores: partyLayout(['Nome do fornecedor', 'Nome do cliente', 'Nome']),
     produtos: PRODUCTS,
+    'finance-titles': FINANCE_TITLES,
   },
   transform(input, target) {
     if (PARTY_TARGETS.has(target)) return transformParty(input);
+    if (target === 'finance-titles') return transformFinanceTitle(input);
     const row: SourceRow = { ...input };
     originCode(row);
     return { row, errors: [] };

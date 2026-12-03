@@ -4,6 +4,14 @@ import { createManyParties, documentKey, postgresPartyLookup, repositoryPartyLoo
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { DrizzleImportRepository, InMemoryImportRepository } from './import.repository.js';
+import { sql } from 'drizzle-orm';
+
+import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
+import { LedgerBankAccountProbe, inMemoryFinanceLedgerDeps, postgresFinanceLedgerDeps } from '../finance/ledger/ledger.service.js';
+import { DrizzleFinanceSetupRepository } from '../finance/setup/setup.repository.js';
+import { PostgresBankAccountLedgerProbe } from '../finance/setup/setup.service.js';
+import { bankBalancesImportWriter } from './targets/bank-opening-balances.target.js';
+import { financeTitlesImportWriter, plainName } from './targets/finance-titles.target.js';
 
 import type { CatalogBulkLookup } from '../catalog/catalog.bulk.js';
 import type { CatalogFiscalInput, CatalogItemInput, CatalogItemPatch, CatalogRepository } from '../catalog/catalog.types.js';
@@ -14,6 +22,10 @@ import type { InMemoryPartiesRepository } from '../parties/in-memory-parties.rep
 import type { PartiesRepository, PartyDocument, PartyInput, PartyPatch, PartyRole } from '../parties/parties.types.js';
 import type { ImportRepository, ImportScope } from './import.types.js';
 import type { ImportBackendWriters, ImportFiscalChecker, ImportTargetWriter } from './targets/target.js';
+import type { FinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
+import type { FinanceParty, FinancePartyReader } from '../finance/ledger/ledger.service.js';
+import type { FinanceSetupRepository } from '../finance/setup/setup.repository.js';
+import type { FinanceImportChargeProbe, FinanceImportPartyDirectory, PartyHit } from './targets/finance-titles.target.js';
 
 /**
  * F2-E1: onde a importação grava. Postgres: tudo (lote, linhas, pessoas/itens e a trilha) na MESMA
@@ -112,6 +124,103 @@ export function catalogImportWriter<Tx, CTx>(
   };
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * F3-C7: financeiro (títulos e saldos iniciais)
+ * ---------------------------------------------------------------------------------------------- */
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const PARTY_CHUNK = 500;
+/** Mesma tabela de acentos do JS (`plainName`): comparação sem acento e sem caixa no SQL. */
+const ACCENTED = 'ÁÀÂÃÄáàâãäÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñ';
+const PLAIN = 'AAAAAaaaaaEEEEeeeeIIIIiiiiOOOOOoooooUUUUuuuuCcNn';
+
+type PartyRow = { id: string; name: string; trade_name: string | null; kind: PartyHit['kind']; document_value: string | null };
+
+/** Pessoas da empresa pelo documento ou pelo nome/nome fantasia (RLS da empresa na transação de leitura). */
+export function postgresFinanceImportParties(database: DatabaseService): FinanceImportPartyDirectory {
+  return {
+    async lookup(scope, query) {
+      const hits = new Map<string, PartyHit>();
+      const documents = [...new Set(query.documents)];
+      const names = [...new Set(query.names.map(plainName))];
+      const normalized = (column: string) => sql`pg_catalog.lower(pg_catalog.regexp_replace(pg_catalog.btrim(pg_catalog.translate(${sql.raw(column)}, ${ACCENTED}, ${PLAIN})), '\s+', ' ', 'g'))`;
+      for (let start = 0; start < Math.max(documents.length, names.length); start += PARTY_CHUNK) {
+        const documentList = documents.slice(start, start + PARTY_CHUNK);
+        const nameList = names.slice(start, start + PARTY_CHUNK);
+        const byDocument = documentList.length > 0 ? sql`document_value IN (${sql.join(documentList.map((value) => sql`${value}`), sql`, `)})` : sql`false`;
+        const byName = nameList.length > 0
+          ? sql`(${normalized('name')} IN (${sql.join(nameList.map((value) => sql`${value}`), sql`, `)}) OR ${normalized('trade_name')} IN (${sql.join(nameList.map((value) => sql`${value}`), sql`, `)}))`
+          : sql`false`;
+        const result = await database.withTenantScope(scope, (tx) => tx.execute(sql`
+          SELECT id::text AS id, name, trade_name, kind, document_value
+            FROM public.parties
+           WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND deleted_at IS NULL AND (${byDocument} OR ${byName})
+        `));
+        for (const row of result.rows as PartyRow[]) {
+          hits.set(row.id, { id: row.id, name: row.name, tradeName: row.trade_name, kind: row.kind, documentValue: row.document_value });
+        }
+      }
+      return [...hits.values()];
+    },
+  };
+}
+
+/** Cobrança viva (E1: `criando`/`ativa`) numa das parcelas. Sem a tabela (antes da 000600): nenhuma. */
+export const postgresFinanceImportCharges: FinanceImportChargeProbe<DatabaseTransaction> = {
+  async hasOpenCharges(tx, scope, installmentIds) {
+    const ids = installmentIds.filter((id) => UUID_PATTERN.test(id));
+    if (ids.length === 0) return false;
+    const table = await tx.execute(sql`SELECT pg_catalog.to_regclass('public.fin_charges') IS NOT NULL AS present`);
+    if (!(table.rows[0] as { present?: boolean } | undefined)?.present) return false;
+    const result = await tx.execute(sql`
+      SELECT 1 FROM public.fin_charges
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND status IN ('criando', 'ativa')
+         AND installment_id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
+       LIMIT 1
+    `);
+    return result.rows.length > 0;
+  },
+};
+
+function postgresFinanceImportWriters(database: DatabaseService): Pick<ImportBackendWriters<DatabaseTransaction>, 'financeTitles' | 'bankBalances'> {
+  const read = <T>(scope: ImportScope, work: (tx: DatabaseTransaction) => Promise<T>) => database.withTenantScope(scope, work);
+  const same = (tx: DatabaseTransaction) => tx;
+  const setup = new DrizzleFinanceSetupRepository();
+  return {
+    financeTitles: financeTitlesImportWriter<DatabaseTransaction, DatabaseTransaction>({
+      read, pick: same, ledger: new DrizzleFinanceLedgerRepository(), setup,
+      serviceDeps: (audit) => postgresFinanceLedgerDeps({ audit }),
+      parties: postgresFinanceImportParties(database), charges: postgresFinanceImportCharges,
+    }),
+    bankBalances: bankBalancesImportWriter<DatabaseTransaction, DatabaseTransaction>({ read, pick: same, setup, probe: new PostgresBankAccountLedgerProbe() }),
+  };
+}
+
+/** Pessoas em memória (app de teste) pelo repositório de pessoas da F2. */
+export function repositoryFinanceImportParties(repository: InMemoryPartiesRepository): FinanceImportPartyDirectory & FinancePartyReader<unknown> {
+  async function all(scope: ImportScope) {
+    const items = [];
+    for (let page = 1; ; page += 1) {
+      const result = await repository.list(scope, { page, pageSize: 100 });
+      items.push(...result.items);
+      if (result.items.length === 0 || items.length >= result.total) return items;
+    }
+  }
+  return {
+    async lookup(scope, query) {
+      const documents = new Set(query.documents);
+      const names = new Set(query.names.map(plainName));
+      return (await all(scope))
+        .filter((party) => (party.document && documents.has(party.document.value)) || names.has(plainName(party.name)) || (party.tradeName !== undefined && names.has(plainName(party.tradeName))))
+        .map((party) => ({ id: party.id, name: party.name, tradeName: party.tradeName ?? null, kind: party.kind, documentValue: party.document?.value ?? null }));
+    },
+    async find(_tx, scope, partyId): Promise<FinanceParty | null> {
+      const party = await repository.get(scope, partyId);
+      return party ? { id: party.id.toLowerCase(), kind: party.kind, documentKind: party.document?.kind ?? null } : null;
+    },
+  };
+}
+
 export function postgresImportBackend(database: DatabaseService): ImportBackend<DatabaseTransaction> {
   const same = (tx: DatabaseTransaction) => tx;
   return {
@@ -119,6 +228,7 @@ export function postgresImportBackend(database: DatabaseService): ImportBackend<
     writers: {
       parties: partiesImportWriter(new DrizzlePartiesRepository(database), postgresPartyLookup(database), same),
       catalog: catalogImportWriter(new DrizzleCatalogRepository(database), postgresCatalogLookup(database), same),
+      ...postgresFinanceImportWriters(database),
     },
     fiscal: new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(database) }),
     transaction: (scope, work) => database.withTenantScope(scope, work),
@@ -136,14 +246,31 @@ export function inMemoryImportBackend(options: {
   repository?: InMemoryImportRepository;
   /** F2-FIX15: sem ela, NCM/CEST só no formato (app de teste sem tabela fiscal). */
   fiscal?: ImportFiscalChecker;
+  /** F3-C7: sem ele, os destinos do financeiro respondem 503 IMPORT_TARGET_UNAVAILABLE. */
+  finance?: { ledger: FinanceLedgerRepository<unknown>; setup: FinanceSetupRepository<unknown>; now?: () => Date };
 }): InMemoryImportBackend {
   const repository = options.repository ?? new InMemoryImportRepository();
+  const finance = options.finance;
+  const financeWriters: Pick<ImportBackendWriters<InMemoryImportTransaction>, 'financeTitles' | 'bankBalances'> = {};
+  if (finance) {
+    const parties = repositoryFinanceImportParties(options.parties);
+    const read = <T>(_scope: ImportScope, work: (tx: unknown) => Promise<T>) => work(null);
+    const pick = () => null;
+    financeWriters.financeTitles = financeTitlesImportWriter<InMemoryImportTransaction, unknown>({
+      read, pick, ledger: finance.ledger, setup: finance.setup, parties, ...(finance.now ? { now: finance.now } : {}),
+      serviceDeps: (audit) => inMemoryFinanceLedgerDeps({ ledger: finance.ledger, setup: finance.setup, parties, audit, ...(finance.now ? { now: finance.now } : {}) }),
+    });
+    financeWriters.bankBalances = bankBalancesImportWriter<InMemoryImportTransaction, unknown>({
+      read, pick, setup: finance.setup, probe: new LedgerBankAccountProbe(finance.ledger), ...(finance.now ? { now: finance.now } : {}),
+    });
+  }
   return {
     repository,
     ...(options.fiscal ? { fiscal: options.fiscal } : {}),
     writers: {
       parties: partiesImportWriter<InMemoryImportTransaction, unknown>(options.parties, repositoryPartyLookup(options.parties), () => ({})),
       catalog: catalogImportWriter<InMemoryImportTransaction, InMemoryCatalogTransaction>(options.catalog, repositoryCatalogLookup(options.catalog), (tx) => tx.catalog),
+      ...financeWriters,
     },
     transaction: (_scope, work) => repository.transaction(() => options.parties.transaction(() => options.catalog.transaction((catalog) => work({ catalog })))),
     auditTransaction: () => undefined,

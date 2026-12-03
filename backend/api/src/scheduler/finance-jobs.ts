@@ -10,7 +10,10 @@
  * `notBeforeHour: 8`. O runtime recusa rotina inválida ou repetida ao subir.
  */
 import { openFinanceSyncFinanceJob } from '../banking/connections/open-finance-sync.job.js';
+import { recurrencesFinanceJob } from '../finance/recurrences/recurrences.job.js';
+import { chargeCancelRetryFinanceJob } from '../payments/webhooks/charge-cancel-retry.job.js';
+import { pixAutomaticoFinanceJob } from '../payments/mandates/mandate-charges.job.js';
 
 import type { FinanceJob } from './finance-worker.runtime.js';
 
-export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob];
+export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob];

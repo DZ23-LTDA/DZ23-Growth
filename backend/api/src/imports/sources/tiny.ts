@@ -14,6 +14,10 @@ import type { ImportSourceDefinition, SourceLayout, SourceRow } from './source.j
  *   - contatos: https://ajuda.olist.com/cadastro-de-contatos/clientes-e-fornecedores só diz que "a
  *     planilha deve seguir o layout do ERP" e não lista as colunas → BLOCKED: o Tiny NÃO entra como
  *     origem de clientes/fornecedores (a planilha DZ23 e o mapeamento manual continuam valendo).
+ *   - F3-C7, contas a pagar e a receber: a ajuda pública (https://ajuda.olist.com/gestao-financeira/contas-a-receber
+ *     e a busca por "importar contas a receber planilha", consultadas em 03/12/2026) não traz a planilha de
+ *     importação nem as colunas da exportação → BLOCKED: o Tiny NÃO entra como origem de títulos (o modelo
+ *     DZ23 e o mapeamento manual continuam valendo).
  * Os demais cabeçalhos de produtos (código, preços, GTIN) seguem os rótulos da tela do Tiny e não
  * foram conferidos com o arquivo modelo (baixá-lo não foi autorizado nesta tarefa).
  * Variação e kit não entram por planilha no DZ23 (regra da E1): a linha é recusada com orientação.

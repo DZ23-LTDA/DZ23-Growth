@@ -115,7 +115,11 @@ import { registerCatalogRoutes } from './plugins/catalog.js';
 import { registerPricingRoutes } from './plugins/pricing.js';
 import { CommissionsService, drizzleCommissionStore } from './commissions/index.js';
 import { postgresLedgerCommissionPayables } from './commissions/ledger-commission-payables.adapter.js';
-import { auditSinkOf } from './audit-trail/audit-writer.js';
+import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from './audit-trail/audit-writer.js';
+import { ReconciliationService, postgresReconciliationDeps, reconciliationStatementHooks } from './banking/reconciliation/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from './finance/ledger/ledger.service.js';
+import type { FinanceLedgerAuditWriter } from './finance/ledger/ledger.service.js';
+import type { DatabaseTransaction } from './database/index.js';
 import { createLedgerFinanceRefs } from './finance/ledger-finance-refs.js';
 import { createLedgerReceivablesAdapter } from './finance/ledger-receivables.adapter.js';
 import { postgresSalesLookups } from './sales/sales.service.js';
@@ -154,6 +158,12 @@ import { registerFinanceCashFlowRoutes } from './plugins/finance-cash-flow.js';
 import type { FinanceCashFlowPluginDependencies } from './plugins/finance-cash-flow.js';
 import { registerFinanceDreRoutes } from './plugins/finance-dre.js';
 import type { FinanceDrePluginDependencies } from './plugins/finance-dre.js';
+import { registerFinanceRecurrencesRoutes } from './plugins/finance-recurrences.js';
+import type { FinanceRecurrencesPluginDependencies } from './plugins/finance-recurrences.js';
+import { registerPaymentWebhookRoutes } from './plugins/payment-webhooks.js';
+import type { PaymentWebhooksPluginDependencies } from './plugins/payment-webhooks.js';
+import { pixMandateEventsFor, registerPaymentsMandatesRoutes, type PaymentsMandatesPluginDependencies } from './plugins/payments-mandates.js';
+import { paymentBatchesServiceFor, registerPaymentsBatchesRoutes, type PaymentsBatchesPluginDependencies } from './plugins/payments-batches.js';
 import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
@@ -182,7 +192,7 @@ import { registerSystemRoutes } from './routes/system.js';
 import { StorageAuditRepositoryFactory, StorageAuditService, StorageService } from './storage/index.js';
 import { UserRepositoryFactory, UsersService } from './users/index.js';
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createAnalytics, type AnalyticsService } from './analytics/index.js';
 
 export async function buildApp(
@@ -256,6 +266,14 @@ export async function buildApp(
   financeCashFlow: FinanceCashFlowPluginDependencies = {},
   // F3-B7: DRE (competência e caixa) e modelos do DRE gerencial (app de teste: em memória). Padrão: Postgres.
   financeDre: FinanceDrePluginDependencies = {},
+  // F3-B8: lançamentos recorrentes (app de teste: em memória). Padrão: Postgres.
+  financeRecurrences: FinanceRecurrencesPluginDependencies = {},
+  // F3-E5: webhooks de pagamento, pagamentos sem título e aviso do Pix (app de teste: em memória). Padrão: Postgres + provedores do ambiente.
+  paymentWebhooks: PaymentWebhooksPluginDependencies = {},
+  // F3-E6: Pix Automático dos contratos (app de teste: em memória, sem PSP). Padrão: Postgres + PAYMENT_PIX_PROVIDER + conexão pix_bcb da empresa.
+  paymentsMandates: PaymentsMandatesPluginDependencies = {},
+  // F3-E8: pagamento em lote com alçada (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres + PAYMENT_BATCH_PROVIDER + conexão parceiro_asaas da empresa.
+  paymentsBatches: PaymentsBatchesPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -414,11 +432,27 @@ export async function buildApp(
   await registerFinanceCashFlowRoutes(app, financeCashFlow);
   // F3-B7: DRE por competência e por caixa (lê só o razão) e modelos do DRE gerencial.
   await registerFinanceDreRoutes(app, financeDre);
+  // F3-B8: lançamentos recorrentes (despesa e receita fixa); quem lança os títulos é a rotina `recorrencias` do worker.
+  await registerFinanceRecurrencesRoutes(app, financeRecurrences);
+  // F3-D4: conciliação automática (regra "conciliar_automatico") nas linhas novas do extrato e do Open Finance,
+  // na MESMA transação da importação; ator sistema:conciliacao. App de teste (repositório em memória) fica sem o gancho.
+  const reconciliationRequest = { id: 'sistema:conciliacao', ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const reconciliationAudit: FinanceLedgerAuditWriter<DatabaseTransaction> = async (event, tx, actor) => {
+    const sink = auditSinkOf(app);
+    if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+    await recordAuditMaybeInForeignTransaction(sink, reconciliationRequest, { ...event, actorKind: 'system', actorId: actor.actorId }, tx);
+  };
+  const reconciliationHooks = reconciliationStatementHooks(new ReconciliationService(postgresReconciliationDeps({
+    database: app.database,
+    ledger: new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: reconciliationAudit })),
+    audit: reconciliationAudit,
+  }))) as Pick<BankingStatementsPluginDependencies, 'onNewTransactions'>;
   // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
-  await registerBankingStatementsRoutes(app, bankingStatements);
+  await registerBankingStatementsRoutes(app, bankingStatements.repository || bankingStatements.onNewTransactions ? bankingStatements : { ...reconciliationHooks, ...bankingStatements });
   // F3-D3: conexões de Open Finance (consentimento, contas ligadas, sincronização) e aviso do provedor.
-  await registerBankingConnectionsRoutes(app, bankingConnections);
-  await registerOpenFinanceWebhookRoutes(app, bankingConnections);
+  const connectionsWithHook = bankingConnections.statementsRepository || bankingConnections.onNewTransactions ? bankingConnections : { ...reconciliationHooks, ...bankingConnections };
+  await registerBankingConnectionsRoutes(app, connectionsWithHook);
+  await registerOpenFinanceWebhookRoutes(app, connectionsWithHook);
   // F3-F1: cartão de saúde das integrações (usa app.integrationConnections, registrado antes).
   // F3-D3: o cartão "Bancos conectados" lê a situação das conexões da empresa.
   // F3-E1: as conexões cifradas de cobrança (pix_bcb, parceiro_asaas, stripe_connect) alimentam as entradas de saúde.
@@ -436,8 +470,20 @@ export async function buildApp(
   // F3-E1: cobranças e página pública (usa app.access, app.auditTrail, app.config e app.integrationConnections).
   await registerPaymentsChargesRoutes(app, paymentsCharges);
   await registerPublicChargesRoutes(app, paymentsCharges);
+  // F3-E6: Pix Automático do contrato (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerPaymentsMandatesRoutes(app, paymentsMandates);
+  // F3-E5: webhooks de pagamento (corpo bruto, sem sessão), pagamentos sem título e o aviso do Pix.
+  // Os eventos `mandate.*` vão ao serviço do Pix Automático (E6) e os de execução de pagamento ao do lote (E8):
+  // as duas portas devolvem a MESMA instância usada pelas rotas (uma por app).
+  await registerPaymentWebhookRoutes(app, {
+    mandates: pixMandateEventsFor(app, paymentsMandates),
+    executions: paymentBatchesServiceFor(app, paymentsBatches),
+    ...paymentWebhooks,
+  });
   // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
   await registerFinanceTitlesRoutes(app, financeTitles);
+  // F3-E8: pagamento em lote com alçada (usa app.access, app.auditTrail, app.config, app.integrationConnections e app.database).
+  await registerPaymentsBatchesRoutes(app, paymentsBatches);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

@@ -1,6 +1,7 @@
-import { cellText, defineSource, originCode, plain } from './source.js';
+import { cellText, defineSource, dropAuxiliary, originCode, plain } from './source.js';
 
-import type { ImportSourceDefinition, SourceLayout, SourceRow } from './source.js';
+import type { RowError } from '../import.types.js';
+import type { ImportSourceDefinition, SourceLayout, SourceRow, SourceTransformResult } from './source.js';
 
 /**
  * F2-E2: Bling — planilha de contatos (clientes, fornecedores, transportadoras) e de produtos, a
@@ -70,6 +71,75 @@ const PRODUCTS: SourceLayout = {
     'Itens p/ caixa', 'Clonar dados do pai'],
 };
 
+/**
+ * F3-C7: planilha modelo "modelo-contas-receber-pagar" (Todas as configurações > Importações de Dados >
+ * Importar Contas a Receber/Pagar). Fonte (ajuda pública, consultada em 03/12/2026):
+ * https://ajuda.bling.com.br/hc/pt-br/articles/4410469923095. Citados no texto: "ID" (em branco),
+ * "Cliente", "Data de Emissão", "Data de Vencimento" (obrigatória), "Data de Liquidação", "Valor do
+ * Documento" (obrigatório), "Valor Pago" (o que já foi pago; metade paga = só o recebido), "Situação"
+ * (aberto, pago, parcial, devolvido ou cancelada), "Nº Documento", "Nº no Banco", "Categoria",
+ * "Histórico", "Portador" (a conta de destino do valor), "Vencimento Original", "Forma de pagamento",
+ * "Competência" e "CNPJ" (desempata clientes com o mesmo nome). Receber e pagar vão em planilhas
+ * separadas; a ajuda só cita a coluna "Cliente" (contas a receber): a coluna "Fornecedor" das contas a
+ * pagar NÃO foi conferida no arquivo modelo (não baixado) — "Cliente" vira a receber e "Fornecedor" a
+ * pagar; sem nenhuma das duas, a pessoa escolhe a direção no mapeamento. Linha devolvida ou cancelada
+ * não entra (erro na Situação). O "Histórico" vira a descrição; sem ele, "Documento nº".
+ */
+const FINANCE_TITLES: SourceLayout = {
+  fields: {
+    party: ['Cliente', 'Fornecedor'],
+    partyDocument: ['CNPJ', 'CNPJ/CPF', 'CPF/CNPJ'],
+    issueDate: ['Data de Emissão'],
+    dueDate: ['Data de Vencimento'],
+    paidOn: ['Data de Liquidação'],
+    amount: ['Valor do Documento'],
+    paidAmount: ['Valor Pago'],
+    status: ['Situação'],
+    documentNumber: ['Nº Documento', 'Número do documento'],
+    category: ['Categoria'],
+    description: ['Histórico'],
+    account: ['Portador'],
+    paymentMethod: ['Forma de pagamento'],
+    competence: ['Competência'],
+  },
+  ignored: ['ID', 'Nº no Banco', 'Vencimento Original'],
+  signature: ['Valor do Documento', 'Data de Liquidação', 'Nº no Banco', 'Vencimento Original', 'Portador'],
+  auxiliary: [
+    { field: 'partyDocument', label: 'CNPJ da pessoa (Bling)' },
+    { field: 'issueDate', label: 'Data de emissão (Bling)' },
+    { field: 'status', label: 'Situação (Bling)' },
+  ],
+};
+
+function transformFinanceTitle(input: SourceRow): SourceTransformResult {
+  const row: SourceRow = { ...input };
+  const errors: RowError[] = [];
+  // Direção pela coluna da pessoa: "Cliente" = a receber, "Fornecedor" = a pagar.
+  if (cellText(row, 'direction') === undefined && row.party !== undefined) {
+    const header = plain(row.party.column);
+    if (header === 'cliente') row.direction = { value: 'Receber', column: row.party.column };
+    else if (header === 'fornecedor') row.direction = { value: 'Pagar', column: row.party.column };
+  }
+  const status = cellText(row, 'status');
+  if (status !== undefined) {
+    const value = plain(status);
+    if (value === 'cancelada' || value === 'cancelado' || value === 'devolvido' || value === 'devolvida') {
+      errors.push({ column: row.status!.column, field: 'status', message: `conta ${value} no Bling não é importada. Tire a linha da planilha.` });
+    } else if ((value === 'pago' || value === 'parcial') && cellText(row, 'paidOn') === undefined) {
+      errors.push({ column: row.status!.column, field: 'paidOn', message: `conta ${value} sem Data de Liquidação: informe a data do pagamento.` });
+    } else if (value === 'aberto') {
+      delete row.paidOn;
+      delete row.paidAmount;
+    }
+  }
+  if (cellText(row, 'competence') === undefined && row.issueDate !== undefined) row.competence = { ...row.issueDate };
+  if (cellText(row, 'description') === undefined && cellText(row, 'documentNumber') === undefined && row.party !== undefined) {
+    row.description = { value: `Conta de ${row.party.value.trim()}`, column: row.party.column };
+  }
+  dropAuxiliary(row, ['status', 'issueDate']);
+  return { row, errors };
+}
+
 /** Pessoa física pelo tipo ("F", "Física", "Pessoa Física") ou, sem tipo, pelo documento de 11 dígitos. */
 function isPerson(row: SourceRow): boolean {
   const kind = cellText(row, 'kind');
@@ -85,9 +155,11 @@ export const blingSource: ImportSourceDefinition = defineSource({
     'https://ajuda.bling.com.br/hc/pt-br/articles/12102632812183',
     'https://ajuda.bling.com.br/hc/pt-br/articles/360062630653',
     'https://ajuda.bling.com.br/hc/pt-br/articles/10807860569495',
+    'https://ajuda.bling.com.br/hc/pt-br/articles/4410469923095',
   ],
-  layouts: { clientes: CONTACTS, fornecedores: CONTACTS, produtos: PRODUCTS },
+  layouts: { clientes: CONTACTS, fornecedores: CONTACTS, produtos: PRODUCTS, 'finance-titles': FINANCE_TITLES },
   transform(input, target) {
+    if (target === 'finance-titles') return transformFinanceTitle(input);
     const row: SourceRow = { ...input };
     if (target === 'produtos') {
       originCode(row);

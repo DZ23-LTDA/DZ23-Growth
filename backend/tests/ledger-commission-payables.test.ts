@@ -16,8 +16,9 @@ import type { FinanceScope } from '../api/src/finance/setup/index.js';
 /*
  * F3-C2: o título a pagar do pagamento de comissão nasce no razão (LedgerCommissionPayables), com o
  * MESMO contrato da porta da F2 (CommissionPayablesPort): createForPayout → id da parcela; statusOf lê
- * a parcela travada; cancel só sem baixa (com baixa → 409 INSTALLMENT_HAS_SETTLEMENTS). Até a C3 copiar
- * os títulos antigos, um id que não é parcela cai no adaptador antigo (workspace_records).
+ * a parcela travada; cancel só sem baixa (com baixa → 409 INSTALLMENT_HAS_SETTLEMENTS). F3-C3: os títulos
+ * antigos foram copiados para o razão com o MESMO id, então o adaptador antigo (workspace_records) saiu:
+ * id que não é parcela → null (o serviço recusa com COMMISSION_PAYOUT_PAYABLE_MISSING).
  */
 describe('F3-C2: LedgerCommissionPayables (razão em memória)', () => {
   const now = () => new Date('2027-03-12T15:00:00Z');
@@ -58,7 +59,7 @@ describe('F3-C2: LedgerCommissionPayables (razão em memória)', () => {
       },
     }));
     legacy = new InMemoryCommissionPayables();
-    payables = new LedgerCommissionPayables({ ledger: service, repository: ledger, setup, provision: (_tx, target) => setup.provisionDefaults(target), legacy });
+    payables = new LedgerCommissionPayables({ ledger: service, repository: ledger, setup, provision: (_tx, target) => setup.provisionDefaults(target) });
     scope = { tenantId: randomUUID(), companyId: randomUUID() };
   });
 
@@ -150,15 +151,16 @@ describe('F3-C2: LedgerCommissionPayables (razão em memória)', () => {
     expect((await setup.categoryBySystemKey(tx, fresh, 'comissoes')).systemKey).toBe('comissoes');
   });
 
-  it('id que não é parcela (título antigo em workspace_records): lê e cancela pelo adaptador antigo até a migração', async () => {
+  it('F3-C3: o adaptador antigo não é mais consultado (legado migrado com o mesmo id): id que não é parcela → null e cancelar não mexe nele', async () => {
     const old = await legacy.createForPayout(tx, scope, payout());
-    expect(await payables.statusOf(tx, scope, old.recordId)).toBe('aberta');
-    await payables.cancel(tx, scope, old.recordId, { reason: 'antigo', actorId: 'gerente-1' });
-    expect(await payables.statusOf(tx, scope, old.recordId)).toBe('cancelada');
-    // Sem adaptador antigo: título ausente → null (o serviço recusa com COMMISSION_PAYOUT_PAYABLE_MISSING).
-    const strict = new LedgerCommissionPayables({ ledger: service, repository: ledger, setup, provision: (_tx, target) => setup.provisionDefaults(target) });
-    expect(await strict.statusOf(tx, scope, randomUUID())).toBeNull();
-    expect(await strict.statusOf(tx, scope, 'nao-e-uuid')).toBeNull();
+    // Mesmo que alguém ainda passe um adaptador antigo nas dependências, ele é ignorado.
+    const deps = { ledger: service, repository: ledger, setup, provision: (_tx: unknown, target: FinanceScope) => setup.provisionDefaults(target), legacy };
+    const withOld = new LedgerCommissionPayables<unknown>(deps);
+    expect(await withOld.statusOf(tx, scope, old.recordId)).toBeNull();
+    await withOld.cancel(tx, scope, old.recordId, { reason: 'antigo', actorId: 'gerente-1' });
+    expect(legacy.records()).toEqual([expect.objectContaining({ id: old.recordId, status: 'aberta' })]);
+    expect(await payables.statusOf(tx, scope, randomUUID())).toBeNull();
+    expect(await payables.statusOf(tx, scope, 'nao-e-uuid')).toBeNull();
   });
 
   it('parcela de outra empresa não é vista (escopo do razão)', async () => {

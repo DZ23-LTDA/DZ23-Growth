@@ -25,8 +25,8 @@ import type { NewBankTransaction, StatementBankAccount, StatementScope, Statemen
  *    simultâneas do mesmo arquivo → uma cria, a outra é reaproveitada.
  * 4. Conta do arquivo diferente da escolhida é AVISO (`accountMismatch`), não erro.
  * 5. Auditoria `bank.statement_imported` na MESMA transação (sem descrição dos lançamentos); se
- *    falhar, nada fica. Depois, o gancho `onNewTransactions(tx, scope, ids)` com os ids novos (vazio
- *    aqui; a D4 liga a conciliação automática).
+ *    falhar, nada fica. Depois, o gancho `onNewTransactions(tx, scope, ids)` com os ids novos (a D4
+ *    liga a conciliação automática: `reconciliationStatementHooks`, banking/reconciliation).
  * 6. Lançamento de valor zero (informativo) é pulado e contado em `skippedZeroLines`.
  * 7. Extrato em PDF fica para a F7 (leitura de documentos): 415 com a próxima ação.
  * 8. F3-D3 (achado Codex da onda 2): a mesma transação pode vir do arquivo E do Open Finance. Na mesma
@@ -121,7 +121,11 @@ export interface StatementImportResult {
 export type ProviderStatementLine = ParsedStatementLine & { providerTxId: string };
 
 export interface StatementHooks<Tx = unknown> {
-  /** Depois de inserir (na mesma transação), com os ids NOVOS. A D4 liga a conciliação automática. */
+  /**
+   * Depois de inserir (na mesma transação), com os ids NOVOS. F3-D4: a conciliação automática entra por
+   * `reconciliationStatementHooks(service)` (banking/reconciliation) — cada linha num ponto de salvamento,
+   * então uma linha que não concilia não desfaz a importação.
+   */
   onNewTransactions?: (tx: Tx, scope: StatementScope, ids: readonly string[]) => Promise<void>;
 }
 

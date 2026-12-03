@@ -3,12 +3,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { formatFiscalCode } from '../../../shared/src/fiscal-codes.js';
 import { IMPORT_LIMITS, IMPORT_SOURCES, ImportError, isFormulaLike } from './import.types.js';
 import { parseSpreadsheet } from './parsers/index.js';
+import { bankOpeningBalancesTarget } from './targets/bank-opening-balances.target.js';
 import { catalogTarget } from './targets/catalog.target.js';
+import { financeTitlesTarget } from './targets/finance-titles.target.js';
 import { partiesTarget } from './targets/parties.target.js';
 import { rowErrorMessage } from './targets/target.js';
 import { detectSource, getSourceDefinition, locateHeader, sourceAuxiliaryFields, sourceColumnMap } from './sources/index.js';
 import { UTF8_BOM, fieldLabel, templateColumns } from './templates.js';
 
+import type { EffectiveAccess } from '../../../shared/src/access-control.js';
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { ImportBackend } from './import.backend.js';
@@ -28,7 +31,7 @@ import type {
   ImportUndoResult,
   RowError,
 } from './import.types.js';
-import type { CellValue, ExistingRecord, ImportTargetDefinition, ImportTargetWriter } from './targets/target.js';
+import type { CellValue, ExistingRecord, ImportContextRequest, ImportTargetDefinition, ImportTargetWriter, ImportWriteOptions } from './targets/target.js';
 
 /**
  * F2-E1: motor da importação.
@@ -55,6 +58,12 @@ export interface ImportContext<Tx = unknown> {
   scope: ImportScope;
   actorId: string;
   audit: ImportAuditWriter<Tx>;
+  /**
+   * F3-C7: perfil de quem importa. Os destinos do financeiro conferem por linha o direito na direção do
+   * título e o escopo de conta e centro de custo (A1) e passam o perfil ao serviço do razão (falha fechada:
+   * sem ele, o financeiro não grava).
+   */
+  access?: EffectiveAccess;
 }
 
 export interface ImportPreviewInput {
@@ -90,6 +99,8 @@ const TARGETS: Readonly<Record<ImportTarget, ImportTargetDefinition>> = {
   fornecedores: partiesTarget('fornecedores'),
   produtos: catalogTarget('produtos'),
   servicos: catalogTarget('servicos'),
+  'finance-titles': financeTitlesTarget,
+  'bank-opening-balances': bankOpeningBalancesTarget,
 };
 
 const FORMULA_MESSAGE = 'fórmula não é aceita. Digite o valor no lugar da fórmula e envie de novo.';
@@ -134,7 +145,19 @@ export class ImportService<Tx = unknown> {
   }
 
   private writer(target: ImportTarget): ImportTargetWriter<Tx> {
-    return this.backend.writers[TARGETS[target].writer];
+    const writer = this.backend.writers[TARGETS[target].writer];
+    // F3-C7: ambiente sem o financeiro (app de teste antigo) não oferece os destinos novos.
+    if (!writer) throw new ImportError('IMPORT_TARGET_UNAVAILABLE');
+    return writer;
+  }
+
+  /** F3-C7: trilha e perfil que a gravação passa ao gravador (evento na MESMA transação do bloco). */
+  private writeOptions(ctx: ImportContext<Tx>, tx: Tx, record?: Record<string, unknown>): ImportWriteOptions {
+    return {
+      ...(ctx.access ? { access: ctx.access } : {}),
+      audit: (event) => ctx.audit(event, this.backend.auditTransaction(tx), tx),
+      ...(record ? { record } : {}),
+    };
   }
 
   /* ---------------------------------------------------------------------------------------------- */
@@ -155,7 +178,7 @@ export class ImportService<Tx = unknown> {
       // Célula além do cabeçalho: guardada também (sai no CSV de erros), sem campo.
       if (row.extra.cells.length > header.length) row.raw = [...row.extra.cells];
     }
-    const evaluated = await this.evaluate(ctx.scope, input.target, detectedSource, columnMap, rows);
+    const evaluated = await this.evaluate(ctx.scope, input.target, detectedSource, columnMap, rows, contextRequest(ctx));
     const fileSha256 = createHash('sha256').update(input.content).digest('hex');
     const fileName = safeFileName(input.fileName);
     const batchId = randomUUID();
@@ -207,7 +230,7 @@ export class ImportService<Tx = unknown> {
     const columnMap = this.mergeMapping(batch, entries);
     const rows: Array<{ rowNumber: number; raw: string[]; formulaColumns: number[] }> = [];
     for await (const row of this.allRows(ctx.scope, id)) rows.push({ rowNumber: row.rowNumber, raw: row.raw, formulaColumns: row.formulaColumns });
-    const evaluated = await this.evaluate(ctx.scope, batch.target, batch.source, columnMap, rows);
+    const evaluated = await this.evaluate(ctx.scope, batch.target, batch.source, columnMap, rows, contextRequest(ctx));
 
     await this.backend.transaction(ctx.scope, async (tx) => {
       const locked = await this.backend.repository.lockBatch(tx, ctx.scope, id);
@@ -277,14 +300,14 @@ export class ImportService<Tx = unknown> {
       if (created.items.length === 0) break;
       const ids = created.items.map((row) => row.recordId).filter((value): value is string => value !== null);
       const alive = await writer.getMany(ctx.scope, ids);
-      const candidates: Array<{ rowNumber: number; recordId: string }> = [];
+      const candidates: Array<{ rowNumber: number; recordId: string; record: Record<string, unknown> }> = [];
       for (const row of created.items) {
         const existing = row.recordId ? alive.get(row.recordId) : undefined;
         if (!existing) continue;
         if (!options.canRemove(existing)) {
           keptReasons.push({ rowNumber: row.rowNumber, recordId: existing.id, reason: 'SEM_PERMISSAO', message: 'Você não pode excluir este cadastro: ficou como está. Peça a quem pode excluir.' });
         } else {
-          candidates.push({ rowNumber: row.rowNumber, recordId: existing.id });
+          candidates.push({ rowNumber: row.rowNumber, recordId: existing.id, record: recordOf(row) });
         }
       }
       if (candidates.length > 0) {
@@ -295,11 +318,12 @@ export class ImportService<Tx = unknown> {
           const inUse: Array<{ rowNumber: number; recordId: string }> = [];
           let count = 0;
           for (const candidate of candidates) {
-            if (await writer.isReferenced(ctx.scope, candidate.recordId, tx)) {
-              inUse.push(candidate);
+            if (await writer.isReferenced(ctx.scope, candidate.recordId, tx, candidate.record)) {
+              inUse.push({ rowNumber: candidate.rowNumber, recordId: candidate.recordId });
               continue;
             }
-            await writer.remove(tx, ctx.scope, candidate.recordId, ctx.actorId);
+            // F3-C7: o financeiro estorna/cancela pelo serviço do razão, com perfil e trilha na mesma transação.
+            await writer.remove(tx, ctx.scope, candidate.recordId, ctx.actorId, this.writeOptions(ctx, tx, candidate.record));
             count += 1;
           }
           if (count > 0) await this.backend.repository.updateBatch(tx, ctx.scope, id, {}, ctx.actorId);
@@ -371,6 +395,9 @@ export class ImportService<Tx = unknown> {
           const duplicate: RowError = { column: duplicateColumn(row), field: null, code: 'duplicate_database', message: 'Já existe na empresa com a mesma chave.' };
           if (options.duplicateMode === 'pular') {
             updates.push({ ...rowUpdate(row), status: 'pulada', errors: [...errors, duplicate] });
+          } else if (match.immutable) {
+            // F3-C7: título do financeiro não se atualiza por planilha.
+            updates.push({ ...rowUpdate(row), status: 'pulada', errors: [...errors, { ...duplicate, message: match.immutable.message }] });
           } else if (match.variant) {
             updates.push({ ...rowUpdate(row), status: 'pulada', errors: [...errors, { ...duplicate, message: 'O código é de uma variação: atualize pela tela do item.' }] });
           } else if (!options.canUpdate(match)) {
@@ -384,7 +411,7 @@ export class ImportService<Tx = unknown> {
         }
       }
       if (toCreate.length > 0) {
-        const ids = await writer.createMany(tx, ctx.scope, toCreate.map(recordOf), ctx.actorId, batch.id);
+        const ids = await writer.createMany(tx, ctx.scope, toCreate.map(recordOf), ctx.actorId, batch.id, this.writeOptions(ctx, tx));
         toCreate.forEach((row, index) => updates.push({ ...rowUpdate(row), status: 'criada', errors: [], recordId: ids[index]! }));
       }
       await this.backend.repository.updateRows(tx, ctx.scope, batch.id, updates, ctx.actorId);
@@ -453,16 +480,19 @@ export class ImportService<Tx = unknown> {
     source: ImportSource,
     columnMap: readonly ColumnMapEntry[],
     rows: ReadonlyArray<{ rowNumber: number; raw: string[]; formulaColumns: number[] }>,
+    request: ImportContextRequest,
   ): Promise<Evaluated> {
     const definition = TARGETS[target];
+    const writer = this.writer(target);
     const transform = getSourceDefinition(source)?.transform;
     const mapped = columnMap.filter((entry) => entry.field !== null);
     const missing = templateColumns(target).filter((column) => column.required && !mapped.some((entry) => entry.field === column.field));
     const seen = new Map<string, number>();
     const evaluated: Array<ImportRow & { key: string | null; keyLabel: string; keyColumn: string | null }> = [];
 
-    // 1ª passada: normaliza (puro); 2ª: confere os códigos fiscais de uma vez; 3ª: estado e duplicados.
-    const prepared: Array<{ row: (typeof rows)[number]; errors: RowError[]; values: ReadonlyMap<string, CellValue>; outcome: ReturnType<ImportTargetDefinition['normalize']> }> = [];
+    // 1ª passada: mapeia e traduz; (F3-C7) o gravador lê a empresa uma vez com as linhas mapeadas; 2ª:
+    // normaliza (puro, com o que foi lido); 3ª: confere os códigos fiscais de uma vez; 4ª: estado e duplicados.
+    const mappedRows: Array<{ row: (typeof rows)[number]; errors: RowError[]; values: ReadonlyMap<string, CellValue> }> = [];
     for (const row of rows) {
       const values = new Map<string, CellValue>();
       const errors: RowError[] = missing.map((column) => ({
@@ -483,7 +513,12 @@ export class ImportService<Tx = unknown> {
         errors.push(...translated.errors);
         rowValues = new Map(Object.entries(translated.row));
       }
-      const outcome = definition.normalize(rowValues);
+      mappedRows.push({ row, errors, values: rowValues });
+    }
+    const context = writer.context ? await writer.context(scope, mappedRows.map((entry) => entry.values), request) : undefined;
+    const prepared: Array<{ row: (typeof rows)[number]; errors: RowError[]; values: ReadonlyMap<string, CellValue>; outcome: ReturnType<ImportTargetDefinition['normalize']> }> = [];
+    for (const { row, errors, values: rowValues } of mappedRows) {
+      const outcome = definition.normalize(rowValues, context);
       errors.push(...outcome.errors);
       prepared.push({ row, errors, values: rowValues, outcome });
     }
@@ -512,7 +547,7 @@ export class ImportService<Tx = unknown> {
 
     const candidates = evaluated.filter((row) => row.status === 'valida' && row.key !== null);
     if (candidates.length > 0) {
-      const existing = await this.writer(target).findExisting(scope, [...new Set(candidates.map((row) => row.key!))]);
+      const existing = await writer.findExisting(scope, [...new Set(candidates.map((row) => row.key!))]);
       for (const row of candidates) {
         if (!existing.has(row.key!)) continue;
         row.status = 'duplicada';
@@ -576,6 +611,10 @@ export class ImportService<Tx = unknown> {
       if (result.items.length < IMPORT_LIMITS.blockSize) return;
     }
   }
+}
+
+function contextRequest<Tx>(ctx: ImportContext<Tx>): ImportContextRequest {
+  return { actorId: ctx.actorId, ...(ctx.access ? { access: ctx.access } : {}) };
 }
 
 function rowKey(row: ImportRow): string | null {

@@ -38,6 +38,7 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   transferencia: "Transferência",
   a_combinar: "A combinar",
   outro: "Outro",
+  pix_automatico: "Pix Automático",
 };
 
 export const FREQUENCY_LABELS: Record<BillingFrequency, string> = {

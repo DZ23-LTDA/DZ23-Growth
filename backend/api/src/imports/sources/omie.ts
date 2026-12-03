@@ -59,15 +59,67 @@ const PRODUCTS: SourceLayout = {
   signature: ['Código do Produto', 'Descrição do Produto', 'Código NCM', 'Local de Estoque', 'Tipo do Produto (Bloco K)', 'Código de Integração'],
 };
 
+/**
+ * F3-C7: planilha padrão de contas a pagar (Finanças > Contas a Pagar > Importar várias Contas a Pagar
+ * (Planilha)). Fonte (ajuda pública, consultada em 03/12/2026):
+ * https://ajuda.omie.com.br/pt-BR/articles/6589889. Citados no texto: obrigatórios "Fornecedor" (razão
+ * social, nome fantasia, CNPJ ou CPF de quem já está cadastrado), "Categoria" (descrição exata), "Conta
+ * Corrente" (nome exato), "Valor da Conta" (valor bruto), "Data de Registro" e "Data de Vencimento";
+ * validadores de unicidade: Categoria, "Nota Fiscal", Cliente/Fornecedor, Valor, "Parcela" e Vencimento.
+ * A planilha é protegida (não aceita mover nem incluir colunas). A planilha de contas a RECEBER não tem
+ * página pública com as colunas: supõe-se o mesmo formato com "Cliente" no lugar de "Fornecedor" (NÃO
+ * conferido). Data de pagamento não é citada: o título entra em aberto (a baixa é dada no DZ23). A
+ * "Data de Registro" vira a competência; a "Parcela" entra na observação (distingue as parcelas, como no
+ * Omie).
+ */
+const FINANCE_TITLES: SourceLayout = {
+  fields: {
+    party: ['Fornecedor', 'Cliente', 'Cliente/Fornecedor'],
+    category: ['Categoria'],
+    account: ['Conta Corrente'],
+    amount: ['Valor da Conta'],
+    competence: ['Data de Registro'],
+    dueDate: ['Data de Vencimento'],
+    documentNumber: ['Nota Fiscal', 'Número da Nota Fiscal'],
+    installmentLabel: ['Parcela'],
+    notes: ['Observação', 'Observações'],
+    description: ['Descrição'],
+  },
+  ignored: ['Código de Integração', 'Departamento', 'Projeto'],
+  signature: ['Valor da Conta', 'Conta Corrente', 'Data de Registro'],
+  auxiliary: [
+    { field: 'installmentLabel', label: 'Parcela (Omie)' },
+    { field: 'notes', label: 'Observação (Omie)' },
+  ],
+};
+
+function transformFinanceTitle(input: SourceRow): { row: SourceRow; errors: RowError[] } {
+  const row: SourceRow = { ...input };
+  if (cellText(row, 'direction') === undefined && row.party !== undefined) {
+    const header = plain(row.party.column);
+    if (header === 'fornecedor') row.direction = { value: 'Pagar', column: row.party.column };
+    else if (header === 'cliente') row.direction = { value: 'Receber', column: row.party.column };
+  }
+  const installment = cellText(row, 'installmentLabel');
+  if (installment !== undefined) {
+    const notes = cellText(row, 'notes');
+    row.notes = { value: [notes, `Parcela ${installment}`].filter(Boolean).join(' — '), column: row.notes?.column ?? row.installmentLabel!.column };
+  }
+  dropAuxiliary(row, ['installmentLabel']);
+  return { row, errors: [] };
+}
+
 export const omieSource: ImportSourceDefinition = defineSource({
   id: 'omie',
   label: 'Omie',
   documentation: [
     'https://ajuda.omie.com.br/pt-BR/articles/6864272',
     'https://ajuda.omie.com.br/pt-BR/articles/6590176',
+    'https://ajuda.omie.com.br/pt-BR/articles/6589889',
   ],
-  layouts: { clientes: PARTIES, fornecedores: PARTIES, produtos: PRODUCTS },
+  layouts: { clientes: PARTIES, fornecedores: PARTIES, produtos: PRODUCTS, 'finance-titles': FINANCE_TITLES },
   transform(input, target) {
+    if (target === 'finance-titles') return transformFinanceTitle(input);
     const row: SourceRow = { ...input };
     const errors: RowError[] = [];
     if (target === 'produtos') {

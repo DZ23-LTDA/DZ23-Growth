@@ -139,7 +139,8 @@ describe(`migração ${name}`, () => {
     expect(listIn(documents, 'sales_documents_kind_check', 'kind')).toEqual([...SALES_DOCUMENT_KINDS]);
     expect(listIn(documents, 'sales_documents_origin_check', 'origin')).toEqual([...SALES_ORIGINS]);
     expect(listIn(documents, 'sales_documents_discount_type_check', 'discount_type')).toEqual([...SALES_DISCOUNT_TYPES]);
-    expect(listIn(table('sales_document_installments'), 'sales_document_installments_method_check', 'method')).toEqual([...PAYMENT_METHODS]);
+    // F3-E6: 'pix_automatico' entrou depois, pela migração 20261203001300 (conferida em f3-pix-automatico-migration.test.ts).
+    expect(listIn(table('sales_document_installments'), 'sales_document_installments_method_check', 'method')).toEqual(PAYMENT_METHODS.filter((method) => method !== 'pix_automatico'));
     const status = documents.match(/CONSTRAINT sales_documents_status_check CHECK \((.*)\),\n/u)![1]!;
     const perKind = Object.fromEntries([...status.matchAll(/\(kind = '(\w+)'::text\) AND \(status IN \(([^)]*)\)\)/gu)]
       .map((match) => [match[1], match[2]!.split(',').map((value) => value.trim().replace(/'/gu, ''))]));

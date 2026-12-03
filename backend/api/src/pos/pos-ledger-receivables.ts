@@ -2,7 +2,6 @@ import { sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
-import { receivableStatusOf } from '../finance/sales-receivables.adapter.js';
 import { todayInBrazil } from '../sales/sales.service.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -22,8 +21,11 @@ import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } f
  * (C4) continuam com o adaptador da C5 sem embrulho.
  *
  * F3-C2: a venda do PDV feita depois da C2 lança no razão (`pos_finance_ledger_entries.fin_installment_id`
- * → `fin_installments`); a situação e o pago vêm da parcela (pago em parte conta o que entrou). Linhas da
- * F2 sem parcela continuam lidas do título antigo em workspace_records até a C3 migrar o legado.
+ * → `fin_installments`); a situação e o pago vêm da parcela (pago em parte conta o que entrou).
+ *
+ * F3-C3: as linhas da F2 ganharam a parcela migrada (mesmo id do título antigo); a leitura não junta mais
+ * workspace_records. Linha que não migrou (sem parcela) conta como cancelada — não libera comissão; o
+ * título antigo está no relatório do que não migrou.
  */
 export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransaction>, database: DatabaseService): ReceivablesPort<DatabaseTransaction> {
   return {
@@ -52,12 +54,10 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
   const posSaleId = readPosMirrorMarker(docs.rows[0]?.internal_notes as string | null | undefined);
   if (!posSaleId || !UUID_PATTERN.test(posSaleId)) return [];
   const entries = await db.execute(sql`
-    SELECT e.payment_index, e.workspace_record_id::text AS record_id, e.amount::text AS amount, r.data, r.deleted_at,
+    SELECT e.payment_index, e.workspace_record_id::text AS record_id, e.amount::text AS amount,
            e.fin_installment_id::text AS installment_id, i.status AS installment_status, i.amount_cents::text AS installment_amount_cents,
            i.paid_cents::text AS installment_paid_cents, i.due_date::text AS installment_due_date
     FROM public.pos_finance_ledger_entries e
-    LEFT JOIN public.workspace_records r
-      ON r.id = e.workspace_record_id AND r.tenant_id = e.tenant_id AND r.company_id = e.company_id AND r.resource = 'finance'
     LEFT JOIN public.fin_installments i
       ON i.id = e.fin_installment_id AND i.tenant_id = e.tenant_id AND i.company_id = e.company_id
     WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}
@@ -67,17 +67,14 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
   const today = todayInBrazil();
   return entries.rows.map((row, index) => {
     if (typeof row.installment_id === 'string') return ledgerStatus(row, index, today);
-    const data = (row.data ?? null) as Record<string, unknown> | null;
-    const gone = !data || row.deleted_at !== null;
-    const status: ReceivableStatus = gone ? 'cancelada' : receivableStatusOf(data, today);
-    const amountCents = toCents(String(row.amount));
+    // Linha da F2 que não migrou: sem título no razão, não libera comissão.
     return {
       installment: index + 1,
       receivableId: String(row.record_id),
-      status,
-      amountCents,
-      paidCents: status === 'paga' ? amountCents : 0,
-      dueDate: dueDateOf(data) ?? today,
+      status: 'cancelada' as ReceivableStatus,
+      amountCents: toCents(String(row.amount)),
+      paidCents: 0,
+      dueDate: today,
     };
   });
 }
@@ -94,11 +91,4 @@ function ledgerStatus(row: Record<string, unknown>, index: number, today: string
       : 'cancelada';
   const paidCents = status === 'cancelada' ? 0 : Number(row.installment_paid_cents ?? 0);
   return { installment: index + 1, receivableId: String(row.installment_id), status, amountCents, paidCents, dueDate };
-}
-
-function dueDateOf(data: Record<string, unknown> | null): string | null {
-  const raw = typeof data?.dueAt === 'string' ? data.dueAt : null;
-  if (!raw) return null;
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? null : todayInBrazil(parsed);
 }

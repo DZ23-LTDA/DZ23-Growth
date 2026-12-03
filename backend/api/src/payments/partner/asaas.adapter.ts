@@ -35,8 +35,9 @@
  *     PAYMENT_PROVIDER_NOT_CONFIGURED; a fonte real prevista é o Super DDA do Polp (K1, F34).
  *   - Chave de idempotência na API: não há; a idempotência é `externalReference` = id do DZ23 +
  *     consulta antes de criar (cobrança: filtro documentado `externalReference`; pague contas e
- *     transferências: sem filtro, varredura limitada a 5 páginas de 100). A garantia durável é do
- *     chamador (E1/E8 gravam o id do parceiro antes de qualquer nova tentativa).
+ *     transferências: sem filtro, varredura limitada a 5 páginas de 100; lista maior que isso →
+ *     PAYMENT_CANCEL_UNCONFIRMED, nunca "não existe"). A garantia durável é do chamador (E1/E8 travam
+ *     a tentativa no banco e gravam o id do parceiro antes de qualquer nova tentativa).
  *   - Formato da chave Pix de telefone em `pixAddressKey`: enviada como `+55DDNNNNNNNNN` (padrão DICT).
  *   - Fuso de `dateCreated` do webhook e de `paymentDate`: repassados como vêm (só aviso; a verdade é a
  *     reconsulta).
@@ -556,7 +557,12 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     return isRecord(match) ? match : null;
   }
 
-  /** Pague contas e transferências não filtram por externalReference: varredura limitada. */
+  /**
+   * Pague contas e transferências não filtram por externalReference: varredura limitada a 5 páginas.
+   * F3-E8 (obrigação do ledger): `null` só quando a lista ACABOU sem achar (pode criar). Se a 5ª página
+   * ainda tem mais (`hasMore`), a busca é INCONCLUSIVA — nunca `null`, que levaria a um POST e a um possível
+   * pagamento em dobro: recusa com PAYMENT_CANCEL_UNCONFIRMED ("precisa de humano"; a E8 para o lote).
+   */
   private async findByReference(path: '/v3/bill' | '/v3/transfers', reference: string, deadline: Deadline): Promise<Json | null> {
     for (let page = 0; page < MAX_LOOKUP_PAGES; page += 1) {
       const found = await this.call('GET', path, deadline, { query: { offset: String(page * LOOKUP_PAGE_LIMIT), limit: String(LOOKUP_PAGE_LIMIT) } });
@@ -566,7 +572,8 @@ export class AsaasAdapter implements PartnerPaymentProvider {
       if (isRecord(match)) return match;
       if (found.hasMore !== true) return null;
     }
-    return null;
+    throw cancelUnconfirmed('O DZ23 não conseguiu conferir no parceiro se este pagamento já existe (histórico de pagamentos longo demais para a busca). '
+      + 'Nada novo foi enviado. Confira no parceiro se o pagamento já foi agendado antes de qualquer nova tentativa.');
   }
 
   private async describeCharge(payment: Json, billingType: 'BOLETO' | 'PIX', deadline: Deadline): Promise<ProviderCharge> {

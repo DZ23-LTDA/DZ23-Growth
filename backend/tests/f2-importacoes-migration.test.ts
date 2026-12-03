@@ -68,7 +68,9 @@ describe(`migração ${name}`, () => {
 
   it('domínios iguais aos do TypeScript (destino, fonte, estado do lote e da linha, modo de duplicado)', () => {
     const batches = table('data_import_batches');
-    expect(listIn(batches, 'data_import_batches_target_check', 'target')).toEqual([...IMPORT_TARGETS]);
+    // F3-C7: a 001060 amplia a regra com os destinos do financeiro (f3-importacao-financeira-migration.test.ts
+    // confere a lista inteira); a 001400 continua com os 4 da F2, que são o começo da lista do código.
+    expect(listIn(batches, 'data_import_batches_target_check', 'target')).toEqual(IMPORT_TARGETS.slice(0, 4));
     expect(listIn(batches, 'data_import_batches_source_check', 'source')).toEqual([...IMPORT_SOURCES]);
     expect(listIn(batches, 'data_import_batches_status_check', 'status')).toEqual([...IMPORT_BATCH_STATUSES]);
     expect(batches).toContain(`CONSTRAINT data_import_batches_duplicate_mode_check CHECK (((duplicate_mode IS NULL) OR (duplicate_mode = ANY (ARRAY[${IMPORT_DUPLICATE_MODES.map((mode) => `'${mode}'::text`).join(', ')}]))))`);

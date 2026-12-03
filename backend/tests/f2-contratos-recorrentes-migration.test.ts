@@ -105,7 +105,8 @@ describe(`migração ${name}`, () => {
     expect(listIn(contracts, 'sales_contracts_status_check', 'status')).toEqual([...CONTRACT_STATUSES]);
     expect(listIn(contracts, 'sales_contracts_frequency_check', 'billing_frequency')).toEqual([...BILLING_FREQUENCIES]);
     expect(listIn(contracts, 'sales_contracts_end_mode_check', 'end_mode')).toEqual([...CONTRACT_END_MODES]);
-    expect(listIn(contracts, 'sales_contracts_payment_method_check', 'payment_method')).toEqual([...CONTRACT_PAYMENT_METHODS]);
+    // F3-E6: 'pix_automatico' entrou depois, pela migração 20261203001300 (conferida em f3-pix-automatico-migration.test.ts).
+    expect(listIn(contracts, 'sales_contracts_payment_method_check', 'payment_method')).toEqual(CONTRACT_PAYMENT_METHODS.filter((method) => method !== 'pix_automatico'));
     expect(listIn(contracts, 'sales_contracts_discount_type_check', 'discount_type')).toEqual([...CONTRACT_DISCOUNT_TYPES]);
     expect(listIn(contracts, 'sales_contracts_adjustment_mode_check', 'adjustment_mode')).toEqual([...ADJUSTMENT_MODES]);
     expect(listIn(contracts, 'sales_contracts_adjustment_index_check', 'adjustment_index')).toEqual([...ADJUSTMENT_INDEXES]);

@@ -107,7 +107,15 @@ import type { BankingConnectionsPluginDependencies } from '../../api/src/plugins
 import { InMemoryChargesRepository } from '../../api/src/payments/charges/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../../api/src/payments/payment-connections.js';
 import type { PaymentsChargesPluginDependencies } from '../../api/src/plugins/payments-charges.js';
-import { InMemoryFinancePartyReader } from '../../api/src/finance/ledger/ledger.service.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../../api/src/finance/ledger/ledger.service.js';
+import { inMemoryRecurrencesBackend } from '../../api/src/finance/recurrences/recurrences.service.js';
+import type { FinanceRecurrencesPluginDependencies } from '../../api/src/plugins/finance-recurrences.js';
+import { InMemoryPaymentWebhookRepository, ledgerSettlementPort } from '../../api/src/payments/webhooks/index.js';
+import type { PaymentWebhooksPluginDependencies } from '../../api/src/plugins/payment-webhooks.js';
+import { InMemoryPixMandatesRepository } from '../../api/src/payments/mandates/index.js';
+import type { PaymentsMandatesPluginDependencies } from '../../api/src/plugins/payments-mandates.js';
+import { createBatchPartnerResolver, inMemoryPaymentBatchesBackend } from '../../api/src/payments/batches/index.js';
+import type { PaymentsBatchesPluginDependencies } from '../../api/src/plugins/payments-batches.js';
 import { InMemoryFinanceAttachmentStore, inMemoryFinanceTitlesBackend } from '../../api/src/plugins/finance-titles.js';
 import type { FinanceTitlesPluginDependencies } from '../../api/src/plugins/finance-titles.js';
 import { inMemoryCashFlowBackend } from '../../api/src/finance/cash-flow/index.js';
@@ -154,6 +162,14 @@ export type BuildTestAppOptions = {
   financeCashFlow?: FinanceCashFlowPluginDependencies;
   /** F3-B7: dependências do DRE e dos modelos (padrão: em memória, razão e cadastros vazios; sem modelo gravado o DRE usa o padrão do código). */
   financeDre?: FinanceDrePluginDependencies;
+  /** F3-B8: dependências das recorrências (padrão: em memória, cadastros e razão vazios). */
+  financeRecurrences?: FinanceRecurrencesPluginDependencies;
+  /** F3-E5: dependências dos webhooks de pagamento e pagamentos sem título (padrão: em memória, sem conexão de provedor). */
+  paymentWebhooks?: PaymentWebhooksPluginDependencies;
+  /** F3-E6: dependências do Pix Automático (padrão: em memória, sem PSP). */
+  paymentsMandates?: PaymentsMandatesPluginDependencies;
+  /** F3-E8: pagamento em lote (padrão: em memória sobre o MESMO razão e cadastros dos títulos; sem parceiro → 503). */
+  paymentsBatches?: PaymentsBatchesPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -355,7 +371,12 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
       indexProjection: { latestAccumulated12m: async () => null },
     },
-    options.imports ?? { backend: inMemoryImportBackend({ parties: partiesRepository, catalog: new InMemoryCatalogRepository() }) },
+    // F3-C7: os destinos do financeiro (títulos e saldos iniciais) gravam no MESMO razão e cadastros dos títulos.
+    options.imports ?? { backend: inMemoryImportBackend({
+      parties: partiesRepository,
+      catalog: new InMemoryCatalogRepository(),
+      ...(financeTitles.backend ? { finance: { ledger: financeTitles.backend.ledger, setup: financeTitles.backend.setup } } : {}),
+    }) },
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
     options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
@@ -380,6 +401,32 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       const setup = new InMemoryFinanceSetupRepository();
       return { backend: inMemoryDreBackend({ setup, ledger: new InMemoryFinanceLedgerRepository({ setup }) }) };
     })(),
+    options.financeRecurrences ?? (() => {
+      const setup = new InMemoryFinanceSetupRepository();
+      return { backend: inMemoryRecurrencesBackend({ setup, ledger: new InMemoryFinanceLedgerRepository({ setup }), parties: new InMemoryFinancePartyReader() }) };
+    })(),
+    options.paymentWebhooks ?? (() => {
+      const repository = new InMemoryPaymentWebhookRepository();
+      const setup = new InMemoryFinanceSetupRepository();
+      const ledger = new InMemoryFinanceLedgerRepository({ setup });
+      return {
+        backend: { repository, owners: repository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => repository.atomically(() => work(undefined)) },
+        events: new InMemoryWebhookEventsRepository(),
+        ledger: (audit) => ledgerSettlementPort({ service: new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), audit })), ledger, setup }),
+        connections: NO_PAYMENT_CONNECTIONS,
+      } satisfies PaymentWebhooksPluginDependencies;
+    })(),
+    options.paymentsMandates ?? (() => {
+      const mandatesRepository = new InMemoryPixMandatesRepository();
+      return {
+        backend: { repository: mandatesRepository, owners: mandatesRepository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => mandatesRepository.atomically(() => work(undefined)) },
+        connections: NO_PAYMENT_CONNECTIONS,
+      };
+    })(),
+    options.paymentsBatches ?? {
+      backend: inMemoryPaymentBatchesBackend({ ledger: financeTitles.backend!.ledger, setup: financeTitles.backend!.setup, parties: financeTitles.backend!.parties }),
+      partner: createBatchPartnerResolver({ env: { PAYMENT_BOLETO_PROVIDER: 'none', PAYMENT_BATCH_PROVIDER: 'none' }, connections: NO_PAYMENT_CONNECTIONS }),
+    },
   );
 
   return {

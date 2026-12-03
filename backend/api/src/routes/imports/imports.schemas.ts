@@ -89,8 +89,9 @@ export const uploadImportRouteSchema = {
   tags, security,
   summary: 'Envia uma planilha (CSV ou XLSX) e devolve a prévia, sem gravar nada no destino',
   description: 'multipart/form-data: file (até 10 MB; .xlsx só a 1ª aba, até 50 MB descompactado; .csv com ; ou , em UTF-8 ou Windows-1252), '
-    + 'target (clientes | fornecedores | produtos | servicos), source (opcional). Até 20.000 linhas. Fórmula não é calculada (a linha é recusada), macro é recusada. '
-    + 'Exige data_imports.create e create no destino (customers, suppliers ou products). Resposta: { batchId, status, detectedSource, columnMap, counts, sampleErrors }.',
+    + 'target (clientes | fornecedores | produtos | servicos | finance-titles | bank-opening-balances), source (opcional). Até 20.000 linhas. Fórmula não é calculada (a linha é recusada), macro é recusada. '
+    + 'Exige data_imports.create e create no destino (customers, suppliers, products, finance_receivables ou finance_payables; saldos iniciais: bank_accounts.edit). '
+    + 'Títulos (F3-C7): a direção, a baixa e o escopo de conta e centro de custo do perfil são conferidos por linha na prévia. Resposta: { batchId, status, detectedSource, columnMap, counts, sampleErrors }.',
   consumes: ['multipart/form-data'],
   response: { 201: ok('{ batchId, status, detectedSource, columnMap, counts, sampleErrors }'), 400: E400, 401: E401, 403: E403, 413: E413, 415: E415, 422: E422, 503: E503 },
 } as const;

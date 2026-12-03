@@ -3,7 +3,6 @@ import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.reposit
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../finance/ledger/ledger.service.js';
 import { transactionalFinanceAuditWriter } from '../finance/pos-finance-ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../finance/setup/setup.repository.js';
-import { DrizzleCommissionPayables } from './commission-payables.adapter.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { FinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
@@ -26,8 +25,10 @@ import type { CommissionScope } from './commission.types.js';
  *   não existe mais (o razão não apaga; cancelada fica `'cancelada'`).
  * - `cancel`: só sem baixa; com baixa → 409 `INSTALLMENT_HAS_SETTLEMENTS` ("Estorne o pagamento no
  *   Financeiro antes"). O título é travado pela origem: só a comissão cancela (`via: 'comissao'`).
- * - Até a C3 copiar os títulos antigos para o razão (com o MESMO id), um id que não é parcela cai no
- *   adaptador antigo (`legacy`), para o pagamento da F2 continuar cancelável.
+ * - F3-C3: os títulos antigos (workspace_records) foram copiados para o razão com o MESMO id e o
+ *   pagamento ganhou `fin_installment_id`; o adaptador antigo saiu. Id que não é parcela → `null` (o
+ *   serviço recusa com COMMISSION_PAYOUT_PAYABLE_MISSING) e cancelar não faz nada (o título antigo que não
+ *   migrou está no relatório do que não migrou).
  *
  * Tudo na transação do pagamento, com a trilha na mesma transação. O ator é quem paga, com autoridade
  * do sistema (o título não tem centro de custo nem conta: não há escopo do perfil a conferir aqui; a
@@ -39,8 +40,6 @@ export interface LedgerCommissionPayablesDeps<Tx> {
   setup: FinanceSetupRepository<Tx>;
   /** Cria os padrões do financeiro da empresa (idempotente) quando faltam. */
   provision(tx: Tx, scope: FinanceScope): Promise<void>;
-  /** Títulos da F2 ainda em workspace_records (até a C3). */
-  legacy?: CommissionPayablesPort<Tx>;
 }
 
 const COMMISSIONS_CATEGORY_KEY = 'comissoes';
@@ -71,7 +70,7 @@ export class LedgerCommissionPayables<Tx = DatabaseTransaction> implements Commi
 
   async statusOf(tx: Tx, scope: CommissionScope, recordId: string): Promise<CommissionPayableLookup | null> {
     const installment = await this.installment(tx, scope, recordId);
-    if (!installment) return this.deps.legacy && isLedgerUuid(recordId) ? this.deps.legacy.statusOf(tx, scope, recordId) : null;
+    if (!installment) return null;
     switch (installment.status) {
       case 'aberta': return 'aberta';
       case 'parcial': return 'parcial';
@@ -83,10 +82,7 @@ export class LedgerCommissionPayables<Tx = DatabaseTransaction> implements Commi
 
   async cancel(tx: Tx, scope: CommissionScope, recordId: string, input: { reason: string; actorId: string }): Promise<void> {
     const installment = await this.installment(tx, scope, recordId);
-    if (!installment) {
-      if (this.deps.legacy && isLedgerUuid(recordId)) await this.deps.legacy.cancel(tx, scope, recordId, input);
-      return;
-    }
+    if (!installment) return;
     if (installment.paidCents > 0 || installment.status === 'paga' || installment.status === 'parcial') {
       throw new FinanceLedgerError('INSTALLMENT_HAS_SETTLEMENTS', HAS_SETTLEMENTS_MESSAGE);
     }
@@ -127,7 +123,7 @@ function brDate(value: string): string {
 }
 
 /**
- * Porta de comissões no Postgres (junção do app.ts): razão + adaptador antigo para os títulos da F2.
+ * Porta de comissões no Postgres (junção do app.ts): só o razão (o legado foi migrado na C3).
  * `audit` = trilha na transação (sem ele, a trilha transacional sem requisição).
  */
 export function postgresLedgerCommissionPayables(options: { audit?: FinanceLedgerAuditWriter<DatabaseTransaction> } = {}): LedgerCommissionPayables<DatabaseTransaction> {
@@ -136,6 +132,5 @@ export function postgresLedgerCommissionPayables(options: { audit?: FinanceLedge
     repository: new DrizzleFinanceLedgerRepository(),
     setup: new DrizzleFinanceSetupRepository(),
     provision: (tx, scope) => provisionFinanceDefaults(tx, scope),
-    legacy: new DrizzleCommissionPayables(),
   });
 }

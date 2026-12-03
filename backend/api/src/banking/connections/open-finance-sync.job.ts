@@ -16,20 +16,38 @@
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../../finance/ledger/ledger.service.js';
 import { BankingProviderError, createBankingProvider } from '../open-finance/index.js';
+import { ReconciliationService, postgresReconciliationDeps, reconciliationStatementHooks } from '../reconciliation/index.js';
 import { DrizzleStatementsRepository, StatementImportService } from '../statements/index.js';
 import { connectStateKey } from './connect-state.js';
 import { DrizzleBankConnectionsRepository } from './connections.repository.js';
 import { BankConnectionsService, OPEN_FINANCE_SYSTEM_ACTOR } from './connections.service.js';
 
 import type { FastifyRequest } from 'fastify';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { FinanceLedgerAuditWriter } from '../../finance/ledger/ledger.service.js';
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { OpenFinanceEnv } from '../open-finance/index.js';
+import type { StatementHooks } from '../statements/index.js';
 import type { BankConnectionsActor } from './connections.service.js';
 
 export const OPEN_FINANCE_SYNC_JOB = 'open-finance-sync';
 export const OPEN_FINANCE_SYNC_EVERY_MS = 5 * 60 * 1000;
+
+/**
+ * F3-D4: o extrato da sincronização com a conciliação automática (regra "conciliar_automatico") nas linhas
+ * novas, na MESMA transação da gravação (cada linha num ponto de salvamento: a que não concilia não desfaz a
+ * importação). A trilha da conciliação vai como sistema, pelo gravador do worker.
+ */
+export function openFinanceStatementImport(database: DatabaseService, audit: FinanceLedgerAuditWriter<DatabaseTransaction>): {
+  statements: StatementImportService<DatabaseTransaction>; hooks: Required<StatementHooks<DatabaseTransaction>>;
+} {
+  const reconciliation = new ReconciliationService(postgresReconciliationDeps({
+    database, ledger: new FinanceLedgerService(postgresFinanceLedgerDeps({ audit })), audit }));
+  const hooks = reconciliationStatementHooks(reconciliation);
+  return { statements: new StatementImportService(new DrizzleStatementsRepository(database), hooks), hooks };
+}
 
 export type OpenFinanceSyncRuntime<Tx = DatabaseTransaction> = { service: Pick<BankConnectionsService<Tx>, 'runDue'>; actor: BankConnectionsActor<Tx> } | null;
 
@@ -46,9 +64,11 @@ export function defaultOpenFinanceSyncRuntime(ctx: FinanceJobContext): OpenFinan
   const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
   // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
   const systemRequest = { id: `worker:${OPEN_FINANCE_SYNC_JOB}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const ledgerAudit: FinanceLedgerAuditWriter<DatabaseTransaction> = (event, tx, ledgerActor) =>
+    recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, actorKind: 'system', actorId: ledgerActor.actorId }, tx);
   const service = new BankConnectionsService<DatabaseTransaction>({
     repository: new DrizzleBankConnectionsRepository(ctx.database),
-    statements: new StatementImportService(new DrizzleStatementsRepository(ctx.database)),
+    statements: openFinanceStatementImport(ctx.database, ledgerAudit).statements,
     provider: () => provider,
     stateKey: connectStateKey(config.env.JWT_SECRET),
     redirectUrl: null,

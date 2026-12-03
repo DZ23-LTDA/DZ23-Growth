@@ -75,8 +75,13 @@ export type SaleConfirmedEditableField = (typeof SALE_CONFIRMED_EDITABLE_FIELDS)
 /** Estado "cancelado" de cada tipo (o orçamento não se cancela: é recusado ou expira). */
 export const SALES_CANCELLED_STATUSES = ['cancelado', 'cancelada'] as const;
 
+/**
+ * F3-E6: 'pix_automatico' (Pix Automático do contrato recorrente) entra no fim da lista; os CHECKs de
+ * `sales_contracts.payment_method` e `sales_document_installments.method` foram ampliados na migração
+ * 20261203001300 (as migrações da F2, 000700 e 000800, têm a lista sem ele).
+ */
 export const PAYMENT_METHODS = [
-  'boleto', 'pix', 'cartao_credito', 'cartao_debito', 'dinheiro', 'transferencia', 'a_combinar', 'outro',
+  'boleto', 'pix', 'cartao_credito', 'cartao_debito', 'dinheiro', 'transferencia', 'a_combinar', 'outro', 'pix_automatico',
 ] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 

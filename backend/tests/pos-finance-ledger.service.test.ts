@@ -104,7 +104,6 @@ describe('PosFinanceLedgerService', () => {
     const store = new PostgresPosFinanceStore();
 
     const [original] = await store.lockSaleEntries(fakeDb(execute), scope, scope.saleId, 'sale:completed');
-    await store.cancelLegacyRecord(fakeDb(execute), scope, original!.workspaceRecordId!, { reason: 'Venda cancelada pelo operador', actorId: scope.actorId, at: new Date() });
     await store.markReversed(fakeDb(execute), scope, original!.id);
     await store.insertEntry(fakeDb(execute), scope, { ...original!, id: '99999999-9999-4999-8999-999999999999', originalEntryId: original!.id,
       movementType: 'pos_reversal', amount: -original!.amount, status: 'reversed', effectKey: 'sale:reversed' }, new Date());
@@ -113,11 +112,12 @@ describe('PosFinanceLedgerService', () => {
     const lock = compiled(execute.mock.calls[0]![0]);
     expect(lock.sql).toContain('FOR UPDATE');
     expect(lock.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, scope.saleId, 'sale:completed']));
-    const recordUpdate = compiled(execute.mock.calls[1]![0]);
-    expect(recordUpdate.params.join(' ')).toContain('Venda cancelada pelo operador');
-    const ledgerUpdate = compiled(execute.mock.calls[2]![0]);
+    // F3-C3: o título antigo não é mais atualizado (o legado foi migrado para o razão).
+    expect('cancelLegacyRecord' in store).toBe(false);
+    expect(execute.mock.calls.map((call) => compiled(call[0]).sql).join(' ')).not.toContain('workspace_records');
+    const ledgerUpdate = compiled(execute.mock.calls[1]![0]);
     expect(ledgerUpdate.params).toContain('55555555-5555-4555-8555-555555555555');
-    const reversal = compiled(execute.mock.calls[3]![0]);
+    const reversal = compiled(execute.mock.calls[2]![0]);
     expect(reversal.params).toEqual(expect.arrayContaining([
       '55555555-5555-4555-8555-555555555555',
       'pos_reversal',
