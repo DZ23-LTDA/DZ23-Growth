@@ -2,7 +2,8 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PosFinanceLedgerService } from '../api/src/finance/pos-finance-ledger.service.js';
+import { PosFinanceLedgerService, PostgresPosFinanceStore } from '../api/src/finance/pos-finance-ledger.service.js';
+import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { PosError } from '../api/src/pos/pos.errors.js';
 
 const scope = {
@@ -12,46 +13,41 @@ const scope = {
   actorId: '44444444-4444-4444-8444-444444444444',
 };
 
+/** Cliente falso para conferir o SQL do Postgres (só `execute`). */
+function fakeDb(execute: ReturnType<typeof vi.fn>): DatabaseTransaction {
+  return { execute } as unknown as DatabaseTransaction;
+}
+
 function compiled(statement: unknown): { sql: string; params: unknown[] } {
   return new PgDialect().sqlToQuery(statement as SQL);
 }
 
 describe('PosFinanceLedgerService', () => {
-  it('records paid and receivable payments with scoped finance entries', async () => {
+  // F3-C2: o título do PDV agora nasce no razão (pos-finance-ledger-f3.test.ts e a integração
+  // f3-comissao-pdv-razao); aqui fica o SQL dos efeitos do PDV no Postgres (pessoa e vínculo com a parcela).
+  it('records the POS effect with the ledger installment and reads the customer from parties (scoped)', async () => {
     const execute = vi.fn()
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ party_id: '55555555-5555-4555-8555-555555555555', customer_name: 'Cliente Teste' }] })
       .mockResolvedValue({ rows: [] });
-    const service = new PosFinanceLedgerService();
+    const store = new PostgresPosFinanceStore();
 
-    await service.recordSale({
-      ...scope,
-      db: { execute } as never,
-      effectKey: 'sale:completed',
-      clientId: '55555555-5555-4555-8555-555555555555',
-      total: 150,
-      payments: [
-        { method: 'pix', amount: 50 },
-        { method: 'crediario', amount: 100, installments: 2 },
-      ],
-    });
+    const customer = await store.resolveCustomer(fakeDb(execute), scope, '55555555-5555-4555-8555-555555555555');
+    await store.insertEntry(fakeDb(execute), scope, {
+      id: '77777777-7777-4777-8777-777777777777', saleId: scope.saleId, originalEntryId: null, workspaceRecordId: null,
+      finInstallmentId: '88888888-8888-4888-8888-888888888888', movementType: 'pos_sale', paymentIndex: 1, paymentMethod: 'crediario', amount: 100,
+      status: 'receivable', effectKey: 'sale:completed', createdBy: scope.actorId,
+    }, new Date('2027-03-12T15:00:00Z'));
 
-    expect(execute).toHaveBeenCalledTimes(6);
-    const contactLookup = compiled(execute.mock.calls[1]![0]);
-    const paidRecord = compiled(execute.mock.calls[2]![0]);
-    const paidLedger = compiled(execute.mock.calls[3]![0]);
-    const receivableRecord = compiled(execute.mock.calls[4]![0]);
-    const receivableLedger = compiled(execute.mock.calls[5]![0]);
+    expect(customer).toEqual({ name: 'Cliente Teste', partyId: '55555555-5555-4555-8555-555555555555' });
+    const contactLookup = compiled(execute.mock.calls[0]![0]);
     // F2-F1: o nome do cliente no título vem do cadastro de pessoas (parties), não mais de contacts.
     expect(contactLookup.sql).toContain('FROM public.parties');
     expect(contactLookup.sql).not.toContain("resource = 'contacts'");
-    expect(paidRecord.params.join(' ')).toContain('"partyId":"55555555-5555-4555-8555-555555555555"');
     expect(contactLookup.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, '55555555-5555-4555-8555-555555555555']));
-    expect(paidRecord.params.join(' ')).toContain('Cliente Teste');
-    expect(paidRecord.params.join(' ')).toContain('"paidAt"');
-    expect(paidLedger.params).toEqual(expect.arrayContaining(['pix', 'paid', 'sale:completed']));
-    expect(receivableRecord.params.join(' ')).not.toContain('"paidAt"');
-    expect(receivableLedger.params).toEqual(expect.arrayContaining(['crediario', 'receivable', 'sale:completed']));
+    const entry = compiled(execute.mock.calls[1]![0]);
+    expect(entry.sql).toContain('fin_installment_id');
+    expect(entry.sql).not.toContain('workspace_records');
+    expect(entry.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, '88888888-8888-4888-8888-888888888888', 'crediario', 'receivable', 'sale:completed']));
   });
 
   it('is idempotent and rejects an invalid payment allocation', async () => {
@@ -81,54 +77,50 @@ describe('PosFinanceLedgerService', () => {
 
   it('uses a safe label when a linked contact no longer exists', async () => {
     const execute = vi.fn().mockResolvedValue({ rows: [] });
-    const service = new PosFinanceLedgerService();
+    const store = new PostgresPosFinanceStore();
 
-    await service.recordSale({
-      ...scope,
-      db: { execute } as never,
-      effectKey: 'sale:missing-contact',
-      clientId: '55555555-5555-4555-8555-555555555555',
-      total: 20,
-      payments: [{ method: 'dinheiro', amount: 20 }],
-    });
-
-    const financeRecord = compiled(execute.mock.calls[2]![0]);
-    expect(financeRecord.params.join(' ')).toContain('Cliente não localizado');
-    expect(financeRecord.params.join(' ')).not.toContain('55555555-5555-4555-8555-555555555555');
+    const customer = await store.resolveCustomer(fakeDb(execute), scope, '55555555-5555-4555-8555-555555555555');
+    expect(customer).toEqual({ name: 'Cliente não localizado' });
+    expect(await store.resolveCustomer(fakeDb(execute), scope, 'nao-e-uuid')).toEqual({ name: 'Cliente não localizado' });
+    expect(await store.resolveCustomer(fakeDb(execute), scope, undefined)).toEqual({ name: 'Consumidor final' });
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
-  it('reverses every original entry and records a negative compensating movement', async () => {
+  it('locks the original entries, marks them reversed and records a negative compensating movement', async () => {
     const execute = vi.fn()
-      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{
         id: '55555555-5555-4555-8555-555555555555',
+        sale_id: scope.saleId,
         workspace_record_id: '66666666-6666-4666-8666-666666666666',
+        fin_installment_id: null,
         payment_index: 0,
         payment_method: 'pix',
         amount: '75.50',
+        status: 'paid',
+        effect_key: 'sale:completed',
+        created_by: scope.actorId,
       }] })
       .mockResolvedValue({ rows: [] });
-    const service = new PosFinanceLedgerService();
+    const store = new PostgresPosFinanceStore();
 
-    await service.reverseSale({
-      ...scope,
-      db: { execute } as never,
-      effectKey: 'sale:reversed',
-      originalEffectKey: 'sale:completed',
-      reason: 'Venda cancelada pelo operador',
-      total: 75.5,
-      payments: [{ method: 'pix', amount: 75.5 }],
-    });
+    const [original] = await store.lockSaleEntries(fakeDb(execute), scope, scope.saleId, 'sale:completed');
+    await store.cancelLegacyRecord(fakeDb(execute), scope, original!.workspaceRecordId!, { reason: 'Venda cancelada pelo operador', actorId: scope.actorId, at: new Date() });
+    await store.markReversed(fakeDb(execute), scope, original!.id);
+    await store.insertEntry(fakeDb(execute), scope, { ...original!, id: '99999999-9999-4999-8999-999999999999', originalEntryId: original!.id,
+      movementType: 'pos_reversal', amount: -original!.amount, status: 'reversed', effectKey: 'sale:reversed' }, new Date());
 
-    expect(execute).toHaveBeenCalledTimes(5);
-    const recordUpdate = compiled(execute.mock.calls[2]![0]);
-    const ledgerUpdate = compiled(execute.mock.calls[3]![0]);
-    const reversal = compiled(execute.mock.calls[4]![0]);
+    expect(original).toMatchObject({ amount: 75.5, workspaceRecordId: '66666666-6666-4666-8666-666666666666', finInstallmentId: null, paymentMethod: 'pix' });
+    const lock = compiled(execute.mock.calls[0]![0]);
+    expect(lock.sql).toContain('FOR UPDATE');
+    expect(lock.params).toEqual(expect.arrayContaining([scope.tenantId, scope.companyId, scope.saleId, 'sale:completed']));
+    const recordUpdate = compiled(execute.mock.calls[1]![0]);
     expect(recordUpdate.params.join(' ')).toContain('Venda cancelada pelo operador');
+    const ledgerUpdate = compiled(execute.mock.calls[2]![0]);
     expect(ledgerUpdate.params).toContain('55555555-5555-4555-8555-555555555555');
-    expect(reversal.sql).toContain("'pos_reversal'");
+    const reversal = compiled(execute.mock.calls[3]![0]);
     expect(reversal.params).toEqual(expect.arrayContaining([
       '55555555-5555-4555-8555-555555555555',
+      'pos_reversal',
       -75.5,
       'sale:reversed',
     ]));

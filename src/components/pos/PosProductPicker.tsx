@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { ScanLine } from "lucide-react";
 import { toast } from "sonner";
 
@@ -14,18 +14,10 @@ import {
 import { formatBRL } from "@/lib/money";
 import { effectiveProductPrice } from "@/lib/product-pricing";
 import type { Product } from "@/types/sofia";
+import { useDebounced } from "@/hooks/useDebounced";
 
 const SEARCH_DELAY_MS = 300;
 const MIN_REMOTE_SEARCH = 2;
-
-function useDebounced<T>(value: T, delay: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
-}
 
 interface PosProductPickerProps {
   /** Quem não vê produtos não carrega o catálogo (o servidor negaria). */

@@ -14,6 +14,12 @@
  * cobrança grava em `fin_charges.provider`: o simulador fala o mesmo contrato e grava a mesma chave, com
  * `simulated: true` (o id do adaptador no simulador do parceiro é "simulador", ambíguo entre provedores).
  * `chargePublicUrl` (página pública da cobrança) vira o retorno do Checkout do cartão.
+ *
+ * F3-FIX2: os atalhos `forKind`/`byId`/`pixAutomatico` não devolvem mais o adaptador "vivo" (o do Pix
+ * prende um agente mTLS até o `close`, e quem chamava o atalho não tinha como liberar). Devolvem um
+ * provedor EMPRESTADO: cada chamada de método resolve o adaptador, chama e libera no `finally`. A
+ * configuração é conferida na hora do atalho (sem provedor → 503 logo ali). Quem precisa de várias
+ * chamadas no mesmo adaptador usa `resolve`/`resolveByKey` e chama `release()`.
  */
 import { PaymentProviderError } from './payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from './partner/index.js';
@@ -77,6 +83,31 @@ function notConfigured(message: string): PaymentProviderError {
 }
 
 const noop = async () => undefined;
+
+/**
+ * Provedor emprestado: confere a configuração (e libera) agora; cada método resolve de novo, chama e
+ * libera no `finally`, até quando a chamada falha. Propriedades que não são função (`id`, `supports`)
+ * vêm da conferência.
+ */
+async function lend<P extends object>(acquire: () => Promise<{ target: P; release: () => Promise<void> }>): Promise<P> {
+  const probe = await acquire();
+  const snapshot = probe.target;
+  await probe.release().catch(() => undefined);
+  return new Proxy(snapshot, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        const lent = await acquire();
+        try {
+          return await (Reflect.get(lent.target, property) as (...params: unknown[]) => Promise<unknown>).apply(lent.target, args);
+        } finally {
+          await lent.release().catch(() => undefined);
+        }
+      };
+    },
+  });
+}
 
 export function createPaymentProviderRouter(options: { env: PaymentRouterEnv; connections: PaymentConnections }): PaymentProviderRouter {
   const { env, connections } = options;
@@ -142,13 +173,19 @@ export function createPaymentProviderRouter(options: { env: PaymentRouterEnv; co
   return {
     resolve,
     resolveByKey,
-    forKind: async (scope, kind, resolveOptions) => (await resolve(scope, kind, resolveOptions)).provider,
-    byId: async (scope, id, resolveOptions) => (await resolveByKey(scope, id, resolveOptions)).provider,
-    pixAutomatico: async (scope) => {
+    forKind: (scope, kind, resolveOptions) => lend(async () => {
+      const resolved = await resolve(scope, kind, resolveOptions);
+      return { target: resolved.provider, release: resolved.release };
+    }),
+    byId: (scope, id, resolveOptions) => lend(async () => {
+      const resolved = await resolveByKey(scope, id, resolveOptions);
+      return { target: resolved.provider, release: resolved.release };
+    }),
+    pixAutomatico: (scope) => lend(async () => {
       const resolved = await pix(scope);
       if (!resolved) throw notConfigured(MESSAGES.automatico);
-      return resolved.automatico;
-    },
+      return { target: resolved.automatico, release: resolved.release };
+    }),
     partner: async (scope) => {
       const resolved = await partner(scope);
       if (!resolved) throw notConfigured(MESSAGES.boleto);

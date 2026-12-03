@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_CHARGE_TERMS } from '../shared/src/finance.js';
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
@@ -7,6 +7,26 @@ import { createPaymentProviderRouter, type PaymentRouterEnv } from '../api/src/p
 import { startStripeCheckoutSimulator, type StripeCheckoutSimulator } from '../scripts/simuladores/stripe-checkout-simulador.js';
 
 import type { PaymentConnections } from '../api/src/payments/payment-connections.js';
+import type * as PixBcbModule from '../api/src/payments/pix-bcb/index.js';
+
+/** F3-FIX2: conta cada adaptador do Pix criado e fechado (o agente mTLS só é liberado no close). */
+const pixLife = vi.hoisted(() => ({ created: 0, closed: 0 }));
+vi.mock('../api/src/payments/pix-bcb/index.js', async (importOriginal) => {
+  const original = await importOriginal<typeof PixBcbModule>();
+  return {
+    ...original,
+    createPixProvider: (...args: Parameters<typeof original.createPixProvider>) => {
+      const adapter = original.createPixProvider(...args);
+      pixLife.created += 1;
+      const close = adapter.close.bind(adapter);
+      adapter.close = async () => {
+        pixLife.closed += 1;
+        await close();
+      };
+      return adapter;
+    },
+  };
+});
 
 /*
  * F3-E1: roteador de provedores de cobrança. Escolhe o adaptador pelo tipo da cobrança e pela empresa:
@@ -112,6 +132,23 @@ describe('roteador de provedores de cobrança (F3-E1)', () => {
     expect(post?.form?.success_url).toBe('https://app.dz23.test/cobranca/token-publico?cartao=pago');
     expect(post?.form?.cancel_url).toBe('https://app.dz23.test/cobranca/token-publico?cartao=voltou');
     expect(post?.headers?.['stripe-account']).toBe('acct_simulador');
+  });
+
+  it('FIX2: os atalhos forKind/byId/pixAutomatico liberam o recurso do Pix (agente mTLS) a cada uso, até quando a chamada falha', async () => {
+    const router = createPaymentProviderRouter({ env: { ...base, PAYMENT_PIX_PROVIDER: 'simulador' }, connections: NO_PAYMENT_CONNECTIONS });
+    const before = { ...pixLife };
+    const viaKind = await router.forKind(scope, 'pix');
+    expect(viaKind.supports).toContain('pix');
+    const viaId = await router.byId(scope, 'pix_bcb');
+    const automatico = await router.pixAutomatico(scope);
+    expect(typeof automatico.createMandate).toBe('function');
+    // Sem simulador do Pix no ar: a chamada falha (127.0.0.1), mas o recurso é liberado do mesmo jeito.
+    await viaKind.getCharge('txid-inexistente-0000000000001').catch(() => undefined);
+    await viaId.cancelCharge('txid-inexistente-0000000000002').catch(() => undefined);
+    await automatico.cancelMandate('mandato-inexistente').catch(() => undefined);
+    const created = pixLife.created - before.created;
+    expect(created).toBeGreaterThan(0);
+    expect(pixLife.closed - before.closed).toBe(created);
   });
 
   it('byId acha pelo id lógico gravado na cobrança; "simulador" sozinho é ambíguo e é recusado', async () => {

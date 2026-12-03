@@ -396,11 +396,12 @@ export class FinanceLedgerService<Tx = unknown> {
       requireOneOf(input.settleNow.method, FINANCE_PAYMENT_METHODS, 'Forma de pagamento');
     }
 
+    // F3-FIX2: o escopo do perfil vem ANTES do replay (a chave é da empresa; repetir a de outra pessoa não devolve título fora do escopo).
+    assertCostCenters(actor, allocations);
+    assertAccounts(actor, [input.expectedBankAccountId, input.settleNow?.bankAccountId]);
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'document', key);
     if (existing) return this.replayDocument(tx, scope, existing, input, allocations, installments);
 
-    assertCostCenters(actor, allocations);
-    assertAccounts(actor, [input.expectedBankAccountId, input.settleNow?.bankAccountId]);
     const accounts = await this.accounts(tx, scope);
     if (input.expectedBankAccountId) this.usableAccount(accounts, input.expectedBankAccountId);
     if (input.settleNow) this.usableAccount(accounts, input.settleNow.bankAccountId);
@@ -495,7 +496,8 @@ export class FinanceLedgerService<Tx = unknown> {
         throw new FinanceServiceError('FINANCE_DOCUMENT_HAS_MOVEMENT', 'O título de uma renegociação herda o rateio e a competência das parcelas antigas e não muda. Lance um ajuste se precisar.');
       }
       const moved = before.installments.some((row) => row.status === 'cancelada' || row.status === 'renegociada');
-      if (moved || (allocations !== undefined && before.settlements.length > 0)) throw new FinanceServiceError('FINANCE_DOCUMENT_HAS_MOVEMENT');
+      // F3-FIX2: rateio OU competência só antes de qualquer baixa (o que a mensagem FINANCE_DOCUMENT_HAS_MOVEMENT promete).
+      if (moved || before.settlements.length > 0) throw new FinanceServiceError('FINANCE_DOCUMENT_HAS_MOVEMENT');
     }
     await this.deps.ledger.updateDocument(tx, scope, doc.id, {
       ...(patch.description !== undefined ? { description: patch.description } : {}),
@@ -536,14 +538,15 @@ export class FinanceLedgerService<Tx = unknown> {
 
     // Trava a parcela ANTES de procurar a chave: o clique duplo espera aqui e encontra a baixa do primeiro.
     const installment = await this.lockInstallment(tx, scope, input.installmentId);
+    // F3-FIX2: o escopo do perfil (centro do rateio e conta) vem ANTES do replay.
+    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    assertCostCenters(actor, aggregate.allocations);
+    assertAccounts(actor, [input.bankAccountId]);
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
     if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'baixa' && row.installmentId === installment.id && row.paidOn === paidOn
       && row.bankAccountId === lower(input.bankAccountId) && row.method === method && row.source === source && row.sourceRef === (input.sourceRef ?? null)
       && (Object.keys(explicit) as Array<keyof typeof explicit>).every((field) => explicit[field] === undefined || row[field] === explicit[field]));
 
-    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
-    assertCostCenters(actor, aggregate.allocations);
-    assertAccounts(actor, [input.bankAccountId]);
     if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
     this.usableAccount(await this.accounts(tx, scope), input.bankAccountId);
 
@@ -592,12 +595,13 @@ export class FinanceLedgerService<Tx = unknown> {
     if (!original) throw new FinanceServiceError('FINANCE_SETTLEMENT_NOT_FOUND');
     if (original.kind !== 'baixa') throw new FinanceServiceError('FINANCE_REVERSAL_OF_REVERSAL');
     const installment = await this.lockInstallment(tx, scope, original.installmentId);
-    const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
-    if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'estorno' && row.reversalOf === original.id && row.reason === reason);
-
+    // Onda 4 (pendência da F3-FIX2): o escopo do perfil (centro do rateio e conta da baixa) vem ANTES do replay.
     const aggregate = await this.loadDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
     assertAccounts(actor, [original.bankAccountId]);
+    const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
+    if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'estorno' && row.reversalOf === original.id && row.reason === reason);
+
     if (aggregate.settlements.some((row) => row.reversalOf === original.id)) throw new FinanceLedgerError('SETTLEMENT_ALREADY_REVERSED');
     if (installment.status === 'cancelada' || installment.status === 'renegociada') throw new FinanceLedgerError('INSTALLMENT_STATUS_INVALID');
 
@@ -685,7 +689,9 @@ export class FinanceLedgerService<Tx = unknown> {
     const rows = await this.deps.ledger.lockInstallments(tx, scope, ids);
     if (rows.length !== ids.length) throw new FinanceLedgerError('FINANCE_INSTALLMENT_NOT_FOUND');
     if (await this.deps.ledger.findByIdempotencyKey(tx, scope, 'renegotiation', key)) {
-      return this.replayRenegotiation(tx, scope, documentId, rows, reason, input.installments);
+      // F3-FIX2: o escopo do perfil (centros dos títulos das parcelas) vem ANTES do replay.
+      for (const originalId of new Set(rows.map((row) => row.documentId))) assertCostCenters(actor, (await this.loadDocument(tx, scope, originalId)).allocations);
+      return this.replayRenegotiation(tx, scope, documentId, rows, reason, input.installments, input.adjustmentCents);
     }
 
     const aggregates = new Map<string, DocumentAggregate>();
@@ -743,7 +749,7 @@ export class FinanceLedgerService<Tx = unknown> {
     } catch (error) {
       if (!(isConflict(error) || (error instanceof FinanceLedgerError && error.code === 'FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED'))) throw error;
       if (!(await this.deps.ledger.findByIdempotencyKey(tx, scope, 'renegotiation', key))) throw error;
-      return this.replayRenegotiation(tx, scope, documentId, await this.deps.ledger.lockInstallments(tx, scope, ids), reason, input.installments);
+      return this.replayRenegotiation(tx, scope, documentId, await this.deps.ledger.lockInstallments(tx, scope, ids), reason, input.installments, input.adjustmentCents);
     }
     await this.audit(tx, actor, scope, { action: 'finance.renegotiation.create', resource: 'fin_renegotiations', recordId: renegotiationId,
       summary: `Renegociação de ${rows.length} parcela(s): ${reason}`.slice(0, 500),
@@ -752,11 +758,17 @@ export class FinanceLedgerService<Tx = unknown> {
     return { ...(await this.loadDocument(tx, scope, documentId)), replayed: false };
   }
 
-  private async replayRenegotiation(tx: Tx, scope: FinanceScope, documentId: string, rows: InstallmentRow[], reason: string, plan: InstallmentPlan): Promise<DocumentView> {
+  private async replayRenegotiation(tx: Tx, scope: FinanceScope, documentId: string, rows: InstallmentRow[], reason: string, plan: InstallmentPlan,
+    adjustmentCents: number): Promise<DocumentView> {
     const stored = await this.deps.ledger.findDocument(tx, scope, documentId);
     if (!stored) throw new FinanceServiceError('IDEMPOTENCY_KEY_REUSED');
+    // F3-FIX2: o mesmo pedido = as MESMAS parcelas originais (qualquer ordem) e o MESMO ajuste, além do motivo e do plano.
+    const saved = stored.document.renegotiationId ? await this.deps.ledger.findRenegotiation(tx, scope, stored.document.renegotiationId) : null;
+    const asked = [...new Set(rows.map((row) => lower(row.id)))].sort();
+    const sameOriginals = saved !== null && saved.adjustmentCents === adjustmentCents && saved.installmentIds.length === asked.length
+      && saved.installmentIds.every((id, index) => id === asked[index]);
     const wanted = resolveInstallments(plan, stored.document.totalCents);
-    const same = stored.document.notes === reason && rows.every((row) => row.status === 'renegociada') && wanted.length === stored.installments.length
+    const same = sameOriginals && stored.document.notes === reason && rows.every((row) => row.status === 'renegociada') && wanted.length === stored.installments.length
       && wanted.every((installment, index) => stored.installments[index]!.dueDate === installment.dueDate && stored.installments[index]!.amountCents === installment.amountCents);
     if (!same) throw new FinanceServiceError('IDEMPOTENCY_KEY_REUSED');
     return { ...stored, replayed: true };

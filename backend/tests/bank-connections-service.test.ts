@@ -6,6 +6,7 @@ import {
   BankConnectionsService,
   CONSENT_EXPIRING_NOTICE_DAYS,
   InMemoryBankConnectionsRepository,
+  SYNC_MAX_PAGES,
   connectStateKey,
   signConnectState,
 } from '../api/src/banking/connections/index.js';
@@ -234,6 +235,36 @@ describe('F3-D3: BankConnectionsService', () => {
     failing = false;
     expect(await service.sync(scopeA, started.connectionId, { actor: actor('user-a') })).toMatchObject({ inserted: 4 });
     expect(await repository.transaction(scopeA, (tx) => repository.find(tx, scopeA, started.connectionId))).toMatchObject({ status: 'ativa', lastErrorCode: null });
+  });
+
+  it('FIX2: passou de 200 páginas → o cursor fica no dia até onde chegou (não "hoje") e a conexão fica marcada para buscar o resto', async () => {
+    // Provedor sem fim: cada página traz 1 lançamento, um dia por página a partir do início pedido, e sempre há próxima.
+    const endless = Object.create(adapter) as SimulatorBankingAdapter;
+    const asked: Array<{ from: string; cursor?: string }> = [];
+    endless.listTransactions = async (input) => {
+      asked.push({ from: input.from, ...(input.cursor ? { cursor: input.cursor } : {}) });
+      const page = input.cursor ? Number(input.cursor) : 0;
+      const day = new Date(Date.parse(`${input.from}T12:00:00Z`) + Math.floor(page / 4) * 86_400_000).toISOString().slice(0, 10);
+      return { transactions: [{ providerTxId: `sem-fim-${input.from}-${page}`, postedOn: day, amountCents: 100 + page, description: 'PIX SEM FIM', counterpartyName: null, counterpartyDocument: null }],
+        nextCursor: String(page + 1) };
+    };
+    const { service, repository, events, actor } = setup({ provider: endless });
+    const { approval, state, code, started } = await authorize(service, actor('user-a'));
+    await service.complete(actor('user-a'), scopeA, { state, code });
+    await service.linkAccounts(actor('user-a'), scopeA, { connectionId: started.connectionId, links: [{ providerAccountId: `${approval.itemId}-cc`, bankAccountId: ACCOUNT_A }], visibleAccounts: 'all', canCreateAccounts: false });
+    const result = await service.sync(scopeA, started.connectionId, { actor: actor('user-a') });
+    expect(result.inserted).toBe(SYNC_MAX_PAGES);
+    expect(asked).toHaveLength(SYNC_MAX_PAGES);
+    // Começo: 90 dias antes de 31/01/2027 = 02/11/2026; 200 páginas, 4 por dia → chegou em 21/12/2026.
+    const after = await repository.transaction(scopeA, (tx) => repository.find(tx, scopeA, started.connectionId));
+    expect(after!.syncCursor).toEqual({ [`${approval.itemId}-cc`]: '2026-12-21' });
+    expect(after!.syncRequestedAt).toBe(NOW.toISOString());
+    expect(after!.lastSuccessAt).toBe(NOW.toISOString());
+    expect(events.filter((event) => event.action === 'bank.connection_synced').at(-1)?.after).toMatchObject({ more: true });
+    // A próxima rodada continua de lá (menos os 3 dias de sobreposição), não de hoje.
+    asked.length = 0;
+    await service.sync(scopeA, started.connectionId, { actor: actor('user-a') });
+    expect(asked[0]!.from).toBe('2026-12-18');
   });
 
   it('revogar: avisa o provedor, guarda quem e quando, desliga as contas; conexão revogada não sincroniza', async () => {

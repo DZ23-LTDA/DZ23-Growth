@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
 
+import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -27,7 +28,9 @@ import type { FinanceScope } from '../api/src/finance/setup/index.js';
  *     gravada em audit_trail na transação da mudança;
  *   - clique duplo: a mesma baixa (e o mesmo título) pedidos ao mesmo tempo por duas conexões → um só;
  *   - trilha que falha desfaz tudo (nem título, nem razão);
- *   - B4 com o razão real: conta com saldo não desativa; depois da transferência, desativa.
+ *   - B4 com o razão real: conta com saldo não desativa; depois da transferência, desativa;
+ *   - F3-FIX2: duas empresas do MESMO inquilino — a B não lê nem altera título, parcela, baixa ou razão
+ *     da A no banco (RLS como dz23_app) e não pendura rateio/parcela na A (FK composta).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -115,6 +118,37 @@ describeWithDatabase('F3-B3: serviço de lançamentos no PostgreSQL', () => {
   }
 
   financeLedgerServiceContract(harness);
+
+  it('FIX2: empresa B do MESMO inquilino não lê nem altera título, parcela, baixa ou razão da A (RLS) e não pendura nada nela (FK)', async () => {
+    const h = harness();
+    const a = await serviceFixture(h);
+    const b = await serviceFixture(h);
+    expect(b.scope.tenantId).toBe(a.scope.tenantId);
+    const view = await h.run(a.scope, (tx) => service.createDocument(tx, apiActor, a.scope, receivable(a)));
+    const settled = await h.run(a.scope, (tx) => service.settle(tx, apiActor, a.scope, { installmentId: view.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: a.accountX, method: 'pix', source: 'manual', idempotencyKey: `baixa-${randomUUID()}` }));
+    const seen = await database.withTenantScope(b.scope, async (tx) => (await tx.execute(sql`SELECT
+        (SELECT count(*) FROM public.fin_documents WHERE company_id = ${a.scope.companyId})::int AS documents,
+        (SELECT count(*) FROM public.fin_installments WHERE company_id = ${a.scope.companyId})::int AS installments,
+        (SELECT count(*) FROM public.fin_allocations WHERE company_id = ${a.scope.companyId})::int AS allocations,
+        (SELECT count(*) FROM public.fin_settlements WHERE company_id = ${a.scope.companyId})::int AS settlements,
+        (SELECT count(*) FROM public.fin_ledger_entries WHERE company_id = ${a.scope.companyId})::int AS entries`)).rows[0]);
+    expect(seen).toEqual({ documents: 0, installments: 0, allocations: 0, settlements: 0, entries: 0 });
+    const touched = await database.withTenantScope(b.scope, async (tx) => ({
+      document: (await tx.execute(sql`UPDATE public.fin_documents SET description = 'invadido' WHERE id = ${view.document.id}::uuid`)).rowCount,
+      installment: (await tx.execute(sql`UPDATE public.fin_installments SET due_date = '2030-01-01' WHERE id = ${view.installments[1]!.id}::uuid`)).rowCount,
+    }));
+    expect(touched).toEqual({ document: 0, installment: 0 });
+    const intact = (await admin.query('SELECT d.description, i.due_date::text AS due_date FROM fin_documents d JOIN fin_installments i ON i.document_id = d.id WHERE i.id = $1', [view.installments[1]!.id])).rows[0];
+    expect(intact).toEqual({ description: 'Consultoria de março', due_date: '2027-04-10' });
+    // Rateio da B apontando o título da A → FK composta (o título não existe na B).
+    const crossed = await database.withTenantScope(b.scope, (tx) => tx.execute(sql`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by)
+      VALUES (${b.scope.tenantId}, ${b.scope.companyId}, ${view.document.id}::uuid, 9, ${b.income}::uuid, 100, 'teste')`)).then(() => null, (error: { code?: string; cause?: { code?: string } }) => error.code ?? error.cause?.code);
+    expect(crossed).toBe('23503');
+    // Pelo serviço: a B não acha a baixa nem a parcela da A.
+    expect(await codeOf(h.run(b.scope, (tx) => service.reverseSettlement(tx, apiActor, b.scope, { settlementId: settled.settlement.id, reason: 'Invasão', idempotencyKey: `estorno-${randomUUID()}` }))))
+      .toBe('FINANCE_SETTLEMENT_NOT_FOUND');
+  });
 
   it('clique duplo: a mesma baixa pedida ao mesmo tempo por duas conexões → uma baixa só, as duas respostas iguais', async () => {
     const h = harness();

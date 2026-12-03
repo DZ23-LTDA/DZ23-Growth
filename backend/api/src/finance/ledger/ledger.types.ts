@@ -162,6 +162,14 @@ export interface NewRenegotiationItem {
   openCents: number;
 }
 
+/** F3-FIX2: a renegociação gravada (para conferir o replay da chave: parcelas originais e ajuste). */
+export interface RenegotiationRow {
+  id: string;
+  adjustmentCents: number;
+  /** Parcelas originais, em minúsculas e em ordem. */
+  installmentIds: string[];
+}
+
 export interface NewAttachment {
   id: string;
   documentId: string;

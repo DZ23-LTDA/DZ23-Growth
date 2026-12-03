@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { Field } from "@/components/ds/Field";
@@ -9,6 +9,7 @@ import { formatFiscalCode, normalizeFiscalCode, type FiscalCodeType } from "../.
 import { describedBy } from "./catalog-form";
 import { FieldError, FieldWarning } from "./fields";
 import { useFiscalCodeSearch } from "./hooks";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface FiscalCodeFieldProps {
   type: FiscalCodeType;
@@ -37,18 +38,14 @@ export function FiscalCodeField({ type, label, value, onChange, error, warning, 
   const warningId = `${baseId}-aviso`;
   const statusId = `${baseId}-status`;
   const [chosen, setChosen] = useState<{ code: string; description: string } | null>(null);
-  const [term, setTerm] = useState("");
 
   const typed = value.trim();
   const complete = normalizeFiscalCode(type, typed) !== null;
   const wantsSearch = typed.length >= 2 && !complete;
 
-  // Espera a pessoa parar de digitar antes de consultar.
-  useEffect(() => {
-    const next = wantsSearch ? typed : "";
-    const timer = window.setTimeout(() => setTerm(next), SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [typed, wantsSearch]);
+  // Espera a pessoa parar de digitar antes de consultar; sem busca (vazio ou código completo), o
+  // termo volta a vazio na hora.
+  const term = useDebounced(wantsSearch ? typed : "", SEARCH_DELAY_MS);
 
   const search = useFiscalCodeSearch(type, wantsSearch ? term : "");
   const showResults = wantsSearch && term === typed;

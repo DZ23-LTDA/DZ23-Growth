@@ -46,6 +46,8 @@ class FakeProvider implements PaymentProvider {
   /** Cria no provedor e ainda assim responde com erro (prazo esgotado depois de criar). */
   createThenFail = false;
   statusOnGet: ProviderCharge['status'] | null = null;
+  /** F3-FIX2: segura cada criação até abrir (para duas requisições se cruzarem no meio). */
+  gate: Promise<void> | null = null;
 
   failNext(code: PaymentProviderError['code'], status = 503) {
     this.failures.push(new PaymentProviderError(code, status, code === 'PAYMENT_PROVIDER_REJECTED' ? 'O parceiro recusou: CPF inválido.' : 'O parceiro está fora do ar agora.'));
@@ -53,6 +55,7 @@ class FakeProvider implements PaymentProvider {
 
   async createCharge(input: CreateChargeInput): Promise<ProviderCharge> {
     this.calls.push(structuredClone(input));
+    if (this.gate) await this.gate;
     const failure = this.failures.shift();
     if (failure && !this.createThenFail) throw failure;
     const existing = this.created.get(input.chargeId);
@@ -281,6 +284,90 @@ describe('ChargesService (F3-E1)', () => {
     expect(error.code).toBe('CHARGE_ALREADY_ACTIVE');
     expect(error.details.chargeId).toBe('99999999-9999-4999-8999-999999999999');
     expect(provider.calls.map((call) => call.chargeId)).toEqual(['99999999-9999-4999-8999-999999999999']);
+  });
+
+  /* F3-FIX2 (ALTO Codex onda 3): a reserva da tentativa é atômica; só um processo chama o provedor. */
+  const STALE_ID = '99999999-9999-4999-8999-999999999999';
+  const staleRow = () => ({ id: STALE_ID, installmentId: PARCELA_2, kind: 'boleto_pix' as const, provider: 'parceiro_asaas', simulated: true, amountCents: 40_000,
+    dueDate: '2026-12-10', expiresAt: null, description: 'Venda nº 123 — parcela 2/3', terms: { fineBp: 200, interestMonthlyBp: 100, discountCents: 0, discountUntil: null, graceDays: 0 },
+    maxInstallments: null, payer, publicTokenHash: 'a'.repeat(64), replacesChargeId: null, idempotencyKey: 'cobranca-antiga', createdBy: 'user-financeiro' });
+  const codeOrOk = (result: PromiseSettledResult<unknown>) => (result.status === 'rejected' ? String((result.reason as { code?: string }).code) : 'ok');
+
+  it('FIX2 corrida: duas requisições ao mesmo tempo sobre a mesma tentativa parada → o provedor recebe 1 criação só; a outra recebe 409', async () => {
+    const { service, provider, repository, advance, context } = setup();
+    await repository.insert(undefined, scope, staleRow());
+    advance(3 * 60_000);
+    let open!: () => void;
+    provider.gate = new Promise((resolve) => { open = resolve; });
+    const both = Promise.allSettled([
+      service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }),
+      service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0003' }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open();
+    const results = await both;
+    expect(provider.calls.filter((call) => call.chargeId === STALE_ID)).toHaveLength(1);
+    expect(results.map(codeOrOk).sort()).toEqual(['CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS']);
+    expect(repository.all().find((item) => item.id === STALE_ID)).toMatchObject({ status: 'ativa' });
+  });
+
+  it('FIX2 corrida: a mesma reserva vale no "Atualizar" e na repetição da chave (o outro vê o estado atual e não chama o provedor)', async () => {
+    const { service, provider, repository, advance, context } = setup();
+    await repository.insert(undefined, scope, staleRow());
+    advance(3 * 60_000);
+    let open!: () => void;
+    provider.gate = new Promise((resolve) => { open = resolve; });
+    const both = Promise.allSettled([
+      service.refresh(context(), scope, STALE_ID),
+      service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-antiga' }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open();
+    await both;
+    expect(provider.calls.filter((call) => call.chargeId === STALE_ID)).toHaveLength(1);
+  });
+
+  it('FIX2 corrida: duas requisições ao mesmo tempo sobre a mesma tentativa incerta → 1 reconsulta só no provedor; a outra não chama o provedor', async () => {
+    const { service, provider, repository, context } = setup();
+    provider.createThenFail = true;
+    provider.failNext('PAYMENT_PROVIDER_UNAVAILABLE');
+    const failed = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    expect(failed.charge.outcomeUncertain).toBe(true);
+    provider.createThenFail = false;
+    let open!: () => void;
+    provider.gate = new Promise((resolve) => { open = resolve; });
+    const both = Promise.allSettled([
+      service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }),
+      service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0003' }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    open();
+    const results = await both;
+    // 1ª chamada (a que caiu) + 1 reconsulta só.
+    expect(provider.calls.filter((call) => call.chargeId === failed.charge.id)).toHaveLength(2);
+    expect(provider.cancelled).toEqual([`pay_${failed.charge.id.slice(0, 8)}`]);
+    expect(results.map(codeOrOk)).toContain('CHARGE_CREATION_IN_PROGRESS');
+    expect(repository.all().find((item) => item.id === failed.charge.id)).toMatchObject({ status: 'falhou', outcomeUncertain: false, sendingAt: null });
+  });
+
+  it('FIX2 reserva da incerta vence em 2 min (processo caiu no meio da reconsulta): depois disso outro processo reconsulta', async () => {
+    const { service, provider, repository, advance, context } = setup();
+    provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
+    const failed = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    // Outro processo reservou e caiu (a marca "em envio" ficou).
+    expect(await repository.claimUncertain(undefined, scope, failed.charge.id, { at: NOW.toISOString(), staleBefore: new Date(NOW.getTime() - 120_000).toISOString(), updatedBy: 'outro' })).not.toBeNull();
+    expect((await errorOf(service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' }))).code).toBe('CHARGE_CREATION_IN_PROGRESS');
+    expect(provider.calls).toHaveLength(1);
+    advance(3 * 60_000);
+    const next = await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0002' });
+    expect(next.charge.status).toBe('ativa');
+  });
+
+  it('FIX2 defesa no repositório: com tentativa incerta na parcela, outra tentativa viva é recusada (uncertain_conflict)', async () => {
+    const { service, provider, repository, context } = setup();
+    provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);
+    await service.create(context(), scope, { installmentId: PARCELA_2, kind: 'boleto_pix', idempotencyKey: 'cobranca-0001' });
+    expect(await repository.insert(undefined, scope, { ...staleRow(), idempotencyKey: 'cobranca-direta', publicTokenHash: 'b'.repeat(64) })).toBe('uncertain_conflict');
   });
 
   it('cancelar: cancela no provedor e grava com motivo; cobrança paga não cancela', async () => {

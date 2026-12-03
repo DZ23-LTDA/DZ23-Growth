@@ -26,7 +26,8 @@ async function escolherCesta(user: ReturnType<typeof userEvent.setup>) {
   const dialogo = await screen.findByRole("dialog", { name: "Gerar orçamento de “Cestas de Natal”" });
   await preencher(user, within(dialogo).getByLabelText("Buscar item"), "cesta");
   await user.click(await within(dialogo).findByRole("button", { name: "Adicionar Cesta básica" }));
-  // A busca limpa e o atraso de digitação (250 ms) assenta antes de seguir (sem atualização fora do act).
+  // Escolher limpa a busca; o vazio entra na hora (useDebounced não agenda timer para texto vazio),
+  // então a situação volta ao texto inicial sem nenhuma atualização atrasada fora do act.
   expect(await within(dialogo).findByText("Digite 2 letras ou mais do nome, SKU ou código de barras.")).toBeInTheDocument();
   return dialogo;
 }

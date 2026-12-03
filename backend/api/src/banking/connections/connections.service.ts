@@ -306,13 +306,15 @@ export class BankConnectionsService<Tx = unknown> {
     const provider = this.provider();
     const now = this.now();
     const today = businessToday(now);
-    const fetched: Array<{ bankAccountId: string; providerAccountId: string; lines: ProviderStatementLine[] }> = [];
+    // F3-FIX2: `reached` = dia até onde o extrato veio inteiro. Com o teto de páginas e ainda mais por trazer, NÃO é hoje.
+    const fetched: Array<{ bankAccountId: string; providerAccountId: string; lines: ProviderStatementLine[]; reached: string | null; more: boolean }> = [];
     try {
       for (const link of connection.accounts) {
         const cursorDate = connection.syncCursor?.[link.providerAccountId];
         const from = options.from ?? (cursorDate && isValidIsoDate(cursorDate) ? addDays(cursorDate, -SYNC_OVERLAP_DAYS) : addDays(today, -SYNC_FIRST_WINDOW_DAYS));
         const lines: ProviderStatementLine[] = [];
         let cursor: string | undefined;
+        let more = false;
         for (let page = 0; page < SYNC_MAX_PAGES; page += 1) {
           const result = await provider.listTransactions({ itemId: connection.providerItemId, providerAccountId: link.providerAccountId, from: from > today ? today : from, to: today, ...(cursor ? { cursor } : {}) });
           for (const transaction of result.transactions) {
@@ -327,10 +329,11 @@ export class BankConnectionsService<Tx = unknown> {
               checkNumber: null,
             });
           }
+          more = Boolean(result.nextCursor);
           if (!result.nextCursor) break;
           cursor = result.nextCursor;
         }
-        fetched.push({ bankAccountId: link.bankAccountId, providerAccountId: link.providerAccountId, lines });
+        fetched.push({ bankAccountId: link.bankAccountId, providerAccountId: link.providerAccountId, lines, more, reached: more ? reachedDay(lines, today) : today });
       }
     } catch (error) {
       if (error instanceof BankingProviderError) await this.recordFailure(scope, connection, error, actor);
@@ -347,18 +350,21 @@ export class BankConnectionsService<Tx = unknown> {
         total.inserted += result.inserted;
         total.duplicates += result.duplicates;
         total.probableDuplicates += result.probableDuplicates;
-        cursor[item.providerAccountId] = today;
+        // Parou no teto com mais por trazer: o cursor vai ao dia até onde chegou (sem avanço se não dá para saber).
+        if (item.reached !== null) cursor[item.providerAccountId] = item.reached;
       }
+      const more = fetched.some((item) => item.more);
       const at = now.toISOString();
       await this.repository.update(tx, scope, connectionId, {
-        status: 'ativa', lastSyncAt: at, lastSuccessAt: at, lastErrorCode: null, lastErrorAt: null, syncRequestedAt: null, syncCursor: cursor,
+        // Ainda há mais: fica pedida (a rotina de 5 min continua de onde parou).
+        status: 'ativa', lastSyncAt: at, lastSuccessAt: at, lastErrorCode: null, lastErrorAt: null, syncRequestedAt: more ? at : null, syncCursor: cursor,
       }, actor.actorId);
       await actor.audit({
         action: 'bank.connection_synced',
         resource: 'reconciliation',
         recordId: connectionId,
-        summary: `Extrato do Open Finance atualizado: ${total.inserted} lançamento(s) novo(s), ${total.duplicates} repetido(s).`,
-        after: { ...total, accounts: fetched.length },
+        summary: `Extrato do Open Finance atualizado: ${total.inserted} lançamento(s) novo(s), ${total.duplicates} repetido(s).${more ? ' Ainda há lançamentos a trazer: a próxima rodada continua de onde parou.' : ''}`,
+        after: { ...total, accounts: fetched.length, ...(more ? { more: true } : {}) },
         scope,
       }, tx);
       return total;
@@ -499,4 +505,17 @@ export class BankConnectionsService<Tx = unknown> {
     if (!found) throw new BankConnectionError('BANK_CONNECTION_NOT_FOUND');
     return found;
   }
+}
+
+/**
+ * F3-FIX2: dia até onde o extrato veio inteiro quando a sincronização parou no teto de páginas. As páginas
+ * em ordem de data crescente → o dia do último lançamento lido (a sobreposição de 3 dias da próxima rodada
+ * cobre o resto daquele dia). Em ordem decrescente ou sem lançamento não dá para saber → `null` (o cursor
+ * não anda; a conexão fica pedida e a próxima rodada começa do mesmo ponto).
+ */
+function reachedDay(lines: readonly ProviderStatementLine[], today: string): string | null {
+  const first = lines[0]?.postedOn;
+  const last = lines.at(-1)?.postedOn;
+  if (!first || !last || !isValidIsoDate(last) || last < first) return null;
+  return last > today ? today : last;
 }

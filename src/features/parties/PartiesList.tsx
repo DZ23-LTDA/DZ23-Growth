@@ -18,6 +18,7 @@ import { CREDIT_STATUS_LABELS, formatPartyDocument, partyCity } from "./format";
 import { useParties } from "./hooks";
 import { PartyDetail } from "./PartyDetail";
 import { PartyForm } from "./PartyForm";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface PartiesListProps {
   /** Cliente (tela Clientes) ou fornecedor (tela Fornecedores). */
@@ -52,16 +53,6 @@ const COPY: Record<PartiesListProps["role"], { title: string; description: strin
 
 const SELECT_CLASS =
   "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm";
-
-/** Valor que só muda depois de `delay` ms sem digitação. */
-function useDebounced<T>(value: T, delay: number): T {
-  const [current, setCurrent] = useState(value);
-  useEffect(() => {
-    const id = window.setTimeout(() => setCurrent(value), delay);
-    return () => window.clearTimeout(id);
-  }, [value, delay]);
-  return current;
-}
 
 function activeParam(filter: ActiveFilter): boolean | undefined {
   if (filter === "ativos") return true;

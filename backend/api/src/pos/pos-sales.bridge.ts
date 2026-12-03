@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { posSaleToCommissionInput, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
-import { createSalesReceivablesAdapter } from '../finance/sales-receivables.adapter.js';
+import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { PartiesRepositoryError } from '../parties/parties.types.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
@@ -260,10 +260,12 @@ export class DrizzlePosConsumerParties implements PosConsumerParties {
 
 /**
  * Ponte do PDV no Postgres: as mesmas peças do domínio de vendas do `app.ts` (repositórios Drizzle,
- * numeração A3, recebíveis C5 só para cancelar/ler, comissões C6 com a leitura das parcelas do PDV).
+ * numeração A3, recebíveis no razão (F3-C1) só para cancelar/ler/trocar o dono, comissões C6 com a leitura
+ * das parcelas do PDV).
  */
 export function createPostgresPosSalesBridge(database: DatabaseService): PosSalesBridge<DatabaseTransaction> {
-  const receivables = createSalesReceivablesAdapter(database);
+  // F3-C1: o espelho do PDV cancela, lê e troca o dono das parcelas no razão.
+  const receivables = createLedgerReceivablesAdapter(database);
   const pricing = new DrizzlePricingRepository(database);
   const commissions = new CommissionsService(drizzleCommissionStore(database), { receivables: withPosLedgerReceivables(receivables, database) });
   return new PosSalesBridge<DatabaseTransaction>({

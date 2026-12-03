@@ -36,9 +36,11 @@ const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-f2f1-${randomUUID()}`;
-const companyA = `empresa-f2f1-a-${randomUUID()}`;
-const companyB = `empresa-f2f1-b-${randomUUID()}`;
+// F3-C2: o título do PDV nasce no razão, que precisa dos padrões do financeiro da empresa (criados na
+// primeira venda) — então a empresa existe de verdade (tenants/companies, ids uuid).
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const scopeB = { tenantId, companyId: companyB };
 const CORTE = randomUUID();
@@ -61,6 +63,10 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
     })));
     pos = new PosRepository(database);
     await cleanup();
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino F2-F1', 'active')", [tenantId, `tenant-f2f1-${tenantId}`]);
+    for (const company of [companyA, companyB]) {
+      await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa F2-F1', 'active')", [company, tenantId, `empresa-f2f1-${company}`]);
+    }
     await admin.query(
       `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
        VALUES ($1, $2, $3, 'pf', ARRAY['customer'], 'Maria Cliente F1', 'dono', 'dono', 'dono')`, [CLIENTE, tenantId, companyA],
@@ -104,6 +110,22 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
     for (const table of ['commission_rules', 'salespeople', 'catalog_item_variants', 'catalog_items', 'party_addresses', 'party_contacts', 'parties']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
     }
+    // Razão (F3-C2): só-inserção recusa DELETE até do dono; os gatilhos saem só nesta transação.
+    await admin.query('BEGIN');
+    try {
+      const ledgerTables = ['fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents'];
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of ledgerTables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK');
+    }
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    for (const table of ['fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories', 'companies']) {
+      await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
+    }
+    await admin.query('DELETE FROM public.tenants WHERE id::text = $1', [tenantId]).catch(() => undefined);
   }
 
   async function count(sql: string, params: unknown[]): Promise<number> {
@@ -134,12 +156,14 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
   it('venda com produto do catálogo grava o nome do catálogo; título com nome e id da pessoa', async () => {
     sale = await finalize(`f1-venda-${randomUUID()}`);
     expect(sale.items.map((item) => item.name)).toEqual(['Corte masculino', 'Pomada (cor: azul)']);
-    const { rows } = await admin.query<{ data: Record<string, unknown> }>(
-      `SELECT data FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'finance' AND data ->> 'saleId' = $3 ORDER BY (data ->> 'paymentIndex')::int`,
-      [tenantId, companyA, sale.id],
+    // F3-C2: os títulos do PDV estão no razão (fin_documents), um por forma de pagamento.
+    const { rows } = await admin.query<{ party_id: string | null; description: string }>(
+      `SELECT d.party_id::text AS party_id, d.description FROM public.fin_documents AS d
+        WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.origin = 'pdv' AND d.origin_ref LIKE $3 ORDER BY d.origin_ref`,
+      [tenantId, companyA, `${sale.id}:%`],
     );
     expect(rows).toHaveLength(2);
-    expect(rows.every((row) => row.data.customer === 'Maria Cliente F1' && row.data.partyId === CLIENTE)).toBe(true);
+    expect(rows.every((row) => row.description.includes('Maria Cliente F1') && row.party_id === CLIENTE)).toBe(true);
   });
 
   it('produto fora do catálogo → 422 POS_PRODUCT_NOT_FOUND e nada gravado', async () => {
@@ -165,7 +189,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
 
   it('venda no domínio de vendas + comissão da C6, sem título nem estoque em dobro', async () => {
     const bridge = createPostgresPosSalesBridge(database);
-    const financeBefore = await count(`SELECT count(*) AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId]);
+    const financeBefore = await count(`SELECT count(*) AS n FROM public.fin_documents WHERE tenant_id = $1`, [tenantId]);
     const movementsBefore = await count('SELECT count(*) AS n FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
     const result = await bridge.recordSale({ scope: scopeA, sale, actorId: 'user-operadora', audit });
     expect(result).toMatchObject({ created: true, salespersonId: LUCAS, warning: null, salesDocumentId: posMirrorSaleId(scopeA, sale.id) });
@@ -179,7 +203,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
       [tenantId, result.salesDocumentId],
     );
     expect(entries.map((row) => [row.item_id, Number(row.amount_cents)])).toEqual([[CORTE, 2700], [POMADA, 360]]);
-    expect(await count(`SELECT count(*) AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId])).toBe(financeBefore);
+    expect(await count(`SELECT count(*) AS n FROM public.fin_documents WHERE tenant_id = $1`, [tenantId])).toBe(financeBefore);
     expect(await count('SELECT count(*) AS n FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId])).toBe(0);
     expect(await count('SELECT count(*) AS n FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId])).toBe(movementsBefore);
     expect(events.map((event) => event.action)).toContain('sales.sale.confirm');

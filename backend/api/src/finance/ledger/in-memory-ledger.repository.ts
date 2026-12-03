@@ -43,6 +43,7 @@ import type {
   NewRenegotiationItem,
   NewSettlement,
   NewTransfer,
+  RenegotiationRow,
   SettlementRow,
   TitleFilter,
   TitleList,
@@ -370,6 +371,15 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async findTransfer(_tx: unknown, scope: FinanceScope, id: string): Promise<TransferRow | null> {
     const row = isLedgerUuid(id) ? this.store(scope).transfers.get(id.toLowerCase()) : undefined;
     return row ? { ...row } : null;
+  }
+
+  async findRenegotiation(_tx: unknown, scope: FinanceScope, id: string): Promise<RenegotiationRow | null> {
+    if (!isLedgerUuid(id)) return null;
+    const store = this.store(scope);
+    const row = store.renegotiations.get(id.toLowerCase());
+    if (!row) return null;
+    const installmentIds = [...store.renegotiatedInstallments].filter(([, renegotiationId]) => renegotiationId === row.id).map(([installmentId]) => installmentId).sort();
+    return { id: row.id, adjustmentCents: row.adjustmentCents, installmentIds };
   }
 
   async findByIdempotencyKey(_tx: unknown, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null> {

@@ -12,6 +12,14 @@ import type { ChargeKind, ChargePayer } from '../payment-provider.port.js';
  * da empresa: `withTenantScope`); toda leitura filtra pela empresa e o RLS confere de novo. A página
  * pública descobre a empresa pelo hash do token com `dz23_private.fin_charge_public_scope` (SECURITY
  * DEFINER) e lê o resto no escopo da empresa.
+ *
+ * F3-FIX2 (migração 20261203000650): só UM processo chama o provedor por tentativa.
+ *   - 'criando' parada: `update(..., guard: { attemptedAt })` é compare-and-set com o `attempted_at` LIDO
+ *     (ao milissegundo); quem chega depois não grava e recebe o estado atual.
+ *   - incerta ('falhou' + dúvida): `claimUncertain` grava a marca "em envio" (`sending_at`) se estiver livre
+ *     ou vencida; quem não pega a marca não reconsulta. A marca sai junto com o resultado.
+ *   - o índice único `fin_charges_one_open_attempt_per_installment` recusa outra tentativa viva enquanto
+ *     houver uma incerta na parcela (`uncertain_conflict`).
  */
 export const CHARGE_STATUSES = ['criando', 'ativa', 'paga', 'cancelada', 'expirada', 'falhou'] as const;
 export type ChargeStatus = (typeof CHARGE_STATUSES)[number];
@@ -46,6 +54,8 @@ export interface ChargeRecord {
   /** Falha sem certeza (prazo, fora do ar, resposta estranha): reconsultar antes de outra tentativa. */
   outcomeUncertain: boolean;
   attemptedAt: string | null;
+  /** F3-FIX2: reconsulta da incerta em andamento desde (marca "em envio"; vence em 2 min). */
+  sendingAt: string | null;
   cancelReason: string | null;
   cancelledAt: string | null;
   cancelledBy: string | null;
@@ -60,8 +70,8 @@ export type NewCharge = Pick<ChargeRecord, 'id' | 'installmentId' | 'kind' | 'pr
   | 'description' | 'terms' | 'maxInstallments' | 'payer' | 'publicTokenHash' | 'replacesChargeId' | 'idempotencyKey' | 'createdBy'>;
 
 export type ChargePatch = Partial<Pick<ChargeRecord, 'status' | 'providerChargeId' | 'txid' | 'pixCopiaECola' | 'linhaDigitavel' | 'barcode'
-  | 'checkoutUrl' | 'paidAt' | 'paidCents' | 'failureCode' | 'failureMessage' | 'outcomeUncertain' | 'attemptedAt' | 'cancelReason' | 'cancelledAt'
-  | 'cancelledBy'>> & { updatedBy: string };
+  | 'checkoutUrl' | 'paidAt' | 'paidCents' | 'failureCode' | 'failureMessage' | 'outcomeUncertain' | 'attemptedAt' | 'sendingAt' | 'cancelReason'
+  | 'cancelledAt' | 'cancelledBy'>> & { updatedBy: string };
 
 /** A parcela a cobrar, com o que a cobrança precisa (valor aberto, vencimento, condições e pagador). */
 export interface ChargeInstallmentContext {
@@ -111,7 +121,11 @@ export interface ChargeListRow extends ChargeRecord {
   ownerId: string;
 }
 
-export type InsertOutcome = 'inserted' | 'live_conflict' | 'duplicate';
+/** `uncertain_conflict`: a parcela tem tentativa incerta (reconsultar antes de outra). */
+export type InsertOutcome = 'inserted' | 'live_conflict' | 'uncertain_conflict' | 'duplicate';
+
+/** Compare-and-set: só grava se o `attempted_at` ainda for o lido (`null` = nunca enviada). */
+export type ChargeUpdateGuard = { attemptedAt: string | null };
 
 export interface ChargesRepository<Tx = DatabaseTransaction> {
   installmentContext(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeInstallmentContext | null>;
@@ -122,8 +136,13 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
   liveForInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeRecord | null>;
   /** Tentativas que falharam sem certeza (reconsultar antes de outra). */
   uncertainForInstallment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeRecord[]>;
-  /** `expectedStatus`: só muda se a situação ainda for essa (senão `null`, sem gravar). */
-  update(tx: Tx, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch): Promise<ChargeRecord | null>;
+  /** `expectedStatus` (e o `guard`, se vier): só muda se ainda for isso (senão `null`, sem gravar). */
+  update(tx: Tx, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch, guard?: ChargeUpdateGuard): Promise<ChargeRecord | null>;
+  /**
+   * Marca "em envio" de uma tentativa incerta: grava `sending_at = at` só se ela ainda for 'falhou' com
+   * dúvida e a marca estiver livre ou vencida (anterior a `staleBefore`). Sem marca → `null`.
+   */
+  claimUncertain(tx: Tx, scope: FinanceScope, id: string, input: { at: string; staleBefore: string; updatedBy: string }): Promise<ChargeRecord | null>;
   list(tx: Tx, scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListRow[]; total: number }>;
   companyName(tx: Tx, scope: FinanceScope): Promise<string>;
   findByTokenHash(tx: Tx, scope: FinanceScope, tokenHash: string): Promise<ChargeRecord | null>;
@@ -158,7 +177,8 @@ type ChargeDbRow = {
   due_date: string | null; expires_at: Date | string | null; description: string; terms: ChargeTerms; max_installments: number | null; payer: ChargePayer;
   public_token_hash: string; replaces_charge_id: string | null; provider_charge_id: string | null; txid: string | null; pix_copia_cola: string | null;
   linha_digitavel: string | null; barcode: string | null; checkout_url: string | null; paid_at: Date | string | null; paid_cents: string | null;
-  failure_code: string | null; failure_message: string | null; outcome_uncertain: boolean; attempted_at: Date | string | null; cancel_reason: string | null;
+  failure_code: string | null; failure_message: string | null; outcome_uncertain: boolean; attempted_at: Date | string | null; sending_at: Date | string | null;
+  cancel_reason: string | null;
   cancelled_at: Date | string | null; cancelled_by: string | null; idempotency_key: string; created_at: Date | string; updated_at: Date | string;
   created_by: string; updated_by: string | null;
 };
@@ -166,7 +186,7 @@ type ChargeDbRow = {
 const CHARGE_COLUMNS = sql.raw(`c.id, c.installment_id, c.kind, c.provider, c.simulated, c.status, c.amount_cents::text AS amount_cents,
   c.due_date::text AS due_date, c.expires_at, c.description, c.terms, c.max_installments, c.payer, c.public_token_hash, c.replaces_charge_id,
   c.provider_charge_id, c.txid, c.pix_copia_cola, c.linha_digitavel, c.barcode, c.checkout_url, c.paid_at, c.paid_cents::text AS paid_cents,
-  c.failure_code, c.failure_message, c.outcome_uncertain, c.attempted_at, c.cancel_reason, c.cancelled_at, c.cancelled_by, c.idempotency_key,
+  c.failure_code, c.failure_message, c.outcome_uncertain, c.attempted_at, c.sending_at, c.cancel_reason, c.cancelled_at, c.cancelled_by, c.idempotency_key,
   c.created_at, c.updated_at, c.created_by, c.updated_by`);
 
 function toCharge(row: ChargeDbRow): ChargeRecord {
@@ -176,7 +196,8 @@ function toCharge(row: ChargeDbRow): ChargeRecord {
     maxInstallments: row.max_installments, payer: row.payer, publicTokenHash: row.public_token_hash, replacesChargeId: row.replaces_charge_id,
     providerChargeId: row.provider_charge_id, txid: row.txid, pixCopiaECola: row.pix_copia_cola, linhaDigitavel: row.linha_digitavel, barcode: row.barcode,
     checkoutUrl: row.checkout_url, paidAt: isoOrNull(row.paid_at), paidCents: numOrNull(row.paid_cents), failureCode: row.failure_code,
-    failureMessage: row.failure_message, outcomeUncertain: row.outcome_uncertain, attemptedAt: isoOrNull(row.attempted_at), cancelReason: row.cancel_reason,
+    failureMessage: row.failure_message, outcomeUncertain: row.outcome_uncertain, attemptedAt: isoOrNull(row.attempted_at), sendingAt: isoOrNull(row.sending_at),
+    cancelReason: row.cancel_reason,
     cancelledAt: isoOrNull(row.cancelled_at), cancelledBy: row.cancelled_by, idempotencyKey: row.idempotency_key, createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at), createdBy: row.created_by, updatedBy: row.updated_by,
   };
@@ -185,7 +206,7 @@ function toCharge(row: ChargeDbRow): ChargeRecord {
 const PATCH_COLUMNS: Record<keyof Omit<ChargePatch, 'updatedBy'>, string> = {
   status: 'status', providerChargeId: 'provider_charge_id', txid: 'txid', pixCopiaECola: 'pix_copia_cola', linhaDigitavel: 'linha_digitavel',
   barcode: 'barcode', checkoutUrl: 'checkout_url', paidAt: 'paid_at', paidCents: 'paid_cents', failureCode: 'failure_code',
-  failureMessage: 'failure_message', outcomeUncertain: 'outcome_uncertain', attemptedAt: 'attempted_at', cancelReason: 'cancel_reason',
+  failureMessage: 'failure_message', outcomeUncertain: 'outcome_uncertain', attemptedAt: 'attempted_at', sendingAt: 'sending_at', cancelReason: 'cancel_reason',
   cancelledAt: 'cancelled_at', cancelledBy: 'cancelled_by',
 };
 
@@ -281,7 +302,11 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
       return 'inserted';
     } catch (error) {
       const failure = pgError(error);
-      if (failure?.code === '23505') return failure.constraint === 'fin_charges_one_live_per_installment' ? 'live_conflict' : 'duplicate';
+      if (failure?.code === '23505') {
+        if (failure.constraint === 'fin_charges_one_live_per_installment') return 'live_conflict';
+        if (failure.constraint === 'fin_charges_one_open_attempt_per_installment') return 'uncertain_conflict';
+        return 'duplicate';
+      }
       throw error;
     }
   }
@@ -317,15 +342,30 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     return rows.map(toCharge);
   }
 
-  async update(tx: DatabaseTransaction, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch): Promise<ChargeRecord | null> {
+  async update(tx: DatabaseTransaction, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch, guard?: ChargeUpdateGuard): Promise<ChargeRecord | null> {
     if (!isChargeUuid(id)) return null;
     const sets: SQL[] = [sql`updated_by = ${patch.updatedBy}`];
     for (const [field, column] of Object.entries(PATCH_COLUMNS) as Array<[keyof typeof PATCH_COLUMNS, string]>) {
       if (patch[field] !== undefined) sets.push(sql`${sql.raw(column)} = ${patch[field]}`);
     }
+    // Compare-and-set ao milissegundo (o lido passou por Date/ISO): duas requisições com o mesmo valor lido → uma só grava.
+    const cas = guard === undefined ? sql`` : guard.attemptedAt === null
+      ? sql` AND c.attempted_at IS NULL`
+      : sql` AND pg_catalog.date_trunc('milliseconds', c.attempted_at) = ${guard.attemptedAt}::timestamptz`;
     const rows = (await tx.execute(sql`
       UPDATE public.fin_charges AS c SET ${sql.join(sets, sql`, `)}
-       WHERE ${this.scoped(scope)} AND c.id = ${id.toLowerCase()}::uuid AND c.status = ${expectedStatus}
+       WHERE ${this.scoped(scope)} AND c.id = ${id.toLowerCase()}::uuid AND c.status = ${expectedStatus}${cas}
+       RETURNING ${CHARGE_COLUMNS}
+    `)).rows as ChargeDbRow[];
+    return rows[0] ? toCharge(rows[0]) : null;
+  }
+
+  async claimUncertain(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { at: string; staleBefore: string; updatedBy: string }): Promise<ChargeRecord | null> {
+    if (!isChargeUuid(id)) return null;
+    const rows = (await tx.execute(sql`
+      UPDATE public.fin_charges AS c SET sending_at = ${input.at}::timestamptz, updated_by = ${input.updatedBy}
+       WHERE ${this.scoped(scope)} AND c.id = ${id.toLowerCase()}::uuid AND c.status = 'falhou' AND c.outcome_uncertain
+         AND (c.sending_at IS NULL OR c.sending_at < ${input.staleBefore}::timestamptz)
        RETURNING ${CHARGE_COLUMNS}
     `)).rows as ChargeDbRow[];
     return rows[0] ? toCharge(rows[0]) : null;
@@ -444,12 +484,13 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
     const all = [...this.charges.values()].filter((item) => item.scope.tenantId === scope.tenantId && item.scope.companyId === scope.companyId);
     if (this.charges.has(this.key(scope, row.id)) || all.some((item) => item.createdBy === row.createdBy && item.idempotencyKey === row.idempotencyKey)) return 'duplicate';
     if (all.some((item) => item.installmentId === row.installmentId && (item.status === 'criando' || item.status === 'ativa'))) return 'live_conflict';
+    if (all.some((item) => item.installmentId === row.installmentId && item.status === 'falhou' && item.outcomeUncertain)) return 'uncertain_conflict';
     if (!this.installments.has(this.key(scope, row.installmentId))) throw Object.assign(new Error('FK fin_charges_installment_fkey'), { code: '23503' });
     const now = this.clock().toISOString();
     this.charges.set(this.key(scope, row.id), {
       ...structuredClone(row), scope: { ...scope }, status: 'criando', providerChargeId: null, txid: null, pixCopiaECola: null, linhaDigitavel: null,
       barcode: null, checkoutUrl: null, paidAt: null, paidCents: null, failureCode: null, failureMessage: null, outcomeUncertain: false, attemptedAt: null,
-      cancelReason: null, cancelledAt: null, cancelledBy: null, createdAt: now, updatedAt: now, updatedBy: null,
+      sendingAt: null, cancelReason: null, cancelledAt: null, cancelledBy: null, createdAt: now, updatedAt: now, updatedBy: null,
     });
     return 'inserted';
   }
@@ -484,9 +525,10 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((item) => this.get(scope, item.id)!);
   }
 
-  async update(_tx: unknown, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch): Promise<ChargeRecord | null> {
+  async update(_tx: unknown, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch, guard?: ChargeUpdateGuard): Promise<ChargeRecord | null> {
     const current = this.charges.get(this.key(scope, id));
     if (!current || current.status !== expectedStatus) return null;
+    if (guard !== undefined && current.attemptedAt !== guard.attemptedAt) return null;
     if (patch.status !== undefined && patch.status !== current.status && !TRANSITIONS[current.status].includes(patch.status)) {
       throw Object.assign(new Error('CHARGE_STATUS_TRANSITION'), { code: '23514', hint: 'DZ23_CHARGE_STATUS_TRANSITION' });
     }
@@ -497,6 +539,14 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
     }
     const { updatedBy, ...rest } = patch;
     Object.assign(current, Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)), { updatedBy, updatedAt: this.clock().toISOString() });
+    return this.get(scope, id);
+  }
+
+  async claimUncertain(_tx: unknown, scope: FinanceScope, id: string, input: { at: string; staleBefore: string; updatedBy: string }): Promise<ChargeRecord | null> {
+    const current = this.charges.get(this.key(scope, id));
+    if (!current || current.status !== 'falhou' || !current.outcomeUncertain) return null;
+    if (current.sendingAt !== null && !(current.sendingAt < input.staleBefore)) return null;
+    Object.assign(current, { sendingAt: input.at, updatedBy: input.updatedBy, updatedAt: this.clock().toISOString() });
     return this.get(scope, id);
   }
 

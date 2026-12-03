@@ -10,6 +10,8 @@ import type { DatabaseService, DatabaseTransaction } from '../../database/index.
  *             `dz23_private.record_provider_webhook_event`. Repetido (mesmo provedor + id) → `inserted:
  *             false` e quem chama responde 200 sem efeito. Exceção: evento que FALHOU, com o mesmo
  *             corpo, volta a `recebido` (`inserted: true`) para a retentativa do provedor funcionar.
+ *             F3-FIX2 (migração 20261203000650): o evento PRESO em `recebido` há mais de 15 min (o
+ *             processo caiu entre gravar e fechar), com o mesmo corpo, também volta (`inserted: true`).
  *   finish  → fecha (`processado`, `ignorado` ou `falhou`) e liga à empresa do `scope` (a função lê a
  *             empresa da transação). `finishInTransaction` fecha na transação de quem já está no escopo,
  *             junto com a mudança que o evento causou (tudo ou nada).
@@ -25,6 +27,9 @@ export interface WebhookEventsRepository {
   /** Fecha na transação de quem chama (já com o escopo da empresa); `tx` do repositório em memória é ignorado. */
   finishInTransaction(tx: unknown, provider: string, eventId: string, status: WebhookEventFinalStatus, errorCode?: string, scope?: WebhookEventScope): Promise<void>;
 }
+
+/** F3-FIX2: depois disso, um evento ainda em `recebido` é tido como abandonado e a repetição reprocessa. */
+export const WEBHOOK_EVENT_STUCK_MS = 15 * 60_000;
 
 const PROVIDER = /^[a-z0-9_]{2,40}$/u;
 const SHA = /^[0-9a-f]{64}$/u;
@@ -75,22 +80,32 @@ export interface StoredWebhookEvent {
   errorCode: string | null;
   attempts: number;
   scope: WebhookEventScope | null;
+  receivedAt: string;
+  lastAttemptAt: string | null;
 }
 
 /** Mesmo contrato, em memória (app de teste e testes de serviço). */
 export class InMemoryWebhookEventsRepository implements WebhookEventsRepository {
   readonly events = new Map<string, StoredWebhookEvent>();
+  private readonly now: () => Date;
+
+  constructor(options: { now?: () => Date } = {}) {
+    this.now = options.now ?? (() => new Date());
+  }
 
   async record(provider: string, eventId: string, payloadSha256: string): Promise<{ inserted: boolean }> {
     validate(provider, eventId);
     const key = `${provider}\u0000${eventId}`;
     const existing = this.events.get(key);
+    const now = this.now();
     if (!existing) {
-      this.events.set(key, { provider, eventId, payloadSha256, status: 'recebido', errorCode: null, attempts: 1, scope: null });
+      this.events.set(key, { provider, eventId, payloadSha256, status: 'recebido', errorCode: null, attempts: 1, scope: null, receivedAt: now.toISOString(), lastAttemptAt: null });
       return { inserted: true };
     }
-    if (existing.status === 'falhou' && existing.payloadSha256 === payloadSha256) {
-      Object.assign(existing, { status: 'recebido', errorCode: null, attempts: existing.attempts + 1 });
+    const stuck = existing.status === 'recebido'
+      && now.getTime() - Date.parse(existing.lastAttemptAt ?? existing.receivedAt) > WEBHOOK_EVENT_STUCK_MS;
+    if ((existing.status === 'falhou' || stuck) && existing.payloadSha256 === payloadSha256 && existing.attempts < 1000) {
+      Object.assign(existing, { status: 'recebido', errorCode: null, attempts: existing.attempts + 1, lastAttemptAt: now.toISOString() });
       return { inserted: true };
     }
     return { inserted: false };

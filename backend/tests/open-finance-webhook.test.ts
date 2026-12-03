@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,10 +44,10 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
-async function buildFixture(options: { provider?: BankingProvider | null; audit?: AuditSink; webhookSecret?: string | null } = {}) {
+async function buildFixture(options: { provider?: BankingProvider | null; audit?: AuditSink; webhookSecret?: string | null; webhookNow?: () => Date } = {}) {
   const provider = options.provider === undefined ? simulatorAdapter : options.provider;
   const repository = new InMemoryBankConnectionsRepository({ now: () => NOW, accounts: [{ scope: scopeA, id: ACCOUNT_A, active: true }] });
-  const webhookEvents = new InMemoryWebhookEventsRepository();
+  const webhookEvents = new InMemoryWebhookEventsRepository(options.webhookNow ? { now: options.webhookNow } : {});
   const auditStore = new InMemoryAuditTrailStore();
   const app = Fastify();
   apps.push(app);
@@ -177,6 +177,29 @@ describe('F3-D3: aviso do Open Finance', () => {
     expect(retried.status).toBe(200);
     expect(retried.body.data).toMatchObject({ duplicate: false, connections: 1 });
     expect(webhookEvents.events.get('open_finance_simulador\u0000ev-retry')).toMatchObject({ status: 'processado', attempts: 2 });
+  });
+
+  it('FIX2: evento preso em "recebido" (o processo caiu entre gravar e fechar) → a repetição do aviso depois de 15 min reprocessa; antes, não', async () => {
+    let clock = NOW;
+    const { app, webhookEvents, connect, find } = await buildFixture({ webhookNow: () => clock });
+    const connectionId = await connect('simulador', 'sim-item-1');
+    const body = simulatorBody({ itemId: 'sim-item-1', id: 'ev-preso' });
+    // Gravou o evento e caiu antes de processar e fechar.
+    expect(await webhookEvents.record('open_finance_simulador', 'ev-preso', createHash('sha256').update(body).digest('hex'))).toEqual({ inserted: true });
+    clock = new Date(NOW.getTime() + 10 * 60_000);
+    expect((await post(app, body)).body.data).toEqual({ received: true, duplicate: true });
+    expect((await find(connectionId))?.syncRequestedAt).toBeNull();
+    clock = new Date(NOW.getTime() + 16 * 60_000);
+    // Outro corpo com o mesmo id não reabre.
+    const other = simulatorBody({ itemId: 'sim-item-2', id: 'ev-preso' });
+    expect((await post(app, other)).body.data).toEqual({ received: true, duplicate: true });
+    const retried = await post(app, body);
+    expect(retried.status).toBe(200);
+    expect(retried.body.data).toEqual({ received: true, duplicate: false, connections: 1 });
+    expect(await find(connectionId)).toMatchObject({ syncRequestedAt: NOW.toISOString() });
+    expect(webhookEvents.events.get('open_finance_simulador\u0000ev-preso')).toMatchObject({ status: 'processado', attempts: 2 });
+    // Reaberto agora: a repetição logo em seguida é repetida de novo (sem efeito).
+    expect((await post(app, body)).body.data).toEqual({ received: true, duplicate: true });
   });
 
   it('sem provedor (ou sem segredo do aviso) → 503 BANKING_NOT_CONFIGURED; corpo acima de 256 KB → 413', async () => {

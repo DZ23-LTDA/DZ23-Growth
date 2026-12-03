@@ -100,7 +100,9 @@ describe('F2-H5: OpenAPI com 403 completo derivado do inventário de acesso', ()
   });
 
   it('sonda em TODAS as rotas: quem responde 403 ACCESS_* está no inventário como profile e documenta aquele código', async () => {
-    const context = await buildTestApp({}, {
+    // F3 onda 4: a sonda passa de 600 requisições do mesmo IP num minuto; com o limite global padrão (300/min)
+    // as rotas do fim da lista (ex.: POST /api/sales/documents) respondiam 429 em vez do 403 que se quer sondar.
+    const context = await buildTestApp({ RATE_LIMIT_MAX: '100000' }, {
       billing: cobrancaComPlano('business', ACCESS_TEST_TENANT, ACCESS_TEST_COMPANY),
       moduleAccess: new InMemoryWorkspaceModuleAccessService(),
       ...accessTestMemberData(),

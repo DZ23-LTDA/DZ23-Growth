@@ -41,6 +41,13 @@ import type { PublicChargeView } from './public-charge.js';
  * cancelada lá e o id fica gravado nela; se o provedor continuar sem responder, nada novo é criado (503).
  * Cobrança 'criando' há mais de 2 min (processo caiu no meio) é reconsultada antes de outra tentativa.
  *
+ * SÓ UM PROCESSO CHAMA O PROVEDOR (F3-FIX2, ALTO da auditoria Codex da onda 3: dois POST no Asaas, que não
+ * tem chave de idempotência): a reserva é atômica no banco ANTES da chamada. Tentativa 'criando' →
+ * compare-and-set do `attempted_at` lido; tentativa incerta → marca "em envio" (`sending_at`, vence em
+ * 2 min se o processo cair). Quem não reserva não chama o provedor: recebe 409
+ * `CHARGE_CREATION_IN_PROGRESS` ou o estado atual. O banco ainda recusa outra tentativa viva enquanto
+ * houver uma incerta na parcela.
+ *
  * Valor: o aberto da parcela (valor − pago). Em dia: vencimento no próximo dia útil, multa e juros do
  * título e o desconto vigente como condição (o provedor aplica até a data). Vencida: o devido hoje
  * (`computeAmountDue`: aberto + multa + juros) com novo vencimento no próximo dia útil e só juros dali em
@@ -302,6 +309,7 @@ export class ChargesService<Tx = unknown> {
         throw new ChargeError('IDEMPOTENCY_KEY_REUSED');
       }
       if (outcome === 'live_conflict') throw new ChargeError('CHARGE_CREATION_IN_PROGRESS');
+      if (outcome === 'uncertain_conflict') throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED');
       const created = await this.tx(scope, (tx) => this.repo.findById(tx, scope, chargeId));
       return { charge: this.view(await this.dispatch(context, scope, created!, resolved)), replayed: false };
     } finally {
@@ -361,10 +369,15 @@ export class ChargesService<Tx = unknown> {
     return this.options.router.resolveByKey(scope, charge.provider, { chargePublicUrl: this.publicUrlOf(charge.id) });
   }
 
-  /** Chama o provedor para uma tentativa 'criando' e grava o resultado (o id do provedor primeiro). */
+  /**
+   * Chama o provedor para uma tentativa 'criando' e grava o resultado (o id do provedor primeiro). A
+   * reserva é compare-and-set do `attempted_at` LIDO em `charge`: duas requisições com a mesma leitura →
+   * só uma grava e chama o provedor; a outra devolve o estado atual sem chamar.
+   */
   private async dispatch(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, given?: ResolvedPaymentProvider): Promise<ChargeRecord> {
     const attemptedAt = this.now().toISOString();
-    const marked = await this.tx(scope, (tx) => this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt, updatedBy: context.actorId }));
+    const marked = await this.tx(scope, (tx) => this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt, updatedBy: context.actorId },
+      { attemptedAt: charge.attemptedAt }));
     if (!marked) return (await this.tx(scope, (tx) => this.repo.findById(tx, scope, charge.id))) ?? charge;
     let resolved = given;
     let providerCharge: ProviderCharge | null = null;
@@ -403,12 +416,29 @@ export class ChargesService<Tx = unknown> {
   /**
    * Tentativa que falhou sem certeza: repete o MESMO pedido (o provedor devolve a que já existe, ou cria
    * agora) e cancela no provedor; grava o id achado. Sem resposta de novo → 503 e nada novo é criado.
+   * Antes de chamar o provedor, reserva a tentativa (marca "em envio"): outro processo na mesma hora
+   * recebe 409 e não chama; a marca sai com o resultado (ou no `finally`) e vence em 2 min.
    */
-  private async settleUncertain(context: ChargeContext, scope: FinanceScope, attempt: ChargeRecord): Promise<void> {
+  private async settleUncertain(context: ChargeContext, scope: FinanceScope, read: ChargeRecord): Promise<void> {
+    const now = this.now();
+    const attempt = await this.tx(scope, (tx) => this.repo.claimUncertain(tx, scope, read.id,
+      { at: now.toISOString(), staleBefore: new Date(now.getTime() - STALE_MS).toISOString(), updatedBy: context.actorId }));
+    if (!attempt) {
+      const current = await this.tx(scope, (tx) => this.repo.findById(tx, scope, read.id));
+      if (current && current.status === 'falhou' && !current.outcomeUncertain) return; // outro processo já tirou a dúvida
+      throw new ChargeError('CHARGE_CREATION_IN_PROGRESS', { chargeId: read.id });
+    }
+    let released = false;
+    const release = async (): Promise<void> => {
+      if (released) return;
+      released = true;
+      await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { sendingAt: null, updatedBy: context.actorId })).catch(() => undefined);
+    };
     let resolved: ResolvedPaymentProvider;
     try {
       resolved = await this.resolveFor(scope, attempt);
     } catch {
+      await release();
       throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });
     }
     try {
@@ -419,8 +449,9 @@ export class ChargesService<Tx = unknown> {
         const outcome = providerMessage(error);
         if (outcome.uncertain) throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });
         // Recusa definitiva: a tentativa não existe (ou não vale) no provedor; a dúvida acabou.
-        await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, updatedBy: context.actorId,
+        await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId,
           failureMessage: `${attempt.failureMessage ?? ''} Reconsultado: o provedor não tem esta cobrança.`.trim().slice(0, 500) }));
+        released = true;
         return;
       }
       if (attempt.providerChargeId === null) {
@@ -439,13 +470,15 @@ export class ChargesService<Tx = unknown> {
         }
       }
       await this.tx(scope, async (tx) => {
-        await this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, updatedBy: context.actorId,
+        await this.repo.update(tx, scope, attempt.id, 'falhou', { outcomeUncertain: false, sendingAt: null, updatedBy: context.actorId,
           failureMessage: `${attempt.failureMessage ?? ''} A tentativa existia no provedor e foi cancelada lá.`.trim().slice(0, 500) });
         await context.audit({ action: 'charge.cancel', resource: 'charges', recordId: attempt.id,
           summary: 'Tentativa sem resposta do provedor cancelada antes de gerar outra cobrança', after: { providerChargeId: found.providerChargeId } }, tx);
       });
+      released = true;
     } finally {
       await resolved.release().catch(() => undefined);
+      await release();
     }
   }
 

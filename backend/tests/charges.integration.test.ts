@@ -20,7 +20,8 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FinanceScope } from '../api/src/finance/setup/index.js';
-import type { ChargeContext } from '../api/src/payments/charges/index.js';
+import type { ChargeContext, NewCharge } from '../api/src/payments/charges/index.js';
+import type { PaymentProviderRouter } from '../api/src/payments/payment-router.js';
 import type { FinanceLedgerHarness } from './helpers/finance-ledger-contract.js';
 
 /*
@@ -30,16 +31,21 @@ import type { FinanceLedgerHarness } from './helpers/finance-ledger-contract.js'
  *     parceiro gravado; a página pública acha a empresa só pelo hash do token (SECURITY DEFINER);
  *   - uma viva por parcela (índice único parcial), chave única por empresa e autor, (provedor, id) único;
  *   - gatilho de guarda: retrato imutável, transições, id do provedor gravado uma vez; app sem DELETE;
- *   - empresa B não lê, não altera e não pendura cobrança na parcela da A.
+ *   - empresa B não lê, não altera e não pendura cobrança na parcela da A;
+ *   - F3-FIX2: duas conexões ao mesmo tempo sobre a mesma tentativa parada ou incerta → o simulador do
+ *     parceiro recebe 1 criação só daquela tentativa; o banco recusa outra tentativa viva enquanto houver
+ *     uma incerta na parcela; empresa C do MESMO inquilino da A também não lê nem pendura nada na A.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
 const tenants = { a: randomUUID(), b: randomUUID() };
-const scopes: { a: FinanceScope; b: FinanceScope } = {
+const scopes: { a: FinanceScope; b: FinanceScope; c: FinanceScope } = {
   a: { tenantId: tenants.a, companyId: randomUUID() },
   b: { tenantId: tenants.b, companyId: randomUUID() },
+  // F3-FIX2: empresa C no MESMO inquilino da A (uma política só por tenant_id passaria no teste A×B).
+  c: { tenantId: tenants.a, companyId: randomUUID() },
 };
 const NOW = new Date('2026-12-03T15:00:00.000Z');
 type PgError = { code?: string; message?: string; hint?: string };
@@ -48,10 +54,14 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
   const admin = new Client({ connectionString: migrationUrl });
   const app = new Client({ connectionString: appUrl });
   let database: DatabaseService;
+  /** F3-FIX2: o parceiro segura o POST da cobrança "… lento" por 400 ms (a janela da corrida fica certa). */
   let simulator: PartnerSimulator;
+  let router: PaymentProviderRouter;
   let service: ChargesService<DatabaseTransaction>;
+  let repository: DrizzleChargesRepository;
   const installments: string[] = [];
   let installmentB = '';
+  let partyA = '';
 
   const harness = (): FinanceLedgerHarness => ({
     repository: new DrizzleFinanceLedgerRepository(),
@@ -77,7 +87,7 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
     for (const [key, tenantId] of Object.entries(tenants)) {
       await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino F3-E1', 'active')", [tenantId, `tenant-f3e1-${key}-${tenantId}`]);
     }
-    for (const scope of [scopes.a, scopes.b]) {
+    for (const scope of [scopes.a, scopes.b, scopes.c]) {
       await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa A Cobranças', 'active')",
         [scope.companyId, scope.tenantId, `company-f3e1-${scope.companyId}`]);
     }
@@ -87,16 +97,17 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
     [partyId, scopes.a.tenantId, scopes.a.companyId]);
     await admin.query(`INSERT INTO party_addresses (tenant_id, company_id, party_id, kind, postal_code, street, number, district, city, state, created_by, updated_by)
       VALUES ($1, $2, $3, 'cobranca', '01001000', 'Rua A', '10', 'Centro', 'São Paulo', 'SP', 'teste-e1', 'teste-e1')`, [scopes.a.tenantId, scopes.a.companyId, partyId]);
+    partyA = partyId;
     installments.push(...await seedTitle(scopes.a, partyId));
     installmentB = (await seedTitle(scopes.b, null))[0]!;
 
-    simulator = await startPartnerSimulator();
-    const router = createPaymentProviderRouter({
+    simulator = await startPartnerSimulator({ slowDelayMs: 400 });
+    router = createPaymentProviderRouter({
       env: { NODE_ENV: 'test', APP_PUBLIC_URL: 'https://app.dz23.test', PAYMENT_PIX_PROVIDER: 'none', PIX_SIMULATOR_URL: 'http://127.0.0.1:4630',
         PAYMENT_BOLETO_PROVIDER: 'simulador', PARTNER_SIMULATOR_URL: simulator.url, PAYMENT_CARD_PROVIDER: 'none' },
       connections: NO_PAYMENT_CONNECTIONS,
     });
-    const repository = new DrizzleChargesRepository(database);
+    repository = new DrizzleChargesRepository(database);
     service = new ChargesService<DatabaseTransaction>({
       backend: { repository, publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
       router, publicBaseUrl: 'https://app.dz23.test', tokenSecret: 'segredo-de-teste-da-e1-com-32-bytes!!', now: () => NOW,
@@ -229,5 +240,121 @@ describeWithDatabase('F3-E1: cobranças no PostgreSQL', () => {
     // Parcela vencida (01/12): devido hoje com multa e juros, vencimento hoje (03/12, dia útil).
     const overdue = await service.create(context(), scopes.a, { installmentId: installments[0]!, kind: 'boleto_pix', idempotencyKey: 'e1-integracao-0003' });
     expect(overdue.charge).toMatchObject({ status: 'ativa', dueDate: '2026-12-03', amountCents: 40_000 + 800 + 27 });
+  });
+
+  /* ------------------------------------------------------------------------------------- F3-FIX2 */
+
+  /**
+   * Serviço com o relógio 10 min à frente (a tentativa gravada agora já parece parada, > 2 min) e uma
+   * BARREIRA na leitura da tentativa viva/incerta: as duas requisições leem a mesma tentativa antes de
+   * qualquer uma seguir — a pior ordem possível, sem depender da sorte do agendador.
+   */
+  const later = (barrierOn: 'liveForInstallment' | 'uncertainForInstallment') => {
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    setTimeout(() => release(), 3_000).unref();
+    const wrapped = Object.create(repository) as DrizzleChargesRepository;
+    const original = repository[barrierOn].bind(repository) as (tx: DatabaseTransaction, scope: FinanceScope, id: string) => Promise<never>;
+    wrapped[barrierOn] = (async (tx: DatabaseTransaction, scope: FinanceScope, id: string) => {
+      const found = await original(tx, scope, id);
+      arrived += 1;
+      if (arrived >= 2) release();
+      await gate;
+      return found;
+    }) as never;
+    return later0(wrapped);
+  };
+  const later0 = (barrierRepository: DrizzleChargesRepository) => new ChargesService<DatabaseTransaction>({
+    backend: { repository: barrierRepository, publicScope: repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
+    router, publicBaseUrl: 'https://app.dz23.test', tokenSecret: 'segredo-de-teste-da-e1-com-32-bytes!!', now: () => new Date(Date.now() + 10 * 60_000),
+  });
+  const creations = (chargeId: string) => simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v3/payments'
+    && (request.body as { externalReference?: unknown } | undefined)?.externalReference === chargeId).length;
+  const codeOrOk = (result: PromiseSettledResult<unknown>) => (result.status === 'rejected' ? String((result.reason as { code?: string }).code) : 'ok');
+
+  /** Tentativa gravada como o serviço grava (retrato da parcela), sem chamar o provedor; descrição "… lento" (POST segurado). */
+  async function attemptFor(installmentId: string, key: string): Promise<string> {
+    const context = (await database.withTenantScope(scopes.a, (tx) => repository.installmentContext(tx, scopes.a, installmentId)))!;
+    const row: NewCharge = { id: randomUUID(), installmentId, kind: 'boleto_pix', provider: 'parceiro_asaas', simulated: true, amountCents: context.amountCents,
+      dueDate: context.dueDate, expiresAt: null, description: `${context.description} — parcela ${context.number}/${context.installmentsCount} lento`,
+      terms: { fineBp: 0, interestMonthlyBp: 0, discountCents: 0, discountUntil: null, graceDays: 0 }, maxInstallments: null, payer: context.payer!,
+      publicTokenHash: randomUUID().replaceAll('-', '').padEnd(64, '0'), replacesChargeId: null, idempotencyKey: key, createdBy: 'user-financeiro' };
+    expect(await database.withTenantScope(scopes.a, (tx) => repository.insert(tx, scopes.a, row))).toBe('inserted');
+    return row.id;
+  }
+
+  async function freshInstallments(): Promise<string[]> {
+    const fx = await ledgerFixture(harness(), scopes.a);
+    const draft = titleDraft(fx, { partyId: partyA, description: 'Venda FIX2', dueDates: ['2027-02-10', '2027-03-10', '2027-04-12'] });
+    await database.withTenantScope(scopes.a, (tx) => new DrizzleFinanceLedgerRepository().insertDocument(tx, scopes.a, draft.doc, draft.allocations, draft.installments));
+    return draft.installments.map((item) => item.id);
+  }
+
+  it('FIX2: duas conexões ao mesmo tempo sobre a mesma tentativa PARADA em "criando" → o parceiro recebe 1 criação só; a outra recebe 409', async () => {
+    const [target] = await freshInstallments();
+    const staleId = await attemptFor(target!, `fix2-parada-${randomUUID()}`);
+    const service2 = later('liveForInstallment');
+    const results = await Promise.allSettled([
+      service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-p1-${randomUUID()}` }),
+      service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-p2-${randomUUID()}` }),
+    ]);
+    expect(creations(staleId)).toBe(1);
+    expect(results.map(codeOrOk).sort()).toEqual(['CHARGE_ALREADY_ACTIVE', 'CHARGE_CREATION_IN_PROGRESS']);
+    expect((await admin.query('SELECT status FROM fin_charges WHERE id = $1', [staleId])).rows[0]).toEqual({ status: 'ativa' });
+  });
+
+  it('FIX2: duas conexões ao mesmo tempo sobre a mesma tentativa INCERTA → 1 reconsulta só no parceiro; a outra não chama o provedor', async () => {
+    const [target] = await freshInstallments();
+    const uncertainId = await attemptFor(target!, `fix2-incerta-${randomUUID()}`);
+    await database.withTenantScope(scopes.a, (tx) => repository.update(tx, scopes.a, uncertainId, 'criando', { status: 'falhou', failureCode: 'PAYMENT_PROVIDER_TIMEOUT',
+      failureMessage: 'O parceiro não respondeu no prazo.', outcomeUncertain: true, updatedBy: 'user-financeiro' }));
+    const service2 = later('uncertainForInstallment');
+    const results = await Promise.allSettled([
+      service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-i1-${randomUUID()}` }),
+      service2.create(context(), scopes.a, { installmentId: target!, kind: 'boleto_pix', idempotencyKey: `fix2-i2-${randomUUID()}` }),
+    ]);
+    expect(creations(uncertainId)).toBe(1);
+    expect(results.map(codeOrOk)).toContain('CHARGE_CREATION_IN_PROGRESS');
+    const row = (await admin.query('SELECT status, outcome_uncertain, sending_at FROM fin_charges WHERE id = $1', [uncertainId])).rows[0];
+    expect(row).toEqual({ status: 'falhou', outcome_uncertain: false, sending_at: null });
+  });
+
+  it('FIX2 defesa no banco: com tentativa incerta na parcela, outra tentativa viva é recusada (23505) e o repositório diz uncertain_conflict', async () => {
+    const [target] = await freshInstallments();
+    const uncertainId = await attemptFor(target!, `fix2-defesa-${randomUUID()}`);
+    await database.withTenantScope(scopes.a, (tx) => repository.update(tx, scopes.a, uncertainId, 'criando', { status: 'falhou', failureCode: 'PAYMENT_PROVIDER_TIMEOUT',
+      failureMessage: 'O parceiro não respondeu no prazo.', outcomeUncertain: true, updatedBy: 'user-financeiro' }));
+    const direct = await errorOf(asApp(scopes.a, () => app.query(`INSERT INTO fin_charges (id, tenant_id, company_id, installment_id, kind, provider, amount_cents, description, terms, payer,
+        public_token_hash, idempotency_key, created_by) VALUES ($1, $2, $3, $4, 'pix', 'pix_bcb', 100, 'x', '{}', '{}', $5, 'chave-direta-fix2', 'teste')`,
+    [randomUUID(), scopes.a.tenantId, scopes.a.companyId, target, 'f'.repeat(64)])));
+    expect(direct).toMatchObject({ code: '23505', constraint: 'fin_charges_one_open_attempt_per_installment' });
+    const outcome = await database.withTenantScope(scopes.a, async (tx) => {
+      const context = (await repository.installmentContext(tx, scopes.a, target!))!;
+      return repository.insert(tx, scopes.a, { id: randomUUID(), installmentId: target!, kind: 'boleto_pix', provider: 'parceiro_asaas', simulated: true, amountCents: 100,
+        dueDate: context.dueDate, expiresAt: null, description: 'x', terms: { fineBp: 0, interestMonthlyBp: 0, discountCents: 0, discountUntil: null, graceDays: 0 },
+        maxInstallments: null, payer: context.payer!, publicTokenHash: 'e'.repeat(63) + '1', replacesChargeId: null, idempotencyKey: `fix2-defesa-3-${randomUUID()}`, createdBy: 'teste' });
+    });
+    expect(outcome).toBe('uncertain_conflict');
+  });
+
+  it('FIX2: empresa C do MESMO inquilino não lê, não altera e não pendura cobrança na parcela da A', async () => {
+    expect(scopes.c.tenantId).toBe(scopes.a.tenantId);
+    const seen = await asApp(scopes.c, async () => (await app.query('SELECT id FROM fin_charges WHERE id = $1', [chargeId])).rows);
+    expect(seen).toEqual([]);
+    const updated = await asApp(scopes.c, async () => (await app.query("UPDATE fin_charges SET failure_message = 'x' WHERE id = $1", [chargeId])).rowCount);
+    expect(updated).toBe(0);
+    const crossed = await errorOf(asApp(scopes.c, () => app.query(`INSERT INTO fin_charges (id, tenant_id, company_id, installment_id, kind, provider, amount_cents, description, terms, payer,
+        public_token_hash, idempotency_key, created_by) VALUES ($1, $2, $3, $4, 'pix', 'pix_bcb', 100, 'x', '{}', '{}', $5, 'chave-direta-c-01', 'teste')`,
+    [randomUUID(), scopes.c.tenantId, scopes.c.companyId, installments[2], '1'.repeat(64)])));
+    expect(crossed.code).toBe('23503'); // FK composta: a parcela da A não existe na C
+    const sneaky = await errorOf(asApp(scopes.c, () => app.query(`INSERT INTO fin_charges (id, tenant_id, company_id, installment_id, kind, provider, amount_cents, description, terms, payer,
+        public_token_hash, idempotency_key, created_by) VALUES ($1, $2, $3, $4, 'pix', 'pix_bcb', 100, 'x', '{}', '{}', $5, 'chave-direta-c-02', 'teste')`,
+    [randomUUID(), scopes.a.tenantId, scopes.a.companyId, installments[2], '2'.repeat(64)])));
+    expect(sneaky.code).toBe('42501'); // RLS: linha de outra empresa do mesmo inquilino
+    await expect(service.get(context(), scopes.c, chargeId)).rejects.toMatchObject({ code: 'CHARGE_NOT_FOUND' });
+    expect((await service.list(scopes.c, { page: 1, pageSize: 50 }, { costCenterIds: 'all', bankAccountIds: 'all' })).total).toBe(0);
+    await expect(service.create(context(), scopes.c, { installmentId: installments[2]!, kind: 'boleto_pix', idempotencyKey: 'fix2-c-cria-01' }))
+      .rejects.toMatchObject({ code: 'FINANCE_INSTALLMENT_NOT_FOUND' });
   });
 });

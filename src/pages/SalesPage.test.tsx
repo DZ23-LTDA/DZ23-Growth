@@ -244,8 +244,13 @@ describe("SalesPage (F2-G5)", () => {
 
   it("sem violações de acessibilidade (axe): lista, detalhe e em 390 px", async () => {
     start({ docs: [makeSale()] });
+    // A tabela aparece antes do nome do cliente e do vendedor (consultas próprias do SalesLists).
+    // O axe só roda com os dois na tela: sem isso, com a CPU carregada, a resposta caía no meio do
+    // axe.run e virava "An update to SalesLists ... not wrapped in act(...)" (F3 FLAKY-ACT-RAIZ).
     const wide = renderSalesPage(<SalesPage />);
-    await screen.findByRole("table", { name: "Vendas" });
+    const table = await screen.findByRole("table", { name: "Vendas" });
+    await within(table).findByText("Maria Silva Comércio");
+    await within(table).findByText("Joana Vendas");
     await expectNoAxeViolations(wide.container);
     wide.unmount();
 
@@ -257,7 +262,8 @@ describe("SalesPage (F2-G5)", () => {
 
     setViewport(390);
     const narrow = renderSalesPage(<SalesPage />);
-    await screen.findByRole("list", { name: "Vendas" });
+    const list = await screen.findByRole("list", { name: "Vendas" });
+    await within(list).findByText("Maria Silva Comércio");
     await expectNoAxeViolations(narrow.container);
   });
 });

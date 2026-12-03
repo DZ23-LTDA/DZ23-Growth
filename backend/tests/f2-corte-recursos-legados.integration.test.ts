@@ -30,9 +30,11 @@ const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-i3-${randomUUID()}`;
-const companyA = `empresa-i3-a-${randomUUID()}`;
-const companyB = `empresa-i3-b-${randomUUID()}`;
+// F3-C2: a venda do PDV lança no razão, que precisa dos padrões do financeiro da empresa (criados na
+// primeira venda) — então a empresa existe de verdade (tenants/companies, ids uuid).
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const scopeB = { tenantId, companyId: companyB };
 const SERVICO = randomUUID();
@@ -61,6 +63,10 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
     })));
     inventory = new InventoryStockService(database);
     pos = new PosRepository(database);
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino F2-I3', 'active')", [tenantId, `tenant-i3-${tenantId}`]);
+    for (const company of [companyA, companyB]) {
+      await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa F2-I3', 'active')", [company, tenantId, `empresa-i3-${company}`]);
+    }
     const item = (id: string, type: string, name: string, price: string, extra = '') => admin.query(
       `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id${extra ? ', format' : ''}${type === 'kit' ? ', kit_pricing' : ''})
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'dono'${extra ? `, '${extra}'` : ''}${type === 'kit' ? ", 'fixo'" : ''})`,
@@ -100,6 +106,21 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
       'DELETE FROM public.catalog_items WHERE tenant_id = $1',
       'DELETE FROM public.workspace_records WHERE tenant_id = $1',
     ]) await admin.query(statement, [tenantId]).catch(() => undefined);
+    // Razão (F3-C2): só-inserção recusa DELETE até do dono; os gatilhos saem só nesta transação.
+    await admin.query('BEGIN').catch(() => undefined);
+    try {
+      const ledgerTables = ['fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents'];
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of ledgerTables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK').catch(() => undefined);
+    }
+    for (const table of ['audit_trail', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories', 'companies']) {
+      await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
+    }
+    await admin.query('DELETE FROM public.tenants WHERE id::text = $1', [tenantId]).catch(() => undefined);
     await database?.shutdown().catch(() => undefined);
     await app.end();
     await admin.end();

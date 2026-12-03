@@ -375,6 +375,91 @@ export function financeLedgerServiceContract(harness: () => FinanceLedgerService
     expect(await codeOf(h().run(fx.scope, (tx) => svc().updateDocument(tx, apiActor, fx.scope, view.document.id, {})))).toBe('FINANCE_PATCH_EMPTY');
   });
 
+  /* --------------------------------------------------- F3-FIX2 (auditorias Codex + DeepSeek da onda 3) */
+
+  it('FIX2: renegociação repetida com a mesma chave e outras parcelas originais ou outro ajuste → 422 IDEMPOTENCY_KEY_REUSED; igual → o mesmo resultado', async () => {
+    const fx = await serviceFixture(h());
+    const view = await create(fx, receivable(fx));
+    const [first, second] = view.installments;
+    const key = `reneg-${randomUUID()}`;
+    const renegotiate = (installmentIds: string[], adjustmentCents: number) => h().run(fx.scope, (tx) => svc().renegotiate(tx, apiActor, fx.scope, {
+      installmentIds, adjustmentCents, reason: 'Cliente pediu mais prazo', installments: { count: 2, firstDueDate: '2027-06-10', every: 'mes' }, idempotencyKey: key }));
+    const once = await renegotiate([first!.id, second!.id], 5_000);
+    const again = await renegotiate([second!.id, first!.id], 5_000);
+    expect(again.replayed).toBe(true);
+    expect(again.document.id).toBe(once.document.id);
+    expect(await codeOf(renegotiate([first!.id, second!.id], 6_000))).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(await codeOf(renegotiate([first!.id], 5_000))).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect((await h().auditActions(fx.scope)).filter((action) => action === 'finance.renegotiation.create')).toHaveLength(1);
+  });
+
+  it('FIX2: trocar só a competência depois de uma baixa → 409 FINANCE_DOCUMENT_HAS_MOVEMENT (como o rateio); antes da baixa, troca', async () => {
+    const fx = await serviceFixture(h());
+    const view = await create(fx, receivable(fx));
+    const moved = await h().run(fx.scope, (tx) => svc().updateDocument(tx, apiActor, fx.scope, view.document.id, { competenceDate: '2027-02-20' }));
+    expect(moved.document.competenceDate).toBe('2027-02-20');
+    await h().run(fx.scope, (tx) => svc().settle(tx, apiActor, fx.scope, { installmentId: view.installments[0]!.id, paidOn: '2027-03-10', bankAccountId: fx.accountX, method: 'pix',
+      source: 'manual', idempotencyKey: `baixa-${randomUUID()}` }));
+    const before = await basis(fx.scope, 'competencia');
+    expect(await codeOf(h().run(fx.scope, (tx) => svc().updateDocument(tx, apiActor, fx.scope, view.document.id, { competenceDate: '2027-01-15' })))).toBe('FINANCE_DOCUMENT_HAS_MOVEMENT');
+    expect((await document(fx, view.document.id)).document.competenceDate).toBe('2027-02-20');
+    expect(await basis(fx.scope, 'competencia')).toHaveLength(before.length);
+    // Texto continua editável depois da baixa.
+    const renamed = await h().run(fx.scope, (tx) => svc().updateDocument(tx, apiActor, fx.scope, view.document.id, { description: 'Consultoria de março (NF corrigida)' }));
+    expect(renamed.document.description).toBe('Consultoria de março (NF corrigida)');
+  });
+
+  it('FIX2: repetir a chave de outra pessoa NÃO devolve nada fora do escopo do perfil (título, baixa e renegociação conferem o escopo antes do replay)', async () => {
+    const fx = await serviceFixture(h());
+    const restricted: FinanceActor = { actorId: 'financeiro-restrito', access: restrictedAccess([fx.centerA], [fx.accountX]), via: 'api' };
+    // Título do centro B lançado pelo dono; o restrito (só centro A) repete o MESMO pedido com a mesma chave.
+    const outsideInput = receivable(fx, { allocations: [{ categoryId: fx.income, costCenterId: fx.centerB, amountCents: 120_000 }] });
+    const outside = await create(fx, outsideInput);
+    expect(await codeOf(create(fx, { ...outsideInput }, restricted))).toBe('FINANCE_SCOPE_DENIED');
+    // Baixa do título do centro B: o restrito repete a mesma baixa.
+    const settleKey = `baixa-${randomUUID()}`;
+    const settleOutside = (actor: FinanceActor) => h().run(fx.scope, (tx) => svc().settle(tx, actor, fx.scope, { installmentId: outside.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: fx.accountX, method: 'pix', source: 'manual', idempotencyKey: settleKey }));
+    await settleOutside(apiActor);
+    expect(await codeOf(settleOutside(restricted))).toBe('FINANCE_SCOPE_DENIED');
+    // Baixa na conta Y (fora do escopo de conta) de um título do centro A.
+    const inside = await create(fx, receivable(fx));
+    const accountKey = `baixa-${randomUUID()}`;
+    const settleOnY = (actor: FinanceActor) => h().run(fx.scope, (tx) => svc().settle(tx, actor, fx.scope, { installmentId: inside.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: fx.accountY, method: 'pix', source: 'manual', idempotencyKey: accountKey }));
+    await settleOnY(apiActor);
+    expect(await codeOf(settleOnY(restricted))).toBe('FINANCE_SCOPE_DENIED');
+    // Renegociação do título do centro B.
+    const renegKey = `reneg-${randomUUID()}`;
+    const renegotiateOutside = (actor: FinanceActor) => h().run(fx.scope, (tx) => svc().renegotiate(tx, actor, fx.scope, {
+      installmentIds: [outside.installments[1]!.id], adjustmentCents: 0, reason: 'Mais prazo', installments: [{ dueDate: '2027-07-10', amountCents: 40_000 }], idempotencyKey: renegKey }));
+    await renegotiateOutside(apiActor);
+    expect(await codeOf(renegotiateOutside(restricted))).toBe('FINANCE_SCOPE_DENIED');
+  });
+
+  it('onda 4 (pendência da FIX2): repetir a chave do ESTORNO de outra pessoa confere o escopo antes do replay (centro e conta)', async () => {
+    const fx = await serviceFixture(h());
+    const restricted: FinanceActor = { actorId: 'financeiro-restrito', access: restrictedAccess([fx.centerA], [fx.accountX]), via: 'api' };
+    // Estorno de baixa de um título do centro B (fora do escopo de centro): o restrito repete o MESMO estorno.
+    const outside = await create(fx, receivable(fx, { allocations: [{ categoryId: fx.income, costCenterId: fx.centerB, amountCents: 120_000 }] }));
+    const settledOutside = await h().run(fx.scope, (tx) => svc().settle(tx, apiActor, fx.scope, { installmentId: outside.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: fx.accountX, method: 'pix', source: 'manual', idempotencyKey: `baixa-${randomUUID()}` }));
+    const centerKey = `estorno-${randomUUID()}`;
+    const reverseOutside = (actor: FinanceActor) => h().run(fx.scope, (tx) => svc().reverseSettlement(tx, actor, fx.scope, {
+      settlementId: settledOutside.settlement.id, reason: 'Baixa em duplicidade', idempotencyKey: centerKey }));
+    await reverseOutside(apiActor);
+    expect(await codeOf(reverseOutside(restricted))).toBe('FINANCE_SCOPE_DENIED');
+    // Estorno de baixa na conta Y (fora do escopo de conta) de um título do centro A.
+    const inside = await create(fx, receivable(fx));
+    const settledOnY = await h().run(fx.scope, (tx) => svc().settle(tx, apiActor, fx.scope, { installmentId: inside.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: fx.accountY, method: 'pix', source: 'manual', idempotencyKey: `baixa-${randomUUID()}` }));
+    const accountKey = `estorno-${randomUUID()}`;
+    const reverseOnY = (actor: FinanceActor) => h().run(fx.scope, (tx) => svc().reverseSettlement(tx, actor, fx.scope, {
+      settlementId: settledOnY.settlement.id, reason: 'Conta errada', idempotencyKey: accountKey }));
+    await reverseOnY(apiActor);
+    expect(await codeOf(reverseOnY(restricted))).toBe('FINANCE_SCOPE_DENIED');
+  });
+
   it('empresa B não baixa nem lê parcela da A', async () => {
     const a = await serviceFixture(h());
     const b = await serviceFixture(h());

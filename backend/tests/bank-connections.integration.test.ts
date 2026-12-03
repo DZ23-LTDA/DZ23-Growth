@@ -32,7 +32,10 @@ import type { OpenFinanceSimulator } from '../scripts/simuladores/open-finance-s
  *     fechar liga à empresa da transação; ninguém apaga; o app não grava direto;
  *   - guardas: conexão revogada não muda; consentimento concedido não muda (até o dono);
  *   - lista de empresas do worker (antecipada da B8): dz23_scheduler lista só as ativas (só ids);
- *     dz23_app recebe 42501.
+ *     dz23_app recebe 42501;
+ *   - F3-FIX2: empresa C do MESMO inquilino da A não lê nem pendura nada na A; o retorno do banco com o
+ *     mesmo state duas vezes → a 2ª é recusada (e o nonce é único no banco); aviso preso em "recebido"
+ *     há mais de 15 min volta a ser processado pela repetição do aviso (mesmo corpo).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -43,8 +46,10 @@ const tenants = { a: randomUUID(), b: randomUUID() };
 const scopes = {
   a: { tenantId: tenants.a, companyId: randomUUID() },
   b: { tenantId: tenants.b, companyId: randomUUID() },
+  // F3-FIX2: empresa C no MESMO inquilino da A (uma política só por tenant_id passaria no teste A×B).
+  c: { tenantId: tenants.a, companyId: randomUUID() },
 };
-const accounts = { a: randomUUID(), a2: randomUUID(), b: randomUUID() };
+const accounts = { a: randomUUID(), a2: randomUUID(), b: randomUUID(), c: randomUUID() };
 const NOW = new Date('2027-01-31T15:00:00.000Z');
 
 type PgError = { code?: string | undefined; message?: string | undefined; hint?: string | undefined; statusCode?: number | undefined };
@@ -78,7 +83,7 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
     for (const [key, tenantId] of Object.entries(tenants)) {
       await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino F3-D3', 'active')", [tenantId, `tenant-f3d3-${key}-${tenantId}`]);
     }
-    for (const scope of [scopes.a, scopes.b]) {
+    for (const scope of [scopes.a, scopes.b, scopes.c]) {
       await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa F3-D3', 'active')", [scope.companyId, scope.tenantId, `company-f3d3-${scope.companyId}`]);
     }
     const account = (id: string, scope: { tenantId: string; companyId: string }, name: string) => admin.query(
@@ -87,6 +92,7 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
     await account(accounts.a, scopes.a, 'Conta A');
     await account(accounts.a2, scopes.a, 'Conta A2');
     await account(accounts.b, scopes.b, 'Conta B');
+    await account(accounts.c, scopes.c, 'Conta C');
   }, 60_000);
 
   afterAll(async () => {
@@ -149,8 +155,9 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
       expect(ours).toEqual(expect.arrayContaining([
         { tenant_id: scopes.a.tenantId, company_id: scopes.a.companyId },
         { tenant_id: scopes.b.tenantId, company_id: scopes.b.companyId },
+        { tenant_id: scopes.c.tenantId, company_id: scopes.c.companyId },
       ]));
-      expect(ours).toHaveLength(2);
+      expect(ours).toHaveLength(3);
       expect(ours.some((row: { company_id: string }) => row.company_id === inactive)).toBe(false);
     } finally {
       await scheduler.end();
@@ -174,7 +181,7 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
       { providerAccountId: `${itemA}-cc`, bankAccountId: accounts.a },
       { providerAccountId: `${itemA}-pp`, bankAccountId: 'nova' },
     ], visibleAccounts: 'all', canCreateAccounts: true });
-    expect(Number((await admin.query('SELECT count(*) FROM fin_bank_accounts WHERE tenant_id = $1', [tenants.a])).rows[0].count)).toBe(3);
+    expect(Number((await admin.query('SELECT count(*) FROM fin_bank_accounts WHERE tenant_id = $1 AND company_id = $2', [tenants.a, scopes.a.companyId])).rows[0].count)).toBe(3);
     expect(await service.sync(scopes.a, connectionA, { actor: actor('user-a') })).toEqual({ inserted: 4, duplicates: 0, probableDuplicates: 0 });
     expect(await service.sync(scopes.a, connectionA, { actor: actor('user-a'), from: '2026-11-01' })).toEqual({ inserted: 0, duplicates: 4, probableDuplicates: 0 });
     const lines = (await admin.query('SELECT connection_id, bank_account_id, dedupe_key FROM fin_bank_transactions WHERE tenant_id = $1', [tenants.a])).rows;
@@ -260,6 +267,92 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
     await asApp(scopes.a, async () => {
       expect((await errorOf(app.query("UPDATE fin_bank_connections SET provider = 'polp' WHERE id = $1", [connectionA]))).code).toBe('42501');
     });
+  });
+
+  it('FIX2: empresa C do MESMO inquilino não lê nem grava conexão, ligação ou evento da A (RLS); não usa a conexão da A (FK)', async () => {
+    expect(scopes.c.tenantId).toBe(scopes.a.tenantId);
+    expect((await service.list(scopes.c)).map((item) => item.id)).not.toContain(connectionA);
+    expect((await errorOf(service.sync(scopes.c, connectionA, { actor: actor('user-c') }))).statusCode).toBe(404);
+    expect((await errorOf(service.revoke(actor('user-c'), scopes.c, connectionA))).statusCode).toBe(404);
+    await asApp(scopes.c, async () => {
+      for (const table of ['fin_bank_connections', 'fin_bank_connection_accounts', 'fin_bank_transactions']) {
+        expect((await app.query(`SELECT count(*) FROM ${table} WHERE company_id = $1`, [scopes.a.companyId])).rows[0].count, table).toBe('0');
+      }
+      expect((await app.query("UPDATE fin_bank_connections SET sync_requested_at = now() WHERE id = $1", [connectionA])).rowCount).toBe(0);
+      const rls = await errorOf(app.query(`INSERT INTO fin_bank_connections (tenant_id, company_id, provider, connect_nonce_sha256, connect_expires_at, created_by)
+        VALUES ($1, $2, 'simulador', $3, now(), 'c')`, [scopes.a.tenantId, scopes.a.companyId, 'd'.repeat(64)]));
+      expect(rls.code).toBe('42501');
+    });
+    await asApp(scopes.c, async () => {
+      const fk = await errorOf(app.query(`INSERT INTO fin_bank_connection_accounts (tenant_id, company_id, connection_id, provider_account_id, bank_account_id, created_by)
+        VALUES ($1, $2, $3, 'x', $4, 'c')`, [scopes.c.tenantId, scopes.c.companyId, connectionA, accounts.c]));
+      expect(fk.code).toBe('23503');
+    });
+    expect(await repository.webhookTargets('simulador', itemA, null)).toEqual([{ scope: scopes.a, connectionId: connectionA }]);
+  });
+
+  it('FIX2: retorno do banco com o MESMO state duas vezes → a 2ª é recusada (403) e nada muda; o nonce pendente é único no banco', async () => {
+    const started = await service.start(actor('user-a'), scopes.a, {});
+    const approval = await simulator.approve(started.url, { bank: 'banco-simulado' });
+    const redirect = new URL(approval.redirectTo);
+    const callback = { state: redirect.searchParams.get('state')!, code: redirect.searchParams.get('code')! };
+    await service.complete(actor('user-a'), scopes.a, callback);
+    const before = (await admin.query('SELECT status, provider_item_id, consent_granted_at, updated_at FROM fin_bank_connections WHERE id = $1', [started.connectionId])).rows[0];
+    expect(before).toMatchObject({ status: 'ativa', provider_item_id: approval.itemId });
+    const again = await errorOf(service.complete(actor('user-a'), scopes.a, callback));
+    expect(again).toMatchObject({ code: 'CONNECT_STATE_INVALID', statusCode: 403 });
+    expect((await admin.query('SELECT status, provider_item_id, consent_granted_at, updated_at FROM fin_bank_connections WHERE id = $1', [started.connectionId])).rows[0]).toEqual(before);
+    // Duas tentativas ao mesmo tempo com um state novo: só uma conclui.
+    const raced = await service.start(actor('user-a'), scopes.a, {});
+    const racedRedirect = new URL((await simulator.approve(raced.url, { bank: 'banco-simulado' })).redirectTo);
+    const racedCallback = { state: racedRedirect.searchParams.get('state')!, code: racedRedirect.searchParams.get('code')! };
+    const results = await Promise.allSettled([service.complete(actor('user-a'), scopes.a, racedCallback), service.complete(actor('user-a'), scopes.a, racedCallback)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    // O banco recusa dois pendentes com o mesmo nonce.
+    const nonce = 'e'.repeat(64);
+    const insertPending = () => admin.query(`INSERT INTO fin_bank_connections (tenant_id, company_id, provider, connect_nonce_sha256, connect_expires_at, created_by)
+      VALUES ($1, $2, 'simulador', $3, now(), 'teste')`, [scopes.a.tenantId, scopes.a.companyId, nonce]);
+    await admin.query('BEGIN');
+    try {
+      await insertPending();
+      expect(await errorOf(insertPending())).toMatchObject({ code: '23505' });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    // Limpa as conexões deste teste (o teste de revogação conta as linhas só da conexão A).
+    for (const id of [started.connectionId, raced.connectionId]) await service.revoke(actor('user-dono'), scopes.a, id).catch(() => undefined);
+  });
+
+  it('FIX2: aviso preso em "recebido" há mais de 15 min → a repetição com o MESMO corpo reabre (attempts + 1); antes disso ou com outro corpo, não', async () => {
+    const sha = 'c'.repeat(64);
+    const stuck = `ev-preso-${randomUUID()}`;
+    // O processo gravou e caiu antes de fechar (recebido há 20 min).
+    await admin.query(`INSERT INTO provider_webhook_events (provider, event_id, payload_sha256, received_at) VALUES ('open_finance_simulador', $1, $2, now() - interval '20 minutes')`, [stuck, sha]);
+    expect(await events.record('open_finance_simulador', stuck, 'd'.repeat(64))).toEqual({ inserted: false }); // outro corpo: não
+    expect(await events.record('open_finance_simulador', stuck, sha)).toEqual({ inserted: true });
+    const reopened = (await admin.query('SELECT status, attempts, last_attempt_at IS NOT NULL AS marked FROM provider_webhook_events WHERE event_id = $1', [stuck])).rows[0];
+    expect(reopened).toEqual({ status: 'recebido', attempts: 2, marked: true });
+    // Reaberto agora: a repetição logo em seguida não reabre de novo.
+    expect(await events.record('open_finance_simulador', stuck, sha)).toEqual({ inserted: false });
+    await events.finish('open_finance_simulador', stuck, 'processado', undefined, scopes.a);
+    expect((await admin.query('SELECT status FROM provider_webhook_events WHERE event_id = $1', [stuck])).rows[0]).toEqual({ status: 'processado' });
+    // Recebido há pouco (5 min): continua repetido.
+    const fresh = `ev-novo-${randomUUID()}`;
+    await admin.query(`INSERT INTO provider_webhook_events (provider, event_id, payload_sha256, received_at) VALUES ('open_finance_simulador', $1, $2, now() - interval '5 minutes')`, [fresh, sha]);
+    expect(await events.record('open_finance_simulador', fresh, sha)).toEqual({ inserted: false });
+    // A guarda só aceita a volta recebido → recebido com attempts + 1 (nem o dono muda received_at).
+    await admin.query('BEGIN');
+    try {
+      expect((await errorOf(admin.query("UPDATE provider_webhook_events SET received_at = now() WHERE event_id = $1", [fresh]))).hint).toBe('DZ23_PROVIDER_WEBHOOK_EVENT_IMMUTABLE');
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    await admin.query('BEGIN');
+    try {
+      expect((await errorOf(admin.query("UPDATE provider_webhook_events SET last_attempt_at = now() WHERE event_id = $1", [stuck]))).hint).toBe('DZ23_PROVIDER_WEBHOOK_EVENT_IMMUTABLE');
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   it('eventos de aviso: gravar e fechar só pelas funções; repetido → false; falhou + mesmo corpo → retentativa; empresa ligada ao fechar; ninguém apaga', async () => {

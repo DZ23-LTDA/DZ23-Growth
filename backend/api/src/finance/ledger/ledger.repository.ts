@@ -59,6 +59,7 @@ import type {
   NewRenegotiationItem,
   NewSettlement,
   NewTransfer,
+  RenegotiationRow,
   SettlementRow,
   TitleFilter,
   TitleList,
@@ -92,6 +93,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   findDocument(tx: Tx, scope: FinanceScope, id: string): Promise<DocumentAggregate | null>;
   findSettlement(tx: Tx, scope: FinanceScope, id: string): Promise<SettlementRow | null>;
   findTransfer(tx: Tx, scope: FinanceScope, id: string): Promise<TransferRow | null>;
+  /** F3-FIX2: renegociação desta empresa com as parcelas originais (replay da chave); `null` se não for dela. */
+  findRenegotiation(tx: Tx, scope: FinanceScope, id: string): Promise<RenegotiationRow | null>;
   findByIdempotencyKey(tx: Tx, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null>;
   listTitles(tx: Tx, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList>;
   listEntries(tx: Tx, scope: FinanceScope, filter: EntryFilter): Promise<LedgerEntryRow[]>;
@@ -327,6 +330,18 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(finTransfers.tenantId, scope.tenantId), eq(finTransfers.companyId, scope.companyId), eq(finTransfers.id, id),
     )).limit(1);
     return row ? toTransfer(row) : null;
+  }
+
+  async findRenegotiation(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<RenegotiationRow | null> {
+    if (!isLedgerUuid(id)) return null;
+    const [row] = await tx.select({ id: finRenegotiations.id, adjustmentCents: finRenegotiations.adjustmentCents }).from(finRenegotiations).where(and(
+      eq(finRenegotiations.tenantId, scope.tenantId), eq(finRenegotiations.companyId, scope.companyId), eq(finRenegotiations.id, id.toLowerCase()),
+    )).limit(1);
+    if (!row) return null;
+    const items = await tx.select({ installmentId: finRenegotiationItems.installmentId }).from(finRenegotiationItems).where(and(
+      eq(finRenegotiationItems.tenantId, scope.tenantId), eq(finRenegotiationItems.companyId, scope.companyId), eq(finRenegotiationItems.renegotiationId, row.id),
+    ));
+    return { id: row.id, adjustmentCents: Number(row.adjustmentCents), installmentIds: items.map((item) => item.installmentId.toLowerCase()).sort() };
   }
 
   async findByIdempotencyKey(tx: DatabaseTransaction, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null> {

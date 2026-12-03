@@ -107,6 +107,15 @@ import type { BankingConnectionsPluginDependencies } from '../../api/src/plugins
 import { InMemoryChargesRepository } from '../../api/src/payments/charges/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../../api/src/payments/payment-connections.js';
 import type { PaymentsChargesPluginDependencies } from '../../api/src/plugins/payments-charges.js';
+import { InMemoryFinancePartyReader } from '../../api/src/finance/ledger/ledger.service.js';
+import { InMemoryFinanceAttachmentStore, inMemoryFinanceTitlesBackend } from '../../api/src/plugins/finance-titles.js';
+import type { FinanceTitlesPluginDependencies } from '../../api/src/plugins/finance-titles.js';
+import { inMemoryCashFlowBackend } from '../../api/src/finance/cash-flow/index.js';
+import type { FinanceCashFlowPluginDependencies } from '../../api/src/plugins/finance-cash-flow.js';
+import { inMemoryDreBackend } from '../../api/src/finance/dre/dre.service.js';
+import { InMemoryFinanceLedgerRepository } from '../../api/src/finance/ledger/index.js';
+import { InMemoryFinanceSetupRepository } from '../../api/src/finance/setup/index.js';
+import type { FinanceDrePluginDependencies } from '../../api/src/plugins/finance-dre.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -139,6 +148,12 @@ export type BuildTestAppOptions = {
   bankingConnections?: BankingConnectionsPluginDependencies;
   /** F3-E1: dependências das cobranças (padrão: em memória, sem conexão de provedor → 503 "aguardando credencial"). */
   paymentsCharges?: PaymentsChargesPluginDependencies;
+  /** F3-B5: dependências da API de títulos (padrão: razão em memória sobre os MESMOS cadastros de `financeSetup`, anexos em memória, cobranças do app). */
+  financeTitles?: FinanceTitlesPluginDependencies;
+  /** F3-B6: dependências de saldos e fluxo de caixa (padrão: razão e cadastros em memória, vazios). */
+  financeCashFlow?: FinanceCashFlowPluginDependencies;
+  /** F3-B7: dependências do DRE e dos modelos (padrão: em memória, razão e cadastros vazios; sem modelo gravado o DRE usa o padrão do código). */
+  financeDre?: FinanceDrePluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -289,6 +304,15 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   };
   // F3-D3: as conexões de Open Finance gravam no MESMO extrato da importação de arquivo (D1).
   const bankingStatements = options.bankingStatements ?? { repository: new InMemoryStatementsRepository() };
+  // F3-B5: os títulos usam os MESMOS cadastros em memória dos cadastros financeiros.
+  const financeSetup = options.financeSetup ?? { backend: inMemoryFinanceSetupBackend() };
+  const financeTitles = options.financeTitles ?? {
+    backend: inMemoryFinanceTitlesBackend({
+      setup: (financeSetup.backend ?? inMemoryFinanceSetupBackend()).repository,
+      parties: new InMemoryFinancePartyReader(),
+    }),
+    attachments: new InMemoryFinanceAttachmentStore(),
+  };
   const app = await buildApp(
     config,
     database,
@@ -335,7 +359,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
     options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
-    options.financeSetup ?? { backend: inMemoryFinanceSetupBackend() },
+    financeSetup,
     bankingStatements,
     options.integrationHealth ?? { registry: inMemoryIntegrationHealthRegistry(config) },
     options.bankingConnections ?? {
@@ -349,6 +373,12 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
         backend: { repository: chargesRepository, publicScope: chargesRepository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => chargesRepository.atomically(() => work(undefined)) },
         connections: NO_PAYMENT_CONNECTIONS,
       };
+    })(),
+    financeTitles,
+    options.financeCashFlow ?? { backend: inMemoryCashFlowBackend() },
+    options.financeDre ?? (() => {
+      const setup = new InMemoryFinanceSetupRepository();
+      return { backend: inMemoryDreBackend({ setup, ledger: new InMemoryFinanceLedgerRepository({ setup }) }) };
     })(),
   );
 

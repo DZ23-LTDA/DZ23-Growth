@@ -31,6 +31,7 @@ import {
 import { formatMoneyCents } from "./format";
 import { useCrmCompanyId, useSalespeopleOptions } from "./hooks";
 import { crmKeys } from "./keys";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface OpportunityFormProps {
   pipeline: CrmPipeline;
@@ -57,15 +58,6 @@ interface FormValues {
 function centsToText(cents: number): string {
   if (!cents) return "";
   return formatMoneyCents(cents).replace(/^R\$\s*/u, "");
-}
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), ms);
-    return () => window.clearTimeout(timer);
-  }, [value, ms]);
-  return debounced;
 }
 
 /**

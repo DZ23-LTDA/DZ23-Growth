@@ -96,6 +96,10 @@ describe("PriceListsPanel (F2-G4)", () => {
     await user.selectOptions(within(painel).getByLabelText("Tipo"), "fixa");
     await preencher(user, within(painel).getByLabelText("Buscar item"), "arroz");
     await user.click(await within(painel).findByRole("button", { name: "Adicionar Arroz 5 kg" }));
+    // Escolher o item limpa a busca, e a busca só volta ao início depois da espera de 250 ms dela.
+    // Esperar isso aqui mantém essa atualização dentro do teste: sem isso, sob carga ela caía
+    // durante o axe (que não roda em act) e gerava o aviso "not wrapped in act" no CatalogItemSearch.
+    expect(await within(painel).findByText("Digite 2 letras ou mais do nome, SKU ou código de barras.")).toBeInTheDocument();
     await preencher(user, within(painel).getByLabelText("Preço de Arroz 5 kg"), "27,50");
     await expectNoAxeViolations(painel);
     await user.click(within(painel).getByRole("button", { name: "Salvar" }));

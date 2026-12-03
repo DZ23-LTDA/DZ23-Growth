@@ -114,7 +114,11 @@ import { registerPartiesRoutes } from './plugins/parties.js';
 import { registerCatalogRoutes } from './plugins/catalog.js';
 import { registerPricingRoutes } from './plugins/pricing.js';
 import { CommissionsService, drizzleCommissionStore } from './commissions/index.js';
-import { createSalesReceivablesAdapter } from './finance/sales-receivables.adapter.js';
+import { postgresLedgerCommissionPayables } from './commissions/ledger-commission-payables.adapter.js';
+import { auditSinkOf } from './audit-trail/audit-writer.js';
+import { createLedgerFinanceRefs } from './finance/ledger-finance-refs.js';
+import { createLedgerReceivablesAdapter } from './finance/ledger-receivables.adapter.js';
+import { postgresSalesLookups } from './sales/sales.service.js';
 import { withPosLedgerReceivables } from './pos/pos-ledger-receivables.js';
 import { registerCommissionsRoutes } from './plugins/commissions.js';
 import type { CommissionsPluginDependencies } from './plugins/commissions.js';
@@ -145,6 +149,11 @@ import { registerOpenFinanceWebhookRoutes } from './plugins/open-finance-webhook
 import { bankConnectionsHealthDeps } from './banking/connections/connections.health.js';
 import { registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
 import { registerPublicChargesRoutes } from './plugins/public-charges.js';
+import { registerFinanceTitlesRoutes, type FinanceTitlesPluginDependencies } from './plugins/finance-titles.js';
+import { registerFinanceCashFlowRoutes } from './plugins/finance-cash-flow.js';
+import type { FinanceCashFlowPluginDependencies } from './plugins/finance-cash-flow.js';
+import { registerFinanceDreRoutes } from './plugins/finance-dre.js';
+import type { FinanceDrePluginDependencies } from './plugins/finance-dre.js';
 import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
@@ -241,6 +250,12 @@ export async function buildApp(
   bankingConnections: BankingConnectionsPluginDependencies = {},
   // F3-E1: cobranças (app de teste: em memória, sem provedor). Padrão: Postgres + PAYMENT_*_PROVIDER + conexões cifradas da empresa.
   paymentsCharges: PaymentsChargesPluginDependencies = {},
+  // F3-B5: títulos (lançar, baixar, estornar, cancelar, reprogramar, renegociar, transferir, anexar) injetáveis (app de teste: em memória). Padrão: Postgres + app.storage + cobranças do app.
+  financeTitles: FinanceTitlesPluginDependencies = {},
+  // F3-B6: saldos e fluxo de caixa (app de teste: razão em memória). Padrão: Postgres (agregação no SQL).
+  financeCashFlow: FinanceCashFlowPluginDependencies = {},
+  // F3-B7: DRE (competência e caixa) e modelos do DRE gerencial (app de teste: em memória). Padrão: Postgres.
+  financeDre: FinanceDrePluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -343,14 +358,22 @@ export async function buildApp(
   await registerCatalogRoutes(app, config);
   await registerPartiesRoutes(app, parties);
   await registerPricingRoutes(app, pricing);
-  // F2-C5/C6: portas reais das vendas; o mesmo serviço é a CommissionsPort da C4 e o da API.
-  const salesReceivables = createSalesReceivablesAdapter(app.database);
+  // F3-C1: recebíveis da venda e do contrato no razão (LedgerReceivablesAdapter, trilha na transação da
+  // venda); categoria, centro de custo e conta da venda conferidos nos cadastros do razão (LedgerFinanceRefs).
+  const salesAuditSink = auditSinkOf(app);
+  const salesReceivables = createLedgerReceivablesAdapter(app.database, salesAuditSink ? { audit: salesAuditSink } : {});
+  const salesLookups = sales.lookups ?? { ...postgresSalesLookups(app.database), finance: createLedgerFinanceRefs(app.database) };
   // F2-F1: comissões (C6) e relatório (C8) leem também as parcelas lançadas pelo PDV.
   const salesReceivablesReads = withPosLedgerReceivables(salesReceivables, app.database);
-  const commissionsService = new CommissionsService(drizzleCommissionStore(app.database), { receivables: salesReceivablesReads });
+  // F3-C2: o pagamento da comissão vira título a pagar no razão (LedgerCommissionPayables).
+  const commissionsService = new CommissionsService(
+    { ...drizzleCommissionStore(app.database), payables: postgresLedgerCommissionPayables() },
+    { receivables: salesReceivablesReads },
+  );
   await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivablesReads, service: commissionsService });
   await registerSalesRoutes(app, {
     ...sales,
+    lookups: salesLookups,
     receivables: sales.receivables ?? salesReceivables,
     commissions: sales.commissions ?? commissionsService,
   });
@@ -358,6 +381,7 @@ export async function buildApp(
     ...crm,
     sales: crm.sales ?? {
       ...sales,
+      lookups: salesLookups,
       receivables: sales.receivables ?? salesReceivables,
       commissions: sales.commissions ?? commissionsService,
     },
@@ -365,6 +389,8 @@ export async function buildApp(
   // F2-C8: relatório de vendas e resumo do cliente, sobre os mesmos repositórios das vendas, pessoas e consultas de crédito.
   await registerSalesReportsRoutes(app, {
     receivables: sales.receivables ?? salesReceivablesReads,
+    // F3-C1: a ficha do cliente (`GET /api/parties/:id/receivables`) lê as parcelas do razão.
+    ...(sales.receivables ? {} : { partyReceivables: salesReceivables }),
     ...(sales.store ? { sales: sales.store.repository } : {}),
     ...(sales.lookups ? { salespeople: sales.lookups.pricing } : {}),
     ...(parties.store ? { parties: parties.store.repository } : {}),
@@ -384,6 +410,10 @@ export async function buildApp(
   await registerLegacyMigrationReportRoutes(app);
   // F3-B4: categorias, centros de custo, contas bancárias e configurações do financeiro.
   await registerFinanceSetupRoutes(app, financeSetup);
+  // F3-B6: saldos por conta e fluxo de caixa diário/mensal (previsto × realizado), só do razão.
+  await registerFinanceCashFlowRoutes(app, financeCashFlow);
+  // F3-B7: DRE por competência e por caixa (lê só o razão) e modelos do DRE gerencial.
+  await registerFinanceDreRoutes(app, financeDre);
   // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
   await registerBankingStatementsRoutes(app, bankingStatements);
   // F3-D3: conexões de Open Finance (consentimento, contas ligadas, sincronização) e aviso do provedor.
@@ -406,6 +436,8 @@ export async function buildApp(
   // F3-E1: cobranças e página pública (usa app.access, app.auditTrail, app.config e app.integrationConnections).
   await registerPaymentsChargesRoutes(app, paymentsCharges);
   await registerPublicChargesRoutes(app, paymentsCharges);
+  // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
+  await registerFinanceTitlesRoutes(app, financeTitles);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
