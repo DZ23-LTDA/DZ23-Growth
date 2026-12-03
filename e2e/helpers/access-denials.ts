@@ -2,7 +2,10 @@ import type { BrowserContext, Route } from "@playwright/test";
 import { PRESET_PROFILES } from "../../backend/api/src/access-control/presets";
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from "../../backend/api/src/access-control/workspace-resource-map";
 import type { AccessResource } from "../../backend/shared/src/access-control";
-import type { Persona } from "./seller-session";
+import type { Persona as SessionPersona } from "./seller-session";
+
+/** Persona da sessão do e2e ou qualquer perfil pronto (ex.: atendente, que não tem sessão própria). */
+type Persona = SessionPersona | keyof typeof PRESET_PROFILES;
 
 /**
  * F1-FIX9/F1-FIX12 — a API simulada responde onde e como o servidor de verdade responderia para o

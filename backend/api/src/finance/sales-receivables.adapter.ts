@@ -243,6 +243,39 @@ export class SalesReceivablesAdapter<Tx = DatabaseTransaction> implements Receiv
     return { cancelled, paid };
   }
 
+  /**
+   * F3-H3 (implementação provisória até a C1 levar os recebíveis ao razão): o novo dono vai para
+   * `data.ownerId` dos títulos `finance` EM ABERTO da venda (aberta ou vencida, inclusive com
+   * recebimento parcial), com um evento no histórico do título. Pago, cancelado, apagado ou já do novo
+   * dono: fica. Quem grava é quem atualizou a venda por último na transação (a troca aprovada).
+   */
+  async transferOwner(tx: Tx, input: { saleId: string; ownerId: string; actorId?: string }): Promise<{ moved: number }> {
+    const ownerId = typeof input.ownerId === 'string' ? input.ownerId.trim() : '';
+    if (!isUuid(input.saleId) || !ownerId) return { moved: 0 };
+    const scope = await this.store.scopeOf(tx);
+    await this.store.lockSale(tx, scope, input.saleId);
+    const linked = await this.store.linkedReceivables(scope, input.saleId, tx, true);
+    if (linked.length === 0) return { moved: 0 };
+    const actorId = input.actorId ?? await this.store.saleActor(tx, scope, input.saleId) ?? CANCEL_ACTOR_FALLBACK;
+    const today = businessDate(this.now(), this.timeZone);
+    const at = this.now().toISOString();
+    let moved = 0;
+    for (const { receivable } of linked) {
+      if (!receivable || receivable.deleted) continue;
+      const status = receivableStatusOf(receivable.data, today, this.timeZone);
+      if (status !== 'aberta' && status !== 'vencida') continue;
+      if (receivable.data.ownerId === ownerId) continue;
+      const events = Array.isArray(receivable.data.events) ? receivable.data.events : [];
+      await this.store.updateReceivable(tx, scope, receivable.id, {
+        ...receivable.data,
+        ownerId,
+        events: [...events, { at, kind: 'owner', message: 'Dono da venda trocado: o título passou ao novo responsável' }],
+      }, actorId);
+      moved += 1;
+    }
+    return { moved };
+  }
+
   async statusForSale(scope: SalesScope, saleId: string, tx?: Tx): Promise<SaleReceivableStatus[]> {
     if (!isUuid(saleId)) return [];
     const today = businessDate(this.now(), this.timeZone);

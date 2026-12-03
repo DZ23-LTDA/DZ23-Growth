@@ -99,6 +99,8 @@ export const updateSalesDocumentBodySchema = z.object({
   fiscalOperationNature: REFERENCE.nullable().optional(),
   opportunityId: ID.nullable().optional(),
   contractId: ID.nullable().optional(),
+  // F3-H3: novo dono da venda confirmada (usuário de vendedor ativo; exige sales.approve).
+  ownerId: z.string().trim().min(1).max(200).optional(),
 }).strict();
 
 export const convertSalesDocumentBodySchema = z.object({
@@ -179,16 +181,17 @@ const ok = (description: string) => ({ description, type: 'object', additionalPr
 
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'SALES_INVALID', 'SALES_PATCH_EMPTY'], 'Pedido inválido: campo fora do formato ou nada para alterar');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'SALES_DISCOUNT_APPROVAL_REQUIRED'],
-  'O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve');
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'SALES_DISCOUNT_APPROVAL_REQUIRED',
+  'SALE_OWNER_CHANGE_FORBIDDEN'],
+  'O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve');
 const E404 = errorEnvelope(404, ['SALES_DOCUMENT_NOT_FOUND'], 'Documento não encontrado (ou de outra empresa, ou de outro vendedor para "só os seus")');
 const E409 = errorEnvelope(409, ['SALE_LOCKED', 'SALES_INVALID_TRANSITION', 'CREDIT_LIMIT_EXCEEDED', 'SALE_HAS_PAYMENTS', 'SALES_IDEMPOTENCY_KEY_REUSED',
   'SALES_NUMBER_DUPLICATE', 'SALES_SOURCE_ALREADY_CONVERTED', 'SALES_ID_DUPLICATE'],
   'Documento travado, mudança de situação fora da tabela, limite de crédito (details.openCents/limitCents/reason) ou venda com parcela recebida');
 const E422 = errorEnvelope(422, ['SALES_FINANCE_REF_UNKNOWN', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_PARTY_NOT_FOUND', 'SALES_ITEM_INACTIVE', 'SALES_ITEM_NOT_FOUND', 'SALES_SALESPERSON_NOT_FOUND',
   'SALES_PRICE_LIST_NOT_FOUND', 'SALES_INSTALLMENTS_MISMATCH', 'SALES_INSTALLMENTS_INVALID', 'SALES_DATE_INVALID', 'SALES_ITEMS_REQUIRED', 'SALES_QUANTITY_INVALID',
-  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED'],
-  'Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo');
+  'SALES_AMOUNT_INVALID', 'SALES_LINE_NEGATIVE', 'SALES_DISCOUNT_INVALID', 'SALES_TOO_MANY_ITEMS', 'IDEMPOTENCY_KEY_REUSED', 'SALE_OWNER_CHANGE_NOT_ALLOWED'],
+  'Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 
 const security = [{ bearerAuth: [] }];
@@ -203,6 +206,7 @@ const documentBodyDoc = {
     idempotencyKey: { type: 'string', description: '8 a 200 caracteres; repetir a chave devolve o mesmo documento (só no POST).' },
     partyId: { type: 'string', description: 'Pessoa ativa com papel cliente.' },
     salespersonId: { type: 'string', nullable: true, description: 'Vendedor; o dono do documento ("só os seus") passa a ser o usuário dele.' },
+    ownerId: { type: 'string', description: 'Só no PATCH de venda confirmada, com sales.approve: novo dono ("só os seus"), usuário de um vendedor ativo; os títulos em aberto da venda vão junto (trilha sales.owner_transfer). Orçamento e pedido: 422 (o dono segue o vendedor).' },
     priceListId: { type: 'string', nullable: true },
     issueDate: { type: 'string', description: 'AAAA-MM-DD (padrão: hoje).' },
     validUntil: { type: 'string', nullable: true, description: 'Orçamento: padrão hoje + validade das configurações.' },

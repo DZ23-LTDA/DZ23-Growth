@@ -3,8 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { ACCESS_RESOURCES } from '../shared/src/access-control.js';
-import { presetGrantRowsAtF2A2, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
+import { PRE_F3_ACCESS_RESOURCES, presetGrantRowsAtF2A2, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F2-FIX18: a migração 20261202003400 (texto). O comportamento no Postgres está em
@@ -63,10 +62,11 @@ describe(`F2-FIX18: migração ${name}`, () => {
     const fn = block(sql, 'CREATE OR REPLACE FUNCTION dz23_private.provision_company_access_presets(p_tenant_id text, p_company_id text)', '$provision$;');
     expect(fn).toMatch(/LANGUAGE plpgsql SECURITY DEFINER\n\s+SET search_path TO 'pg_catalog'/u);
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(ACCESS_RESOURCES));
+    // F3-A1: a matriz de então (antes dos recursos da F3 e da concessão nova do vendedor).
+    expect(grantRows(values)).toEqual(presetGrantRowsBeforeF3(PRE_F3_ACCESS_RESOURCES));
     expect(values).not.toContain("('vendedor', 'credit_checks'");
     // A única diferença para a 20261202000100 é a linha que saiu.
-    expect(presetGrantRowsAtF2A2(ACCESS_RESOURCES).length - presetGrantRowsWithin(ACCESS_RESOURCES).length).toBe(1);
+    expect(presetGrantRowsAtF2A2(PRE_F3_ACCESS_RESOURCES).length - presetGrantRowsBeforeF3(PRE_F3_ACCESS_RESOURCES).length).toBe(1);
     expect(sql).toContain('ALTER FUNCTION dz23_private.provision_company_access_presets(text, text) OWNER TO dz23_migrator;');
     expect(sql).toContain('REVOKE ALL ON FUNCTION dz23_private.provision_company_access_presets(text, text) FROM PUBLIC;');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION dz23_private.provision_company_access_presets(text, text) TO dz23_app;');
@@ -122,7 +122,7 @@ describe(`F2-FIX18: migração ${name}`, () => {
     expect(down).toMatch(/IF OLD\.salesperson_id IS NULL AND NEW\.salesperson_id IS NOT NULL THEN/u);
     expect(down).not.toContain("OLD.kind = 'venda' AND OLD.status = 'confirmada'");
     const fn = block(down, 'CREATE OR REPLACE FUNCTION dz23_private.provision_company_access_presets(p_tenant_id text, p_company_id text)', '$provision$;');
-    expect(grantRows(block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)'))).toEqual(presetGrantRowsAtF2A2(ACCESS_RESOURCES));
+    expect(grantRows(block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)'))).toEqual(presetGrantRowsAtF2A2(PRE_F3_ACCESS_RESOURCES));
     expect(down).toMatch(/INSERT INTO public\.access_profile_grants[\s\S]*'credit_checks', ARRAY\['view'\]::text\[\], false[\s\S]*profile\.is_system AND profile\.preset_key = 'vendedor'[\s\S]*ON CONFLICT \(profile_id, resource\) DO NOTHING;/u);
   });
 });

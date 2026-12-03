@@ -90,10 +90,10 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
       `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'servico', 'Consultoria', $4, 1000.00, 'dono')`,
       [ITEM, tenantId, companyA, `SKU-FIX3-${randomUUID()}`],
     );
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Rita Recebimento', 'user-rita')`, [RECEIVE_SP, tenantId, companyA]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento')`, [tenantId, companyA, RECEIVE_SP]);
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Fábio Faturamento', 'user-fabio')`, [BILLING_SP, tenantId, companyA]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 500, 'faturamento')`, [tenantId, companyA, BILLING_SP]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Rita Recebimento', 'user-rita', 'teste:fixture')`, [RECEIVE_SP, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento', 'teste:fixture')`, [tenantId, companyA, RECEIVE_SP]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Fábio Faturamento', 'user-fabio', 'teste:fixture')`, [BILLING_SP, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 500, 'faturamento', 'teste:fixture')`, [tenantId, companyA, BILLING_SP]);
     // Catálogos do Financeiro: centro de custo e categoria da empresa A; centro de custo da empresa B
     // (mesmo inquilino); conta bancária conhecida pela A só por já estar num lançamento dela (F1).
     for (const [id, company, resource, name] of [[CC_A, companyA, 'finance-cost-centers', 'Loja'], [CC_B, companyB, 'finance-cost-centers', 'Loja B'], [CAT_A, companyA, 'finance-categories', 'Vendas']] as const) {

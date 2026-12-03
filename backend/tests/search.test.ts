@@ -247,8 +247,10 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     expect(ids(results.filter((result) => result.type === 'sale'))).toEqual(['deal-proprio']);
     expect(results.filter((result) => result.type === 'finance')).toEqual([]);
     // Tipos sem `view` nem chegam ao banco: nada de contagem nem de tempo que entregue a existência.
+    // F3-A1: o vendedor vê contas a receber "só as suas" — o financeiro vai ao banco já filtrado pelo dono.
     const asked = repository.calls[0]!.types.map((filter) => filter.type).sort();
-    expect(asked).toEqual(['conversation', 'customer', 'product', 'sale', 'task'].sort());
+    expect(asked).toEqual(['conversation', 'customer', 'finance', 'product', 'sale', 'task'].sort());
+    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ ownerId: 'u-vendedor' });
     // ownOnly vai também como filtro do banco (os 5 por tipo saem só do que ele pode ver).
     expect(repository.calls[0]!.types.find((filter) => filter.type === 'sale')).toMatchObject({ ownerId: 'u-vendedor' });
     expect(repository.calls[0]!.types.find((filter) => filter.type === 'customer')).not.toHaveProperty('ownerId');

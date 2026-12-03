@@ -86,6 +86,14 @@ export class RecordingReceivablesPort<Tx = unknown> implements ReceivablesPort<T
       .reduce((total, row) => total + row.amountCents - row.paidCents, 0);
   }
 
+  /** F3-H3: dono novo nos títulos em aberto da venda (aqui só registra; o adaptador real está em sales-owner-transfer.test.ts). */
+  readonly ownerTransfers: Array<{ saleId: string; ownerId: string }> = [];
+
+  async transferOwner(_tx: Tx, input: { saleId: string; ownerId: string }): Promise<{ moved: number }> {
+    this.ownerTransfers.push({ saleId: input.saleId, ownerId: input.ownerId });
+    return { moved: this.receivables.filter((row) => row.saleId === input.saleId && (row.status === 'aberta' || row.status === 'vencida')).length };
+  }
+
   /** F2-FIX7: títulos da pessoa para a ficha, com a mesma ordem, filtro e página do adaptador real. */
   async listForParty(scope: Scope, partyId: string, query: PartyReceivablesQuery): Promise<PartyReceivablesPage> {
     const key = keyOf(scope);

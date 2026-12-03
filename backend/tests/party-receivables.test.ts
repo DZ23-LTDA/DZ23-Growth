@@ -171,7 +171,8 @@ describe('F2-FIX7 item 2: GET /api/parties/:id/receivables', () => {
 
   it('sem ver TODAS as contas a receber (vendedor, conta restrita, "só os seus") → 403 sem nada da pessoa, exista ela ou não', async () => {
     const api = await buildApi();
-    const expected: Record<string, string> = { vendedor: 'ACCESS_ACTION_DENIED', restrito: 'ACCESS_SCOPE_DENIED', proprios: 'ACCESS_OWN_ONLY' };
+    // F3-A1: o vendedor pronto vê contas a receber "só as suas" → ACCESS_OWN_ONLY (antes: sem a ação).
+    const expected: Record<string, string> = { vendedor: 'ACCESS_OWN_ONLY', restrito: 'ACCESS_SCOPE_DENIED', proprios: 'ACCESS_OWN_ONLY' };
     for (const [actor, code] of Object.entries(expected)) {
       for (const id of [api.cliente.id, '00000000-0000-4000-8000-000000009999']) {
         const response = await call(api.app, actor, `/api/parties/${id}/receivables`);

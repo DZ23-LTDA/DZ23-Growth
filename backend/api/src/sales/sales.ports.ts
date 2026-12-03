@@ -36,6 +36,12 @@ export interface ReceivablesPort<Tx = DatabaseTransaction> {
    * transação de quem chama (F2-FIX6: a venda confere o limite com a pessoa travada).
    */
   openAmountForParty(scope: Scope, partyId: string, tx?: Tx): Promise<number>;
+  /**
+   * F3-H3: o dono da venda confirmada mudou (troca aprovada com `sales.approve`): os títulos EM ABERTO
+   * (aberta ou vencida) da venda passam ao novo dono, na transação da venda. Pagos, cancelados e
+   * apagados ficam com o dono antigo. `moved` = quantos mudaram (repetir com o mesmo dono → 0).
+   */
+  transferOwner(tx: Tx, input: { saleId: string; ownerId: string }): Promise<{ moved: number }>;
 }
 
 export interface CommissionsPort<Tx = DatabaseTransaction> {

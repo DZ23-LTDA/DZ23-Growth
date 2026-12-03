@@ -3,8 +3,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantCountsAtF2A2, presetGrantRowsAtF2A2 } from './helpers/access-matrix-history.js';
+import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
+import {
+  F1_ACCESS_RESOURCES,
+  F2_ACCESS_RESOURCES,
+  PRE_F3_ACCESS_RESOURCES,
+  presetGrantCountsAtF2A2,
+  presetGrantRowsAtF2A2,
+} from './helpers/access-matrix-history.js';
 
 /*
  * F2-A2: migração 20261202000100_f2_recursos_de_acesso.sql (teste estático; o efeito no banco fica em
@@ -17,6 +23,7 @@ import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantCountsAtF2A2, pres
  *   4. down/ apaga as concessões da F2, volta o CHECK e a função da F1.
  * F2-FIX18: a matriz desta migração é a de então (com credit_checks no vendedor, que a 20261202003400
  * retira): compara com presetGrantRowsAtF2A2, não com a matriz atual.
+ * F3-A1: os recursos de então são os de antes da F3 (PRE_F3_ACCESS_RESOURCES); a 20261203000100 acrescenta os da F3.
  */
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const name = '20261202000100_f2_recursos_de_acesso.sql';
@@ -68,7 +75,7 @@ describe(`migração ${name}`, () => {
 
   it('o CHECK de recurso é igual a ACCESS_RESOURCES (troca o antigo)', () => {
     expect(sql).toContain('ALTER TABLE public.access_profile_grants DROP CONSTRAINT access_profile_grants_resource_check;');
-    expect(resourceCheck(sql)).toEqual([...ACCESS_RESOURCES]);
+    expect(resourceCheck(sql)).toEqual([...PRE_F3_ACCESS_RESOURCES]);
   });
 
   it('perfis prontos existentes ganham só as concessões da F2, sem duplicar', () => {
@@ -102,7 +109,7 @@ describe(`migração ${name}`, () => {
     const names = [...presets.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
     expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsAtF2A2(ACCESS_RESOURCES));
+    expect(grantRows(values)).toEqual(presetGrantRowsAtF2A2(PRE_F3_ACCESS_RESOURCES));
   });
 
   it('a conferência final falha fechada (CHECK, contagens por perfil, função sem current_setting)', () => {
@@ -115,8 +122,8 @@ describe(`migração ${name}`, () => {
     }
     const counts = block(check, 'JOIN (VALUES', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(presetGrantCountsAtF2A2(ACCESS_RESOURCES));
-    expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...ACCESS_RESOURCES]);
+    expect(rows).toEqual(presetGrantCountsAtF2A2(PRE_F3_ACCESS_RESOURCES));
+    expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...PRE_F3_ACCESS_RESOURCES]);
   });
 
   it('down/ apaga as concessões da F2 antes de voltar o CHECK e a função da F1', () => {

@@ -16,7 +16,7 @@ import {
   TENANT_ROLE_PRESETS,
 } from '../api/src/access-control/presets.js';
 import { ACCESS_ACTIONS, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, presetGrantCountsWithin, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, presetGrantCountsBeforeF3, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: migração dos perfis de acesso por empresa. Teste estático (o efeito no banco real fica
@@ -171,7 +171,7 @@ describe(`migração ${name} (F1-C1)`, () => {
     const values = block('INSERT INTO public.access_profile_grants', ') AS preset_grant(preset_key, resource, actions, own_only)');
     const rows = [...values.matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1], resource: match[2], actions: quotedList(match[3]!), ownOnly: match[4] === 'true' }));
-    expect(rows).toEqual(presetGrantRowsWithin(F1_ACCESS_RESOURCES));
+    expect(rows).toEqual(presetGrantRowsBeforeF3(F1_ACCESS_RESOURCES));
     expect(rows).toHaveLength(90);
   });
 
@@ -201,7 +201,7 @@ describe(`migração ${name} (F1-C1)`, () => {
     }
     const counts = block('DO $f1c1_check$', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(presetGrantCountsWithin(F1_ACCESS_RESOURCES));
+    expect(rows).toEqual(presetGrantCountsBeforeF3(F1_ACCESS_RESOURCES));
   });
 
   it('tem down/ que desfaz na ordem inversa, como migrador, e libera a reaplicação', () => {

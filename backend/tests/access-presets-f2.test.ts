@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { ACCESS_ACTIONS, ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type PresetProfileKey } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, F2_ACCESS_RESOURCES, PRE_F3_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F2-A2: recursos de acesso da F2 e o que cada perfil pronto ganha neles (plano F2, tarefa A2).
@@ -62,8 +62,10 @@ function quotedList(text: string): string[] {
 
 describe('F2-A2: recursos de acesso da F2', () => {
   it('ACCESS_RESOURCES ganha os 5 recursos no fim, na ordem estável', () => {
-    expect(ACCESS_RESOURCES.slice(-5)).toEqual(['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests']);
-    expect(ACCESS_RESOURCES).toHaveLength(25);
+    // F3-A1: a F3 acrescenta depois deles; a lista de antes da F3 termina com os 5 da F2.
+    expect(PRE_F3_ACCESS_RESOURCES.slice(-5)).toEqual(['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests']);
+    expect(ACCESS_RESOURCES.slice(20, 25)).toEqual(['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests']);
+    expect(PRE_F3_ACCESS_RESOURCES).toHaveLength(25);
     expect(new Set(ACCESS_RESOURCES).size).toBe(ACCESS_RESOURCES.length);
     expect(ACCESS_ACTIONS).toEqual(ALL);
   });
@@ -89,7 +91,8 @@ describe('F2-A2: recursos de acesso da F2', () => {
     const rows = [...sql.slice(from, to).matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1], resource: match[2], actions: quotedList(match[3]!), ownOnly: match[4] === 'true' }));
     expect(rows.length).toBeGreaterThan(0);
-    expect(presetGrantRowsWithin(F1_ACCESS_RESOURCES)).toEqual(rows);
+    // F3-A1: a parte da F1 de antes da F3 (o vendedor ganhou contas a receber na 20261203000100).
+    expect(presetGrantRowsBeforeF3(F1_ACCESS_RESOURCES)).toEqual(rows);
   });
 
   it('dono é dono e administrador não; ações em ordem canônica e sem repetição', () => {

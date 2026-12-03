@@ -238,9 +238,16 @@ describe('F1-C3: ação exigida por operação', () => {
   it('sem `view` no recurso: lista e detalhe negados (403), não lista vazia', async () => {
     const { app, records } = await buildFixture();
     const id = records.seed('finance', financeEntry(1, 'ba1'));
-    const list = await call(app, 'vendedor', 'GET', '/api/finance');
+    // F3-A1: o vendedor passou a ver contas a receber "só as suas"; sem nenhum `view` no financeiro fica o
+    // atendente (semPerfil → operator → atendente).
+    const list = await call(app, 'semPerfil', 'GET', '/api/finance');
     expect(list.status).toBe(403);
     expect(list.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    expect((await call(app, 'semPerfil', 'GET', `/api/finance/${id}`)).status).toBe(403);
+    // O vendedor lista, mas não recebe título de outra pessoa (nem o detalhe dele).
+    const own = await call(app, 'vendedor', 'GET', '/api/finance');
+    expect(own.status).toBe(200);
+    expect(JSON.stringify(own.body)).not.toContain(id);
     expect((await call(app, 'vendedor', 'GET', `/api/finance/${id}`)).status).toBe(403);
   });
 

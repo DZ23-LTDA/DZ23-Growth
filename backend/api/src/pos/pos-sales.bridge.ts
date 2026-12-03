@@ -103,6 +103,9 @@ class PosRecordedReceivablesPort<Tx> implements ReceivablesPort<Tx> {
   openAmountForParty(scope: Scope, partyId: string, tx?: Tx): Promise<number> {
     return this.real.openAmountForParty(scope, partyId, tx);
   }
+  transferOwner(tx: Tx, input: { saleId: string; ownerId: string }): Promise<{ moved: number }> {
+    return this.real.transferOwner(tx, input);
+  }
 }
 
 export class PosSalesBridge<Tx = unknown> {

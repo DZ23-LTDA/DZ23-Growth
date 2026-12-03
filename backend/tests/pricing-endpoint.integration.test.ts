@@ -200,7 +200,7 @@ describeWithDatabase('F2-C3: API de preços no PostgreSQL', () => {
 
   it('API de pessoas (Drizzle): tabela padrão e vendedor de outra empresa → 422 antes de gravar', async () => {
     const service = new PartiesService(drizzlePartiesStore(database));
-    const foreignList = await admin.query<{ id: string }>("INSERT INTO public.price_lists (tenant_id, company_id, name, kind) VALUES ($1, $2, 'Da B', 'fixa') RETURNING id", [tenantId, companyB]);
+    const foreignList = await admin.query<{ id: string }>("INSERT INTO public.price_lists (tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, 'Da B', 'fixa', 'teste:fixture') RETURNING id", [tenantId, companyB]);
     const context = { scope: { tenantId, companyId: companyA }, actorId: owner.id, audit: async () => undefined, canSee: () => true };
     const codeOf = async (work: Promise<unknown>) => {
       try {

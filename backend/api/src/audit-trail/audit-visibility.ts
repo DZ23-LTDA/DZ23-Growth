@@ -25,7 +25,11 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   company_memberships: ['users'],
 });
 
-const SCOPED_AREAS: ReadonlySet<AccessResource> = new Set(['finance_receivables', 'finance_payables', 'bank_accounts']);
+// F3-A1: cobranças, conciliação e lotes carregam conta bancária e centro de custo; perfil com escopo
+// restrito não vê o conteúdo desses eventos (falha fechada; o escopo fino de cada rota é da H2).
+const SCOPED_AREAS: ReadonlySet<AccessResource> = new Set([
+  'finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches',
+]);
 
 const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   customers: 'Clientes',
@@ -53,6 +57,10 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   credit_checks: 'Consulta de crédito',
   data_imports: 'Importação de dados',
   privacy_requests: 'Pedidos de privacidade',
+  charges: 'Cobranças',
+  reconciliation: 'Conciliação bancária',
+  payment_batches: 'Pagamentos em lote',
+  finance_setup: 'Configurações do financeiro',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */

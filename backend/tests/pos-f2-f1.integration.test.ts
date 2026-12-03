@@ -73,9 +73,9 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
     await new InventoryStockService(database).recordManualMovement({
       ...scopeA, productId: POMADA_AZUL, type: 'entrada', quantity: 50, actorId: 'user-estoque', idempotencyKey: `f1-entrada-${randomUUID()}`,
     });
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [LUCAS, tenantId, companyA]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento')`, [tenantId, companyA, LUCAS]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, item_id, percent_bp, base) VALUES ($1, $2, $3, 'item', $4, 5000, 'recebimento')`, [tenantId, companyA, LUCAS, CORTE]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento', 'teste:fixture')`, [tenantId, companyA, LUCAS]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, item_id, percent_bp, base, created_by) VALUES ($1, $2, $3, 'item', $4, 5000, 'recebimento', 'teste:fixture')`, [tenantId, companyA, LUCAS, CORTE]);
     await pos.openRegister(scopeA, { operator: 'Caixa F1', initialAmount: 0, actorId: 'user-operadora' });
   });
 

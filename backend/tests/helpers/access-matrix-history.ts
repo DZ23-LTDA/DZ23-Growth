@@ -6,15 +6,38 @@ import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type Preset
  * (20261201110000 e 20261201160000) gravaram a parte da F1; a 20261202000100 acrescenta a da F2.
  * Os testes estáticos das migrações antigas comparam com a matriz atual RESTRITA aos recursos da
  * fase delas (a F2 só acrescenta; nada da F1 muda).
+ * F3-A1: a 20261203000100 acrescenta os recursos da F3 e uma concessão em recurso da F1 (vendedor:
+ * contas a receber só as suas, ADDED_IN_F3A1). As migrações de antes da F3 comparam com
+ * presetGrantRowsBeforeF3 / PRE_F3_ACCESS_RESOURCES.
  */
 export const F2_ACCESS_RESOURCES = ['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests'] as const satisfies readonly AccessResource[];
 
+/** F3-A1: recursos da F3, no fim de ACCESS_RESOURCES (migração 20261203000100). */
+export const F3_ACCESS_RESOURCES = ['charges', 'reconciliation', 'payment_batches', 'finance_setup'] as const satisfies readonly AccessResource[];
+
 const F2_SET: ReadonlySet<string> = new Set(F2_ACCESS_RESOURCES);
+const F3_SET: ReadonlySet<string> = new Set(F3_ACCESS_RESOURCES);
 
 /** Recursos da F1, na ordem de ACCESS_RESOURCES. */
-export const F1_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES.filter((resource) => !F2_SET.has(resource));
+export const F1_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES.filter((resource) => !F2_SET.has(resource) && !F3_SET.has(resource));
+
+/** Recursos de antes da F3 (F1 + F2), na ordem de ACCESS_RESOURCES. */
+export const PRE_F3_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES.filter((resource) => !F3_SET.has(resource));
 
 export type PresetGrantRow = { key: PresetProfileKey; resource: AccessResource; actions: string[]; ownOnly: boolean };
+
+/*
+ * F3-A1: concessões em recursos de ANTES da F3 que a 20261203000100 acrescentou aos perfis prontos
+ * (plano F3, A1: o vendedor vê os títulos das próprias vendas). Cada uma está no fim das concessões
+ * anteriores à F3 do seu perfil. As migrações antigas (imutáveis) não as têm.
+ */
+export const ADDED_IN_F3A1: readonly PresetGrantRow[] = [
+  { key: 'vendedor', resource: 'finance_receivables', actions: ['view'], ownOnly: true },
+];
+
+function addedInF3A1(row: { key: string; resource: string }): boolean {
+  return ADDED_IN_F3A1.some((added) => added.key === row.key && added.resource === row.resource);
+}
 
 /** Concessões de presets.ts limitadas a um conjunto de recursos, na ordem do código. */
 export function presetGrantRowsWithin(resources: readonly AccessResource[]): PresetGrantRow[] {
@@ -30,6 +53,16 @@ export function presetGrantCountsWithin(resources: readonly AccessResource[]): A
   return PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].grants.filter((grant) => allowed.has(grant.resource)).length]);
 }
 
+/** Matriz de antes da F3-A1 (a da F2-FIX18) dentro de um conjunto de recursos: sem ADDED_IN_F3A1. */
+export function presetGrantRowsBeforeF3(resources: readonly AccessResource[]): PresetGrantRow[] {
+  return presetGrantRowsWithin(resources).filter((row) => !addedInF3A1(row));
+}
+
+/** Contagem por perfil de antes da F3-A1. */
+export function presetGrantCountsBeforeF3(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
+  return PRESET_PROFILE_KEYS.map((key) => [key, presetGrantRowsBeforeF3(resources).filter((row) => row.key === key).length]);
+}
+
 /*
  * F2-FIX18: concessões que SAÍRAM da matriz depois da 20261202000100 (decisão do coordenador: o vendedor
  * vê só a situação de crédito, sem pontuação nem histórico). A migração antiga é imutável e continua com
@@ -43,7 +76,7 @@ export const REMOVED_AFTER_F2A2: readonly PresetGrantRow[] = [
 /** Matriz como a 20261202000100 gravou: a atual mais o que saiu depois (no fim do perfil). */
 export function presetGrantRowsAtF2A2(resources: readonly AccessResource[]): PresetGrantRow[] {
   const allowed = new Set<string>(resources);
-  const rows = presetGrantRowsWithin(resources);
+  const rows = presetGrantRowsBeforeF3(resources);
   for (const removed of REMOVED_AFTER_F2A2) {
     if (!allowed.has(removed.resource)) continue;
     const last = rows.map((row) => row.key).lastIndexOf(removed.key);
@@ -55,6 +88,6 @@ export function presetGrantRowsAtF2A2(resources: readonly AccessResource[]): Pre
 /** Contagem por perfil como a 20261202000100 gravou. */
 export function presetGrantCountsAtF2A2(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
   const allowed = new Set<string>(resources);
-  return presetGrantCountsWithin(resources).map(([key, count]) => [key,
+  return presetGrantCountsBeforeF3(resources).map(([key, count]) => [key,
     count + REMOVED_AFTER_F2A2.filter((removed) => removed.key === key && allowed.has(removed.resource)).length]);
 }

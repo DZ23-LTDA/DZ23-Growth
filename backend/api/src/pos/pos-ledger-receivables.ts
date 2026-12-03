@@ -26,6 +26,7 @@ export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransacti
     createForSale: (tx, input) => real.createForSale(tx, input),
     cancelForSale: (tx, input) => real.cancelForSale(tx, input),
     openAmountForParty: (scope, partyId, tx) => real.openAmountForParty(scope, partyId, tx),
+    transferOwner: (tx, input) => real.transferOwner(tx, input),
     async statusForSale(scope: Scope, saleId: string, tx?: DatabaseTransaction): Promise<SaleReceivableStatus[]> {
       const linked = await real.statusForSale(scope, saleId, tx);
       if (linked.length > 0) return linked;

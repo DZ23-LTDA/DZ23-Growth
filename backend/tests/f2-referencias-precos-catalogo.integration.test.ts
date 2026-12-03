@@ -59,8 +59,8 @@ describeWithDatabase('F2-C3: referências de preços e pessoas com FK composta n
         'INSERT INTO public.catalog_item_variants (id, tenant_id, company_id, item_id, attributes, sku, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)',
         [ids.variant, tenantId, companyId, ids.item, JSON.stringify({ cor: 'azul' }), `CAM-AZ-${ids.variant.slice(0, 8)}`, actor],
       );
-      await admin.query("INSERT INTO public.price_lists (id, tenant_id, company_id, name, kind) VALUES ($1, $2, $3, 'Atacado', 'fixa')", [ids.list, tenantId, companyId]);
-      await admin.query("INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Ana')", [ids.seller, tenantId, companyId]);
+      await admin.query("INSERT INTO public.price_lists (id, tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, $3, 'Atacado', 'fixa', 'teste:fixture')", [ids.list, tenantId, companyId]);
+      await admin.query("INSERT INTO public.salespeople (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, 'Ana', 'teste:fixture')", [ids.seller, tenantId, companyId]);
     }
     await admin.query(
       "INSERT INTO public.catalog_items (id, tenant_id, company_id, type, format, name, sku, sale_price, owner_id, created_by, updated_by) VALUES ($1, $2, $3, 'produto', 'com_variacao', 'Boné', $4, 5, $5, $5, $5)",
@@ -111,8 +111,8 @@ describeWithDatabase('F2-C3: referências de preços e pessoas com FK composta n
     });
   }
 
-  const insertListItem = 'INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, variant_id, price) VALUES ($1, $2, $3, $4, $5, 9.9)';
-  const insertRule = 'INSERT INTO public.commission_rules (tenant_id, company_id, scope, item_id, category_id, percent_bp) VALUES ($1, $2, $3, $4, $5, 500)';
+  const insertListItem = "INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, variant_id, price, created_by) VALUES ($1, $2, $3, $4, $5, 9.9, 'teste:fixture')";
+  const insertRule = "INSERT INTO public.commission_rules (tenant_id, company_id, scope, item_id, category_id, percent_bp, created_by) VALUES ($1, $2, $3, $4, $5, 500, 'teste:fixture')";
   const updateDefaults = 'UPDATE public.parties SET default_price_list_id = $3, default_salesperson_id = $4 WHERE tenant_id = $1 AND id = $2';
 
   it('linha de venda: item X com variação do item Y é recusada; item com a própria variação é aceito (auditoria Codex onda 2)', async () => {

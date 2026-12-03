@@ -98,10 +98,10 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
       `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, category_id, owner_id) VALUES ($1, $2, $3, 'servico', 'Serviço', $4, $5, 'dono')`,
       [ITEM_A, tenantId, companyA, `SKU-C6-${randomUUID()}`, CATEGORY_A],
     );
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [LUCAS, tenantId, companyA]);
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Bia')`, [SELLER_B, tenantId, companyB]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, NULL, 'geral', 500, 'faturamento')`, [tenantId, companyA]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, category_id, percent_bp, base) VALUES ($1, $2, $3, 'categoria', $4, 1000, 'faturamento')`, [tenantId, companyA, LUCAS, CATEGORY_A]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, 'Bia', 'teste:fixture')`, [SELLER_B, tenantId, companyB]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, NULL, 'geral', 500, 'faturamento', 'teste:fixture')`, [tenantId, companyA]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, category_id, percent_bp, base, created_by) VALUES ($1, $2, $3, 'categoria', $4, 1000, 'faturamento', 'teste:fixture')`, [tenantId, companyA, LUCAS, CATEGORY_A]);
   });
 
   afterAll(async () => {

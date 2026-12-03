@@ -1,0 +1,107 @@
+/**
+ * F3-A2: porta comum de pagamento (conteúdo do bloco "porta comum de pagamento" da Tarefa E2).
+ * Só tipos e a classe de erro, sem lógica: E1, E2, E3, E4, E5, E6 e E8 implementam ou consomem.
+ *
+ * Valores em centavos inteiros; datas `AAAA-MM-DD`; instantes ISO 8601. `chargeId` (uuid do DZ23)
+ * é a chave de idempotência no provedor.
+ */
+
+import type { ChargeTerms } from '../../../shared/src/finance.js';
+import type { ProviderHealth } from '../integrations/provider-health.types.js';
+
+export type ChargeKind = 'boleto_pix' | 'pix' | 'pix_automatico' | 'cartao_link';
+export type PaymentProviderId = 'simulador' | 'pix_bcb' | 'stripe' | `parceiro_${string}`;
+
+export interface ChargePayer {
+  name: string;
+  document: { kind: 'cpf' | 'cnpj'; value: string } | null;
+  email: string | null;
+  phone: string | null;
+  address: { street: string; number: string; district: string; city: string; uf: string; cep: string } | null;
+}
+
+export interface CreateChargeInput {
+  chargeId: string;
+  kind: ChargeKind;
+  amountCents: number;
+  dueDate: string | null;
+  expiresInSeconds?: number;
+  payer: ChargePayer;
+  description: string;
+  terms: ChargeTerms;
+  maxInstallments?: number;
+  mandateId?: string;
+}
+
+export interface ProviderCharge {
+  providerChargeId: string;
+  status: 'ativa' | 'paga' | 'cancelada' | 'expirada';
+  txid?: string;
+  pixCopiaECola?: string;
+  linhaDigitavel?: string;
+  barcode?: string;
+  checkoutUrl?: string;
+  expiresAt?: string;
+  paidAt?: string;
+  paidCents?: number;
+  endToEndId?: string;
+}
+
+export type PaymentWebhookEvent =
+  | { eventId: string; type: 'charge.paid'; providerChargeId: string; paidCents: number; paidAt: string; endToEndId?: string }
+  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; occurredAt: string }
+  | { eventId: string; type: 'mandate.authorized' | 'mandate.rejected' | 'mandate.cancelled'; providerMandateId: string; occurredAt: string }
+  | { eventId: string; type: 'payment.executed' | 'payment.failed'; providerPaymentId: string; occurredAt: string; failureReason?: string };
+
+export interface PaymentProvider {
+  readonly id: PaymentProviderId;
+  readonly supports: readonly ChargeKind[];
+  /** `chargeId` é a chave de idempotência no provedor. */
+  createCharge(input: CreateChargeInput): Promise<ProviderCharge>;
+  getCharge(providerChargeId: string): Promise<ProviderCharge>;
+  cancelCharge(providerChargeId: string): Promise<void>;
+  /** Inválido → `PaymentProviderError('PAYMENT_WEBHOOK_SIGNATURE_INVALID', 400)`. */
+  verifyWebhook(rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentWebhookEvent[];
+  healthCheck(): Promise<ProviderHealth>;
+}
+
+/** Só `pix_bcb` (e o parceiro, se a K1 disser que tem). */
+export interface PixAutomaticoProvider {
+  createMandate(input: {
+    mandateId: string;
+    contractRef: string;
+    payer: ChargePayer;
+    frequency: 'mensal' | 'semanal' | 'trimestral' | 'semestral' | 'anual';
+    startDate: string;
+    endDate: string | null;
+    fixedAmountCents: number | null;
+    maxAmountCents: number | null;
+  }): Promise<{ providerMandateId: string; authorizationPayload: string /* BR Code ou link */ }>;
+  cancelMandate(providerMandateId: string): Promise<void>;
+  scheduleMandateCharge(input: { chargeId: string; providerMandateId: string; dueDate: string; amountCents: number }): Promise<ProviderCharge>;
+}
+
+export type PaymentProviderErrorCode =
+  | 'PAYMENT_PROVIDER_NOT_CONFIGURED'
+  | 'PAYMENT_PROVIDER_AUTH'
+  | 'PAYMENT_PROVIDER_TIMEOUT'
+  | 'PAYMENT_PROVIDER_UNAVAILABLE'
+  | 'PAYMENT_PROVIDER_REJECTED'
+  | 'PAYMENT_PROVIDER_INVALID_RESPONSE'
+  | 'PAYMENT_WEBHOOK_SIGNATURE_INVALID'
+  | 'PIX_AUTOMATICO_WINDOW';
+
+export class PaymentProviderError extends Error {
+  readonly providerMessage?: string;
+
+  constructor(
+    readonly code: PaymentProviderErrorCode,
+    readonly statusCode: number,
+    message?: string,
+    providerMessage?: string,
+  ) {
+    super(message ?? code);
+    this.name = 'PaymentProviderError';
+    if (providerMessage !== undefined) this.providerMessage = providerMessage;
+  }
+}

@@ -270,6 +270,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
       cancelForSale: (tx, input) => real.cancelForSale(tx, input),
       statusForSale: (scope, saleId, tx) => real.statusForSale(scope, saleId, tx),
       openAmountForParty: (scope, partyId) => real.openAmountForParty(scope, partyId),
+      transferOwner: (tx, input) => real.transferOwner(tx, input),
     };
     const failed = await job(db, { receivables: failing }).run({ now: at('2027-01-10') });
     const own = failed.companies[0]!.errors.filter((error) => error.contractId === id);

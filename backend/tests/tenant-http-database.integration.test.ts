@@ -158,8 +158,8 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       // F2-F1: a comissão sai da C6 com o vendedor e a regra do cadastro novo (a regra antiga é a
       // que a E3 copia para commission_rules; aqui copiada à mão, com o vendedor pelo nome).
       const sellerA = randomUUID();
-      await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Vendedora A')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
-      await fixtures.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 500, 'faturamento')`, [scopeA.tenantId, scopeA.companyId, sellerA]);
+      await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, 'Vendedora A', 'teste:fixture')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
+      await fixtures.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 500, 'faturamento', 'teste:fixture')`, [scopeA.tenantId, scopeA.companyId, sellerA]);
       const commission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, idempotencyKey: 'sale-commission-0001' } });
       expect(commission.statusCode, commission.body).toBe(200);
       expect(commission.json().data).toMatchObject({ saleId: sale.json().data.id, salespersonId: sellerA, salesDocumentId: expect.any(String) });

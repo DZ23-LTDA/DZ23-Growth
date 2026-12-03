@@ -86,7 +86,7 @@ describeWithDatabase('F2-C7: funil no PostgreSQL', () => {
       `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'servico', 'Consultoria', $4, 100.00, 'dono')`,
       [ITEM_A, tenantId, companyA, `SKU-C7-${randomUUID()}`],
     );
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [SELLER_A, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [SELLER_A, tenantId, companyA]);
   });
 
   afterAll(async () => {

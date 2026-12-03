@@ -25,12 +25,19 @@ export type MoneyErrorCode =
   | 'PERCENT_INVALID'
   | 'ALLOCATION_INVALID_WEIGHT'
   | 'ALLOCATION_NO_WEIGHT'
-  | 'INSTALLMENTS_INVALID';
+  | 'INSTALLMENTS_INVALID'
+  // F3-A2
+  | 'MONEY_NOT_SAFE_INTEGER'
+  | 'DAYS_INVALID';
 
 export class MoneyError extends Error {
-  constructor(readonly code: MoneyErrorCode) {
-    super(code);
+  /** F3-A2: nome do campo que falhou (opcional; ajuda a montar `{ code, message }` na API). */
+  readonly field: string | undefined;
+
+  constructor(readonly code: MoneyErrorCode, field?: string) {
+    super(field === undefined ? code : `${code}: ${field}`);
     this.name = 'MoneyError';
+    this.field = field;
   }
 }
 
@@ -180,6 +187,60 @@ export function splitInstallments(totalCents: number, count: number): number[] {
   const base = total / parts;
   const first = base + (total - base * parts);
   return Array.from({ length: count }, (_, index) => fromBig(index === 0 ? first : base));
+}
+
+/*
+ * F3-A2: acréscimos para as tabelas novas do financeiro, que guardam dinheiro em `bigint` de
+ * centavos (colunas `*_cents`). A faixa aqui é a do inteiro seguro do JavaScript, não a de
+ * `numeric(14,2)`: o que não cabe → `MONEY_NOT_SAFE_INTEGER`, nunca arredondado em silêncio.
+ */
+
+const DAYS_PER_INTEREST_MONTH = 30n;
+const NUMERIC_TEXT_PATTERN = /^(-?)(\d+)(?:\.(\d+))?$/u;
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+
+/** Confere que o valor é inteiro seguro (centavos) e o devolve; senão `MONEY_NOT_SAFE_INTEGER`. */
+export function assertSafeCents(value: number, field?: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new MoneyError('MONEY_NOT_SAFE_INTEGER', field);
+  return value === 0 ? 0 : value;
+}
+
+/** Soma exata (BigInt por dentro). Parcela inválida ou total fora do inteiro seguro → `MONEY_NOT_SAFE_INTEGER`. */
+export function sumCents(values: readonly number[]): number {
+  let total = 0n;
+  for (const value of values) total += BigInt(assertSafeCents(value));
+  return fromSafeBig(total);
+}
+
+/**
+ * Ponte com as colunas `numeric(14,2)` da F2: o texto que o `pg` devolve ("12.30", "-5.07", "12")
+ * vira centavos. Zeros além da 2ª casa são aceitos ("12.3000", de `numeric(14,4)`); centavo
+ * fracionado ("12.305") → `MONEY_PRECISION`; qualquer outro formato → `MONEY_INVALID`.
+ */
+export function numericToCents(value: string | null): number | null {
+  if (value === null) return null;
+  const match = typeof value === 'string' ? NUMERIC_TEXT_PATTERN.exec(value) : null;
+  if (!match) throw new MoneyError('MONEY_INVALID');
+  const decimals = match[3] ?? '';
+  if (/[^0]/u.test(decimals.slice(2))) throw new MoneyError('MONEY_PRECISION');
+  const cents = BigInt(match[2]!) * 100n + BigInt(decimals.slice(0, 2).padEnd(2, '0'));
+  return fromSafeBig(match[1] === '-' ? -cents : cents);
+}
+
+/**
+ * Juros simples pro rata: `base × bp × dias / (10000 × 30)`, meio para cima (mês comercial de 30
+ * dias). `monthlyBp` e `days` são inteiros ≥ 0.
+ */
+export function proRataInterest(baseCents: number, monthlyBp: number, days: number): number {
+  const base = BigInt(assertSafeCents(baseCents, 'baseCents'));
+  if (typeof monthlyBp !== 'number' || !Number.isSafeInteger(monthlyBp) || monthlyBp < 0) throw new MoneyError('PERCENT_INVALID');
+  if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 0) throw new MoneyError('DAYS_INVALID');
+  return fromSafeBig(divideHalfAwayFromZero(base * BigInt(monthlyBp) * BigInt(days), BP_SCALE * DAYS_PER_INTEREST_MONTH));
+}
+
+function fromSafeBig(value: bigint): number {
+  if (value > MAX_SAFE_BIG || value < -MAX_SAFE_BIG) throw new MoneyError('MONEY_NOT_SAFE_INTEGER');
+  return value === 0n ? 0 : Number(value);
 }
 
 function numberToCents(input: number): number {

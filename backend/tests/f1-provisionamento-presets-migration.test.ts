@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, presetGrantRowsWithin } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C3 (decisão do coordenador após a auditoria do FIX1): migração
@@ -83,7 +83,7 @@ describe(`migração ${name}`, () => {
     const values = block(sql, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
     const rows = [...values.matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1], resource: match[2], actions: quotedList(match[3]!), ownOnly: match[4] === 'true' }));
-    expect(rows).toEqual(presetGrantRowsWithin(F1_ACCESS_RESOURCES));
+    expect(rows).toEqual(presetGrantRowsBeforeF3(F1_ACCESS_RESOURCES));
   });
 
   it('gatilhos sem xmin: concessão e escopo de perfil pronto só para o dono da tabela', () => {

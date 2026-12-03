@@ -40731,11 +40731,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -40764,7 +40764,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -40834,6 +40835,10 @@
                     "type": "string",
                     "nullable": true,
                     "description": "Vendedor; o dono do documento (\"só os seus\") passa a ser o usuário dele."
+                  },
+                  "ownerId": {
+                    "type": "string",
+                    "description": "Só no PATCH de venda confirmada, com sales.approve: novo dono (\"só os seus\"), usuário de um vendedor ativo; os títulos em aberto da venda vão junto (trilha sales.owner_transfer). Orçamento e pedido: 422 (o dono segue o vendedor)."
                   },
                   "priceListId": {
                     "type": "string",
@@ -41052,11 +41057,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41085,7 +41090,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -41170,11 +41176,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+            "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+                  "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41214,7 +41220,8 @@
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
                             "SALES_TOO_MANY_ITEMS",
-                            "IDEMPOTENCY_KEY_REUSED"
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "SALE_OWNER_CHANGE_NOT_ALLOWED"
                           ]
                         },
                         "message": {
@@ -41393,11 +41400,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41426,7 +41433,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -41548,6 +41556,10 @@
                     "type": "string",
                     "nullable": true,
                     "description": "Vendedor; o dono do documento (\"só os seus\") passa a ser o usuário dele."
+                  },
+                  "ownerId": {
+                    "type": "string",
+                    "description": "Só no PATCH de venda confirmada, com sales.approve: novo dono (\"só os seus\"), usuário de um vendedor ativo; os títulos em aberto da venda vão junto (trilha sales.owner_transfer). Orçamento e pedido: 422 (o dono segue o vendedor)."
                   },
                   "priceListId": {
                     "type": "string",
@@ -41777,11 +41789,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41810,7 +41822,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -41948,11 +41961,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+            "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+                  "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -41992,7 +42005,8 @@
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
                             "SALES_TOO_MANY_ITEMS",
-                            "IDEMPOTENCY_KEY_REUSED"
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "SALE_OWNER_CHANGE_NOT_ALLOWED"
                           ]
                         },
                         "message": {
@@ -42263,11 +42277,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42296,7 +42310,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -42434,11 +42449,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+            "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+                  "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42478,7 +42493,8 @@
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
                             "SALES_TOO_MANY_ITEMS",
-                            "IDEMPOTENCY_KEY_REUSED"
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "SALE_OWNER_CHANGE_NOT_ALLOWED"
                           ]
                         },
                         "message": {
@@ -42741,11 +42757,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42774,7 +42790,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -42912,11 +42929,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+            "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+                  "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -42956,7 +42973,8 @@
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
                             "SALES_TOO_MANY_ITEMS",
-                            "IDEMPOTENCY_KEY_REUSED"
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "SALE_OWNER_CHANGE_NOT_ALLOWED"
                           ]
                         },
                         "message": {
@@ -43213,11 +43231,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -43246,7 +43264,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -43609,11 +43628,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -43642,7 +43661,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -44007,11 +44027,11 @@
             }
           },
           "403": {
-            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+            "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), ou o desconto passa da alçada sem sales.approve (HTTP 403).",
+                  "description": "O perfil de acesso não permite a ação em vendas (ou só nos documentos próprios), o desconto passa da alçada sem sales.approve, ou a troca do dono da venda confirmada sem sales.approve (HTTP 403).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44040,7 +44060,8 @@
                             "ACCESS_SCOPE_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "SALES_DISCOUNT_APPROVAL_REQUIRED"
+                            "SALES_DISCOUNT_APPROVAL_REQUIRED",
+                            "SALE_OWNER_CHANGE_FORBIDDEN"
                           ]
                         },
                         "message": {
@@ -44178,11 +44199,11 @@
             }
           },
           "422": {
-            "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+            "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Cliente, item, vendedor ou tabela inválidos, valores e parcelas que não fecham, ou a mesma idempotencyKey com outro corpo (HTTP 422).",
+                  "description": "Cliente, item, vendedor (ou novo dono que não é vendedor ativo) ou tabela inválidos, valores e parcelas que não fecham, a mesma idempotencyKey com outro corpo, ou ownerId em orçamento/pedido (HTTP 422).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -44222,7 +44243,8 @@
                             "SALES_LINE_NEGATIVE",
                             "SALES_DISCOUNT_INVALID",
                             "SALES_TOO_MANY_ITEMS",
-                            "IDEMPOTENCY_KEY_REUSED"
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "SALE_OWNER_CHANGE_NOT_ALLOWED"
                           ]
                         },
                         "message": {

@@ -114,10 +114,14 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
   it('vendedor "só os seus": vê as próprias vendas e oportunidades, com ownerId; nada de colega nem negócio antigo', async () => {
     const service = new OperationalIntelligenceService(fakeDatabase(rows));
     const events = await service.timeline(scope, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
+    // F3-A1: o vendedor vê contas a receber "só as suas" — a parcela da própria venda aparece; a conta a
+    // pagar e o que é de colega, não.
     expect(events.map((event) => [event.resource, event.recordId])).toEqual([
       ['opportunities', OPPORTUNITY_MINE],
       ['sales', SALE_MINE],
+      ['finance', TITLE_RECEIVABLE],
     ]);
+    expect(events.map((event) => event.recordId)).not.toContain(TITLE_PAYABLE);
     expect(JSON.stringify(events)).not.toMatch(/negócio antigo|deals/u);
     for (const event of events) expect(event.ownerId).toBe(seller);
     expect(events.find((event) => event.resource === 'sales')).toEqual(expect.objectContaining({
@@ -126,7 +130,7 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     expect(events.find((event) => event.resource === 'opportunities')).toEqual(expect.objectContaining({
       id: 'opportunity:h1', title: 'Minha oportunidade', status: 'aberta',
     }));
-    expect(JSON.stringify(events)).not.toMatch(/colega|vendedor-2|Aluguel|Parcela|apagado/u);
+    expect(JSON.stringify(events)).not.toMatch(/colega|vendedor-2|Aluguel|apagado/u);
   });
 
   it('perfil só "a receber": vê o recebível com direction e ownerId; não vê pagável, venda nem negócio', async () => {

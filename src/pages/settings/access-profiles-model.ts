@@ -43,6 +43,23 @@ export const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   credit_checks: "Consulta de crédito",
   data_imports: "Importação de dados",
   privacy_requests: "Pedidos de privacidade (LGPD)",
+  charges: "Cobranças",
+  reconciliation: "Conciliação bancária",
+  payment_batches: "Pagamentos em lote",
+  finance_setup: "Configurações do financeiro",
+};
+
+/**
+ * F3-A1 — o que cada ação libera nas áreas do financeiro novo (mesmo significado do servidor, em
+ * backend/api/src/access-control/presets.ts). Texto de apoio da matriz; quem decide é o servidor.
+ */
+export const RESOURCE_DESCRIPTIONS: Readonly<Partial<Record<AccessResource, string>>> = {
+  charges: "Criar gera a cobrança (boleto, Pix ou link de cartão); Editar reemite; Excluir cancela.",
+  reconciliation:
+    "Criar importa extrato e concilia; Editar ignora linha e mantém as regras; Aprovar desfaz uma conciliação.",
+  payment_batches: "Criar monta o lote e lança boleto do DDA; Aprovar aprova o lote; Editar envia o lote já aprovado.",
+  finance_setup:
+    "Editar muda categorias, centros de custo, régua de cobrança, alçadas, juros e multa padrão e o DRE gerencial.",
 };
 
 export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {

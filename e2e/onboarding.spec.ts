@@ -12,6 +12,14 @@ const emptyCollectionPaths = new Set([
   "/api/deals",
 ]);
 
+const homeLandingPaths = new Map<string, unknown>([
+  ["/api/onboarding/missions", { missions: [], dismissed: false }],
+  ["/api/integration-connections", []],
+  ["/api/whatsapp/status", { connected: false }],
+  ["/api/observability/sofia", {}],
+  ["/api/dashboard/summary", {}],
+]);
+
 type ApiState = {
   onboardingRequired: boolean;
   planCalls: number;
@@ -388,6 +396,12 @@ async function mockApi(
     }
     if (emptyCollectionPaths.has(path) && request.method() === "GET") {
       return json(route, 200, []);
+    }
+    // Tela inicial depois do onboarding: quando o CI é rápido, ela carrega antes do fim do teste.
+    // São leituras esperadas do caminho normal (não do onboarding); respondem vazio e não contam
+    // como inesperadas. Qualquer outra rota continua falhando o teste.
+    if (homeLandingPaths.has(path) && request.method() === "GET") {
+      return json(route, 200, homeLandingPaths.get(path));
     }
     if (/^\/api\/companies\/[^/]+(?:\/settings)?$/u.test(path) && request.method() === "PATCH") {
       return json(route, 200, {});

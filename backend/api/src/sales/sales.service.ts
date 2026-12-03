@@ -85,7 +85,10 @@ export type SalesApiErrorCode =
   | 'ACCESS_SCOPE_DENIED'
   | 'SALES_FINANCE_REF_UNKNOWN'
   | 'SALE_FROM_POS'
-  | 'SALES_QUOTE_CONVERTED_AT_POS';
+  | 'SALES_QUOTE_CONVERTED_AT_POS'
+  // F3-H3: troca do dono da venda confirmada.
+  | 'SALE_OWNER_CHANGE_FORBIDDEN'
+  | 'SALE_OWNER_CHANGE_NOT_ALLOWED';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -236,7 +239,8 @@ export function inMemorySalesStore(repository = new InMemorySalesRepository()): 
 export interface SalesLookups {
   parties: Pick<PartiesRepository<unknown>, 'get'>;
   catalog: Pick<CatalogRepository<unknown>, 'get'>;
-  pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson'>;
+  /** F3-H3: `findSalespersonByUserId` confere o novo dono da venda confirmada. */
+  pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson' | 'findSalespersonByUserId'>;
   /**
    * F2-FIX3 (achado 6): confere se categoria, centro de custo e conta da venda são desta empresa.
    * O Postgres (`postgresSalesLookups`) sempre tem; app de teste sem ela não confere a existência.
@@ -305,7 +309,12 @@ type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate'
 /** Alteração: campo ausente mantém; `null` limpa (só os opcionais). */
 export type SalesPatchCommand =
   Partial<Pick<SalesDocumentCommand, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments'>>
-  & { [K in Clearable]?: SalesDocumentCommand[K] | null };
+  & { [K in Clearable]?: SalesDocumentCommand[K] | null }
+  /**
+   * F3-H3: novo dono ("só os seus") da VENDA CONFIRMADA — usuário de um vendedor ativo da empresa; exige
+   * `sales.approve` e repassa os títulos em aberto. Orçamento e pedido: o dono segue o vendedor.
+   */
+  & { ownerId?: string };
 
 export type SalesConvertCommand = {
   to: 'venda' | 'pedido';
@@ -388,7 +397,8 @@ type CreditDecision = { overridden: false } | { overridden: true; details: Recor
 
 const ACTIVE_CONVERSION = new Set(['rascunho', 'enviado', 'aprovado']);
 const CANCELLED_STATUSES = new Set<string>(SALES_CANCELLED_STATUSES);
-const CONFIRMED_SALE_FIELDS = new Set<string>(SALE_CONFIRMED_EDITABLE_FIELDS);
+// F3-H3: na venda confirmada, além das observações, o dono (com sales.approve; ver `lockedPatch`).
+const CONFIRMED_SALE_FIELDS = new Set<string>([...SALE_CONFIRMED_EDITABLE_FIELDS, 'ownerId']);
 
 function isCancelled(status: string): boolean {
   return CANCELLED_STATUSES.has(status);
@@ -496,6 +506,19 @@ export class SalesService<Tx = unknown> {
           after: snapshot(after),
           scope,
         }, this.store.auditTransaction(tx));
+        if (after.ownerId !== before.ownerId) {
+          // F3-H3: dono da venda confirmada trocado (aprovado em `lockedPatch`): títulos em aberto vão junto.
+          const { moved } = await this.receivables.transferOwner(tx, { saleId: after.id, ownerId: after.ownerId });
+          await context.audit({
+            action: 'sales.owner_transfer',
+            resource: 'sales_documents',
+            recordId: id,
+            summary: `${KIND_LABEL[after.kind]} nº ${after.number}: dono trocado (${moved} título(s) em aberto repassado(s))`,
+            before: { ownerId: before.ownerId },
+            after: { ownerId: after.ownerId, receivablesMoved: moved },
+            scope,
+          }, this.store.auditTransaction(tx));
+        }
         return after;
       });
     } catch (error) {
@@ -996,7 +1019,10 @@ export class SalesService<Tx = unknown> {
     const { scope } = context;
     const patch: Record<string, unknown> = { ...command };
     const editable = (SALES_EDITABLE_STATUSES[current.kind] as readonly string[]).includes(current.status);
-    if (!editable) return this.lockedPatch(current, command);
+    if (!editable) return this.lockedPatch(context, current, command);
+    if (command.ownerId !== undefined) {
+      throw new SalesApiError(422, 'SALE_OWNER_CHANGE_NOT_ALLOWED', 'Em orçamento e pedido o dono segue o vendedor: troque o vendedor do documento.');
+    }
     await this.assertFinanceRefs(context, {
       ...(typeof command.financeCategoryId === 'string' ? { financeCategoryId: command.financeCategoryId } : {}),
       ...(typeof command.costCenterId === 'string' ? { costCenterId: command.costCenterId } : {}),
@@ -1039,13 +1065,37 @@ export class SalesService<Tx = unknown> {
    * aqui, não só no repositório). F2-FIX16 (I-2): o vendedor também trava — a venda já gerou recebíveis
    * e comissão no nome dele e conta no relatório "por vendedor"; corrigir é cancelar e refazer.
    * Qualquer outro campo, ou documento travado de outro tipo: 409 SALE_LOCKED, nada gravado.
+   *
+   * F3-H3 ("lockedPatch sem ownerId", §10 da F2): a venda confirmada também aceita trocar o DONO
+   * (`ownerId`, quem vê no "só os seus") — a carteira de quem saiu passa a outro vendedor. Só com
+   * `sales.approve` (sem ela: 403 SALE_OWNER_CHANGE_FORBIDDEN); quem aprova também precisa poder editar
+   * documento do novo dono; o novo dono é usuário de um vendedor ATIVO da empresa (422). O vendedor (e a
+   * comissão) não muda. `update` repassa os títulos em aberto e grava `sales.owner_transfer`. O mesmo
+   * dono de hoje não conta como troca (sai do patch).
    */
-  private lockedPatch(current: SalesDocument, command: SalesPatchCommand): SalesDocumentPatch {
+  private async lockedPatch(context: SalesContext, current: SalesDocument, command: SalesPatchCommand): Promise<SalesDocumentPatch> {
     const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
     const confirmedSale = current.kind === 'venda' && current.status === 'confirmada';
     if (!confirmedSale || fields.some((field) => !CONFIRMED_SALE_FIELDS.has(field))) throw new SalesError('SALE_LOCKED');
     const patch: Record<string, unknown> = {};
     for (const field of fields) patch[field] = (command as Record<string, unknown>)[field];
+    if (command.ownerId !== undefined) {
+      const ownerId = typeof command.ownerId === 'string' ? command.ownerId.trim() : '';
+      if (ownerId === current.ownerId) {
+        delete patch.ownerId;
+      } else {
+        if (!context.canApprove) {
+          throw new SalesApiError(403, 'SALE_OWNER_CHANGE_FORBIDDEN', 'Trocar o dono de uma venda confirmada precisa de quem aprova vendas. Peça a um gestor com essa permissão.');
+        }
+        const salesperson = ownerId ? await this.lookups.pricing.findSalespersonByUserId(context.scope, ownerId) : null;
+        if (!salesperson || !salesperson.active) {
+          throw new SalesApiError(422, 'SALES_SALESPERSON_NOT_FOUND', 'O novo dono precisa ser um vendedor ativo desta empresa, com usuário. Escolha outro vendedor.');
+        }
+        context.authorize(ownerId, 'edit');
+        patch.ownerId = ownerId;
+      }
+    }
+    if (Object.keys(patch).length === 0) throw new SalesApiError(400, 'SALES_PATCH_EMPTY', 'Nada para alterar: o dono informado já é o dono da venda.');
     return patch as SalesDocumentPatch;
   }
 

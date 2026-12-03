@@ -54,6 +54,10 @@ const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   credit_checks: 'a consulta de crédito',
   data_imports: 'a importação de dados',
   privacy_requests: 'os pedidos de privacidade',
+  charges: 'cobranças',
+  reconciliation: 'a conciliação bancária',
+  payment_batches: 'pagamentos em lote',
+  finance_setup: 'as configurações do financeiro',
 };
 
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {

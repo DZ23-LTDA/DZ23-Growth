@@ -81,6 +81,8 @@ const FORWARD_MIGRATIONS = [
   '20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql', // F2-FIX17: f2-fix17-migration.test.ts
   '20261202003400_f2_fix18_vendedor_credito_guardas.sql', // F2-FIX18: f2-fix18-migration.test.ts
   '20261202003500_f2_fix19_titulo_pessoa_da_empresa.sql', // F2-FIX19: f2-fix19-migration.test.ts
+  '20261203000100_f3_recursos_de_acesso.sql', // F3-A1: f3-recursos-de-acesso-migration.test.ts
+  '20261203000150_f3_precos_autoria.sql', // F3-H3: f3-precos-autoria-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

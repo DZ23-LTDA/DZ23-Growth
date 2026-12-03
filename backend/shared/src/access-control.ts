@@ -6,6 +6,8 @@
  *
  * F1-A1 criou os recursos, as ações e os dois tipos; a F2-A2 acrescentou no fim fornecedores,
  * comissões, consulta de crédito, importação de dados e pedidos de privacidade (LGPD do titular);
+ * a F3-A1 acrescentou no fim cobranças, conciliação bancária, pagamentos em lote e configurações do
+ * financeiro (significado de cada ação nesses recursos em backend/api/src/access-control/presets.ts);
  * a F1-C1 completou com concessão,
  * escopos, acesso efetivo e as chaves dos perfis prontos. O conteúdo de cada perfil pronto
  * (a matriz de permissões) fica só no servidor, em backend/api/src/access-control/presets.ts.
@@ -37,6 +39,12 @@ export const ACCESS_RESOURCES = [
   "credit_checks",
   "data_imports",
   "privacy_requests",
+  // F3-A1: sempre no fim. Cobranças; extratos e conciliação; pagamento em lote e DDA; configurações do
+  // financeiro (categorias, centros de custo, régua, alçadas, juros e multa padrão, DRE gerencial).
+  "charges",
+  "reconciliation",
+  "payment_batches",
+  "finance_setup",
 ] as const;
 
 export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as const;

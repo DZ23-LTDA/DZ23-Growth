@@ -156,7 +156,9 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
       FROM public.access_profiles p JOIN public.access_profile_grants g ON g.profile_id = p.id
       WHERE p.tenant_id = $1 AND p.company_id = $2 AND p.is_system GROUP BY p.preset_key`, [tenantId, companyNew]);
     const byPreset = Object.fromEntries(fresh.rows.map((row) => [row.preset_key, row.resources]));
-    expect(byPreset.vendedor).toEqual(['calendar', 'commissions', 'customers', 'inbox', 'products', 'sales', 'tasks']);
+    // F3-A1 (20261203000100): o vendedor ganhou cobranças e contas a receber "só os seus"; credit_checks segue fora.
+    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'inbox', 'products', 'sales', 'tasks']);
+    expect(byPreset.vendedor).not.toContain('credit_checks');
     expect(byPreset.financeiro).toContain('credit_checks');
     // Perfil próprio (não pronto) com credit_checks: a empresa decide; o banco aceita.
     const custom = randomUUID();

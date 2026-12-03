@@ -167,9 +167,10 @@ describeWithDatabase('F2-H6: linha do tempo "só os seus" e direção do finance
   it('vendedor "só os seus": a própria venda e oportunidade, com ownerId; nada de colega, apagado nem negócio antigo', async () => {
     const events = await service.timeline(scopeA, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
     // F2-I2: o negócio antigo (workspace_records deals) saiu da linha do tempo, mesmo o próprio.
-    expect(events.map((event) => event.recordId).sort()).toEqual([OPP_MINE, SALE_MINE].sort());
+    // F3-A1: o vendedor vê contas a receber "só as suas" — o título a receber dele aparece; o a pagar não.
+    expect(events.map((event) => event.recordId).sort()).toEqual([OPP_MINE, SALE_MINE, TITLE_RECEIVABLE].sort());
     for (const event of events) expect(event.ownerId).toBe(seller);
-    expect(JSON.stringify(events)).not.toMatch(/colega|apagada|Aluguel|Parcela/u);
+    expect(JSON.stringify(events)).not.toMatch(/colega|apagada|Aluguel/u);
   });
 
   it('perfil só "a receber": o título a receber com direction; o a pagar não aparece', async () => {
