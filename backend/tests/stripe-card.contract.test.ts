@@ -211,6 +211,17 @@ describe('contrato do link de cartão (Stripe Checkout em conta conectada, simul
     expect(simulator.requests.length).toBe(before);
   });
 
+  it('expiresAt a menos de 30 minutos → 422 sem chamar o Stripe (o Stripe recusa link com menos de 30 min; auditoria da onda 2)', async () => {
+    const before = simulator.requests.length;
+    const now = Date.now();
+    for (const minutes of [1, 29]) {
+      const error = await errorOf(adapter().createCharge(input({ expiresAt: new Date(now + minutes * 60_000).toISOString() })));
+      expect(error.code).toBe('PAYMENT_PROVIDER_REJECTED');
+      expect(error.statusCode).toBe(422);
+    }
+    expect(simulator.requests.length).toBe(before);
+  });
+
   it.each([13, 0, 2.5])('maxInstallments %s → 422 sem chamar o Stripe', async (maxInstallments) => {
     const before = simulator.requests.length;
     const error = await errorOf(adapter().createCharge(input({ maxInstallments })));

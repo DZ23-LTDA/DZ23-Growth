@@ -139,6 +139,13 @@ import { registerBankingStatementsRoutes } from './plugins/banking-statements.js
 import type { BankingStatementsPluginDependencies } from './plugins/banking-statements.js';
 import { registerIntegrationHealthRoutes } from './plugins/integration-health.js';
 import type { IntegrationHealthPluginDependencies } from './plugins/integration-health.js';
+import { registerBankingConnectionsRoutes } from './plugins/banking-connections.js';
+import type { BankingConnectionsPluginDependencies } from './plugins/banking-connections.js';
+import { registerOpenFinanceWebhookRoutes } from './plugins/open-finance-webhook.js';
+import { bankConnectionsHealthDeps } from './banking/connections/connections.health.js';
+import { registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
+import { registerPublicChargesRoutes } from './plugins/public-charges.js';
+import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -230,6 +237,10 @@ export async function buildApp(
   bankingStatements: BankingStatementsPluginDependencies = {},
   // F3-F1: cartão de saúde das integrações (app de teste: guarda em memória). Padrão: Postgres + PROVIDER_HEALTH_FACTORIES.
   integrationHealth: IntegrationHealthPluginDependencies = {},
+  // F3-D3: conexões de Open Finance e aviso do provedor (app de teste: em memória, extrato compartilhado com a D1). Padrão: Postgres + OPEN_FINANCE_PROVIDER.
+  bankingConnections: BankingConnectionsPluginDependencies = {},
+  // F3-E1: cobranças (app de teste: em memória, sem provedor). Padrão: Postgres + PAYMENT_*_PROVIDER + conexões cifradas da empresa.
+  paymentsCharges: PaymentsChargesPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -375,8 +386,26 @@ export async function buildApp(
   await registerFinanceSetupRoutes(app, financeSetup);
   // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
   await registerBankingStatementsRoutes(app, bankingStatements);
+  // F3-D3: conexões de Open Finance (consentimento, contas ligadas, sincronização) e aviso do provedor.
+  await registerBankingConnectionsRoutes(app, bankingConnections);
+  await registerOpenFinanceWebhookRoutes(app, bankingConnections);
   // F3-F1: cartão de saúde das integrações (usa app.integrationConnections, registrado antes).
-  await registerIntegrationHealthRoutes(app, integrationHealth);
+  // F3-D3: o cartão "Bancos conectados" lê a situação das conexões da empresa.
+  // F3-E1: as conexões cifradas de cobrança (pix_bcb, parceiro_asaas, stripe_connect) alimentam as entradas de saúde.
+  const paymentConnections = integrationPaymentConnections(app.integrationConnections);
+  await registerIntegrationHealthRoutes(app, {
+    ...integrationHealth,
+    deps: {
+      ...bankConnectionsHealthDeps(app.database),
+      pixConnection: paymentConnections.pix,
+      partnerConnection: paymentConnections.partner,
+      stripeConnectedAccount: paymentConnections.stripeAccount,
+      ...integrationHealth.deps,
+    },
+  });
+  // F3-E1: cobranças e página pública (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerPaymentsChargesRoutes(app, paymentsCharges);
+  await registerPublicChargesRoutes(app, paymentsCharges);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

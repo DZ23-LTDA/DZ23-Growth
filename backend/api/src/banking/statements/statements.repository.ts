@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { bigint, date, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 import { finBankAccounts } from '../../finance/setup/setup.schema.js';
@@ -56,6 +56,8 @@ export const finBankTransactions = pgTable('fin_bank_transactions', {
   providerTxId: text('provider_tx_id'),
   dedupeKey: text('dedupe_key').notNull(),
   balanceAfterCents: bigint('balance_after_cents', { mode: 'number' }),
+  /** F3-D3: provável duplicata entre arquivo e Open Finance (a irmã, na mesma conta). */
+  duplicateOf: uuid('duplicate_of'),
   status: text('status').$type<BankTransactionStatus>().notNull().default('pendente'),
   retentionUntil: date('retention_until', { mode: 'string' }),
   searchText: text('search_text'),
@@ -108,6 +110,8 @@ export interface BankTransactionRecord {
   providerTxId: string | null;
   dedupeKey: string;
   balanceAfterCents: number | null;
+  /** F3-D3: a irmã de outra origem (arquivo × Open Finance) com a mesma data e valor; a conciliação decide. */
+  duplicateOf: string | null;
   status: BankTransactionStatus;
   createdAt: string;
   updatedAt: string;
@@ -115,6 +119,19 @@ export interface BankTransactionRecord {
 }
 
 export type NewBankTransaction = Omit<BankTransactionRecord, 'status' | 'createdAt' | 'updatedAt'>;
+
+/**
+ * F3-D3: linha de OUTRA origem na mesma conta e data, candidata a ser a mesma transação
+ * (arquivo × Open Finance). `free`: ainda não tem irmã apontando para ela nem aponta para outra.
+ */
+export interface TwinCandidate {
+  id: string;
+  postedOn: string;
+  amountCents: number;
+  fitid: string | null;
+  providerTxId: string | null;
+  free: boolean;
+}
 
 export interface PageRequest {
   page: number;
@@ -147,6 +164,11 @@ export interface StatementsRepository<Tx = unknown> {
   findImportByFile(tx: Tx, scope: StatementScope, bankAccountId: string, fileSha256: string): Promise<StatementImportRecord | null>;
   existingDedupeKeys(tx: Tx, scope: StatementScope, bankAccountId: string, keys: readonly string[]): Promise<Set<string>>;
   insertImport(tx: Tx, scope: StatementScope, record: NewStatementImport): Promise<void>;
+  /**
+   * F3-D3: linhas da OUTRA origem (`file` = vieram de arquivo; `provider` = do Open Finance) nas datas
+   * pedidas, na ordem de gravação.
+   */
+  twinCandidates(tx: Tx, scope: StatementScope, bankAccountId: string, origin: 'file' | 'provider', dates: readonly string[]): Promise<TwinCandidate[]>;
   /** Insere o que não existe (ON CONFLICT DO NOTHING) e devolve os ids inseridos. */
   insertTransactions(tx: Tx, scope: StatementScope, rows: readonly NewBankTransaction[]): Promise<string[]>;
   listImports(tx: Tx, scope: StatementScope, bankAccountId: string, page: PageRequest): Promise<Page<StatementImportRecord>>;
@@ -213,6 +235,7 @@ function transactionFromRow(row: typeof finBankTransactions.$inferSelect): BankT
     providerTxId: row.providerTxId,
     dedupeKey: row.dedupeKey,
     balanceAfterCents: row.balanceAfterCents,
+    duplicateOf: row.duplicateOf,
     status: row.status,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
@@ -273,6 +296,35 @@ export class DrizzleStatementsRepository implements StatementsRepository<Databas
       for (const row of rows) found.add(row.dedupeKey);
     }
     return found;
+  }
+
+  async twinCandidates(tx: DatabaseTransaction, scope: StatementScope, bankAccountId: string, origin: 'file' | 'provider', dates: readonly string[]): Promise<TwinCandidate[]> {
+    const wanted = [...new Set(dates)];
+    if (wanted.length === 0) return [];
+    const result: TwinCandidate[] = [];
+    for (const part of chunks(wanted, LOOKUP_CHUNK)) {
+      const rows = await tx.select({
+        id: finBankTransactions.id,
+        postedOn: finBankTransactions.postedOn,
+        amountCents: finBankTransactions.amountCents,
+        fitid: finBankTransactions.fitid,
+        providerTxId: finBankTransactions.providerTxId,
+        duplicateOf: finBankTransactions.duplicateOf,
+        referenced: sql<boolean>`EXISTS (SELECT 1 FROM public.fin_bank_transactions AS sister
+          WHERE sister.tenant_id = ${finBankTransactions.tenantId} AND sister.company_id = ${finBankTransactions.companyId}
+            AND sister.duplicate_of = ${finBankTransactions.id})`,
+      }).from(finBankTransactions).where(and(
+        eq(finBankTransactions.tenantId, scope.tenantId),
+        eq(finBankTransactions.companyId, scope.companyId),
+        eq(finBankTransactions.bankAccountId, bankAccountId),
+        origin === 'file' ? isNotNull(finBankTransactions.importId) : isNotNull(finBankTransactions.connectionId),
+        inArray(finBankTransactions.postedOn, part),
+      )).orderBy(asc(finBankTransactions.createdAt), asc(finBankTransactions.id));
+      for (const row of rows) {
+        result.push({ id: row.id, postedOn: row.postedOn, amountCents: row.amountCents, fitid: row.fitid, providerTxId: row.providerTxId, free: row.duplicateOf === null && !row.referenced });
+      }
+    }
+    return result;
   }
 
   async insertImport(tx: DatabaseTransaction, scope: StatementScope, record: NewStatementImport): Promise<void> {
@@ -391,6 +443,19 @@ export class InMemoryStatementsRepository implements StatementsRepository<unknow
       .map((row) => row.dedupeKey));
   }
 
+  async twinCandidates(_tx: unknown, scope: StatementScope, bankAccountId: string, origin: 'file' | 'provider', dates: readonly string[]): Promise<TwinCandidate[]> {
+    const wanted = new Set(dates);
+    const rows = this.state.transactions;
+    return rows
+      .filter((row) => sameScope(row, scope) && row.bankAccountId === bankAccountId && wanted.has(row.postedOn)
+        && (origin === 'file' ? row.importId !== null : row.connectionId !== null))
+      .sort((left, right) => left.order - right.order)
+      .map((row) => ({
+        id: row.id, postedOn: row.postedOn, amountCents: row.amountCents, fitid: row.fitid, providerTxId: row.providerTxId,
+        free: row.duplicateOf === null && !rows.some((other) => sameScope(other, scope) && other.duplicateOf === row.id),
+      }));
+  }
+
   async insertImport(_tx: unknown, scope: StatementScope, record: NewStatementImport): Promise<void> {
     if (this.state.imports.some((row) => row.id === record.id
       || (sameScope(row, scope) && row.bankAccountId === record.bankAccountId && record.fileSha256 !== null && row.fileSha256 === record.fileSha256))) {
@@ -408,6 +473,10 @@ export class InMemoryStatementsRepository implements StatementsRepository<unknow
       }
       const conflict = next.some((item) => item.id === row.id || (sameScope(item, scope) && item.bankAccountId === row.bankAccountId && item.dedupeKey === row.dedupeKey));
       if (conflict) continue;
+      if (row.duplicateOf !== null) {
+        const sister = next.find((item) => item.id === row.duplicateOf && sameScope(item, scope) && item.bankAccountId === row.bankAccountId);
+        if (!sister || next.some((item) => sameScope(item, scope) && item.duplicateOf === row.duplicateOf)) throw new Error('fin_bank_transactions: irmã inexistente ou já usada');
+      }
       const at = this.now().toISOString();
       this.sequence += 1;
       next.push({ ...row, ...scope, status: 'pendente', createdAt: at, updatedAt: at, order: this.sequence });

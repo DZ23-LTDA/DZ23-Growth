@@ -81,7 +81,7 @@ describeWithDatabase('F3-D1: extratos no PostgreSQL', () => {
 
   async function cleanup(): Promise<void> {
     for (const tenantId of Object.values(tenants)) {
-      for (const table of ['fin_bank_transactions', 'fin_statement_imports', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories']) {
+      for (const table of ['fin_bank_transactions', 'fin_statement_imports', 'fin_bank_connection_accounts', 'fin_bank_connections', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_categories']) {
         await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
       }
       await admin.query('DELETE FROM companies WHERE tenant_id = $1', [tenantId]);
@@ -172,12 +172,17 @@ describeWithDatabase('F3-D1: extratos no PostgreSQL', () => {
   });
 
   it('Open Finance (insertProviderLines): id do provedor como chave, sem importação, repetição não duplica', async () => {
+    // F3-D3: a linha do provedor exige a conexão da MESMA empresa e a conta ligada a ela (FK compostas).
     const connectionId = randomUUID();
+    await admin.query(`INSERT INTO fin_bank_connections (id, tenant_id, company_id, provider, connect_nonce_sha256, connect_expires_at, created_by)
+      VALUES ($1, $2, $3, 'simulador', $4, now(), 'teste-d1')`, [connectionId, scopes.a.tenantId, scopes.a.companyId, 'd'.repeat(64)]);
+    await admin.query(`INSERT INTO fin_bank_connection_accounts (tenant_id, company_id, connection_id, provider_account_id, bank_account_id, created_by)
+      VALUES ($1, $2, $3, 'conta-of', $4, 'teste-d1')`, [scopes.a.tenantId, scopes.a.companyId, connectionId, accounts.a]);
     const line = (providerTxId: string) => ({ postedOn: '2026-12-07', amountCents: 4_200, description: 'PIX via Open Finance', fitid: null, counterpartyName: 'Cliente OF', counterpartyDocument: null, checkNumber: null, providerTxId });
     const first = await repository.transaction(scopes.a, (tx) => service.insertProviderLines(tx, scopes.a, { bankAccountId: accounts.a, connectionId, lines: [line('of-1'), line('of-2')] }));
     const second = await repository.transaction(scopes.a, (tx) => service.insertProviderLines(tx, scopes.a, { bankAccountId: accounts.a, connectionId, lines: [line('of-2'), line('of-3')] }));
-    expect(first).toEqual({ inserted: 2, duplicates: 0 });
-    expect(second).toEqual({ inserted: 1, duplicates: 1 });
+    expect(first).toEqual({ inserted: 2, duplicates: 0, probableDuplicates: 0 });
+    expect(second).toEqual({ inserted: 1, duplicates: 1, probableDuplicates: 0 });
     const rows = (await admin.query("SELECT import_id, connection_id, dedupe_key FROM fin_bank_transactions WHERE tenant_id = $1 AND provider_tx_id IS NOT NULL ORDER BY dedupe_key", [tenants.a])).rows;
     expect(rows).toEqual(['of-1', 'of-2', 'of-3'].map((id) => ({ import_id: null, connection_id: connectionId, dedupe_key: `provider:${id}` })));
   });

@@ -101,6 +101,12 @@ import { InMemoryStatementsRepository } from '../../api/src/banking/statements/i
 import type { BankingStatementsPluginDependencies } from '../../api/src/plugins/banking-statements.js';
 import { FINANCE_WORKER_HEALTH_PREFIX, ProviderHealthRegistry, createProviderHealthEntries, inMemoryProviderHealthStore } from '../../api/src/integrations/health/index.js';
 import type { IntegrationHealthPluginDependencies } from '../../api/src/plugins/integration-health.js';
+import { InMemoryBankConnectionsRepository } from '../../api/src/banking/connections/index.js';
+import { InMemoryWebhookEventsRepository } from '../../api/src/integrations/webhook-events/index.js';
+import type { BankingConnectionsPluginDependencies } from '../../api/src/plugins/banking-connections.js';
+import { InMemoryChargesRepository } from '../../api/src/payments/charges/index.js';
+import { NO_PAYMENT_CONNECTIONS } from '../../api/src/payments/payment-connections.js';
+import type { PaymentsChargesPluginDependencies } from '../../api/src/plugins/payments-charges.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -129,6 +135,10 @@ export type BuildTestAppOptions = {
   bankingStatements?: BankingStatementsPluginDependencies;
   /** F3-F1: dependências do cartão de saúde das integrações (padrão: guarda em memória, entradas do registro com o ambiente de teste). */
   integrationHealth?: IntegrationHealthPluginDependencies;
+  /** F3-D3: dependências das conexões de Open Finance (padrão: em memória, extrato compartilhado com `bankingStatements`, provedor pelo ambiente de teste). */
+  bankingConnections?: BankingConnectionsPluginDependencies;
+  /** F3-E1: dependências das cobranças (padrão: em memória, sem conexão de provedor → 503 "aguardando credencial"). */
+  paymentsCharges?: PaymentsChargesPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -277,6 +287,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     store: inMemorySalesStore(),
     lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
   };
+  // F3-D3: as conexões de Open Finance gravam no MESMO extrato da importação de arquivo (D1).
+  const bankingStatements = options.bankingStatements ?? { repository: new InMemoryStatementsRepository() };
   const app = await buildApp(
     config,
     database,
@@ -324,8 +336,20 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
     options.financeSetup ?? { backend: inMemoryFinanceSetupBackend() },
-    options.bankingStatements ?? { repository: new InMemoryStatementsRepository() },
+    bankingStatements,
     options.integrationHealth ?? { registry: inMemoryIntegrationHealthRegistry(config) },
+    options.bankingConnections ?? {
+      repository: new InMemoryBankConnectionsRepository(),
+      ...(bankingStatements.repository ? { statementsRepository: bankingStatements.repository } : {}),
+      webhookEvents: new InMemoryWebhookEventsRepository(),
+    },
+    options.paymentsCharges ?? (() => {
+      const chargesRepository = new InMemoryChargesRepository();
+      return {
+        backend: { repository: chargesRepository, publicScope: chargesRepository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => chargesRepository.atomically(() => work(undefined)) },
+        connections: NO_PAYMENT_CONNECTIONS,
+      };
+    })(),
   );
 
   return {

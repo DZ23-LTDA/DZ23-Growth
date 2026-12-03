@@ -62,11 +62,11 @@ describe('F3-F1: entradas de saúde dos provedores', () => {
   it('tem um cartão por provedor da seção Financeiro e cobrança, com ids únicos', () => {
     const ids = entries({}).map((item) => item.id);
     expect(ids).toEqual([
-      'open-finance', 'pix-bcb', 'parceiro-cobranca', 'cartao-stripe', 'email', 'sms', 'whatsapp',
+      'open-finance', 'open-finance-conexoes', 'pix-bcb', 'parceiro-cobranca', 'cartao-stripe', 'email', 'sms', 'whatsapp',
       'indices-reajuste', 'consulta-credito', 'rotinas-financeiro',
     ]);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(PROVIDER_HEALTH_FACTORIES).toHaveLength(10);
+    expect(PROVIDER_HEALTH_FACTORIES).toHaveLength(11); // F3-D3: +open-finance-conexoes (bancos conectados), logo depois do open-finance
   });
 
   it('Serasa: a verificação só pega o token OAuth e NUNCA chama a rota de consulta paga', async () => {

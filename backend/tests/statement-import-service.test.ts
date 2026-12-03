@@ -230,9 +230,9 @@ describe('F3-D1: StatementImportService', () => {
     });
     const connectionId = '44444444-4444-4444-8444-444444444444';
     const first = await repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [line('tx-1', 1_000), line('tx-2', 2_000), line('tx-1', 1_000)] }));
-    expect(first).toEqual({ inserted: 2, duplicates: 1 });
+    expect(first).toEqual({ inserted: 2, duplicates: 1, probableDuplicates: 0 });
     const second = await repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [line('tx-2', 2_000), line('tx-3', -300)] }));
-    expect(second).toEqual({ inserted: 1, duplicates: 1 });
+    expect(second).toEqual({ inserted: 1, duplicates: 1, probableDuplicates: 0 });
     const lines = await repository.transaction(scope, (tx) => repository.listTransactions(tx, scope, { bankAccountIds: [ACCOUNT], page: 1, pageSize: 50 }));
     expect(lines.items.map((item) => [item.providerTxId, item.connectionId, item.importId, item.dedupeKey]).sort()).toEqual([
       ['tx-1', connectionId, null, 'provider:tx-1'],
@@ -242,6 +242,71 @@ describe('F3-D1: StatementImportService', () => {
     expect(hookCalls.map((ids) => ids.length)).toEqual([2, 1]);
     expect(await errorOf(repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [line('', 1)] }))))
       .toMatchObject({ code: 'STATEMENT_PROVIDER_LINE_INVALID', statusCode: 422 });
+  });
+
+  /*
+   * F3-D3 (achado da auditoria Codex da onda 2): a mesma transação pode chegar pelo arquivo (chave
+   * fitid:/hash:) e pelo Open Finance (chave provider:). Regra:
+   *   - mesma conta, mesma data, mesmo valor E o FITID do arquivo igual ao id do provedor → é a MESMA
+   *     linha: a segunda não é gravada (conta como repetida);
+   *   - mesma conta, data e valor, sem FITID igual → grava, marcada como provável duplicata
+   *     (`duplicateOf` aponta a irmã; uma irmã por linha) para a conciliação decidir (nunca baixa as duas).
+   */
+  it('Open Finance depois do arquivo: FITID igual ao id do provedor → não duplica; mesma data e valor sem FITID igual → provável duplicata', async () => {
+    const { repository, service, importFile } = setup();
+    const ofxText = (rows: Array<[string, string, string, string]>) => Buffer.from(['OFXHEADER:100', 'DATA:OFXSGML', 'VERSION:102', 'CHARSET:1252', '',
+      '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>BRL<BANKACCTFROM><BANKID>001<ACCTID>98765-4</BANKACCTFROM><BANKTRANLIST><DTSTART>20261201<DTEND>20261210',
+      ...rows.map(([date, amount, fitid, memo]) => `<STMTTRN><TRNTYPE>OTHER<DTPOSTED>${date}<TRNAMT>${amount}<FITID>${fitid}<MEMO>${memo}</STMTTRN>`),
+      '</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>'].join('\n'), 'latin1');
+    const file = await importFile({ bankAccountId: ACCOUNT, fileName: 'x.ofx', format: 'ofx', content: ofxText([
+      ['20261205', '150.00', 'of-pix-1', 'PIX RECEBIDO'],
+      ['20261206', '-20.00', 'BANCO-777', 'TARIFA'],
+      ['20261206', '-20.00', 'BANCO-778', 'TARIFA 2'],
+    ]) });
+    expect(file).toMatchObject({ newLines: 3 });
+    const line = (providerTxId: string, postedOn: string, amountCents: number) => ({
+      postedOn, amountCents, description: 'via Open Finance', fitid: null, counterpartyName: null, counterpartyDocument: null, checkNumber: null, providerTxId,
+    });
+    const connectionId = '44444444-4444-4444-8444-444444444444';
+    const result = await repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [
+      line('of-pix-1', '2026-12-05', 15_000), // mesmo FITID → é a mesma linha
+      line('of-tarifa-a', '2026-12-06', -2_000), // mesma data e valor, FITID diferente → provável duplicata
+      line('of-tarifa-b', '2026-12-06', -2_000), // a 2ª irmã também (uma irmã por linha)
+      line('of-tarifa-c', '2026-12-06', -2_000), // não sobra irmã → linha comum
+      line('of-outro', '2026-12-07', 999), // sem irmã
+    ] }));
+    expect(result).toEqual({ inserted: 4, duplicates: 1, probableDuplicates: 2 });
+    const all = (await repository.transaction(scope, (tx) => repository.listTransactions(tx, scope, { bankAccountIds: [ACCOUNT], page: 1, pageSize: 50 }))).items;
+    expect(all).toHaveLength(7);
+    expect(all.filter((item) => item.providerTxId === 'of-pix-1')).toHaveLength(0);
+    const byId = new Map(all.map((item) => [item.id, item]));
+    const marked = all.filter((item) => item.duplicateOf !== null);
+    expect(marked.map((item) => item.providerTxId).sort()).toEqual(['of-tarifa-a', 'of-tarifa-b']);
+    expect(new Set(marked.map((item) => item.duplicateOf)).size).toBe(2);
+    for (const item of marked) expect(byId.get(item.duplicateOf!)?.fitid).toMatch(/^BANCO-77[78]$/u);
+    // Repetir o lote do provedor não muda nada.
+    const again = await repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [line('of-pix-1', '2026-12-05', 15_000), line('of-tarifa-a', '2026-12-06', -2_000)] }));
+    expect(again).toEqual({ inserted: 0, duplicates: 2, probableDuplicates: 0 });
+  });
+
+  it('arquivo depois do Open Finance: FITID igual ao id do provedor → repetida; mesma data e valor → provável duplicata', async () => {
+    const { repository, service, importFile } = setup();
+    const connectionId = '44444444-4444-4444-8444-444444444444';
+    const line = (providerTxId: string, postedOn: string, amountCents: number) => ({
+      postedOn, amountCents, description: 'via Open Finance', fitid: null, counterpartyName: null, counterpartyDocument: null, checkNumber: null, providerTxId,
+    });
+    await repository.transaction(scope, (tx) => service.insertProviderLines(tx, scope, { bankAccountId: ACCOUNT, connectionId, lines: [line('ABC-1', '2026-12-01', -1_250), line('ABC-2', '2026-12-02', 150_000)] }));
+    const csv = Buffer.from('Data;Histórico;Débito;Crédito;Doc\n01/12/2026;Tarifa;12,50;;x\n02/12/2026;PIX recebido;;1.500,00;y\n03/12/2026;Outra;;5,00;z\n', 'utf8');
+    const mapping = { dateColumn: 'Data', dateFormat: 'DD/MM/AAAA', descriptionColumn: 'Histórico', debitColumn: 'Débito', creditColumn: 'Crédito', decimal: ',' } as const;
+    const csvResult = await importFile({ bankAccountId: ACCOUNT, fileName: 'e.csv', content: csv, format: 'csv', csvMapping: mapping });
+    expect(csvResult).toMatchObject({ totalLines: 3, newLines: 3, duplicateLines: 0, probableDuplicateLines: 2 });
+    const ofx = Buffer.from(['OFXHEADER:100', 'DATA:OFXSGML', 'VERSION:102', '',
+      '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>BRL<BANKACCTFROM><BANKID>001<ACCTID>98765-4</BANKACCTFROM><BANKTRANLIST><DTSTART>20261201<DTEND>20261210',
+      '<STMTTRN><TRNTYPE>OTHER<DTPOSTED>20261201<TRNAMT>-12.50<FITID>ABC-1<MEMO>TARIFA</STMTTRN>',
+      '</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>'].join('\n'), 'latin1');
+    const ofxResult = await importFile({ bankAccountId: ACCOUNT, fileName: 'y.ofx', content: ofx, format: 'ofx' });
+    // A irmã do provedor (ABC-1) já foi marcada pelo CSV, mas o FITID igual continua sendo a mesma linha.
+    expect(ofxResult).toMatchObject({ totalLines: 1, newLines: 0, duplicateLines: 1, probableDuplicateLines: 0 });
   });
 
   it('filtros da lista de lançamentos: conta, situação, período e texto (sem acento e sem maiúscula)', async () => {

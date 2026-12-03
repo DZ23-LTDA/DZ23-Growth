@@ -198,6 +198,8 @@ export class StripeCardLinkAdapter implements PaymentProvider {
       if (!Number.isFinite(parsed)) throw rejected('Validade do link de cartão inválida.');
       const seconds = Math.floor(parsed / 1000);
       if (seconds <= nowSeconds) throw rejected('A validade deste link de cartão já passou. Gere uma cobrança nova.');
+      // O Stripe recusa sessão que expira em menos de 30 min: recusa aqui, antes de qualquer chamada.
+      if (seconds < nowSeconds + MIN_EXPIRES_SECONDS) throw rejected('O link de cartão precisa valer pelo menos 30 minutos. Gere uma cobrança nova.');
       if (seconds > nowSeconds + MAX_EXPIRES_SECONDS) throw rejected('O link de cartão vale no máximo 24 horas. Ajuste a validade e gere de novo.');
       return seconds;
     }

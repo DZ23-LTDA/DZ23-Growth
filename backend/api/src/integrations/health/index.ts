@@ -6,6 +6,7 @@
  * As entradas precisam do ambiente e das conexões da empresa, então a lista é de FÁBRICAS
  * (`(deps) => ProviderHealthEntry`); `createProviderHealthEntries(deps)` monta as entradas.
  */
+import { bankConnectionsHealthEntry } from '../../banking/connections/connections.health.js';
 import { bcbSgsHealthEntry } from './providers/bcb-sgs.health.js';
 import { financeWorkerHealthEntry } from './providers/finance-worker.health.js';
 import { emailHealthEntry, smsHealthEntry, whatsappHealthEntry } from './providers/messaging.health.js';
@@ -22,6 +23,7 @@ export { FINANCE_WORKER_DEGRADED_AFTER, FINANCE_WORKER_HEALTH_PREFIX, postgresFi
 
 export const PROVIDER_HEALTH_FACTORIES: readonly ProviderHealthEntryFactory[] = Object.freeze([
   openFinanceHealthEntry,
+  bankConnectionsHealthEntry,
   pixBcbHealthEntry,
   partnerHealthEntry,
   stripeCardHealthEntry,

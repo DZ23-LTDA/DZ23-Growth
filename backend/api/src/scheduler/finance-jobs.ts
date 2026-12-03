@@ -9,6 +9,8 @@
  * `pix-automatico-agendamento`, `regua-cobranca`); `everyMs` entre 1 min e 31 dias; a régua usa
  * `notBeforeHour: 8`. O runtime recusa rotina inválida ou repetida ao subir.
  */
+import { openFinanceSyncFinanceJob } from '../banking/connections/open-finance-sync.job.js';
+
 import type { FinanceJob } from './finance-worker.runtime.js';
 
-export const FINANCE_JOBS: readonly FinanceJob[] = [];
+export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob];

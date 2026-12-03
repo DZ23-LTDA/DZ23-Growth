@@ -87,6 +87,8 @@ const FORWARD_MIGRATIONS = [
   '20261203000300_f3_titulos_e_razao.sql', // F3-B2: f3-titulos-e-razao-migration.test.ts
   '20261203000400_f3_extratos.sql', // F3-D1: f3-extratos-migration.test.ts
   '20261203000450_f3_saude_integracoes.sql', // F3-F1: f3-saude-integracoes-migration.test.ts
+  '20261203000500_f3_conexoes_e_webhooks.sql', // F3-D3: f3-conexoes-e-webhooks-migration.test.ts
+  '20261203000600_f3_cobrancas.sql', // F3-E1: f3-cobrancas-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

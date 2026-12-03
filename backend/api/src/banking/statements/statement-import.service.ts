@@ -10,7 +10,7 @@ import { isStatementUuid, statementSearchNormalize } from './statements.reposito
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { ParsedStatement, ParsedStatementLine } from '../../../../shared/src/ofx.js';
 import type { CsvStatementMapping } from './csv-statement.js';
-import type { NewBankTransaction, StatementBankAccount, StatementScope, StatementsRepository } from './statements.repository.js';
+import type { NewBankTransaction, StatementBankAccount, StatementScope, StatementsRepository, TwinCandidate } from './statements.repository.js';
 
 /**
  * F3-D1: importação de extrato sem duplicar (risco 1 do plano: "baixa em dobro do mesmo dinheiro").
@@ -29,6 +29,11 @@ import type { NewBankTransaction, StatementBankAccount, StatementScope, Statemen
  *    aqui; a D4 liga a conciliação automática).
  * 6. Lançamento de valor zero (informativo) é pulado e contado em `skippedZeroLines`.
  * 7. Extrato em PDF fica para a F7 (leitura de documentos): 415 com a próxima ação.
+ * 8. F3-D3 (achado Codex da onda 2): a mesma transação pode vir do arquivo E do Open Finance. Na mesma
+ *    conta, data e valor: se o FITID do arquivo é o id do provedor, é a MESMA linha (a segunda não é
+ *    gravada e conta como repetida); senão a segunda é gravada como PROVÁVEL DUPLICATA (`duplicateOf`
+ *    aponta a irmã livre mais antiga; uma irmã por linha) e a conciliação (D4) decide — nunca baixa
+ *    as duas. Vale nos dois sentidos (arquivo depois do provedor e provedor depois do arquivo).
  */
 export const STATEMENT_LIMITS = Object.freeze({
   /** Arquivo de até 5 MB. */
@@ -109,6 +114,8 @@ export interface StatementImportResult {
   accountMismatch: boolean;
   /** Lançamentos de valor zero (informativos) que não entraram. */
   skippedZeroLines: number;
+  /** F3-D3: novas que têm irmã do Open Finance (mesma data e valor) — prováveis duplicatas. */
+  probableDuplicateLines: number;
 }
 
 export type ProviderStatementLine = ParsedStatementLine & { providerTxId: string };
@@ -140,7 +147,7 @@ export class StatementImportService<Tx = unknown> {
     await this.repository.lockBankAccount(tx, scope, account.id);
     const existing = await this.repository.findImportByFile(tx, scope, account.id, fileSha256);
     if (existing) {
-      return { importId: existing.id, totalLines: existing.totalLines, newLines: 0, duplicateLines: existing.totalLines, reused: true, accountMismatch, skippedZeroLines };
+      return { importId: existing.id, totalLines: existing.totalLines, newLines: 0, duplicateLines: existing.totalLines, reused: true, accountMismatch, skippedZeroLines, probableDuplicateLines: 0 };
     }
 
     const period = statementPeriod(parsed, lines);
@@ -149,11 +156,15 @@ export class StatementImportService<Tx = unknown> {
     const known = await this.repository.existingDedupeKeys(tx, scope, account.id, keys);
     const importId = deterministicUuid(IMPORT_ID_INFO, [scope.tenantId, scope.companyId, account.id, fileSha256]);
     const fresh: NewBankTransaction[] = [];
+    const twins = new TwinMatcher(await this.repository.twinCandidates(tx, scope, account.id, 'provider', lines.map((line) => line.postedOn)));
     lines.forEach((line, index) => {
       const dedupeKey = keys[index]!;
       if (known.has(dedupeKey)) return;
-      fresh.push(newTransaction(scope, account.id, line, dedupeKey, { importId, connectionId: null, providerTxId: null, createdBy: actor.actorId }));
+      const twin = twins.match(line.postedOn, line.amountCents, line.fitid?.trim() || null, 'providerTxId');
+      if (twin.same) return;
+      fresh.push(newTransaction(scope, account.id, line, dedupeKey, { importId, connectionId: null, providerTxId: null, createdBy: actor.actorId, duplicateOf: twin.duplicateOf }));
     });
+    const probableDuplicateLines = fresh.filter((row) => row.duplicateOf !== null).length;
     const duplicateLines = lines.length - fresh.length;
     await this.repository.insertImport(tx, scope, {
       id: importId,
@@ -189,11 +200,12 @@ export class StatementImportService<Tx = unknown> {
         duplicateLines,
         skippedZeroLines,
         accountMismatch,
+        probableDuplicateLines,
       },
       scope,
     }, tx);
     if (inserted.length > 0) await this.hooks.onNewTransactions?.(tx, scope, inserted);
-    return { importId, totalLines: lines.length, newLines: fresh.length, duplicateLines, reused: false, accountMismatch, skippedZeroLines };
+    return { importId, totalLines: lines.length, newLines: fresh.length, duplicateLines, reused: false, accountMismatch, skippedZeroLines, probableDuplicateLines };
   }
 
   /**
@@ -204,7 +216,7 @@ export class StatementImportService<Tx = unknown> {
     tx: Tx,
     scope: StatementScope,
     input: { bankAccountId: string; connectionId: string; lines: readonly ProviderStatementLine[] },
-  ): Promise<{ inserted: number; duplicates: number }> {
+  ): Promise<{ inserted: number; duplicates: number; probableDuplicates: number }> {
     const account = await this.requireAccount(tx, scope, input.bankAccountId);
     if (!isStatementUuid(input.connectionId)) throw new StatementError('STATEMENT_PROVIDER_LINE_INVALID', 'Conexão do Open Finance inválida.');
     if (input.lines.length > STATEMENT_LIMITS.maxLines) throw new StatementError('STATEMENT_TOO_MANY_LINES');
@@ -222,12 +234,22 @@ export class StatementImportService<Tx = unknown> {
       if (!unique.has(key)) unique.set(key, line);
     }
     const known = await this.repository.existingDedupeKeys(tx, scope, account.id, [...unique.keys()]);
-    const fresh = [...unique].filter(([key]) => !known.has(key)).map(([key, line]) => newTransaction(scope, account.id, line, key, {
-      importId: null, connectionId: input.connectionId, providerTxId: line.providerTxId.trim(), createdBy: PROVIDER_AUTHOR,
-    }));
+    const pending = [...unique].filter(([key]) => !known.has(key));
+    const twins = new TwinMatcher(await this.repository.twinCandidates(tx, scope, account.id, 'file', pending.map(([, line]) => line.postedOn)));
+    const fresh: NewBankTransaction[] = [];
+    for (const [key, line] of pending) {
+      const providerTxId = line.providerTxId.trim();
+      const twin = twins.match(line.postedOn, line.amountCents, providerTxId, 'fitid');
+      if (twin.same) continue;
+      fresh.push(newTransaction(scope, account.id, line, key, {
+        importId: null, connectionId: input.connectionId, providerTxId, createdBy: PROVIDER_AUTHOR, duplicateOf: twin.duplicateOf,
+      }));
+    }
     const inserted = await this.repository.insertTransactions(tx, scope, fresh);
     if (inserted.length > 0) await this.hooks.onNewTransactions?.(tx, scope, inserted);
-    return { inserted: inserted.length, duplicates: lines.length - inserted.length };
+    const insertedIds = new Set(inserted);
+    const probableDuplicates = fresh.filter((row) => row.duplicateOf !== null && insertedIds.has(row.id)).length;
+    return { inserted: inserted.length, duplicates: lines.length - inserted.length, probableDuplicates };
   }
 
   private async requireAccount(tx: Tx, scope: StatementScope, bankAccountId: string): Promise<StatementBankAccount> {
@@ -235,6 +257,26 @@ export class StatementImportService<Tx = unknown> {
     if (!account) throw new StatementError('FINANCE_BANK_ACCOUNT_NOT_FOUND');
     if (!account.active) throw new StatementError('STATEMENT_BANK_ACCOUNT_INACTIVE');
     return account;
+  }
+}
+
+/**
+ * F3-D3: casa uma linha nova com as da OUTRA origem na mesma data e valor. Identificador igual (FITID
+ * do arquivo = id do provedor) → a mesma transação (`same`), mesmo que a irmã já tenha par. Senão, a
+ * irmã LIVRE mais antiga vira `duplicateOf` (e sai da lista: uma irmã por linha).
+ */
+class TwinMatcher {
+  private readonly used = new Set<string>();
+
+  constructor(private readonly candidates: readonly TwinCandidate[]) {}
+
+  match(postedOn: string, amountCents: number, identifier: string | null, field: 'fitid' | 'providerTxId'): { same: boolean; duplicateOf: string | null } {
+    const sameDay = this.candidates.filter((candidate) => candidate.postedOn === postedOn && candidate.amountCents === amountCents);
+    if (identifier !== null && sameDay.some((candidate) => candidate[field]?.trim() === identifier)) return { same: true, duplicateOf: null };
+    const sister = sameDay.find((candidate) => candidate.free && !this.used.has(candidate.id));
+    if (!sister) return { same: false, duplicateOf: null };
+    this.used.add(sister.id);
+    return { same: false, duplicateOf: sister.id };
   }
 }
 
@@ -317,7 +359,7 @@ function newTransaction(
   bankAccountId: string,
   line: ParsedStatementLine,
   dedupeKey: string,
-  origin: { importId: string | null; connectionId: string | null; providerTxId: string | null; createdBy: string },
+  origin: { importId: string | null; connectionId: string | null; providerTxId: string | null; createdBy: string; duplicateOf?: string | null },
 ): NewBankTransaction {
   return {
     id: deterministicUuid(TRANSACTION_ID_INFO, [scope.tenantId, scope.companyId, bankAccountId, dedupeKey]),
@@ -334,6 +376,7 @@ function newTransaction(
     providerTxId: origin.providerTxId,
     dedupeKey,
     balanceAfterCents: null,
+    duplicateOf: origin.duplicateOf ?? null,
     createdBy: origin.createdBy,
   };
 }
