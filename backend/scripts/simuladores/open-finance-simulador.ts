@@ -47,6 +47,18 @@ import {
   signOpenFinanceWebhook,
 } from '../../api/src/banking/open-finance/simulator-banking.adapter.js';
 
+type LoopbackTarget = { port: number; path: string };
+
+/** Decompõe uma URL de loopback em porta (número) e caminho simples; recusa o resto. */
+function toLoopbackTarget(url: string): LoopbackTarget {
+  const parsed = new URL(url);
+  const port = Number.parseInt(parsed.port || (parsed.protocol === 'https:' ? '443' : '80'), 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('OPEN_FINANCE_SIMULATOR_WEBHOOK_URL_MUST_BE_LOOPBACK');
+  const path = parsed.pathname || '/';
+  if (!/^\/[A-Za-z0-9._~\-/]*$/u.test(path)) throw new Error('OPEN_FINANCE_SIMULATOR_WEBHOOK_URL_MUST_BE_LOOPBACK');
+  return { port, path };
+}
+
 export { OPEN_FINANCE_SIMULATOR_DEFAULT_CLIENT_ID, OPEN_FINANCE_SIMULATOR_DEFAULT_CLIENT_SECRET, OPEN_FINANCE_SIMULATOR_DEFAULT_WEBHOOK_SECRET };
 
 const MAX_DELAY_MS = 30_000;
@@ -275,6 +287,7 @@ export async function startOpenFinanceSimulator(options: {
   const now = options.now ?? (() => new Date());
   let webhookUrl: string | null = options.webhookUrl ?? null;
   if (webhookUrl !== null && !isLoopbackUrl(webhookUrl)) throw new Error('OPEN_FINANCE_SIMULATOR_WEBHOOK_URL_MUST_BE_LOOPBACK');
+  let webhookTarget: LoopbackTarget | null = webhookUrl === null ? null : toLoopbackTarget(webhookUrl);
 
   const requests: OpenFinanceSimulatorRequest[] = [];
   const links = new Map<string, { redirectUrl: string; expiresAt: number }>();
@@ -294,11 +307,14 @@ export async function startOpenFinanceSimulator(options: {
   };
 
   const deliverWebhook = async (item: SimItem, accountId: string): Promise<{ delivered: boolean; status: number | null }> => {
-    if (!webhookUrl) return { delivered: false, status: null };
+    if (!webhookTarget) return { delivered: false, status: null };
     const body = Buffer.from(JSON.stringify({ id: randomUUID(), type: 'transactions.created', item_id: item.id, account_id: accountId, occurred_at: now().toISOString() }));
     const timestamp = Math.floor(now().getTime() / 1000);
     try {
-      const response = await fetch(webhookUrl, {
+      // O destino é montado de partes já validadas (porta numérica e caminho simples) sobre o host
+      // fixo 127.0.0.1: o simulador nunca envia o aviso para fora da própria máquina (CodeQL
+      // js/request-forgery).
+      const response = await fetch(`http://127.0.0.1:${webhookTarget.port}${webhookTarget.path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', [OPEN_FINANCE_SIGNATURE_HEADER]: signOpenFinanceWebhook(webhookSecret, body, timestamp) },
         body,
@@ -404,6 +420,7 @@ export async function startOpenFinanceSimulator(options: {
         const next = isRecord(body) ? body.url : undefined;
         if (next !== null && (typeof next !== 'string' || !isLoopbackUrl(next))) return send(response, 400, errorBody('invalid_request', 'A URL do aviso precisa ser de loopback.'));
         webhookUrl = next ?? null;
+        webhookTarget = webhookUrl === null ? null : toLoopbackTarget(webhookUrl);
         return send(response, 200, { url: webhookUrl });
       }
       return send(response, 404, errorBody('not_found', 'Rota de controle inexistente.'));
@@ -519,6 +536,7 @@ export async function startOpenFinanceSimulator(options: {
     setWebhookUrl(next) {
       if (next !== null && !isLoopbackUrl(next)) throw new Error('OPEN_FINANCE_SIMULATOR_WEBHOOK_URL_MUST_BE_LOOPBACK');
       webhookUrl = next;
+      webhookTarget = next === null ? null : toLoopbackTarget(next);
     },
     close: () => new Promise<void>((resolvePromise) => {
       server.closeAllConnections();

@@ -347,7 +347,7 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPEN_FINANCE_API_BASE_URL'], message: 'OPEN_FINANCE_BASE_URL_MUST_USE_HTTPS: a Polp só é consultada por https.' });
   }
   if (value.OPEN_FINANCE_REDIRECT_URL !== undefined) {
-    let redirect: URL | null = null;
+    let redirect: URL | null;
     try {
       redirect = new URL(value.OPEN_FINANCE_REDIRECT_URL);
     } catch {
