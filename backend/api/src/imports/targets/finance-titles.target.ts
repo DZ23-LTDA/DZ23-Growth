@@ -285,7 +285,11 @@ function resolveCategory(context: FinanceTitlesContext, values: RowValues, direc
   }
   const kind = direction === 'pagar' ? 'despesa' : direction === 'receber' ? 'receita' : undefined;
   const ofKind = context.categories.filter((category) => category.active && (kind === undefined || category.kind === kind)).map((category) => category.name);
-  const { match, inactive, ambiguous } = byName(context.categories, raw);
+  // F3-FIX6: nome repetido em receita e despesa (permitido em níveis diferentes) decide pelo tipo da direção da
+  // linha. Só sem nenhuma do tipo certo o nome é procurado em todas — para dar o erro de tipo trocado.
+  const sameKind = kind === undefined ? context.categories : context.categories.filter((category) => category.kind === kind);
+  const byKind = byName(sameKind, raw);
+  const { match, inactive, ambiguous } = byKind.match || byKind.ambiguous || byKind.inactive ? byKind : byName(context.categories, raw);
   if (ambiguous) {
     errors.add(cell, 'category', `Há mais de uma categoria "${raw}" ativa. Renomeie uma delas no financeiro e envie de novo.`);
     return undefined;

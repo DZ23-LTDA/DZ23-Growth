@@ -16,7 +16,7 @@ import { buildBoleto, startPartnerSimulator, type PartnerSimulator } from '../sc
 import { validEnv } from './helpers/env.js';
 import { ledgerFixture, titleDraft } from './helpers/finance-ledger-contract.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
-import { ownerAccess } from './helpers/payment-batches-fixtures.js';
+import { ownerAccess, scopedAccess } from './helpers/payment-batches-fixtures.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { FinanceScope } from '../api/src/finance/setup/index.js';
@@ -224,6 +224,63 @@ describeWithDatabase('F3-E8: lotes e alçadas no PostgreSQL', () => {
     const other = await approvedBatch([130_000], `fix4-int-lote-${randomUUID()}`);
     expect(await codeOf(settle(other.items[0]!.installmentId, 'conciliacao', `fix4-conc-${randomUUID()}`))).toBe('ok');
     await service.cancel(context('montador'), other.batch.id, { reason: 'fim do teste' });
+  });
+
+  it('F3-FIX6: baixa manual e inclusão no lote da MESMA parcela, em paralelo, nunca dão as duas (a trava FOR UPDATE da escrita continua)', async () => {
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: writer }));
+    const actor = { actorId: 'user-fin', access: 'system' as const, via: 'api' as const };
+    const codeOf = async (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string }) => error.code ?? 'sem-codigo');
+    const outcomes: string[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      const installmentId = await payable(scopes.a, fx, 20_000 + round);
+      // Uma terceira transação segura a parcela: as duas escritas ficam na fila da MESMA trava e disputam de verdade.
+      const holder = new Client({ connectionString: migrationUrl });
+      await holder.connect();
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM fin_installments WHERE tenant_id = $1 AND company_id = $2 AND id = $3::uuid FOR UPDATE', [scopes.a.tenantId, scopes.a.companyId, installmentId]);
+      const manual = codeOf(database.withTenantScope(scopes.a, (tx) => ledger.settle(tx, actor, scopes.a, {
+        installmentId, paidOn: '2026-12-05', bankAccountId: fx.accountId, method: 'pix', source: 'manual', idempotencyKey: `fix6-par-manual-${randomUUID()}` })));
+      const batch = service.create(context('montador'), { bankAccountId: fx.accountId, scheduledFor: '2026-12-10',
+        items: [{ installmentId, method: 'boleto', target: boleto(20_000 + round) }], idempotencyKey: `fix6-par-lote-${randomUUID()}` });
+      const batchCode = codeOf(batch);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await holder.query('COMMIT');
+      await holder.end();
+      const [manualResult, batchResult] = await Promise.all([manual, batchCode]);
+      // Exatamente uma ganha: ou a baixa manual (e o lote recusa a parcela já paga) ou o lote (e a baixa manual recusa).
+      expect([manualResult, batchResult].filter((code) => code === 'ok')).toHaveLength(1);
+      if (manualResult === 'ok') expect(batchResult).toBe('PAYMENT_BATCH_INSTALLMENT_NOT_PAYABLE');
+      else expect(manualResult).toBe('INSTALLMENT_IN_PAYMENT_BATCH');
+      const settlements = (await admin.query('SELECT count(*)::int AS n FROM fin_settlements WHERE tenant_id = $1 AND installment_id = $2', [scopes.a.tenantId, installmentId])).rows[0].n;
+      expect(settlements).toBe(manualResult === 'ok' ? 1 : 0);
+      outcomes.push(manualResult === 'ok' ? 'manual' : 'lote');
+      if (batchResult === 'ok') await service.cancel(context('montador'), (await batch).detail.batch.id, { reason: 'fim do teste FIX6' });
+    }
+    expect(outcomes).toHaveLength(4);
+  });
+
+  it('F3-FIX6: ver e listar lotes não travam as parcelas (FOR UPDATE só na escrita) — outra transação segurando a parcela não bloqueia a leitura', async () => {
+    const installmentId = await payable(scopes.a, fx, 12_345);
+    const created = await service.create(context('montador'), { bankAccountId: fx.accountId, scheduledFor: '2026-12-10',
+      items: [{ installmentId, method: 'boleto', target: boleto(12_345) }], idempotencyKey: `fix6-leitura-${randomUUID()}` });
+    const restricted: BatchesContext = { ...context('montador'), access: scopedAccess({ bankAccountIds: 'all', costCenterIds: [fx.centerA] }) };
+    const holder = new Client({ connectionString: migrationUrl });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM fin_installments WHERE tenant_id = $1 AND company_id = $2 AND id = $3::uuid FOR UPDATE', [scopes.a.tenantId, scopes.a.companyId, installmentId]);
+      const within = <T>(work: Promise<T>) => Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('LEITURA_BLOQUEADA_PELA_TRAVA')), 2_000))]);
+      const detail = await within(service.get(context('montador'), created.detail.batch.id));
+      expect(detail.items.map((item) => item.installmentId)).toEqual([installmentId]);
+      expect(detail.items[0]!.dueDate).toBe('2026-12-20');
+      const scopedDetail = await within(service.get(restricted, created.detail.batch.id));
+      expect(scopedDetail.batch.id).toBe(created.detail.batch.id);
+      const list = await within(service.list(restricted, { page: 1, pageSize: 50 }));
+      expect(list.items.map((batch) => batch.id)).toContain(created.detail.batch.id);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+    }
   });
 
   it('dois envios ao mesmo tempo: a trava por item no banco deixa só um chamar o parceiro', async () => {

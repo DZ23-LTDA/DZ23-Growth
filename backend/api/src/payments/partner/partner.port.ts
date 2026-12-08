@@ -32,10 +32,22 @@ export interface PartnerDdaBoleto {
   linhaDigitavel: string;
 }
 
+/**
+ * F3-FIX6: o que o DZ23 sabe da tentativa, para o parceiro não depender de varrer o histórico inteiro antes de
+ * pagar. `firstAttempt: true` SÓ quando a trava do item (compare-and-set no banco) saiu de 'pendente' sem nenhuma
+ * tentativa anterior: nenhum POST com este `paymentId` pode ter chegado ao parceiro, então não há o que procurar.
+ * Ausente ou `false` = repetição: o adaptador procura o pagamento antes de criar e falha fechado se não conseguir
+ * concluir. `createdOn` (AAAA-MM-DD): dia em que o item nasceu; nada deste item existe no parceiro antes dele.
+ */
+export interface PartnerPaymentAttempt {
+  firstAttempt?: boolean;
+  createdOn?: string;
+}
+
 export interface PartnerPaymentProvider extends PaymentProvider {
   /** `supports` inclui 'boleto_pix' e, se houver, 'pix'. */
-  payBoleto(input: { paymentId: string; linhaDigitavel: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult>;
-  payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult>;
+  payBoleto(input: { paymentId: string; linhaDigitavel: string; amountCents: number; scheduledFor: string; description: string } & PartnerPaymentAttempt): Promise<PartnerPaymentResult>;
+  payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string } & PartnerPaymentAttempt): Promise<PartnerPaymentResult>;
   cancelPayment(providerPaymentId: string): Promise<void>;
   listDdaBoletos(input: { since: string }): Promise<PartnerDdaBoleto[]>;
   /**

@@ -148,6 +148,42 @@ describe('F3-E6: agendamento do Pix Automático na janela certa', () => {
     expect(mandates.allNotices()).toEqual([expect.objectContaining({ code: 'recusado_pelo_psp' })]);
   });
 
+  it('F3-FIX6: credencial recusada (AUTH) não é recusa do PSP: fica "criando", mensagem honesta, sem aviso de recusa; corrigida, a próxima rodada agenda o MESMO pedido', async () => {
+    const automatico = new FakePixAutomatico();
+    automatico.failNextSchedule('PAYMENT_PROVIDER_AUTH', 502, 'O parceiro de cobrança recusou a chave de API da empresa.');
+    const { scheduler, seedInstallment, charges, mandates, audits, advance } = await setup({ automatico });
+    seedInstallment(A_9_DIAS, '2026-12-12');
+    expect(await scheduler.run(MANDATE_SCOPE)).toMatchObject({ failed: 1, scheduled: 0, notices: 0 });
+    const pending = charges.all()[0]!;
+    expect(pending).toMatchObject({ status: 'criando', outcomeUncertain: false, failureCode: 'PSP_INDISPONIVEL' });
+    expect(pending.failureMessage).not.toMatch(/recusou o agendamento/u);
+    expect(pending.failureMessage).toMatch(/nada foi agendado|tenta de novo/iu);
+    expect(mandates.allNotices()).toEqual([]);
+    expect(audits.map((event) => event.action)).not.toContain('charge.fail');
+    advance(3 * 60_000);
+    expect(await scheduler.run(MANDATE_SCOPE)).toMatchObject({ scheduled: 1, failed: 0 });
+    expect(automatico.scheduled.map((call) => call.chargeId)).toEqual([mandateChargeId(A_9_DIAS), mandateChargeId(A_9_DIAS)]);
+    expect(charges.all()).toEqual([expect.objectContaining({ status: 'ativa', failureCode: null, failureMessage: null })]);
+  });
+
+  it('F3-FIX6: conexão sem configuração (NOT_CONFIGURED) até a parcela sair da janela → aviso "fora da janela" (não fica sem cobrança e sem aviso)', async () => {
+    const automatico = new FakePixAutomatico();
+    for (let round = 0; round < 10; round += 1) automatico.failNextSchedule('PAYMENT_PROVIDER_NOT_CONFIGURED', 503, 'Conexão do PSP sem configuração.');
+    const { scheduler, seedInstallment, charges, mandates, advance } = await setup({ automatico });
+    seedInstallment(A_9_DIAS, '2026-12-12');
+    await scheduler.run(MANDATE_SCOPE);
+    advance(24 * 3600_000);
+    await scheduler.run(MANDATE_SCOPE);
+    expect(charges.all()[0]).toMatchObject({ status: 'criando', failureCode: 'PSP_INDISPONIVEL' });
+    expect(mandates.allNotices()).toEqual([]);
+    advance(7 * 24 * 3600_000); // hoje = 11/12: vence amanhã, fora da janela
+    await scheduler.run(MANDATE_SCOPE);
+    expect(mandates.allNotices()).toEqual([expect.objectContaining({ installmentId: A_9_DIAS, code: 'fora_da_janela' })]);
+    // A cobrança que nunca chegou ao PSP é encerrada (sem dúvida) e libera a parcela para Pix ou boleto.
+    expect(charges.all()[0]).toMatchObject({ status: 'falhou', outcomeUncertain: false, failureCode: 'PSP_INDISPONIVEL' });
+    expect(await charges.liveForInstallment(undefined, MANDATE_SCOPE, A_9_DIAS)).toBeNull();
+  });
+
   it('sem PSP configurado → nada agendado, sem erro', async () => {
     const { scheduler, seedInstallment, charges } = await setup({ automatico: null });
     seedInstallment(A_9_DIAS, '2026-12-12');

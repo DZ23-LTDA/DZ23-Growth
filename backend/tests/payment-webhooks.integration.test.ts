@@ -294,6 +294,20 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     });
   });
 
+  it('F3-FIX6: lista de pagamentos sem título — página depois da última vem vazia com o TOTAL certo (não 0)', async () => {
+    const repository = new DrizzlePaymentWebhookRepository();
+    const expected = (await admin.query('SELECT count(*)::int AS n FROM fin_unapplied_payments WHERE tenant_id = $1 AND company_id = $2', [scopes.a.tenantId, scopes.a.companyId])).rows[0].n;
+    expect(expected).toBeGreaterThan(0);
+    const first = await database.withTenantScope(scopes.a, (tx) => repository.listUnapplied(tx, scopes.a, { page: 1, pageSize: 1 }));
+    expect(first).toMatchObject({ total: expected });
+    const beyond = await database.withTenantScope(scopes.a, (tx) => repository.listUnapplied(tx, scopes.a, { page: expected + 5, pageSize: 1 }));
+    expect(beyond).toEqual({ items: [], total: expected });
+    const pending = await database.withTenantScope(scopes.a, (tx) => repository.listUnapplied(tx, scopes.a, { status: 'resolvido', page: 99, pageSize: 10 }));
+    expect(pending.items).toEqual([]);
+    expect(pending.total).toBe((await admin.query("SELECT count(*)::int AS n FROM fin_unapplied_payments WHERE tenant_id = $1 AND company_id = $2 AND status = 'resolvido'",
+      [scopes.a.tenantId, scopes.a.companyId])).rows[0].n);
+  });
+
   it('pagamento sem título: só pendente → resolvido (uma vez), sem mudar valor, sem DELETE; B e C (mesmo inquilino) não leem nem gravam', async () => {
     const row = (await admin.query("SELECT id, charge_id, installment_id FROM fin_unapplied_payments WHERE tenant_id = $1 AND reason = 'titulo_pago'", [scopes.a.tenantId])).rows[0];
     for (const other of [scopes.b, scopes.c]) {

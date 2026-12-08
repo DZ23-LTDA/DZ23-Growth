@@ -63,7 +63,8 @@ function days(count: number): string {
 }
 
 /**
- * Tira CPF e CNPJ (com ou sem máscara, inclusive o CNPJ alfanumérico de 2026) e qualquer sequência longa
+ * Tira CPF e CNPJ (com máscara completa, parcial ou sem máscara, em qualquer caixa, inclusive o CNPJ
+ * alfanumérico de 2026) e qualquer sequência longa
  * de dígitos. Datas (`10/12/2026`) e valores (`R$ 1.234,56`) ficam.
  */
 export function stripPersonalDocuments(text: string): string {
@@ -75,12 +76,43 @@ export function stripPersonalDocuments(text: string): string {
     .trim();
 }
 
+/**
+ * F3-FIX6: dígitos verificadores do CNPJ (numérico ou alfanumérico, IN RFB 2.229/2024): cada posição vale
+ * `código ASCII − 48` (0–9 → 0–9, A–Z → 17–42), pesos 2–9 da direita para a esquerda, módulo 11.
+ */
+function cnpjCheckDigits(base12: string): string {
+  const values = [...base12.toUpperCase()].map((char) => char.charCodeAt(0) - 48);
+  const digit = (list: number[]): number => {
+    const sum = list.reduce((acc, value, index) => acc + value * (((list.length - 1 - index) % 8) + 2), 0);
+    return sum % 11 < 2 ? 0 : 11 - (sum % 11);
+  };
+  const first = digit(values);
+  return `${first}${digit([...values, first])}`;
+}
+
+/**
+ * Forma de CNPJ (numérico ou alfanumérico), em qualquer caixa, com máscara completa, parcial ou sem máscara:
+ * 2+3+3 posições de raiz, 4 de ordem e 2 dígitos verificadores. Separadores aceitos: `.`, `/` e `-` (espaço não,
+ * para não comer texto comum).
+ */
+const CNPJ_SHAPE = /\b[0-9a-z]{2}[./-]?[0-9a-z]{3}[./-]?[0-9a-z]{3}[./-]?[0-9a-z]{4}[./-]?\d{2}\b/giu;
+
+function looksLikeCnpj(match: string): boolean {
+  const compact = match.replace(/[./-]/gu, '');
+  const base = compact.slice(0, 12);
+  // Mascarado e com algum dígito na raiz/ordem: forma de documento, sai. Sem máscara: sai se a raiz/ordem tiver
+  // dígito (palavra comum não tem) ou se os verificadores baterem (documento só de letras). Datas e valores não
+  // chegam aqui: não têm 14 posições alfanuméricas seguidas nessa divisão.
+  if (/[0-9]/u.test(base)) return true;
+  return cnpjCheckDigits(base) === compact.slice(12);
+}
+
 function stripSegment(text: string): string {
   return text
-    // CNPJ alfanumérico (12 posições letra/dígito + 2 dígitos), com ou sem máscara.
-    .replace(/\b[0-9A-Z]{2}\.?[0-9A-Z]{3}\.?[0-9A-Z]{3}\/?[0-9A-Z]{4}-?\d{2}\b/gu, (match) => (/[0-9]/u.test(match) && /[./-]|^\d{14}$/u.test(match) ? '' : match))
-    // CPF com máscara.
-    .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/gu, '')
+    // CNPJ (numérico ou alfanumérico de 2026), em qualquer caixa, com ou sem máscara (F3-FIX6).
+    .replace(CNPJ_SHAPE, (match) => (looksLikeCnpj(match) ? '' : match))
+    // CPF com máscara completa ou parcial.
+    .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/gu, '')
     // Qualquer sequência de 9 ou mais dígitos (CPF/CNPJ sem máscara, telefone, conta).
     .replace(/\d{9,}/gu, '')
     .replace(/\s+([,.;:])/gu, '$1')

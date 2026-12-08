@@ -62,6 +62,24 @@ describe('F3-E7: modelos da régua de cobrança', () => {
     expect(stripPersonalDocuments('Vence em 10/12/2026, R$ 1.234,56')).toBe('Vence em 10/12/2026, R$ 1.234,56');
   });
 
+  it('F3-FIX6: CNPJ alfanumérico sai sem máscara, em minúsculas, com máscara parcial; valores e datas ficam', () => {
+    for (const doc of [
+      '12ABC34501AB34', '12abc34501ab34', '12.abc.345/0001-90', '12.ABC.345/01AB-77', '12abc345/01ab-77',
+      '12ABC345/01AB77', '12.ABC34501AB-34', 'ABCDEFGHIJKL80', '123456789-09', '123.456.78909',
+    ]) {
+      const out = stripPersonalDocuments(`Loja ${doc} cobra`);
+      expect(out, doc).toBe('Loja cobra');
+    }
+    const sms = renderDunningTemplate('atraso_leve', { ...base, empresa: 'Boa Massa 12abc34501ab34', primeiroNome: 'Ana 12.abc.345/0001-90', diasAtraso: 3 }).sms;
+    expect(sms).not.toMatch(/12abc|12\.abc/iu);
+    for (const legit of [
+      'Vence em 10/12/2026, R$ 1.234.567,89', 'Parcela 3/12 de R$ 12,00', 'Pedido 12345678 de 01/02/2027',
+      'Supermercado26', 'ADMINISTRACAO', 'Valor 1.234.567.890,12',
+    ]) {
+      expect(stripPersonalDocuments(legit), legit).toBe(legit);
+    }
+  });
+
   it('campos sanitizados: espaços, quebras de linha e tamanho (nada injeta linha nova no assunto)', () => {
     const text = renderDunningTemplate('vence_hoje', { ...base, empresa: '  Empresa\r\nBcc: x@y.z  ', primeiroNome: '\n Ana \t' });
     expect(text.subject).not.toMatch(/[\r\n]/u);

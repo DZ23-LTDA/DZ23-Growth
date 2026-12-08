@@ -64,14 +64,29 @@ export const PIX_AUTOMATICO_NOT_BEFORE_HOUR = 9;
 export const PIX_AUTOMATICO_WINDOW_MIN_DAYS = 2;
 export const PIX_AUTOMATICO_WINDOW_MAX_DAYS = 10;
 const STALE_MS = 2 * 60_000;
-const DEFINITIVE_CODES = new Set(['PAYMENT_PROVIDER_REJECTED', 'PAYMENT_PROVIDER_AUTH', 'PAYMENT_PROVIDER_NOT_CONFIGURED', 'PIX_AUTOMATICO_WINDOW']);
+const DEFINITIVE_CODES = new Set(['PAYMENT_PROVIDER_REJECTED', 'PIX_AUTOMATICO_WINDOW']);
+/**
+ * F3-FIX6: credencial recusada ou conexão sem configuração NÃO é recusa do PSP — o pedido nem foi analisado. A
+ * cobrança fica 'criando' (a próxima rodada repete o MESMO pedido, mesmo txid) com `failure_code` =
+ * `PIX_AUTOMATICO_UNAVAILABLE_CODE` e mensagem honesta. Se a parcela sair da janela assim, ela ganha o aviso
+ * "fora da janela" (não fica sem cobrança e sem aviso).
+ */
+const UNAVAILABLE_CODES = new Set(['PAYMENT_PROVIDER_AUTH', 'PAYMENT_PROVIDER_NOT_CONFIGURED']);
+export const PIX_AUTOMATICO_UNAVAILABLE_CODE = 'PSP_INDISPONIVEL';
 const NO_TERMS = Object.freeze({ fineBp: 0, interestMonthlyBp: 0, discountCents: 0, discountUntil: null, graceDays: 0 });
 
 export const PIX_AUTOMATICO_MESSAGES = {
   overLimit: (limit: number) => `O valor passou do limite autorizado pelo cliente (${formatCents(limit)}): esta parcela não foi agendada no Pix Automático. Gere Pix ou boleto, ou peça nova autorização.`,
   outOfWindow: 'Fora da janela do Pix Automático (de 10 a 2 dias antes do vencimento) e sem agendamento: gere Pix ou boleto para esta parcela.',
   rejected: (message: string) => `O PSP recusou o agendamento do Pix Automático: ${message}`.slice(0, 500),
+  unavailable: 'A conexão com o PSP do Pix Automático não está funcionando (chave de acesso recusada ou conexão sem configuração): nada foi agendado ainda. '
+    + 'O DZ23 tenta de novo na próxima rodada. Confira a conexão em Configurações > Integrações.',
 } as const;
+
+/** A cobrança vale como agendada, menos a que só falhou na conexão com o PSP (nunca chegou lá). */
+function neverReachedPsp(charge: ChargeRecord | null): ChargeRecord | null {
+  return charge && charge.status === 'criando' && charge.failureCode === PIX_AUTOMATICO_UNAVAILABLE_CODE ? null : charge;
+}
 
 function formatCents(cents: number): string {
   return `R$ ${(cents / 100).toFixed(2).replace('.', ',')}`;
@@ -149,10 +164,23 @@ export class MandateChargesScheduler<Tx = unknown> {
       for (const installment of missed) {
         try {
           // F3-FIX4 (6.3): cobrança cancelada/expirada não conta como "agendada" — a parcela ganha o aviso.
-          const [scheduled, live] = await this.tx(scope, async (tx) => [
-            (await this.currentCharge(tx, scope, installment.installmentId)).charge,
-            await this.deps.charges.liveForInstallment(tx, scope, installment.installmentId),
-          ] as const);
+          // F3-FIX6: a que ficou 'criando' porque a conexão com o PSP não funcionou nunca chegou a ser agendada.
+          // Fora da janela ela não será mais tentada: encerra como 'falhou' (sem dúvida, com a mesma mensagem honesta)
+          // para liberar a parcela para o Pix ou boleto que o aviso manda gerar.
+          const [scheduled, live] = await this.tx(scope, async (tx) => {
+            const current = (await this.currentCharge(tx, scope, installment.installmentId)).charge;
+            if (current && neverReachedPsp(current) === null) {
+              const closed = await this.deps.charges.update(tx, scope, current.id, 'criando', { status: 'falhou', failureCode: PIX_AUTOMATICO_UNAVAILABLE_CODE,
+                failureMessage: PIX_AUTOMATICO_MESSAGES.unavailable, outcomeUncertain: false, updatedBy: PIX_MANDATE_SYSTEM_ACTOR },
+              { attemptedAt: current.attemptedAt });
+              if (closed) {
+                await this.deps.audit(scope, { action: 'charge.fail', resource: 'charges', recordId: current.id, actorKind: 'system', actorId: PIX_MANDATE_SYSTEM_ACTOR,
+                  summary: 'Pix Automático não agendado: a conexão com o PSP não funcionou até a parcela sair da janela',
+                  after: { failureCode: PIX_AUTOMATICO_UNAVAILABLE_CODE } }, tx);
+              }
+            }
+            return [neverReachedPsp(current), neverReachedPsp(await this.deps.charges.liveForInstallment(tx, scope, installment.installmentId))] as const;
+          });
           if (!scheduled && !live) await this.notice(scope, mandate, installment, 'fora_da_janela', PIX_AUTOMATICO_MESSAGES.outOfWindow, report);
           report.processed += 1;
         } catch {
@@ -259,13 +287,21 @@ export class MandateChargesScheduler<Tx = unknown> {
       const found = result;
       const target: ChargeStatus = found.status === 'cancelada' ? 'cancelada' : found.status === 'expirada' ? 'expirada' : 'ativa';
       await this.tx(scope, (tx) => this.deps.charges.update(tx, scope, charge.id, 'criando', {
-        ...providerPatch(found), status: target,
+        ...providerPatch(found), status: target, failureCode: null, failureMessage: null,
         ...(target === 'cancelada' ? { cancelReason: 'Cancelada no PSP.', cancelledAt: this.deps.now().toISOString(), cancelledBy: PIX_MANDATE_SYSTEM_ACTOR } : {}),
       }));
       if (target === 'ativa') report.scheduled += 1;
       return;
     }
     const fail = failure!;
+    if (UNAVAILABLE_CODES.has(fail.code) && (charge.attemptedAt === null || charge.failureCode === PIX_AUTOMATICO_UNAVAILABLE_CODE)) {
+      // Nenhuma tentativa desta cobrança chegou ao PSP (todas pararam na conexão): marca "nunca agendada", com a
+      // mensagem honesta, e conta como falha da rodada. Se uma tentativa anterior ficou SEM RESPOSTA, a dúvida
+      // continua (sem a marca) e a próxima rodada repete o mesmo pedido como antes.
+      await this.tx(scope, (tx) => this.deps.charges.update(tx, scope, charge.id, 'criando', { failureCode: PIX_AUTOMATICO_UNAVAILABLE_CODE,
+        failureMessage: PIX_AUTOMATICO_MESSAGES.unavailable, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }));
+      throw fail;
+    }
     if (!DEFINITIVE_CODES.has(fail.code)) {
       // Sem resposta: fica 'criando' e a próxima rodada repete o mesmo pedido (mesmo txid).
       throw fail;

@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "74bd822ab7bf3c7acd7f796570e0208cf34c2782",
+  "commit": "a71cf47f18c1cb0f9ab2cdac54691c5c08253317",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 3866,
+  "file_count": 3868,
   "excluded_count": 0,
   "files": [
     {
@@ -8391,8 +8391,16 @@
       "size": 5816
     },
     {
+      "path": "backend/tests/payment-fix6-baixos.test.ts",
+      "size": 3665
+    },
+    {
       "path": "backend/tests/payment-integration-providers.test.ts",
       "size": 7274
+    },
+    {
+      "path": "backend/tests/payment-partner-first-attempt.test.ts",
+      "size": 7734
     },
     {
       "path": "backend/tests/payment-provider-port.test.ts",
@@ -9568,7 +9576,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 368394
+      "size": 368854
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",

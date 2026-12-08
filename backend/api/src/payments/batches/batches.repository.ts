@@ -76,6 +76,13 @@ export interface BatchItemRow {
   createdBy: string;
 }
 
+/**
+ * F3-FIX6: item travado para o envio. `firstAttempt` vem da linha LIDA SOB TRAVA na mesma transação do
+ * compare-and-set: `true` só se ela estava 'pendente' sem `attempted_at` (item nunca tentado; 'pendente' nunca volta
+ * depois de uma tentativa). O adaptador do parceiro pula a busca do pagamento só nesse caso.
+ */
+export type ClaimedBatchItem = BatchItemRow & { firstAttempt: boolean };
+
 export interface ApprovalRow {
   batchId: string;
   revision: number;
@@ -149,7 +156,7 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   /** `guard.statuses`: só muda se o item estiver numa delas (senão `null`). */
   updateItem(tx: Tx, scope: FinanceScope, id: string, patch: ItemPatch, guard?: { statuses?: readonly BatchItemStatus[] }): Promise<BatchItemRow | null>;
   /** Trava do pagamento: 'pendente' (ou 'enviando' parado antes de `staleBefore`, sem id do parceiro) → 'enviando'. */
-  claimItem(tx: Tx, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<BatchItemRow | null>;
+  claimItem(tx: Tx, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<ClaimedBatchItem | null>;
   /** Itens ATIVOS destas parcelas (em qualquer lote da empresa). */
   activeItemsFor(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]>;
   findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null>;
@@ -263,14 +270,15 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
     return strip(row);
   }
 
-  async claimItem(_tx: unknown, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<BatchItemRow | null> {
+  async claimItem(_tx: unknown, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<ClaimedBatchItem | null> {
     const row = this.items.get(key(scope, id));
     if (!row || !row.active) return null;
     const free = row.status === 'pendente'
       || (row.status === 'enviando' && row.providerPaymentId === null && row.attemptedAt !== null && new Date(row.attemptedAt) < input.staleBefore);
     if (!free) return null;
+    const firstAttempt = row.status === 'pendente' && row.attemptedAt === null;
     Object.assign(row, { status: 'enviando', attemptedAt: input.now.toISOString(), provider: row.provider ?? input.provider, updatedAt: this.now().toISOString() });
-    return strip(row);
+    return { ...strip(row), firstAttempt };
   }
 
   async activeItemsFor(_tx: unknown, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]> {
@@ -524,7 +532,16 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
     return rows[0] ? toItem(rows[0]) : null;
   }
 
-  async claimItem(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<BatchItemRow | null> {
+  async claimItem(tx: DatabaseTransaction, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<ClaimedBatchItem | null> {
+    // F3-FIX6: a linha é lida SOB TRAVA antes do compare-and-set, na mesma transação, para saber se é a primeira
+    // tentativa (o RETURNING do PostgreSQL 17 só vê os valores novos).
+    const before = (await tx.execute(sql`
+      SELECT i.status, i.attempted_at FROM public.fin_payment_batch_items AS i
+       WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.id = ${id}::uuid
+       FOR UPDATE
+    `)).rows as Array<{ status: string; attempted_at: Date | string | null }>;
+    if (!before[0]) return null;
+    const firstAttempt = before[0].status === 'pendente' && before[0].attempted_at === null;
     // Compare-and-set num comando só: dois processos ao mesmo tempo → um pega, o outro recebe nada.
     const rows = (await tx.execute(sql`
       UPDATE public.fin_payment_batch_items AS i
@@ -534,7 +551,7 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
               OR (i.status = 'enviando' AND i.provider_payment_id IS NULL AND i.attempted_at < ${input.staleBefore.toISOString()}::timestamptz))
        RETURNING ${ITEM_COLUMNS}
     `)).rows as ItemDbRow[];
-    return rows[0] ? toItem(rows[0]) : null;
+    return rows[0] ? { ...toItem(rows[0]), firstAttempt } : null;
   }
 
   async activeItemsFor(tx: DatabaseTransaction, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]> {

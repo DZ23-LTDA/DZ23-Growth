@@ -193,6 +193,31 @@ describe('F3-C7: títulos no layout da Conta Azul', () => {
     expect(errors).toMatch(/Linha 4.*despesa/u);
   });
 
+  it('F3-FIX6: categoria homônima em receita e despesa → resolvida pelo tipo da direção da linha', async () => {
+    const fx = await setup();
+    const receitas = await fx.financeSetup.saveCategory(null, scope, { name: 'Receitas diversas FIX6', kind: 'receita', dreGroup: 'receita_bruta' }, 'dono');
+    const outrosReceita = await fx.financeSetup.saveCategory(null, scope, { name: 'Outros FIX6', parentId: receitas.id, kind: 'receita', dreGroup: 'receita_bruta' }, 'dono');
+    const outrosDespesa = await fx.financeSetup.saveCategory(null, scope, { name: 'Outros FIX6', kind: 'despesa', dreGroup: 'despesas_operacionais' }, 'dono');
+    const preview = await fx.service.preview(fx.context(), { target: 'finance-titles', fileName: 'conta-azul.csv', content: csv([CONTA_AZUL_HEADER,
+      '01/11/2026;10/12/2026;;100,00;Outros FIX6;Receita avulsa;Cliente Sintético Um;;;',
+      '01/11/2026;10/12/2026;;-40,00;outros fix6;Despesa avulsa;Fornecedor Sintético;;;']) });
+    expect(preview.sampleErrors).toEqual([]);
+    expect(preview.counts).toMatchObject({ total: 2, valid: 2, invalid: 0 });
+    const commit = await fx.service.commit(fx.context(), preview.batchId, { duplicateMode: 'pular', idempotencyKey: 'titulos-fix6-cat', canUpdate: () => true });
+    expect(commit).toMatchObject({ created: 2 });
+    const byCategory = (await fx.ledger.listEntries(null, scope, {})).map((entry) => entry.categoryId);
+    expect(byCategory).toContain(outrosReceita.id);
+    expect(byCategory).toContain(outrosDespesa.id);
+    // Duas ativas do MESMO tipo continuam ambíguas (a de despesa não entra na conta).
+    const extras = await fx.financeSetup.saveCategory(null, scope, { name: 'Receitas extras FIX6', kind: 'receita', dreGroup: 'receita_bruta' }, 'dono');
+    await fx.financeSetup.saveCategory(null, scope, { name: 'Outros FIX6', parentId: extras.id, kind: 'receita', dreGroup: 'receita_bruta' }, 'dono');
+    const ambiguous = await fx.service.preview(fx.context(), { target: 'finance-titles', fileName: 'conta-azul.csv', content: csv([CONTA_AZUL_HEADER,
+      '01/11/2026;11/12/2026;;100,00;Outros FIX6;Receita avulsa 2;Cliente Sintético Um;;;',
+      '01/11/2026;11/12/2026;;-40,00;Outros FIX6;Despesa avulsa 2;Fornecedor Sintético;;;']) });
+    expect(ambiguous.counts).toMatchObject({ total: 2, valid: 1, invalid: 1 });
+    expect(ambiguous.sampleErrors.join('\n')).toMatch(/Linha 2.*mais de uma categoria "Outros FIX6"/u);
+  });
+
   it('pagamento antes da abertura da conta e pagamento no futuro → erro na prévia', async () => {
     const fx = await setup();
     const preview = await fx.service.preview(fx.context(), { target: 'finance-titles', fileName: 'conta-azul.csv', content: csv([CONTA_AZUL_HEADER,

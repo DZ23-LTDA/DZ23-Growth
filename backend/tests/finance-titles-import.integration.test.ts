@@ -191,6 +191,27 @@ describeWithDatabase('F3-C7: importação de títulos e saldos no PostgreSQL', (
     await expect(service.get(b, wrong.batchId)).rejects.toMatchObject({ code: 'IMPORT_BATCH_NOT_FOUND' });
   });
 
+  it('F3-FIX6: pessoa pelo nome com "s" e espaços repetidos ("Silva Santos") casa no SQL real (regexp \\s+ não vira s+)', async () => {
+    const scope = await addCompany();
+    const silva = randomUUID();
+    const assis = randomUUID();
+    await admin.query(`INSERT INTO parties (id, tenant_id, company_id, kind, roles, name, trade_name, document_kind, document_value, owner_id, created_by, updated_by) VALUES
+      ($1, $3, $4, 'pf', ARRAY['customer'], 'Silva Santos', NULL, NULL, NULL, 'user-c7-dono', 'teste-fix6', 'teste-fix6'),
+      ($2, $3, $4, 'pj', ARRAY['supplier'], 'Comércio XYZ', 'Assis  Serviços', NULL, NULL, 'user-c7-dono', 'teste-fix6', 'teste-fix6')`,
+    [silva, assis, scope.tenantId, scope.companyId]);
+    const preview = await service.preview(context(scope), { target: 'finance-titles', fileName: 'fix6.csv', content: csv([HEADER,
+      '01/11/2026;10/12/2026;;150,00;Prestação de serviços;Serviço FIX6;Silva Santos;;;',
+      '01/11/2026;11/12/2026;;80,00;Prestação de serviços;Serviço FIX6 b;silva   SANTOS;;;',
+      '01/11/2026;12/12/2026;;-45,00;Aluguel;Aluguel FIX6;assis servicos;;;']) });
+    expect(preview.sampleErrors).toEqual([]);
+    expect(preview.counts).toMatchObject({ total: 3, valid: 3, invalid: 0 });
+    const commit = await service.commit(context(scope), preview.batchId, { duplicateMode: 'pular', idempotencyKey: `fix6-${randomUUID()}`, canUpdate: () => false });
+    expect(commit).toMatchObject({ created: 3 });
+    const parties = await admin.query(`SELECT party_id::text AS party_id, count(*)::int AS n FROM fin_documents WHERE tenant_id = $1 AND company_id = $2 GROUP BY party_id ORDER BY 1`,
+      [scope.tenantId, scope.companyId]);
+    expect(Object.fromEntries(parties.rows.map((row: { party_id: string; n: number }) => [row.party_id, row.n]))).toEqual({ [silva]: 2, [assis]: 1 });
+  });
+
   it('saldo inicial: importado (com trilha) e desfeito volta ao valor de antes', async () => {
     const scope = await addCompany();
     const before = (await admin.query('SELECT opening_balance_cents, opening_date::text AS opening_date FROM fin_bank_accounts WHERE id = $1', [defaultBankAccountId(scope)])).rows[0];

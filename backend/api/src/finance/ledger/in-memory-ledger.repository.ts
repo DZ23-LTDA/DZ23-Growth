@@ -190,6 +190,10 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     }
   }
 
+  async readInstallments(tx: unknown, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
+    return this.lockInstallments(tx, scope, ids);
+  }
+
   async lockInstallments(_tx: unknown, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
     const store = this.store(scope);
     return [...new Set(ids.filter(isLedgerUuid).map((id) => id.toLowerCase()))]

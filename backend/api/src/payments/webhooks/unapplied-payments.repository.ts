@@ -223,7 +223,12 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
        ORDER BY u.created_at DESC, u.id
        LIMIT ${filter.pageSize} OFFSET ${offset}`);
     const items = (rows.rows as Array<UnappliedDbRow & { total: string }>);
-    return { items: items.map(toUnapplied), total: items.length > 0 ? Number(items[0]!.total) : 0 };
+    if (items.length > 0 || offset === 0) return { items: items.map(toUnapplied), total: items.length > 0 ? Number(items[0]!.total) : 0 };
+    // F3-FIX6: página depois da última — a janela não traz linha, então o total vem de uma contagem própria.
+    const counted = await tx.execute(sql`SELECT pg_catalog.count(*)::bigint AS total FROM public.fin_unapplied_payments AS u
+       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId}
+         AND (${status}::text IS NULL OR u.status = ${status}::text)`);
+    return { items: [], total: Number((counted.rows[0] as { total?: string | number } | undefined)?.total ?? 0) };
   }
 
   async findUnapplied(tx: DatabaseTransaction, scope: FinanceScope, id: string, lock = false): Promise<UnappliedPayment | null> {

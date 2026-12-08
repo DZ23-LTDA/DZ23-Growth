@@ -81,6 +81,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   insertDocument(tx: Tx, scope: FinanceScope, doc: NewDocument, allocations: NewAllocation[], installments: NewInstallment[]): Promise<void>;
   /** `SELECT … FOR UPDATE` das parcelas da empresa, na ordem do id (evita impasse entre duas baixas). */
   lockInstallments(tx: Tx, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]>;
+  /** F3-FIX6: as mesmas parcelas SEM trava (telas e conferências de leitura não seguram a linha de quem baixa). */
+  readInstallments(tx: Tx, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]>;
   /** Baixa ou estorno; o banco recalcula o pago e a situação da parcela na mesma transação. */
   insertSettlement(tx: Tx, scope: FinanceScope, row: NewSettlement): Promise<void>;
   insertEntries(tx: Tx, scope: FinanceScope, rows: NewLedgerEntry[]): Promise<void>;
@@ -240,11 +242,20 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
   }
 
   async lockInstallments(tx: DatabaseTransaction, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
+    return this.selectInstallments(tx, scope, ids, true);
+  }
+
+  async readInstallments(tx: DatabaseTransaction, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
+    return this.selectInstallments(tx, scope, ids, false);
+  }
+
+  private async selectInstallments(tx: DatabaseTransaction, scope: FinanceScope, ids: string[], lock: boolean): Promise<InstallmentRow[]> {
     const wanted = [...new Set(ids.filter(isLedgerUuid).map(lower))];
     if (wanted.length === 0) return [];
-    const rows = await tx.select().from(finInstallments).where(and(
+    const query = tx.select().from(finInstallments).where(and(
       eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), inArray(finInstallments.id, wanted),
-    )).orderBy(asc(finInstallments.id)).for('update');
+    )).orderBy(asc(finInstallments.id));
+    const rows = lock ? await query.for('update') : await query;
     return rows.map(toInstallment);
   }
 

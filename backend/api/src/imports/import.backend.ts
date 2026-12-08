@@ -130,7 +130,11 @@ export function catalogImportWriter<Tx, CTx>(
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const PARTY_CHUNK = 500;
-/** Mesma tabela de acentos do JS (`plainName`): comparação sem acento e sem caixa no SQL. */
+/**
+ * Mesma tabela de acentos do JS (`plainName`): comparação sem acento e sem caixa no SQL. F3-FIX6: espaço repetido
+ * vira um só com a classe POSIX `[[:space:]]+` — `'\s+'` dentro do template `sql` perdia a barra (o JS cozinha
+ * `\s` como `s`) e o Postgres recebia `'s+'`, trocando a letra "s" por espaço ("Silva Santos" nunca casava).
+ */
 const ACCENTED = 'ÁÀÂÃÄáàâãäÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñ';
 const PLAIN = 'AAAAAaaaaaEEEEeeeeIIIIiiiiOOOOOoooooUUUUuuuuCcNn';
 
@@ -143,7 +147,7 @@ export function postgresFinanceImportParties(database: DatabaseService): Finance
       const hits = new Map<string, PartyHit>();
       const documents = [...new Set(query.documents)];
       const names = [...new Set(query.names.map(plainName))];
-      const normalized = (column: string) => sql`pg_catalog.lower(pg_catalog.regexp_replace(pg_catalog.btrim(pg_catalog.translate(${sql.raw(column)}, ${ACCENTED}, ${PLAIN})), '\s+', ' ', 'g'))`;
+      const normalized = (column: string) => sql`pg_catalog.lower(pg_catalog.regexp_replace(pg_catalog.btrim(pg_catalog.translate(${sql.raw(column)}, ${ACCENTED}, ${PLAIN})), '[[:space:]]+', ' ', 'g'))`;
       for (let start = 0; start < Math.max(documents.length, names.length); start += PARTY_CHUNK) {
         const documentList = documents.slice(start, start + PARTY_CHUNK);
         const nameList = names.slice(start, start + PARTY_CHUNK);

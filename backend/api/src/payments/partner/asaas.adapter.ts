@@ -66,7 +66,7 @@ import type {
   PaymentWebhookEvent,
   ProviderCharge,
 } from '../payment-provider.port.js';
-import type { PartnerDdaBoleto, PartnerDdaSource, PartnerPaymentLookup, PartnerPaymentProvider, PartnerPaymentResult, PartnerPaymentStatus } from './partner.port.js';
+import type { PartnerDdaBoleto, PartnerDdaSource, PartnerPaymentAttempt, PartnerPaymentLookup, PartnerPaymentProvider, PartnerPaymentResult, PartnerPaymentStatus } from './partner.port.js';
 
 export const ASAAS_DEFAULT_BASE_URL = 'https://api.asaas.com';
 export const ASAAS_SANDBOX_BASE_URL = 'https://api-sandbox.asaas.com';
@@ -337,7 +337,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
 
   // ---------------------------------------------------------------- pagamentos
 
-  async payBoleto(input: { paymentId: string; linhaDigitavel: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult> {
+  async payBoleto(input: { paymentId: string; linhaDigitavel: string; amountCents: number; scheduledFor: string; description: string } & PartnerPaymentAttempt): Promise<PartnerPaymentResult> {
     this.assertPaymentInput(input);
     const linha = normalizeLinhaDigitavel(input.linhaDigitavel);
     if (!isValidLinhaDigitavel(linha)) throw rejected('Linha digitável inválida. Confira os números do boleto.');
@@ -345,7 +345,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     if (embedded !== null && embedded !== input.amountCents) throw rejected('O valor aprovado é diferente do valor impresso no boleto. Nada foi pago; revise o lote.');
 
     return this.withDeadline(async (deadline) => {
-      const existing = await this.findByReference('/v3/bill', input.paymentId, deadline);
+      const existing = input.firstAttempt === true ? null : await this.findByReference('/v3/bill', input.paymentId, deadline, input.createdOn);
       if (existing) {
         const found = this.billResult(existing);
         const sameLine = typeof existing.identificationField === 'string' && normalizeLinhaDigitavel(existing.identificationField) === linha;
@@ -372,13 +372,13 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     });
   }
 
-  async payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult> {
+  async payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string } & PartnerPaymentAttempt): Promise<PartnerPaymentResult> {
     this.assertPaymentInput(input);
     const key = detectPixKey(input.pixKey);
     if (!key) throw rejected('Chave Pix inválida. Confira a chave do favorecido.');
 
     return this.withDeadline(async (deadline) => {
-      const existing = await this.findByReference('/v3/transfers', input.paymentId, deadline);
+      const existing = input.firstAttempt === true ? null : await this.findByReference('/v3/transfers', input.paymentId, deadline, input.createdOn);
       if (existing) {
         const found = this.transferResult(existing);
         if (decimalToCents(existing.value) === input.amountCents) return found;
@@ -579,14 +579,20 @@ export class AsaasAdapter implements PartnerPaymentProvider {
   }
 
   /**
-   * Pague contas e transferências não filtram por externalReference: varredura limitada a 5 páginas.
-   * F3-E8 (obrigação do ledger): `null` só quando a lista ACABOU sem achar (pode criar). Se a 5ª página
+   * Pague contas e transferências não filtram por externalReference (documentação guardada na E3:
+   * `GET /v3/bill` só aceita offset/limit/status; `GET /v3/transfers` aceita datas e tipo): varredura limitada a
+   * 5 páginas. F3-E8 (obrigação do ledger): `null` só quando a lista ACABOU sem achar (pode criar). Se a 5ª página
    * ainda tem mais (`hasMore`), a busca é INCONCLUSIVA — nunca `null`, que levaria a um POST e a um possível
    * pagamento em dobro: recusa com PAYMENT_CANCEL_UNCONFIRMED ("precisa de humano"; a E8 para o lote).
+   * F3-FIX6: a busca só roda na REPETIÇÃO (`firstAttempt` não é `true`); nas transferências ela olha só o que foi
+   * criado desde a véspera do dia em que o item nasceu (`dateCreated[ge]`), sem depender do histórico inteiro.
    */
-  private async findByReference(path: '/v3/bill' | '/v3/transfers', reference: string, deadline: Deadline): Promise<Json | null> {
+  private async findByReference(path: '/v3/bill' | '/v3/transfers', reference: string, deadline: Deadline, createdOn?: string): Promise<Json | null> {
+    const since = path === '/v3/transfers' && createdOn !== undefined && isValidDate(createdOn)
+      ? new Date(Date.parse(`${createdOn}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10) : null;
     for (let page = 0; page < MAX_LOOKUP_PAGES; page += 1) {
-      const found = await this.call('GET', path, deadline, { query: { offset: String(page * LOOKUP_PAGE_LIMIT), limit: String(LOOKUP_PAGE_LIMIT) } });
+      const found = await this.call('GET', path, deadline, { query: { offset: String(page * LOOKUP_PAGE_LIMIT), limit: String(LOOKUP_PAGE_LIMIT),
+        ...(since ? { 'dateCreated[ge]': since } : {}) } });
       if (!isRecord(found) || !Array.isArray(found.data)) throw invalidResponse();
       // Registro CANCELADO não é "o pagamento já feito": a nova tentativa segue e cria outro (nunca trava o retry).
       const match = found.data.find((item) => isRecord(item) && item.externalReference === reference && item.status !== 'CANCELLED');

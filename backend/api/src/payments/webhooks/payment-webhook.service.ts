@@ -316,7 +316,8 @@ export class PaymentWebhookService<Tx = unknown> {
     if (!isRecord(body)) return null;
     const idOf = (value: unknown) => (isRecord(value) && typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 255 ? value.id : null);
     const paymentId = idOf(body.payment);
-    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId);
+    // F3-FIX6: falha na busca não derruba o aviso (cai na conexão da plataforma, como `ownerOf` abaixo).
+    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId).catch(() => null);
     const billId = idOf(body.bill);
     const transferId = idOf(body.transfer);
     const ref = billId ? `bill:${billId}` : transferId ? `transfer:${transferId}` : null;

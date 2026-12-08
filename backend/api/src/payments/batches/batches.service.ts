@@ -419,7 +419,7 @@ export class PaymentBatchesService<Tx = unknown> {
         const overdue = pending.filter((item) => item.method === 'boleto' && isBoletoOverdue(item.target, payOn));
         if (overdue.length > 0) throw fail('PAYMENT_BATCH_BOLETO_OVERDUE', { lines: overdue.map((item) => item.line) });
       }
-      const payables = await this.payables(tx, context.scope, pending.map((item) => item.installmentId));
+      const payables = await this.payables(tx, context.scope, pending.map((item) => item.installmentId), { lock: true });
       for (const item of pending) {
         const payable = payables.get(item.installmentId);
         const open = payable && payable.aggregate.document.status === 'ativo' && ['aberta', 'parcial'].includes(payable.installment.status)
@@ -458,9 +458,11 @@ export class PaymentBatchesService<Tx = unknown> {
       const description = `Lote nº ${prepared.batch.number} · ${prepared.descriptions.get(claimed.installmentId) ?? 'pagamento'}`.slice(0, 500);
       let result: PartnerPaymentResult;
       try {
+        // F3-FIX6: primeira tentativa (vinda da trava) dispensa a busca no parceiro; repetição procura antes de criar.
+        const attempt = { firstAttempt: claimed.firstAttempt, createdOn: businessToday(new Date(claimed.createdAt)) };
         result = claimed.method === 'boleto'
-          ? await partner.provider.payBoleto({ paymentId: claimed.id, linhaDigitavel: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description })
-          : await partner.provider.payPix({ paymentId: claimed.id, pixKey: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description });
+          ? await partner.provider.payBoleto({ paymentId: claimed.id, linhaDigitavel: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt })
+          : await partner.provider.payPix({ paymentId: claimed.id, pixKey: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt });
       } catch (error) {
         const outcome = classify(error);
         if (outcome.kind === 'rejected') {
@@ -691,7 +693,7 @@ export class PaymentBatchesService<Tx = unknown> {
   private async prepareItems(tx: Tx, context: BatchesContext, items: ItemInput[], scheduledFor: string, batchId?: string) {
     const ids = items.map((item) => lower(item.installmentId));
     if (new Set(ids).size !== ids.length) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'A mesma parcela aparece duas vezes no lote.');
-    const payables = await this.payables(tx, context.scope, ids);
+    const payables = await this.payables(tx, context.scope, ids, { lock: true });
     const { centers } = scopesOf(context.access);
     for (const id of ids) {
       const payable = payables.get(id);
@@ -720,10 +722,16 @@ export class PaymentBatchesService<Tx = unknown> {
     return prepared as Array<{ installmentId: string; amountCents: number; method: BatchPaymentMethod; target: string }>;
   }
 
-  private async payables(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<Map<string, Payable>> {
+  /**
+   * Parcelas e títulos dos itens. `lock` só na escrita (montar, editar, enviar); a leitura (ver, listar, conferir
+   * escopo) usa SELECT sem trava, para não segurar a parcela de quem está baixando (F3-FIX6).
+   */
+  private async payables(tx: Tx, scope: FinanceScope, ids: readonly string[], options: { lock: boolean }): Promise<Map<string, Payable>> {
     const result = new Map<string, Payable>();
     if (ids.length === 0) return result;
-    const installments = await this.backend.ledger.lockInstallments(tx, scope, [...ids]);
+    const installments = options.lock
+      ? await this.backend.ledger.lockInstallments(tx, scope, [...ids])
+      : await this.backend.ledger.readInstallments(tx, scope, [...ids]);
     const documents = new Map<string, DocumentAggregate | null>();
     for (const installment of installments) {
       if (!documents.has(installment.documentId)) documents.set(installment.documentId, await this.backend.ledger.findDocument(tx, scope, installment.documentId));
@@ -755,7 +763,7 @@ export class PaymentBatchesService<Tx = unknown> {
     if (centers === 'all') return true;
     const items = await this.repo.listItems(tx, context.scope, batch.id);
     const documents = new Set<string>();
-    for (const installment of await this.backend.ledger.lockInstallments(tx, context.scope, items.map((item) => item.installmentId))) documents.add(installment.documentId);
+    for (const installment of await this.backend.ledger.readInstallments(tx, context.scope, items.map((item) => item.installmentId))) documents.add(installment.documentId);
     for (const documentId of documents) {
       const aggregate = await this.backend.ledger.findDocument(tx, context.scope, documentId);
       if (!aggregate || !aggregate.allocations.every((allocation) => allows(centers, allocation.costCenterId))) return false;
@@ -842,7 +850,7 @@ export class PaymentBatchesService<Tx = unknown> {
 
   private async detail(tx: Tx, scope: FinanceScope, batch: BatchRow): Promise<BatchDetail> {
     const items = await this.repo.listItems(tx, scope, batch.id);
-    const payables = await this.payables(tx, scope, items.map((item) => item.installmentId));
+    const payables = await this.payables(tx, scope, items.map((item) => item.installmentId), { lock: false });
     const approvals = await this.repo.listApprovals(tx, scope, batch.id);
     const current = approvals.filter((row) => row.revision === batch.revision);
     return {
@@ -873,7 +881,20 @@ function defaultPolicies(): ApprovalPolicy[] {
 
 function auditItem(item: { line?: number; installmentId: string; amountCents: number; method: string; target: string }) {
   return { line: item.line ?? null, installmentId: item.installmentId, amountCents: item.amountCents, method: item.method,
-    target: item.method === 'boleto' ? `${item.target.slice(0, 5)}…${item.target.slice(-6)}` : item.target };
+    target: item.method === 'boleto' ? `${item.target.slice(0, 5)}…${item.target.slice(-6)}` : maskPixKey(item.target) };
+}
+
+/**
+ * F3-FIX6: chave Pix na trilha só mascarada (é dado pessoal do favorecido: e-mail, CPF, telefone). E-mail: 2
+ * primeiras letras + domínio; chave aleatória: 4 primeiros e 4 últimos; CPF/CNPJ/telefone: só os 4 últimos dígitos.
+ */
+export function maskPixKey(key: string): string {
+  const value = String(key ?? '').trim();
+  const at = value.lastIndexOf('@');
+  if (at > 0) return `${value.slice(0, Math.min(2, at))}…${value.slice(at)}`;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value)) return `${value.slice(0, 4)}…${value.slice(-4)}`;
+  const digits = value.replace(/\D/gu, '');
+  return digits.length >= 4 ? `…${digits.slice(-4)}` : '…';
 }
 
 function requireText(value: unknown, label: string, max: number): string {
