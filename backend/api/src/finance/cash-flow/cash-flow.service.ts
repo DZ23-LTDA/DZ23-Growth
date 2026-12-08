@@ -93,9 +93,19 @@ export class CashFlowService<Tx = unknown> {
     const accountIds = accounts.map((account) => account.id);
     const repository = this.deps.repository;
 
-    // Saldo de abertura: saldo inicial das contas + caixa visível antes do início.
-    const before = await repository.cashByAccount(tx, scope, view.visibility, { accountIds, until: shiftDays(range.from, -1) });
-    const openingCents = sumCents([...accounts.map((account) => account.openingBalanceCents), ...before.map((row) => row.cents)]);
+    // Saldo de abertura: saldo inicial das contas JÁ ABERTAS antes do início + caixa visível antes do início.
+    // F3-FIX5 (o mesmo da FIX3 em `balances`): antes da data de abertura a conta não existia; o saldo inicial de
+    // conta aberta DENTRO do período entra na abertura do período (dia/mês) da data de abertura; depois do fim, não entra.
+    const dayBefore = shiftDays(range.from, -1);
+    const before = await repository.cashByAccount(tx, scope, view.visibility, { accountIds, until: dayBefore });
+    const openingCents = sumCents([...accounts.filter((account) => dayBefore >= account.openingDate).map((account) => account.openingBalanceCents),
+      ...before.map((row) => row.cents)]);
+    const openedIn = new Map<string, number>();
+    for (const account of accounts) {
+      if (account.openingDate <= dayBefore || account.openingDate > range.to) continue;
+      const period = periods.find((item) => account.openingDate >= item.start && account.openingDate <= item.end);
+      if (period) openedIn.set(period.label, sumCents([openedIn.get(period.label) ?? 0, account.openingBalanceCents]));
+    }
 
     const realized = new Map((await repository.realizedByPeriod(tx, scope, view.visibility, { accountIds, from: range.from, to: range.to, granularity: input.granularity }))
       .map((row) => [row.period, row]));
@@ -137,6 +147,7 @@ export class CashFlowService<Tx = unknown> {
     let opening = openingCents;
     let projectedDelta = sumCents([plannedBefore.inCents, -plannedBefore.outCents]);
     for (const period of periods) {
+      opening = sumCents([opening, openedIn.get(period.label) ?? 0]);
       const done = realized.get(period.label) ?? { inCents: 0, outCents: 0 };
       const next = planned.get(period.label) ?? ZERO;
       const closingRealizedCents = sumCents([opening, done.inCents, -done.outCents]);

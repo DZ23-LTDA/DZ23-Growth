@@ -119,6 +119,8 @@ export function defaultDunningRuntime(ctx: FinanceJobContext): DunningRuntime {
     publicBaseUrl: config.get('APP_PUBLIC_URL'),
     systemAudit: (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx as DatabaseTransaction),
     now: () => ctx.now,
+    // F3-FIX5: falha inesperada de um grupo vira aviso com código (sem dado pessoal).
+    logger: ctx.logger,
   });
   return { service };
 }

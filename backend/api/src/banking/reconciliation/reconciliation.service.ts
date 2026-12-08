@@ -482,7 +482,10 @@ export class ReconciliationService<Tx = unknown> {
         items: [{ line: 1, settlementId: settled.settlement.id, transferId: null, documentId: document.document.id }], status: 'conciliada',
         after: async () => {
           if (effectiveRule) await this.deps.store.incrementRuleHits(inner, scope, effectiveRule, actor.actorId);
-          if (matchText) await this.learn(inner, actor, scope, { reconciliationId: id, matchText, direction, categoryId, partyId: partyId ?? null, costCenterId: costCenterId ?? null });
+          if (matchText) {
+            await this.learn(inner, actor, scope, { reconciliationId: id, matchText, direction, categoryId, partyId: partyId ?? null, costCenterId: costCenterId ?? null,
+              bankAccountId: line.bankAccountId });
+          }
         },
       };
     }, actor, scope, key);
@@ -532,20 +535,25 @@ export class ReconciliationService<Tx = unknown> {
 
   private async learn(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, input: {
     reconciliationId: string; matchText: string; direction: FinanceDirection; categoryId: string; partyId: string | null; costCenterId: string | null;
+    bankAccountId: string;
   }): Promise<void> {
-    const existing = await this.deps.store.findActiveRule(tx, scope, { bankAccountId: null, direction: input.direction, matchText: input.matchText });
+    // F3-FIX5: regra global (sem conta) age em todas as contas; quem não vê todas aprende a regra PRESA à conta
+    // da linha (a mesma regra da API de regras: global só com o escopo `all` de contas).
+    const bankAccountId = actorAccounts(actor) === 'all' ? null : lower(input.bankAccountId);
+    const existing = await this.deps.store.findActiveRule(tx, scope, { bankAccountId, direction: input.direction, matchText: input.matchText });
     if (existing) {
       await this.deps.store.incrementRuleHits(tx, scope, existing.id, actor.actorId);
       return;
     }
     const ruleId = deterministicUuid(ID_INFO.rule, [scope.tenantId, scope.companyId, input.reconciliationId]);
-    await this.deps.store.insertRule(tx, scope, { id: ruleId, bankAccountId: null, matchText: input.matchText, direction: input.direction, amountMinCents: null,
+    await this.deps.store.insertRule(tx, scope, { id: ruleId, bankAccountId, matchText: input.matchText, direction: input.direction, amountMinCents: null,
       amountMaxCents: null, partyId: input.partyId, categoryId: input.categoryId, costCenterId: input.costCenterId, action: 'sugerir', active: true,
       createdFromReconciliationId: input.reconciliationId, createdBy: actor.actorId });
     // A conciliação que ensinou a regra conta como o primeiro uso.
     await this.deps.store.incrementRuleHits(tx, scope, ruleId, actor.actorId);
     await this.audit(tx, actor, scope, { action: 'reconciliation.rule_learned', resource: 'fin_reconciliation_rules', recordId: ruleId,
-      summary: `Regra de conciliação aprendida: "${input.matchText}"`, after: { matchText: input.matchText, direction: input.direction, categoryId: input.categoryId, action: 'sugerir' } });
+      summary: `Regra de conciliação aprendida: "${input.matchText}"`,
+      after: { matchText: input.matchText, direction: input.direction, categoryId: input.categoryId, action: 'sugerir', bankAccountId } });
   }
 
   /** Cancela o título criado pela conciliação se nenhuma baixa dele continua de pé. */

@@ -108,10 +108,14 @@ export type ReconciliationHandlerDeps = {
   now?: () => Date;
 };
 
-type ApiErrorCode = 'FINANCE_BANK_ACCOUNT_NOT_FOUND' | 'FINANCE_SCOPE_DENIED';
+type ApiErrorCode = 'FINANCE_BANK_ACCOUNT_NOT_FOUND' | 'FINANCE_SCOPE_DENIED' | 'RECONCILIATION_GLOBAL_RULE_DENIED';
 const API_ERRORS: Record<ApiErrorCode, { status: number; message: string }> = {
   FINANCE_BANK_ACCOUNT_NOT_FOUND: { status: 404, message: 'Conta bancária não encontrada nesta empresa (ou fora das contas do seu perfil).' },
   FINANCE_SCOPE_DENIED: { status: 403, message: 'O centro de custo está fora do escopo do seu perfil.' },
+  RECONCILIATION_GLOBAL_RULE_DENIED: {
+    status: 403,
+    message: 'Regra sem conta vale para todas as contas da empresa: só quem vê todas as contas cria, altera ou desativa. Escolha uma das suas contas para a regra.',
+  },
 };
 
 export class ReconciliationApiError extends Error {
@@ -156,7 +160,31 @@ function costCenterVisible(access: EffectiveAccess, costCenterId: string): boole
   return Array.isArray(ids) && ids.some((id) => typeof id === 'string' && lower(id) === lower(costCenterId));
 }
 
+/**
+ * Ler: regra sem conta (global) aparece a todos, porque vale também para as contas de cada um (a sugestão e a
+ * conciliação automática da conta dele usam essa regra). MUDAR é outra coisa — ver `assertRuleWritable`.
+ */
 const ruleVisible = (access: EffectiveAccess, rule: ReconciliationRule) => rule.bankAccountId === null || accountVisible(access, rule.bankAccountId);
+
+/**
+ * F3-FIX5: regra GLOBAL (sem conta) age em TODAS as contas, inclusive as que o perfil não vê (a conciliação
+ * automática da D4 a aplica em qualquer conta). Criar, alterar, desativar ou tornar global exige o escopo
+ * `all` de contas; senão 403 (a regra existe e ele a vê, então não é 404).
+ */
+function assertGlobalRuleAllowed(access: EffectiveAccess): void {
+  if (visibleBankAccounts(access) !== 'all') throw new ReconciliationApiError('RECONCILIATION_GLOBAL_RULE_DENIED');
+}
+
+/** O corpo da criação, já normalizado, bate com a regra gravada por aquela chave? */
+function sameRuleBody(rule: ReconciliationRule, body: {
+  matchText: string; direction: FinanceDirection; bankAccountId: string | null; amountMinCents: number | null; amountMaxCents: number | null;
+  partyId: string | null; categoryId: string; costCenterId: string | null; action: ReconciliationRule['action'];
+}): boolean {
+  const id = (value: string | null) => (value === null ? null : lower(value));
+  return rule.matchText === body.matchText && rule.direction === body.direction && id(rule.bankAccountId) === id(body.bankAccountId)
+    && rule.amountMinCents === body.amountMinCents && rule.amountMaxCents === body.amountMaxCents && id(rule.partyId) === id(body.partyId)
+    && id(rule.categoryId) === id(body.categoryId) && id(rule.costCenterId) === id(body.costCenterId) && rule.action === body.action;
+}
 
 function lineView(line: ReconciliationLine) {
   return {
@@ -375,11 +403,20 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
       const matchText = cleanMatchText(body.matchText);
       assertRange(body.amountMinCents ?? null, body.amountMaxCents ?? null);
       const id = deterministicUuid(RULE_ID_INFO, [context.scope.tenantId, context.scope.companyId, body.idempotencyKey]);
+      // F3-FIX5: regra sem conta só com o escopo de todas as contas (antes de qualquer leitura).
+      if (body.bankAccountId === undefined) assertGlobalRuleAllowed(context.access);
+      const wanted = {
+        matchText, direction: body.direction, bankAccountId: body.bankAccountId ?? null, amountMinCents: body.amountMinCents ?? null,
+        amountMaxCents: body.amountMaxCents ?? null, partyId: body.partyId ?? null, categoryId: body.categoryId, costCenterId: body.costCenterId ?? null,
+        action: body.action ?? 'sugerir',
+      } as const;
       const result = await titles.transaction(context.scope, (tx) => guard(async () => {
-        // Idempotente pela chave (sem comparar o corpo, como os cadastros da B4).
+        // Idempotente pela chave; F3-FIX5: a mesma chave com OUTRO corpo → 422 IDEMPOTENCY_KEY_REUSED (o contrato).
+        // Compara com a regra como está agora: se ela foi editada depois, repetir a criação antiga também recusa.
         const replay = async () => {
           const existing = await backend.store.findRule(tx, context.scope, id);
           if (existing && !ruleVisible(context.access, existing)) throw new ReconciliationError('RECONCILIATION_RULE_NOT_FOUND');
+          if (existing && !sameRuleBody(existing, wanted)) throw new ReconciliationError('IDEMPOTENCY_KEY_REUSED');
           return existing;
         };
         const existing = await replay();
@@ -420,6 +457,8 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
         if (body.bankAccountId !== undefined) {
           patch.bankAccountId = body.bankAccountId === null ? null : lower((await requireVisibleAccount(tx, context, body.bankAccountId)).id);
         }
+        // F3-FIX5: mexer em regra global, ou tornar uma regra global, só com o escopo de todas as contas.
+        if (before.bankAccountId === null || patch.bankAccountId === null) assertGlobalRuleAllowed(context.access);
         if (body.amountMinCents !== undefined) patch.amountMinCents = body.amountMinCents;
         if (body.amountMaxCents !== undefined) patch.amountMaxCents = body.amountMaxCents;
         if (body.partyId !== undefined) patch.partyId = body.partyId === null ? null : lower(body.partyId);
@@ -443,6 +482,7 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
       emptyBody.parse(request.body ?? {});
       const rule = await titles.transaction(context.scope, (tx) => guard(async () => {
         const before = await requireVisibleRule(tx, context, id);
+        if (before.bankAccountId === null) assertGlobalRuleAllowed(context.access);
         if (!before.active) return before;
         const after = await backend.store.updateRule(tx, context.scope, before.id, { active: false, updatedBy: context.actorId });
         if (!after) throw new ReconciliationError('RECONCILIATION_RULE_NOT_FOUND');

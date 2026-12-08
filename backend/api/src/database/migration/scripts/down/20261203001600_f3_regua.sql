@@ -5,8 +5,14 @@
 -- (backend/api/src/dunning, plugins/dunning.ts, route-inventory/f3-regua.ts e as ligações no app.ts, em
 -- finance-jobs.ts e na saúde das integrações).
 --
--- ATENÇÃO: apaga a régua, os passos, as mensagens, os despachos e as preferências de TODAS as empresas
--- (inclusive quem pediu para não receber: anote antes, se for voltar). Volta a função de padrões da 000700.
+-- ATENÇÃO: apaga a régua, os passos, as mensagens e os despachos de TODAS as empresas. Volta a função de
+-- padrões da 000700.
+-- F3-FIX5: se houver PREFERÊNCIA DE NÃO CONTATO gravada (cliente que pediu para não receber, ou que limitou os
+-- canais), o down RECUSA e não apaga nada (DZ23_F3_REGUA_DOWN_HAS_PREFS): exporte antes, por exemplo
+--   \copy (SELECT tenant_id, company_id, party_id, opted_out, channels, reason, opted_out_at, opted_out_via
+--          FROM public.fin_party_dunning_prefs WHERE opted_out OR channels IS NOT NULL) TO 'preferencias-regua.csv' CSV HEADER
+-- e, com o arquivo guardado, apague essas linhas à mão (como dz23_migrator) antes de rodar o down de novo. Voltar o
+-- código da régua sem essas preferências faria mandar cobrança a quem pediu para não receber (LGPD/CDC).
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
@@ -21,6 +27,22 @@ BEGIN
   END IF;
 END
 $f3e7_down_role$;
+
+-- F3-FIX5: recusa com preferência de não contato gravada (antes de qualquer DROP).
+DO $f3e7_down_prefs$
+DECLARE
+  v_count bigint;
+BEGIN
+  PERFORM 1 FROM public.fin_party_dunning_prefs AS pr
+   WHERE pr.opted_out OR pr.channels IS NOT NULL
+   LIMIT 1;
+  IF FOUND THEN
+    SELECT pg_catalog.count(*) INTO v_count FROM public.fin_party_dunning_prefs AS pr WHERE pr.opted_out OR pr.channels IS NOT NULL;
+    RAISE EXCEPTION 'DZ23_F3_REGUA_DOWN_HAS_PREFS:% preferência(s) de não contato', v_count
+      USING HINT = 'Há clientes que pediram para não receber (ou limitaram os canais) da régua; exporte fin_party_dunning_prefs antes de desfazer (veja o cabeçalho deste arquivo).';
+  END IF;
+END
+$f3e7_down_prefs$;
 
 DROP TABLE public.fin_dunning_messages;
 DROP TABLE public.fin_dunning_dispatches;

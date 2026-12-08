@@ -6,6 +6,7 @@ import { InMemoryReconciliationRepository, ReconciliationService, inMemoryReconc
 import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
 import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
+import { restrictedAccess } from './helpers/finance-ledger-service-contract.js';
 import { reconActor, reconciliationServiceContract } from './helpers/reconciliation-service-contract.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -71,6 +72,24 @@ describe('F3-D4: serviço de conciliação em memória', () => {
     await hooks.onNewTransactions!('tx', scope, [next]);
     expect(await harness.transactionStatus(scope, next)).toBe('conciliada');
     expect(events.at(-1)).toMatchObject({ action: 'reconciliation.auto', actorId: 'sistema:conciliacao' });
+  });
+
+  it('F3-FIX5: perfil que vê só algumas contas aprende a regra PRESA à conta da linha (não global); quem vê todas aprende regra global', async () => {
+    const scope = await harness.freshScope();
+    const account = await setup.saveBankAccount(null, scope, { name: 'Banco restrito', kind: 'corrente', openingDate: '2027-01-01' }, 'u');
+    const tarifas = (await setup.listCategories(null, scope, { kind: 'despesa' })).find((category) => category.name === 'Tarifas bancárias')!;
+    const restricted = { actorId: 'usuario-restrito', access: restrictedAccess([], [account.id]) };
+    // Sem centro no escopo, o título vai sem centro: o perfil precisa do escopo de centro "todos".
+    restricted.access.scopes = { costCenterIds: 'all', bankAccountIds: [account.id] };
+    const first = await harness.addTransaction(scope, { bankAccountId: account.id, postedOn: '2027-03-05', amountCents: -990, description: 'TARIFA MANUTENCAO' });
+    await service.createTitleAndReconcile('tx', restricted, scope, { transactionId: first, categoryId: tarifas.id, description: 'Tarifa', learnRule: true, idempotencyKey: `k-${randomUUID()}` });
+    const [learned] = await store.listRules('tx', scope);
+    expect(learned).toMatchObject({ matchText: 'tarifa manutencao', bankAccountId: account.id.toLowerCase(), action: 'sugerir' });
+
+    const second = await harness.addTransaction(scope, { bankAccountId: account.id, postedOn: '2027-03-06', amountCents: -500, description: 'TARIFA EXTRATO' });
+    await service.createTitleAndReconcile('tx', reconActor, scope, { transactionId: second, categoryId: tarifas.id, description: 'Tarifa', learnRule: true, idempotencyKey: `k-${randomUUID()}` });
+    const global = (await store.listRules('tx', scope)).find((rule) => rule.matchText === 'tarifa extrato');
+    expect(global).toMatchObject({ bankAccountId: null });
   });
 
   it('automático: com baixa já existente para o dinheiro, não cria título pela regra (fica para a pessoa)', async () => {

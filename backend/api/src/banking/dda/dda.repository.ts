@@ -378,6 +378,8 @@ export class PostgresDdaSupplierDirectory implements DdaSupplierDirectory<Databa
       SELECT party.id::text AS id, party.name, party.document_value
         FROM public.parties AS party
        WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.id = ${id}::uuid AND party.deleted_at IS NULL
+         -- F3-FIX5: titular anonimizado (LGPD) não vira fornecedor de título novo.
+         AND party.anonymized_at IS NULL
        LIMIT 1
     `)).rows as Array<{ id: string; name: string; document_value: string | null }>;
     return rows[0] ? { id: rows[0].id, name: rows[0].name, document: rows[0].document_value } : null;

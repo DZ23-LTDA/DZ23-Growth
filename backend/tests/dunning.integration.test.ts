@@ -1,4 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
@@ -317,6 +319,46 @@ describeWithDatabase('F3-E7: régua de cobrança no PostgreSQL', () => {
     const notSent = await pgFailure(asApp(scope, async (tx) => tx.execute(
       sql`UPDATE public.fin_dunning_messages SET delivery_status = 'entregue' WHERE company_id = ${scope.companyId} AND status <> 'enviada'`)));
     expect(['23514', 'NO_ERROR']).toContain(notSent.code ?? 'NO_ERROR');
+  });
+
+  it('F3-FIX5: o SMS leva "Sair: <link>"; a resposta SAIR à mensagem do WhatsApp descadastra o cliente pela função (Postgres), repetir não muda nada', async () => {
+    const { scope, fx } = await freshCompany();
+    const client = await party(scope);
+    await title(scope, fx, client, ['2026-11-27']);
+    await asApp(scope, async (tx) => {
+      const policy = await repository.defaultPolicy(tx, scope);
+      await repository.updatePolicy(tx, scope, policy!.id, { whatsappTemplateName: 'cobranca_atraso' }, 'user-dono');
+    });
+    const service = serviceFor();
+    expect(await cycle(service, scope)).toMatchObject({ planned: 3, sent: 3 });
+    expect(simulator.sent.sms.at(-1)!.text).toContain(`Sair: https://app.dz23.test/cobranca/sair/${dunningOptOutToken(SECRET, client)}`);
+    const wamid = (await rows(scope)).find((row) => row.channel === 'whatsapp')!.provider_message_id as string;
+    expect(await service.optOutByReply('whatsapp', 'wamid.nao-existe')).toBe(0);
+    expect(await service.optOutByReply('whatsapp', wamid)).toBe(1);
+    expect(await service.optOutByReply('whatsapp', wamid)).toBe(0);
+    const prefs = (await admin.query('SELECT opted_out, opted_out_via, reason, updated_by FROM fin_party_dunning_prefs WHERE party_id = $1', [client])).rows[0];
+    expect(prefs).toMatchObject({ opted_out: true, opted_out_via: 'link', reason: 'Pediu para sair respondendo SAIR no WhatsApp', updated_by: 'cliente:resposta' });
+    const audits = (await admin.query("SELECT action, actor_id FROM audit_trail WHERE company_id = $1 AND action = 'dunning.opt_out'", [scope.companyId])).rows;
+    expect(audits).toEqual([{ action: 'dunning.opt_out', actor_id: 'cliente:resposta' }]);
+  });
+
+  it('F3-FIX5: o down da 001600 recusa (e não apaga nada) se houver preferência de não contato gravada', async () => {
+    const { scope } = await freshCompany();
+    const client = await party(scope);
+    await asApp(scope, (tx) => repository.upsertPrefs(tx, scope, client, { optedOut: true, channels: null, reason: 'Pediu por telefone', via: 'usuario' }, 'user-dono'));
+    const script = readFileSync(fileURLToPath(new URL('../api/src/database/migration/scripts/down/20261203001600_f3_regua.sql', import.meta.url)), 'utf8');
+    await admin.query('BEGIN');
+    let failure: { message?: string; hint?: string } | null = null;
+    try {
+      await admin.query(script);
+    } catch (error) {
+      failure = error as { message?: string; hint?: string };
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(failure?.message).toMatch(/DZ23_F3_REGUA_DOWN_HAS_PREFS/u);
+    expect(failure?.hint).toMatch(/exporte/u);
+    expect((await admin.query('SELECT count(*)::int AS total FROM fin_party_dunning_prefs WHERE party_id = $1', [client])).rows[0].total).toBe(1);
   });
 
   it('RLS: a empresa B não lê as mensagens da A nem grava preferência apontando para a A', async () => {

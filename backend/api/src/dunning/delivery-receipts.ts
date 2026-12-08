@@ -12,6 +12,12 @@
  * `nao_entregue`) e `delivered_at`, só para a frente (não entregue depois de entregue não volta atrás). Mensagem
  * desconhecida → nada muda (200, o provedor não repete à toa). Nenhum dado pessoal (telefone, e-mail, corpo) vai
  * para log, erro ou banco: só contagens.
+ *
+ * F3-FIX5 (E7): no mesmo aviso ASSINADO da Meta chegam as respostas do cliente. Resposta "SAIR" (texto, botão ou
+ * resposta rápida; também PARAR/PARE/STOP/DESCADASTRAR/CANCELAR, a mensagem inteira) que RESPONDE à nossa mensagem
+ * (`context.id` = id do provedor da mensagem da régua) descadastra o cliente dela (`replies.optOutByReply`). Sem
+ * contexto não dá para saber de qual empresa/cliente é: ignorada (limitação registrada). O texto e o telefone não
+ * são gravados nem logados.
  */
 import { createHmac } from 'node:crypto';
 
@@ -99,6 +105,52 @@ export function verifyResendStatusCallback(rawBody: string | Buffer, headers: Re
   if (!status) return [];
   const at = typeof event.created_at === 'string' && !Number.isNaN(Date.parse(event.created_at)) ? new Date(event.created_at).toISOString() : now.toISOString();
   return [{ providerMessageId: emailId, status, at }];
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Resposta "SAIR" (Meta)
+ * ---------------------------------------------------------------------------------------------- */
+
+const OPT_OUT_WORDS: ReadonlySet<string> = new Set(['SAIR', 'PARAR', 'PARE', 'STOP', 'DESCADASTRAR', 'CANCELAR']);
+
+/** A mensagem inteira é um pedido de saída? (sem acento, maiúsculas, sem pontuação nem espaços nas pontas) */
+export function isOptOutReply(text: unknown): boolean {
+  if (typeof text !== 'string' || text.length > 100) return false;
+  const word = text.normalize('NFD').replace(/\p{Mn}/gu, '').toUpperCase().replace(/[^A-Z]+/gu, ' ').trim();
+  return OPT_OUT_WORDS.has(word);
+}
+
+/**
+ * Ids (do provedor) das NOSSAS mensagens que o cliente respondeu com "SAIR". Só chamar DEPOIS de conferir a
+ * assinatura (`verifyMetaStatusCallback`). Corpo inválido → lista vazia.
+ */
+export function metaOptOutReplyIds(rawBody: string | Buffer): string[] {
+  let payload: { entry?: Array<{ changes?: Array<{ value?: { messages?: Array<Record<string, unknown>> } }> }> };
+  try {
+    payload = JSON.parse(typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8')) as typeof payload;
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const item of Array.isArray(payload?.entry) ? payload.entry : []) {
+    for (const change of Array.isArray(item?.changes) ? item.changes : []) {
+      const messages = change?.value?.messages;
+      for (const message of Array.isArray(messages) ? messages : []) {
+        const context = message?.context as { id?: unknown } | undefined;
+        if (typeof context?.id !== 'string' || context.id === '' || context.id.length > 200) continue;
+        const button = message.button as { text?: unknown; payload?: unknown } | undefined;
+        const reply = (message.interactive as { button_reply?: { title?: unknown; id?: unknown } } | undefined)?.button_reply;
+        const candidates = [(message.text as { body?: unknown } | undefined)?.body, button?.text, button?.payload, reply?.title, reply?.id];
+        if (candidates.some(isOptOutReply) && !ids.includes(context.id)) ids.push(context.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/** Quem descadastra pela resposta (o serviço da régua). */
+export interface DunningReplyHandler {
+  optOutByReply(channel: DunningChannel, providerMessageId: string): Promise<number>;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -226,10 +278,11 @@ export class InMemoryDunningDeliveryStore implements DunningDeliveryStore {
  * ---------------------------------------------------------------------------------------------- */
 
 export class DunningDeliveryService {
-  constructor(private readonly deps: { store: DunningDeliveryStore; secrets: DunningReceiptSecrets; now?: () => Date }) {}
+  constructor(private readonly deps: { store: DunningDeliveryStore; secrets: DunningReceiptSecrets; now?: () => Date; replies?: DunningReplyHandler }) {}
 
   /** Confere a origem, acha a empresa pelo id do provedor e grava a entrega. Devolve só contagens. */
-  async handle(provider: string, rawBody: Buffer, headers: Readonly<Record<string, string | string[] | undefined>>): Promise<{ received: number; updated: number }> {
+  async handle(provider: string, rawBody: Buffer, headers: Readonly<Record<string, string | string[] | undefined>>)
+    : Promise<{ received: number; updated: number; optedOut?: number }> {
     if (!(DUNNING_RECEIPT_PROVIDERS as readonly string[]).includes(provider)) throw new DunningReceiptError('DUNNING_RECEIPT_NOT_FOUND');
     const key = provider as DunningReceiptProvider;
     const secret = key === 'zenvia' ? this.deps.secrets.zenviaToken : key === 'meta' ? this.deps.secrets.metaAppSecret : this.deps.secrets.resendWebhookSecret;
@@ -251,6 +304,12 @@ export class DunningDeliveryService {
       for (const scope of await this.deps.store.messageScopes(channel, receipt.providerMessageId)) {
         updated += await this.deps.store.recordDelivery(scope, { channel, providerMessageId: receipt.providerMessageId, status, at: receipt.at });
       }
+    }
+    // F3-FIX5: respostas "SAIR" do WhatsApp (o aviso já teve a assinatura conferida acima).
+    if (key === 'meta' && this.deps.replies) {
+      let optedOut = 0;
+      for (const id of metaOptOutReplyIds(rawBody)) optedOut += await this.deps.replies.optOutByReply('whatsapp', id);
+      return { received: receipts.length, updated, optedOut };
     }
     return { received: receipts.length, updated };
   }

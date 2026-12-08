@@ -157,15 +157,16 @@ export function createBuiltinAgentToolRegistry(
     requiredPermission: 'workspace:data:write',
     accessTarget: { resource: 'finance_receivables', action: 'create' },
     inputSchema: z.object({ customerId: z.string().trim().min(1).max(160), customerName: z.string().trim().min(1).max(160), amount: z.number().positive().max(10_000_000), dueDate: z.string().date(), description: z.string().trim().min(1).max(500) }).strict(),
-    outputSchema: z.object({ id: z.string().uuid(), status: z.literal('pending'), created: z.literal(true) }).strict(),
+    // F3-FIX5: retomar a mesma execução devolve o título que já existia — `created: false, replayed: true`.
+    outputSchema: z.object({ id: z.string().uuid(), status: z.literal('pending'), created: z.boolean(), replayed: z.boolean() }).strict(),
     explain: (input) => 'Criar cobrança interna de R$ ' + input.amount.toFixed(2) + ' com vencimento em ' + input.dueDate + '; exige aprovação humana.',
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'finance');
       // F3-C4: título no razão (origem `agente`, trilha `finance.*` como agente na mesma transação);
       // `pending` = parcela em aberto. O id devolvido é o do título (documento).
-      const created = await finance.create(context, input);
-      return { id: created.documentId, status: 'pending' as const, created: true as const };
+      const result = await finance.create(context, input);
+      return { id: result.documentId, status: 'pending' as const, created: !result.replayed, replayed: result.replayed };
     },
   });
 

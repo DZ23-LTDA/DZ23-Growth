@@ -194,6 +194,11 @@ export interface DunningRepository<Tx = unknown> {
   /** Fora da transação: a página pública não tem sessão (função SECURITY DEFINER). */
   optOutScope(tokenHash: string): Promise<FinanceScope | null>;
   optOutByToken(tx: Tx, scope: FinanceScope, tokenHash: string, actorId: string): Promise<{ partyId: string; alreadyOptedOut: boolean } | null>;
+  /** F3-FIX5: fora da transação (aviso do provedor, sem sessão): empresas da mensagem ENVIADA com este id. */
+  replyScopes(channel: DunningChannel, providerMessageId: string): Promise<FinanceScope[]>;
+  /** F3-FIX5: o cliente da mensagem enviada com este id passa a não receber (via 'link': veio pela própria mensagem). */
+  optOutByProviderMessage(tx: Tx, scope: FinanceScope, channel: DunningChannel, providerMessageId: string, actorId: string, reason: string)
+    : Promise<{ partyId: string; alreadyOptedOut: boolean } | null>;
 }
 
 export const DUNNING_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -591,6 +596,39 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     }
     return { partyId: row.party_id, alreadyOptedOut: row.opted_out };
   }
+
+  async replyScopes(channel: DunningChannel, providerMessageId: string): Promise<FinanceScope[]> {
+    if (!DUNNING_CHANNELS.includes(channel) || !providerMessageId || providerMessageId.length > 200 || !this.database) return [];
+    // A mesma função SECURITY DEFINER do aviso de entrega (FIX4): só tenant/company das mensagens ENVIADAS.
+    const result = await this.database.withRlsContext({}, (tx) => tx.execute(sql`
+      SELECT tenant_id, company_id FROM dz23_private.fin_dunning_message_scope(${channel}, ${providerMessageId})
+    `));
+    return (result.rows as Array<{ tenant_id: string; company_id: string }>).map((row) => ({ tenantId: row.tenant_id, companyId: row.company_id }));
+  }
+
+  async optOutByProviderMessage(tx: DatabaseTransaction, scope: FinanceScope, channel: DunningChannel, providerMessageId: string, actorId: string, reason: string)
+    : Promise<{ partyId: string; alreadyOptedOut: boolean } | null> {
+    const found = (await tx.execute(sql`
+      SELECT m.party_id FROM public.fin_dunning_messages AS m
+       WHERE ${this.scoped('m', scope)} AND m.channel = ${channel} AND m.provider_message_id = ${providerMessageId} AND m.status = 'enviada'
+       ORDER BY m.sent_at DESC, m.id LIMIT 1
+    `)).rows as Array<{ party_id: string }>;
+    const partyId = found[0]?.party_id;
+    if (!partyId) return null;
+    const before = (await tx.execute(sql`
+      SELECT pr.opted_out FROM public.fin_party_dunning_prefs AS pr
+       WHERE ${this.scoped('pr', scope)} AND pr.party_id = ${partyId}::uuid FOR UPDATE
+    `)).rows as Array<{ opted_out: boolean }>;
+    if (before[0]?.opted_out) return { partyId, alreadyOptedOut: true };
+    await tx.execute(sql`
+      INSERT INTO public.fin_party_dunning_prefs AS pr (party_id, tenant_id, company_id, opted_out, opted_out_at, opted_out_via, reason, created_by, updated_by)
+      VALUES (${partyId}::uuid, ${scope.tenantId}, ${scope.companyId}, true, pg_catalog.now(), 'link', ${reason.slice(0, 500)}, ${actorId}, ${actorId})
+      ON CONFLICT (party_id) DO UPDATE
+         SET opted_out = true, opted_out_at = pg_catalog.now(), opted_out_via = 'link', reason = COALESCE(pr.reason, EXCLUDED.reason), updated_by = EXCLUDED.updated_by
+       WHERE NOT pr.opted_out AND pr.tenant_id = EXCLUDED.tenant_id AND pr.company_id = EXCLUDED.company_id
+    `);
+    return { partyId, alreadyOptedOut: false };
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -975,6 +1013,29 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
       return { partyId: row.partyId, alreadyOptedOut: row.optedOut };
     }
     return null;
+  }
+
+  async replyScopes(channel: DunningChannel, providerMessageId: string): Promise<FinanceScope[]> {
+    const scopes = new Map<string, FinanceScope>();
+    for (const [key, row] of this.store) {
+      if (row.channel !== channel || row.providerMessageId !== providerMessageId || row.status !== 'enviada') continue;
+      const [tenantId, companyId] = key.split('\u0000') as [string, string];
+      scopes.set(`${tenantId}|${companyId}`, { tenantId, companyId });
+    }
+    return [...scopes.values()];
+  }
+
+  async optOutByProviderMessage(_tx: unknown, scope: FinanceScope, channel: DunningChannel, providerMessageId: string, actorId: string, reason: string)
+    : Promise<{ partyId: string; alreadyOptedOut: boolean } | null> {
+    const message = this.messages(scope).find((row) => row.channel === channel && row.providerMessageId === providerMessageId && row.status === 'enviada');
+    if (!message) return null;
+    const key = keyOf(scope, message.partyId);
+    const current = this.prefs.get(key);
+    if (current?.optedOut) return { partyId: message.partyId, alreadyOptedOut: true };
+    const at = this.clock().toISOString();
+    this.prefs.set(key, { partyId: message.partyId, optedOut: true, channels: current?.channels ?? null, reason: current?.reason ?? reason, optedOutAt: at, optedOutVia: 'link',
+      updatedAt: at, updatedBy: actorId, tokenHash: current?.tokenHash ?? null });
+    return { partyId: message.partyId, alreadyOptedOut: false };
   }
 }
 

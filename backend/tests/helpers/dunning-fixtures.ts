@@ -30,7 +30,8 @@ export const COBRANCA_1 = 'cccccccc-0000-4000-8000-000000000001';
 
 export type ChannelSetup = Partial<Record<DunningChannel, InMemoryMessageChannel | DunningSkipReason>>;
 
-export function buildDunningService(options: { channels?: ChannelSetup; now?: () => Date; whatsappTemplate?: string | null } = {}) {
+export function buildDunningService(options: { channels?: ChannelSetup; now?: () => Date; whatsappTemplate?: string | null;
+  logger?: { warn(payload: Record<string, unknown>, message: string): void } } = {}) {
   const repository = new InMemoryDunningRepository({ now: options.now ?? (() => MON_08) });
   repository.seedCompany(DUNNING_SCOPE, 'Padaria Boa Massa');
   repository.seedCompany(DUNNING_OTHER_SCOPE, 'Outra Empresa');
@@ -49,6 +50,7 @@ export function buildDunningService(options: { channels?: ChannelSetup; now?: ()
     publicBaseUrl: DUNNING_PUBLIC_URL,
     systemAudit: async (scope, event) => { audits.push({ scope, event }); },
     now: options.now ?? (() => MON_08),
+    ...(options.logger ? { logger: options.logger } : {}),
   });
   if (options.whatsappTemplate !== undefined) repository.setWhatsappTemplate(DUNNING_SCOPE, options.whatsappTemplate);
   return { service, repository, channels: { email, sms, whatsapp }, resolver, audits };

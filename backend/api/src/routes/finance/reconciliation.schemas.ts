@@ -135,8 +135,8 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo fora do formato, campo desconhecido, nada para alterar)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'FINANCE_SCOPE_DENIED'],
-  'O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil');
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'FINANCE_SCOPE_DENIED', 'RECONCILIATION_GLOBAL_RULE_DENIED'],
+  'O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas');
 const E404 = errorEnvelope(404, ['FINANCE_BANK_ACCOUNT_NOT_FOUND', 'RECONCILIATION_TRANSACTION_NOT_FOUND', 'RECONCILIATION_NOT_FOUND', 'RECONCILIATION_RULE_NOT_FOUND'],
   'Não existe nesta empresa ou a conta está fora do escopo de contas do perfil (mesma resposta)');
 const E409 = errorEnvelope(409, [
@@ -157,6 +157,8 @@ const params = { type: 'object', properties: { id: { type: 'string', description
 const query = (properties: Record<string, { type: 'string'; description?: string }>) => ({ type: 'object', properties: { ...properties, companyId: { type: 'string' } } } as const);
 
 const SCOPE = 'Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente).';
+const GLOBAL_RULE = 'Regra sem conta (global) vale para TODAS as contas: criar, alterar, desativar ou tornar global exige ver todas as contas (senão 403 '
+  + 'RECONCILIATION_GLOBAL_RULE_DENIED); quem vê só algumas contas lê a regra global, mas não a muda.';
 
 export const reconciliationSchemas = {
   list: {
@@ -219,17 +221,18 @@ export const reconciliationSchemas = {
     tags, security, summary: 'Cria regra de conciliação (idempotente pela chave)',
     description: 'Corpo { idempotencyKey, matchText (normalizado: sem acento, minúsculo, palavras inteiras), direction, categoryId (receita para receber, despesa para pagar), '
       + 'bankAccountId?, amountMinCents?, amountMaxCents?, partyId?, costCenterId?, action? (sugerir|conciliar_automatico; padrão sugerir) }. Mesmo texto ativo na mesma '
-      + `conta e direção → 409. Exige conciliação: editar. ${SCOPE}`,
+      + 'conta e direção → 409. A mesma idempotencyKey com outro corpo → 422 IDEMPOTENCY_KEY_REUSED (o mesmo corpo devolve a regra, 200). '
+      + `Exige conciliação: editar. ${SCOPE} ${GLOBAL_RULE}`,
     response: write,
   },
   patchRule: {
     tags, security, params, summary: 'Altera a regra (texto, conta, faixa de valor, pessoa, categoria, centro, ação)',
-    description: `Direção não muda (crie outra regra). null limpa conta, faixa, pessoa e centro. Exige conciliação: editar. ${SCOPE}`,
+    description: `Direção não muda (crie outra regra). null limpa conta, faixa, pessoa e centro. Exige conciliação: editar. ${SCOPE} ${GLOBAL_RULE}`,
     response: write,
   },
   deactivateRule: {
     tags, security, params, summary: 'Desativa a regra (repetir não muda nada)',
-    description: `Corpo vazio. A regra deixa de sugerir e de conciliar sozinha. Exige conciliação: editar. ${SCOPE}`,
+    description: `Corpo vazio. A regra deixa de sugerir e de conciliar sozinha. Exige conciliação: editar. ${SCOPE} ${GLOBAL_RULE}`,
     response: write,
   },
 } as const;

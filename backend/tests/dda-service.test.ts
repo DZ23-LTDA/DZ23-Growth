@@ -183,6 +183,32 @@ describe('F3-D6: lançar como conta a pagar', () => {
     expect(seen.items.some((item) => item.id === first!.id)).toBe(true);
     expect(seen.partial).toBe(true);
   });
+  it('F3-FIX5: lista com escopo restrito conta e pagina DEPOIS de filtrar (total = só o visível; página cheia)', async () => {
+    const { world } = await freshWorld();
+    const created = simulator.createDdaBoletos({ cnpj: COMPANY_CNPJ, quantity: 3 });
+    await world.service.sync(world.context());
+    const all = (await world.service.list(world.context(), { page: 1, pageSize: 200 })).items;
+    const mine = created.map((item) => all.find((row) => row.providerBoletoId === item.providerBoletoId)!);
+    // Dois boletos lançados no centro B: ficam fora do escopo de quem só vê o centro A.
+    await world.service.launch(world.context(), mine[0]!.id, { categoryId: world.category, costCenterId: world.centerB });
+    await world.service.launch(world.context(), mine[1]!.id, { categoryId: world.category, costCenterId: world.centerB });
+    const ownerTotal = (await world.service.list(world.context(), { page: 1, pageSize: 1 })).total;
+    const restricted = world.context('user-restrito', scopedAccess({ bankAccountIds: 'all', costCenterIds: [world.centerA] }));
+    const first = await world.service.list(restricted, { page: 1, pageSize: 1 });
+    expect(first.total).toBe(ownerTotal - 2);
+    const seen: string[] = [];
+    for (let page = 1; page <= first.total; page += 1) {
+      const result = await world.service.list(restricted, { page, pageSize: 1 });
+      expect(result.items).toHaveLength(1);
+      expect(result.total).toBe(first.total);
+      seen.push(result.items[0]!.id);
+    }
+    expect(new Set(seen).size).toBe(first.total);
+    expect(seen).not.toContain(mine[0]!.id);
+    expect(seen).not.toContain(mine[1]!.id);
+    expect(seen).toContain(mine[2]!.id);
+    expect((await world.service.list(restricted, { page: first.total + 1, pageSize: 1 })).items).toEqual([]);
+  });
 });
 
 describe('F3-D6: vincular a título já lançado', () => {

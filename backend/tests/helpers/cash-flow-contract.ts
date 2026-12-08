@@ -109,6 +109,22 @@ export function cashFlowContract(harness: () => CashFlowHarness): void {
     expect(row(april, '2027-04-09')).toMatchObject({ openingCents: 105_827, closingProjectedCents: 105_827 });
   });
 
+  it('F3-FIX5: o saldo inicial só entra a partir da data de abertura da conta (fluxo de período anterior à abertura começa em 0)', async () => {
+    const fx = await j2Scenario(h());
+    const monthly = await flow(fx, { from: '2026-11', to: '2027-02', granularity: 'mes' }, { ...ALL, bankAccountIds: [fx.account] });
+    expect(row(monthly, '2026-11')).toMatchObject({ openingCents: 0, closingRealizedCents: 0 });
+    expect(row(monthly, '2026-12')).toMatchObject({ openingCents: 0, closingRealizedCents: 0 });
+    // Aberta em 01/01/2027: o saldo inicial aparece no mês da abertura.
+    expect(row(monthly, '2027-01')).toMatchObject({ openingCents: 100_000, closingRealizedCents: 100_000 });
+    expect(row(monthly, '2027-02')).toMatchObject({ openingCents: 100_000 });
+    expect(monthly.ledgerCheck.differenceCents).toBe(0);
+    const daily = await flow(fx, { from: '2026-12-30', to: '2027-01-02', granularity: 'dia' }, { ...ALL, bankAccountIds: [fx.account] });
+    expect(daily.rows.map((item) => [item.period, item.openingCents, item.closingRealizedCents])).toEqual([
+      ['2026-12-30', 0, 0], ['2026-12-31', 0, 0], ['2027-01-01', 100_000, 100_000], ['2027-01-02', 100_000, 100_000]]);
+    // Relatório que começa depois da abertura: igual a antes (saldo inicial no saldo de abertura).
+    expect(row(await flow(fx, { from: '2027-03', to: '2027-03', granularity: 'mes' }), '2027-03')).toMatchObject({ openingCents: 100_000 });
+  });
+
   it('vencidas antes de hoje vão para "overdue", não para o passado nem para o projetado', async () => {
     const fx = await j2Scenario(h());
     const later = h().cashFlowAt(new Date('2027-05-20T15:00:00Z'));

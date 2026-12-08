@@ -159,5 +159,9 @@ describe(`F3-E7: migração ${name}`, () => {
     const restored = block(down, 'CREATE OR REPLACE FUNCTION dz23_private.f3_provision_finance_defaults(p_tenant_id text, p_company_id text) RETURNS void', '$provision$;');
     expect(restored).toBe(block(b7, 'CREATE OR REPLACE FUNCTION dz23_private.f3_provision_finance_defaults(p_tenant_id text, p_company_id text) RETURNS void', '$provision$;'));
     expect(down).not.toMatch(/^\s*(BEGIN|COMMIT)\s*;/imu);
+    // F3-FIX5: com preferência de não contato gravada (saída ou canais), recusa ANTES de qualquer DROP e pede para exportar.
+    expect(down).toMatch(/PERFORM 1 FROM public\.fin_party_dunning_prefs AS pr\s+WHERE pr\.opted_out OR pr\.channels IS NOT NULL/u);
+    expect(down.indexOf('DZ23_F3_REGUA_DOWN_HAS_PREFS')).toBeGreaterThan(0);
+    expect(down.indexOf('DZ23_F3_REGUA_DOWN_HAS_PREFS')).toBeLessThan(down.indexOf('DROP '));
   });
 });

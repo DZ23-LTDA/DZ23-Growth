@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AccessService } from '../api/src/access-control/access.service.js';
 import {
   AUDIT_ANONYMIZED,
+  anonymizedAuditSummary,
   InMemoryAuditTrailStore,
   inMemoryAnonymizedSubjects,
   redactAnonymizedAuditEvent,
@@ -180,5 +181,12 @@ describe('F2-FIX8: leitura da trilha depois da anonimização', () => {
     expect(csv.text).not.toMatch(/Maria Titular/u);
     expect(csv.text).toContain(AUDIT_ANONYMIZED);
     expect(csv.text).toContain('Outra Pessoa Lima');
+  });
+});
+
+describe('F3-FIX5: rótulo legível dos títulos do financeiro novo na trilha do titular anonimizado', () => {
+  it('fin_documents → "título financeiro"; fin_installments → "parcela"', () => {
+    expect(anonymizedAuditSummary('fin_documents')).toBe(`Evento de título financeiro de titular anonimizado: ${AUDIT_ANONYMIZED}`);
+    expect(anonymizedAuditSummary('fin_installments')).toBe(`Evento de parcela de titular anonimizado: ${AUDIT_ANONYMIZED}`);
   });
 });

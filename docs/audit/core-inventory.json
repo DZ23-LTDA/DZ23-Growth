@@ -1,6 +1,6 @@
 {
   "repo": "dz23-ia",
-  "commit": "f2b4884aff714b73ec0a83a647596b8561a63155",
+  "commit": "89ae438c432fbb7ecdf842bfe1218b6e9b4a7cb3",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
   "file_count": 3851,
@@ -500,7 +500,7 @@
     },
     {
       "path": "backend/api/src/agent-executions/builtin-agent-tools.ts",
-      "size": 16357
+      "size": 16519
     },
     {
       "path": "backend/api/src/agent-executions/drizzle-agent-execution.repository.ts",
@@ -672,7 +672,7 @@
     },
     {
       "path": "backend/api/src/ai/sofia/enterprise/sofia-enterprise.actions.ts",
-      "size": 28848
+      "size": 29557
     },
     {
       "path": "backend/api/src/ai/sofia/enterprise/sofia-enterprise.factory.ts",
@@ -908,7 +908,7 @@
     },
     {
       "path": "backend/api/src/audit-trail/anonymized-subjects.ts",
-      "size": 11893
+      "size": 12073
     },
     {
       "path": "backend/api/src/audit-trail/audit-access.ts",
@@ -1340,11 +1340,11 @@
     },
     {
       "path": "backend/api/src/banking/dda/dda.repository.ts",
-      "size": 20987
+      "size": 21114
     },
     {
       "path": "backend/api/src/banking/dda/dda.service.ts",
-      "size": 36790
+      "size": 37976
     },
     {
       "path": "backend/api/src/banking/dda/index.ts",
@@ -1384,7 +1384,7 @@
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.service.ts",
-      "size": 47878
+      "size": 48290
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.types.ts",
@@ -2540,7 +2540,7 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001600_f3_regua.sql",
-      "size": 9913
+      "size": 11228
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001700_f3_lgpd_financeiro.sql",
@@ -2676,23 +2676,23 @@
     },
     {
       "path": "backend/api/src/dunning/delivery-receipts.ts",
-      "size": 14645
+      "size": 17973
     },
     {
       "path": "backend/api/src/dunning/dunning.job.ts",
-      "size": 9430
+      "size": 9542
     },
     {
       "path": "backend/api/src/dunning/dunning.repository.ts",
-      "size": 58845
+      "size": 63216
     },
     {
       "path": "backend/api/src/dunning/dunning.service.ts",
-      "size": 38576
+      "size": 46503
     },
     {
       "path": "backend/api/src/dunning/templates.ts",
-      "size": 7534
+      "size": 7936
     },
     {
       "path": "backend/api/src/external-identity/drizzle-external-identity.repository.ts",
@@ -2728,7 +2728,7 @@
     },
     {
       "path": "backend/api/src/finance/cash-flow/cash-flow.service.ts",
-      "size": 11700
+      "size": 12550
     },
     {
       "path": "backend/api/src/finance/cash-flow/cash-flow.types.ts",
@@ -2808,7 +2808,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.service.ts",
-      "size": 64089
+      "size": 64254
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.types.ts",
@@ -3528,7 +3528,7 @@
     },
     {
       "path": "backend/api/src/payments/batches/batches.service.ts",
-      "size": 63802
+      "size": 64649
     },
     {
       "path": "backend/api/src/payments/batches/index.ts",
@@ -3772,11 +3772,11 @@
     },
     {
       "path": "backend/api/src/plugins/dunning-delivery.ts",
-      "size": 5190
+      "size": 5834
     },
     {
       "path": "backend/api/src/plugins/dunning.ts",
-      "size": 21407
+      "size": 21585
     },
     {
       "path": "backend/api/src/plugins/error-handler.ts",
@@ -4388,11 +4388,11 @@
     },
     {
       "path": "backend/api/src/routes/finance/reconciliation.handlers.ts",
-      "size": 26598
+      "size": 29628
     },
     {
       "path": "backend/api/src/routes/finance/reconciliation.schemas.ts",
-      "size": 13652
+      "size": 14184
     },
     {
       "path": "backend/api/src/routes/finance/titles.handlers.ts",
@@ -4800,11 +4800,11 @@
     },
     {
       "path": "backend/api/src/search/search.repository.ts",
-      "size": 21077
+      "size": 21199
     },
     {
       "path": "backend/api/src/search/search.service.ts",
-      "size": 20894
+      "size": 20955
     },
     {
       "path": "backend/api/src/security/auth-context/default-auth-context.provider.ts",
@@ -5608,7 +5608,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 4034525
+      "size": 4038115
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -6132,7 +6132,7 @@
     },
     {
       "path": "backend/tests/audit-anonymized-subject-fix8.test.ts",
-      "size": 10091
+      "size": 10586
     },
     {
       "path": "backend/tests/audit-contact-phone-fix7.test.ts",
@@ -6432,7 +6432,7 @@
     },
     {
       "path": "backend/tests/builtin-agent-tools-audit.test.ts",
-      "size": 13519
+      "size": 13960
     },
     {
       "path": "backend/tests/builtin-agent-tools.test.ts",
@@ -6768,11 +6768,11 @@
     },
     {
       "path": "backend/tests/dda-service.test.ts",
-      "size": 18412
+      "size": 20214
     },
     {
       "path": "backend/tests/dda.integration.test.ts",
-      "size": 20675
+      "size": 21909
     },
     {
       "path": "backend/tests/demo-data-f2.test.ts",
@@ -6852,7 +6852,7 @@
     },
     {
       "path": "backend/tests/dunning-delivery-endpoint.test.ts",
-      "size": 11893
+      "size": 14245
     },
     {
       "path": "backend/tests/dunning-endpoint.test.ts",
@@ -6860,7 +6860,7 @@
     },
     {
       "path": "backend/tests/dunning-service.test.ts",
-      "size": 16977
+      "size": 22892
     },
     {
       "path": "backend/tests/dunning-templates.test.ts",
@@ -6868,7 +6868,7 @@
     },
     {
       "path": "backend/tests/dunning.integration.test.ts",
-      "size": 24676
+      "size": 27550
     },
     {
       "path": "backend/tests/e1-mobile-tables-migration.test.ts",
@@ -7368,7 +7368,7 @@
     },
     {
       "path": "backend/tests/f3-regua-migration.test.ts",
-      "size": 13338
+      "size": 13771
     },
     {
       "path": "backend/tests/f3-saude-integracoes-migration.test.ts",
@@ -7660,7 +7660,7 @@
     },
     {
       "path": "backend/tests/helpers/cash-flow-contract.ts",
-      "size": 16971
+      "size": 18420
     },
     {
       "path": "backend/tests/helpers/charges-fixtures.ts",
@@ -7684,7 +7684,7 @@
     },
     {
       "path": "backend/tests/helpers/dunning-fixtures.ts",
-      "size": 9693
+      "size": 9830
     },
     {
       "path": "backend/tests/helpers/entitlements.ts",
@@ -8372,7 +8372,7 @@
     },
     {
       "path": "backend/tests/payment-batches-service.test.ts",
-      "size": 32690
+      "size": 33940
     },
     {
       "path": "backend/tests/payment-batches.integration.test.ts",
@@ -8748,11 +8748,11 @@
     },
     {
       "path": "backend/tests/reconciliation-rules-endpoint.test.ts",
-      "size": 10126
+      "size": 14708
     },
     {
       "path": "backend/tests/reconciliation-service.test.ts",
-      "size": 6647
+      "size": 8582
     },
     {
       "path": "backend/tests/reconciliation.integration.test.ts",
@@ -8972,7 +8972,7 @@
     },
     {
       "path": "backend/tests/search.test.ts",
-      "size": 39558
+      "size": 39876
     },
     {
       "path": "backend/tests/secret-inventory-omnichannel-token.test.ts",
@@ -9052,7 +9052,7 @@
     },
     {
       "path": "backend/tests/sofia-enterprise.test.ts",
-      "size": 69386
+      "size": 70844
     },
     {
       "path": "backend/tests/sofia-f0g3.test.ts",
@@ -9540,7 +9540,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 366741
+      "size": 367639
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",

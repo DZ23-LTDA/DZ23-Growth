@@ -933,7 +933,10 @@ function documentAudit(aggregate: DocumentAggregate): Record<string, unknown> {
  * Pessoas, saldo da conta e montagem (Postgres e memória)
  * ---------------------------------------------------------------------------------------------- */
 
-/** Pessoa da empresa (`parties`, F2), sem as excluídas; o RLS confere a empresa de novo. */
+/**
+ * Pessoa da empresa (`parties`, F2), sem as excluídas e (F3-FIX5) sem as anonimizadas pela LGPD: título, regra
+ * e recorrência novos não apontam para titular anonimizado. O RLS confere a empresa de novo.
+ */
 export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTransaction> {
   async find(tx: DatabaseTransaction, scope: FinanceScope, partyId: string): Promise<FinanceParty | null> {
     if (!isLedgerUuid(partyId)) return null;
@@ -941,6 +944,7 @@ export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTr
       SELECT party.id::text AS id, party.kind, party.document_kind
         FROM public.parties AS party
        WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.id = ${partyId}::uuid AND party.deleted_at IS NULL
+         AND party.anonymized_at IS NULL
        LIMIT 1
     `);
     const row = result.rows[0] as { id: string; kind: FinanceParty['kind']; document_kind: FinanceParty['documentKind'] } | undefined;

@@ -257,7 +257,17 @@ export class SofiaEnterpriseActionsService {
             actorId: SOFIA_CONTEXT_ACTOR_ID, access, filter: query ? { q: query.slice(0, 200) } : {}, limit: maxWorkspaceRecords,
           }));
           for (const row of rows) items.push(toFinanceContextItem(input.route, row));
-        } catch {
+        } catch (error) {
+          // F3-FIX5: sem o financeiro no contexto, mas com aviso (código e tipo; sem texto, cliente nem ids crus).
+          const code = (error as { code?: unknown } | null)?.code;
+          this.logger?.warn({
+            event: 'sofia_finance_context_failed',
+            provider: input.route.provider,
+            tenantId: maskOperationalId(input.route.tenantId),
+            companyId: maskOperationalId(input.route.companyId),
+            errorCode: typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'UNKNOWN_ERROR',
+            errorType: error instanceof Error ? error.name : typeof error,
+          }, 'Sofia could not read the finance ledger for context.');
           continue;
         }
         continue;

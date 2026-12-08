@@ -5,10 +5,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { isValidLinhaDigitavel } from '../shared/src/boleto.js';
 import { createDdaPartnerResolver, DdaService, postgresDdaBackend } from '../api/src/banking/dda/index.js';
+import { PostgresDdaSupplierDirectory } from '../api/src/banking/dda/dda.repository.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
-import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { FinanceLedgerService, PostgresFinancePartyReader, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { transactionalFinanceAuditWriter } from '../api/src/finance/pos-finance-ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
@@ -263,6 +264,19 @@ describeWithDatabase('F3-D6: DDA no PostgreSQL', () => {
     // Linha inválida também pelo serviço: 422 e nada lançado.
     const failure = await errorOf(service.launch(context('financeiro'), bad!.id, { categoryId: fx.expense, costCenterId: fx.centerA }));
     expect(failure.code).toBe('DDA_LINHA_INVALIDA');
+  });
+
+  it('F3-FIX5: pessoa anonimizada (LGPD) não serve para lançar título (razão) nem como fornecedor do DDA', async () => {
+    const id = randomUUID();
+    await admin.query(`INSERT INTO parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['supplier'], 'Fornecedor que vai sair', 'user-dono', 'teste-fix5', 'teste-fix5')`, [id, scopes.a.tenantId, scopes.a.companyId]);
+    const reader = new PostgresFinancePartyReader();
+    const suppliers = new PostgresDdaSupplierDirectory(database);
+    expect(await database.withTenantScope(scopes.a, (tx) => reader.find(tx, scopes.a, id))).toMatchObject({ id });
+    expect(await database.withTenantScope(scopes.a, (tx) => suppliers.findById(tx, scopes.a, id))).toMatchObject({ id });
+    await admin.query('UPDATE public.parties SET anonymized_at = now() WHERE id = $1', [id]);
+    expect(await database.withTenantScope(scopes.a, (tx) => reader.find(tx, scopes.a, id))).toBeNull();
+    expect(await database.withTenantScope(scopes.a, (tx) => suppliers.findById(tx, scopes.a, id))).toBeNull();
   });
 
   it('empresa B (outro inquilino) e C (mesmo inquilino) não leem nem gravam boleto da A', async () => {

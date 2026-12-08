@@ -40,7 +40,7 @@ afterEach(async () => {
 });
 
 async function build(secrets: DunningReceiptSecrets = { zenviaToken: MESSAGES_SIMULATOR_CREDENTIALS.zenviaWebhookToken, metaAppSecret: MESSAGES_SIMULATOR_CREDENTIALS.whatsappAppSecret,
-  resendWebhookSecret: RESEND_SECRET }) {
+  resendWebhookSecret: RESEND_SECRET }, replies?: { optOutByReply(channel: 'email' | 'sms' | 'whatsapp', providerMessageId: string): Promise<number> }) {
   const logs: string[] = [];
   const app = Fastify({ logger: { level: 'trace', stream: new Writable({ write(chunk, _encoding, done) { logs.push(String(chunk)); done(); } }) } });
   apps.push(app);
@@ -50,7 +50,7 @@ async function build(secrets: DunningReceiptSecrets = { zenviaToken: MESSAGES_SI
     for (const method of [route.method].flat()) if (method !== 'HEAD') routes.push(`${method} ${route.url}`);
   });
   await registerErrorHandlerPlugin(app);
-  await registerDunningDeliveryRoutes(app, { service: new DunningDeliveryService({ store, secrets, now: () => NOW }) });
+  await registerDunningDeliveryRoutes(app, { service: new DunningDeliveryService({ store, secrets, now: () => NOW, ...(replies ? { replies } : {}) }) });
   await app.ready();
   return { app, store, logs, routes };
 }
@@ -163,5 +163,34 @@ describe('F3-FIX4 (E7): aviso de entrega da régua', () => {
     });
     expect(dunningReceiptSecrets({ NODE_ENV: 'production', SMS_PROVIDER: 'none', WHATSAPP_DUNNING_PROVIDER: 'none', DUNNING_EMAIL_PROVIDER: 'none' }))
       .toEqual({ zenviaToken: null, metaAppSecret: null, resendWebhookSecret: null });
+  });
+});
+
+describe('F3-FIX5: resposta "SAIR" no WhatsApp (aviso assinado da Meta)', () => {
+  const inbound = (messages: unknown[]) => JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages',
+    value: { messages } }] }] });
+  const text = (body: string, context?: string) => ({ from: PHONE, id: `wamid.in.${randomUUID()}`, type: 'text', text: { body }, ...(context ? { context: { from: '5511000000000', id: context } } : {}) });
+
+  it('"SAIR" (texto, botão ou resposta rápida) respondendo à NOSSA mensagem descadastra; outro texto ou sem contexto não; assinatura errada → 400 e nada', async () => {
+    const calls: Array<[string, string]> = [];
+    const replies = { optOutByReply: async (channel: 'email' | 'sms' | 'whatsapp', id: string) => { calls.push([channel, id]); return 1; } };
+    const { app, logs } = await build(undefined, replies);
+    const body = inbound([
+      text('  sair! ', 'wamid.saida.1'),
+      text('Oi, já paguei', 'wamid.saida.2'),
+      text('SAIR'),
+      { from: PHONE, id: 'wamid.in.b', type: 'button', button: { text: 'Sair', payload: 'SAIR' }, context: { id: 'wamid.saida.3' } },
+      { from: PHONE, id: 'wamid.in.c', type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: 'sair', title: 'Parar' } }, context: { id: 'wamid.saida.4' } },
+    ]);
+    const bad = await app.inject({ method: 'POST', url: '/api/webhooks/dunning/meta', headers: { 'content-type': 'application/json', 'x-hub-signature-256': metaSignature(body, 'outro-segredo-qualquer') },
+      payload: body });
+    expect(bad.statusCode).toBe(400);
+    expect(calls).toEqual([]);
+    const ok = await app.inject({ method: 'POST', url: '/api/webhooks/dunning/meta',
+      headers: { 'content-type': 'application/json', 'x-hub-signature-256': metaSignature(body, MESSAGES_SIMULATOR_CREDENTIALS.whatsappAppSecret) }, payload: body });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().data).toMatchObject({ received: 0, updated: 0, optedOut: 3 });
+    expect(calls).toEqual([['whatsapp', 'wamid.saida.1'], ['whatsapp', 'wamid.saida.3'], ['whatsapp', 'wamid.saida.4']]);
+    expect(logs.join('\n')).not.toContain(PHONE);
   });
 });

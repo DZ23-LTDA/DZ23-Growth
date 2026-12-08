@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { successResponse } from '../core/responses.js';
 import { DrizzleDunningDeliveryStore, DUNNING_RECEIPT_MAX_BYTES, DunningDeliveryService, DunningReceiptError, dunningReceiptSecrets } from '../dunning/delivery-receipts.js';
+import { dunningServiceFor } from './dunning.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
@@ -14,7 +15,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
  *
  * Corpo BRUTO (a assinatura é sobre os bytes recebidos), até 256 KB. Assinatura/token inválido → 400 sem detalhe e
  * nada lido do banco; provedor sem segredo no ambiente → 503; aviso válido → 200 { received, updated } (só
- * contagens). O corpo (telefone, e-mail, assunto) nunca vai para log.
+ * contagens). O corpo (telefone, e-mail, assunto) nunca vai para log. F3-FIX5: na Meta, resposta "SAIR" à mensagem
+ * da régua descadastra o cliente (o serviço da régua, `optOutByReply`); a resposta traz `optedOut`.
  *
  * Junção (`app.ts`), junto das outras rotas públicas de webhook:
  *   await registerDunningDeliveryRoutes(app);
@@ -47,10 +49,11 @@ const schema = {
   summary: 'Aviso de entrega da régua de cobrança (Zenvia, Meta, Resend)',
   description: 'Público. Corpo bruto até 256 KB. Zenvia: cabeçalho x-dz23-webhook-token; Meta: X-Hub-Signature-256 (HMAC do corpo com o app secret); '
     + 'Resend: svix-id, svix-timestamp (até 5 min) e svix-signature. Inválido → 400 sem detalhe e nada lido. A mensagem enviada ganha a situação de entrega '
-    + '(entregue, lida ou não entregue), só para a frente; mensagem desconhecida não muda nada.',
+    + '(entregue, lida ou não entregue), só para a frente; mensagem desconhecida não muda nada. Meta: a resposta "SAIR" (ou PARAR, PARE, STOP, DESCADASTRAR, CANCELAR) '
+    + 'do cliente À mensagem da régua (context.id) descadastra o cliente; a resposta traz optedOut.',
   params: { type: 'object', properties: { provider: { type: 'string', description: 'zenvia | meta | resend (outro → 404)' } } },
   response: {
-    200: { description: '{ received, updated }', type: 'object', additionalProperties: true },
+    200: { description: '{ received, updated, optedOut? (só Meta) }', type: 'object', additionalProperties: true },
     400: errorEnvelope(400, ['DUNNING_RECEIPT_INVALID'], 'Assinatura, token ou corpo inválido (nada gravado)'),
     404: errorEnvelope(404, ['DUNNING_RECEIPT_NOT_FOUND'], 'Provedor desconhecido'),
     413: errorEnvelope(413, ['FST_ERR_CTP_BODY_TOO_LARGE'], 'Aviso maior que 256 KB'),
@@ -80,6 +83,8 @@ export async function registerDunningDeliveryRoutes(app: FastifyInstance, depend
   const service = dependencies.service ?? new DunningDeliveryService({
     store: new DrizzleDunningDeliveryStore(app.database),
     secrets: dunningReceiptSecrets((app.config?.env ?? {}) as unknown as Readonly<Record<string, string | undefined>>),
+    // O serviço da régua é montado na primeira resposta "SAIR" (mesmo serviço das rotas da régua, um por app).
+    replies: { optOutByReply: (channel, providerMessageId) => dunningServiceFor(app).optOutByReply(channel, providerMessageId) },
   });
 
   await app.register(async (scoped) => {

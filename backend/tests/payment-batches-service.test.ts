@@ -182,6 +182,20 @@ describe('F3-E8: lote e alçada', () => {
     expect(await codeOf(world.service.get(world.context('restrito', onlyReserve), visible.detail.batch.id))).toBe('PAYMENT_BATCH_NOT_FOUND');
     expect((await world.service.list(world.context('restrito', onlyReserve), { page: 1, pageSize: 50 })).items).toHaveLength(0);
   });
+  it('F3-FIX5: lista de lotes com escopo de centro conta e pagina DEPOIS de filtrar (total = só o visível)', async () => {
+    const world = await batchWorld();
+    const make = async (center: string, key: string) => world.service.create(world.context('montador'), { bankAccountId: world.account, scheduledFor: '2026-12-10',
+      idempotencyKey: key, items: [{ installmentId: await world.payable(10_000, '2026-12-15', center), method: 'pix_chave', target: 'fornecedor@exemplo.test' }] });
+    const visible = await make(world.centerA, 'lote-centro-a-1');
+    await make(world.centerB, 'lote-centro-b-1');
+    await make(world.centerB, 'lote-centro-b-2');
+    expect((await world.service.list(world.context('montador'), { page: 1, pageSize: 50 })).total).toBe(3);
+    const onlyCenterA = scopedAccess({ bankAccountIds: 'all', costCenterIds: [world.centerA] });
+    const first = await world.service.list(world.context('restrito', onlyCenterA), { page: 1, pageSize: 1 });
+    expect(first).toMatchObject({ total: 1, partial: true });
+    expect(first.items.map((batch) => batch.id)).toEqual([visible.detail.batch.id]);
+    expect((await world.service.list(world.context('restrito', onlyCenterA), { page: 2, pageSize: 1 })).items).toEqual([]);
+  });
 });
 
 describe('F3-E8: envio e eventos do parceiro', () => {

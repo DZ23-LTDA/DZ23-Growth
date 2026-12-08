@@ -263,7 +263,10 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const { repository, search } = service();
     const results = (await search.search(input('u-financeiro-cc1'))).results;
     expect(ids(results.filter((result) => result.type === 'finance'))).toEqual(['f-ba1', 'f-pagar-ba1']);
-    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ costCenterIds: ['cc1'] });
+    // F3-FIX5: o escopo de centro vai POR DIREÇÃO (a regra da B5 de cada direção), não o de uma direção para as duas.
+    const financeFilter = repository.calls[0]!.types.find((filter) => filter.type === 'finance')!;
+    expect(financeFilter.financeDirections).toEqual([{ direction: 'receber', costCenterIds: ['cc1'] }, { direction: 'pagar', costCenterIds: ['cc1'] }]);
+    expect(financeFilter).not.toHaveProperty('costCenterIds');
     // Escopo de conta: o título aparece (a conta só some do detalhe, como na API de títulos).
     const byAccount = (await search.search(input('u-financeiro-ba1'))).results;
     expect(ids(byAccount.filter((result) => result.type === 'finance'))).toEqual(['f-ba1', 'f-ba2', 'f-pagar-ba1', 'f-sem-conta']);

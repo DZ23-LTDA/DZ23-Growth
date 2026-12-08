@@ -208,14 +208,17 @@ function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess
   const filter: SearchTypeFilter = { type };
   if (type === 'finance') {
     // F3-C4: a regra da API de títulos (B5) por direção: "só os seus" por direção e escopo de centro.
+    // F3-FIX5: o escopo de centro também vai por direção (antes, o de uma direção filtrava as duas).
     const visibility = titleVisibilities(input.actorId, access);
     filter.financeDirections = (['receber', 'pagar'] as const).flatMap((direction) => {
       const view = visibility[direction];
       if (!view) return [];
-      return [view.ownerId === undefined ? { direction } : { direction, ownerId: view.ownerId }];
+      return [{
+        direction,
+        ...(view.ownerId === undefined ? {} : { ownerId: view.ownerId }),
+        ...(view.costCenterIds === 'all' ? {} : { costCenterIds: [...view.costCenterIds].sort() }),
+      }];
     });
-    const centers = visibility.receber?.costCenterIds ?? visibility.pagar?.costCenterIds ?? [];
-    if (centers !== 'all') filter.costCenterIds = [...centers].sort();
   } else if (access.isOwner !== true && onlyOwnRecords(input.actorId, access, type)) {
     filter.ownerId = input.actorId;
   }

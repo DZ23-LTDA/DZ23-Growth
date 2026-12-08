@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { MessageChannelError } from '../api/src/dunning/channels/channel.port.js';
 import type { DunningRuntime } from '../api/src/dunning/dunning.job.js';
 import { InMemoryMessageChannel } from '../api/src/dunning/channels/simulated.channels.js';
-import { DEFAULT_DUNNING_STEPS, nextWindowStart, isInsideWindow } from '../api/src/dunning/dunning.service.js';
+import { DEFAULT_DUNNING_STEPS, dunningOptOutToken, dunningTokenHash, nextWindowStart, isInsideWindow } from '../api/src/dunning/dunning.service.js';
 import { chargePublicToken } from '../api/src/payments/charges/public-charge.js';
 import {
   buildDunningService, COBRANCA_1, DUNNING_PUBLIC_URL, DUNNING_SCOPE, DUNNING_SECRET, MON_08, MON_21, PARCELA_1, PARCELA_2, PARCELA_3, PARTY_JOAO, PARTY_MARIA,
@@ -234,6 +234,89 @@ describe('F3-E7: planejar e enviar', () => {
     seedOpen(built, PARCELA_1, '2026-12-10');
     await cycle(built, MON_08);
     expect(built.repository.messages({ tenantId: 'tenant-e7', companyId: 'company-b' })).toHaveLength(0);
+  });
+});
+
+describe('F3-FIX5: saída no SMS e no WhatsApp, e conferência logo antes de enviar', () => {
+  const prefsOf = async (built: ReturnType<typeof buildDunningService>) => (await built.repository.partyContacts(undefined, DUNNING_SCOPE, [PARTY_MARIA]))[0]!.prefs;
+
+  it('SMS leva o link curto de saída (/cobranca/sair/<token>); o token do SMS descadastra o cliente', async () => {
+    const built = buildDunningService({ whatsappTemplate: 'cobranca_atraso' });
+    seedOpen(built, PARCELA_1, '2026-11-27');
+    await cycle(built, MON_08);
+    const sms = built.channels.sms.sent[0]!.body;
+    const token = dunningOptOutToken(DUNNING_SECRET, PARTY_MARIA);
+    expect(sms).toContain(`Sair: ${DUNNING_PUBLIC_URL}/cobranca/sair/${token}`);
+    expect(sms).toContain('Se ja pagou, desconsidere.');
+    expect(built.repository.tokenHashOf(DUNNING_SCOPE, PARTY_MARIA)).toBe(dunningTokenHash(token));
+    await built.service.optOut(token);
+    expect(await prefsOf(built)).toMatchObject({ optedOut: true, optedOutVia: 'link' });
+  });
+
+  it('WhatsApp: resposta "SAIR" à mensagem enviada (id do provedor) descadastra o cliente e pula o que estava agendado; id desconhecido não muda nada', async () => {
+    const built = buildDunningService({ whatsappTemplate: 'cobranca_atraso' });
+    seedOpen(built, PARCELA_1, '2026-11-27');
+    seedOpen(built, PARCELA_2, '2026-12-17');
+    await cycle(built, MON_08);
+    const wamid = built.channels.whatsapp.sent[0]!.providerMessageId;
+    // A parcela 2 entra na régua depois (lembrete −3 dias): fica agendada.
+    await built.repository.atomically(() => built.service.plan(undefined, DUNNING_SCOPE, new Date('2026-12-14T11:00:00.000Z')));
+    expect(built.repository.messages(DUNNING_SCOPE).some((row) => row.installmentId === PARCELA_2 && row.status === 'agendada')).toBe(true);
+
+    expect(await built.service.optOutByReply('whatsapp', 'wamid.desconhecido')).toBe(0);
+    expect(await prefsOf(built)).toMatchObject({ optedOut: false });
+    expect(await built.service.optOutByReply('whatsapp', wamid)).toBe(1);
+    expect(await prefsOf(built)).toMatchObject({ optedOut: true, optedOutVia: 'link', reason: 'Pediu para sair respondendo SAIR no WhatsApp' });
+    expect(built.repository.messages(DUNNING_SCOPE).filter((row) => row.installmentId === PARCELA_2).map((row) => [row.status, row.skipReason]))
+      .toEqual([['pulada', 'cliente_optou_por_nao_receber']]);
+    expect(built.audits.at(-1)!.event).toMatchObject({ action: 'dunning.opt_out', resource: 'parties', recordId: PARTY_MARIA, after: { optedOut: true, via: 'resposta_whatsapp' } });
+    // Repetir é inofensivo (sem nova trilha).
+    const audits = built.audits.length;
+    expect(await built.service.optOutByReply('whatsapp', wamid)).toBe(0);
+    expect(built.audits).toHaveLength(audits);
+  });
+
+  it('o cliente pede para sair DEPOIS da reserva do envio e ANTES da chamada ao provedor → nada sai, mensagem pulada e o dia não fica gasto', async () => {
+    const built = buildDunningService();
+    seedOpen(built, PARCELA_1, '2026-12-10');
+    const original = built.repository.companyName.bind(built.repository);
+    built.repository.companyName = async (tx, scope) => {
+      // Corre durante a montagem do texto (depois de reservar o despacho): o pedido de saída chega agora.
+      built.repository.setPrefs(DUNNING_SCOPE, PARTY_MARIA, { optedOut: true, channels: null });
+      return original(tx, scope);
+    };
+    expect(await cycle(built, MON_08)).toMatchObject({ sent: 0, skipped: 1 });
+    expect(built.channels.email.attempts).toBe(0);
+    expect(built.repository.messages(DUNNING_SCOPE)[0]).toMatchObject({ status: 'pulada', skipReason: 'cliente_optou_por_nao_receber' });
+    expect(built.repository.dispatchList(DUNNING_SCOPE)).toEqual([expect.objectContaining({ status: 'falhou', errorCode: 'ENVIO_CANCELADO_ANTES_DO_PROVEDOR' })]);
+  });
+
+  it('parcela pausada (ou paga) depois da reserva e antes do provedor → nada sai; pausada fica pulada, paga fica cancelada', async () => {
+    const built = buildDunningService({ now: () => MON_21 });
+    seedOpen(built, PARCELA_1, '2026-12-10');
+    seedOpen(built, PARCELA_3, '2026-12-10');
+    await cycle(built, MON_21);
+    const original = built.repository.companyName.bind(built.repository);
+    built.repository.companyName = async (tx, scope) => {
+      built.repository.updateInstallment(DUNNING_SCOPE, PARCELA_1, { paused: true });
+      built.repository.recordSettlement(DUNNING_SCOPE, PARCELA_3, { paidCents: 12_345, at: TUE_08.toISOString() });
+      return original(tx, scope);
+    };
+    expect(await built.service.send(DUNNING_SCOPE, TUE_08)).toMatchObject({ sent: 0 });
+    expect(built.channels.email.attempts).toBe(0);
+    const byInstallment = Object.fromEntries(built.repository.messages(DUNNING_SCOPE).map((row) => [row.installmentId, `${row.status}:${row.skipReason ?? ''}`]));
+    expect(byInstallment).toEqual({ [PARCELA_1]: 'pulada:cobranca_pausada', [PARCELA_3]: 'cancelada:' });
+  });
+
+  it('falha inesperada num grupo vira log com código (sem dado pessoal) e não derruba os outros', async () => {
+    const warnings: Array<{ payload: Record<string, unknown>; message: string }> = [];
+    const built = buildDunningService({ logger: { warn: (payload, message) => warnings.push({ payload, message }) } });
+    seedOpen(built, PARCELA_1, '2026-12-10');
+    built.repository.liveCharges = async () => { throw Object.assign(new Error('falha do banco com maria@cliente.test'), { code: 'BANCO_FORA' }); };
+    expect(await cycle(built, MON_08)).toMatchObject({ sent: 0, failed: 1 });
+    expect(warnings).toEqual([{ payload: { event: 'dunning_dispatch_failed', channel: 'email', messages: 1, errorCode: 'BANCO_FORA', errorType: 'Error' },
+      message: 'A régua não conseguiu enviar um grupo de mensagens.' }]);
+    expect(JSON.stringify(warnings)).not.toContain('maria');
   });
 });
 

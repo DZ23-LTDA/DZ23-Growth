@@ -169,6 +169,12 @@ describe('F1-FIX6 item 2: ferramentas internas de agente na trilha, como ator "a
     // Retomar a mesma execução não lança outro título.
     const again = await registry.get('finance.create_receivable').execute(context(), { ...RECEIVABLE, amount: 150.1 }) as { id: string };
     expect(again.id).toBe(output.id);
+    // F3-FIX5: a retomada não afirma que criou: created false, replayed true (e o schema de saída aceita).
+    expect(output).toMatchObject({ created: true, replayed: false });
+    expect(again).toMatchObject({ status: 'pending', created: false, replayed: true });
+    const schema = registry.get('finance.create_receivable').outputSchema;
+    expect(schema.parse(output)).toEqual(output);
+    expect(schema.parse(again)).toEqual(again);
   });
 
   it('F3-C4: cliente de fora da empresa → 404 e valor com mais de 2 casas → 422 (nada lançado)', async () => {

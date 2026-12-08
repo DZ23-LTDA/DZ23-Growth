@@ -91938,11 +91938,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -91972,7 +91972,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -92289,11 +92290,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -92323,7 +92324,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -92569,11 +92571,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -92603,7 +92605,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -93033,11 +93036,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -93067,7 +93070,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -93497,11 +93501,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -93531,7 +93535,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -93961,11 +93966,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -93995,7 +94000,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -94425,11 +94431,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -94459,7 +94465,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -94900,11 +94907,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -94934,7 +94941,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -95378,11 +95386,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -95412,7 +95420,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -95512,7 +95521,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Corpo { idempotencyKey, matchText (normalizado: sem acento, minúsculo, palavras inteiras), direction, categoryId (receita para receber, despesa para pagar), bankAccountId?, amountMinCents?, amountMaxCents?, partyId?, costCenterId?, action? (sugerir|conciliar_automatico; padrão sugerir) }. Mesmo texto ativo na mesma conta e direção → 409. Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente).",
+        "description": "Corpo { idempotencyKey, matchText (normalizado: sem acento, minúsculo, palavras inteiras), direction, categoryId (receita para receber, despesa para pagar), bankAccountId?, amountMinCents?, amountMaxCents?, partyId?, costCenterId?, action? (sugerir|conciliar_automatico; padrão sugerir) }. Mesmo texto ativo na mesma conta e direção → 409. A mesma idempotencyKey com outro corpo → 422 IDEMPOTENCY_KEY_REUSED (o mesmo corpo devolve a regra, 200). Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente). Regra sem conta (global) vale para TODAS as contas: criar, alterar, desativar ou tornar global exige ver todas as contas (senão 403 RECONCILIATION_GLOBAL_RULE_DENIED); quem vê só algumas contas lê a regra global, mas não a muda.",
         "security": [
           {
             "bearerAuth": []
@@ -95656,11 +95665,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -95690,7 +95699,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -95976,7 +95986,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Direção não muda (crie outra regra). null limpa conta, faixa, pessoa e centro. Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente).",
+        "description": "Direção não muda (crie outra regra). null limpa conta, faixa, pessoa e centro. Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente). Regra sem conta (global) vale para TODAS as contas: criar, alterar, desativar ou tornar global exige ver todas as contas (senão 403 RECONCILIATION_GLOBAL_RULE_DENIED); quem vê só algumas contas lê a regra global, mas não a muda.",
         "parameters": [
           {
             "schema": {
@@ -96131,11 +96141,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -96165,7 +96175,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -96451,7 +96462,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Corpo vazio. A regra deixa de sugerir e de conciliar sozinha. Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente).",
+        "description": "Corpo vazio. A regra deixa de sugerir e de conciliar sozinha. Exige conciliação: editar. Escopo de CONTA do perfil em tudo: linha, conta ou regra de conta fora do escopo responde 404 (como inexistente). Regra sem conta (global) vale para TODAS as contas: criar, alterar, desativar ou tornar global exige ver todas as contas (senão 403 RECONCILIATION_GLOBAL_RULE_DENIED); quem vê só algumas contas lê a regra global, mas não a muda.",
         "parameters": [
           {
             "schema": {
@@ -96606,11 +96617,11 @@
             }
           },
           "403": {
-            "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+            "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não tem a ação na conciliação, ou o título/centro de custo está fora do escopo do perfil",
+                  "description": "403: O perfil não tem a ação na conciliação, o título/centro de custo está fora do escopo do perfil, ou a regra é sem conta (global) e o perfil não vê todas as contas",
                   "type": "object",
                   "required": [
                     "success",
@@ -96640,7 +96651,8 @@
                             "ACCESS_ACTION_DENIED",
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
-                            "FINANCE_SCOPE_DENIED"
+                            "FINANCE_SCOPE_DENIED",
+                            "RECONCILIATION_GLOBAL_RULE_DENIED"
                           ]
                         },
                         "message": {
@@ -103984,7 +103996,7 @@
         "tags": [
           "finance"
         ],
-        "description": "Corpo parcial { name?, active?, quietStart?, quietEnd? (dentro de 08:00–20:00), allowSunday?, whatsappTemplateName? (modelo aprovado na Meta; null desliga o WhatsApp), whatsappTemplateLanguage?, steps? [{ offsetDays (−30 a 120, sem repetir), channels (email|sms|whatsapp), templateKey, attachCharge }] }. Passo tirado não some: as mensagens dele que ainda não saíram são canceladas. Exige configurações do financeiro: editar.",
+        "description": "Corpo parcial { name?, active?, quietStart?, quietEnd? (dentro de 08:00–20:00), allowSunday?, whatsappTemplateName? (modelo aprovado na Meta, com {{1}} nome, {{2}} empresa, {{3}} valor, {{4}} vencimento, {{5}} link e o texto fixo \"Para não receber mais estes lembretes, responda SAIR.\" — a resposta SAIR descadastra; null desliga o WhatsApp), whatsappTemplateLanguage?, steps? [{ offsetDays (−30 a 120, sem repetir), channels (email|sms|whatsapp), templateKey, attachCharge }] }. Passo tirado não some: as mensagens dele que ainda não saíram são canceladas. Exige configurações do financeiro: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -105969,7 +105981,7 @@
         "tags": [
           "webhooks"
         ],
-        "description": "Público. Corpo bruto até 256 KB. Zenvia: cabeçalho x-dz23-webhook-token; Meta: X-Hub-Signature-256 (HMAC do corpo com o app secret); Resend: svix-id, svix-timestamp (até 5 min) e svix-signature. Inválido → 400 sem detalhe e nada lido. A mensagem enviada ganha a situação de entrega (entregue, lida ou não entregue), só para a frente; mensagem desconhecida não muda nada.",
+        "description": "Público. Corpo bruto até 256 KB. Zenvia: cabeçalho x-dz23-webhook-token; Meta: X-Hub-Signature-256 (HMAC do corpo com o app secret); Resend: svix-id, svix-timestamp (até 5 min) e svix-signature. Inválido → 400 sem detalhe e nada lido. A mensagem enviada ganha a situação de entrega (entregue, lida ou não entregue), só para a frente; mensagem desconhecida não muda nada. Meta: a resposta \"SAIR\" (ou PARAR, PARE, STOP, DESCADASTRAR, CANCELAR) do cliente À mensagem da régua (context.id) descadastra o cliente; a resposta traz optedOut.",
         "parameters": [
           {
             "schema": {
@@ -105983,11 +105995,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ received, updated }",
+            "description": "{ received, updated, optedOut? (só Meta) }",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ received, updated }",
+                  "description": "{ received, updated, optedOut? (só Meta) }",
                   "type": "object",
                   "additionalProperties": true
                 }

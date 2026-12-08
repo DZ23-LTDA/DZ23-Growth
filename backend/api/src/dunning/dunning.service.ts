@@ -55,12 +55,31 @@ import type { DunningTemplateKey, DunningTemplateVars } from './templates.js';
  * O provedor é chamado FORA da transação (tx1 reserva o despacho; tx2 grava o resultado). Despacho parado
  * em 'enviando' há 10 min (processo caiu) vira 'incerta'. O corpo enviado NÃO é guardado: só o SHA-256.
  * Trilha `dunning.*` na transação de cada mudança.
+ *
+ * F3-FIX5:
+ *   - logo ANTES de chamar o provedor (depois da reserva e da montagem do texto), uma transação curta relê o
+ *     pedido de saída, os canais do cliente e a parcela (pausa, pagamento, título). Mudou → o despacho vira
+ *     'falhou' (ENVIO_CANCELADO_ANTES_DO_PROVEDOR, o dia NÃO fica gasto) e nada sai: saída/canal → 'pulada';
+ *     pausada → 'pulada'; paga/encerrada → 'cancelada'; o resto do grupo volta a 'agendada' (o próximo ciclo
+ *     monta o texto de novo). Sobra a janela de milissegundos entre essa releitura e a chamada (inevitável sem
+ *     segurar a transação durante a chamada externa);
+ *   - forma de sair em TODOS os canais: e-mail com o link; SMS com "Sair: <link>" (o mesmo token do e-mail);
+ *     WhatsApp só manda MODELO aprovado (5 variáveis, nenhuma para link): o texto aprovado deve trazer a
+ *     instrução `WHATSAPP_OPT_OUT_INSTRUCTION` (ou um botão de resposta rápida "SAIR"), e a resposta "SAIR" à
+ *     mensagem (o provedor manda o id da nossa mensagem no contexto) descadastra o cliente (`optOutByReply`).
+ *     "SAIR" mandado sem responder à mensagem (sem contexto) não é reconhecido: limitação registrada.
  */
 export const DUNNING_SYSTEM_ACTOR = 'sistema:regua-cobranca';
 export const DUNNING_OPT_OUT_ACTOR = 'cliente:link';
 export const DUNNING_MESSAGE_ID_INFO = 'dz23:f3:dunning-message:v1';
 export const DUNNING_OPT_OUT_TOKEN_INFO = 'dz23:dunning-opt-out-token:v1';
 export const DUNNING_OPT_OUT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
+/** F3-FIX5: quem descadastrou pela resposta "SAIR" no WhatsApp. */
+export const DUNNING_REPLY_ACTOR = 'cliente:resposta';
+/** F3-FIX5: instrução que o modelo aprovado do WhatsApp deve trazer (o modelo não tem variável para link). */
+export const WHATSAPP_OPT_OUT_INSTRUCTION = 'Para não receber mais estes lembretes, responda SAIR.';
+/** Erro gravado no despacho que não chegou ao provedor porque algo mudou na releitura (o dia não fica gasto). */
+export const DUNNING_CANCELLED_BEFORE_SEND = 'ENVIO_CANCELADO_ANTES_DO_PROVEDOR';
 export const DEFAULT_DUNNING_STEPS = DEFAULT_POLICY_STEPS;
 /** Janela máxima (decisão 7 do plano): a política só pode estreitar. */
 export const DUNNING_WINDOW_MIN = '08:00';
@@ -224,6 +243,8 @@ export interface DunningServiceDeps<Tx = unknown> {
   systemAudit: DunningSystemAudit;
   now?: () => Date;
   newId?: () => string;
+  /** F3-FIX5: falha inesperada de um grupo vira aviso com código (sem telefone, e-mail, nome ou texto). */
+  logger?: { warn(payload: Record<string, unknown>, message: string): void };
 }
 
 export interface DunningStepInput { offsetDays: number; channels: DunningChannel[]; templateKey: DunningTemplateKey; attachCharge: boolean }
@@ -360,8 +381,16 @@ export class DunningService<Tx = unknown> {
         report.sent += outcome.sent;
         report.skipped += outcome.skipped;
         report.failed += outcome.failed;
-      } catch {
+      } catch (error) {
         report.failed += messages.length;
+        const code = (error as { code?: unknown } | null)?.code;
+        this.deps.logger?.warn({
+          event: 'dunning_dispatch_failed',
+          channel: messages[0]!.channel,
+          messages: messages.length,
+          errorCode: typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'UNKNOWN_ERROR',
+          errorType: error instanceof Error ? error.name : typeof error,
+        }, 'A régua não conseguiu enviar um grupo de mensagens.');
       }
     }
     return report;
@@ -436,9 +465,14 @@ export class DunningService<Tx = unknown> {
       await this.repository.updateMessages(tx, scope, validMessages.map((row) => row.id), ['agendada', 'falhou'],
         { status: 'agendada', dispatchId, provider: resolution.channel.provider, updatedBy: DUNNING_SYSTEM_ACTOR });
       const content = await this.compose(tx, scope, policy, contact, channelKind, valid, today);
-      return { dispatchId, to, content, channel: resolution.channel, ids: validMessages.map((row) => row.id), installmentIds: valid.map((item) => item.state.installmentId) };
+      return { dispatchId, to, content, channel: resolution.channel, ids: validMessages.map((row) => row.id), installmentIds: valid.map((item) => item.state.installmentId),
+        messages: validMessages };
     });
     if (!prepared) return outcome;
+
+    // F3-FIX5: releitura logo antes do provedor (saída, canais do cliente, pausa e pagamento da parcela).
+    const blocked = await this.tx(scope, (tx) => this.recheckBeforeSend(tx, scope, prepared, channelKind, outcome));
+    if (blocked) return outcome;
 
     let providerMessageId: string | null = null;
     let failure: { code: string; kind: 'not_attempted' | 'rejected' | 'uncertain' } | null = null;
@@ -480,7 +514,48 @@ export class DunningService<Tx = unknown> {
     return outcome;
   }
 
-  /** Monta o texto do canal; grava o hash do token de saída (e-mail). Nada do texto sai daqui para log. */
+  /**
+   * F3-FIX5: relê, na hora, o que pode ter mudado depois da reserva. Mudou algo → o despacho vira 'falhou' (o dia
+   * não fica gasto), nada sai, e cada mensagem vai para o estado certo; devolve `true`.
+   */
+  private async recheckBeforeSend(tx: Tx, scope: FinanceScope, prepared: { dispatchId: string; messages: DunningMessageRecord[] }, channel: DunningChannel,
+    outcome: Outcome): Promise<boolean> {
+    const partyId = prepared.messages[0]!.partyId;
+    const contact = (await this.repository.partyContacts(tx, scope, [partyId]))[0];
+    const states = new Map((await this.repository.installmentStates(tx, scope, prepared.messages.map((row) => row.installmentId))).map((state) => [state.installmentId, state]));
+    const cancelled: DunningMessageRecord[] = [];
+    const paused: DunningMessageRecord[] = [];
+    for (const message of prepared.messages) {
+      const state = states.get(message.installmentId);
+      const open = state && state.direction === 'receber' && state.documentStatus === 'ativo' && (state.status === 'aberta' || state.status === 'parcial');
+      const settledAfter = state?.lastSettlementAt !== null && state?.lastSettlementAt !== undefined && state.lastSettlementAt > message.createdAt;
+      if (!state || !open || settledAfter) cancelled.push(message);
+      else if (state.paused) paused.push(message);
+    }
+    const partyReason: DunningSkipReason | null = !contact ? 'sem_contato'
+      : contact.prefs?.optedOut ? 'cliente_optou_por_nao_receber'
+        : contact.prefs?.channels && !contact.prefs.channels.includes(channel) ? 'canal_nao_permitido' : null;
+    if (!partyReason && cancelled.length === 0 && paused.length === 0) return false;
+
+    await this.repository.finishDispatch(tx, scope, prepared.dispatchId, { status: 'falhou', errorCode: DUNNING_CANCELLED_BEFORE_SEND, updatedBy: DUNNING_SYSTEM_ACTOR });
+    if (partyReason) {
+      outcome.skipped += await this.markSkipped(tx, scope, prepared.messages, partyReason);
+    } else {
+      outcome.skipped += await this.markCancelled(tx, scope, cancelled);
+      outcome.skipped += await this.markSkipped(tx, scope, paused, 'cobranca_pausada');
+      const changed = new Set([...cancelled, ...paused].map((row) => row.id));
+      const rest = prepared.messages.filter((row) => !changed.has(row.id)).map((row) => row.id);
+      // O texto mudaria (total e parcelas): volta para a fila e o próximo ciclo monta de novo.
+      await this.repository.updateMessages(tx, scope, rest, ['agendada'], { dispatchId: null, provider: null, updatedBy: DUNNING_SYSTEM_ACTOR });
+    }
+    await this.deps.systemAudit(scope, { action: 'dunning.message.cancelled_before_send', resource: 'fin_dunning_messages', recordId: prepared.messages[0]!.id,
+      actorKind: 'system', actorId: DUNNING_SYSTEM_ACTOR, summary: `Régua: ${channel} não enviado — mudou algo logo antes do envio`,
+      after: { channel, dispatchId: prepared.dispatchId, reason: partyReason ?? (cancelled.length > 0 ? 'parcela_encerrada' : 'cobranca_pausada'),
+        cancelled: cancelled.length, paused: paused.length } }, tx);
+    return true;
+  }
+
+  /** Monta o texto do canal; grava o hash do token de saída (e-mail e SMS). Nada do texto sai daqui para log. */
   private async compose(tx: Tx, scope: FinanceScope, policy: DunningPolicyRecord, contact: DunningPartyContact, channel: DunningChannel,
     valid: Array<{ message: DunningMessageRecord; state: DunningInstallmentState }>, today: string) {
     const ordered = [...valid].sort((a, b) => a.state.dueDate.localeCompare(b.state.dueDate) || a.state.installmentId.localeCompare(b.state.installmentId));
@@ -503,8 +578,14 @@ export class DunningService<Tx = unknown> {
       diasAtraso: Math.max(0, daysBetween(first.state.dueDate, today)),
     };
     const rendered = renderDunningTemplate(urgent.message.templateKey, vars);
-    if (channel === 'sms') return { body: rendered.sms };
+    // WhatsApp: modelo aprovado sem variável para link; a saída é a resposta "SAIR" (optOutByReply).
     if (channel === 'whatsapp') return { body: rendered.body, templateName: policy.whatsappTemplateName!, templateParams: whatsappTemplateParams(vars) };
+    if (channel === 'sms') {
+      // F3-FIX5: o SMS também leva a saída (link curto do mesmo token do e-mail).
+      const smsToken = dunningOptOutToken(this.deps.tokenSecret, contact.partyId);
+      await this.repository.saveOptOutToken(tx, scope, contact.partyId, dunningTokenHash(smsToken), DUNNING_SYSTEM_ACTOR);
+      return { body: `${rendered.sms} Sair: ${dunningOptOutUrl(this.deps.publicBaseUrl, smsToken)}` };
+    }
     let body = rendered.body;
     if (ordered.length > 1) {
       const lines = ordered.map((item) => {
@@ -624,6 +705,29 @@ export class DunningService<Tx = unknown> {
       }
       return { companyName: await this.repository.companyName(tx, scope) };
     });
+  }
+
+  /**
+   * F3-FIX5: o cliente respondeu "SAIR" à mensagem da régua (o aviso do provedor traz o id da NOSSA mensagem no
+   * contexto). Acha a empresa pelo id (função sem sessão), descadastra o cliente da mensagem e pula o que estava
+   * agendado. Devolve quantos clientes passaram a não receber (repetir → 0, sem nova trilha).
+   */
+  async optOutByReply(channel: DunningChannel, providerMessageId: string): Promise<number> {
+    if (!DUNNING_CHANNELS.includes(channel) || typeof providerMessageId !== 'string' || providerMessageId === '' || providerMessageId.length > 200) return 0;
+    let optedOut = 0;
+    for (const scope of await this.repository.replyScopes(channel, providerMessageId)) {
+      optedOut += await this.tx(scope, async (tx) => {
+        const result = await this.repository.optOutByProviderMessage(tx, scope, channel, providerMessageId, DUNNING_REPLY_ACTOR,
+          `Pediu para sair respondendo SAIR no ${channel === 'whatsapp' ? 'WhatsApp' : channel.toUpperCase()}`);
+        if (!result || result.alreadyOptedOut) return 0;
+        await this.repository.skipPendingForParty(tx, scope, result.partyId, 'cliente_optou_por_nao_receber', DUNNING_REPLY_ACTOR);
+        await this.deps.systemAudit(scope, { action: 'dunning.opt_out', resource: 'parties', recordId: result.partyId, actorKind: 'system', actorId: DUNNING_REPLY_ACTOR,
+          summary: `O cliente pediu, respondendo SAIR no ${channel === 'whatsapp' ? 'WhatsApp' : channel}, para não receber a régua de cobrança`,
+          after: { optedOut: true, via: `resposta_${channel}` } }, tx);
+        return 1;
+      });
+    }
+    return optedOut;
   }
 
   /** Para a página pública: o tempo do servidor. */

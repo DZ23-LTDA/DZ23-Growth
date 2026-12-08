@@ -129,7 +129,7 @@ const schemas = {
   getPolicy: { tags, security, summary: 'Régua de cobrança da empresa (passos, canais, janela de envio, modelo do WhatsApp)',
     description: 'Exige configurações do financeiro: ver.', response: { 200: ok('{ policy }'), 401: E401, 403: E403 } },
   putPolicy: { tags, security, summary: 'Altera a régua de cobrança',
-    description: 'Corpo parcial { name?, active?, quietStart?, quietEnd? (dentro de 08:00–20:00), allowSunday?, whatsappTemplateName? (modelo aprovado na Meta; null desliga o WhatsApp), '
+    description: 'Corpo parcial { name?, active?, quietStart?, quietEnd? (dentro de 08:00–20:00), allowSunday?, whatsappTemplateName? (modelo aprovado na Meta, com {{1}} nome, {{2}} empresa, {{3}} valor, {{4}} vencimento, {{5}} link e o texto fixo "Para não receber mais estes lembretes, responda SAIR." — a resposta SAIR descadastra; null desliga o WhatsApp), '
       + 'whatsappTemplateLanguage?, steps? [{ offsetDays (−30 a 120, sem repetir), channels (email|sms|whatsapp), templateKey, attachCharge }] }. Passo tirado não some: as mensagens dele '
       + 'que ainda não saíram são canceladas. Exige configurações do financeiro: editar.', response: { 200: ok('{ policy }'), 400: E400, 401: E401, 403: E403, 422: E422, 503: E503 } },
   installment: { tags, security, params, summary: 'Mensagens da régua de uma parcela a receber (sem o texto: só canal, situação, motivo e tentativas)',

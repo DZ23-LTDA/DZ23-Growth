@@ -89,6 +89,9 @@ const STALE_SENDING_MS = 2 * 60_000;
 const MAX_ITEMS = 500;
 /** F3-FIX3: itens reconsultados por empresa e rodada (o resto fica para a próxima). */
 const RECHECK_BATCH = 50;
+/** F3-FIX5: lista com escopo de centro percorre os lotes em blocos (filtra antes de contar e paginar), até este teto. */
+const SCOPED_SCAN_PAGE = 200;
+const SCOPED_SCAN_MAX = 5_000;
 
 /** F3-FIX3: resultado da reconsulta dos itens agendados (códigos de erro, nunca mensagens do parceiro). */
 export type RecheckReport = { checked: number; paid: number; failed: number; errors: string[] };
@@ -223,11 +226,21 @@ export class PaymentBatchesService<Tx = unknown> {
   async list(context: BatchesContext, filter: { status?: BatchStatus; page: number; pageSize: number }): Promise<{ items: BatchRow[]; total: number; page: number; pageSize: number; partial: boolean }> {
     const { accounts, centers } = scopesOf(context.access);
     return this.backend.transaction(context.scope, async (tx) => {
-      const list = await this.repo.listBatches(tx, context.scope, { ...filter, bankAccountIds: accounts === 'all' ? 'all' : [...accounts] });
-      if (centers === 'all') return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all' };
+      const bankAccountIds = accounts === 'all' ? 'all' as const : [...accounts];
+      if (centers === 'all') {
+        const list = await this.repo.listBatches(tx, context.scope, { ...filter, bankAccountIds });
+        return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all' };
+      }
+      // F3-FIX5: com escopo de centro, filtra ANTES de contar e paginar (o total não revela lote fora do escopo e a
+      // página vem cheia). As contas já são filtradas no banco.
       const visible: BatchRow[] = [];
-      for (const batch of list.items) if (await this.centersVisible(tx, context, batch)) visible.push(batch);
-      return { items: visible, total: list.total, page: filter.page, pageSize: filter.pageSize, partial: true };
+      for (let page = 1; (page - 1) * SCOPED_SCAN_PAGE < SCOPED_SCAN_MAX; page += 1) {
+        const chunk = await this.repo.listBatches(tx, context.scope, { ...(filter.status ? { status: filter.status } : {}), page, pageSize: SCOPED_SCAN_PAGE, bankAccountIds });
+        for (const batch of chunk.items) if (await this.centersVisible(tx, context, batch)) visible.push(batch);
+        if (chunk.items.length < SCOPED_SCAN_PAGE) break;
+      }
+      return { items: visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize), total: visible.length, page: filter.page,
+        pageSize: filter.pageSize, partial: true };
     });
   }
 

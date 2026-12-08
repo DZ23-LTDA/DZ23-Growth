@@ -15,15 +15,12 @@ export type SearchTypeFilter = {
   /** Só registros deste dono (`data.ownerId`; nota: quem emitiu; conversa: atendente). Perfil com ownOnly. */
   ownerId?: string;
   /**
-   * F3-C4 (títulos): só títulos cujo rateio está TODO nestes centros de custo (perfil com escopo de
-   * centro; rateio sem centro fica de fora). Lista vazia: nenhum.
-   */
-  costCenterIds?: string[];
-  /**
    * F3-C4 (títulos): direções que o perfil vê, cada uma com o dono quando é "só os seus" (o título aparece
    * se o documento ou alguma parcela é dele) — a regra da API de títulos (B5). Lista vazia: nenhum.
+   * F3-FIX5: `costCenterIds` POR DIREÇÃO: só títulos daquela direção cujo rateio está TODO nesses centros
+   * (escopo de centro; rateio sem centro fica de fora; lista vazia: nenhum). Ausente = todos os centros.
    */
-  financeDirections?: Array<{ direction: 'receber' | 'pagar'; ownerId?: string }>;
+  financeDirections?: Array<{ direction: 'receber' | 'pagar'; ownerId?: string; costCenterIds?: string[] }>;
   /** Unidades de negócio do usuário (tarefas e compras), como na listagem de registros. */
   businessUnitIds?: string[];
   /**
@@ -287,16 +284,20 @@ function financeBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, p
     sql`d.tenant_id = ${input.tenantId}`,
     sql`d.company_id = ${input.companyId}`,
     matches(sql`d.search_text`, patterns),
-    sql`(${sql.join(directions.map((entry) => (entry.ownerId === undefined
-      ? sql`d.direction = ${entry.direction}`
-      : sql`(d.direction = ${entry.direction} AND (d.owner_id = ${entry.ownerId} OR EXISTS (SELECT 1 FROM public.fin_installments AS oi
-          WHERE oi.tenant_id = d.tenant_id AND oi.company_id = d.company_id AND oi.document_id = d.id AND oi.owner_id = ${entry.ownerId})))`)), sql` OR `)})`,
+    sql`(${sql.join(directions.map((entry) => {
+      const parts: SQL[] = [sql`d.direction = ${entry.direction}`];
+      if (entry.ownerId !== undefined) {
+        parts.push(sql`(d.owner_id = ${entry.ownerId} OR EXISTS (SELECT 1 FROM public.fin_installments AS oi
+          WHERE oi.tenant_id = d.tenant_id AND oi.company_id = d.company_id AND oi.document_id = d.id AND oi.owner_id = ${entry.ownerId}))`);
+      }
+      if (entry.costCenterIds !== undefined) {
+        parts.push(sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS ca
+          WHERE ca.tenant_id = d.tenant_id AND ca.company_id = d.company_id AND ca.document_id = d.id
+            AND (ca.cost_center_id IS NULL OR NOT (ca.cost_center_id::text = ANY(${textArray(entry.costCenterIds.map((id) => id.toLowerCase()))}))))`);
+      }
+      return sql`(${sql.join(parts, sql` AND `)})`;
+    }), sql` OR `)})`,
   ];
-  if (filter.costCenterIds !== undefined) {
-    conditions.push(sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS ca
-      WHERE ca.tenant_id = d.tenant_id AND ca.company_id = d.company_id AND ca.document_id = d.id
-        AND (ca.cost_center_id IS NULL OR NOT (ca.cost_center_id::text = ANY(${textArray(filter.costCenterIds.map((id) => id.toLowerCase()))}))))`);
-  }
   return sql`(SELECT 'finance'::text AS type, d.id::text AS id,
       jsonb_build_object(
         'description', d.description,

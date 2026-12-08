@@ -46,6 +46,9 @@ const RESOURCE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   sales_contracts: 'contrato',
   finance: 'lançamento financeiro',
   // F3-H1: eventos do financeiro novo que chegam à pessoa.
+  // F3-FIX5: título e parcela do razão (os recursos que a busca do titular já casa) também têm rótulo.
+  fin_documents: 'título financeiro',
+  fin_installments: 'parcela',
   fin_settlements: 'baixa',
   fin_renegotiations: 'renegociação',
   fin_document_attachments: 'anexo de título',

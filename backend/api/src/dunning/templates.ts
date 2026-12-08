@@ -9,6 +9,11 @@
  *
  * O WhatsApp fora da janela de 24 h só manda MODELO APROVADO pela Meta (o nome do modelo é configurável
  * na política); `whatsappTemplateParams` dá os parâmetros {{1}}…{{5}} na ordem do modelo sugerido.
+ *
+ * F3-FIX5: a forma de sair vai em todos os canais. O serviço da régua acrescenta ao SMS "Sair: <link>" (o mesmo
+ * token do e-mail; o SMS passa de 160 caracteres e vira concatenado). O modelo do WhatsApp não tem variável para
+ * link: o texto fixo aprovado na Meta deve terminar com `WHATSAPP_OPT_OUT_INSTRUCTION` (dunning.service.ts), e a
+ * resposta "SAIR" à mensagem descadastra o cliente.
  */
 export const DUNNING_TEMPLATE_KEYS = ['lembrete_antes', 'vence_hoje', 'atraso_leve', 'atraso_medio', 'atraso_final'] as const;
 export type DunningTemplateKey = (typeof DUNNING_TEMPLATE_KEYS)[number];
