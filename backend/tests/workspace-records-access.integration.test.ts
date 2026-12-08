@@ -8,6 +8,9 @@ import { DatabaseAccessRepository } from '../api/src/access-control/access.repos
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerSearchRoutes } from '../api/src/plugins/search.js';
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
@@ -62,6 +65,11 @@ const records = {
   contact: randomUUID(), task: randomUUID(), taskB: randomUUID(), ba1: randomUUID(), ba2: randomUUID(), legacy: randomUUID(), contactB: randomUUID(), financeB: randomUUID(),
   moduleCalendar: randomUUID(), moduleLayout: randomUUID(), moduleB: randomUUID(),
 };
+/** F3-C4: títulos do razão (a busca do tipo "Título" lê `fin_documents`), preenchidos no `seed`. */
+const titles: Record<string, string> = {};
+/** Tabelas do razão com linhas do teste, na ordem de limpeza (dependentes antes). */
+const FIN_CLEANUP = ['fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_settings',
+  'fin_dre_lines', 'fin_dre_layouts', 'fin_cost_centers', 'fin_categories', 'fin_bank_accounts'] as const;
 
 // F1-FIX12 item 7: chamadas à cobrança feitas pelos handlers (prova de que quem não tem acesso não chega nela).
 const billingCalls: unknown[][] = [];
@@ -91,6 +99,18 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    // F3-C4: o razão é só inserção; só a limpeza do teste, como dono, desliga os gatilhos na própria transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of FIN_CLEANUP) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of FIN_CLEANUP) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of FIN_CLEANUP) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
@@ -166,6 +186,20 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     await insert(records.moduleCalendar, companyA, 'modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: { segredo: 'x' } });
     await insert(records.moduleLayout, companyA, 'modules', { recordType: 'workspace_layout', layout: { pinned: ['finance'] } });
     await insert(records.moduleB, companyB, 'modules', { recordType: 'module_state', moduleId: 'inventory', enabled: false, settings: {} });
+    // F3-C4: os mesmos lançamentos como títulos do razão (a busca não lê mais o JSON antigo).
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    for (const [key, companyId, amount] of [['ba1', companyA, 100], ['ba2', companyA, 200], ['legacy', companyA, 300], ['financeB', companyB, 999]] as const) {
+      const scope = { tenantId, companyId };
+      const view = await database.withTenantScope(scope, async (tx) => {
+        await provisionFinanceDefaults(tx, scope);
+        return ledger.createDocument(tx, { actorId: users.dono, access: 'system', via: 'api' }, scope, {
+          direction: 'receber', description: `Lançamento ${amount}`, competenceDate: '2026-12-01', origin: 'manual', ownerId: users.dono,
+          allocations: [{ categoryId: defaultCategoryId(scope, 'servicos'), amountCents: amount * 100 }],
+          installments: [{ dueDate: '2026-12-10', amountCents: amount * 100 }], idempotencyKey: `c4-g1-${key}-${tenantId}`,
+        });
+      });
+      titles[key] = view.document.id;
+    }
   }
 
   async function buildServer(): Promise<FastifyInstance> {
@@ -215,20 +249,23 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     return { status: response.statusCode, body: response.json() as { data: any; error: { code: string } | null } };
   }
 
-  it('busca (G1) com o AccessService real: escopo de conta, empresa da sessão e view', async () => {
+  it('busca (G1) com o AccessService real: empresa da sessão e view; F3-C4: títulos do razão (a conta não esconde título, regra da B5)', async () => {
     const search = async (actor: UserKey, url: string) => {
       const response = await server.inject({ method: 'GET', url, headers: { 'x-test-actor': actor } });
       return { status: response.statusCode, ids: response.statusCode === 200 ? (response.json() as { data: { results: Array<{ id: string }> } }).data.results.map((item) => item.id) : [] };
     };
     const financeiro = await search('financeiro', '/api/search?q=Lan%C3%A7amento&types=finance');
     expect(financeiro.status).toBe(200);
-    expect(financeiro.ids).toEqual([records.ba1]);
+    // Escopo de conta: o título aparece (como na lista da API de títulos; a conta só some do detalhe).
+    expect(financeiro.ids.sort()).toEqual([titles.ba1, titles.ba2, titles.legacy].sort());
     const dono = await search('dono', '/api/search?q=Lan%C3%A7amento&types=finance');
-    expect(dono.ids.sort()).toEqual([records.ba1, records.ba2, records.legacy].sort());
-    expect(dono.ids).not.toContain(records.financeB);
+    expect(dono.ids.sort()).toEqual([titles.ba1, titles.ba2, titles.legacy].sort());
+    expect(dono.ids).not.toContain(titles.financeB);
+    // O registro antigo do financeiro (JSON) nunca volta na busca.
+    for (const id of [records.ba1, records.ba2, records.legacy]) expect(dono.ids).not.toContain(id);
     expect((await search('vendedor', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([]);
     expect((await search('dono', `/api/search?q=Cliente&companyId=${companyB}`)).status).toBe(403);
-    expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([records.financeB]);
+    expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([titles.financeB]);
   });
 
   // F2-I3: contacts saiu de workspace_records (410); a mesma regra com tarefas (vendedor não exclui tarefa).

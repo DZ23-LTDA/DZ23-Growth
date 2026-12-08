@@ -181,7 +181,7 @@ const E404 = errorEnvelope(404, ['FINANCE_CATEGORY_NOT_FOUND', 'FINANCE_COST_CEN
 const E409 = errorEnvelope(409, [
   'FINANCE_CATEGORY_NAME_DUPLICATE', 'FINANCE_COST_CENTER_NAME_DUPLICATE', 'FINANCE_COST_CENTER_CODE_DUPLICATE', 'FINANCE_SYSTEM_CATEGORY_LOCKED',
   'FINANCE_BANK_ACCOUNT_DEFAULT_INACTIVE', 'FINANCE_BANK_ACCOUNT_DEFAULT_CONFLICT', 'FINANCE_SETUP_KEY_IMMUTABLE', 'BANK_ACCOUNT_HAS_BALANCE',
-  'BANK_ACCOUNT_OPENING_AFTER_ENTRIES', 'FINANCE_CATEGORY_IN_USE',
+  'BANK_ACCOUNT_OPENING_AFTER_ENTRIES', 'FINANCE_CATEGORY_IN_USE', 'FINANCE_BANK_ACCOUNT_IN_USE_BY_SETTINGS',
 ], 'Conflito com o que já está gravado');
 const E422 = errorEnvelope(422, [
   'FINANCE_SETUP_INVALID', 'FINANCE_CATEGORY_PARENT_NOT_FOUND', 'FINANCE_CATEGORY_CYCLE', 'FINANCE_CATEGORY_DEPTH', 'FINANCE_CATEGORY_KIND_MISMATCH',
@@ -228,7 +228,7 @@ const schemas = {
   },
   deactivateBankAccount: {
     tags, security, params, summary: 'Desativa conta bancária',
-    description: `Saldo (inicial + razão de caixa) diferente de zero → 409 BANK_ACCOUNT_HAS_BALANCE; conta padrão → 409. ${SCOPE_NOTE} Exige contas bancárias: excluir.`,
+    description: `Saldo (inicial + razão de caixa) diferente de zero → 409 BANK_ACCOUNT_HAS_BALANCE; conta padrão → 409; conta usada nas configurações do financeiro (dinheiro ou cartão do PDV, cobranças) → 409 FINANCE_BANK_ACCOUNT_IN_USE_BY_SETTINGS. ${SCOPE_NOTE} Exige contas bancárias: excluir.`,
     response: write,
   },
   getSettings: { tags, security, summary: 'Configurações do financeiro (juros, multa e contas padrão)', description: READ_NOTE, response: read },

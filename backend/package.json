@@ -27,6 +27,7 @@
     "simulador:pix": "tsx scripts/simuladores/pix-bcb-simulador.ts",
     "simulador:parceiro": "tsx scripts/simuladores/parceiro-simulador.ts",
     "simulador:stripe-cartao": "tsx scripts/simuladores/stripe-checkout-simulador.ts",
+    "simulador:mensagens": "tsx scripts/simuladores/mensagens-simulador.ts --port 4660",
     "env:validate:examples": "node dist/scripts/validate-env-examples.js",
     "security:secrets": "node dist/scripts/check-secrets.js",
     "security:rotation": "node dist/scripts/secret-rotation-ledger-check.js",

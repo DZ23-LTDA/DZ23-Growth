@@ -138,7 +138,14 @@ export interface ContractSnapshot {
   lastBillingDate: string | null;
 }
 
-export type RetentionSource = 'sales_document' | 'receivable' | 'sales_contract';
+/**
+ * F3-H1: fontes da guarda do financeiro novo (razão da F3). Cada título, linha de extrato e Pix Automático da
+ * pessoa guarda o nome e o documento que saem das telas, até 31/12 do 5º ano depois do fato.
+ */
+export const FINANCE_RETENTION_SOURCES = ['fin_document', 'fin_bank_transaction', 'fin_pix_mandate'] as const;
+export type FinanceRetentionSource = (typeof FINANCE_RETENTION_SOURCES)[number];
+
+export type RetentionSource = 'sales_document' | 'receivable' | 'sales_contract' | FinanceRetentionSource;
 
 export interface RetentionPlanItem {
   source: RetentionSource;
@@ -155,6 +162,84 @@ export interface RetentionRecord extends RetentionPlanItem {
   legalBasis: string;
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * F3-H1: financeiro novo (razão da F3)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Título da pessoa no razão (a receber ou a pagar), para o bloqueio e a guarda. */
+export interface FinanceDocumentSnapshot {
+  id: string;
+  direction: 'receber' | 'pagar';
+  /** ativo, cancelado ou renegociado. */
+  status: string;
+  /** Parcelas abertas ou pagas em parte (de qualquer situação do título: falha fechada). */
+  openInstallments: number;
+  /** AAAA-MM-DD do fato mais recente: competência, vencimentos e baixas (guarda a mais, nunca a menos). */
+  factDate: string;
+}
+
+/** Linha de extrato da pessoa (pelo documento, pela conciliação ou pelo nome sem outro documento). */
+export interface FinanceBankTransactionSnapshot {
+  id: string;
+  /** AAAA-MM-DD. */
+  postedOn: string;
+  /** Como veio do banco (é o que sai das telas e fica na guarda). */
+  counterpartyName: string | null;
+  counterpartyDocument: string | null;
+}
+
+/** O financeiro da pessoa lido na transação da anonimização (pessoa travada), antes de qualquer gravação. */
+export interface FinanceSnapshot {
+  documents: FinanceDocumentSnapshot[];
+  /** Cobranças criando ou ativas das parcelas da pessoa. */
+  activeCharges: number;
+  /** Pix Automático criando, aguardando autorização ou ativo. */
+  activePixMandates: number;
+  /** Pagamentos que não acharam título (E5), ainda pendentes, das parcelas da pessoa. */
+  pendingUnappliedPayments: number;
+  bankTransactions: FinanceBankTransactionSnapshot[];
+  /** Pix Automático da pessoa (todos): `factDate` = início, fim, autorização ou cancelamento, o mais recente. */
+  pixMandates: Array<{ id: string; factDate: string }>;
+}
+
+export const EMPTY_FINANCE_SNAPSHOT: Readonly<FinanceSnapshot> = Object.freeze({
+  documents: [], activeCharges: 0, activePixMandates: 0, pendingUnappliedPayments: 0, bankTransactions: [], pixMandates: [],
+}) as Readonly<FinanceSnapshot>;
+
+/** Pendências do financeiro que recusam a anonimização (409 PARTY_HAS_OPEN_FINANCE, em `details`). */
+export interface OpenFinanceSummary {
+  openReceivables: number;
+  openPayables: number;
+  activeCharges: number;
+  activePixMandates: number;
+  pendingUnappliedPayments: number;
+}
+
+/** O que a função dz23_private.f3_anonymize_party_finance mexeu (só contagens, sem dado pessoal). */
+export interface FinanceAnonymizationCounts {
+  /** Títulos da pessoa com retention_until gravado. */
+  documents: number;
+  /** Títulos com a descrição ou a observação trocada pelo rótulo (citavam a pessoa). */
+  documentTexts: number;
+  /** Linhas do razão com a descrição trocada pelo rótulo (valores intactos). */
+  ledgerEntries: number;
+  /** Cobranças com o pagador trocado por { anonymized, protocol }. */
+  charges: number;
+  bankTransactions: number;
+  pixMandates: number;
+  /** Regras aprendidas da conciliação desligadas e sem o nome. */
+  reconciliationRules: number;
+  /** Linhas de planilha (alvo finance-titles, C7) esvaziadas. */
+  importRows: number;
+  /** Preferências da régua apagadas (E7; as mensagens não guardam destinatário nem texto). */
+  dunningPreferences: number;
+}
+
+export const EMPTY_FINANCE_COUNTS: Readonly<FinanceAnonymizationCounts> = Object.freeze({
+  documents: 0, documentTexts: 0, ledgerEntries: 0, charges: 0, bankTransactions: 0, pixMandates: 0,
+  reconciliationRules: 0, importRows: 0, dunningPreferences: 0,
+});
+
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */
 export interface AnonymizationApply {
   partyId: string;
@@ -164,6 +249,8 @@ export interface AnonymizationApply {
   /** F2-FIX11: contratos com guarda (o resto da pessoa é limpo). */
   contracts: { retainedIds: string[] };
   anonymizedName: string;
+  /** F3-H1: protocolo do pedido (a função do financeiro confere pessoa, nome e pedido por ele). */
+  protocol: string;
   partyRetentionUntil: string | null;
   retention: RetentionRecord[];
   at: Date;
@@ -200,6 +287,8 @@ export interface AnonymizationOutcome {
     quoteEmails: number;
     /** F2-FIX16: eventos da decisão pelo link com o motivo (nome e comentário digitados) trocado pelo genérico. */
     quoteDecisionEvents: number;
+    /** F3-H1: o financeiro novo (títulos, razão, cobranças, extrato, Pix Automático, regras, planilha e régua). */
+    finance: FinanceAnonymizationCounts;
   };
 }
 
@@ -252,6 +341,59 @@ export interface ExportOpportunity { id: string; title: string; status: string; 
 export interface ExportCreditCheck { checkedAt: string; provider: string; riskBand: string; score: number | null; recommendation: string; legalBasis: string }
 export interface ExportPrivacyRequest { protocol: string; type: string; status: string; openedAt: string }
 
+/** F3-H1: seção `finance` da exportação (só da pessoa pedida). */
+export interface ExportFinanceInstallment { id: string; number: number; dueDate: string; amountCents: number; paidCents: number; status: string }
+export interface ExportFinanceTitle {
+  id: string;
+  direction: 'receber' | 'pagar';
+  description: string;
+  documentNumber: string | null;
+  competenceDate: string;
+  status: string;
+  totalCents: number;
+  retentionUntil: string | null;
+  installments: ExportFinanceInstallment[];
+}
+export interface ExportFinanceSettlement { id: string; installmentId: string; kind: 'baixa' | 'estorno'; paidOn: string; totalCents: number; method: string }
+export interface ExportFinanceCharge {
+  id: string;
+  installmentId: string;
+  kind: string;
+  status: string;
+  amountCents: number;
+  dueDate: string | null;
+  paidAt: string | null;
+  /** Retrato do pagador gravado na cobrança (depois da anonimização: { anonymized, protocol, ... }). */
+  payer: Record<string, unknown>;
+}
+/** Mensagem da régua: só canal, situação e envio (o corpo nunca é guardado, E7). */
+export interface ExportDunningMessage { channel: string; status: string; sentAt: string | null }
+export interface ExportPixMandate {
+  id: string;
+  status: string;
+  frequency: string;
+  startDate: string;
+  endDate: string | null;
+  authorizedAt: string | null;
+  cancelledAt: string | null;
+}
+export interface ExportBankTransaction {
+  id: string;
+  postedOn: string;
+  amountCents: number;
+  description: string;
+  counterpartyName: string | null;
+  counterpartyDocument: string | null;
+}
+export interface ExportFinance {
+  titles: ExportFinanceTitle[];
+  settlements: ExportFinanceSettlement[];
+  charges: ExportFinanceCharge[];
+  dunningMessages: ExportDunningMessage[];
+  pixMandates: ExportPixMandate[];
+  bankTransactions: ExportBankTransaction[];
+}
+
 /** Tudo o que a exportação lê do banco (só da pessoa pedida). */
 export interface PartyPersonalDataSource {
   party: ExportSubject;
@@ -265,6 +407,8 @@ export interface PartyPersonalDataSource {
   importRows: number;
   privacyRequests: ExportPrivacyRequest[];
   auditEvents: number;
+  /** F3-H1: o financeiro novo da pessoa (ausente = vazio). */
+  finance?: ExportFinance;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -290,6 +434,11 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   receivablesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]>;
   /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos), na transação da anonimização. */
   contractsOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]>;
+  /**
+   * F3-H1: o financeiro novo da pessoa (títulos, pendências, extrato e Pix Automático), na transação da
+   * anonimização, ANTES de qualquer gravação (o nome e o documento ainda estão no cadastro).
+   */
+  financeOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FinanceSnapshot>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
 }
 
@@ -308,6 +457,7 @@ export type PrivacySubjectErrorCode =
   | 'PARTY_NOT_FOUND'
   | 'PARTY_HAS_OPEN_RECEIVABLES'
   | 'PARTY_HAS_ACTIVE_CONTRACTS'
+  | 'PARTY_HAS_OPEN_FINANCE'
   | 'PARTY_ALREADY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
@@ -338,4 +488,30 @@ export const privacyErrors = {
   /** F2-FIX12: contrato recorrente ativo ou suspenso ainda cobra a pessoa (o gerador D4 não pode cobrar anonimizado). */
   activeContracts: (numbers: number[]) => new PrivacySubjectError(409, 'PARTY_HAS_ACTIVE_CONTRACTS', 'Há contratos recorrentes ativos deste cliente. Encerre os contratos antes de anonimizar.', { contracts: numbers }),
   alreadyAnonymized: () => new PrivacySubjectError(409, 'PARTY_ALREADY_ANONYMIZED', 'Este cadastro já foi anonimizado.'),
+  /** F3-H1: título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo ou pagamento sem título. */
+  openFinance: (summary: OpenFinanceSummary) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_FINANCE', openFinanceMessage(summary), { ...summary }),
 } as const;
+
+/** "Há pendências no financeiro desta pessoa: …. <o que fazer> antes de anonimizar." Sem dado pessoal. */
+export function openFinanceMessage(summary: OpenFinanceSummary): string {
+  const found: string[] = [];
+  const todo: string[] = [];
+  if (summary.openReceivables > 0) found.push(`${summary.openReceivables} parcela(s) a receber em aberto`);
+  if (summary.openPayables > 0) found.push(`${summary.openPayables} parcela(s) a pagar em aberto`);
+  if (summary.openReceivables > 0 || summary.openPayables > 0) todo.push('Quite, cancele ou renegocie os títulos');
+  if (summary.activeCharges > 0) {
+    found.push(`${summary.activeCharges} cobrança(s) ativa(s)`);
+    todo.push('cancele as cobranças');
+  }
+  if (summary.activePixMandates > 0) {
+    found.push(`${summary.activePixMandates} Pix Automático ativo ou aguardando autorização`);
+    todo.push('cancele o Pix Automático');
+  }
+  if (summary.pendingUnappliedPayments > 0) {
+    found.push(`${summary.pendingUnappliedPayments} pagamento(s) sem título pendente(s)`);
+    todo.push('resolva os pagamentos sem título');
+  }
+  const action = todo.length <= 1 ? todo.join('') : `${todo.slice(0, -1).join(', ')} e ${todo[todo.length - 1]}`;
+  const sentence = action.charAt(0).toUpperCase() + action.slice(1);
+  return `Há pendências no financeiro desta pessoa: ${found.join(', ')}. ${sentence} antes de anonimizar.`;
+}

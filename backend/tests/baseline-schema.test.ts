@@ -100,6 +100,10 @@ const FORWARD_MIGRATIONS = [
   '20261203001200_f3_pagamentos_sem_titulo.sql', // F3-E5: f3-pagamentos-sem-titulo-migration.test.ts
   '20261203001300_f3_pix_automatico.sql', // F3-E6: f3-pix-automatico-migration.test.ts
   '20261203001400_f3_lotes_e_alcadas.sql', // F3-E8: f3-lotes-e-alcadas-migration.test.ts
+  '20261203001480_f3_pessoa_em_uso_razao.sql', // F3-C4: f3-pessoa-em-uso-razao-migration.test.ts
+  '20261203001500_f3_dda.sql', // F3-D6: f3-dda-migration.test.ts
+  '20261203001600_f3_regua.sql', // F3-E7: f3-regua-migration.test.ts
+  '20261203001700_f3_lgpd_financeiro.sql', // F3-H1: f3-lgpd-financeiro-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

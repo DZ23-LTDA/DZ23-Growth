@@ -84,10 +84,11 @@ const ROWS: SearchCandidate[] = [
   candidate('sale', 'deal-proprio', { title: 'Oportunidade do vendedor', ownerId: 'u-vendedor' }, 'u-vendedor'),
   candidate('sale', 'deal-colega', { title: 'Oportunidade do colega', ownerId: 'u-colega' }, 'u-colega'),
   candidate('sale', 'deal-sem-dono', { title: 'Oportunidade antiga' }, 'u-colega'),
-  candidate('finance', 'f-ba1', { description: 'Aluguel', direction: 'receber', bankAccountId: 'ba1', costCenterId: 'cc1' }),
-  candidate('finance', 'f-ba2', { description: 'Aluguel filial', direction: 'receber', bankAccountId: 'ba2', costCenterId: 'cc1' }),
-  candidate('finance', 'f-sem-conta', { description: 'Aluguel antigo', direction: 'receber' }),
-  candidate('finance', 'f-pagar-ba1', { description: 'Fornecedor', direction: 'pagar', bankAccountId: 'ba1', costCenterId: 'cc1' }),
+  // F3-C4: títulos do razão (documento): direção, dono do documento e das parcelas e centros do rateio.
+  candidate('finance', 'f-ba1', { description: 'Aluguel', direction: 'receber', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: ['cc1'], allocationWithoutCenter: false }),
+  candidate('finance', 'f-ba2', { description: 'Aluguel filial', direction: 'receber', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: ['cc2'], allocationWithoutCenter: false }),
+  candidate('finance', 'f-sem-conta', { description: 'Aluguel antigo', direction: 'receber', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: [], allocationWithoutCenter: true }),
+  candidate('finance', 'f-pagar-ba1', { description: 'Fornecedor', direction: 'pagar', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: ['cc1'], allocationWithoutCenter: false }),
   candidate('purchase', 'pc1', { number: 'PC-10', supplier: 'Fornecedor X' }),
   candidate('contract', 'ct1', { title: 'Contrato de manutenção' }),
   candidate('document', 'd1', { title: 'Procuração' }),
@@ -101,6 +102,7 @@ function service(rows: SearchCandidate[] = ROWS, access: SearchAccessPort = port
   'u-vendedor': accessFor('vendedor'),
   'u-financeiro': accessFor('financeiro'),
   'u-financeiro-ba1': accessFor('financeiro', { bankAccountIds: ['ba1'], costCenterIds: 'all' }),
+  'u-financeiro-cc1': accessFor('financeiro', { bankAccountIds: 'all', costCenterIds: ['cc1'] }),
   'u-contador': accessFor('contador'),
   'u-leitura': accessFor('somente_leitura'),
 })) {
@@ -250,18 +252,22 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     // F3-A1: o vendedor vê contas a receber "só as suas" — o financeiro vai ao banco já filtrado pelo dono.
     const asked = repository.calls[0]!.types.map((filter) => filter.type).sort();
     expect(asked).toEqual(['conversation', 'customer', 'finance', 'product', 'sale', 'task'].sort());
-    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ ownerId: 'u-vendedor' });
+    // F3-C4: por direção (regra da API de títulos): só a receber, dele.
+    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ financeDirections: [{ direction: 'receber', ownerId: 'u-vendedor' }] });
     // ownOnly vai também como filtro do banco (os 5 por tipo saem só do que ele pode ver).
     expect(repository.calls[0]!.types.find((filter) => filter.type === 'sale')).toMatchObject({ ownerId: 'u-vendedor' });
     expect(repository.calls[0]!.types.find((filter) => filter.type === 'customer')).not.toHaveProperty('ownerId');
   });
 
-  it('busca respeita escopo: financeiro restrito a ba1 não recebe lançamento de ba2 nem sem conta', async () => {
+  it('busca respeita escopo (F3-C4, regra da B5): centro restrito não recebe título de outro centro nem sem centro; conta não esconde título', async () => {
     const { repository, search } = service();
-    const results = (await search.search(input('u-financeiro-ba1'))).results;
+    const results = (await search.search(input('u-financeiro-cc1'))).results;
     expect(ids(results.filter((result) => result.type === 'finance'))).toEqual(['f-ba1', 'f-pagar-ba1']);
-    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ bankAccountIds: ['ba1'] });
-    // Sem restrição de conta, vê todos (inclusive o antigo sem conta).
+    expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ costCenterIds: ['cc1'] });
+    // Escopo de conta: o título aparece (a conta só some do detalhe, como na API de títulos).
+    const byAccount = (await search.search(input('u-financeiro-ba1'))).results;
+    expect(ids(byAccount.filter((result) => result.type === 'finance'))).toEqual(['f-ba1', 'f-ba2', 'f-pagar-ba1', 'f-sem-conta']);
+    // Sem restrição, vê todos.
     const free = (await search.search(input('u-financeiro'))).results;
     expect(ids(free.filter((result) => result.type === 'finance'))).toEqual(['f-ba1', 'f-ba2', 'f-pagar-ba1', 'f-sem-conta']);
   });

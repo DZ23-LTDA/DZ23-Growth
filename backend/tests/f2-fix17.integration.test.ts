@@ -21,8 +21,9 @@ import type { ImportContext } from '../api/src/imports/index.js';
  *           até para o migrador); quem só tem a unidade U1 não lê, não cria e não atualiza pendência
  *           de venda da U2 (mesma regra de pos_sales_scope); quem tem as duas vê as duas.
  *   item 8  pessoa só com título do Financeiro (a receber ou a pagar) está em uso: a lista da API
- *           (isReferenced) e o guarda do banco (exclusão lógica pelo app) recusam; título excluído não
- *           conta. Desfazer importação confere dentro da transação: o que tem título fica (EM_USO).
+ *           (isReferenced) e o guarda do banco (exclusão lógica pelo app) recusam. F3-C4: o título é o do
+ *           RAZÃO (fin_documents.party_id; migração 001480); o registro antigo do JSON não conta mais.
+ *           Desfazer importação confere dentro da transação: o que tem título fica (EM_USO).
  *           Catálogo: isReferenced com a transação trava o item e confere nela.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
@@ -74,6 +75,31 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     }
   }
 
+  /**
+   * F3-C4: título do Financeiro no RAZÃO para a pessoa (a receber ou a pagar): documento, rateio e parcela,
+   * gravados pelo migrador (este inquilino de teste não tem linha em companies para os padrões do financeiro).
+   */
+  async function ledgerTitle(partyId: string, direction: 'receber' | 'pagar', amountCents: number): Promise<void> {
+    const category = randomUUID();
+    const document = randomUUID();
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [category, tenantId, companyA, `Categoria FIX17 ${category.slice(0, 8)}`, direction === 'pagar' ? 'despesa' : 'receita',
+          direction === 'pagar' ? 'despesas_operacionais' : 'receita_bruta', actor]);
+      await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, origin, total_cents, installments_count, owner_id, created_by)
+        VALUES ($1, $2, $3, $4, $5, 'Título manual', '2027-03-01', 'manual', $6, 1, $7, $7)`, [document, tenantId, companyA, direction, partyId, amountCents, actor]);
+      await admin.query(`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, $5, $6)`,
+        [tenantId, companyA, document, category, amountCents, actor]);
+      await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, created_by)
+        VALUES ($1, $2, $3, $4, 1, '2027-03-10', $5, $6, $6)`, [randomUUID(), tenantId, companyA, document, amountCents, actor]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+  }
+
   async function sale(companyId: string, id: string, unit: string | null): Promise<void> {
     await asMigrator(companyId, [U1, U2], async () => {
       const register = randomUUID();
@@ -97,6 +123,19 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     await admin.query('DELETE FROM public.data_import_batches WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.party_addresses WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.party_contacts WHERE tenant_id = $1', [tenantId]);
+    // F3-C4: os títulos do razão do teste (só inserção): só a limpeza, como dono, desliga os gatilhos na transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      const tables = ['fin_installments', 'fin_allocations', 'fin_documents', 'fin_categories'];
+      for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of tables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
   }
@@ -164,15 +203,12 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     expect(both.rows.map((row) => (row as { sale_id: string }).sale_id).sort()).toEqual([SALE_U1, SALE_U2].sort());
   });
 
-  it('item 8: pessoa só com título do Financeiro (a pagar) está em uso — API e guarda do banco; título excluído não conta', async () => {
+  it('item 8: pessoa só com título do Financeiro (a pagar) está em uso — API e guarda do banco; F3-C4: o título é o do razão', async () => {
     const parties = new DrizzlePartiesRepository(database);
     const person = randomUUID();
-    const title = randomUUID();
     await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
       VALUES ($1, $2, $3, 'pj', ARRAY['supplier'], 'Fornecedor FIX17', $4, $4, $4)`, [person, tenantId, companyA, actor]);
-    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
-      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-    [title, tenantId, companyA, JSON.stringify({ direction: 'pagar', partyId: person, amount: 50, description: 'Título manual' }), actor]);
+    await ledgerTitle(person, 'pagar', 5_000);
 
     expect(await parties.isReferenced(scopeA, person)).toBe(true);
     expect(await database.withTenantScope(scopeA, (tx) => parties.isReferenced(scopeA, person, tx))).toBe(true);
@@ -184,11 +220,16 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     expect(direct).toMatchObject({ code: '23503', message: 'PARTY_IN_USE' });
     await expect(database.withTenantScope(scopeA, (tx) => parties.softDelete(tx, scopeA, person, actor))).rejects.toMatchObject({ code: 'PARTY_IN_USE' });
 
-    // Título excluído (lógico) não prende a pessoa.
-    await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [title]);
-    expect(await parties.isReferenced(scopeA, person)).toBe(false);
-    await database.withTenantScope(scopeA, (tx) => parties.softDelete(tx, scopeA, person, actor));
-    expect((await admin.query('SELECT deleted_at IS NOT NULL AS gone FROM public.parties WHERE id = $1', [person])).rows[0]).toEqual({ gone: true });
+    // F3-C4: o registro ANTIGO do financeiro (JSON) não prende mais a pessoa (o válido foi copiado para o razão).
+    const legacyOnly = randomUUID();
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['supplier'], 'Fornecedor só do JSON', $4, $4, $4)`, [legacyOnly, tenantId, companyA, actor]);
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
+    [randomUUID(), tenantId, companyA, JSON.stringify({ direction: 'pagar', partyId: legacyOnly, amount: 50, description: 'Título antigo' }), actor]);
+    expect(await parties.isReferenced(scopeA, legacyOnly)).toBe(false);
+    await database.withTenantScope(scopeA, (tx) => parties.softDelete(tx, scopeA, legacyOnly, actor));
+    expect((await admin.query('SELECT deleted_at IS NOT NULL AS gone FROM public.parties WHERE id = $1', [legacyOnly])).rows[0]).toEqual({ gone: true });
   });
 
   it('item 8: desfazer importação confere dentro da transação — a pessoa com título do Financeiro fica (EM_USO)', async () => {
@@ -201,9 +242,8 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     const created = (await service.rows(scopeA, preview.batchId, { status: 'criada', page: 1, pageSize: 50 })).items;
     expect(created).toHaveLength(2);
     const kept = created[1]!.recordId!;
-    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
-      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-    [randomUUID(), tenantId, companyA, JSON.stringify({ direction: 'receber', partyId: kept, amount: 80 }), actor]);
+    // F3-C4: título a receber no razão.
+    await ledgerTitle(kept, 'receber', 8_000);
 
     const undo = await service.undo(context(), preview.batchId, { canRemove: () => true });
     expect(undo).toMatchObject({ removed: 1, kept: 1 });

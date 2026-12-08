@@ -6,16 +6,73 @@ import type { WorkspaceRecordResource } from '../workspace-records/index.js';
  * Os demais continuam sendo recursos de registro.
  */
 export const dashboardCommercialResources = ['customers', 'opportunities', 'sales'] as const;
-export const dashboardWorkspaceResources = ['finance', 'tasks', 'automations', 'whatsapp', 'modules'] as const satisfies readonly WorkspaceRecordResource[];
-export const dashboardResources = [...dashboardCommercialResources, ...dashboardWorkspaceResources] as const;
+/**
+ * F3-C4: o dataset `finance` do Início vem do RAZÃO (`fin_ledger_entries` de caixa, `fin_settlements` e
+ * `fin_installments`), com a visibilidade da API de títulos (B5) — nunca de `workspace_records`. O nome
+ * do dataset continua `finance` (contrato da tela).
+ */
+export const dashboardLedgerResources = ['finance'] as const;
+export const dashboardWorkspaceResources = ['tasks', 'automations', 'whatsapp', 'modules'] as const satisfies readonly WorkspaceRecordResource[];
+export const dashboardResources = [...dashboardCommercialResources, ...dashboardLedgerResources, ...dashboardWorkspaceResources] as const;
 
 export type DashboardCommercialResource = typeof dashboardCommercialResources[number];
+export type DashboardLedgerResource = typeof dashboardLedgerResources[number];
 export type DashboardWorkspaceResource = typeof dashboardWorkspaceResources[number];
 export type DashboardResource = typeof dashboardResources[number];
 
 export function isDashboardCommercialResource(resource: DashboardResource): resource is DashboardCommercialResource {
   return (dashboardCommercialResources as readonly string[]).includes(resource);
 }
+
+export function isDashboardLedgerResource(resource: DashboardResource): resource is DashboardLedgerResource {
+  return (dashboardLedgerResources as readonly string[]).includes(resource);
+}
+
+/**
+ * F3-C4: o que o painel lê do razão para um perfil, em CENTAVOS (convertidos para reais só no fim).
+ * Datas `AAAA-MM-DD` (o dia do fuso do painel para o período; "hoje" e vencidas pelo dia de São Paulo
+ * e pelo calendário bancário, como a lista de títulos).
+ */
+export type DashboardFinanceSnapshot = {
+  /** Parcelas visíveis (todas as situações), para o estado do dataset. */
+  titleCount: number;
+  /** Σ das linhas de CAIXA dos títulos a receber no período (baixas − estornos, com multa e juros). */
+  receivedCents: number;
+  /** O mesmo no período anterior (mesma duração). */
+  previousReceivedCents: number;
+  /** Baixas de títulos a receber no período que não foram estornadas. */
+  receiptsCount: number;
+  /** Σ das linhas de caixa dos títulos a pagar no período (positivo = saiu dinheiro). */
+  paidCents: number;
+  /** Série mensal (AAAA-MM) do período: entradas e saídas de caixa dos títulos. */
+  monthly: Array<{ period: string; inCents: number; outCents: number }>;
+  /** Aberto (valor − pago) de todas as parcelas a receber abertas ou parciais (vencidas inclusive). */
+  receivablesOpenCents: number;
+  /** Aberto das parcelas a receber vencidas (depois do próximo dia útil do vencimento). */
+  receivableOverdueCents: number;
+  /** Aberto das parcelas a receber que vencem de hoje (ou do início do período) até o fim do período. */
+  receivableForecastCents: number;
+  /** Aberto de todas as parcelas a pagar abertas ou parciais. */
+  payablesOpenCents: number;
+  /** Aberto das parcelas a pagar que vencem de hoje (ou do início do período) até o fim do período. */
+  payableForecastCents: number;
+  /** Parcelas a receber vencidas (até 200, pelo vencimento) e quantas são no total. */
+  overdueReceivables: Array<{ installmentId: string; title: string; dueDate: string; openCents: number; ownerId: string }>;
+  overdueReceivablesTotal: number;
+};
+
+export type DashboardFinanceLoadInput = {
+  tenantId: string;
+  companyId: string;
+  from: Date;
+  to: Date;
+  previousFrom: Date;
+  previousTo: Date;
+  timezone: string;
+};
+
+/** Quem lê o razão para o painel (a rota liga a visibilidade do perfil). */
+export type DashboardFinanceLoader = { load(input: DashboardFinanceLoadInput): Promise<DashboardFinanceSnapshot> };
 export type DashboardAvailability = 'available' | 'partial' | 'unavailable';
 
 export type DashboardQuery = {
@@ -148,13 +205,13 @@ export type DashboardSummary = {
   definitions: {
     contactsCreated: 'customers (parties with the customer role) whose createdAt is inside the requested period';
     openDeals: 'current pipeline opportunities whose status is open (aberta)';
-    revenueReceived: 'incoming finance records with canonical received status and a valid payment timestamp inside the requested period';
-    receivablesOpen: 'current finance records with canonical open or overdue status';
+    revenueReceived: 'cash ledger lines of receivable titles (settlements minus reversals, fine and interest included) dated inside the requested period';
+    receivablesOpen: 'open amount (value minus paid) of receivable installments that are open or partially paid, overdue included';
     tasksOpen: 'current tasks whose canonical status is not done or closed';
     automationsConfigured: 'current configured automation records';
     attention: 'verified overdue tasks, overdue receivables and failed automation runs; critical task age is 7 days, critical receivable age is 30 days or value is at least BRL 10000';
     commercialJourney: 'period volumes by canonical source; proposals are open opportunities in a Proposta stage (current stock); sales are confirmed sales documents issued in the period (same source as the sales report); cross-stage conversion is null when record linkage cannot prove a cohort conversion';
-    financeOverview: 'realized and projected net movement derived from explicit direction, canonical status and valid due or payment timestamps; it is not bank balance, accounting revenue, profit or margin';
+    financeOverview: 'realized cash movement of titles in the ledger and projected open installments due until the end of the period; it is not bank balance, accounting revenue, profit or margin';
     serviceOverview: 'inbox_thread records only; awaiting team means the latest valid message is from the customer';
     operationOverview: 'current task obligations plus optional modules explicitly enabled for the company';
   };

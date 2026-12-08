@@ -13,7 +13,11 @@ import { openFinanceSyncFinanceJob } from '../banking/connections/open-finance-s
 import { recurrencesFinanceJob } from '../finance/recurrences/recurrences.job.js';
 import { chargeCancelRetryFinanceJob } from '../payments/webhooks/charge-cancel-retry.job.js';
 import { pixAutomaticoFinanceJob } from '../payments/mandates/mandate-charges.job.js';
+import { batchRecheckFinanceJob } from '../payments/batches/batch-recheck.job.js';
+import { ddaSyncFinanceJob } from '../banking/dda/dda-sync.job.js';
+import { reguaCobrancaFinanceJob } from '../dunning/dunning.job.js';
 
 import type { FinanceJob } from './finance-worker.runtime.js';
 
-export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob];
+export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
+  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob];

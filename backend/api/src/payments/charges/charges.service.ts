@@ -375,6 +375,10 @@ export class ChargesService<Tx = unknown> {
    * só uma grava e chama o provedor; a outra devolve o estado atual sem chamar.
    */
   private async dispatch(context: ChargeContext, scope: FinanceScope, charge: ChargeRecord, given?: ResolvedPaymentProvider): Promise<ChargeRecord> {
+    // F3-FIX3 (E6): o Pix Automático é agendado só pela rotina do mandato (`scheduleMandateCharge`, mesmo txid). O
+    // `createCharge` genérico recusa esse tipo (definitivo): retomar aqui viraria 'falhou' e liberaria um boleto/Pix
+    // manual com o agendamento possivelmente vivo no PSP — cobrança em dobro. Fica 'criando' (quem chamou devolve 409).
+    if (charge.kind === 'pix_automatico') return charge;
     const attemptedAt = this.now().toISOString();
     const marked = await this.tx(scope, (tx) => this.repo.update(tx, scope, charge.id, 'criando', { attemptedAt, updatedBy: context.actorId },
       { attemptedAt: charge.attemptedAt }));
@@ -432,7 +436,10 @@ export class ChargesService<Tx = unknown> {
     const release = async (): Promise<void> => {
       if (released) return;
       released = true;
-      await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { sendingAt: null, updatedBy: context.actorId })).catch(() => undefined);
+      // F3-FIX3: só limpa a marca se ainda for a DESTE processo (compare-and-set): se a marca venceu e outro
+      // processo a tomou, apagá-la deixaria um terceiro reconsultar junto com ele.
+      await this.tx(scope, (tx) => this.repo.update(tx, scope, attempt.id, 'falhou', { sendingAt: null, updatedBy: context.actorId },
+        { sendingAt: attempt.sendingAt! })).catch(() => undefined);
     };
     let resolved: ResolvedPaymentProvider;
     try {
@@ -565,11 +572,25 @@ export class ChargesService<Tx = unknown> {
     return current ?? charge;
   }
 
-  /** Para a reprogramação/cancelamento da parcela (B3/E5): cancela a cobrança ativa dela, com motivo. */
+  /**
+   * Para a reprogramação/cancelamento da parcela (B3/E5): cancela a cobrança ativa dela, com motivo.
+   *
+   * F3-FIX3: também resolve a tentativa INCERTA ('falhou' + dúvida) — ela pode existir viva no provedor e ser
+   * paga sem aviso. É reconsultada com o MESMO pedido e cancelada lá (como antes de uma nova cobrança); se o
+   * provedor continuar sem responder, lança (CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED) e a rotina de retentativa
+   * (`listCancelPending` também lista a incerta de parcela encerrada) tenta de novo. O banco garante no máximo
+   * uma tentativa aberta por parcela (ativa OU incerta: índice da FIX2).
+   */
   async cancelForInstallment(context: ChargeContext, scope: FinanceScope, input: { installmentId: string; reason: string }): Promise<ChargeView | null> {
     const live = await this.tx(scope, (tx) => this.repo.liveForInstallment(tx, scope, input.installmentId));
-    if (!live || live.status !== 'ativa') return null;
-    return this.view(await this.cancelLoaded(context, scope, live, input.reason));
+    if (live && live.status === 'ativa') return this.view(await this.cancelLoaded(context, scope, live, input.reason));
+    const uncertain = await this.tx(scope, (tx) => this.repo.uncertainForInstallment(tx, scope, input.installmentId));
+    let last: ChargeRecord | null = null;
+    for (const attempt of uncertain) {
+      await this.settleUncertain(context, scope, attempt);
+      last = (await this.tx(scope, (tx) => this.repo.findById(tx, scope, attempt.id))) ?? attempt;
+    }
+    return last ? this.view(last) : null;
   }
 
   /* ---------------------------------------------------------------------------------- reemitir */

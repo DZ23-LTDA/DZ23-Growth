@@ -9,7 +9,8 @@
 import { bankConnectionsHealthEntry } from '../../banking/connections/connections.health.js';
 import { bcbSgsHealthEntry } from './providers/bcb-sgs.health.js';
 import { financeWorkerHealthEntry } from './providers/finance-worker.health.js';
-import { emailHealthEntry, smsHealthEntry, whatsappHealthEntry } from './providers/messaging.health.js';
+import { emailHealthEntry, whatsappHealthEntry } from './providers/messaging.health.js';
+import { dunningSmsHealthEntry } from '../../dunning/channels/sms.channel.js';
 import { openFinanceHealthEntry } from './providers/open-finance.health.js';
 import { partnerHealthEntry } from './providers/partner.health.js';
 import { pixBcbHealthEntry } from './providers/pix-bcb.health.js';
@@ -28,7 +29,8 @@ export const PROVIDER_HEALTH_FACTORIES: readonly ProviderHealthEntryFactory[] = 
   partnerHealthEntry,
   stripeCardHealthEntry,
   emailHealthEntry,
-  smsHealthEntry,
+  // F3-E7: o SMS da régua (SMS_PROVIDER none|simulador|zenvia) substitui o cartão provisório da F1.
+  dunningSmsHealthEntry(),
   whatsappHealthEntry,
   bcbSgsHealthEntry,
   serasaHealthEntry,

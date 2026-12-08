@@ -79,7 +79,13 @@ export interface WebhookCharge {
 
 export type ChargeLookup = { chargeId: string } | { provider: string; providerRef: string };
 
-/** Cobrança viva no provedor cuja parcela já não deveria ser cobrada (cancelamento pendente). */
+/**
+ * Cobrança viva no provedor cuja parcela já não deveria ser cobrada (cancelamento pendente): a 'ativa' e, desde a
+ * F3-FIX3, a tentativa INCERTA ('falhou' + dúvida: pode existir viva lá). Reprogramação: vencimento novo depois
+ * do da cobrança OU qualquer reprogramação registrada (trilha `finance.installment.reschedule`) depois de a
+ * cobrança nascer — inclusive para data ANTERIOR, que a comparação de datas não pega (o vencimento da cobrança
+ * pode ser legitimamente posterior ao da parcela: próximo dia útil, cobrança de vencida, reemissão).
+ */
 export interface CancelPendingCharge {
   chargeId: string;
   installmentId: string;
@@ -255,9 +261,14 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
         JOIN public.fin_installments AS i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
        WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
-         AND c.status = 'ativa' AND c.provider_charge_id IS NOT NULL
+         AND ((c.status = 'ativa' AND c.provider_charge_id IS NOT NULL) OR (c.status = 'falhou' AND c.outcome_uncertain))
          AND (i.status IN ('cancelada', 'renegociada', 'paga') OR d.status <> 'ativo'
-              OR (c.due_date IS NOT NULL AND c.kind IN ('boleto_pix', 'pix') AND i.due_date > c.due_date))
+              OR (c.due_date IS NOT NULL AND c.kind IN ('boleto_pix', 'pix') AND i.due_date > c.due_date)
+              OR (c.due_date IS NOT NULL AND c.kind IN ('boleto_pix', 'pix') AND EXISTS (
+                    SELECT 1 FROM public.audit_trail AS a
+                     WHERE a.tenant_id = c.tenant_id AND a.company_id = c.company_id AND a.resource = 'fin_installments'
+                       AND a.record_id = c.installment_id::text AND a.action = 'finance.installment.reschedule'
+                       AND a.occurred_at >= c.created_at)))
        ORDER BY c.updated_at, c.id
        LIMIT ${limit}`);
     return (rows.rows as Array<{ charge_id: string; installment_id: string; reason: CancelPendingCharge['reason'] }>)
@@ -313,15 +324,19 @@ export class DrizzlePaymentWebhookOwners implements PaymentWebhookOwners {
  * ---------------------------------------------------------------------------------------------- */
 
 type Scoped<T> = T & { scope: FinanceScope };
-type MemoryCharge = WebhookCharge & { dueDate: string | null; cancelReason: string | null; updatedBy: string | null };
+type MemoryCharge = WebhookCharge & { dueDate: string | null; cancelReason: string | null; updatedBy: string | null; outcomeUncertain: boolean; createdAt: string };
 type MemoryHook = { id: string; tokenSha256: string; activatedAt: string | null; revokedAt: string | null; createdBy: string };
 
 const CHARGE_TRANSITIONS: Record<WebhookChargeStatus, readonly WebhookChargeStatus[]> = {
   criando: ['ativa', 'falhou', 'paga', 'cancelada', 'expirada'], ativa: ['paga', 'cancelada', 'expirada'], paga: [], cancelada: [], expirada: [], falhou: [],
 };
 
-/** Estado da parcela para a rotina de cancelamento pendente (em memória, quem semeia informa). */
-export type MemoryInstallmentState = { status: 'aberta' | 'parcial' | 'paga' | 'cancelada' | 'renegociada'; dueDate: string; documentStatus: 'ativo' | 'cancelado' | 'renegociado' };
+/**
+ * Estado da parcela para a rotina de cancelamento pendente (em memória, quem semeia informa). `rescheduledAt`:
+ * última reprogramação (no banco, a trilha `finance.installment.reschedule`).
+ */
+export type MemoryInstallmentState = { status: 'aberta' | 'parcial' | 'paga' | 'cancelada' | 'renegociada'; dueDate: string; documentStatus: 'ativo' | 'cancelado' | 'renegociado';
+  rescheduledAt?: string };
 
 export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepository<unknown>, PaymentWebhookOwners {
   private readonly unapplied = new Map<string, Scoped<UnappliedPayment>>();
@@ -339,10 +354,11 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
   }
 
   /** Semeia uma cobrança (como a E1 a teria gravado). */
-  seedCharge(scope: FinanceScope, charge: Partial<WebhookCharge> & Pick<WebhookCharge, 'id' | 'installmentId' | 'provider' | 'amountCents'> & { dueDate?: string | null }): void {
+  seedCharge(scope: FinanceScope, charge: Partial<WebhookCharge> & Pick<WebhookCharge, 'id' | 'installmentId' | 'provider' | 'amountCents'>
+    & { dueDate?: string | null; outcomeUncertain?: boolean; createdAt?: string }): void {
     this.charges.set(charge.id.toLowerCase(), {
       kind: 'boleto_pix', status: 'ativa', providerChargeId: null, providerPaymentRef: null, paidAt: null, paidCents: null, dueDate: null, cancelReason: null,
-      updatedBy: null, ...structuredClone(charge), scope: { ...scope },
+      updatedBy: null, outcomeUncertain: false, createdAt: this.clock().toISOString(), ...structuredClone(charge), scope: { ...scope },
     } as Scoped<MemoryCharge>);
   }
 
@@ -439,13 +455,18 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
   async listCancelPending(_tx: unknown, scope: FinanceScope, limit: number): Promise<CancelPendingCharge[]> {
     const result: CancelPendingCharge[] = [];
     for (const charge of this.charges.values()) {
-      if (!this.same(charge.scope, scope) || charge.status !== 'ativa' || charge.providerChargeId === null) continue;
+      if (!this.same(charge.scope, scope)) continue;
+      const live = charge.status === 'ativa' && charge.providerChargeId !== null;
+      const uncertain = charge.status === 'falhou' && charge.outcomeUncertain;
+      if (!live && !uncertain) continue;
       const state = this.installments.get(`${scope.tenantId}|${scope.companyId}|${charge.installmentId.toLowerCase()}`);
       if (!state) continue;
+      const dated = charge.dueDate !== null && (charge.kind === 'boleto_pix' || charge.kind === 'pix');
+      const rescheduled = dated && ((state.dueDate > charge.dueDate!) || (state.rescheduledAt !== undefined && state.rescheduledAt >= charge.createdAt));
       const reason: CancelPendingCharge['reason'] | null = state.status === 'cancelada' || state.documentStatus === 'cancelado' ? 'parcela_cancelada'
         : state.status === 'renegociada' || state.documentStatus === 'renegociado' ? 'parcela_renegociada'
           : state.status === 'paga' ? 'parcela_paga'
-            : charge.dueDate !== null && (charge.kind === 'boleto_pix' || charge.kind === 'pix') && state.dueDate > charge.dueDate ? 'parcela_reprogramada' : null;
+            : rescheduled ? 'parcela_reprogramada' : null;
       if (reason) result.push({ chargeId: charge.id, installmentId: charge.installmentId, reason });
     }
     return result.slice(0, limit);

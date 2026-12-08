@@ -376,14 +376,15 @@ export function clampPage(query: PartyListQuery): { page: number; pageSize: numb
 
 /**
  * Tabelas que apontam para a pessoa; as que ainda não existem (fases seguintes) são puladas.
- * F2-FIX17: inclui os títulos do Financeiro (contas a receber e a pagar em workspace_records,
- * resource 'finance', com a pessoa em data.partyId) — pessoa só com título manual também está em uso.
+ * F2-FIX17: inclui os títulos do Financeiro — pessoa só com título manual também está em uso.
+ * F3-C4: o título é o do RAZÃO (`fin_documents.party_id`, a receber ou a pagar, qualquer situação: o
+ * título cancelado ou pago continua apontando a pessoa), não mais o JSON antigo de workspace_records.
  */
 export const PARTY_REFERENCE_SOURCES = [
   { table: 'sales_documents', column: 'party_id' },
   { table: 'sales_contracts', column: 'party_id' },
   { table: 'crm_opportunities', column: 'party_id' },
-  { table: 'workspace_records', column: 'data', financeTitle: true },
+  { table: 'fin_documents', column: 'party_id' },
 ] as const;
 
 type PgErrorLike = { code?: string; constraint?: string; message?: string; cause?: PgErrorLike };
@@ -646,12 +647,7 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
         `);
       }
       // Nomes vêm da lista fixa acima (nunca da requisição); o RLS de cada tabela restringe à empresa.
-      const probes = sources.map((source) => ('financeTitle' in source
-        // F2-FIX17: título do Financeiro (a receber ou a pagar) vivo com a pessoa em data.partyId.
-        ? sql`SELECT 1 FROM public.workspace_records
-               WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND resource = 'finance'
-                 AND deleted_at IS NULL AND data ->> 'partyId' = ${id}`
-        : sql`SELECT 1 FROM public.${sql.identifier(source.table)} WHERE ${sql.identifier(source.column)} = ${id}::uuid`));
+      const probes = sources.map((source) => sql`SELECT 1 FROM public.${sql.identifier(source.table)} WHERE ${sql.identifier(source.column)} = ${id}::uuid`);
       const found = await tx.execute(sql`SELECT EXISTS (${sql.join(probes, sql` UNION ALL `)}) AS referenced`);
       return (found.rows[0] as { referenced?: boolean } | undefined)?.referenced === true;
     });

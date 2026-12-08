@@ -5,6 +5,7 @@ import type {
   ExportContact,
   ExportContract,
   ExportCreditCheck,
+  ExportFinance,
   ExportOpportunity,
   ExportPrivacyRequest,
   ExportReceivable,
@@ -19,6 +20,10 @@ import type {
  * pedida (`PartyPersonalDataSource`): cadastro, endereços, contatos, resumo de vendas e títulos,
  * contratos, oportunidades, consultas de crédito (só o resumo — nunca o relatório bruto do provedor),
  * linhas de importação ligadas, pedidos de privacidade e a contagem de eventos da trilha de auditoria.
+ *
+ * F3-H1: seção `finance` — títulos a receber e a pagar (com as parcelas), baixas, cobranças, mensagens da
+ * régua (só canal, situação e envio: o corpo nunca é guardado), Pix Automático e linhas de extrato da pessoa.
+ * Depois da anonimização os registros continuam (guarda legal), com o rótulo no lugar do nome.
  */
 export const PERSONAL_DATA_EXPORT_FORMAT = 'dz23.lgpd.titular.v1';
 
@@ -37,12 +42,19 @@ export interface PartyPersonalDataExport {
   importRows: { count: number };
   privacyRequests: ExportPrivacyRequest[];
   auditEvents: { count: number };
+  /** F3-H1: o financeiro novo da pessoa (listas vazias quando não há nada). */
+  finance: ExportFinance;
 }
+
+export const EMPTY_FINANCE_EXPORT: Readonly<ExportFinance> = Object.freeze({
+  titles: [], settlements: [], charges: [], dunningMessages: [], pixMandates: [], bankTransactions: [],
+}) as Readonly<ExportFinance>;
 
 const CANCELLED_SALE_STATUSES: ReadonlySet<string> = new Set(['cancelada', 'cancelado', 'recusado', 'expirado']);
 
 export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados por esta empresa (LGPD art. 18, II e V). '
-  + 'Vendas, pedidos e contas a receber são guardados por 5 anos por obrigação fiscal e contábil (LGPD art. 16, I). '
+  + 'Vendas, pedidos, contas a receber e o financeiro (títulos, baixas, cobranças, extrato e Pix Automático) são guardados por 5 anos '
+  + 'por obrigação fiscal e contábil (LGPD art. 16, I). '
   + 'A trilha de auditoria aparece só como contagem.';
 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {
@@ -77,5 +89,6 @@ export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, no
     importRows: { count: source.importRows },
     privacyRequests: source.privacyRequests.map((request) => ({ ...request })),
     auditEvents: { count: source.auditEvents },
+    finance: structuredClone(source.finance ?? EMPTY_FINANCE_EXPORT) as ExportFinance,
   };
 }

@@ -153,6 +153,11 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   /** Itens ATIVOS destas parcelas (em qualquer lote da empresa). */
   activeItemsFor(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]>;
   findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null>;
+  /**
+   * F3-FIX3 (E8): itens 'agendado' com id do parceiro cujo lote tem data de pagamento até `dueBy` (o parceiro
+   * já pode ter executado): os mais antigos primeiro (por `updated_at`), no máximo `limit`.
+   */
+  listScheduledItems(tx: Tx, scope: FinanceScope, input: { dueBy: string; limit: number }): Promise<BatchItemRow[]>;
   insertApproval(tx: Tx, scope: FinanceScope, row: Omit<ApprovalRow, 'decidedAt'>): Promise<void>;
   listApprovals(tx: Tx, scope: FinanceScope, batchId: string): Promise<ApprovalRow[]>;
   listPolicies(tx: Tx, scope: FinanceScope): Promise<StoredApprovalPolicy[]>;
@@ -276,6 +281,14 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
   async findItemByProviderPayment(_tx: unknown, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null> {
     const row = [...this.items.values()].find((item) => this.same(scope, item) && item.providerPaymentId === providerPaymentId);
     return row ? strip(row) : null;
+  }
+
+  async listScheduledItems(_tx: unknown, scope: FinanceScope, input: { dueBy: string; limit: number }): Promise<BatchItemRow[]> {
+    return [...this.items.values()]
+      .filter((item) => this.same(scope, item) && item.status === 'agendado' && item.providerPaymentId !== null
+        && (this.batches.get(key(scope, item.batchId))?.scheduledFor ?? '9999-12-31') <= input.dueBy)
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt) || left.id.localeCompare(right.id))
+      .slice(0, input.limit).map(strip);
   }
 
   async insertApproval(_tx: unknown, scope: FinanceScope, row: Omit<ApprovalRow, 'decidedAt'>): Promise<void> {
@@ -541,6 +554,18 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
        LIMIT 1 FOR UPDATE
     `)).rows as ItemDbRow[];
     return rows[0] ? toItem(rows[0]) : null;
+  }
+
+  async listScheduledItems(tx: DatabaseTransaction, scope: FinanceScope, input: { dueBy: string; limit: number }): Promise<BatchItemRow[]> {
+    const rows = (await tx.execute(sql`
+      SELECT ${ITEM_COLUMNS} FROM public.fin_payment_batch_items AS i
+        JOIN public.fin_payment_batches AS b ON b.tenant_id = i.tenant_id AND b.company_id = i.company_id AND b.id = i.batch_id
+       WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.status = 'agendado' AND i.provider_payment_id IS NOT NULL
+         AND b.scheduled_for <= ${input.dueBy}::date
+       ORDER BY i.updated_at, i.id
+       LIMIT ${input.limit}
+    `)).rows as ItemDbRow[];
+    return rows.map(toItem);
   }
 
   async insertApproval(tx: DatabaseTransaction, scope: FinanceScope, row: Omit<ApprovalRow, 'decidedAt'>): Promise<void> {

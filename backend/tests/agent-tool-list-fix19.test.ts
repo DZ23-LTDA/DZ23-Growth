@@ -109,7 +109,9 @@ async function setup(now: () => Date = () => new Date()) {
     hasDecorator: (name: string) => name === 'auditTrail',
     auditTrail: new AuditTrailService({ repository: new InMemoryAuditTrailStore(), nodeEnv: 'test' }),
   } as unknown as FastifyInstance;
-  const registry = createBuiltinAgentToolRegistry(fakeApp, {} as DatabaseService, { records: records as never, opportunities: opportunitiesOverRows(records) });
+  // F3-C4: a conta a receber vai para o razão; aqui só importa a operação (porta de lançamento em memória).
+  const finance = { create: async () => ({ documentId: randomUUID(), installmentId: randomUUID(), replayed: false }) };
+  const registry = createBuiltinAgentToolRegistry(fakeApp, {} as DatabaseService, { records: records as never, opportunities: opportunitiesOverRows(records), finance });
   const service = new AgentToolService(repository, new InMemoryAgentExecutionRepository([agent]), registry, 'agent-tools-test-secret-with-more-than-32-characters', now);
   for (const toolName of ['deals.apply_discount', 'tasks.create', 'finance.create_receivable']) {
     await service.setGrant({ ...scope, agentId: agent.id, toolName, enabled: true, actorId: 'dono-1', requestId: 'grant' });

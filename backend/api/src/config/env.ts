@@ -223,6 +223,15 @@ export const envSchema = z.object({
   // local no mesmo contrato (só loopback, nunca em produção); `none` = PAYMENT_PROVIDER_NOT_CONFIGURED.
   PAYMENT_CARD_PROVIDER: z.enum(['none', 'simulador', 'stripe']).default('none'),
   STRIPE_CARD_SIMULATOR_URL: z.string().url().optional(),
+  // F3-E7: canais da régua de cobrança.
+  SMS_PROVIDER: z.enum(['none', 'simulador', 'zenvia']).default('none'),
+  // Vazio no .env = ausente (como optionalNonEmptyString e como readDunningChannelsEnv lê).
+  ZENVIA_API_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(16).max(512).optional()),
+  ZENVIA_SMS_FROM: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(1).max(64).optional()),
+  ZENVIA_WEBHOOK_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(24).max(512).optional()),
+  WHATSAPP_DUNNING_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
+  DUNNING_EMAIL_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
+  MESSAGES_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4660'),
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
   STRIPE_PRODUCT_STARTER: optionalNonEmptyString,
   STRIPE_PRICE_STARTER_MONTHLY: optionalNonEmptyString,
@@ -384,6 +393,20 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     if (!value.STRIPE_CARD_SIMULATOR_URL || !isLoopbackUrl(value.STRIPE_CARD_SIMULATOR_URL)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ['STRIPE_CARD_SIMULATOR_URL'], message: 'PAYMENT_CARD_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador do Stripe roda em 127.0.0.1, localhost ou ::1.' });
     }
+  }
+  // F3-E7: simulador de mensagens da régua só fora de produção e só em loopback; Zenvia em produção pede credencial.
+  for (const key of ['SMS_PROVIDER', 'WHATSAPP_DUNNING_PROVIDER', 'DUNNING_EMAIL_PROVIDER'] as const) {
+    if (value[key] === 'simulador') {
+      if (value.NODE_ENV === 'production') {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'DUNNING_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção a régua não usa o simulador de mensagens.' });
+      }
+      if (!isLoopbackUrl(value.MESSAGES_SIMULATOR_URL)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ['MESSAGES_SIMULATOR_URL'], message: 'DUNNING_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador de mensagens roda em 127.0.0.1, localhost ou ::1.' });
+      }
+    }
+  }
+  if (value.SMS_PROVIDER === 'zenvia' && value.NODE_ENV === 'production' && (!value.ZENVIA_API_TOKEN || !value.ZENVIA_SMS_FROM)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['ZENVIA_API_TOKEN'], message: 'ZENVIA_NOT_CONFIGURED: SMS_PROVIDER=zenvia pede ZENVIA_API_TOKEN e ZENVIA_SMS_FROM.' });
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

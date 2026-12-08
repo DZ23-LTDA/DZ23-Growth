@@ -1,8 +1,8 @@
 import { sql } from 'drizzle-orm';
 
-import { MoneyError, toCents } from '../../../../shared/src/money.js';
+import { toCents } from '../../../../shared/src/money.js';
 import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
-import { privacyErrors } from './subject-requests.types.js';
+import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, privacyErrors } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { PartyTraces } from './party-anonymizer.js';
@@ -12,7 +12,10 @@ import type {
   AnonymizationApply,
   AnonymizationOutcome,
   ContractSnapshot,
+  ExportFinance,
   ExportReceivable,
+  FinanceAnonymizationCounts,
+  FinanceSnapshot,
   NewSubjectRequest,
   PartyPersonalDataSource,
   PrivacyParty,
@@ -51,7 +54,12 @@ import type {
  *   - sales_contracts (D1/E3, F2-FIX11): com cobrança gerada, guarda (fonte sales_contract) e o nome e o
  *     documento trocados pelo genérico nos termos e nas observações; sem cobrança, termos só com o que
  *     não identifica a pessoa e observações apagadas. A busca acompanha pelo gatilho;
- *   - títulos `finance` (C5, workspace_records): ficam como estão (guarda legal), com registro de guarda.
+ *   - F3-H1, financeiro novo (razão da F3): títulos, baixas, razão, cobranças, extrato e Pix Automático
+ *     ficam (guarda legal, retention_until) com o rótulo no lugar do nome; pagador da cobrança, regras
+ *     aprendidas, planilha do financeiro e régua limpos — pela função dz23_private.f3_anonymize_party_finance
+ *     (SECURITY DEFINER; a exceção às guardas só-inserção/imutáveis vale só dentro dela). O financeiro
+ *     ANTIGO (workspace_records, recurso finance) não é mais lido: a C3 copiou tudo para o razão com o
+ *     mesmo id de parcela e a C5 corta o recurso.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -87,12 +95,6 @@ function isoOrNull(value: Date | string | null | undefined): string | null {
   return value === null || value === undefined ? null : iso(value);
 }
 
-function dateOnly(value: Date | string | null | undefined): string | null {
-  if (value === null || value === undefined) return null;
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}/u.test(value) ? value.slice(0, 10) : null;
-}
-
 function toRequest(row: RequestRow): SubjectRequest {
   return {
     id: row.id,
@@ -117,17 +119,6 @@ function toRequest(row: RequestRow): SubjectRequest {
 
 function documentOf(kind: string | null, value: string | null): PartyDocument | null {
   return kind && value ? { kind: kind as PartyDocumentKind, value } : null;
-}
-
-function centsOrNull(value: unknown): number | null {
-  if (typeof value !== 'number' && typeof value !== 'string') return null;
-  if (typeof value === 'string' && value.trim() === '') return null;
-  try {
-    return toCents(value);
-  } catch (error) {
-    if (error instanceof MoneyError) return null;
-    throw error;
-  }
 }
 
 /** Empresa explícita em toda consulta (além do RLS da transação). */
@@ -292,14 +283,15 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         SELECT id::text AS id, kind, number, status, issue_date::text AS issue_date, total::text AS total
           FROM public.sales_documents WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY issue_date, kind, number
       `);
+      // F3-H1: os títulos a receber vêm do razão (parcela com o mesmo id do título antigo, C3).
       const receivables = await tx.execute(sql`
-        SELECT id::text AS id, data ->> 'description' AS description, data -> 'amountCents' AS amount_cents, data ->> 'amount' AS amount,
-               data ->> 'dueAt' AS due_at, data ->> 'status' AS status
-          FROM public.workspace_records
-         WHERE ${by(scope)} AND resource = 'finance' AND deleted_at IS NULL
-           AND data ->> 'direction' = 'receber' AND data ->> 'partyId' = ${partyId}
-         ORDER BY data ->> 'dueAt', id
+        SELECT i.id::text AS id, d.description, i.amount_cents::text AS amount_cents, i.due_date::text AS due_date, i.status
+          FROM public.fin_installments i
+          JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+         WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND d.party_id = ${id} AND d.direction = 'receber'
+         ORDER BY i.due_date, d.id, i.number
       `);
+      const finance = await loadFinanceExport(tx, scope, partyId, party.document_value);
       const contracts = await tx.execute(sql`
         SELECT id::text AS id, number, status, start_date::text AS start_date
           FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY number
@@ -364,12 +356,12 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         sales: (sales.rows as Array<{ id: string; kind: string; number: number | string; status: string; issue_date: string; total: string }>).map((row) => ({
           id: row.id, kind: row.kind, number: Number(row.number), status: row.status, issueDate: row.issue_date, totalCents: toCents(row.total),
         })),
-        receivables: (receivables.rows as Array<{ id: string; description: string | null; amount_cents: unknown; amount: string | null; due_at: string | null; status: string | null }>).map((row): ExportReceivable => ({
+        receivables: (receivables.rows as Array<{ id: string; description: string; amount_cents: string; due_date: string; status: string }>).map((row): ExportReceivable => ({
           id: row.id,
           description: row.description,
-          amountCents: typeof row.amount_cents === 'number' && Number.isSafeInteger(row.amount_cents) ? row.amount_cents : centsOrNull(row.amount),
-          dueDate: dateOnly(row.due_at),
-          status: (row.status ?? '').trim().toLowerCase(),
+          amountCents: Number(row.amount_cents),
+          dueDate: row.due_date,
+          status: row.status,
         })),
         contracts: (contracts.rows as Array<{ id: string; number: number | string; status: string; start_date: string | null }>).map((row) => ({
           id: row.id, number: Number(row.number), status: row.status, startDate: row.start_date,
@@ -385,6 +377,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
           protocol: row.protocol, type: row.type, status: row.status, openedAt: iso(row.opened_at),
         })),
         auditEvents: Number((audit.rows[0] as { total: number }).total),
+        finance,
       };
     });
   }
@@ -399,21 +392,72 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     }));
   }
 
-  async receivablesOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]> {
-    // Na transação da anonimização (pessoa travada): o mesmo filtro do título da venda (C5).
-    const result = await tx.execute(sql`
-      SELECT id::text AS id, data ->> 'status' AS status, data ->> 'dueAt' AS due_at, data ->> 'createdAt' AS created_at, created_at AS row_created_at
-        FROM public.workspace_records
-       WHERE ${by(scope)} AND resource = 'finance' AND deleted_at IS NULL
-         AND data ->> 'direction' = 'receber' AND data ->> 'partyId' = ${partyId}
-       ORDER BY id
+  /**
+   * F3-H1: os títulos em JSON antigo (workspace_records) saíram de cena — a C3 copiou para o razão com o
+   * mesmo id de parcela e a C5 corta o recurso. Quem bloqueia e guarda os títulos agora é `financeOf`.
+   */
+  async receivablesOf(): Promise<ReceivableSnapshot[]> {
+    return [];
+  }
+
+  async financeOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<FinanceSnapshot> {
+    if (!UUID.test(partyId)) return { ...EMPTY_FINANCE_SNAPSHOT };
+    const id = sql`${partyId}::uuid`;
+    const documents = await tx.execute(sql`
+      SELECT d.id::text AS id, d.direction, d.status,
+             (SELECT pg_catalog.count(*)::int FROM public.fin_installments i
+               WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id AND i.status IN ('aberta', 'parcial')) AS open_installments,
+             GREATEST(d.competence_date,
+               (SELECT pg_catalog.max(i.due_date) FROM public.fin_installments i WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id),
+               (SELECT pg_catalog.max(s.paid_on) FROM public.fin_settlements s
+                  JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
+                 WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id))::text AS fact_date
+        FROM public.fin_documents d
+       WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.party_id = ${id}
+       ORDER BY d.competence_date, d.id
     `);
-    return (result.rows as Array<{ id: string; status: string | null; due_at: string | null; created_at: string | null; row_created_at: Date | string }>).map((row) => ({
-      id: row.id,
-      status: row.status ?? '',
-      dueDate: dateOnly(row.due_at),
-      createdAt: row.created_at && /^\d{4}-\d{2}-\d{2}/u.test(row.created_at) ? row.created_at : iso(row.row_created_at),
-    }));
+    const pending = (await tx.execute(sql`
+      SELECT
+        (SELECT pg_catalog.count(*)::int FROM public.fin_charges c
+           JOIN public.fin_installments i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
+           JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+          WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND d.party_id = ${id} AND c.status IN ('criando', 'ativa')) AS charges,
+        (SELECT pg_catalog.count(*)::int FROM public.fin_pix_mandates m
+          WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
+            AND m.status IN ('criando', 'aguardando_autorizacao', 'ativa')) AS mandates,
+        (SELECT pg_catalog.count(*)::int FROM public.fin_unapplied_payments u
+           JOIN public.fin_installments i ON i.tenant_id = u.tenant_id AND i.company_id = u.company_id AND i.id = u.installment_id
+           JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+          WHERE u.tenant_id = ${scope.tenantId} AND u.company_id = ${scope.companyId} AND d.party_id = ${id} AND u.status = 'pendente') AS unapplied
+    `)).rows[0] as { charges: number; mandates: number; unapplied: number };
+    const party = (await tx.execute(sql`
+      SELECT name, document_value FROM public.parties WHERE ${by(scope)} AND id = ${id}
+    `)).rows[0] as { name: string; document_value: string | null } | undefined;
+    // Extrato: ainda sem guarda de outro pedido (a linha é mascarada uma vez só).
+    const transactions = (await tx.execute(sql`
+      SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.counterparty_name, t.counterparty_document
+        FROM public.fin_bank_transactions t
+       WHERE ${partyBankTransactions(scope, partyId, party?.name ?? null, party?.document_value ?? null)}
+         AND NOT EXISTS (SELECT 1 FROM public.privacy_retention_records r
+                          WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text)
+       ORDER BY t.posted_on, t.id
+    `)).rows as Array<{ id: string; posted_on: string; counterparty_name: string | null; counterparty_document: string | null }>;
+    const mandates = (await tx.execute(sql`
+      SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, (m.authorized_at)::date, (m.cancelled_at)::date)::text AS fact_date
+        FROM public.fin_pix_mandates m
+       WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
+       ORDER BY m.created_at, m.id
+    `)).rows as Array<{ id: string; fact_date: string }>;
+    return {
+      documents: (documents.rows as Array<{ id: string; direction: 'receber' | 'pagar'; status: string; open_installments: number; fact_date: string }>).map((row) => ({
+        id: row.id, direction: row.direction, status: row.status, openInstallments: Number(row.open_installments), factDate: row.fact_date,
+      })),
+      activeCharges: Number(pending.charges),
+      activePixMandates: Number(pending.mandates),
+      pendingUnappliedPayments: Number(pending.unapplied),
+      bankTransactions: transactions.map((row) => ({ id: row.id, postedOn: row.posted_on, counterpartyName: row.counterparty_name, counterpartyDocument: row.counterparty_document })),
+      pixMandates: mandates.map((row) => ({ id: row.id, factDate: row.fact_date })),
+    };
   }
 
   async contractsOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]> {
@@ -505,6 +549,12 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     `);
     const legacyPurged = (legacy.rows[0] as { purged: { legacyRecords?: number; activityEvents?: number } | string }).purged;
     const legacyCounts = typeof legacyPurged === 'string' ? JSON.parse(legacyPurged) as { legacyRecords?: number; activityEvents?: number } : legacyPurged;
+    // F3-H1: o financeiro novo — pela função SECURITY DEFINER (pessoa já anonimizada, pedido em aberto, a
+    // guarda deste pedido já gravada acima; a exceção às guardas só-inserção/imutáveis vale só dentro dela).
+    const financeResult = await tx.execute(sql`
+      SELECT dz23_private.f3_anonymize_party_finance(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol}) AS counts
+    `);
+    const finance = financeCountsOf((financeResult.rows[0] as { counts: unknown }).counts);
     // Vendas: o documento fica (guarda legal); a gravação recalcula o search_text pelo gatilho, para o
     // nome antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
@@ -572,6 +622,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         quoteLinks: Number(quoteCounts.links ?? 0),
         quoteEmails: Number(quoteCounts.emails ?? 0),
         quoteDecisionEvents: Number(quoteCounts.events ?? 0),
+        finance,
       },
     };
   }
@@ -610,6 +661,127 @@ function rowCount(result: unknown): number {
   return typeof count === 'number' ? count : 0;
 }
 
+/** F3-H1: as contagens devolvidas pela função do financeiro (campo ausente = 0). */
+function financeCountsOf(raw: unknown): FinanceAnonymizationCounts {
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<Record<keyof FinanceAnonymizationCounts, unknown>> | null;
+  const counts = { ...EMPTY_FINANCE_COUNTS };
+  for (const key of Object.keys(counts) as Array<keyof FinanceAnonymizationCounts>) counts[key] = Number(parsed?.[key] ?? 0);
+  return counts;
+}
+
+/**
+ * F3-H1: linhas de extrato da pessoa (empresa explícita): pelo documento da contraparte igual ao dela; pela
+ * conciliação (não desfeita) com baixa ou título dela; ou pelo nome igual (sem caixa e sem acento) quando a
+ * linha não traz outro documento. Uma linha com documento de outra pessoa nunca entra só pelo nome.
+ */
+function partyBankTransactions(scope: SubjectScope, partyId: string, name: string | null, documentValue: string | null): SQL {
+  const document = documentValue && documentValue.length >= 8 ? documentValue.toUpperCase() : null;
+  const compact = sql`pg_catalog.regexp_replace(pg_catalog.upper(COALESCE(t.counterparty_document, '')), '[^0-9A-Z]', '', 'g')`;
+  return sql`t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND (
+    (${document}::text IS NOT NULL AND ${compact} = ${document}::text)
+    OR EXISTS (
+      SELECT 1 FROM public.fin_reconciliations rc
+        JOIN public.fin_reconciliation_items ri ON ri.tenant_id = rc.tenant_id AND ri.company_id = rc.company_id AND ri.reconciliation_id = rc.id
+        LEFT JOIN public.fin_settlements s ON s.tenant_id = ri.tenant_id AND s.company_id = ri.company_id AND s.id = ri.settlement_id
+        LEFT JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
+        JOIN public.fin_documents d ON d.tenant_id = rc.tenant_id AND d.company_id = rc.company_id AND d.id = COALESCE(ri.document_id, i.document_id)
+       WHERE rc.tenant_id = t.tenant_id AND rc.company_id = t.company_id AND rc.bank_transaction_id = t.id AND d.party_id = ${partyId}::uuid
+         AND NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos u WHERE u.tenant_id = rc.tenant_id AND u.company_id = rc.company_id AND u.reconciliation_id = rc.id))
+    OR (${name}::text IS NOT NULL AND pg_catalog.btrim(COALESCE(t.counterparty_name, '')) <> ''
+        AND dz23_private.search_normalize(t.counterparty_name) = dz23_private.search_normalize(${name}::text)
+        AND (${compact} = '' OR (${document}::text IS NOT NULL AND ${compact} = ${document}::text)))
+  )`;
+}
+
+/** F3-H1: a seção `finance` da exportação, só da pessoa (empresa explícita além do RLS). */
+async function loadFinanceExport(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, documentValue: string | null): Promise<ExportFinance> {
+  const id = sql`${partyId}::uuid`;
+  const ofParty = sql`d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.party_id = ${id}`;
+  const titles = (await tx.execute(sql`
+    SELECT d.id::text AS id, d.direction, d.description, d.document_number, d.competence_date::text AS competence_date, d.status,
+           d.total_cents::text AS total_cents, d.retention_until::text AS retention_until
+      FROM public.fin_documents d WHERE ${ofParty} ORDER BY d.competence_date, d.id
+  `)).rows as Array<{ id: string; direction: 'receber' | 'pagar'; description: string; document_number: string | null; competence_date: string; status: string; total_cents: string; retention_until: string | null }>;
+  const installments = (await tx.execute(sql`
+    SELECT i.id::text AS id, i.document_id::text AS document_id, i.number, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents,
+           i.paid_cents::text AS paid_cents, i.status
+      FROM public.fin_installments i
+      JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+     WHERE ${ofParty} ORDER BY i.document_id, i.number
+  `)).rows as Array<{ id: string; document_id: string; number: number; due_date: string; amount_cents: string; paid_cents: string; status: string }>;
+  const settlements = (await tx.execute(sql`
+    SELECT s.id::text AS id, s.installment_id::text AS installment_id, s.kind, s.paid_on::text AS paid_on, s.total_cents::text AS total_cents, s.method
+      FROM public.fin_settlements s
+      JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
+      JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+     WHERE ${ofParty} ORDER BY s.paid_on, s.created_at, s.id
+  `)).rows as Array<{ id: string; installment_id: string; kind: 'baixa' | 'estorno'; paid_on: string; total_cents: string; method: string }>;
+  const charges = (await tx.execute(sql`
+    SELECT c.id::text AS id, c.installment_id::text AS installment_id, c.kind, c.status, c.amount_cents::text AS amount_cents,
+           c.due_date::text AS due_date, c.paid_at, c.payer
+      FROM public.fin_charges c
+      JOIN public.fin_installments i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
+      JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+     WHERE ${ofParty} ORDER BY c.created_at, c.id
+  `)).rows as Array<{ id: string; installment_id: string; kind: string; status: string; amount_cents: string; due_date: string | null; paid_at: Date | string | null; payer: Record<string, unknown> }>;
+  const mandates = (await tx.execute(sql`
+    SELECT m.id::text AS id, m.status, m.frequency, m.start_date::text AS start_date, m.end_date::text AS end_date, m.authorized_at, m.cancelled_at
+      FROM public.fin_pix_mandates m
+     WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
+     ORDER BY m.created_at, m.id
+  `)).rows as Array<{ id: string; status: string; frequency: string; start_date: string; end_date: string | null; authorized_at: Date | string | null; cancelled_at: Date | string | null }>;
+  // Extrato da pessoa: o de agora (documento, conciliação, nome) e o já mascarado pela anonimização dela.
+  const party = (await tx.execute(sql`SELECT name FROM public.parties WHERE ${by(scope)} AND id = ${id}`)).rows[0] as { name: string } | undefined;
+  const transactions = (await tx.execute(sql`
+    SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.amount_cents::text AS amount_cents, t.description, t.counterparty_name, t.counterparty_document
+      FROM public.fin_bank_transactions t
+     WHERE (${partyBankTransactions(scope, partyId, party?.name ?? null, documentValue)})
+        OR (t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND EXISTS (
+              SELECT 1 FROM public.privacy_retention_records r
+               WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.party_id = ${id}
+                 AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text))
+     ORDER BY t.posted_on, t.id
+  `)).rows as Array<{ id: string; posted_on: string; amount_cents: string; description: string; counterparty_name: string | null; counterparty_document: string | null }>;
+  return {
+    titles: titles.map((row) => ({
+      id: row.id, direction: row.direction, description: row.description, documentNumber: row.document_number, competenceDate: row.competence_date,
+      status: row.status, totalCents: Number(row.total_cents), retentionUntil: row.retention_until,
+      installments: installments.filter((item) => item.document_id === row.id).map((item) => ({
+        id: item.id, number: Number(item.number), dueDate: item.due_date, amountCents: Number(item.amount_cents), paidCents: Number(item.paid_cents), status: item.status,
+      })),
+    })),
+    settlements: settlements.map((row) => ({ id: row.id, installmentId: row.installment_id, kind: row.kind, paidOn: row.paid_on, totalCents: Number(row.total_cents), method: row.method })),
+    charges: charges.map((row) => ({
+      id: row.id, installmentId: row.installment_id, kind: row.kind, status: row.status, amountCents: Number(row.amount_cents), dueDate: row.due_date,
+      paidAt: isoOrNull(row.paid_at), payer: row.payer,
+    })),
+    dunningMessages: await loadDunningMessages(tx, scope, partyId),
+    pixMandates: mandates.map((row) => ({
+      id: row.id, status: row.status, frequency: row.frequency, startDate: row.start_date, endDate: row.end_date,
+      authorizedAt: isoOrNull(row.authorized_at), cancelledAt: isoOrNull(row.cancelled_at),
+    })),
+    bankTransactions: transactions.map((row) => ({
+      id: row.id, postedOn: row.posted_on, amountCents: Number(row.amount_cents), description: row.description,
+      counterpartyName: row.counterparty_name, counterpartyDocument: row.counterparty_document,
+    })),
+  };
+}
+
+/** F3-H1: mensagens da régua (E7) das parcelas da pessoa — só canal, situação e envio. Sem a tabela: nenhuma. */
+async function loadDunningMessages(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ExportFinance['dunningMessages']> {
+  const exists = (await tx.execute(sql`SELECT pg_catalog.to_regclass('public.fin_dunning_messages') IS NOT NULL AS ok`)).rows[0] as { ok: boolean };
+  if (!exists.ok) return [];
+  const rows = (await tx.execute(sql`
+    SELECT m.channel, m.status, m.sent_at
+      FROM public.fin_dunning_messages m
+      JOIN public.fin_installments i ON i.tenant_id = m.tenant_id AND i.company_id = m.company_id AND i.id = m.installment_id
+      JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+     WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND d.party_id = ${partyId}::uuid
+     ORDER BY m.scheduled_for, m.id
+  `)).rows as Array<{ channel: string; status: string; sent_at: Date | string | null }>;
+  return rows.map((row) => ({ channel: row.channel, status: row.status, sentAt: isoOrNull(row.sent_at) }));
+}
+
 async function insertRetention(tx: DatabaseTransaction, scope: SubjectScope, record: RetentionRecord, actorId: string): Promise<void> {
   await tx.execute(sql`
     INSERT INTO public.privacy_retention_records (
@@ -639,6 +811,8 @@ export interface InMemoryPrivacySubjectsOptions {
   sales?: (scope: SubjectScope, partyId: string) => Promise<SaleSnapshot[]>;
   /** F2-FIX11: contratos da pessoa (padrão: nenhum). */
   contracts?: (scope: SubjectScope, partyId: string) => Promise<ContractSnapshot[]>;
+  /** F3-H1: o financeiro novo da pessoa (padrão: nada). */
+  finance?: (scope: SubjectScope, partyId: string) => Promise<FinanceSnapshot>;
 }
 
 type StoredRequest = { scopeKey: string; request: SubjectRequest; idempotencyKey: string | null };
@@ -796,6 +970,10 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     return this.options.contracts?.(scope, partyId) ?? [];
   }
 
+  async financeOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<FinanceSnapshot> {
+    return this.options.finance?.(scope, partyId) ?? { ...EMPTY_FINANCE_SNAPSHOT };
+  }
+
   async anonymize(_tx: unknown, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     if (this.memory.anonymized.has(apply.partyId)) throw privacyErrors.alreadyAnonymized();
     const before = await this.options.parties.get(scope, apply.partyId);
@@ -810,7 +988,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0 },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0, finance: { ...EMPTY_FINANCE_COUNTS } },
     };
   }
 }

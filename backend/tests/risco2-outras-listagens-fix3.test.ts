@@ -18,6 +18,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordsRepository } from '../api/src/workspace-records/index.js';
 import type { CommercialContextReaders } from '../api/src/commercial-context/commercial-context.js';
+import type { FinanceReadBackend } from '../api/src/finance/finance-read-backend.js';
+import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 
 /*
  * F1-FIX3 item 7 (risco 2 do foco de revisão): quem não pode ver um registro não o vê em lugar
@@ -37,7 +42,8 @@ function record(resource: string, data: Record<string, unknown>): WorkspaceRecor
 const recordsByResource: Record<string, WorkspaceRecordData[]> = {
   contacts: [record('contacts', { name: 'Cliente antigo' })],
   deals: [record('deals', { name: 'Oportunidade antiga', ownerId: 'outra-pessoa' })],
-  finance: [record('finance', { description: 'Lançamento secreto', direction: 'receber', amount: 999 })],
+  // F3-C4: o financeiro antigo não é mais lido; se fosse, "antigo" apareceria no rótulo.
+  finance: [record('finance', { description: 'Lançamento antigo secreto', direction: 'receber', amount: 999 })],
   'financial-documents': [record('financial-documents', { name: 'Boleto secreto' })],
   contracts: [record('contracts', { name: 'Contrato antigo secreto' })],
   products: [record('products', { name: 'Produto antigo' })],
@@ -74,6 +80,21 @@ async function commercialReaders(): Promise<CommercialContextReaders> {
   return { parties, catalog, opportunities: crm, contracts };
 }
 
+/** F3-C4: o título "Lançamento secreto" (a receber, de outra pessoa) no razão em memória. */
+async function financeReaders(): Promise<FinanceReadBackend<unknown>> {
+  const scope = { tenantId: tenant, companyId: company };
+  const setup = new InMemoryFinanceSetupRepository();
+  await setup.provisionDefaults(scope);
+  const ledger = new InMemoryFinanceLedgerRepository({ setup });
+  const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), audit: async () => undefined }));
+  await service.createDocument(undefined, { actorId: 'outra-pessoa', access: 'system', via: 'api' }, scope, {
+    direction: 'receber', description: 'Lançamento secreto alfa', competenceDate: '2027-03-01', origin: 'manual', ownerId: 'outra-pessoa',
+    allocations: [{ categoryId: defaultCategoryId(scope, 'servicos'), amountCents: 99_900 }], installments: { count: 2, firstDueDate: '2027-03-10', every: 'mes' },
+    idempotencyKey: 'risco2-lancamento-secreto',
+  });
+  return { ledger, transaction: (_scope, work) => work(undefined) };
+}
+
 /** Requisição de um membro com o perfil pronto do papel da empresa (mesmo AccessService do app). */
 function requestFor(companyRole: string, options: { withAccess?: boolean } = {}): FastifyRequest {
   const store = new InMemoryAccessStore();
@@ -97,28 +118,30 @@ describe('F1-FIX3 item 7: busca de contexto da caixa de entrada (public-inbox)',
 
   it('contador (sem vendas e sem tarefas) não recebe oportunidade nem tarefa; administrador recebe tudo', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    const contador = await searchWorkspaceContext(app, requestFor('accountant'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
+    const contador = await searchWorkspaceContext(app, requestFor('accountant'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders(), await financeReaders());
     const labels = contador.map((item) => item.label);
     expect(labels).toContain('Cliente Alfa');
-    expect(labels).toContain('Lançamento secreto');
+    // F3-C4: o título vem do razão (uma vez por título, mesmo com 2 parcelas); o JSON antigo não é lido.
+    expect(labels.filter((label) => label === 'Lançamento secreto alfa')).toHaveLength(1);
+    expect(labels.join('|')).not.toContain('antigo');
     expect(labels).not.toContain('Oportunidade Alfa');
     expect(labels).not.toContain('Tarefa Alfa');
     expect(labels).not.toContain('Projeto Alfa');
 
-    const admin = await searchWorkspaceContext(app, requestFor('manager'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
-    expect(admin.map((item) => item.label)).toEqual(expect.arrayContaining(['Oportunidade Alfa', 'Tarefa Alfa', 'Lançamento secreto']));
+    const admin = await searchWorkspaceContext(app, requestFor('manager'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders(), await financeReaders());
+    expect(admin.map((item) => item.label)).toEqual(expect.arrayContaining(['Oportunidade Alfa', 'Tarefa Alfa', 'Lançamento secreto alfa']));
   });
 
   it('vendedor (vendas só as dele) não vê oportunidade de colega nem o financeiro; a contagem é a do filtro', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    const result = await searchWorkspaceContext(app, requestFor('sales'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders());
+    const result = await searchWorkspaceContext(app, requestFor('sales'), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders(), await financeReaders());
     expect(result.map((item) => item.label).sort()).toEqual(['Cliente Alfa', 'Projeto Alfa', 'Tarefa Alfa']);
     expect(result).toHaveLength(3);
   });
 
   it('sem controle de acesso na requisição: nada (falha fechada)', async () => {
     const app = { workspaceRecords: fakeWorkspaceRecords() } as unknown as FastifyInstance;
-    expect(await searchWorkspaceContext(app, requestFor('manager', { withAccess: false }), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders())).toEqual([]);
+    expect(await searchWorkspaceContext(app, requestFor('manager', { withAccess: false }), { tenantId: tenant, companyId: company }, 'alfa', domains, await commercialReaders(), await financeReaders())).toEqual([]);
   });
 });
 

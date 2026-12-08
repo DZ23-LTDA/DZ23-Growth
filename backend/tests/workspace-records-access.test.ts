@@ -8,6 +8,11 @@ import { filterByAccess, requireAccess } from '../api/src/access-control/require
 import { ConfigService } from '../api/src/config/config.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerPublicDashboardRoutes } from '../api/src/plugins/public-dashboard.js';
+import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
+import type { FinanceReadBackend } from '../api/src/finance/finance-read-backend.js';
 import {
   handleCreateWorkspaceRecord,
   handleDeleteWorkspaceRecord,
@@ -134,12 +139,13 @@ const financeAll: AccessGrant[] = [
   { resource: 'bank_accounts', actions: ['view'], ownOnly: false },
 ];
 
-async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown> } = {}): Promise<Fixture> {
+async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown>; finance?: FinanceReadBackend<unknown> } = {}): Promise<Fixture> {
   const records = new MemoryWorkspaceRecords();
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   access.seedPresets({ tenantId: tenant, companyId: companyB });
-  const ba1Profile = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeAll, scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } });
+  // F3-C4: 'ba1' nos registros antigos; LEDGER_BA1 é a mesma conta no razão (o Início lê o razão).
+  const ba1Profile = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeAll, scopes: { bankAccountIds: ['ba1', LEDGER_BA1], costCenterIds: 'all' } });
   const cc1Profile = access.addProfile(scopeA, { name: 'Financeiro do centro 1', grants: financeAll, scopes: { bankAccountIds: 'all', costCenterIds: ['cc1'] } });
   access.addMember(scopeA, { userId: actors.dono!.id, companyRole: 'company_owner', tenantRole: 'tenant_owner', accessProfileId: presets.dono });
   access.addMember(scopeA, { userId: actors.vendedor!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
@@ -194,7 +200,7 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
     app.patch(`/api/${resource}/:id`, async (request) => handleUpdateWorkspaceRecord(request, app, resource));
     app.delete(`/api/${resource}/:id`, async (request) => handleDeleteWorkspaceRecord(request, app, resource));
   }
-  await registerPublicDashboardRoutes(app, config);
+  await registerPublicDashboardRoutes(app, config, options.finance ? { finance: options.finance } : {});
   await app.ready();
   return { app, records, access, presets };
 }
@@ -206,6 +212,31 @@ async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST' 
 }
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const LEDGER_BA1 = uuid(901);
+const LEDGER_BA2 = uuid(902);
+
+/**
+ * F3-C4: o financeiro do Início vem do razão. Três títulos a receber pagos em 10/11/2026: 100,00 na conta 1,
+ * 200,00 na conta 2 e 500,00 no caixa da empresa.
+ */
+async function ledgerWithReceipts(): Promise<FinanceReadBackend<unknown>> {
+  const now = () => new Date('2026-11-01T12:00:00.000Z');
+  const accountIds = [LEDGER_BA1, LEDGER_BA2];
+  const setup = new InMemoryFinanceSetupRepository({ now, newId: () => accountIds.shift() ?? randomUUID() });
+  await setup.provisionDefaults(scopeA);
+  for (const name of ['Conta 1', 'Conta 2']) await setup.saveBankAccount(undefined, scopeA, { name, kind: 'corrente', openingDate: '2026-01-01' }, 'dono');
+  const ledger = new InMemoryFinanceLedgerRepository({ setup, now });
+  const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), now, audit: async () => undefined }));
+  for (const [reais, account] of [[100, LEDGER_BA1], [200, LEDGER_BA2], [500, defaultBankAccountId(scopeA)]] as const) {
+    await service.createDocument(undefined, { actorId: 'dono', access: 'system', via: 'api' }, scopeA, {
+      direction: 'receber', description: `Lançamento ${reais}`, competenceDate: '2026-11-01', origin: 'manual', ownerId: actors.dono!.id,
+      allocations: [{ categoryId: defaultCategoryId(scopeA, 'servicos'), amountCents: reais * 100 }],
+      installments: [{ dueDate: '2026-11-10', amountCents: reais * 100 }], idempotencyKey: `inicio-${reais}`,
+      settleNow: { paidOn: '2026-11-10', bankAccountId: account, method: 'pix' },
+    });
+  }
+  return { ledger, transaction: (_scope, work) => work(undefined) };
+}
 
 function financeEntry(id: number, bankAccountId: string | undefined, extra: Record<string, unknown> = {}): WorkspaceRecordData {
   return {
@@ -556,16 +587,16 @@ describe('F1-C3: empresa do pedido é a da sessão (risco 1)', () => {
 
 describe('F1-C3: Início não soma o que o perfil não vê (risco 2)', () => {
   it('financeiro restrito a ba1: recebido no período soma só os lançamentos de ba1', async () => {
-    const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1')); // 100
-    records.seed('finance', financeEntry(2, 'ba2')); // 200
-    records.seed('finance', financeEntry(5, undefined)); // 500
+    // F3-C4: o recebido vem do caixa do razão (o JSON antigo, se fosse lido, somaria 1000).
+    const { app, records } = await buildFixture({ finance: await ledgerWithReceipts() });
+    records.seed('finance', financeEntry(10, 'ba1'));
     const url = '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z';
     const restricted = await call(app, 'financeiroBa1', 'GET', url);
     expect(restricted.status).toBe(200);
     expect(restricted.body.data.financeOverview.received).toBe(100);
     const finance = restricted.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'finance');
-    expect(finance.recordCount).toBe(1);
+    // Os 3 títulos aparecem na lista (sem conta esperada, como na API de títulos); só o dinheiro de outra conta some.
+    expect(finance).toMatchObject({ status: 'available', recordCount: 3 });
     const owner = await call(app, 'dono', 'GET', url);
     expect(owner.body.data.financeOverview.received).toBe(800);
   });

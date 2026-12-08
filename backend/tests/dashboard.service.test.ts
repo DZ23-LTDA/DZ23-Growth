@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DashboardService } from '../api/src/dashboard/index.js';
 import { dashboardAccessForMembership } from '../api/src/plugins/public-dashboard.js';
 
+import type { DashboardFinanceLoader, DashboardFinanceSnapshot } from '../api/src/dashboard/index.js';
 import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
 
 const query = {
@@ -18,13 +19,20 @@ describe('DashboardService', () => {
       customers: contacts,
       // The immediately preceding period has one contact and R$ 250 received.
       opportunities: [record('deal-open', { status: 'aberta', valueCents: 10_000, createdAt: '2026-03-02T12:00:00.000Z', updatedAt: '2026-03-02T12:00:00.000Z' }), record('deal-old-open', { status: 'aberta', valueCents: 5_000, createdAt: '2025-01-01T12:00:00.000Z', updatedAt: '2025-01-01T12:00:00.000Z' }), record('deal-won', { status: 'ganha', valueCents: 20_000, createdAt: '2026-03-03T12:00:00.000Z', updatedAt: '2026-03-03T12:00:00.000Z' })],
-      finance: [record('income', { status: 'paid', amount: 500, direction: 'in', paidAt: '2026-03-04T01:00:00.000Z', createdAt: '2026-03-04T01:00:00.000Z' }), record('expense', { status: 'expense', amount: 120, direction: 'out', paidAt: '2026-03-05T01:00:00.000Z', createdAt: '2026-03-05T01:00:00.000Z' }), record('open', { status: 'overdue', amount: 80, direction: 'receber', customer: 'Cliente atrasado', dueAt: '2026-03-06T01:00:00.000Z', createdAt: '2026-03-06T01:00:00.000Z' }), record('previous-income', { status: 'paid', amount: 250, direction: 'in', paidAt: '2025-10-01T01:00:00.000Z', createdAt: '2025-10-01T01:00:00.000Z' })],
       tasks: [record('task', { title: 'Enviar contrato', owner: 'Ana', status: 'pending', dueAt: '2026-06-29T01:00:00.000Z', createdAt: '2026-03-07T01:00:00.000Z', updatedAt: '2026-03-07T01:00:00.000Z' })],
       automations: [record('automation', { recordType: 'automation_run', templateKey: 'cobranca-diaria', status: 'failed', createdAt: '2026-03-08T01:00:00.000Z', updatedAt: '2026-06-30T01:00:00.000Z' })],
       whatsapp: [record('thread', { recordType: 'inbox_thread', status: 'in_progress', channel: 'whatsapp', customerName: 'Cliente', slaDueAt: '2026-06-01T00:00:00.000Z', createdAt: '2026-03-01T10:00:00.000Z', updatedAt: '2026-03-01T10:10:00.000Z', messages: [{ author: 'customer', at: '2026-03-01T10:00:00.000Z' }, { author: 'agent', at: '2026-03-01T10:10:00.000Z' }] })],
       modules: [record('module', { recordType: 'module_state', moduleId: 'calendar', enabled: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })],
     };
-    const service = new DashboardService({ listAll: async (input: { resource: string }) => data[input.resource] ?? [] }, () => new Date('2026-07-01T00:00:00.000Z'));
+    // F3-C4: o financeiro vem do razão (retrato em centavos): R$ 500 recebidos, R$ 250 no período anterior,
+    // R$ 120 pagos e uma parcela a receber de R$ 80 vencida.
+    const finance = financeLoader({
+      titleCount: 4, receivedCents: 50_000, previousReceivedCents: 25_000, receiptsCount: 1, paidCents: 12_000,
+      monthly: [{ period: '2026-03', inCents: 50_000, outCents: 12_000 }],
+      receivablesOpenCents: 8_000, receivableOverdueCents: 8_000,
+      overdueReceivables: [{ installmentId: 'open', title: 'Cliente atrasado', dueDate: '2026-03-06', openCents: 8_000, ownerId: 'actor-1' }], overdueReceivablesTotal: 1,
+    });
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => data[input.resource] ?? [] }, () => new Date('2026-07-01T00:00:00.000Z'), undefined, finance);
     const result = await service.summary(query);
 
     expect(result.availability).toBe('available');
@@ -47,16 +55,16 @@ describe('DashboardService', () => {
     expect(result.financeOverview).toMatchObject({ received: 500, expensesPaid: 120, netCashFlow: 380, receivableOverdue: 80 });
     expect(result.serviceOverview).toMatchObject({ inProgress: 1, aboveSla: 1, firstResponseAverageMinutes: 10 });
     expect(result.operationOverview).toMatchObject({ tasks: { status: 'available', open: 1, overdue: 1 }, enabledOptionalModules: ['calendar'] });
-    expect(result.recentActivity).toMatchObject({ page: 1, pageSize: 2, total: 134, hasNextPage: true });
+    // F3-C4: lançamento do razão não entra na atividade recente (só registros com data de atualização).
+    expect(result.recentActivity).toMatchObject({ page: 1, pageSize: 2, total: 131, hasNextPage: true });
     expect(result.recentActivity.items).toHaveLength(2);
   });
 
   it('reports partial availability without fabricating unavailable metrics', async () => {
     const failures: Array<{ resource: string; errorName: string }> = [];
     const service = new DashboardService({ listAll: async (input: { resource: string }) => {
-      if (input.resource === 'finance') throw new Error('database unavailable');
       return input.resource === 'customers' ? [record('contact', { createdAt: '2026-02-01T00:00:00.000Z', updatedAt: '2026-02-01T00:00:00.000Z' })] : [];
-    } }, () => new Date(), (event) => failures.push(event));
+    } }, () => new Date(), (event) => failures.push(event), { load: async () => { throw new Error('database unavailable'); } });
     const result = await service.summary(query);
 
     expect(result.availability).toBe('partial');
@@ -79,14 +87,16 @@ describe('DashboardService', () => {
 
   it('does not load finance for an operator and does not load CRM for the financial role', async () => {
     const loadedByOperator: string[] = [];
-    const operatorService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByOperator.push(input.resource); return []; } });
+    const operatorService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByOperator.push(input.resource); return []; } }, undefined, undefined,
+      { load: async () => { loadedByOperator.push('finance'); return snapshot({}); } });
     const operator = await operatorService.summary(query, dashboardAccessForMembership(membership('operator')));
     expect(loadedByOperator).not.toContain('finance');
     expect(operator.datasets).toContainEqual({ resource: 'finance', status: 'unavailable', recordCount: 0, reasonCode: 'PERMISSION_DENIED' });
     expect(operator.metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: null, status: 'unavailable' });
 
     const loadedByAccountant: string[] = [];
-    const financialService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByAccountant.push(input.resource); return []; } });
+    const financialService = new DashboardService({ listAll: async (input: { resource: string }) => { loadedByAccountant.push(input.resource); return []; } }, undefined, undefined,
+      { load: async () => { loadedByAccountant.push('finance'); return snapshot({}); } });
     const financial = await financialService.summary(query, dashboardAccessForMembership(membership('accountant')));
     expect(loadedByAccountant).toContain('finance');
     expect(loadedByAccountant).not.toContain('opportunities');
@@ -95,13 +105,12 @@ describe('DashboardService', () => {
   });
 
   it('does not count outgoing finance records as revenue or receivables', async () => {
-    const service = new DashboardService({ listAll: async (input: { resource: string }) => input.resource === 'finance' ? [
-      record('out-paid', { status: 'paid', direction: 'out', amount: 900, paidAt: '2026-03-01T12:00:00.000Z' }),
-      record('out-open', { status: 'open', direction: 'pagar', amount: 700, dueAt: '2026-03-01T12:00:00.000Z' }),
-      record('out-pagar-paid', { status: 'paga', direction: 'pagar', amount: 300, paidAt: '2026-03-01T12:00:00.000Z' }),
-      record('paid-without-date', { status: 'paid', direction: 'receber', amount: 400, dueAt: '2026-03-01T12:00:00.000Z' }),
-      record('in-paid', { status: 'paid', direction: 'in', amount: 100, paidAt: '2026-03-01T12:00:00.000Z' }),
-    ] : [] });
+    // F3-C4: a direção é do título no razão (a separação está em dashboard-ledger.test.ts); aqui, o painel
+    // mostra o que a fonte devolveu: saídas só em "pago" e na série de despesas, nunca em receita/a receber.
+    const service = new DashboardService({ listAll: async () => [] }, undefined, undefined, financeLoader({
+      receivedCents: 10_000, receiptsCount: 1, paidCents: 120_000, monthly: [{ period: '2026-03', inCents: 10_000, outCents: 120_000 }],
+      payablesOpenCents: 70_000,
+    }));
     const result = await service.summary(query);
     expect(result.metrics.find((metric) => metric.key === 'revenue_received')?.value).toBe(100);
     expect(result.metrics.find((metric) => metric.key === 'receivables_open')?.value).toBe(0);
@@ -115,6 +124,18 @@ describe('DashboardService', () => {
     expect(dashboardAccessForMembership(adminMembership, 'operator')).not.toContain('finance');
   });
 });
+
+function snapshot(over: Partial<DashboardFinanceSnapshot>): DashboardFinanceSnapshot {
+  return {
+    titleCount: 0, receivedCents: 0, previousReceivedCents: 0, receiptsCount: 0, paidCents: 0, monthly: [],
+    receivablesOpenCents: 0, receivableOverdueCents: 0, receivableForecastCents: 0, payablesOpenCents: 0, payableForecastCents: 0,
+    overdueReceivables: [], overdueReceivablesTotal: 0, ...over,
+  };
+}
+
+function financeLoader(over: Partial<DashboardFinanceSnapshot>): DashboardFinanceLoader {
+  return { load: async () => snapshot(over) };
+}
 
 function record(id: string, data: Record<string, unknown>): WorkspaceRecordData {
   return { id, tenantId: 'tenant-1', companyId: 'company-1', ...data };

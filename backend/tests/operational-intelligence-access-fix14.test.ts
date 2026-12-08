@@ -12,6 +12,7 @@ import { workspaceRecords } from '../api/src/workspace-records/workspace-records
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { DatabaseService } from '../api/src/database/index.js';
+import type { OperationalOverdueReceivables } from '../api/src/operational-intelligence/operational-intelligence.service.js';
 
 /*
  * F1-FIX14: a linha do tempo e as próximas ações juntam registros de vários recursos. Não há 403
@@ -70,12 +71,19 @@ const timelineRows = new Map<unknown, Array<Record<string, unknown>>>([
   [sofiaConversationLog, [{ id: 'c1', contactWaId: '5511999990000', direction: 'in', messageType: 'text', provider: 'evolution', status: 'received', createdAt: new Date(Date.UTC(2026, 11, 1, 10, 9)) }]],
 ]);
 
+/**
+ * F3-C4: cobranças vencidas vêm do razão (lista de títulos da B5, com a visão do perfil): aqui, 2 parcelas
+ * a receber vencidas de outra pessoa ("só os seus" não vê nenhuma).
+ */
+const overdueOthers: OperationalOverdueReceivables = async (_transaction, _scope, view) => (view.ownerId === undefined ? 2 : 0);
+
 const recordRows = new Map<unknown, Array<Record<string, unknown>>>([
   [workspaceRecords, [
     { resource: 'tasks', data: { status: 'open', dueDate: '2026-01-02' }, updatedAt: old },
+    // Recursos antigos (inclusive o financeiro antigo, F3-C4): nunca contam, nem se o banco os devolver.
     { resource: 'finance', data: { status: 'overdue', direction: 'receivable' }, updatedAt: old },
     { resource: 'finance', data: { status: 'overdue', direction: 'receivable' }, updatedAt: old },
-    // Recursos antigos: nunca contam, nem se o banco os devolver.
+    { resource: 'finance', data: { status: 'overdue', direction: 'receivable' }, updatedAt: old },
     { resource: 'deals', data: { status: 'open', ownerId: seller }, updatedAt: old },
     { resource: 'contracts', data: { status: 'pending' }, updatedAt: old },
     { resource: 'products', data: { stock: 0, minStock: 5 }, updatedAt: old },
@@ -129,20 +137,20 @@ describe('F1-FIX14: inteligência operacional filtra item a item pelo perfil (se
   });
 
   it('próximas ações do vendedor contam só o que ele vê', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows));
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
     const actions = await service.recommendations(scope, operationalVisibilityFor(seller, presetAccess('vendedor')));
     // F2-I2: estoque mínimo sai (o catálogo não guarda saldo; volta com a F5).
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['task', 1], ['follow_up', 1]]);
   });
 
   it('próximas ações do contador: cobranças sim; tarefas, negócios, contratos, estoque e aprovações não', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows));
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
     const actions = await service.recommendations(scope, operationalVisibilityFor('contador-1', presetAccess('contador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['collection', 2]]);
   });
 
   it('o administrador vê todas as próximas ações', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows));
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
     const actions = await service.recommendations(scope, operationalVisibilityFor('admin-1', presetAccess('administrador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([
       ['approval', 1], ['task', 1], ['collection', 2], ['follow_up', 3], ['contract', 1],

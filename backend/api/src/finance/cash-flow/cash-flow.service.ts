@@ -73,7 +73,10 @@ export class CashFlowService<Tx = unknown> {
       .map((row) => [lower(row.bankAccountId), row]));
     const accounts = view.accounts.flatMap((account) => {
       const movement = cash.get(account.id);
-      const balanceCents = sumCents([account.openingBalanceCents, movement?.cents ?? 0]);
+      // F3-FIX3: antes da abertura a conta não existia — saldo 0 (o saldo inicial vale a partir da data de
+      // abertura; lançamento antes dela é recusado desde a B4, então não há movimento a somar).
+      const openingCents = date >= account.openingDate ? account.openingBalanceCents : 0;
+      const balanceCents = sumCents([openingCents, movement?.cents ?? 0]);
       // Conta desativada só aparece se ainda tem saldo na data (senão o total não fecharia).
       if (!account.active && balanceCents === 0) return [];
       return [{ bankAccountId: account.id, name: account.name, kind: account.kind, balanceCents, asOf: date, lastEntryAt: movement?.lastEntryDate ?? null }];

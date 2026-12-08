@@ -87,6 +87,11 @@ export const BATCH_SYSTEM_ACTOR = 'sistema:lote';
 export const PARTNER_PROVIDER_KEY = `parceiro_${PARTNER_ID}` as const;
 const STALE_SENDING_MS = 2 * 60_000;
 const MAX_ITEMS = 500;
+/** F3-FIX3: itens reconsultados por empresa e rodada (o resto fica para a próxima). */
+const RECHECK_BATCH = 50;
+
+/** F3-FIX3: resultado da reconsulta dos itens agendados (códigos de erro, nunca mensagens do parceiro). */
+export type RecheckReport = { checked: number; paid: number; failed: number; errors: string[] };
 const ID_INFO = { batch: 'dz23:fin-payment-batch:v1', item: 'dz23:fin-payment-batch-item:v1' } as const;
 
 /* ------------------------------------------------------------------------------------------------
@@ -594,6 +599,50 @@ export class PaymentBatchesService<Tx = unknown> {
         ['enviando', 'agendado', 'verificar']);
     }
     await this.finalize(tx, scope, batch.id, BATCH_SYSTEM_ACTOR, audit);
+  }
+
+  /**
+   * F3-FIX3 (pendência da E8): reconsulta dos itens 'agendado' cujo dia de pagamento já chegou. O aviso
+   * `payment.executed` que chega ANTES de o id do parceiro ser gravado não acha o item e é ignorado (o evento
+   * fica registrado como processado); sem esta reconsulta o item ficaria 'agendado' para sempre, sem baixa.
+   * Só LEITURA no parceiro (`getPayment` por id — nunca `payBoleto`/`payPix`, que criariam o pagamento se a
+   * busca falhasse); o resultado entra pelo MESMO caminho do aviso (`apply`): pago → baixa uma vez (chave =
+   * item, `sourceRef` = id do parceiro), falhou/cancelado → item falhou. Parceiro sem consulta por id ou sem
+   * configuração → nada. Falha de um item não para os outros (vai no relatório pelo código).
+   */
+  async recheckScheduled(scope: FinanceScope, options: { limit?: number; checkpoint?: () => Promise<void> } = {}): Promise<RecheckReport> {
+    const report: RecheckReport = { checked: 0, paid: 0, failed: 0, errors: [] };
+    let partner: { key: `parceiro_${string}`; provider: PartnerPaymentProvider };
+    try {
+      partner = await this.options.partner.resolve(scope);
+    } catch (error) {
+      if (error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED') return report;
+      throw error;
+    }
+    const lookup = partner.provider.getPayment?.bind(partner.provider);
+    if (!lookup) return report;
+    const items = await this.backend.transaction(scope, (tx) => this.repo.listScheduledItems(tx, scope, { dueBy: this.today(), limit: options.limit ?? RECHECK_BATCH }));
+    for (const item of items) {
+      await options.checkpoint?.();
+      report.checked += 1;
+      const providerPaymentId = item.providerPaymentId!;
+      try {
+        const found = await lookup(providerPaymentId);
+        if (found.providerPaymentId !== providerPaymentId) throw Object.assign(new Error('PAYMENT_LOOKUP_MISMATCH'), { code: 'PAYMENT_LOOKUP_MISMATCH' });
+        if (found.status === 'agendado') continue;
+        const event: PaymentWebhookEvent = found.status === 'pago'
+          ? { eventId: `reconsulta:${item.id}:pago`, type: 'payment.executed', providerPaymentId, occurredAt: found.paidOn ?? this.now().toISOString() }
+          : { eventId: `reconsulta:${item.id}:falhou`, type: 'payment.failed', providerPaymentId, occurredAt: this.now().toISOString(),
+            failureReason: 'Reconsulta no parceiro: o pagamento falhou ou foi cancelado lá. Nada foi baixado.' };
+        await this.backend.transaction(scope, (tx) => this.apply(tx, scope, event));
+        if (found.status === 'pago') report.paid += 1;
+        else report.failed += 1;
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        report.errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'PAYMENT_RECHECK_FAILED');
+      }
+    }
+    return report;
   }
 
   /* =========================================== internos ======================================= */

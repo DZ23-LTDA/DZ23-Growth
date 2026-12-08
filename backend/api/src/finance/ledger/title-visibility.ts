@@ -13,8 +13,11 @@ import type { DocumentAggregate, SettlementRow, TitleList, TitleRow, TitleVisibi
  *   ator (`ownerId`); uma concessão livre basta para ver tudo;
  * - escopo de centro de custo: o documento só aparece se TODO o rateio estiver em centros visíveis; rateio
  *   sem centro conta como FORA de um escopo restrito;
- * - escopo de conta: some a parcela cuja conta esperada está fora; no detalhe, baixas em conta fora do
- *   escopo somem e a conta esperada fora vira `null` — e a ação nelas dá 403 (`FINANCE_SCOPE_DENIED`);
+ * - escopo de conta: some a parcela cuja conta esperada está fora — na lista E no detalhe (F3-FIX3: antes o
+ *   detalhe mostrava a parcela com a conta trocada por `null`); baixas em conta fora do escopo somem; a ação
+ *   nelas dá 403 (`FINANCE_SCOPE_DENIED`); documento com TODA parcela em conta fora → 404, como na lista;
+ * - "só os seus" no detalhe (F3-FIX3): só as parcelas do ator e as baixas delas (depois da troca de dono, a
+ *   parcela paga que ficou com o dono antigo não aparece para o novo, nem o contrário);
  * - dono da empresa (`isOwner`) vê tudo. Perfil sem a ação no recurso → `null` (não vê nada).
  * - escopo malformado (nem `'all'` nem lista) vira lista vazia: não vê nada restrito.
  */
@@ -110,12 +113,20 @@ export function titleRowVisible(row: Pick<TitleRow, 'ownerId' | 'expectedBankAcc
   return row.expectedBankAccountId === null || isAccountVisible(row.expectedBankAccountId, visibility);
 }
 
+/** A conta esperada da parcela não a esconde (sem conta esperada passa). */
+function expectedAccountVisible(installment: { expectedBankAccountId: string | null }, visibility: TitleVisibility): boolean {
+  return installment.expectedBankAccountId === null || isAccountVisible(installment.expectedBankAccountId, visibility);
+}
+
 /**
- * O documento aparece para o perfil? Rateio todo no escopo de centro e, em "só os seus", o ator é dono
- * do documento ou de alguma parcela dele. A conta esperada não esconde o documento (só some do detalhe).
+ * O documento aparece para o perfil? Rateio todo no escopo de centro; em "só os seus", o ator é dono do
+ * documento ou de alguma parcela dele; com escopo de conta, ao menos uma parcela tem a conta esperada visível
+ * (ou nenhuma) — F3-FIX3: documento com todas as parcelas em conta fora do escopo é 404, como na lista.
  */
 export function documentVisible(aggregate: Pick<DocumentAggregate, 'document' | 'allocations' | 'installments'>, visibility: TitleVisibility): boolean {
   if (!allocationsVisible(aggregate.allocations, visibility)) return false;
+  if (visibility.bankAccountIds !== 'all' && aggregate.installments.length > 0
+    && !aggregate.installments.some((row) => expectedAccountVisible(row, visibility))) return false;
   if (visibility.ownerId === undefined) return true;
   return aggregate.document.ownerId === visibility.ownerId || aggregate.installments.some((row) => row.ownerId === visibility.ownerId);
 }
@@ -126,17 +137,19 @@ export function settlementVisible(settlement: Pick<SettlementRow, 'bankAccountId
 }
 
 /**
- * Detalhe para o perfil: tira as baixas em conta fora do escopo e esconde a conta esperada fora do
- * escopo (vira `null`). Não muda o resto (valores da parcela continuam os do banco).
+ * Detalhe para o perfil (F3-FIX3, a mesma regra da lista): só as parcelas visíveis — do ator em "só os seus"
+ * e com a conta esperada no escopo — e só as baixas dessas parcelas em conta do escopo. Não muda o resto
+ * (valores da parcela continuam os do banco).
  */
 export function redactDocument<T extends Pick<DocumentAggregate, 'installments' | 'settlements'>>(aggregate: T, visibility: TitleVisibility): T {
-  if (visibility.bankAccountIds === 'all') return aggregate;
+  if (visibility.bankAccountIds === 'all' && visibility.ownerId === undefined) return aggregate;
+  const installments = aggregate.installments.filter((row) => (visibility.ownerId === undefined || row.ownerId === visibility.ownerId)
+    && expectedAccountVisible(row, visibility));
+  const shown = new Set(installments.map((row) => row.id));
   return {
     ...aggregate,
-    installments: aggregate.installments.map((row) => (row.expectedBankAccountId !== null && !isAccountVisible(row.expectedBankAccountId, visibility)
-      ? { ...row, expectedBankAccountId: null }
-      : row)),
-    settlements: aggregate.settlements.filter((row) => settlementVisible(row, visibility)),
+    installments,
+    settlements: aggregate.settlements.filter((row) => shown.has(row.installmentId) && settlementVisible(row, visibility)),
   };
 }
 

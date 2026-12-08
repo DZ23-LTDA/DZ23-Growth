@@ -66,7 +66,7 @@ import type {
   PaymentWebhookEvent,
   ProviderCharge,
 } from '../payment-provider.port.js';
-import type { PartnerDdaBoleto, PartnerDdaSource, PartnerPaymentProvider, PartnerPaymentResult, PartnerPaymentStatus } from './partner.port.js';
+import type { PartnerDdaBoleto, PartnerDdaSource, PartnerPaymentLookup, PartnerPaymentProvider, PartnerPaymentResult, PartnerPaymentStatus } from './partner.port.js';
 
 export const ASAAS_DEFAULT_BASE_URL = 'https://api.asaas.com';
 export const ASAAS_SANDBOX_BASE_URL = 'https://api-sandbox.asaas.com';
@@ -414,6 +414,27 @@ export class AsaasAdapter implements PartnerPaymentProvider {
         ? await this.call('POST', `/v3/bill/${encodeURIComponent(id)}/cancel`, deadline, { body: {} })
         : await this.call('DELETE', `/v3/transfers/${encodeURIComponent(id)}/cancel`, deadline);
       if (!isRecord(result)) throw invalidResponse();
+    });
+  }
+
+  /**
+   * F3-FIX3 (E8): estado atual do pagamento, SÓ LEITURA — GET /v3/bill/{id} ("Recuperar um único pagamento de
+   * conta") ou GET /v3/transfers/{id} ("Recuperar uma única transferência"); cópia das páginas em
+   * evidencias/F03/E3/doc-asaas/ref_recuperar-*.md. Dia do pagamento: `paymentDate` (conta) ou `effectiveDate`
+   * (transferência), quando vêm como AAAA-MM-DD.
+   */
+  async getPayment(providerPaymentId: string): Promise<PartnerPaymentLookup> {
+    const [kind, ...rest] = typeof providerPaymentId === 'string' ? providerPaymentId.split(':') : [];
+    const id = this.resourceId(rest.join(':'));
+    if (kind !== 'bill' && kind !== 'transfer') throw rejected('Pagamento desconhecido para o parceiro.');
+    return this.withDeadline(async (deadline) => {
+      const found = await this.call('GET', `/v3/${kind === 'bill' ? 'bill' : 'transfers'}/${encodeURIComponent(id)}`, deadline);
+      if (!isRecord(found)) throw invalidResponse();
+      const result = kind === 'bill' ? this.billResult(found) : this.transferResult(found);
+      if (result.providerPaymentId !== providerPaymentId) throw invalidResponse();
+      const day = kind === 'bill' ? found.paymentDate : found.effectiveDate;
+      const paidOn = result.status === 'pago' && typeof day === 'string' ? /^(\d{4}-\d{2}-\d{2})/u.exec(day)?.[1] : undefined;
+      return paidOn && isValidDate(paidOn) ? { ...result, paidOn } : result;
     });
   }
 

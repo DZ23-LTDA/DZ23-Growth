@@ -8,6 +8,9 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
 import { SearchService } from '../api/src/search/search.service.js';
 import { validEnv } from './helpers/env.js';
@@ -23,7 +26,8 @@ import type { AccessScopes, EffectiveAccess, PresetProfileKey } from '../shared/
  *   - "joao" acha "João da Silva" (unaccent + lower na coluna search_text, preenchida por gatilho);
  *   - CNPJ e telefone com ou sem máscara acham o registro;
  *   - busca respeita escopo: vendedor não recebe oportunidade de colega nem lançamento; financeiro
- *     restrito a ba1 não recebe lançamento de ba2 nem lançamento sem conta;
+ *     restrito a um centro de custo não recebe título de outro centro nem sem centro (F3-C4: o título é do
+ *     razão, `fin_documents`, com a regra da API de títulos; o registro antigo do financeiro nunca volta);
  *   - risco 2: a busca do dono da empresa A nunca devolve registro da B (registros, notas e conversas),
  *     nem pedindo explicitamente cada tipo;
  *   - o app não envenena search_text (o gatilho recalcula em todo UPDATE);
@@ -49,6 +53,7 @@ const users = {
   dono: `u-dono-${run}`,
   vendedor: `u-vendedor-${run}`,
   colega: `u-colega-${run}`,
+  // F3-C4: perfil financeiro restrito ao centro de custo "cc1" (a conta não esconde título na B5).
   financeiroBa1: `u-financeiro-ba1-${run}`,
   donoB: `u-dono-b-${run}`,
 };
@@ -64,13 +69,16 @@ function accessFor(key: PresetProfileKey, scopes: AccessScopes = ALL_SCOPES): Ef
   };
 }
 
+/** F3-C4: centros de custo da empresa A (criados no `beforeAll`). */
+const centers: Record<string, string> = {};
+
 /** Porta falsa: acesso por (empresa, usuário); fora da tabela, null (falha fechada). */
 const access: SearchAccessPort = {
   async effectiveFor({ companyId, userId }) {
     const table: Record<string, EffectiveAccess> = {
       [`${companyA}/${users.dono}`]: accessFor('dono'),
       [`${companyA}/${users.vendedor}`]: accessFor('vendedor'),
-      [`${companyA}/${users.financeiroBa1}`]: accessFor('financeiro', { bankAccountIds: ['ba1'], costCenterIds: 'all' }),
+      [`${companyA}/${users.financeiroBa1}`]: accessFor('financeiro', { bankAccountIds: ['ba1'], costCenterIds: [centers.cc1 ?? 'sem-centro'] }),
       [`${companyB}/${users.donoB}`]: accessFor('dono'),
       [`${companyLoad}/${users.dono}`]: accessFor('dono'),
     };
@@ -117,6 +125,20 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
       [id, tenantId, companyId, resource, JSON.stringify(data), createdBy],
     );
     return id;
+  }
+
+  /** F3-C4: título a receber no razão (como o dono), com o rateio nos centros pedidos (vazio = sem centro). */
+  async function title(companyId: string, key: string, description: string, costCenterIds: string[]) {
+    const scope = { tenantId, companyId };
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    const category = defaultCategoryId(scope, 'servicos');
+    const view = await database.withTenantScope(scope, (tx) => ledger.createDocument(tx, { actorId: users.dono, access: 'system', via: 'api' }, scope, {
+      direction: 'receber', description, competenceDate: '2026-11-01', origin: 'manual', ownerId: users.dono,
+      allocations: costCenterIds.length === 0 ? [{ categoryId: category, amountCents: 10_000 }] : costCenterIds.map((center) => ({ categoryId: category, costCenterId: center, amountCents: 10_000 })),
+      installments: [{ dueDate: '2026-11-10', amountCents: 10_000 * Math.max(1, costCenterIds.length) }],
+      idempotencyKey: `g1-${key}-${run}`,
+    }));
+    recordIds[key] = view.document.id;
   }
 
   /** F2-I1: pessoa (cliente) no domínio novo. */
@@ -217,9 +239,16 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     await record(companyA, 'tarefa', 'tasks', { title: 'Parafusar a prateleira' });
     await quote(companyA, 'dealProprio', 'joao', 'produto', users.vendedor);
     await quote(companyA, 'dealColega', 'joao', 'produto', users.colega);
-    await record(companyA, 'finBa1', 'finance', { description: 'Recebimento João ba1', direction: 'receber', bankAccountId: 'ba1', costCenterId: 'cc1' });
-    await record(companyA, 'finBa2', 'finance', { description: 'Recebimento João ba2', direction: 'receber', bankAccountId: 'ba2', costCenterId: 'cc1' });
-    await record(companyA, 'finSemConta', 'finance', { description: 'Recebimento João antigo', direction: 'receber' });
+    // F3-C4: títulos do razão (centro cc1, centro cc2, sem centro); o registro antigo do financeiro nunca volta.
+    for (const companyId of [companyA, companyB]) await database.withTenantScope({ tenantId, companyId }, (tx) => provisionFinanceDefaults(tx, { tenantId, companyId }));
+    const setup = new DrizzleFinanceSetupRepository();
+    for (const name of ['cc1', 'cc2']) {
+      centers[name] = (await database.withTenantScope({ tenantId, companyId: companyA }, (tx) => setup.saveCostCenter(tx, { tenantId, companyId: companyA }, { name: `Centro ${name} ${run}` }, users.dono))).id;
+    }
+    await title(companyA, 'finBa1', 'Recebimento João cc1', [centers.cc1!]);
+    await title(companyA, 'finBa2', 'Recebimento João cc2', [centers.cc2!]);
+    await title(companyA, 'finSemConta', 'Recebimento João sem centro', []);
+    await record(companyA, 'finJson', 'finance', { description: 'Recebimento João do JSON antigo', direction: 'receber', bankAccountId: 'ba1' });
     await party(companyA, 'apagado', { name: 'João Apagado' });
     await fixtures.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [recordIds.apagado]);
     await seedInbox(companyA, contactA, 'João do WhatsApp', '+55 11 98888-7777', 'conversaA');
@@ -229,7 +258,7 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     await party(companyB, 'joaoB', { name: 'João da Silva B', cnpj: '12345678000190', email: 'segredo-b@exemplo.com', ownerId: users.donoB });
     await catalogItem(companyB, 'produtoB', 'Item segredo B', 'ITEM-B');
     await quote(companyB, 'dealB', 'joaoB', 'produtoB', users.donoB);
-    await record(companyB, 'finB', 'finance', { description: 'Recebimento João segredo B', direction: 'receber', bankAccountId: 'ba1' }, users.donoB);
+    await title(companyB, 'finB', 'Recebimento João segredo B', []);
     await seedInbox(companyB, randomUUID(), 'João segredo B', '+55 11 98888-7777', 'conversaB');
     await seedFiscal(companyB, 'notaB', '1001', '35261112345678000190550010000010011000010099');
   }, 60_000);
@@ -283,9 +312,13 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
     expect(await searchAs(companyA, users.vendedor, 'joao', ['finance'])).toMatchObject({ results: [] });
   });
 
-  it('busca respeita escopo: financeiro restrito a ba1 não recebe ba2 nem lançamento sem conta', async () => {
+  it('busca respeita escopo: financeiro restrito ao centro cc1 não recebe título de outro centro nem sem centro (F3-C4)', async () => {
     const results = (await searchAs(companyA, users.financeiroBa1, 'recebimento', ['finance'])).results;
     expect(ids(results)).toEqual([recordIds.finBa1]);
+    // O dono acha os três títulos do razão e nunca o registro antigo do JSON.
+    const owner = (await searchAs(companyA, users.dono, 'recebimento', ['finance'])).results;
+    expect(ids(owner)).toEqual(ids([{ id: recordIds.finBa1! }, { id: recordIds.finBa2! }, { id: recordIds.finSemConta! }]));
+    expect(owner.map((result) => result.id)).not.toContain(recordIds.finJson);
   });
 
   it('risco 2: a busca do dono da A nunca devolve registro da B, em nenhum tipo', async () => {

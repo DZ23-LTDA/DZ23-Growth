@@ -11,6 +11,10 @@ import {
   sofiaChatContextAccess,
 } from '../api/src/ai/sofia/enterprise/sofia-enterprise.actions.js';
 import { ConfigService } from '../api/src/config/config.service.js';
+import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
@@ -124,6 +128,50 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
     expect(visible).not.toContain('antigo');
   });
 });
+
+describe('F3-C4: o financeiro do contexto da Sofia vem do razão, nunca do JSON antigo', () => {
+  it('intenção financeira: títulos do razão com a visibilidade da API de títulos; workspace_records do financeiro antigo não é lido', async () => {
+    const scope = { tenantId: route.tenantId, companyId: route.companyId ?? '' };
+    const setup = new InMemoryFinanceSetupRepository();
+    await setup.provisionDefaults(scope);
+    const ledger = new InMemoryFinanceLedgerRepository({ setup });
+    const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), audit: async () => undefined }));
+    const actor = { actorId: 'dono', access: 'system' as const, via: 'api' as const };
+    const create = (direction: 'receber' | 'pagar', description: string, category: string, ownerId: string) => service.createDocument(undefined, actor, scope, {
+      direction, description, competenceDate: '2027-03-01', origin: 'manual', ownerId,
+      allocations: [{ categoryId: defaultCategoryId(scope, category), amountCents: 12_345 }],
+      installments: [{ dueDate: '2027-03-10', amountCents: 12_345 }], idempotencyKey: `sofia-${description}`,
+    });
+    await create('receber', 'Mensalidade de março', 'servicos', SOFIA_SELLER);
+    await create('receber', 'Mensalidade do colega', 'servicos', 'colega');
+    await create('pagar', 'Aluguel de março', 'aluguel', 'dono');
+    const asked: string[] = [];
+    const workspace = {
+      list: vi.fn(async (input: { resource: string }) => { asked.push(input.resource); return { items: [{ id: 'f1', description: 'Cobrança secreta do JSON antigo', direction: 'receber' }], total: 1, page: 1, pageSize: 3 }; }),
+    } as unknown as WorkspaceRecordsRepository;
+    // Acesso hipotético com contas a receber "só as suas" (o de atendimento da Sofia não vê financeiro nenhum).
+    const access: EffectiveAccess = { profileId: 'p', profileName: 'Teste', isOwner: false, scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+      grants: [{ resource: 'finance_receivables', actions: ['view'], ownOnly: true }] };
+    const actions = new SofiaEnterpriseActionsService(workspace, undefined, async () => access, undefined, undefined, { ledger, transaction: (_scope, work) => work(undefined) });
+    const items = await actions.collectContext({ route: { ...route }, intent: 'finance', query: 'mensalidade' });
+    expect(asked).not.toContain('finance');
+    const text = JSON.stringify(items);
+    expect(text).not.toContain('Cobrança secreta');
+    // "Só os seus" vale com o ator de contexto da Sofia: nenhum título é dele.
+    expect(items.filter((item) => item.metadata?.origin === 'finance-ledger')).toEqual([]);
+
+    const owner = new SofiaEnterpriseActionsService(workspace, undefined, async () => presetAccess('dono'), undefined, undefined, { ledger, transaction: (_scope, work) => work(undefined) });
+    const ownerItems = (await owner.collectContext({ route: { ...route }, intent: 'billing', query: 'mensalidade' })).filter((item) => item.metadata?.origin === 'finance-ledger');
+    expect(ownerItems.map((item) => item.content).join('\n')).toContain('Mensalidade de março');
+    expect(ownerItems.map((item) => item.content).join('\n')).not.toContain('Aluguel');
+    expect(ownerItems[0]).toMatchObject({ source: { module: 'financial' }, metadata: { origin: 'finance-ledger', resource: 'fin_installments' } });
+    // Canal sem o razão ligado: nada do financeiro (falha fechada).
+    const without = new SofiaEnterpriseActionsService(workspace, undefined, async () => presetAccess('dono'));
+    expect((await without.collectContext({ route: { ...route }, intent: 'finance', query: 'mensalidade' })).filter((item) => item.metadata?.origin === 'finance-ledger')).toEqual([]);
+  });
+});
+
+const SOFIA_SELLER = 'vendedor-sofia';
 
 /** F2-I2: pessoas e catálogo em memória (a pergunta inteira vira busca; aqui a busca é ignorada). */
 async function commercialReaders(): Promise<CommercialContextReaders> {

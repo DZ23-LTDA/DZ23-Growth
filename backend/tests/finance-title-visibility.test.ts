@@ -94,7 +94,9 @@ describe('F3-B5: visibilidade dos títulos', () => {
     expect(documentVisible(aggregate('u2', ['u2']), visibility)).toBe(false);
   });
 
-  it('conta: parcela com conta esperada fora some; no detalhe a conta vira null e a baixa fora some', () => {
+  // F3-FIX3 (item 8, ruling): o detalhe segue a lista — a parcela com conta esperada fora do escopo SOME (antes
+  // aparecia com a conta trocada por null); a baixa em conta fora some, e a baixa da parcela escondida também.
+  it('conta: parcela com conta esperada fora some (na lista e no detalhe) e a baixa fora some', () => {
     const visibility = titleVisibilityFor('u1', comercial, 'pagar')!;
     const allocations = [{ costCenterId: COMERCIAL }];
     expect(installmentVisible({ ownerId: 'x', expectedBankAccountId: CONTA_X }, allocations, visibility)).toBe(true);
@@ -102,9 +104,10 @@ describe('F3-B5: visibilidade dos títulos', () => {
     expect(installmentVisible({ ownerId: 'x', expectedBankAccountId: CONTA_Y }, allocations, visibility)).toBe(false);
     const redacted = redactDocument({
       installments: [{ id: 'i1', expectedBankAccountId: CONTA_Y }, { id: 'i2', expectedBankAccountId: CONTA_X }] as DocumentAggregate['installments'],
-      settlements: [{ id: 's1', bankAccountId: CONTA_Y }, { id: 's2', bankAccountId: CONTA_X }] as DocumentAggregate['settlements'],
+      settlements: [{ id: 's1', installmentId: 'i2', bankAccountId: CONTA_Y }, { id: 's2', installmentId: 'i2', bankAccountId: CONTA_X },
+        { id: 's3', installmentId: 'i1', bankAccountId: CONTA_X }] as DocumentAggregate['settlements'],
     }, visibility);
-    expect(redacted.installments.map((row) => row.expectedBankAccountId)).toEqual([null, CONTA_X]);
+    expect(redacted.installments.map((row) => row.id)).toEqual(['i2']);
     expect(redacted.settlements.map((row) => row.id)).toEqual(['s2']);
   });
 

@@ -124,6 +124,13 @@ import { inMemoryDreBackend } from '../../api/src/finance/dre/dre.service.js';
 import { InMemoryFinanceLedgerRepository } from '../../api/src/finance/ledger/index.js';
 import { InMemoryFinanceSetupRepository } from '../../api/src/finance/setup/index.js';
 import type { FinanceDrePluginDependencies } from '../../api/src/plugins/finance-dre.js';
+import { inMemoryReconciliationApiBackend } from '../../api/src/plugins/banking-reconciliation.js';
+import type { BankingReconciliationPluginDependencies } from '../../api/src/plugins/banking-reconciliation.js';
+import { createDdaPartnerResolver, inMemoryDdaBackend } from '../../api/src/banking/dda/index.js';
+import type { BankingDdaPluginDependencies } from '../../api/src/plugins/banking-dda.js';
+import { StaticChannelResolver } from '../../api/src/dunning/channels/simulated.channels.js';
+import { InMemoryDunningRepository } from '../../api/src/dunning/dunning.repository.js';
+import type { DunningPluginDependencies } from '../../api/src/plugins/dunning.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -170,6 +177,12 @@ export type BuildTestAppOptions = {
   paymentsMandates?: PaymentsMandatesPluginDependencies;
   /** F3-E8: pagamento em lote (padrão: em memória sobre o MESMO razão e cadastros dos títulos; sem parceiro → 503). */
   paymentsBatches?: PaymentsBatchesPluginDependencies;
+  /** F3-D5: dependências da API de conciliação (padrão: em memória sobre o MESMO razão e cadastros de `financeTitles`). */
+  bankingReconciliation?: BankingReconciliationPluginDependencies;
+  /** F3-D6: DDA (padrão: em memória sobre o MESMO razão, cadastros e pessoas dos títulos; sem parceiro → 503). */
+  bankingDda?: BankingDdaPluginDependencies;
+  /** F3-E7: dependências da régua (padrão: em memória, todos os canais "sem provedor" — nada é enviado). */
+  dunning?: DunningPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -427,6 +440,19 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       backend: inMemoryPaymentBatchesBackend({ ledger: financeTitles.backend!.ledger, setup: financeTitles.backend!.setup, parties: financeTitles.backend!.parties }),
       partner: createBatchPartnerResolver({ env: { PAYMENT_BOLETO_PROVIDER: 'none', PAYMENT_BATCH_PROVIDER: 'none' }, connections: NO_PAYMENT_CONNECTIONS }),
     },
+    // F3-D5: a conciliação usa o MESMO razão e cadastros em memória dos títulos.
+    options.bankingReconciliation ?? (financeTitles.backend ? { backend: inMemoryReconciliationApiBackend({ titles: financeTitles.backend }) } : {}),
+    options.bankingDda ?? {
+      backend: inMemoryDdaBackend({ ledger: financeTitles.backend!.ledger, setup: financeTitles.backend!.setup, parties: financeTitles.backend!.parties }),
+      partner: createDdaPartnerResolver({ env: { PAYMENT_BOLETO_PROVIDER: 'none', PAYMENT_BATCH_PROVIDER: 'none' }, connections: NO_PAYMENT_CONNECTIONS }),
+    },
+    options.dunning ?? (() => {
+      const repository = new InMemoryDunningRepository();
+      return {
+        backend: { repository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => repository.atomically(() => work(undefined)) },
+        channels: new StaticChannelResolver({}),
+      } satisfies DunningPluginDependencies;
+    })(),
   );
 
   return {

@@ -124,8 +124,11 @@ export interface ChargeListRow extends ChargeRecord {
 /** `uncertain_conflict`: a parcela tem tentativa incerta (reconsultar antes de outra). */
 export type InsertOutcome = 'inserted' | 'live_conflict' | 'uncertain_conflict' | 'duplicate';
 
-/** Compare-and-set: só grava se o `attempted_at` ainda for o lido (`null` = nunca enviada). */
-export type ChargeUpdateGuard = { attemptedAt: string | null };
+/**
+ * Compare-and-set: só grava se o `attempted_at` ainda for o lido (`null` = nunca enviada) — ou, na liberação da
+ * reconsulta da incerta (F3-FIX3), se a marca "em envio" (`sending_at`) ainda for a gravada por quem libera.
+ */
+export type ChargeUpdateGuard = { attemptedAt: string | null } | { sendingAt: string };
 
 export interface ChargesRepository<Tx = DatabaseTransaction> {
   installmentContext(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeInstallmentContext | null>;
@@ -349,9 +352,12 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
       if (patch[field] !== undefined) sets.push(sql`${sql.raw(column)} = ${patch[field]}`);
     }
     // Compare-and-set ao milissegundo (o lido passou por Date/ISO): duas requisições com o mesmo valor lido → uma só grava.
-    const cas = guard === undefined ? sql`` : guard.attemptedAt === null
-      ? sql` AND c.attempted_at IS NULL`
-      : sql` AND pg_catalog.date_trunc('milliseconds', c.attempted_at) = ${guard.attemptedAt}::timestamptz`;
+    const cas = guard === undefined ? sql``
+      : 'sendingAt' in guard
+        ? sql` AND pg_catalog.date_trunc('milliseconds', c.sending_at) = ${guard.sendingAt}::timestamptz`
+        : guard.attemptedAt === null
+          ? sql` AND c.attempted_at IS NULL`
+          : sql` AND pg_catalog.date_trunc('milliseconds', c.attempted_at) = ${guard.attemptedAt}::timestamptz`;
     const rows = (await tx.execute(sql`
       UPDATE public.fin_charges AS c SET ${sql.join(sets, sql`, `)}
        WHERE ${this.scoped(scope)} AND c.id = ${id.toLowerCase()}::uuid AND c.status = ${expectedStatus}${cas}
@@ -528,7 +534,7 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
   async update(_tx: unknown, scope: FinanceScope, id: string, expectedStatus: ChargeStatus, patch: ChargePatch, guard?: ChargeUpdateGuard): Promise<ChargeRecord | null> {
     const current = this.charges.get(this.key(scope, id));
     if (!current || current.status !== expectedStatus) return null;
-    if (guard !== undefined && current.attemptedAt !== guard.attemptedAt) return null;
+    if (guard !== undefined && ('sendingAt' in guard ? current.sendingAt !== guard.sendingAt : current.attemptedAt !== guard.attemptedAt)) return null;
     if (patch.status !== undefined && patch.status !== current.status && !TRANSITIONS[current.status].includes(patch.status)) {
       throw Object.assign(new Error('CHARGE_STATUS_TRANSITION'), { code: '23514', hint: 'DZ23_CHARGE_STATUS_TRANSITION' });
     }

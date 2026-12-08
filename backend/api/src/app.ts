@@ -164,6 +164,9 @@ import { registerPaymentWebhookRoutes } from './plugins/payment-webhooks.js';
 import type { PaymentWebhooksPluginDependencies } from './plugins/payment-webhooks.js';
 import { pixMandateEventsFor, registerPaymentsMandatesRoutes, type PaymentsMandatesPluginDependencies } from './plugins/payments-mandates.js';
 import { paymentBatchesServiceFor, registerPaymentsBatchesRoutes, type PaymentsBatchesPluginDependencies } from './plugins/payments-batches.js';
+import { registerBankingReconciliationRoutes, type BankingReconciliationPluginDependencies } from './plugins/banking-reconciliation.js';
+import { registerBankingDdaRoutes, type BankingDdaPluginDependencies } from './plugins/banking-dda.js';
+import { registerDunningRoutes, type DunningPluginDependencies } from './plugins/dunning.js';
 import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
@@ -274,6 +277,12 @@ export async function buildApp(
   paymentsMandates: PaymentsMandatesPluginDependencies = {},
   // F3-E8: pagamento em lote com alçada (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres + PAYMENT_BATCH_PROVIDER + conexão parceiro_asaas da empresa.
   paymentsBatches: PaymentsBatchesPluginDependencies = {},
+  // F3-D5: API de conciliação e regras (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres.
+  bankingReconciliation: BankingReconciliationPluginDependencies = {},
+  // F3-D6: DDA — boletos contra a empresa viram contas a pagar sugeridas (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres + PAYMENT_BATCH_PROVIDER + conexão parceiro_asaas da empresa.
+  bankingDda: BankingDdaPluginDependencies = {},
+  // F3-E7: régua de cobrança (app de teste: em memória, sem canal). Padrão: Postgres + SMS_PROVIDER/WHATSAPP_DUNNING_PROVIDER/DUNNING_EMAIL_PROVIDER + conexões da empresa.
+  dunning: DunningPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -291,6 +300,9 @@ export async function buildApp(
 
   await registerConfigPlugin(app, config);
   await registerDatabasePlugin(app, database);
+  // F3-C4: painel, Sofia e caixa de entrada leem o razão; o app de teste usa o MESMO razão em memória dos títulos.
+  // Sem decoração (produção), Postgres.
+  if (financeTitles.backend) app.decorate('financeReads', financeTitles.backend);
   await registerProviderWebhookEvidencePlugin(app, config);
   await registerDeveloperApiKeysPlugin(app, developerApiKeys);
   await registerUsersPlugin(app, users);
@@ -482,8 +494,15 @@ export async function buildApp(
   });
   // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
   await registerFinanceTitlesRoutes(app, financeTitles);
+  // F3-D5: conciliação (lista com sugestões e trilha, resumo, confirmar, criar título, transferência, ignorar, lote,
+  // desfazer) e regras de conciliação (usa app.access, app.auditTrail e app.database).
+  await registerBankingReconciliationRoutes(app, bankingReconciliation);
   // F3-E8: pagamento em lote com alçada (usa app.access, app.auditTrail, app.config, app.integrationConnections e app.database).
   await registerPaymentsBatchesRoutes(app, paymentsBatches);
+  // F3-D6: DDA (usa app.access, app.auditTrail, app.config, app.integrationConnections e app.database).
+  await registerBankingDdaRoutes(app, bankingDda);
+  // F3-E7: régua de cobrança e o link público "não quero mais receber" (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerDunningRoutes(app, dunning);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

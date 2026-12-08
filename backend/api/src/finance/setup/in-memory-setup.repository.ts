@@ -11,6 +11,7 @@ import {
 } from './default-chart.js';
 import {
   FinanceSetupError,
+  accountInUseBySettings,
   checkCategoryTree,
   checkCostCenterUnique,
   draftBankAccount,
@@ -154,6 +155,10 @@ export class InMemoryFinanceSetupRepository implements FinanceSetupRepository<un
     const current = input.id === undefined ? null : store.bankAccounts.get(input.id.toLowerCase()) ?? null;
     if (input.id !== undefined && !current) throw new FinanceSetupError('FINANCE_BANK_ACCOUNT_NOT_FOUND');
     const draft = draftBankAccount(input, current, this.newId);
+    if (current?.active && !draft.active) {
+      const inUse = accountInUseBySettings(store.settings ?? emptySettings(), draft.id);
+      if (inUse) throw inUse;
+    }
     const stamp = this.now().toISOString();
     if (draft.isDefault && !current?.isDefault) {
       for (const account of store.bankAccounts.values()) {

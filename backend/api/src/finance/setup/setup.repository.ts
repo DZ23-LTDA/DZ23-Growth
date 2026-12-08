@@ -157,6 +157,7 @@ export type FinanceSetupErrorCode =
   | 'FINANCE_BANK_ACCOUNT_DEFAULT_INACTIVE'
   | 'FINANCE_BANK_ACCOUNT_DEFAULT_CONFLICT'
   | 'FINANCE_SETTINGS_ACCOUNT_INVALID'
+  | 'FINANCE_BANK_ACCOUNT_IN_USE_BY_SETTINGS'
   | 'FINANCE_SETUP_KEY_IMMUTABLE';
 
 const ERRORS: Record<FinanceSetupErrorCode, { status: number; message: string }> = {
@@ -178,6 +179,8 @@ const ERRORS: Record<FinanceSetupErrorCode, { status: number; message: string }>
   FINANCE_BANK_ACCOUNT_DEFAULT_INACTIVE: { status: 409, message: 'A conta padrão não pode ser desativada. Escolha outra conta padrão antes.' },
   FINANCE_BANK_ACCOUNT_DEFAULT_CONFLICT: { status: 409, message: 'Outra pessoa trocou a conta padrão agora. Atualize a tela e tente de novo.' },
   FINANCE_SETTINGS_ACCOUNT_INVALID: { status: 422, message: 'A conta escolhida não existe nesta empresa ou está desativada. Escolha uma conta ativa.' },
+  // F3-FIX3: a mensagem diz qual configuração usa a conta (accountInUseBySettings).
+  FINANCE_BANK_ACCOUNT_IN_USE_BY_SETTINGS: { status: 409, message: 'Esta conta está nas configurações do financeiro. Troque a conta nas Configurações do financeiro antes de desativar.' },
   FINANCE_SETUP_KEY_IMMUTABLE: { status: 409, message: 'Id e empresa de um cadastro financeiro não mudam.' },
 };
 
@@ -329,6 +332,27 @@ export function draftBankAccount(input: BankAccountInput, current: BankAccountDr
   };
   if (draft.isDefault && !draft.active) throw new FinanceSetupError('FINANCE_BANK_ACCOUNT_DEFAULT_INACTIVE');
   return draft;
+}
+
+/**
+ * F3-FIX3: conta usada pelas configurações do financeiro não é desativada. O PDV recusa lançar em conta
+ * configurada desativada (C2, 422 — não desvia o dinheiro): desativar a conta do caixa travaria TODAS as
+ * vendas. Vale para o dinheiro e o cartão do PDV e para a conta das cobranças. (A conta do pagamento em lote
+ * já é conferida no envio — PAYMENT_BATCH_ACCOUNT_INVALID — e fica de fora.)
+ */
+const SETTINGS_ACCOUNT_LABELS = {
+  posCashAccountId: 'conta do dinheiro do PDV',
+  posCardAccountId: 'conta do cartão do PDV',
+  chargesAccountId: 'conta das cobranças',
+} as const;
+
+export function accountInUseBySettings(settings: Pick<FinanceSettings, keyof typeof SETTINGS_ACCOUNT_LABELS>, accountId: string): FinanceSetupError | null {
+  const id = accountId.toLowerCase();
+  const uses = (Object.keys(SETTINGS_ACCOUNT_LABELS) as Array<keyof typeof SETTINGS_ACCOUNT_LABELS>)
+    .filter((field) => settings[field]?.toLowerCase() === id).map((field) => SETTINGS_ACCOUNT_LABELS[field]);
+  if (uses.length === 0) return null;
+  return new FinanceSetupError('FINANCE_BANK_ACCOUNT_IN_USE_BY_SETTINGS',
+    `Esta conta é a ${uses.join(' e a ')} nas Configurações do financeiro. Escolha outra conta lá antes de desativar esta (senão as vendas e os recebimentos dessa forma param).`);
 }
 
 // ---- Configurações ------------------------------------------------------------------------------
@@ -551,6 +575,13 @@ export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<Dat
         : await tx.insert(finBankAccounts).values({ ...values, id: draft.id, tenantId: scope.tenantId, companyId: scope.companyId, createdBy: actorId })
           .returning();
       if (!row) throw new FinanceSetupError('FINANCE_BANK_ACCOUNT_NOT_FOUND');
+      if (current?.active && !draft.active) {
+        // F3-FIX3: confere DEPOIS do UPDATE (que trava a linha da conta): quem grava as configurações trava as
+        // contas ativas com FOR SHARE antes (saveSettings) — ou espera este UPDATE e passa a ver a conta inativa
+        // (422), ou já gravou e este SELECT, num comando novo, vê a configuração e desfaz a transação.
+        const inUse = accountInUseBySettings(await this.getSettings(tx, scope), draft.id);
+        if (inUse) throw inUse;
+      }
       return toBankAccount(row);
     } catch (error) {
       throw translateFinanceSetupError(error);
@@ -565,8 +596,12 @@ export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<Dat
 
   async saveSettings(tx: DatabaseTransaction, scope: FinanceScope, patch: FinanceSettingsPatch, actorId: string): Promise<FinanceSettings> {
     const current = await this.getSettings(tx, scope);
-    const active = await this.listBankAccounts(tx, scope, { active: true });
-    const next = draftSettings(current, patch, new Set(active.map((account) => account.id)));
+    // F3-FIX3: FOR SHARE nas contas ativas — uma desativação ao mesmo tempo espera esta transação (e então vê a
+    // conta na configuração) ou já desativou (e a conta não está mais entre as ativas: 422).
+    const active = await tx.select({ id: finBankAccounts.id }).from(finBankAccounts)
+      .where(and(eq(finBankAccounts.tenantId, scope.tenantId), eq(finBankAccounts.companyId, scope.companyId), eq(finBankAccounts.active, true)))
+      .for('share');
+    const next = draftSettings(current, patch, new Set(active.map((account) => account.id.toLowerCase())));
     const values = { defaultFineBp: next.defaultFineBp, defaultInterestMonthlyBp: next.defaultInterestMonthlyBp, posCashAccountId: next.posCashAccountId,
       posCardAccountId: next.posCardAccountId, chargesAccountId: next.chargesAccountId, paymentBatchAccountId: next.paymentBatchAccountId, updatedBy: actorId };
     try {

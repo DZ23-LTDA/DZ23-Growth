@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { LEGACY_FINANCE_TITLE_RESOURCE } from '../finance/legacy/legacy-finance-resources.js';
 import { isIdentifierAuditKey } from './redact.js';
 
 import type { DatabaseService } from '../database/index.js';
@@ -44,6 +45,12 @@ const RESOURCE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   crm_opportunities: 'oportunidade',
   sales_contracts: 'contrato',
   finance: 'lançamento financeiro',
+  // F3-H1: eventos do financeiro novo que chegam à pessoa.
+  fin_settlements: 'baixa',
+  fin_renegotiations: 'renegociação',
+  fin_document_attachments: 'anexo de título',
+  charges: 'cobrança',
+  pix_mandates: 'Pix Automático',
 });
 
 export type AnonymizableAuditEvent = {
@@ -139,8 +146,16 @@ export function inMemoryAnonymizedSubjects(
   };
 }
 
-/** Recursos cuja linha atual aponta a pessoa (`party_id` ou `data.partyId`). */
-const LOOKUP_RESOURCES: ReadonlySet<string> = new Set(['sales_documents', 'crm_opportunities', 'sales_contracts', 'finance']);
+/**
+ * F3-C4: eventos de PARCELA (`fin_installments`) e do título antigo (o registro antigo e a parcela do
+ * razão têm o MESMO id, C3) chegam à pessoa pelo documento do razão — nunca pelo JSON antigo.
+ */
+const INSTALLMENT_RESOURCES: readonly string[] = ['fin_installments', LEGACY_FINANCE_TITLE_RESOURCE];
+
+/** Recursos cuja linha atual aponta a pessoa (`party_id`); F3-C4: o título pelo razão (`fin_documents.party_id`). */
+const LOOKUP_RESOURCES: ReadonlySet<string> = new Set(['sales_documents', 'crm_opportunities', 'sales_contracts', 'fin_documents', ...INSTALLMENT_RESOURCES,
+  // F3-H1: eventos do financeiro que chegam à pessoa pela baixa, renegociação, anexo, cobrança ou Pix Automático.
+  'fin_settlements', 'fin_renegotiations', 'fin_document_attachments', 'charges', 'pix_mandates']);
 
 /**
  * Postgres: uma consulta por página de eventos, dentro de `withTenantScope` (RLS das tabelas) e com
@@ -177,8 +192,32 @@ export class PostgresAnonymizedSubjects {
           SELECT c.party_id::text FROM public.sales_contracts c
            WHERE ev.resource = 'sales_contracts' AND c.tenant_id = ${tenantId} AND c.company_id = ${companyId} AND c.id = ev.rid
           UNION ALL
-          SELECT pg_catalog.lower(w.data ->> 'partyId') FROM public.workspace_records w
-           WHERE ev.resource = 'finance' AND w.resource = 'finance' AND w.tenant_id = ${tenantId} AND w.company_id = ${companyId} AND w.id = ev.rid
+          SELECT d.party_id::text FROM public.fin_documents d
+           WHERE ev.resource = 'fin_documents' AND d.tenant_id = ${tenantId} AND d.company_id = ${companyId} AND d.id = ev.rid
+          UNION ALL
+          SELECT d.party_id::text FROM public.fin_installments i
+            JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+           WHERE ev.resource = ANY(${`{${INSTALLMENT_RESOURCES.join(',')}}`}::text[]) AND i.tenant_id = ${tenantId} AND i.company_id = ${companyId} AND i.id = ev.rid
+          UNION ALL
+          SELECT d.party_id::text FROM public.fin_settlements s
+            JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
+            JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+           WHERE ev.resource = 'fin_settlements' AND s.tenant_id = ${tenantId} AND s.company_id = ${companyId} AND s.id = ev.rid
+          UNION ALL
+          SELECT r.party_id::text FROM public.fin_renegotiations r
+           WHERE ev.resource = 'fin_renegotiations' AND r.tenant_id = ${tenantId} AND r.company_id = ${companyId} AND r.id = ev.rid
+          UNION ALL
+          SELECT d.party_id::text FROM public.fin_document_attachments a
+            JOIN public.fin_documents d ON d.tenant_id = a.tenant_id AND d.company_id = a.company_id AND d.id = a.document_id
+           WHERE ev.resource = 'fin_document_attachments' AND a.tenant_id = ${tenantId} AND a.company_id = ${companyId} AND a.id = ev.rid
+          UNION ALL
+          SELECT d.party_id::text FROM public.fin_charges c
+            JOIN public.fin_installments i ON i.tenant_id = c.tenant_id AND i.company_id = c.company_id AND i.id = c.installment_id
+            JOIN public.fin_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+           WHERE ev.resource = 'charges' AND c.tenant_id = ${tenantId} AND c.company_id = ${companyId} AND c.id = ev.rid
+          UNION ALL
+          SELECT m.party_id::text FROM public.fin_pix_mandates m
+           WHERE ev.resource = 'pix_mandates' AND m.tenant_id = ${tenantId} AND m.company_id = ${companyId} AND m.id = ev.rid
         ) AS candidate
         JOIN public.parties p
           ON p.tenant_id = ${tenantId} AND p.company_id = ${companyId}

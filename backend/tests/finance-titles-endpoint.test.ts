@@ -141,7 +141,8 @@ describe('F3-B5: inventário de acesso', { timeout: 90_000 }, () => {
     const declared = Object.keys(financeTitlesRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
       .filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(titles|documents|installments|settlements|renegotiations|transfers|suggestions|parties)/u.test(route.path)
-        && !route.path.endsWith('/charges'))
+        // F3-E7: /installments/:id/dunning* é do fragmento f3-regua.
+        && !route.path.endsWith('/charges') && !route.path.includes('/dunning'))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
     expect(declared).toHaveLength(18);

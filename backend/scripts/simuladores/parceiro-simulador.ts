@@ -7,6 +7,7 @@
  *   GET /v3/payments/:id/identificationField                          GET /v3/payments/:id/pixQrCode
  *   GET|POST /v3/bill                 POST /v3/bill/:id/cancel
  *   GET|POST /v3/transfers            DELETE /v3/transfers/:id/cancel  GET /v3/finance/balance
+ *   GET /v3/bill/:id                  GET /v3/transfers/:id            (F3-FIX3: reconsulta do lote)
  *   Webhook: POST no `webhookUrl` com { id: "evt_…", event, dateCreated, payment|bill|transfer } e o
  *   cabeçalho `asaas-access-token` (token fixo, como o Asaas — não é HMAC).
  *
@@ -425,6 +426,12 @@ export async function startPartnerSimulator(options: {
 
     // ---------------- pague contas
     if (path === '/v3/bill' && method === 'GET') return send(response, 200, list([...bills].reverse(), query));
+    // F3-FIX3: "Recuperar um único pagamento de conta" (GET /v3/bill/{id}) — a reconsulta dos itens de lote agendados.
+    const billById = /^\/v3\/bill\/([^/]+)$/u.exec(path);
+    if (billById && method === 'GET') {
+      const bill = bills.find((item) => item.id === billById[1]);
+      return bill ? send(response, 200, bill) : send(response, 404, errors('not_found', 'Pagamento de conta não encontrado.'));
+    }
     if (path === '/v3/bill' && method === 'POST') {
       const linha = normalizeLinhaDigitavel(typeof input.identificationField === 'string' ? input.identificationField : '');
       if (!isValidLinhaDigitavel(linha)) return send(response, 400, errors('invalid_identificationField', 'Linha digitável inválida.'));
@@ -461,6 +468,12 @@ export async function startPartnerSimulator(options: {
 
     // ---------------- transferências (Pix enviado)
     if (path === '/v3/transfers' && method === 'GET') return send(response, 200, list([...transfers].reverse(), query));
+    // F3-FIX3: "Recuperar uma única transferência" (GET /v3/transfers/{id}).
+    const transferById = /^\/v3\/transfers\/([^/]+)$/u.exec(path);
+    if (transferById && method === 'GET') {
+      const transfer = transfers.find((item) => item.id === transferById[1]);
+      return transfer ? send(response, 200, transfer) : send(response, 404, errors('not_found', 'Transferência não encontrada.'));
+    }
     if (path === '/v3/transfers' && method === 'POST') {
       if (typeof input.value !== 'number' || !(input.value > 0)) return send(response, 400, errors('invalid_value', 'Valor inválido.'));
       const key = typeof input.pixAddressKey === 'string' ? detectPixKey(input.pixAddressKey) : null;

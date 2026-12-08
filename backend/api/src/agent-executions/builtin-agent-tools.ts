@@ -8,9 +8,11 @@ import { WorkspaceRecordsRepository } from '../workspace-records/workspace-recor
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { AgentToolRegistry } from './agent-tool.registry.js';
 import { postgresAgentOpportunities, postgresAgentParties } from './agent-commercial.js';
+import { postgresAgentReceivables } from './agent-finance.js';
 
 import type { AuditedRecordWrites } from '../audit-trail/workspace-record-audit.js';
 import type { AgentOpportunities, AgentOpportunity, AgentParties } from './agent-commercial.js';
+import type { AgentReceivables } from './agent-finance.js';
 import type { DatabaseService } from '../database/index.js';
 import type { AgentToolContext } from './agent-tool.types.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -24,6 +26,8 @@ export interface BuiltinAgentToolDependencies {
   opportunities?: AgentOpportunities;
   /** F2-I2: pessoas (o cliente da minuta). Em produção, Postgres. */
   parties?: AgentParties;
+  /** F3-C4: conta a receber no razão (`FinanceLedgerService`, origem `agente`). Em produção, Postgres + trilha do app. */
+  finance?: AgentReceivables;
 }
 
 /** F2-I2: alvo de acesso do desconto: o dono da oportunidade, no recurso das telas de vendas e do funil. */
@@ -41,6 +45,7 @@ export function createBuiltinAgentToolRegistry(
   const modules = new WorkspaceModuleAccessService(records, app.billing.features);
   const opportunities = dependencies.opportunities ?? postgresAgentOpportunities(database, () => auditSinkOf(app));
   const parties = dependencies.parties ?? postgresAgentParties(database);
+  const finance = dependencies.finance ?? postgresAgentReceivables(database, () => auditSinkOf(app));
 
   /**
    * F1-FIX6 item 2: toda escrita das ferramentas em `workspace_records` grava `record.*` na trilha,
@@ -157,8 +162,10 @@ export function createBuiltinAgentToolRegistry(
     execute: async (context, input) => {
       assertNotAborted(context.signal);
       await modules.assertEnabled(context, 'finance');
-      const created = await writes(context).create({ tenantId: context.tenantId, companyId: context.companyId, resource: 'finance', actorId: context.actorId, data: { recordType: 'receivable', customerId: input.customerId, customerName: input.customerName, amount: input.amount, dueDate: input.dueDate, description: input.description, status: 'pending', source: 'agent_tool', agentId: context.agentId, executionId: context.executionId } });
-      return { id: String(created.id), status: 'pending' as const, created: true as const };
+      // F3-C4: título no razão (origem `agente`, trilha `finance.*` como agente na mesma transação);
+      // `pending` = parcela em aberto. O id devolvido é o do título (documento).
+      const created = await finance.create(context, input);
+      return { id: created.documentId, status: 'pending' as const, created: true as const };
     },
   });
 

@@ -17,6 +17,12 @@ export interface PartnerPaymentResult {
   status: PartnerPaymentStatus;
 }
 
+/** F3-FIX3: o estado atual de um pagamento já criado, consultado pelo id do parceiro (só leitura). */
+export interface PartnerPaymentLookup extends PartnerPaymentResult {
+  /** Dia em que o dinheiro saiu (AAAA-MM-DD), quando o parceiro informa e o status é 'pago'. */
+  paidOn?: string;
+}
+
 export interface PartnerDdaBoleto {
   providerBoletoId: string;
   beneficiaryName: string;
@@ -32,6 +38,12 @@ export interface PartnerPaymentProvider extends PaymentProvider {
   payPix(input: { paymentId: string; pixKey: string; amountCents: number; scheduledFor: string; description: string }): Promise<PartnerPaymentResult>;
   cancelPayment(providerPaymentId: string): Promise<void>;
   listDdaBoletos(input: { since: string }): Promise<PartnerDdaBoleto[]>;
+  /**
+   * F3-FIX3 (E8): consulta SÓ LEITURA do pagamento pelo id do parceiro (`bill:<id>`/`transfer:<id>`). A
+   * reconsulta dos itens agendados usa isto — nunca `payBoleto`/`payPix`, que criariam o pagamento se a busca
+   * não o achasse. Opcional: parceiro sem consulta por id → a rotina não reconsulta.
+   */
+  getPayment?(providerPaymentId: string): Promise<PartnerPaymentLookup>;
 }
 
 /**
