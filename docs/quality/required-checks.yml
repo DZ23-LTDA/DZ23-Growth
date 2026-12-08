@@ -1,0 +1,115 @@
+# Inventário dos checks REAIS de CI do DZ23 (Plano Mestre V3.1 §18.20 e §18.25).
+#
+# Fonte: .github/workflows/ci.yml (único workflow do repositório; HEAD 89ae438c) e os check-runs reais do
+# commit d7e8c035 em DZ23-LTDA/DZ23-Growth (CI 48162080789, verde), lidos por
+# `gh api repos/DZ23-LTDA/DZ23-Growth/commits/d7e8c035/check-runs` em 09/12/2026.
+# `check_name` = nome exato que o GitHub mostra (é o que a proteção de branch usa).
+# `required` = proposta para a proteção de `main` (Plano §18.20). A proteção NÃO foi alterada aqui.
+#
+# Estado da proteção de `main` (09/12/2026): `gh api repos/DZ23-LTDA/DZ23-Growth/branches/main/protection`
+# respondeu 404 "Not Found" e `/rulesets` respondeu []. Ou não há proteção, ou o token não tem permissão de
+# administrador para ler. Estado: NOT_VERIFIABLE (ver PEND-10 em PENDENCIAS.md).
+
+workflow:
+  file: .github/workflows/ci.yml
+  name: CI
+  triggers:
+    push: [main, "release/**"]
+    pull_request: [main]
+    workflow_dispatch: true
+  note: >-
+    Push em branch de fase (dz23/f3-...) NÃO dispara o CI. Os retratos da F3 foram publicados em
+    `ci/f1-verificacao` e o CI rodou por workflow_dispatch (ci.yml:8-16).
+  permissions_default: { contents: read }
+  concurrency: "ci-${{ github.workflow }}-${{ github.ref }} (cancela o anterior)"
+
+checks:
+  - job_id: frontend
+    check_name: "frontend"
+    required: true
+    steps: [npm ci, playwright install chromium, typecheck, lint, build, verify:production-bundle,
+            performance:harness:test, test:rotas-principais, test:coverage, "npm audit --omit=dev"]
+    ci_yml_lines: "30-50"
+
+  - job_id: playwright-responsive
+    check_name: "Playwright responsive onboarding contracts"
+    required: true
+    steps: ["playwright test e2e/onboarding.spec.ts (chromium, mobile-chromium, tablet-chromium)"]
+    ci_yml_lines: "52-79"
+    gap: "Só o onboarding. Nenhuma jornada da F3 roda em navegador no CI (J2 ainda não existe)."
+
+  - job_id: backend
+    check_name: "backend"
+    required: true
+    steps: [npm ci, typecheck, lint, build, "test:coverage (sem *.integration)", security:secrets,
+            env:validate:examples, db:migration:validate, "npm ls --omit=dev --all", "npm audit --omit=dev (3 tentativas)"]
+    ci_yml_lines: "81-131"
+
+  - job_id: postgres-integration
+    check_name: "PostgreSQL tenant integration"
+    required: true
+    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "SQL: niche-onboarding, access-profiles-rls",
+            "vitest: lista explícita de *.integration.test.ts (ci.yml:216), inclui as 30 integrações da F3"]
+    ci_yml_lines: "133-230"
+    gap: >-
+      A lista é manual (junção do coordenador): integração nova fora da lista não roda. Não há ciclo
+      up -> down -> up (ver docs/database/plano-downs-f0.md, DW-02).
+
+  - job_id: codeql
+    check_name: "CodeQL (JavaScript/TypeScript)"
+    required: true
+    steps: ["codeql init (security-extended, .github/codeql/codeql-config.yml)", analyze (sem upload),
+            "scripts/verify-codeql-sarif.mjs (baseline revisada)"]
+    ci_yml_lines: "250-278"
+
+  - job_id: sbom
+    check_name: "SBOM (CycloneDX)"
+    required: true
+    steps: ["npm sbom frontend", "npm sbom backend", upload]
+    ci_yml_lines: "280-305"
+
+  - job_id: container-scan
+    check_name_pattern: "Container image scan (<name>, <context>, <dockerfile>, <image>, <build_args>)"
+    observed_check_names:
+      - "Container image scan (frontend, ., Dockerfile, dz23-frontend:ci, --build-arg SOURCE_COMMIT=<sha>...)"
+      - "Container image scan (backend, backend, Dockerfile, dz23-backend:ci, --build-arg SOURCE_COMMIT=<sha>...)"
+      - "Container image scan (rotation-verifier, backend, Dockerfile, dz23-rotation-verifier:ci, --target...)"
+      - "Container image scan (admin-master, ., Dockerfile.admin, dz23-admin-master:ci, --build-arg SOURCE...)"
+    required: true
+    steps: ["docker build por matriz", "smoke do admin-master", "trivy HIGH,CRITICAL ignore-unfixed", "falha se houver achado corrigível"]
+    ci_yml_lines: "307-389"
+    gap: >-
+      O nome do check da matriz inclui os build_args, que levam o SHA do commit (SOURCE_COMMIT=<sha>).
+      O nome muda a cada commit e NÃO pode ser exigido por nome na proteção de branch. Correção
+      (tarefa de CI, fora desta F3-PRE): `name: Container image scan (${{ matrix.name }})` no job.
+
+  - job_id: public-smoke
+    check_name: "public-smoke"
+    required: false
+    reason: "Bate em produção; só roda com vars.DZ23_PUBLIC_SMOKE_ENABLED == 'true' (ci.yml:232-248). Hoje: skipped."
+
+external_checks:
+  - check_name: "Supabase Preview"
+    source: "app do Supabase ligado ao repositório GitHub (não é deste workflow)"
+    observed: skipped
+    required: false
+    note: >-
+      Regra operacional 2: nada vai para o Supabase Cloud sem autorização. Confirmar que a integração não cria
+      branch de preview nem aplica migração (PEND-16).
+
+proposed_branch_protection_main:
+  required_status_checks:
+    strict: true
+    contexts:
+      - "frontend"
+      - "Playwright responsive onboarding contracts"
+      - "backend"
+      - "PostgreSQL tenant integration"
+      - "CodeQL (JavaScript/TypeScript)"
+      - "SBOM (CycloneDX)"
+      # container-scan só depois de o nome da matriz ficar estável (ver gap acima)
+  required_pull_request_reviews: "revisão independente conforme tier (Plano §18.20)"
+  required_conversation_resolution: true
+  allow_force_pushes: false
+  allow_deletions: false
+  status: "PROPOSTA — aplicar só com autorização (mudança de configuração do repositório)"

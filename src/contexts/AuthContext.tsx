@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AppRole, Session, User } from "@/types/auth";
-import { isPlatformPermission } from "@/types/auth";
+import { isPlatformPermission, normalizeAppRole } from "@/types/auth";
 import { runtime } from "@/config/runtime";
 import { ApiError } from "@/lib/api";
 import { AuthContext, type AuthContextValue } from "./auth-context";
@@ -70,7 +70,7 @@ type BootstrapAuthState = AuthSessionInput & {
 
 function createDevelopmentUser(): User {
   // Em desenvolvimento local sem backend abrimos o painel para validação visual.
-  const role: AppRole = "super_admin";
+  const role: AppRole = "platform_owner";
   return {
     id: "dev-user",
     name: "Usuário Dev",
@@ -133,7 +133,8 @@ function loadDevelopmentUser(): User | null {
     const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<User>;
-      const role = (parsed.role as AppRole) ?? "admin";
+      // ADM-SEP: sessão local antiga com `super_admin` volta como `platform_owner`.
+      const role = parsed.role ? normalizeAppRole(parsed.role) : "admin";
       return {
         id: parsed.id ?? fallback.id,
         name: parsed.name ?? fallback.name,
@@ -278,7 +279,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const normalizedEmail = email.trim().toLowerCase();
         const isPlatformOwner =
           /@dz23\.com\.br$/.test(normalizedEmail) && normalizedEmail.startsWith("adm");
-        const role: AppRole = isPlatformOwner ? "super_admin" : "employee";
+        const role: AppRole = isPlatformOwner ? "platform_owner" : "employee";
         const next: User = {
           id: `user_${Date.now()}`,
           name: email.split("@")[0] || "Usuário",

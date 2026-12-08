@@ -29,8 +29,13 @@ describe("PlatformGate", () => {
       level: 2,
     })).not.toBeInTheDocument();
     expect(screen.queryByText("conteúdo protegido")).not.toBeInTheDocument();
+    // ADM-SEP: a tela fala do papel pelo nome que a dona usa, sem identificador técnico.
+    expect(main).toHaveTextContent("Só o Dono da Plataforma DZ23 entra aqui.");
+    expect(main).not.toHaveTextContent(/platform_owner|super_admin|Super Admin/u);
   });
 
+  // ADM-SEP: o gate só existe no domínio do Admin Master; a regra abaixo protege qualquer
+  // tela que já tenha um <main> em volta.
   // F0-E1 (e2e authenticated-users na pilha local): dentro do AppShell (/dashboard/administracao) já
   // existe um <main>; o gate não pode abrir um segundo marco principal (dois <main> na página).
   it("dentro do AppShell não cria um segundo main", async () => {

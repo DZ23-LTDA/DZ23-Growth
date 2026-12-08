@@ -21,7 +21,10 @@ applySearchIndexPolicy(document, window.location.hostname, window.location.pathn
 
 const root = createRoot(document.getElementById("root")!);
 const isMarketingHome = window.location.pathname === "/";
-const isAdminMaster = isAdminMasterHost(window.location.hostname);
+// ADM-SEP: o Admin Master tem build e domínio próprios (admin.html → admin-main.tsx, `vite build
+// --mode admin-master`, Dockerfile.admin). O build comum só abre a raiz dele no servidor de
+// desenvolvimento local (adm.dz23.localhost); no build de produção este ramo é descartado.
+const isAdminMaster = import.meta.env.DEV && isAdminMasterHost(window.location.hostname);
 
 void (isAdminMaster
   ? import("./AdminMasterRoot")

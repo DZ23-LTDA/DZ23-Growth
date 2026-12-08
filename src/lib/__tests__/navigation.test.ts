@@ -12,11 +12,13 @@ const adminUser: User = {
   permissions: [],
 };
 
-const superAdminUser: User = {
+/** ADM-SEP: o papel único da plataforma (o antigo super_admin é só apelido legado). */
+const platformOwnerUser: User = {
   ...adminUser,
-  id: "user_super_admin",
-  role: "super_admin",
+  id: "user_platform_owner",
+  role: "platform_owner",
   permissions: ["platform.admin"],
+  isPlatformAdmin: true,
 };
 
 /** Operador com permissão de ver todos os módulos do app de empresa. */
@@ -68,7 +70,7 @@ describe("navigation production visibility", () => {
   });
 
   it("derives the company menu from the module registry, in registry order", () => {
-    const companyItems = NAVIGATION.filter((item) => !item.superAdminOnly);
+    const companyItems = NAVIGATION;
     expect(companyItems.map((item) => item.id)).toEqual(menuEntries().map((entry) => entry.id));
     expect(companyItems.map((item) => item.path)).toEqual(menuEntries().map((entry) => entry.path));
   });
@@ -103,19 +105,20 @@ describe("navigation production visibility", () => {
     expect(ids).toEqual(["inicio", "configuracoes"]);
   });
 
-  it("the platform administrator does not bypass the company access (the server decides)", () => {
-    const ids = getVisibleNavigationItems({ user: superAdminUser, apiMode: "api", can: () => false }).map((item) => item.id);
-    expect(ids).toContain("admin-tenants");
+  it("the platform owner does not bypass the company access (the server decides)", () => {
+    const ids = getVisibleNavigationItems({ user: platformOwnerUser, apiMode: "api", can: () => false }).map((item) => item.id);
     expect(ids).not.toContain("financeiro");
+    expect(ids).toEqual(["inicio", "configuracoes"]);
   });
 
-  it("keeps the platform area for the platform administrator only", () => {
-    const superIds = getVisibleNavigationItems({ user: superAdminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
+  it("ADM-SEP: the common menu has no platform area, not even for the platform owner", () => {
+    const ownerIds = getVisibleNavigationItems({ user: platformOwnerUser, apiMode: "api", can: canEverything }).map((item) => item.id);
     const adminIds = getVisibleNavigationItems({ user: adminUser, apiMode: "api", can: canEverything }).map((item) => item.id);
 
-    expect(superIds).toContain("admin-tenants");
-    expect(superIds).toContain("notas");
-    expect(adminIds).not.toContain("admin-tenants");
+    expect(ownerIds).toEqual(adminIds);
+    expect(ownerIds.some((id) => id.startsWith("admin-"))).toBe(false);
+    expect(NAVIGATION.some((item) => item.path.startsWith("/dashboard/administracao"))).toBe(false);
+    expect(NAVIGATION.some((item) => (item.group as string) === "super_admin")).toBe(false);
   });
 
   it("publishes every path once (the admin-health/admin-monitoring duplicate of A11 is gone)", () => {
@@ -127,26 +130,6 @@ describe("navigation production visibility", () => {
     const item = { ...NAVIGATION[0], planRequired: "starter" as const };
 
     expect(isItemVisible(item, { user: adminUser, plan, can: canEverything })).toBe(false);
-  });
-
-  it("does not label the Admin Master integrations route as marketplace", () => {
-    expect(NAVIGATION).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "admin-integrations",
-          label: "Integrações Admin",
-          path: "/dashboard/administracao/integracoes",
-        }),
-      ]),
-    );
-    expect(NAVIGATION).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          label: "Marketplace Admin",
-          path: "/dashboard/administracao/integracoes",
-        }),
-      ]),
-    );
   });
 
   it("publishes only canonical dashboard paths for authenticated navigation", () => {

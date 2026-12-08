@@ -13,8 +13,16 @@ describe("production route audit authorization contract", () => {
   });
 
   it("also detects a platform administrator rejected by the frontend guard", () => {
-    expect(source).toContain('authenticatedIdentity.role === "super_admin"');
+    // ADM-SEP: papel único platform_owner; super_admin só como apelido legado de leitura.
+    expect(source).toContain('const PLATFORM_ROLE_NAMES = new Set(["platform_owner", "super_admin"]);');
+    expect(source).toContain("PLATFORM_ROLE_NAMES.has(authenticatedIdentity.role)");
     expect(source).toContain("platform administrator was denied by the frontend admin guard");
+  });
+
+  it("audits the Admin Master on its own host, never inside the common app", () => {
+    expect(source).toContain('adminBaseUrl: stripTrailingSlash(process.env.ADMIN_BASE_URL ?? "https://adm.dz23.com.br")');
+    expect(source).toContain("visitRoute(page, `${config.adminBaseUrl}${route}`, \"admin\")");
+    expect(source).not.toContain("visitRoute(page, `${config.appBaseUrl}${route}`, \"admin\")");
   });
 
   it("loads its route inventory from the real router instead of hardcoded route lists", () => {

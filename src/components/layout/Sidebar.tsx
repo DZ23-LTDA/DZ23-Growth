@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { NavLink } from "react-router";
-import { ChevronDown, ChevronLeft, ChevronRight, Search, Sparkles } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 
 import type { OrderedMenuEntry } from "@/app/modules/branch-profiles";
 import type { ModuleId } from "@/app/modules/types";
 import { AppLogo } from "@/components/layout/AppLogo";
-import { usePlatformAdminItems, useShellMenu, type ShellMenuSection } from "@/components/layout/useShellMenu";
+import { useShellMenu, type ShellMenuSection } from "@/components/layout/useShellMenu";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { FavoriteSidebarSection } from "@/components/workspace/FavoriteSidebarSection";
@@ -15,7 +14,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { useTasks, useWhatsapp } from "@/services/hooks";
 import { normalizeUnreadCount } from "@/stores/inboxUnread";
-import { APP_ROLE_LABELS, APP_ROLES, type AppRole } from "@/types/auth";
+import { APP_ROLE_LABELS, TENANT_SELECTABLE_ROLES, isPlatformRole, type AppRole } from "@/types/auth";
 
 const COLLAPSE_KEY = "dz23.sidebar.collapsed";
 const OPEN_GROUPS_KEY = "dz23.sidebar.openGroups";
@@ -88,7 +87,6 @@ export interface SidebarProps {
 export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
   const { user, setRole } = useAuth();
   const menu = useShellMenu();
-  const platformItems = usePlatformAdminItems();
   const counters = useCounters();
 
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
@@ -121,7 +119,6 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
         .filter((section) => section.items.length > 0),
     [menu.sections, term],
   );
-  const platform = platformItems.filter((item) => matches(item.label, term));
 
   const counterFor = (id: ModuleId) => {
     const key = COUNTER_OF[id];
@@ -225,29 +222,6 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
               </div>
             );
           })}
-
-          {platform.length > 0 && (
-            <div>
-              {!isCollapsed && (
-                <p className="mt-1 flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <Sparkles className="h-3 w-3 text-amber-500" aria-hidden="true" />
-                  Super Admin DZ23
-                </p>
-              )}
-              <div className="mt-0.5 flex flex-col gap-0.5">
-                {platform.map((item) => (
-                  <PlainLink
-                    key={item.id}
-                    to={item.path}
-                    label={item.label}
-                    icon={item.icon}
-                    collapsed={isCollapsed}
-                    onNavigate={onNavigate}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
         </nav>
 
         {isDevSuper && !isCollapsed && (
@@ -260,11 +234,15 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
             </label>
             <select
               id="sidebar-ver-como"
-              value={user?.role}
+              value={user && !isPlatformRole(user.role) ? user.role : ""}
               onChange={(event) => setRole(event.target.value as AppRole)}
               className="mt-1 w-full rounded-md border border-sidebar-border bg-background/60 px-2 py-1 text-xs"
             >
-              {APP_ROLES.map((role) => (
+              {/* ADM-SEP: papel de plataforma nunca aparece num seletor do app comum. */}
+              <option value="" disabled>
+                Escolha um papel
+              </option>
+              {TENANT_SELECTABLE_ROLES.map((role) => (
                 <option key={role} value={role}>
                   {APP_ROLE_LABELS[role]}
                 </option>
@@ -343,26 +321,5 @@ function MenuLink({
         )}
       </TooltipContent>
     </Tooltip>
-  );
-}
-
-function PlainLink({
-  to,
-  label,
-  icon: Icon,
-  collapsed,
-  onNavigate,
-}: {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-  collapsed: boolean;
-  onNavigate?: () => void;
-}) {
-  return (
-    <NavLink to={to} onClick={onNavigate} className={linkClass(collapsed)}>
-      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-      {collapsed ? <span className="sr-only">{label}</span> : <span className="min-w-0 flex-1 truncate">{label}</span>}
-    </NavLink>
   );
 }

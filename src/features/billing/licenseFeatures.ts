@@ -1,4 +1,5 @@
 import { moduleFeatureMap } from "@matrix";
+import { isPlatformRole } from "@/types/auth";
 
 /** As chaves declaradas na matriz; não repetidas aqui. */
 export type BillingFeatureKey = string;
@@ -24,5 +25,5 @@ export function featureForNavItem(item: { id: string; requiredModule?: string })
 }
 
 export function isPlatformBypassRole(role?: string | null, isPlatformAdmin?: boolean): boolean {
-  return role === "platform_owner" || role === "super_admin" || isPlatformAdmin === true;
+  return isPlatformRole(role) || isPlatformAdmin === true;
 }

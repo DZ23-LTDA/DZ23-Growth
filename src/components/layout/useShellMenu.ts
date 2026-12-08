@@ -84,12 +84,6 @@ export function useShellMenu(): ShellMenu {
   }, [visible, profile]);
 }
 
-/** Área da plataforma (Admin Master), só para o super admin. */
-export function usePlatformAdminItems(): NavItem[] {
-  const visible = useVisibleNavItems();
-  return useMemo(() => visible.filter((item) => item.group === "super_admin"), [visible]);
-}
-
 /** A partir de 768 px o menu fica na lateral; abaixo vira gaveta + barra fixa embaixo. */
 export const SHELL_WIDE_QUERY = "(min-width: 768px)";
 

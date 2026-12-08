@@ -14,7 +14,7 @@ export function ModuleNotInstalledPage({ moduleId }: { moduleId: string }) {
   const workspaceModules = useWorkspaceModulesState({ enabled: runtime.USE_REST_API });
   const [installing, setInstalling] = useState(false);
   const isAdmin =
-    user?.role === "admin" || user?.role === "super_admin" || user?.isPlatformAdmin === true;
+    user?.role === "admin" || user?.role === "platform_owner" || user?.isPlatformAdmin === true;
   const module = MODULES.find((m) => m.id === moduleId);
 
   const installModule = async () => {

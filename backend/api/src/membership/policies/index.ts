@@ -6,6 +6,7 @@ export {
 export {
   COMPANY_ADMIN_ROLES,
   LastAdminRequiredError,
+  PLATFORM_MEMBERSHIP_ROLES,
   TENANT_ADMIN_ROLES,
   canAssignRole,
   canChangeMember,

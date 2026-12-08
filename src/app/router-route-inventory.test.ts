@@ -6,16 +6,21 @@ import { getProvider } from "@/services/integrations.service";
 const source = readFileSync("src/app/router.tsx", "utf8");
 
 describe("router-derived production audit inventory", () => {
-  it("derives public, authenticated and canonical Admin Master routes from the real router", () => {
+  it("derives public, authenticated and Admin Master routes (own host) from the real routers", () => {
     const inventory = deriveRouterRouteInventory(source);
 
     expect(inventory).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: "/", scope: "marketing", auditable: true }),
       expect.objectContaining({ path: "/auth/login", scope: "public-app", auditable: true }),
       expect.objectContaining({ path: "/dashboard/vendas", scope: "authenticated", auditable: true }),
-      expect.objectContaining({ path: "/dashboard/administracao/visao-geral", scope: "admin", auditable: true }),
+      // ADM-SEP: o Admin Master vive no próprio domínio, com as telas na raiz (AdminMasterRoot).
+      expect.objectContaining({ path: "/visao-geral", scope: "admin", auditable: true, declaredBy: "admin-master-root" }),
+      expect.objectContaining({ path: "/usuarios", scope: "admin", auditable: true }),
     ]));
     expect(inventory.some((route) => route.path.startsWith("/admin-master/"))).toBe(false);
+    // O app comum não registra nenhuma tela da plataforma, em nenhum escopo.
+    expect(inventory.some((route) => route.path.startsWith("/dashboard/administracao"))).toBe(false);
+    expect(inventory.filter((route) => route.scope !== "admin").some((route) => /^\/admin(\/|$)/u.test(route.path))).toBe(false);
   });
 
   it("audits parameterized routes only through their explicit safe fixtures", () => {

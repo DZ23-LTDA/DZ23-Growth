@@ -1,0 +1,580 @@
+# RTM da F3 — Financeiro, bancos, cobrança e pagamentos (Plano Mestre V3.1 §18.2; GOAL V3.2 §3 "RTM progressiva" e §9).
+#
+# Gerada na F3-PRE (09/12/2026). Fonte do escopo: GOAL §9 (entregas, invariantes, aceite) + §33 (pré-requisitos) +
+# Plano §18.9. Requisitos já implementados entram como BASELINE com evidência; nada foi reimplementado para preencher.
+#
+# sha_avaliado: o estado vale para o HEAD 89ae438c (FIX4 commitada; CI 48162080789 verde no retrato d7e8c035).
+# Durante a F3-PRE a F3-FIX5 foi commitada (7befa143; retrato 49da0309, CI 48170843486 em andamento na hora da
+# escrita) e ainda não tem auditoria. O que ela corrige aparece como PARTIAL, com a nota "corrigido na FIX5
+# (7befa143)". Ao fechar o CI e a auditoria da FIX5, reavaliar esses itens no novo SHA (Plano §18.3).
+# Depois do HEAD 89ae438c o ledger SDD registrou 2 ALTOs novos (Qwen onda 6; DeepSeek onda 5) que vão para a F3-FIX6.
+#
+# Estados (Plano §18.2): PASS | FAIL | PARTIAL | NOT_TESTED | BLOCKED | BLOCKED_BY_EXTERNAL_DEPENDENCY | STALE.
+# Regra usada para requisito não implementado: FAIL (requisito não atendido), com a tarefa que o resolve.
+# Esta RTM NÃO transforma nada em PASS sozinha (Plano §18.2): um revisor confere amostra das evidências no gate.
+#
+# Caminhos de teste relativos a backend/tests/; evidências relativas a D:\IA-Workspace\DZ23\evidencias\F03\.
+
+meta:
+  fase: F3
+  marco: gate-F3
+  branch: dz23/f3-financeiro-bancos-cobranca
+  sha_base_fase: 73e8c545
+  sha_avaliado: 89ae438c
+  head_no_fim_da_escrita: 7befa143   # F3-FIX5 commitada durante a F3-PRE
+  ci_sha_avaliado: { run: 48162080789, retrato: d7e8c035, resultado: success }
+  gerado_em: 2026-12-09
+  owner_padrao: coordenador-claude
+  ledger: .superpowers/sdd/2026-12-03-F3-financeiro-bancos-cobranca/progress.md
+
+requisitos:
+
+  # ---------------------------------------------------------------- Entregas (GOAL §9)
+  - id: REQ-F3-001
+    tipo: entrega
+    descricao: "Contas a pagar e a receber em tabelas próprias, com parcelas, criadas e listadas pela API com escopo."
+    obrigatorio: true
+    risco: ALTO
+    testes: [finance-ledger-service.test.ts, finance-ledger-service.integration.test.ts, finance-titles-endpoint.test.ts, finance-titles.integration.test.ts, f3-titulos-e-razao.integration.test.ts]
+    evidencias: [B2/, B3/, B5/, FIX4/50-integracoes-f3.txt]
+    estado: PASS
+    nota: "Baseline do backend. A tela é o REQ-F3-043."
+
+  - id: REQ-F3-002
+    tipo: entrega
+    descricao: "Juros pro rata, multa (teto de 2 % para pessoa física), desconto até data e carência calculados no servidor."
+    obrigatorio: true
+    risco: ALTO
+    testes: [money-f3.test.ts, finance-ledger-service.test.ts, charges-service.test.ts, payment-webhook-service.test.ts]
+    evidencias: [A2/, B3/]
+    estado: PARTIAL
+    nota: >-
+      Cálculo e teto provados. Falta a conformidade com a NBR 5891 no empate (REQ-F3-050) e a ordem de imputação do
+      pagamento a menor a validar com o Código Civil art. 354 (docs/adr/ADR-0001-dinheiro.md L-02).
+
+  - id: REQ-F3-003
+    tipo: entrega
+    descricao: "Renegociação de parcelas com título novo, replay idempotente estrito e trava por origem."
+    obrigatorio: true
+    risco: ALTO
+    testes: [finance-ledger-service.test.ts, finance-ledger-service.integration.test.ts, finance-origin-locks.test.ts]
+    evidencias: [B3/, FIX2/]
+    estado: PASS
+
+  - id: REQ-F3-004
+    tipo: entrega
+    descricao: "Competência, vencimento, baixa e liquidação são conceitos e colunas distintos; liquidação por cobrança só com reconsulta ao provedor."
+    obrigatorio: true
+    risco: ALTO
+    testes: [finance-ledger-postings.test.ts, payment-webhook-service.test.ts, payment-webhooks.integration.test.ts]
+    evidencias: [B2/, B3/, E5/]
+    estado: PASS
+    nota: "Regras em docs/adr/ADR-0002-datas.md §2.1."
+
+  - id: REQ-F3-005
+    tipo: entrega
+    descricao: "Categorias (receita/despesa, grupo do DRE, hierarquia) e centros de custo, com rateio exato ao centavo."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [finance-setup-endpoint.test.ts, finance-setup-repository.test.ts, finance-setup.integration.test.ts, f3-cadastros-financeiros.integration.test.ts, finance-ledger-postings.test.ts]
+    evidencias: [B1/, B4/]
+    estado: PASS
+
+  - id: REQ-F3-006
+    tipo: entrega
+    descricao: "Razão imutável (só inserção, recusa UPDATE/DELETE/TRUNCATE inclusive para dz23_app), estorno espelhado e trilha na mesma transação."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [f3-titulos-e-razao.integration.test.ts, f3-titulos-e-razao-migration.test.ts, finance-ledger-service.integration.test.ts, audit-coverage.integration.test.ts]
+    evidencias: [B2/, B3/]
+    estado: PASS
+
+  - id: REQ-F3-007
+    tipo: entrega
+    descricao: "Fluxo de caixa diário e mensal, previsto × realizado, e saldos por conta, lidos só do razão e das parcelas."
+    obrigatorio: true
+    risco: ALTO
+    testes: [cash-flow-service.test.ts, cash-flow-endpoint.test.ts, cash-flow.integration.test.ts]
+    evidencias: [B6/, FIX3/, FIX4/]
+    estado: PARTIAL
+    nota: >-
+      No HEAD 89ae438c, cashFlow() ainda soma o saldo inicial antes da data de abertura da conta (achado da
+      auditoria Codex da onda 6). Corrigido na FIX5 (7befa143), item 5: evidencias/F03/FIX5/README.md; falta CI e auditoria.
+
+  - id: REQ-F3-008
+    tipo: entrega
+    descricao: "DRE gerencial por competência e por caixa, com layout editável e differenceCents contra o razão."
+    obrigatorio: true
+    risco: ALTO
+    testes: [dre-service.test.ts, dre-layout.test.ts, dre-endpoint.test.ts, dre.integration.test.ts]
+    evidencias: [B7/]
+    estado: PASS
+
+  - id: REQ-F3-009
+    tipo: entrega
+    descricao: "Open Finance por interface de provedor (porta BankingProvider) e parceiro regulado escolhido."
+    obrigatorio: true
+    risco: ALTO
+    testes: [open-finance.contract.test.ts, open-finance-webhook.test.ts, open-finance-http-instant.test.ts, banking-provider-errors.test.ts]
+    evidencias: [D2/, K1/]
+    estado: PARTIAL
+    nota: >-
+      Porta, simulador e teste de contrato PASS. Adaptador Polp v2 com 4 chamadas BLOCKED (sem documentação pública
+      do envelope; respondem 503 antes da rede). Parceiro ainda não escolhido pela dona (PEND-01).
+
+  - id: REQ-F3-010
+    tipo: entrega
+    descricao: "Conexões bancárias com consentimento, aviso de vencimento do consentimento (7 dias), reconexão e revogação confirmada pelo provedor."
+    obrigatorio: true
+    risco: ALTO
+    testes: [bank-connections-service.test.ts, bank-connections-endpoint.test.ts, bank-connections.integration.test.ts]
+    evidencias: [D3/, FIX2/, FIX4/]
+    estado: PARTIAL
+    nota: "Provado com o simulador. Prova real é o REQ-F3-034."
+
+  - id: REQ-F3-011
+    tipo: entrega
+    descricao: "Importação de extrato OFX (1.x e 2.x) e CSV com mapeamento, sem duplicar (FITID, hash do arquivo), com validação."
+    obrigatorio: true
+    risco: ALTO
+    testes: [ofx-parser.test.ts, csv-statement.test.ts, statement-import-service.test.ts, statements-endpoint.test.ts, statements.integration.test.ts]
+    evidencias: [D1/]
+    estado: PASS
+
+  - id: REQ-F3-012
+    tipo: entrega
+    descricao: "Importação de extrato em PDF com validação, conferência humana e reconciliação."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: []
+    estado: FAIL
+    nota: >-
+      Não implementado. O plano da F3 adiou para a F7 (planos/2026-12-03-F3-financeiro-bancos-cobranca.md:230-231),
+      o que contraria o GOAL §9 e o adendo §33. O código recusa PDF de propósito
+      (backend/api/src/plugins/banking-statements.ts:146-150, STATEMENT_PDF_NOT_SUPPORTED). Tarefa a criar (F3-PDF)
+      nas ondas 7+; o Plano §18.17 manda não tratar PDF como dado confiável sem extração e conferência.
+
+  - id: REQ-F3-013
+    tipo: entrega
+    descricao: "Conciliação automática e em lote com regras explicáveis (origem, regra, confiança), sugestão de baixa existente e desfazer com motivo."
+    obrigatorio: true
+    risco: ALTO
+    testes: [reconciliation-engine.test.ts, reconciliation-service.test.ts, reconciliation-endpoint.test.ts, reconciliation-rules-endpoint.test.ts, reconciliation.integration.test.ts, reconciliation-api.integration.test.ts, f3-onda5-conciliacao-ligada.test.ts]
+    evidencias: [D4/, D5/]
+    estado: PARTIAL
+    nota: >-
+      No HEAD há 1 ALTO confirmado aberto (DeepSeek onda 6): perfil com escopo de conta restrito cria ou altera regra
+      global. Corrigido na FIX5 (7befa143), item 1; falta CI e auditoria.
+
+  - id: REQ-F3-014
+    tipo: entrega
+    descricao: "Baixa automática (cobrança paga baixa sozinha; extrato liga à baixa existente) sem duplicidade."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [payment-webhook-service.test.ts, payment-webhooks.integration.test.ts, reconciliation-engine.test.ts, reconciliation.integration.test.ts]
+    evidencias: [E5/, D4/, FIX4/]
+    estado: PASS
+
+  - id: REQ-F3-015
+    tipo: entrega
+    descricao: "Boleto híbrido com Pix, Pix cobrança (cob/cobv) e Pix Automático, por porta + adaptador + simulador + contrato."
+    obrigatorio: true
+    risco: ALTO
+    testes: [pix-bcb.contract.test.ts, pix-formats.test.ts, partner-payments.contract.test.ts, boleto-formats.test.ts, pix-mandates-service.test.ts, pix-mandates.integration.test.ts, mandate-charges-job.test.ts, charges.integration.test.ts]
+    evidencias: [E2/, E3/, E6/, E1/]
+    estado: PARTIAL
+    nota: "Simuladores e contratos PASS. Prova com PSP/parceiro real BLOCKED_BY_EXTERNAL_DEPENDENCY (credencial)."
+
+  - id: REQ-F3-016
+    tipo: entrega
+    descricao: "Link de cartão em até 12 vezes conforme o adquirente (Stripe em conta conectada)."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [stripe-card.contract.test.ts]
+    evidencias: [E4/]
+    estado: BLOCKED_BY_EXTERNAL_DEPENDENCY
+    nota: >-
+      Contrato contra o simulador PASS. A documentação pública do Stripe não lista o Brasil para parcelamento no
+      Checkout: confirmar na conta da dona (Ruling E4). Plano B (payment_intent) pronto.
+
+  - id: REQ-F3-017
+    tipo: entrega
+    descricao: "Régua de cobrança por e-mail, SMS e WhatsApp, só em horário comercial, com opt-out e nunca depois de pago."
+    obrigatorio: true
+    risco: ALTO
+    testes: [dunning-service.test.ts, dunning-templates.test.ts, dunning-channels.contract.test.ts, dunning-endpoint.test.ts, dunning-delivery-endpoint.test.ts, dunning.integration.test.ts]
+    evidencias: [E7/, FIX4/]
+    estado: PARTIAL
+    nota: >-
+      No HEAD há MÉDIO confirmado aberto: SMS/WhatsApp sem opt-out e sem releitura antes do envio (corrigidos na FIX5
+      (7befa143), itens 2 e 3). ALTO novo confirmado pelo Qwen (onda 6): dunning/templates.ts:80 não tira CNPJ
+      alfanumérico sem máscara do SMS (LGPD) → F3-FIX6. Provedores reais (Zenvia, Meta, Resend) BLOCKED por credencial. Fuso fixo afeta a janela
+      (REQ-F3-049).
+
+  - id: REQ-F3-018
+    tipo: entrega
+    descricao: "DDA — boletos emitidos contra a empresa viram contas a pagar sugeridas."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [dda-service.test.ts, dda-endpoint.test.ts, dda.integration.test.ts]
+    evidencias: [D6/, FIX4/]
+    estado: PARTIAL
+    nota: "Com simulador. Fonte real (Super DDA Polp atrás de PartnerDdaSource) BLOCKED por credencial e contrato."
+
+  - id: REQ-F3-019
+    tipo: entrega
+    descricao: "Pagamento em lote com aprovação por alçada (pessoas diferentes de quem montou; mudança apaga aprovações)."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [payment-batches-service.test.ts, payment-batches-endpoint.test.ts, payment-batches.integration.test.ts, partner-lookup-inconclusive.test.ts]
+    evidencias: [E8/, FIX3/, FIX4/]
+    estado: PASS
+    nota: "Com simulador do parceiro. Prova real é parte do REQ-F3-024."
+
+  - id: REQ-F3-020
+    tipo: entrega
+    descricao: "Mandatos, webhooks assinados, lotes, reconsulta, reprocessamento manual auditado e recibos de entrega."
+    obrigatorio: true
+    risco: ALTO
+    testes: [pix-mandates-service.test.ts, payment-webhooks-endpoint.test.ts, payment-webhook-service.test.ts, dunning-delivery-endpoint.test.ts, f3-fix3.integration.test.ts]
+    evidencias: [E5/, E6/, E8/, FIX3/, FIX4/]
+    estado: PARTIAL
+    nota: >-
+      Reconsulta (rotina cobranca-reconsulta-pagamento, FIX4), recibos de entrega (POST /api/webhooks/dunning/*, FIX4)
+      e reconsulta de lote (FIX3) provados. Reprocessamento manual auditado de DLQ (Plano §18.10) não evidenciado.
+
+  - id: REQ-F3-021
+    tipo: entrega
+    descricao: "LGPD para dados financeiros e pedidos de titulares (export, anonimização com guarda, bloqueio com pendência aberta)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [privacy-finance.integration.test.ts, party-anonymizer-finance.test.ts, party-personal-data-finance.test.ts, f3-lgpd-financeiro-migration.test.ts]
+    evidencias: [H1/, FIX4/]
+    estado: PARTIAL
+    nota: >-
+      Funciona, mas a guarda é 31/12 do 5º ano para tudo e nada é eliminado ao fim da guarda (Plano §18.15). Ver
+      docs/security/matriz-de-guarda.md e REQ-F3-040.
+
+  - id: REQ-F3-022
+    tipo: entrega
+    descricao: "Worker do financeiro com scheduler, retry, DLQ e observabilidade (saúde por rotina × empresa)."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [finance-worker-runtime.test.ts, finance-worker.integration.test.ts, integration-health-endpoint.test.ts, f3-saude-integracoes.integration.test.ts]
+    evidencias: [F2/, F1/]
+    estado: PARTIAL
+    nota: "Retry e saúde provados. DLQ com replay manual auditado não evidenciada (mesma lacuna do REQ-F3-020)."
+
+  - id: REQ-F3-023
+    tipo: entrega
+    descricao: "Stripe continua para a assinatura do DZ23 e para o cartão."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [billing-d6e.integration.test.ts, billing-d6f.integration.test.ts, billing-d6g.integration.test.ts, stripe-card.contract.test.ts]
+    evidencias: [../F00/, E4/]
+    estado: PASS
+    nota: "Baseline F0 (assinatura) + contrato E4 (cartão). Integrações de billing no ci.yml, verdes no CI 48162080789."
+
+  - id: REQ-F3-024
+    tipo: entrega
+    descricao: "Parceiro regulado brasileiro escolhido para operações que exigem cobertura local."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: [K1/, "../../referencia/parceiro-regulado-comparacao-2026-12-03.md"]
+    estado: BLOCKED_BY_EXTERNAL_DEPENDENCY
+    nota: "Proposta K1 (Asaas; 2ª Efí; DDA Polp Super DDA; Open Finance Polp v2 ou Pluggy; SMS Zenvia). Decisão e credenciais da dona (PEND-01)."
+
+  # ---------------------------------------------------------------- Invariantes (GOAL §9)
+  - id: REQ-F3-025
+    tipo: invariante
+    descricao: "Um pagamento nunca baixa duas vezes (webhook × extrato, clique duplo, lote × manual, corrida no provedor)."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [charges.integration.test.ts, f3-fix2-cobrancas-concorrencia-migration.test.ts, payment-batches.integration.test.ts, reconciliation.integration.test.ts, finance-ledger-service.integration.test.ts, f3-fix3.integration.test.ts]
+    evidencias: [FIX1/, FIX2/, FIX3/, FIX4/]
+    estado: PASS
+
+  - id: REQ-F3-026
+    tipo: invariante
+    descricao: "Webhook repetido (mesmo provedor + id do evento) não duplica efeito."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [payment-webhooks.integration.test.ts, payment-webhook-service.test.ts, open-finance-webhook.test.ts, dunning-delivery-endpoint.test.ts]
+    evidencias: [E5/, D3/, FIX4/]
+    estado: PASS
+
+  - id: REQ-F3-027
+    tipo: invariante
+    descricao: "Um título não é liquidado sem evidência de liquidação (reconsulta ao provedor antes da baixa)."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [payment-webhook-service.test.ts, payment-webhooks.integration.test.ts]
+    evidencias: [E5/, FIX4/14-RED-item5.1-reconsulta.txt]
+    estado: PASS
+
+  - id: REQ-F3-028
+    tipo: invariante
+    descricao: "Falha parcial de lote permanece visível e reconciliável."
+    obrigatorio: true
+    risco: ALTO
+    testes: [payment-batches.integration.test.ts, payment-batches-service.test.ts]
+    evidencias: [E8/, FIX4/12-RED-item7.2-lote-concluido-alerta.txt]
+    estado: PASS
+    nota: "Backend. A tela do alerta é da I6 (REQ-F3-043)."
+
+  - id: REQ-F3-029
+    tipo: invariante
+    descricao: "Conciliação preserva origem, regra, confiança e ação humana quando necessária."
+    obrigatorio: true
+    risco: ALTO
+    testes: [reconciliation-service.test.ts, reconciliation.integration.test.ts, reconciliation-api.integration.test.ts]
+    evidencias: [D4/, D5/]
+    estado: PASS
+
+  - id: REQ-F3-030
+    tipo: invariante
+    descricao: "Saldo, fluxo de caixa, faturamento, receita, contas a receber, lucro e margem não são tratados como sinônimos."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [cash-flow-service.test.ts, dre-service.test.ts, dashboard-ledger.test.ts]
+    evidencias: [B6/, B7/, C4/]
+    estado: PARTIAL
+    nota: >-
+      O backend separa saldo/fluxo (base caixa), DRE (base pedida) e títulos. Faturamento, lucro e margem não têm
+      relatório na F3 (F6). Rótulos e glossário nas telas ficam para as ondas 7–8 (I5, I8).
+
+  - id: REQ-F3-031
+    tipo: invariante
+    descricao: "DRE gerencial não é demonstração contábil."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [dre-service.test.ts, dre.integration.test.ts]
+    evidencias: [B7/]
+    estado: PASS
+    nota: "Backend sem plano de contas nem débito/crédito. O rótulo \"gerencial\" na tela é da I5."
+
+  # ---------------------------------------------------------------- Aceite (GOAL §9)
+  - id: REQ-F3-032
+    tipo: aceite
+    descricao: "DRE, fluxo e saldos reconciliam com lançamentos e extratos (differenceCents = 0)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [cash-flow.integration.test.ts, dre.integration.test.ts, reconciliation-api.integration.test.ts]
+    evidencias: [B6/, B7/, D5/, FIX4/23-GREEN-itemD5.txt]
+    estado: PARTIAL
+    nota: >-
+      Contra o razão: provado. Contra extratos: resumo D5 (extrato − razão) provado no simulador; tarifa do provedor
+      não registrada (REQ-F3-048); prova completa em navegador é da J2.
+
+  - id: REQ-F3-033
+    tipo: aceite
+    descricao: "Retry, concorrência, estorno, duplicidade e reconsulta testados."
+    obrigatorio: true
+    risco: ALTO
+    testes: [finance-ledger-service.integration.test.ts, charges.integration.test.ts, payment-webhooks.integration.test.ts, payment-batches.integration.test.ts, f3-fix3.integration.test.ts, bank-connections.integration.test.ts]
+    evidencias: [FIX2/, FIX3/, FIX4/, FIX4/50-integracoes-f3.txt]
+    estado: PASS
+
+  - id: REQ-F3-034
+    tipo: aceite
+    descricao: "Open Finance provado com parceiro real em homologação autorizada."
+    obrigatorio: true
+    risco: ALTO
+    testes: [open-finance.contract.test.ts]
+    evidencias: [D2/]
+    estado: BLOCKED_BY_EXTERNAL_DEPENDENCY
+    nota: "O teste de contrato roda contra o sandbox só se a variável existir; hoje skip \"aguardando credencial\"."
+
+  - id: REQ-F3-035
+    tipo: aceite
+    descricao: "Nenhuma credencial ou pagamento real executado sem autorização (produção recusa simulador; teste nunca chama rede real)."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [config-env.test.ts, payment-integration-providers.test.ts, billing-provider-environment.test.ts]
+    evidencias: [E1/, E2/, E3/, E4/, E7/]
+    estado: PASS
+    nota: "Regras em backend/api/src/config/env.ts (ex.: :199, :215, :399-403). env:validate:examples verde no CI."
+
+  - id: REQ-F3-036
+    tipo: aceite
+    descricao: "Jornadas financeiras E2E passam em navegador real (desktop, tablet, 390 px, axe)."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Depende das telas (ondas 7–8) e da J2 (onda 11). Nenhum e2e/f3-*.spec.ts existe."
+
+  # ---------------------------------------------------------------- Pré-requisitos (GOAL §33; Plano §18.9, §18.15, §18.20, §18.25)
+  - id: REQ-F3-037
+    tipo: pre-requisito
+    descricao: "ADR de dinheiro (representação, escala por grandeza, arredondamento, resíduo, serialização)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [money.test.ts, money-f3.test.ts]
+    evidencias: ["../../dz23-ia/docs/adr/ADR-0001-dinheiro.md", PRE/README.md]
+    estado: PARTIAL
+    nota: "ADR escrita e baseada no código; divergência NBR 5891 aberta (REQ-F3-050); falta revisão independente."
+
+  - id: REQ-F3-038
+    tipo: pre-requisito
+    descricao: "ADR de datas (evento UTC, data de negócio, competência, vencimento, fuso do estabelecimento)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [banking-calendar.test.ts]
+    evidencias: ["../../dz23-ia/docs/adr/ADR-0002-datas.md", PRE/README.md]
+    estado: PARTIAL
+    nota: "ADR escrita; fuso por estabelecimento não existe (REQ-F3-049); falta revisão independente."
+
+  - id: REQ-F3-039
+    tipo: pre-requisito
+    descricao: "Contrato AccountingEvent versionado emitido por todos os fatos financeiros da F3, na mesma transação, sem classificação contábil."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: ["../../dz23-ia/docs/adr/ADR-0003-accounting-event.md"]
+    estado: FAIL
+    nota: "Não implementado (o código só grava audit_trail). Contrato proposto e plano na tarefa F3-AE (migração 20261203001770)."
+
+  - id: REQ-F3-040
+    tipo: pre-requisito
+    descricao: "Matriz de guarda por classe documental aplicada pela LGPD (sem prazo genérico) e eliminação ao fim da guarda."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: ["../../dz23-ia/docs/security/matriz-de-guarda.md"]
+    estado: PARTIAL
+    nota: "Matriz proposta (prazos a validar com contador/jurídico). Código ainda usa 5 anos para tudo. Tarefas F3-GUARDA e F3-EXPURGO."
+
+  - id: REQ-F3-041
+    tipo: pre-requisito
+    descricao: "LEDGER.md, PENDENCIAS.md, RTM da F3 e docs/quality/required-checks.yml existem e refletem o estado real."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: []
+    evidencias: ["../../dz23-ia/LEDGER.md", "../../dz23-ia/PENDENCIAS.md", "../../dz23-ia/requirements/F3.yaml", "../../dz23-ia/docs/quality/required-checks.yml"]
+    estado: PARTIAL
+    nota: "Criados na F3-PRE; falta revisão independente (Plano §18.7, revisão simplificada por ser editorial)."
+
+  - id: REQ-F3-042
+    tipo: pre-requisito
+    descricao: "Toda migração tem down/ e o ciclo up -> down -> up roda em PostgreSQL real (GOAL §5.12)."
+    obrigatorio: true
+    risco: MÉDIO
+    testes: [f2-fix9-downs.integration.test.ts]
+    evidencias: ["../../dz23-ia/docs/database/plano-downs-f0.md", FIX4/04-down-001750.txt]
+    estado: FAIL
+    nota: "19 migrações da F0 sem down/ e sem teste de ciclo para o conjunto. Tarefa F3-DOWNS."
+
+  # ---------------------------------------------------------------- Restante do plano F3 (ondas 7–12)
+  - id: REQ-F3-043
+    tipo: entrega
+    descricao: "Telas do financeiro (I1–I8) com estados, escopo, 390 px e axe; nada no menu antes de funcionar."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Ondas 7 e 8. Só começam depois dos pré-requisitos (GOAL §33)."
+
+  - id: REQ-F3-044
+    tipo: entrega
+    descricao: "Corte do financeiro antigo (workspace_records finance → 410 RESOURCE_MOVED; banco recusa gravação; front sem leitura antiga)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [legacy-finance-readers-sweep.test.ts, legacy-resources-moved.test.ts]
+    evidencias: [C4/]
+    estado: NOT_TESTED
+    nota: "C4 trocou os leitores do backend (19 → 0). C5/C6 (onda 9, migração 001800) pendentes."
+
+  - id: REQ-F3-045
+    tipo: governanca
+    descricao: "Auditoria tripla independente por onda (Codex, DeepSeek flash, Qwen) no mesmo SHA, sem CRÍTICO/ALTO aberto."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: ["../auditorias/2026-12-08-F3-onda6-codex-fatias.md", "../auditorias/2026-12-08-21-52-teste-cota-qwen-qwen.md"]
+    estado: PARTIAL
+    nota: >-
+      Ondas 0–6 e FIX1–FIX3: dupla (Codex + DeepSeek). FIX4 e FIX5 sem parecer próprio. Qwen esteve sem cota e voltou
+      em 08/12 21:52: auditoria complementar Qwen da onda 6 lançada (achou 1 ALTO); ondas 0–5 ainda sem Qwen (GOAL §33:
+      complementar obrigatória antes do merge em main). ALTOs confirmados abertos no HEAD 7befa143: Qwen onda 6
+      (dunning/templates.ts:80) e DeepSeek onda 5 (imports/import.backend.ts:146) → F3-FIX6 (ledger SDD, linhas 165-167).
+
+  - id: REQ-F3-046
+    tipo: governanca
+    descricao: "CI do SHA exato verde no retrato publicado."
+    obrigatorio: true
+    risco: ALTO
+    testes: []
+    evidencias: ["../ci-github/"]
+    estado: PASS
+    nota: "Retrato d7e8c035 (de 89ae438c), CI 48162080789 success. Proteção de main não verificável (PEND-10)."
+
+  - id: REQ-F3-047
+    tipo: invariante
+    descricao: "Isolamento de tenant e escopo do financeiro (\"só os seus\", conta, centro de custo) em toda leitura e escrita, falha fechada (H2)."
+    obrigatorio: true
+    risco: CRÍTICO
+    testes: [f3-recursos-de-acesso.integration.test.ts, finance-title-visibility.test.ts, cash-flow.integration.test.ts, reconciliation-api.integration.test.ts]
+    evidencias: [A1/, B5/, B6/, FIX3/]
+    estado: PARTIAL
+    nota: "Cada tarefa testou o próprio escopo; a matriz H2 (onda 8) ainda não existe. ALTO da regra global aberto no HEAD (REQ-F3-013)."
+
+  # ---------------------------------------------------------------- Derivados das ADRs da F3-PRE
+  - id: REQ-F3-048
+    tipo: derivado
+    descricao: "Tarifa do provedor registrada como fato próprio, para o saldo da conta do provedor bater com o extrato."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: [REQ-F3-032, "ADR-0001 L-10"]
+    testes: []
+    evidencias: []
+    estado: FAIL
+    nota: "Tarefa F3-TARIFA."
+
+  - id: REQ-F3-049
+    tipo: derivado
+    descricao: "Fuso de negócio por empresa/estabelecimento (\"hoje\", atraso, janela da régua, worker)."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["Plano §18.9", "ADR-0002 D-01"]
+    testes: []
+    evidencias: []
+    estado: FAIL
+    nota: "Fuso fixo America/Sao_Paulo. Tarefa F3-FUSO."
+
+  - id: REQ-F3-050
+    tipo: derivado
+    descricao: "Arredondamento pela ABNT NBR 5891 (empate exato → par) em multa, juros, percentuais e quantidade."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §5.11", "ADR-0001 L-01"]
+    testes: [money-f3.test.ts]
+    evidencias: []
+    estado: FAIL
+    nota: "Hoje \"meio para cima afastando do zero\" (backend/shared/src/money.ts:278-283). Tarefa F3-ARRED; conferir o texto da norma (PEND-12)."
+
+  - id: REQ-F3-051
+    tipo: entrega
+    descricao: "Importação de contas a pagar/receber e saldos de outro ERP por planilha, sem duplicar, com relatório e reconciliação (Plano §18.23; tarefa C7)."
+    obrigatorio: true
+    risco: ALTO
+    testes: [finance-titles-import-target.test.ts, finance-titles-import.integration.test.ts]
+    evidencias: [C7/]
+    estado: PARTIAL
+    nota: >-
+      Provado na C7 e na FIX4 (saldo inicial travado). ALTO confirmado pelo DeepSeek na onda 5, aberto no HEAD
+      7befa143: imports/import.backend.ts:146, a regexp '\s+' vira 's+' no template SQL e a busca por nome falha para
+      nomes com "s" (linha do título importado recusada) → F3-FIX6. Tiny BLOCKED (Ruling C7).
+
+resumo_no_sha_avaliado:
+  obrigatorios: 51
+  PASS: 19
+  PARTIAL: 20
+  FAIL: 6
+  NOT_TESTED: 3
+  BLOCKED_BY_EXTERNAL_DEPENDENCY: 3
+  percentual_pass: "37 % (19/51) — não é percentual de conclusão da fase: requisitos BLOCKED e PARTIAL impedem 100 % (Plano §18.2)"

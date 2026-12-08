@@ -7,6 +7,7 @@ import type { NormalizedAuthSession } from "../src/services/auth/auth-mappers";
 // F0-E1: o prazo do teste grátis vem da matriz comercial (D19: 14 dias), não de um número fixo no teste.
 import { TRIAL_DAYS } from "../backend/shared/src/plan-matrix";
 import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
+import { expectAdminMasterOutsideCommonApp } from "./helpers/admin-master-host";
 
 const email = process.env.E2E_AUTH_EMAIL;
 const password = resolvePassword("E2E_AUTH_PASSWORD", "E2E_AUTH_PASSWORD_FILE");
@@ -440,24 +441,6 @@ function checkoutSessionRequest(request: Request) {
   );
 }
 
-async function expectAdminRouteContentOrRestriction(page: Page, marker: RegExp) {
-  await expect
-    .poll(
-      async () => {
-        const text = await page.getByRole("main").innerText().catch(() => "");
-        if (/Área restrita ao Dono da Plataforma|Você não tem permissão/i.test(text)) {
-          return "restricted";
-        }
-        if (marker.test(text)) {
-          return "allowed";
-        }
-        return text ? "pending_with_text" : "pending";
-      },
-      { timeout: 10_000 },
-    )
-    .toMatch(/^(allowed|restricted)$/);
-}
-
 test.describe("DZ23 real API smoke", () => {
   // F1-FIX10: só a tela de login é local; os demais testes falam com a API real e pulam sem alvo explícito.
   test("login page renders without auto-seeded auth", async ({ page }) => {
@@ -571,19 +554,20 @@ test.describe("DZ23 real API smoke", () => {
     const refreshedResult = await apiStatuses(page);
     expect(refreshedResult).toMatchObject({ hasToken: true, me: 200, sessions: 200 });
 
-    const adminRoutes: Array<[string, RegExp]> = [
-      ["/dashboard/administracao/visao-geral", /admin master|plataforma|vis.o geral/i],
-      ["/dashboard/administracao/empresas", /empresa|companies|tenant/i],
-      ["/dashboard/administracao/usuarios", /usu.rio|users/i],
-      ["/dashboard/administracao/planos", /plano|plans/i],
+    // ADM-SEP: as telas da plataforma moram no host do Admin Master; o app comum só redireciona.
+    const adminRoutes: Array<[string, string]> = [
+      ["/dashboard/administracao/visao-geral", "/visao-geral"],
+      ["/dashboard/administracao/empresas", "/empresas"],
+      ["/dashboard/administracao/usuarios", "/usuarios"],
+      ["/dashboard/administracao/planos", "/planos"],
     ];
 
-    for (const [path, marker] of adminRoutes) {
+    for (const [path, adminPath] of adminRoutes) {
       await page.goto(path);
-      await expect(page).toHaveURL(new RegExp(path.replace("/", "\\/")));
-      await expectAdminRouteContentOrRestriction(page, marker);
+      await expectAdminMasterOutsideCommonApp(page, adminPath);
       await expect(page.locator("text=/mock auth|supabase auth/i")).toHaveCount(0);
     }
+    await page.goto("/dashboard");
 
     const routes: Array<[string, RegExp]> = [
       ["/dashboard/sofia", /sofia/i],

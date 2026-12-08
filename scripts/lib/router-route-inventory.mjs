@@ -14,6 +14,8 @@ const SAFE_DYNAMIC_ROUTE_FIXTURES = new Map([
 ]);
 
 const MODULE_REGISTRY_PATH = "src/app/modules/registry.ts";
+/** ADM-SEP: o Admin Master tem domínio próprio; as rotas dele vêm da raiz do admin, não do router comum. */
+const ADMIN_MASTER_ROOT_PATH = "src/app/AdminMasterRoot.tsx";
 
 export function readRouterRouteInventory(routerPath = "src/app/router.tsx") {
   return deriveRouterRouteInventory(readFileSync(routerPath, "utf8"));
@@ -25,7 +27,7 @@ export function readRouterRouteInventory(routerPath = "src/app/router.tsx") {
  * `src/app/modules/registry.ts`, não no texto do router. Quando o router chama o
  * gerador, o inventário lê também o registro.
  */
-export function deriveRouterRouteInventory(source, registrySource) {
+export function deriveRouterRouteInventory(source, registrySource, adminRootSource) {
   const routerStart = source.indexOf("export const router = createBrowserRouter([");
   if (routerStart < 0) throw new Error("Unable to find the browser router declaration");
   const routerSource = source.slice(routerStart);
@@ -53,9 +55,10 @@ export function deriveRouterRouteInventory(source, registrySource) {
     }
   }
 
-  const adminBlock = extractAdminBlock(routerSource);
-  for (const match of adminBlock.matchAll(/\{\s*path:\s*"(?<path>[^"]+)"/gu)) {
-    addRoute(routes, `dashboard/administracao/${match.groups.path}`, "admin", "admin-child");
+  // ADM-SEP: escopo "admin" = telas do host do Admin Master (adm.dz23.com.br), na raiz do domínio.
+  const adminRoot = adminRootSource ?? readFileSync(ADMIN_MASTER_ROOT_PATH, "utf8");
+  for (const match of extractAdminShellChildren(adminRoot).matchAll(/\{\s*path:\s*"(?<path>[^"]+)"/gu)) {
+    addRoute(routes, match.groups.path, "admin", "admin-master-root");
   }
 
   const unique = new Map();
@@ -63,10 +66,11 @@ export function deriveRouterRouteInventory(source, registrySource) {
   return [...unique.values()].sort(compareRoutes);
 }
 
-function extractAdminBlock(source) {
-  const start = source.indexOf('path: "dashboard/administracao"');
-  const end = source.indexOf('{ path: "admin-master/*"', start);
-  if (start < 0 || end < 0) throw new Error("Unable to find the Admin Master route block");
+function extractAdminShellChildren(source) {
+  const shell = source.indexOf("<AdminMasterPlatformShell />");
+  const start = source.indexOf("children: [", shell);
+  const end = source.indexOf("],", start);
+  if (shell < 0 || start < 0 || end < 0) throw new Error("Unable to find the Admin Master route block");
   return source.slice(start, end);
 }
 

@@ -71,6 +71,16 @@ export { DEFAULT_ADMIN_MASTER_HOST };
  * `VITE_ADMIN_HOST` (on the local machine `adm.dz23.localhost`) and falls back
  * to the production host when the setting is missing or blank.
  */
+/**
+ * ADM-SEP: host do Admin Master configurado no build (`VITE_ADMIN_HOST`, no PC
+ * `adm.dz23.localhost`), lido na hora da chamada; vazio ou ausente cai no de produção.
+ */
+export function configuredAdminMasterHost(
+  configured: string | undefined = import.meta.env.VITE_ADMIN_HOST,
+): string {
+  return configured?.trim().toLowerCase() || DEFAULT_ADMIN_MASTER_HOST;
+}
+
 export function isAdminMasterHost(
   hostname: string,
   configured: string = import.meta.env.VITE_ADMIN_HOST ?? DEFAULT_ADMIN_MASTER_HOST,

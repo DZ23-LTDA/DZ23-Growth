@@ -5,10 +5,10 @@ import { AppErrorBoundary } from "@/components/common/AppErrorBoundary";
 import { RouteErrorElement } from "@/components/common/RouteErrorElement";
 import { LoadingSkeleton } from "@/components/common/LoadingSkeleton";
 import { ProtectedRoute } from "@/components/common/ProtectedRoute";
-import { SuperAdminGuard } from "@/components/auth/SuperAdminGuard";
 import { AccessGate } from "@/features/access/AccessGate";
 import type { AccessAction, AccessResource } from "@/features/access/useAccess";
-import { LegacyAdminRedirect, LegacyPathRedirect, LegacyPlatformAdminRedirect } from "@/components/routing/LegacyRouteRedirects";
+import { AdminMasterHostRedirect } from "@/components/routing/AdminMasterHostRedirect";
+import { LegacyPathRedirect } from "@/components/routing/LegacyRouteRedirects";
 import { loadLazyModule } from "@/lib/lazy-module-recovery";
 import { MODULE_REGISTRY } from "@/app/modules/registry";
 import { buildModuleRoutes } from "@/app/modules/routes";
@@ -62,34 +62,6 @@ const NotFoundPage = lazyNamed(() => import("@/pages/errors/NotFoundPage"), "Not
 const CheckoutPage = lazyNamed(() => import("@/pages/CheckoutPage"), "CheckoutPage");
 const CheckoutSuccessPage = lazyNamed(() => import("@/pages/CheckoutSuccessPage"), "CheckoutSuccessPage");
 const CheckoutCancelPage = lazyNamed(() => import("@/pages/CheckoutCancelPage"), "CheckoutCancelPage");
-// --- Admin Master (dono da plataforma) — chunk único lazy ------------------
-// Todas as sub-rotas /admin-master/* compartilham o mesmo chunk e só carregam
-// quando o dono da plataforma navegar até essa área. Nenhuma dessas páginas
-// pesa no bundle inicial.
-const PlatformShell = lazyNamed(
-  () => import("@/components/platform-admin/PlatformShell"),
-  "PlatformShell",
-);
-const AdminMasterOverviewPage = lazyNamed(() => import("@/pages/admin-master/pages"), "OverviewPage");
-const AdminMasterProductsPage = lazyNamed(() => import("@/pages/admin-master/pages"), "ProductsPage");
-const AdminMasterTenantsPage = lazyNamed(() => import("@/pages/admin-master/pages"), "TenantsPage");
-const AdminMasterCompaniesPage = lazyNamed(() => import("@/pages/admin-master/pages"), "CompaniesPage");
-const AdminMasterUsersPage = lazyNamed(() => import("@/pages/admin-master/pages"), "UsersPage");
-const AdminMasterPlansPage = lazyNamed(() => import("@/pages/admin-master/pages"), "PlansPage");
-const AdminMasterBillingPage = lazyNamed(() => import("@/pages/admin-master/pages"), "BillingPage");
-const AdminMasterIntegrationsPage = lazyNamed(() => import("@/pages/admin-master/pages"), "IntegrationsPage");
-const AdminMasterApiKeysPage = lazyNamed(() => import("@/pages/admin-master/pages"), "ApiKeysPage");
-const AdminMasterWebhooksPage = lazyNamed(() => import("@/pages/admin-master/pages"), "WebhooksPage");
-const AdminMasterServicesPage = lazyNamed(() => import("@/pages/admin-master/pages"), "ServicesPage");
-const AdminMasterAuditPage = lazyNamed(() => import("@/pages/admin-master/pages"), "AuditPage");
-const AdminMasterLogsPage = lazyNamed(() => import("@/pages/admin-master/pages"), "LogsPage");
-const AdminMasterHealthPage = lazyNamed(() => import("@/pages/admin-master/pages"), "HealthPage");
-const AdminMasterSofiaPage = lazyNamed(() => import("@/pages/admin-master/pages"), "SofiaPage");
-const AdminMasterStoragePage = lazyNamed(() => import("@/pages/admin-master/pages"), "StoragePage");
-const AdminMasterAiMemoryPage = lazyNamed(() => import("@/pages/admin-master/pages"), "AiMemoryPage");
-const AdminMasterAutomationPage = lazyNamed(() => import("@/pages/admin-master/pages"), "AutomationPage");
-const AdminMasterSecurityPage = lazyNamed(() => import("@/pages/admin-master/pages"), "SecurityPage");
-const AdminMasterSettingsPage = lazyNamed(() => import("@/pages/admin-master/pages"), "SettingsPage");
 
 function withBoundary(scope: string, element: ReactElement) {
   return (
@@ -126,13 +98,11 @@ const authenticatedStandaloneRoute = (path: string, element: ReactElement) => ({
 interface GuardOpts {
   /** F1-C5: recurso e ação que o servidor exige (acesso efetivo do /me, lido pelo AccessGate). */
   access?: { resource: AccessResource; action?: AccessAction };
-  superAdmin?: boolean;
 }
 
 function wrapGuards(element: ReactElement, opts: GuardOpts): ReactElement {
   let node = element;
   if (opts.access) node = <AccessGate resource={opts.access.resource} action={opts.access.action}>{node}</AccessGate>;
-  if (opts.superAdmin) node = <SuperAdminGuard>{node}</SuperAdminGuard>;
   return node;
 }
 
@@ -154,22 +124,6 @@ const migratedProtectedRoute = (
     element: <LegacyPathRedirect from={`/${legacyPath}`} to={`/${canonicalPath}`} />,
     errorElement: <RouteErrorElement />,
   },
-];
-
-const legacyAdminPaths = [
-  "admin",
-  "admin/tenants",
-  "admin/users",
-  "admin/plans",
-  "admin/billing",
-  "admin/marketplace",
-  "admin/templates",
-  "admin/flags",
-  "admin/logs",
-  "admin/audit",
-  "admin/monitoring",
-  "admin/providers",
-  "admin/health",
 ];
 
 export const router = createBrowserRouter([
@@ -246,43 +200,15 @@ export const router = createBrowserRouter([
       guard("dashboard/planos", <PlansPage />),
       { path: "planos", element: <LegacyPathRedirect from="/planos" to="/dashboard/planos" /> },
       { path: "plans", element: <LegacyPathRedirect from="/plans" to="/dashboard/planos" /> },
-      // Super Admin DZ23 — área restrita
-      ...legacyAdminPaths.map((path) => (
-        protectedRoute(path, <LegacyPlatformAdminRedirect />, { superAdmin: true })
-      )),
-      // Admin Master — Dono da Plataforma. Gate visual em PlatformShell
-      // (checa role/effectiveRole/permissions). Todas as sub-rotas lazy.
-      {
-        path: "dashboard/administracao",
-        element: withBoundary("/dashboard/administracao", <PlatformShell />),
-        errorElement: <RouteErrorElement />,
-        children: [
-          { index: true, element: <Navigate to="visao-geral" replace /> },
-          { path: "visao-geral", element: withBoundary("/dashboard/administracao/visao-geral", <AdminMasterOverviewPage />) },
-          { path: "produtos", element: withBoundary("/dashboard/administracao/produtos", <AdminMasterProductsPage />) },
-          { path: "organizacoes", element: withBoundary("/dashboard/administracao/organizacoes", <AdminMasterTenantsPage />) },
-          { path: "empresas", element: withBoundary("/dashboard/administracao/empresas", <AdminMasterCompaniesPage />) },
-          { path: "usuarios", element: withBoundary("/dashboard/administracao/usuarios", <AdminMasterUsersPage />) },
-          { path: "planos", element: withBoundary("/dashboard/administracao/planos", <AdminMasterPlansPage />) },
-          { path: "cobranca", element: withBoundary("/dashboard/administracao/cobranca", <AdminMasterBillingPage />) },
-          { path: "integracoes", element: withBoundary("/dashboard/administracao/integracoes", <AdminMasterIntegrationsPage />) },
-          { path: "chaves-api", element: withBoundary("/dashboard/administracao/chaves-api", <AdminMasterApiKeysPage />) },
-          { path: "avisos-automaticos", element: withBoundary("/dashboard/administracao/avisos-automaticos", <AdminMasterWebhooksPage />) },
-          { path: "servicos", element: withBoundary("/dashboard/administracao/servicos", <AdminMasterServicesPage />) },
-          { path: "auditoria", element: withBoundary("/dashboard/administracao/auditoria", <AdminMasterAuditPage />) },
-          { path: "registros", element: withBoundary("/dashboard/administracao/registros", <AdminMasterLogsPage />) },
-          { path: "saude", element: withBoundary("/dashboard/administracao/saude", <AdminMasterHealthPage />) },
-          { path: "sofia", element: withBoundary("/dashboard/administracao/sofia", <AdminMasterSofiaPage />) },
-          { path: "arquivos", element: withBoundary("/dashboard/administracao/arquivos", <AdminMasterStoragePage />) },
-          { path: "memoria-ia", element: withBoundary("/dashboard/administracao/memoria-ia", <AdminMasterAiMemoryPage />) },
-          { path: "automacao", element: withBoundary("/dashboard/administracao/automacao", <AdminMasterAutomationPage />) },
-          { path: "seguranca", element: withBoundary("/dashboard/administracao/seguranca", <AdminMasterSecurityPage />) },
-          { path: "configuracoes", element: withBoundary("/dashboard/administracao/configuracoes", <AdminMasterSettingsPage />) },
-        ],
-      },
-      { path: "admin-master/*", element: <LegacyAdminRedirect /> },
     ],
   },
+  // ADM-SEP (pedido da dona em 08/12/2026): o Admin Master tem domínio próprio (adm.dz23.com.br,
+  // build `--mode admin-master`). O app comum não registra as telas da plataforma; os endereços
+  // antigos são públicos (nenhum dado carregado) e mandam ao host do admin. A autorização das
+  // rotas /api/platform/* continua no servidor, independente do host.
+  publicRoute("/dashboard/administracao/*", <AdminMasterHostRedirect />),
+  publicRoute("/admin-master/*", <AdminMasterHostRedirect />),
+  publicRoute("/admin/*", <AdminMasterHostRedirect />),
   // Curinga PÚBLICO, fora do ProtectedRoute.
   //
   // Ele vivia dentro do bloco autenticado e mandava para `/dashboard`, então um

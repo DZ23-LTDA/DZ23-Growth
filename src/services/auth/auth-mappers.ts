@@ -1,7 +1,7 @@
 import type { EffectiveAccess } from "../../../backend/shared/src/access-control";
 import { EffectiveAccessSchema } from "@/lib/contracts";
 import type { AppRole, PlatformPermission, User } from "@/types/auth";
-import { APP_ROLES, isPlatformPermission } from "@/types/auth";
+import { isPlatformPermission, normalizeAppRole } from "@/types/auth";
 import type { Company, Membership, MembershipRole, PlanTier, Tenant } from "@/types/tenant";
 
 type UnknownRecord = Record<string, unknown>;
@@ -42,18 +42,9 @@ function normalizeNextRoute(value: unknown): string | null {
   return route.startsWith("/") && !route.startsWith("//") ? route : null;
 }
 
+/** ADM-SEP: o papel da plataforma fica `platform_owner` (o apelido legado `super_admin` também). */
 function normalizeRole(raw: unknown): AppRole {
-  const value = asString(raw).replaceAll(":", "_");
-  // Platform owner do backend recebe bypass total do sidebar via super_admin.
-  // O papel "platform_owner" continua exposto em effectiveRole/backendRole
-  // e as permissões platform.admin/platform.read seguem preservadas para o PlatformGate.
-  if (value === "platform_owner") return "super_admin";
-  if ((APP_ROLES as string[]).includes(value)) return value as AppRole;
-  if (value === "tenant_owner" || value === "company_owner" || value === "tenant_admin" || value === "company_admin") {
-    return "admin";
-  }
-  if (value === "viewer") return "employee";
-  return "employee";
+  return normalizeAppRole(asString(raw));
 }
 
 /**
@@ -100,7 +91,7 @@ function buildCompany(raw: UnknownRecord, index: number): Company {
 
 function buildMembership(raw: UnknownRecord, userId: string, companyId: string, role: AppRole, index: number): Membership {
   const membershipRole: MembershipRole =
-    role === "platform_owner" || role === "super_admin" || role === "admin"
+    role === "platform_owner" || role === "admin"
       ? "owner"
       : role === "manager"
         ? "manager"
@@ -134,9 +125,8 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
   const userData = asRecord(root.user);
   const membershipsData = asRecord(root.memberships);
   const tenantRole = membershipsData.tenantRole ?? root.effectiveRole ?? userData.role;
-  const rawRole = asString(root.effectiveRole ?? tenantRole ?? userData.role).replaceAll(":", "_");
   const role = normalizeRole(root.effectiveRole ?? tenantRole ?? userData.role);
-  const isPlatformOwner = rawRole === "platform_owner";
+  const isPlatformOwner = role === "platform_owner";
   const userId = asString(userData.id ?? userData.userId ?? root.userId, "current-user");
   const email = asString(userData.email ?? loginEmail, loginEmail ?? "usuario@dz23.local").toLowerCase();
   const companyRows = Array.isArray(root.companies)
@@ -185,7 +175,7 @@ export function normalizeAuthSession(data: unknown, loginEmail?: string): Normal
     companies,
     memberships,
     permissions,
-    effectiveRole: isPlatformOwner ? "platform_owner" : role,
+    effectiveRole: role,
     access,
     accessCompanyId: access ? activeCompany.id : null,
     onboardingRequired: root.onboardingRequired === true,

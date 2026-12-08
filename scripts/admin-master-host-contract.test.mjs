@@ -13,6 +13,8 @@ test("Admin Master uses a dedicated host entry and keeps login outside the prote
 
   // O host vem de VITE_ADMIN_HOST (no PC adm.dz23.localhost), com produção como padrão.
   assert.match(main, /isAdminMasterHost\(window\.location\.hostname\)/);
+  // ADM-SEP: no build comum a raiz do admin só abre no servidor de desenvolvimento local.
+  assert.match(main, /import\.meta\.env\.DEV && isAdminMasterHost\(window\.location\.hostname\)/);
   assert.doesNotMatch(main, /hostname === "adm\.dz23\.com\.br"/);
   assert.match(runtime, /export function isAdminMasterHost\(/);
   assert.match(runtime, /import\.meta\.env\.VITE_ADMIN_HOST/);
@@ -45,6 +47,18 @@ test("Admin Master uses a dedicated host entry and keeps login outside the prote
   ]) {
     assert.match(adminRoot, new RegExp(`path: "${route}"`));
   }
+});
+
+test("ADM-SEP: o app comum não registra o Admin Master; endereços antigos vão ao host próprio", () => {
+  const router = read("src/app/router.tsx");
+  const shell = read("src/components/platform-admin/PlatformShell.tsx");
+  const navigation = read("src/config/navigation.ts");
+  assert.doesNotMatch(router, /PlatformShell|@\/pages\/admin-master|path: "dashboard\/administracao"/u);
+  for (const legacy of ["/dashboard/administracao/*", "/admin-master/*", "/admin/*"]) {
+    assert.ok(router.includes(`publicRoute("${legacy}", <AdminMasterHostRedirect />)`), `falta o redirecionamento público de ${legacy}`);
+  }
+  assert.doesNotMatch(shell, /dashboard\/administracao/u);
+  assert.doesNotMatch(navigation, /dashboard\/administracao|Super Admin DZ23/u);
 });
 
 test("Admin Master build keeps every favicon referenced by the document", () => {
