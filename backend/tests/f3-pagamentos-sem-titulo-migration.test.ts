@@ -135,5 +135,8 @@ describe(`F3-E5: migração ${name}`, () => {
     expect(down).toContain('ALTER TABLE public.fin_charges DROP COLUMN provider_payment_ref;');
     for (const signature of FUNCTIONS) expect(down, signature).toContain(`DROP FUNCTION ${signature};`);
     expect(down.indexOf('DROP TABLE public.fin_unapplied_payments;')).toBeLessThan(down.indexOf('DROP FUNCTION dz23_private.fin_unapplied_payment_guard();'));
+    // F3-FIX4 (5.3): recusa com pendente ANTES de qualquer DROP.
+    expect(down).toMatch(/WHERE u\.status = 'pendente'[\s\S]*RAISE EXCEPTION 'DZ23_F3_PAGAMENTOS_SEM_TITULO_PENDING/u);
+    expect(down.indexOf('DZ23_F3_PAGAMENTOS_SEM_TITULO_PENDING')).toBeLessThan(down.indexOf('DROP '));
   });
 });

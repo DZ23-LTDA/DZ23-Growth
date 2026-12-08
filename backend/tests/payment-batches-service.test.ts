@@ -365,3 +365,31 @@ describe('F3-E8: envio e eventos do parceiro', () => {
     expect(paidOnOf('lixo', BATCH_NOW)).toBe('2026-12-03');
   });
 });
+
+describe('F3-FIX4 (7.2): lote concluído não esconde item pago sem baixa', () => {
+  it('item pago no parceiro cuja baixa não entrou → lote "concluido" COM o alerta no lote (attentionReason), visível no detalhe', async () => {
+    const world = await batchWorld();
+    const { id } = await approvedBatch(world, [100_000], { methods: ['pix_chave'] });
+    const sent = await world.service.send(world.context('aprovador1'), id);
+    const item = sent.detail.items[0]!;
+    // Alguém baixou a parcela por outro caminho (conciliação) antes do aviso do parceiro chegar.
+    await world.titles.settle(undefined, { actorId: 'dono', access: 'system', via: 'conciliacao' }, world.scope, { installmentId: item.installmentId, paidOn: '2026-12-10',
+      bankAccountId: world.account, method: 'pix', source: 'conciliacao', idempotencyKey: 'conc-fix4-0001' });
+    await world.service.apply(undefined, world.scope, { eventId: 'evt-fix4', type: 'payment.executed', providerPaymentId: item.providerPaymentId!, occurredAt: '2026-12-10 09:00:00' });
+    const after = await world.service.get(world.context('aprovador1'), id);
+    expect(after.items[0]).toMatchObject({ status: 'pago', settlementId: null, failureReason: expect.stringContaining('baixa não entrou') });
+    expect(after.batch.status).toBe('concluido');
+    expect(after.batch.attentionReason).toEqual(expect.stringContaining('sem baixa'));
+    expect(after.batch.attentionReason).toEqual(expect.stringContaining('linha 1'));
+    expect(world.audits.map((entry) => entry.action)).toContain('payment.batch.finish');
+  });
+
+  it('todos pagos e baixados → "concluido" sem alerta', async () => {
+    const world = await batchWorld();
+    const { id } = await approvedBatch(world, [100_000], { methods: ['pix_chave'] });
+    const sent = await world.service.send(world.context('aprovador1'), id);
+    await world.service.apply(undefined, world.scope, { eventId: 'evt-fix4-ok', type: 'payment.executed', providerPaymentId: sent.detail.items[0]!.providerPaymentId!, occurredAt: '2026-12-10 09:00:00' });
+    const after = await world.service.get(world.context('aprovador1'), id);
+    expect(after.batch).toMatchObject({ status: 'concluido', attentionReason: null });
+  });
+});

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { paymentDay, splitPayment } from '../api/src/payments/webhooks/index.js';
+import { createPaymentRecheckJob, PAYMENT_RECHECK_JOB } from '../api/src/payments/webhooks/payment-recheck.job.js';
 import { buildWebhookHarness, goodHeaders, webhookBody, WEBHOOK_NOW } from './helpers/payment-webhooks-fixtures.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -9,6 +10,7 @@ import type { DatabaseService } from '../api/src/database/index.js';
 import type { FinanceScope } from '../api/src/finance/setup/index.js';
 import type { PaymentWebhookEvent } from '../api/src/payments/payment-provider.port.js';
 import type { WebhookHarness } from './helpers/payment-webhooks-fixtures.js';
+import type { FinanceJobContext } from '../api/src/scheduler/finance-worker.runtime.js';
 
 /*
  * F3-E5: serviço dos webhooks de pagamento sobre o razão (B3) real em memória. O que se prova:
@@ -310,6 +312,72 @@ describe('F3-E5: webhook de pagamento — cobrança paga baixa sozinha', () => {
     remotePaid(h, charge.providerChargeId);
     await h.service.handle('parceiro', webhookBody([paidEvent(charge.providerChargeId)], { payment: { id: charge.providerChargeId } }), goodHeaders);
     expect(h.audits.some((audit) => audit.action === 'charge.paid.account_fallback')).toBe(true);
+  });
+});
+
+describe('F3-FIX4 (5.1): aviso "pago" com o provedor ainda "ativa" não fica ignorado para sempre', () => {
+  it('a reconsulta fica agendada; a rotina reconsulta no horário e, quando o provedor confirma, dá UMA baixa; depois nada em dobro', async () => {
+    let clock = WEBHOOK_NOW;
+    const h = await buildWebhookHarness({ now: () => clock });
+    const { installmentId, charge } = await paidFixture(h);
+    h.provider.remote.set(charge.providerChargeId, { providerChargeId: charge.providerChargeId, status: 'ativa' });
+    const body = webhookBody([paidEvent(charge.providerChargeId, { eventId: 'evt_cedo_demais' })], { payment: { id: charge.providerChargeId } });
+    expect((await h.service.handle('parceiro', body, goodHeaders)).status).toBe('ignorado');
+    expect(h.events.events.get('parceiro_asaas\u0000evt_cedo_demais')).toMatchObject({ status: 'ignorado', errorCode: 'PAYMENT_NOT_CONFIRMED' });
+
+    // Antes do horário marcado (5 min) nada é reconsultado.
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 0, settled: 0, failed: 0 });
+    // No horário: o provedor ainda diz "ativa" → sem baixa, reconsulta de novo mais tarde.
+    clock = new Date(WEBHOOK_NOW.getTime() + 6 * 60_000);
+    const calls = h.provider.getChargeCalls.length;
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 1, settled: 0, failed: 0 });
+    expect(h.provider.getChargeCalls.length).toBe(calls + 1);
+    expect(await h.settlements(h.scopes.a, installmentId)).toHaveLength(0);
+
+    // O provedor confirma: a próxima rodada dá a baixa (valor e data do provedor), como o aviso teria dado.
+    remotePaid(h, charge.providerChargeId, 40_000, '2026-12-03T16:00:00.000Z');
+    clock = new Date(WEBHOOK_NOW.getTime() + 2 * 3600_000);
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 1, settled: 1, failed: 0 });
+    const settlements = await h.settlements(h.scopes.a, installmentId);
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]).toMatchObject({ source: 'cobranca', sourceRef: charge.providerChargeId, totalCents: 40_000, paidOn: '2026-12-03' });
+    expect(h.repository.chargeById(charge.id)).toMatchObject({ status: 'paga', paidCents: 40_000 });
+    expect(h.audits.some((audit) => audit.action === 'charge.paid' && audit.recordId === charge.id)).toBe(true);
+
+    // Resolvida: nem a rotina nem um aviso atrasado baixam de novo.
+    clock = new Date(WEBHOOK_NOW.getTime() + 24 * 3600_000);
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 0, settled: 0 });
+    const late = webhookBody([paidEvent(charge.providerChargeId, { eventId: 'evt_atrasado' })], { payment: { id: charge.providerChargeId } });
+    expect((await h.service.handle('parceiro', late, goodHeaders)).status).toBe('duplicado');
+    expect(await h.settlements(h.scopes.a, installmentId)).toHaveLength(1);
+  });
+
+  it('rotina do worker: nome, a cada 15 min, delega à reconsulta da empresa; sem provedor ligado não faz nada; configuração perigosa falha com código', async () => {
+    const ctx = { now: WEBHOOK_NOW, scope: { tenantId: 't', companyId: 'c' }, logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+      checkpoint: async () => undefined } as unknown as FinanceJobContext;
+    expect(await createPaymentRecheckJob(() => null).run(ctx)).toEqual({ processed: 0, failed: 0 });
+    const recheckPending = vi.fn(async () => ({ checked: 3, settled: 1, failed: 1, errors: ['X'] }));
+    const job = createPaymentRecheckJob(() => ({ service: { recheckPending } }));
+    expect(job).toMatchObject({ name: PAYMENT_RECHECK_JOB, everyMs: 15 * 60 * 1000 });
+    expect(PAYMENT_RECHECK_JOB).toBe('cobranca-reconsulta-pagamento');
+    expect(await job.run(ctx)).toEqual({ processed: 3, failed: 1 });
+    expect(recheckPending).toHaveBeenCalledWith(ctx.scope, { checkpoint: ctx.checkpoint });
+    await expect(createPaymentRecheckJob(() => { throw new Error('PIX_SIMULATOR_FORBIDDEN_IN_PRODUCTION'); }).run(ctx)).rejects.toMatchObject({ code: 'PIX_SIMULATOR_FORBIDDEN_IN_PRODUCTION' });
+  });
+
+  it('a cobrança encerrou (cancelada no provedor) → a reconsulta é encerrada sem baixa; empresa B não vê a reconsulta da A', async () => {
+    let clock = WEBHOOK_NOW;
+    const h = await buildWebhookHarness({ now: () => clock });
+    const { installmentId, charge } = await paidFixture(h);
+    h.provider.remote.set(charge.providerChargeId, { providerChargeId: charge.providerChargeId, status: 'ativa' });
+    await h.service.handle('parceiro', webhookBody([paidEvent(charge.providerChargeId)], { payment: { id: charge.providerChargeId } }), goodHeaders);
+    clock = new Date(WEBHOOK_NOW.getTime() + 3600_000);
+    expect(await h.service.recheckPending(h.scopes.b)).toMatchObject({ checked: 0 });
+    h.provider.remote.set(charge.providerChargeId, { providerChargeId: charge.providerChargeId, status: 'cancelada' });
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 1, settled: 0 });
+    clock = new Date(WEBHOOK_NOW.getTime() + 48 * 3600_000);
+    expect(await h.service.recheckPending(h.scopes.a)).toMatchObject({ checked: 0 });
+    expect(await h.settlements(h.scopes.a, installmentId)).toHaveLength(0);
   });
 });
 

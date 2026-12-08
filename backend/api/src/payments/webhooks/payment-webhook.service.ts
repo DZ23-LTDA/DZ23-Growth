@@ -16,6 +16,8 @@ import type { ChargeKind, PaymentProvider, PaymentWebhookEvent } from '../paymen
 import type {
   ChargeLookup,
   NewUnappliedPayment,
+  PaymentRecheck,
+  PaymentRecheckResolution,
   PaymentWebhookOwners,
   PaymentWebhookRepository,
   UnappliedListFilter,
@@ -63,6 +65,14 @@ import type {
  */
 export const PAYMENT_WEBHOOK_SYSTEM_ACTOR = 'sistema:cobranca';
 export const PAYMENT_WEBHOOK_MAX_BYTES = 256 * 1024;
+/** F3-FIX4 (5.1): primeira reconsulta do aviso "pago" não confirmado; depois 15 min dobrando até 6 h; desiste em 30 dias. */
+export const PAYMENT_RECHECK_FIRST_DELAY_MS = 5 * 60_000;
+export const PAYMENT_RECHECK_MAX_AGE_MS = 30 * 24 * 3600_000;
+export const PAYMENT_RECHECK_BATCH = 50;
+
+export function recheckDelayMs(attempts: number): number {
+  return Math.min(6 * 3600_000, 15 * 60_000 * 2 ** Math.max(0, Math.min(attempts - 1, 10)));
+}
 /** Token do caminho do webhook do Pix: 32 bytes em base64url. */
 export const PIX_HOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -391,10 +401,109 @@ export class PaymentWebhookService<Tx = unknown> {
       } finally {
         await handle.release().catch(() => undefined);
       }
-      if (found.status !== 'paga') return this.ignore(context, event.eventId, 'PAYMENT_NOT_CONFIRMED', scope);
+      if (found.status !== 'paga') {
+        // F3-FIX4 (5.1): o provedor ainda diz "ativa" — o aviso pode ter chegado antes da compensação. Fica
+        // `ignorado` (nada de baixa sem a confirmação do provedor), mas a reconsulta é agendada: a rotina
+        // `cobranca-reconsulta-pagamento` pergunta de novo e dá a baixa quando ele confirmar.
+        if (found.status === 'ativa') return this.scheduleRecheck(scope, event, context);
+        return this.ignore(context, event.eventId, 'PAYMENT_NOT_CONFIRMED', scope);
+      }
       paidCents = found.paidCents ?? paidCents;
       paidAt = found.paidAt ?? paidAt;
     }
+    return this.settleConfirmed(scope, event, context, paidCents, paidAt);
+  }
+
+  /** F3-FIX4 (5.1): grava a reconsulta (cobrança 'criando'/'ativa' desta empresa) e fecha o aviso como `ignorado`. */
+  private async scheduleRecheck(scope: FinanceScope, event: Extract<PaymentWebhookEvent, { type: 'charge.paid' }>, context: EventContext): Promise<'ignorado'> {
+    const at = this.now();
+    return this.deps.transaction(scope, async (tx) => {
+      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+      if (charge && (charge.status === 'criando' || charge.status === 'ativa')) {
+        await this.deps.repository.scheduleRecheck(tx, scope, { chargeId: charge.id, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
+          at: at.toISOString(), nextCheckAt: new Date(at.getTime() + PAYMENT_RECHECK_FIRST_DELAY_MS).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+      }
+      await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'PAYMENT_NOT_CONFIRMED', scope);
+      return 'ignorado' as const;
+    });
+  }
+
+  /**
+   * F3-FIX4 (5.1): rotina `cobranca-reconsulta-pagamento`. Para cada reconsulta vencida da empresa: cobrança que já
+   * não está viva → encerrada; o provedor confirma 'paga' → a MESMA baixa do aviso (trava a parcela, compare-and-set
+   * da cobrança, chave `cobranca:<id>`: nunca em dobro, nem com o aviso atrasado); 'cancelada'/'expirada' →
+   * encerrada; ainda 'ativa' → de novo mais tarde (15 min, dobrando até 6 h), até 30 dias do primeiro aviso. Falha
+   * de uma não para as outras (fica para a próxima rodada).
+   */
+  async recheckPending(scope: FinanceScope, options: { limit?: number; checkpoint?: () => Promise<void> } = {}): Promise<{ checked: number; settled: number; failed: number; errors: string[] }> {
+    const now = this.now();
+    const due = await this.deps.transaction(scope, (tx) => this.deps.repository.listDueRechecks(tx, scope, now.toISOString(), options.limit ?? PAYMENT_RECHECK_BATCH));
+    const report = { checked: 0, settled: 0, failed: 0, errors: [] as string[] };
+    for (const item of due) {
+      await options.checkpoint?.();
+      try {
+        if (await this.recheckOne(scope, item, now)) report.settled += 1;
+        report.checked += 1;
+      } catch (error) {
+        report.failed += 1;
+        const code = (error as { code?: unknown }).code;
+        report.errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'PAYMENT_RECHECK_FAILED');
+        await this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
+          attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+        })).catch(() => undefined);
+      }
+    }
+    return report;
+  }
+
+  private async recheckOne(scope: FinanceScope, item: PaymentRecheck, now: Date): Promise<boolean> {
+    const resolve = (resolution: PaymentRecheckResolution, lastProviderStatus: string | null) => this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope,
+      item.chargeId, { resolvedAt: now.toISOString(), resolution, lastProviderStatus, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR }));
+    const charge = await this.deps.transaction(scope, (tx) => this.deps.repository.findCharge(tx, scope, { chargeId: item.chargeId }));
+    if (!charge || (charge.status !== 'criando' && charge.status !== 'ativa')) {
+      await resolve('encerrada', null);
+      return false;
+    }
+    const handle = await this.deps.providers.forCompany(scope, item.provider);
+    if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
+    let found;
+    try {
+      found = await handle.provider.getCharge(charge.providerChargeId ?? item.providerChargeId);
+    } finally {
+      await handle.release().catch(() => undefined);
+    }
+    if (found.status === 'paga') {
+      await this.settleConfirmed(scope, { eventId: `recheck:${charge.id}`, providerChargeId: charge.providerChargeId ?? item.providerChargeId, chargeId: charge.id },
+        { key: item.provider, sha: '', reconsult: true, paymentRef: null }, found.paidCents ?? charge.amountCents, found.paidAt ?? now.toISOString());
+      await resolve('paga', 'paga');
+      return true;
+    }
+    if (found.status !== 'ativa') {
+      await resolve('encerrada', found.status);
+      return false;
+    }
+    if (now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS) {
+      await this.deps.transaction(scope, async (tx) => {
+        await this.deps.repository.updateRecheck(tx, scope, item.chargeId, { resolvedAt: now.toISOString(), resolution: 'prazo_esgotado', lastProviderStatus: found.status,
+          actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+        await this.deps.audit(this.auditEvent(scope, {
+          action: 'charge.payment_recheck_expired', resource: 'charges', recordId: charge.id,
+          summary: 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+          after: { attempts: item.attempts + 1, firstNoticeAt: item.firstNoticeAt },
+        }), tx);
+      });
+      return false;
+    }
+    await this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
+      attempts: item.attempts + 1, lastProviderStatus: found.status, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(),
+      actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+    }));
+    return false;
+  }
+
+  /** A baixa de um pagamento que o provedor confirmou (aviso ou reconsulta da rotina). */
+  private async settleConfirmed(scope: FinanceScope, event: { eventId: string; providerChargeId: string; chargeId?: string }, context: EventContext,
+    paidCents: number, paidAt: string): Promise<PaymentWebhookOutcome> {
     if (!Number.isSafeInteger(paidCents) || paidCents < 1) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
     const { paidOn, paidAtIso } = paymentDay(paidAt);
 

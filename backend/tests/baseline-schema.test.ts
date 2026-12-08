@@ -104,6 +104,7 @@ const FORWARD_MIGRATIONS = [
   '20261203001500_f3_dda.sql', // F3-D6: f3-dda-migration.test.ts
   '20261203001600_f3_regua.sql', // F3-E7: f3-regua-migration.test.ts
   '20261203001700_f3_lgpd_financeiro.sql', // F3-H1: f3-lgpd-financeiro-migration.test.ts
+  '20261203001750_f3_fix4_reconsulta_lotes_dda_entrega.sql', // F3-FIX4: f3-fix4-migration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

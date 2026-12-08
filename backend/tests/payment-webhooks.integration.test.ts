@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
@@ -63,6 +65,7 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
   const audits: AuditEvent[] = [];
   const installments: string[] = [];
   let partyA: string | null = null;
+  let fxA: Awaited<ReturnType<typeof ledgerFixture>> | null = null;
 
   const harness = (): FinanceLedgerHarness => ({
     repository: new DrizzleFinanceLedgerRepository(),
@@ -101,6 +104,7 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
       VALUES ($1, $2, $3, 'cobranca', '01001000', 'Rua A', '10', 'Centro', 'São Paulo', 'SP', 'teste-e5', 'teste-e5')`, [scopes.a.tenantId, scopes.a.companyId, partyId]);
     partyA = partyId;
     const fx = await ledgerFixture(harness(), scopes.a);
+    fxA = fx;
     const draft = titleDraft(fx, { partyId, description: 'Venda nº 888', parts: [40_000, 40_000, 40_000, 40_000], dueDates: ['2026-12-10', '2026-12-11', '2026-12-14', '2026-12-15'] });
     await database.withTenantScope(scopes.a, (tx) => new DrizzleFinanceLedgerRepository().insertDocument(tx, scopes.a, draft.doc, draft.allocations, draft.installments));
     installments.push(...draft.installments.map((item) => item.id));
@@ -138,6 +142,7 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     } catch {
       await admin.query('ROLLBACK');
     }
+    await admin.query('DELETE FROM fin_charge_payment_rechecks WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     await admin.query('DELETE FROM fin_charges WHERE tenant_id = ANY($1::text[])', [ids]).catch(() => undefined);
     const tables = ['fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items', 'fin_document_attachments', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations'];
     await admin.query('BEGIN');
@@ -252,6 +257,23 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     expect(await settlementsOf(installments[3]!)).toEqual([]);
   });
 
+  it('F3-FIX4 (5.3): o down da 001200 RECUSA com pagamento sem título pendente (mensagem clara) e não apaga nada', async () => {
+    expect((await admin.query("SELECT count(*)::int AS n FROM fin_unapplied_payments WHERE status = 'pendente'")).rows[0].n).toBeGreaterThan(0);
+    const script = readFileSync(fileURLToPath(new URL('../api/src/database/migration/scripts/down/20261203001200_f3_pagamentos_sem_titulo.sql', import.meta.url)), 'utf8');
+    await admin.query('BEGIN');
+    let failure: { message?: string; hint?: string } | null = null;
+    try {
+      await admin.query(script);
+    } catch (error) {
+      failure = error as { message?: string; hint?: string };
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(failure?.message).toMatch(/DZ23_F3_PAGAMENTOS_SEM_TITULO_PENDING/u);
+    expect(failure?.hint).toMatch(/Resolva ou exporte os pagamentos sem título pendentes/u);
+    expect((await admin.query("SELECT to_regclass('public.fin_unapplied_payments') IS NOT NULL AS ok")).rows[0].ok).toBe(true);
+  });
+
   it('find_charge_owner / _by_id devolvem só a empresa; desconhecido → nada; PaymentIntent também acha', async () => {
     const owners = new DrizzlePaymentWebhookOwners(database);
     expect(await owners.chargeOwner('parceiro_asaas', paidChargeRef)).toEqual(scopes.a);
@@ -321,6 +343,40 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     expect(await owners.pixHookOwner(otherSha)).toEqual(scopes.a);
     const tokenColumns = (await admin.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'fin_pix_webhook_hooks' AND column_name LIKE 'token%'")).rows;
     expect(tokenColumns).toEqual([{ column_name: 'token_sha256' }]);
+  });
+
+  it('F3-FIX4 (5.1): aviso "pago" com o parceiro ainda "ativa" → ignorado + reconsulta gravada; o parceiro confirma → a rotina dá UMA baixa (e só a A vê)', async () => {
+    const draft = titleDraft(fxA!, { partyId: partyA!, description: 'Venda nº 889', parts: [40_000], dueDates: ['2026-12-16'] });
+    await database.withTenantScope(scopes.a, (tx) => new DrizzleFinanceLedgerRepository().insertDocument(tx, scopes.a, draft.doc, draft.allocations, draft.installments));
+    const installmentId = draft.installments[0]!.id;
+    const charge = await newCharge(installmentId, 'fix4-reconsulta-0001');
+    // Aviso antecipado (o parceiro ainda tem a cobrança pendente): o corpo de um aviso de pagamento com o id desta cobrança.
+    const template = await simulator.payBoleto(paidChargeRef);
+    const early = JSON.parse(template.body) as { id: string; payment: Record<string, unknown> };
+    early.id = `evt_fix4_${randomUUID()}`;
+    early.payment = { ...early.payment, id: charge.providerChargeId };
+    expect((await service.handle('parceiro', Buffer.from(JSON.stringify(early)), template.headers)).status).toBe('ignorado');
+    const open = (await admin.query('SELECT charge_id::text AS charge, provider, resolved_at, attempts FROM fin_charge_payment_rechecks WHERE charge_id = $1', [charge.id])).rows;
+    expect(open).toEqual([{ charge: charge.id, provider: 'parceiro_asaas', resolved_at: null, attempts: 0 }]);
+    expect(await settlementsOf(installmentId)).toEqual([]);
+
+    // Ainda não é a hora → nada; o parceiro confirma e a hora chega → a rotina dá a baixa uma vez.
+    expect(await service.recheckPending(scopes.a)).toMatchObject({ checked: 0 });
+    await simulator.payBoleto(charge.providerChargeId);
+    await admin.query("UPDATE fin_charge_payment_rechecks SET next_check_at = now() - interval '1 minute' WHERE charge_id = $1", [charge.id]);
+    expect(await service.recheckPending(scopes.b)).toMatchObject({ checked: 0 });
+    expect(await service.recheckPending(scopes.a)).toMatchObject({ checked: 1, settled: 1, failed: 0 });
+    expect(await service.recheckPending(scopes.a)).toMatchObject({ checked: 0 });
+    expect(await settlementsOf(installmentId)).toEqual([{ source: 'cobranca', source_ref: charge.providerChargeId, total_cents: '40000', kind: 'baixa' }]);
+    expect((await admin.query('SELECT status FROM fin_charges WHERE id = $1', [charge.id])).rows[0]).toEqual({ status: 'paga' });
+    expect((await admin.query('SELECT resolution FROM fin_charge_payment_rechecks WHERE charge_id = $1', [charge.id])).rows[0]).toEqual({ resolution: 'paga' });
+
+    // RLS e privilégio: B e C não veem; o app não apaga nem troca a cobrança da reconsulta.
+    for (const other of [scopes.b, scopes.c]) {
+      expect(await asApp(other, async () => (await app.query('SELECT count(*)::int AS n FROM fin_charge_payment_rechecks')).rows[0].n)).toBe(0);
+    }
+    expect((await errorOf(asApp(scopes.a, () => app.query('DELETE FROM fin_charge_payment_rechecks WHERE charge_id = $1', [charge.id])))).code).toBe('42501');
+    expect((await errorOf(asApp(scopes.a, () => app.query('UPDATE fin_charge_payment_rechecks SET charge_id = charge_id WHERE charge_id = $1', [charge.id])))).code).toBe('42501');
   });
 
   it('rotina de retentativa: parcela cancelada com cobrança viva no parceiro → cancela lá e grava cancelada (sistema:cobranca)', async () => {

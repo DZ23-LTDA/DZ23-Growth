@@ -38,7 +38,9 @@ describe('F3-E7: modelos da régua de cobrança', () => {
 
   it('sem link da cobrança: nenhuma linha de link (nem "null"), e o texto continua completo', () => {
     const text = renderDunningTemplate('vence_hoje', { ...base, link: null });
-    expect(text.body).not.toMatch(/null|undefined|acesse:\s*$/mu);
+    // F3-FIX4 (CodeQL js/regex/missing-regexp-anchor): dois expects, cada um com a intenção explícita.
+    expect(text.body).not.toMatch(/null|undefined/u);
+    expect(text.body).not.toMatch(/acesse:\s*$/mu);
     expect(text.sms).not.toMatch(/null|undefined|http/u);
     expect(text.body).toContain('Se já pagou, desconsidere');
   });

@@ -6,12 +6,13 @@
  *   export const FINANCE_JOBS: readonly FinanceJob[] = [recurrencesFinanceJob];
  *
  * Nome em kebab-case e único (`recorrencias`, `open-finance-sync`, `dda-sync`,
- * `pix-automatico-agendamento`, `regua-cobranca`); `everyMs` entre 1 min e 31 dias; a régua usa
+ * `pix-automatico-agendamento`, `regua-cobranca`, `cobranca-reconsulta-pagamento`); `everyMs` entre 1 min e 31 dias; a régua usa
  * `notBeforeHour: 8`. O runtime recusa rotina inválida ou repetida ao subir.
  */
 import { openFinanceSyncFinanceJob } from '../banking/connections/open-finance-sync.job.js';
 import { recurrencesFinanceJob } from '../finance/recurrences/recurrences.job.js';
 import { chargeCancelRetryFinanceJob } from '../payments/webhooks/charge-cancel-retry.job.js';
+import { paymentRecheckFinanceJob } from '../payments/webhooks/payment-recheck.job.js';
 import { pixAutomaticoFinanceJob } from '../payments/mandates/mandate-charges.job.js';
 import { batchRecheckFinanceJob } from '../payments/batches/batch-recheck.job.js';
 import { ddaSyncFinanceJob } from '../banking/dda/dda-sync.job.js';
@@ -20,4 +21,4 @@ import { reguaCobrancaFinanceJob } from '../dunning/dunning.job.js';
 import type { FinanceJob } from './finance-worker.runtime.js';
 
 export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
-  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob];
+  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, paymentRecheckFinanceJob];

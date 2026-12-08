@@ -30,6 +30,7 @@ import { paymentBatchesRouteAccess } from './f3-lotes.js';
 import { reconciliationRouteAccess } from './f3-conciliacao.js';
 import { ddaRouteAccess } from './f3-dda.js';
 import { dunningRouteAccess } from './f3-regua.js';
+import { dunningDeliveryRouteAccess } from './f3-regua-entrega.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -53,7 +54,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

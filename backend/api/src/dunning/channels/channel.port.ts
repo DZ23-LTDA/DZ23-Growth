@@ -126,6 +126,8 @@ export const MESSAGES_SIMULATOR_CREDENTIALS = Object.freeze({
   whatsappAppSecret: 'simulador-meta-app-secret-000000001',
   emailApiKey: 're_simulador_0000000000000001',
   emailFrom: 'cobranca@simulador.dz23.test',
+  /** F3-FIX4 (E7): segredo Svix (formato da Resend: prefixo + base64) dos avisos de entrega de e-mail no simulador. */
+  resendWebhookSecret: `whsec_${Buffer.from('simulador-resend-webhook-000001', 'utf8').toString('base64')}`,
 });
 export const ZENVIA_API_BASE_URL = 'https://api.zenvia.com';
 

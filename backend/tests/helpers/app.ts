@@ -131,6 +131,8 @@ import type { BankingDdaPluginDependencies } from '../../api/src/plugins/banking
 import { StaticChannelResolver } from '../../api/src/dunning/channels/simulated.channels.js';
 import { InMemoryDunningRepository } from '../../api/src/dunning/dunning.repository.js';
 import type { DunningPluginDependencies } from '../../api/src/plugins/dunning.js';
+import type { DunningDeliveryPluginDependencies } from '../../api/src/plugins/dunning-delivery.js';
+import { DunningDeliveryService, InMemoryDunningDeliveryStore } from '../../api/src/dunning/delivery-receipts.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -183,6 +185,7 @@ export type BuildTestAppOptions = {
   bankingDda?: BankingDdaPluginDependencies;
   /** F3-E7: dependências da régua (padrão: em memória, todos os canais "sem provedor" — nada é enviado). */
   dunning?: DunningPluginDependencies;
+  dunningDelivery?: DunningDeliveryPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -453,6 +456,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
         channels: new StaticChannelResolver({}),
       } satisfies DunningPluginDependencies;
     })(),
+    // F3-FIX4 (E7): aviso de entrega em memória, sem segredo (cada provedor responde 503).
+    options.dunningDelivery ?? { service: new DunningDeliveryService({ store: new InMemoryDunningDeliveryStore(), secrets: { zenviaToken: null, metaAppSecret: null, resendWebhookSecret: null } }) },
   );
 
   return {

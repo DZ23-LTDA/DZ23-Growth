@@ -411,6 +411,7 @@ export type FinanceLedgerErrorCode =
   | 'INSTALLMENT_NOT_OPEN'
   | 'INSTALLMENT_STATUS_INVALID'
   | 'INSTALLMENT_HAS_SETTLEMENTS'
+  | 'INSTALLMENT_IN_PAYMENT_BATCH'
   | 'SETTLEMENT_EXCEEDS_OPEN'
   | 'SETTLEMENT_ALREADY_REVERSED'
   | 'SETTLEMENT_REVERSAL_MISMATCH';
@@ -438,6 +439,7 @@ export const FINANCE_LEDGER_ERRORS: Record<FinanceLedgerErrorCode, { status: num
   INSTALLMENT_NOT_OPEN: { status: 409, message: 'Só dá para baixar parcela em aberto ou paga em parte. Atualize a tela.' },
   INSTALLMENT_STATUS_INVALID: { status: 409, message: 'Esta mudança de situação não é permitida para a parcela. Atualize a tela.' },
   INSTALLMENT_HAS_SETTLEMENTS: { status: 409, message: 'A parcela tem baixa. Estorne a baixa antes de cancelar.' },
+  INSTALLMENT_IN_PAYMENT_BATCH: { status: 409, message: 'Esta parcela está num lote de pagamento em andamento: tire a parcela do lote ou cancele o lote antes de baixar à mão (evita pagar duas vezes).' },
   SETTLEMENT_EXCEEDS_OPEN: { status: 422, message: 'O valor baixado passa do que está em aberto na parcela. Confira o valor.' },
   SETTLEMENT_ALREADY_REVERSED: { status: 409, message: 'Esta baixa já foi estornada.' },
   SETTLEMENT_REVERSAL_MISMATCH: { status: 422, message: 'O estorno precisa repetir a baixa original: mesma parcela, conta, forma e valores.' },

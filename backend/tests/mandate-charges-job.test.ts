@@ -6,6 +6,7 @@ import {
   mandateChargeId,
   PIX_AUTOMATICO_JOB,
 } from '../api/src/payments/mandates/index.js';
+import { chargeInstallment } from './helpers/charges-fixtures.js';
 import {
   buildSchedulerStores,
   CONTRATO_DO_VENDEDOR,
@@ -152,6 +153,59 @@ describe('F3-E6: agendamento do Pix Automático na janela certa', () => {
     seedInstallment(A_9_DIAS, '2026-12-12');
     expect(await scheduler.run(MANDATE_SCOPE)).toEqual({ processed: 0, failed: 0, scheduled: 0, notices: 0 });
     expect(charges.all()).toHaveLength(0);
+  });
+});
+
+describe('F3-FIX4: Pix Automático com a parcela relida e cobrança anterior encerrada', () => {
+  it('(6.2) valor = aberto da parcela RELIDA na transação (pagamento parcial depois da leitura da rodada) — não cobra o valor antigo', async () => {
+    const { scheduler, mandates, charges, automatico } = await setup();
+    // A leitura da rodada (contrato) ainda vê 300,00 em aberto; a parcela, relida, já recebeu 100,00.
+    mandates.seedContractInstallment(MANDATE_SCOPE, CONTRATO_DO_VENDEDOR, { installmentId: A_9_DIAS, dueDate: '2026-12-12', amountCents: 30_000, paidCents: 0, status: 'aberta' });
+    charges.seedInstallment(MANDATE_SCOPE, chargeInstallment({ installmentId: A_9_DIAS, dueDate: '2026-12-12', amountCents: 30_000, paidCents: 10_000, status: 'parcial',
+      number: 1, installmentsCount: 1, description: 'Contrato nº 42' }));
+    expect(await scheduler.run(MANDATE_SCOPE)).toMatchObject({ scheduled: 1, failed: 0 });
+    expect(charges.all()).toEqual([expect.objectContaining({ id: mandateChargeId(A_9_DIAS), amountCents: 20_000 })]);
+    expect(automatico!.scheduled).toEqual([expect.objectContaining({ amountCents: 20_000 })]);
+  });
+
+  it('(6.2) o teto do mandato vale para o valor relido: relido acima do teto → aviso, nada agendado', async () => {
+    const { scheduler, mandates, charges, automatico } = await setup({ maxAmountCents: 25_000 });
+    mandates.seedContractInstallment(MANDATE_SCOPE, CONTRATO_DO_VENDEDOR, { installmentId: A_9_DIAS, dueDate: '2026-12-12', amountCents: 20_000, paidCents: 0, status: 'aberta' });
+    charges.seedInstallment(MANDATE_SCOPE, chargeInstallment({ installmentId: A_9_DIAS, dueDate: '2026-12-12', amountCents: 32_000, paidCents: 0, status: 'aberta',
+      number: 1, installmentsCount: 1, description: 'Contrato nº 42' }));
+    await scheduler.run(MANDATE_SCOPE);
+    expect(automatico!.scheduled).toHaveLength(0);
+    expect(charges.all()).toHaveLength(0);
+    expect(mandates.allNotices()).toEqual([expect.objectContaining({ code: 'acima_do_limite', amountCents: 32_000 })]);
+  });
+
+  it('(6.3) cobrança anterior CANCELADA da mesma parcela aberta → a rodada agenda uma nova (outro id), sem tocar na antiga', async () => {
+    const { scheduler, seedInstallment, charges, automatico } = await setup();
+    seedInstallment(A_9_DIAS, '2026-12-12');
+    await scheduler.run(MANDATE_SCOPE);
+    await charges.update(undefined, MANDATE_SCOPE, mandateChargeId(A_9_DIAS), 'ativa', { status: 'cancelada', cancelReason: 'Cancelada no PSP.',
+      cancelledAt: MANDATE_NOW.toISOString(), cancelledBy: 'user-fin', updatedBy: 'user-fin' });
+    expect(await scheduler.run(MANDATE_SCOPE)).toMatchObject({ scheduled: 1, failed: 0 });
+    const all = charges.all();
+    expect(all).toHaveLength(2);
+    expect(all.find((charge) => charge.id === mandateChargeId(A_9_DIAS))).toMatchObject({ status: 'cancelada' });
+    const fresh = all.find((charge) => charge.id !== mandateChargeId(A_9_DIAS));
+    expect(fresh).toMatchObject({ installmentId: A_9_DIAS, kind: 'pix_automatico', status: 'ativa', amountCents: 30_000 });
+    expect(fresh!.id).toBe(mandateChargeId(A_9_DIAS, 1));
+    expect(automatico!.scheduled.map((item) => item.chargeId)).toEqual([mandateChargeId(A_9_DIAS), mandateChargeId(A_9_DIAS, 1)]);
+    // Rodar de novo não cria a terceira.
+    expect(await scheduler.run(MANDATE_SCOPE)).toMatchObject({ scheduled: 0 });
+    expect(charges.all()).toHaveLength(2);
+  });
+
+  it('(6.3) cobrança anterior EXPIRADA e a parcela já fora da janela → aviso "fora da janela" (não fica sem cobrança e sem aviso)', async () => {
+    const { scheduler, seedInstallment, charges, mandates, advance } = await setup();
+    seedInstallment(A_9_DIAS, '2026-12-12');
+    await scheduler.run(MANDATE_SCOPE);
+    await charges.update(undefined, MANDATE_SCOPE, mandateChargeId(A_9_DIAS), 'ativa', { status: 'expirada', updatedBy: 'sistema' });
+    advance(8 * 24 * 3600_000); // hoje = 11/12: vence amanhã, fora da janela
+    await scheduler.run(MANDATE_SCOPE);
+    expect(mandates.allNotices()).toEqual([expect.objectContaining({ installmentId: A_9_DIAS, code: 'fora_da_janela' })]);
   });
 });
 

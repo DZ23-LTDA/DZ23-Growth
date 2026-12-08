@@ -132,6 +132,7 @@ export interface StatementHooks<Tx = unknown> {
 const IMPORT_ID_INFO = 'dz23:f3:statement-import:v1';
 const TRANSACTION_ID_INFO = 'dz23:f3:bank-transaction:v1';
 const PROVIDER_AUTHOR = 'sistema:open-finance';
+const PROVIDER_BALANCE_ID_INFO = 'dz23:fin-statement-import:open-finance-balance:v1';
 
 export class StatementImportService<Tx = unknown> {
   constructor(private readonly repository: StatementsRepository<Tx>, private readonly hooks: StatementHooks<Tx> = {}) {}
@@ -254,6 +255,28 @@ export class StatementImportService<Tx = unknown> {
     const insertedIds = new Set(inserted);
     const probableDuplicates = fresh.filter((row) => row.duplicateOf !== null && insertedIds.has(row.id)).length;
     return { inserted: inserted.length, duplicates: lines.length - inserted.length, probableDuplicates };
+  }
+
+  /**
+   * F3-FIX4 (D5): o saldo que o Open Finance informa para a conta (a sincronização da D3 lia e descartava) vira
+   * uma "importação" `open_finance` sem linhas, com `statement_balance_cents/_on` — o resumo da conciliação (D5)
+   * já lê o saldo mais recente dali. Id pela conta, conexão, dia, valor e o carimbo do provedor (`at`): o mesmo
+   * saldo repetido não grava outra linha; saldo novo grava. Valor fora do intervalo seguro ou data inválida →
+   * nada gravado.
+   */
+  async recordProviderBalance(tx: Tx, scope: StatementScope, input: { bankAccountId: string; connectionId: string; balanceCents: number; balanceOn: string; at: string }): Promise<boolean> {
+    if (!Number.isSafeInteger(input.balanceCents) || !isValidIsoDate(input.balanceOn) || !isStatementUuid(input.connectionId)) return false;
+    const account = await this.requireAccount(tx, scope, input.bankAccountId);
+    const id = deterministicUuid(PROVIDER_BALANCE_ID_INFO, [scope.tenantId, scope.companyId, account.id, input.connectionId.toLowerCase(), input.balanceOn,
+      String(input.balanceCents), input.at]);
+    if (await this.repository.hasImport(tx, scope, id)) return false;
+    await this.repository.insertImport(tx, scope, {
+      id,
+      bankAccountId: account.id, source: 'open_finance', fileName: null, fileSha256: null,
+      periodFrom: input.balanceOn, periodTo: input.balanceOn, totalLines: 0, newLines: 0, duplicateLines: 0,
+      statementBalanceCents: input.balanceCents, statementBalanceOn: input.balanceOn, createdBy: PROVIDER_AUTHOR,
+    });
+    return true;
   }
 
   private async requireAccount(tx: Tx, scope: StatementScope, bankAccountId: string): Promise<StatementBankAccount> {

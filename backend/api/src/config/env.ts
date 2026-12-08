@@ -231,6 +231,8 @@ export const envSchema = z.object({
   ZENVIA_WEBHOOK_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(24).max(512).optional()),
   WHATSAPP_DUNNING_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
   DUNNING_EMAIL_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
+  // F3-FIX4 (E7): segredo Svix (whsec_…) do aviso de entrega de e-mail da Resend (POST /api/webhooks/dunning/resend).
+  RESEND_WEBHOOK_SECRET: optionalNonEmptyString,
   MESSAGES_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4660'),
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
   STRIPE_PRODUCT_STARTER: optionalNonEmptyString,

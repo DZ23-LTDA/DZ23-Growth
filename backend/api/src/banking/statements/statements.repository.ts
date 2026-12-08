@@ -164,6 +164,8 @@ export interface StatementsRepository<Tx = unknown> {
   findImportByFile(tx: Tx, scope: StatementScope, bankAccountId: string, fileSha256: string): Promise<StatementImportRecord | null>;
   existingDedupeKeys(tx: Tx, scope: StatementScope, bankAccountId: string, keys: readonly string[]): Promise<Set<string>>;
   insertImport(tx: Tx, scope: StatementScope, record: NewStatementImport): Promise<void>;
+  /** F3-FIX4 (D5): já existe a importação com este id nesta empresa? */
+  hasImport(tx: Tx, scope: StatementScope, id: string): Promise<boolean>;
   /**
    * F3-D3: linhas da OUTRA origem (`file` = vieram de arquivo; `provider` = do Open Finance) nas datas
    * pedidas, na ordem de gravação.
@@ -331,6 +333,14 @@ export class DrizzleStatementsRepository implements StatementsRepository<Databas
     await tx.insert(finStatementImports).values({ ...record, tenantId: scope.tenantId, companyId: scope.companyId });
   }
 
+  async hasImport(tx: DatabaseTransaction, scope: StatementScope, id: string): Promise<boolean> {
+    if (!isStatementUuid(id)) return false;
+    const rows = await tx.select({ id: finStatementImports.id }).from(finStatementImports).where(and(
+      eq(finStatementImports.tenantId, scope.tenantId), eq(finStatementImports.companyId, scope.companyId), eq(finStatementImports.id, id),
+    )).limit(1);
+    return rows.length > 0;
+  }
+
   async insertTransactions(tx: DatabaseTransaction, scope: StatementScope, rows: readonly NewBankTransaction[]): Promise<string[]> {
     const inserted: string[] = [];
     for (const part of chunks(rows, INSERT_CHUNK)) {
@@ -454,6 +464,10 @@ export class InMemoryStatementsRepository implements StatementsRepository<unknow
         id: row.id, postedOn: row.postedOn, amountCents: row.amountCents, fitid: row.fitid, providerTxId: row.providerTxId,
         free: row.duplicateOf === null && !rows.some((other) => sameScope(other, scope) && other.duplicateOf === row.id),
       }));
+  }
+
+  async hasImport(_tx: unknown, scope: StatementScope, id: string): Promise<boolean> {
+    return this.state.imports.some((row) => sameScope(row, scope) && row.id === id);
   }
 
   async insertImport(_tx: unknown, scope: StatementScope, record: NewStatementImport): Promise<void> {

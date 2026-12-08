@@ -815,10 +815,15 @@ export class PaymentBatchesService<Tx = unknown> {
     if (batch.status === 'interrompido') batch = await this.repo.updateBatch(tx, scope, batchId, { status: 'enviado', attentionReason: null, updatedBy: actorId });
     if (items.some((item) => ['pendente', 'enviando', 'agendado'].includes(item.status))) return batch;
     const status = items.length > 0 && items.every((item) => item.status === 'pago') ? 'concluido' : 'parcial';
-    const finished = await this.repo.updateBatch(tx, scope, batchId, { status, finishedAt: this.now().toISOString(), updatedBy: actorId });
+    // F3-FIX4 (7.2): item pago no parceiro SEM baixa no razão (a baixa não entrou) mantém o alerta no próprio
+    // lote — "concluido" não esconde que falta conferir no Financeiro.
+    const unsettled = items.filter((item) => item.status === 'pago' && item.settlementId === null);
+    const attentionReason = unsettled.length === 0 ? null
+      : `Pago no parceiro sem baixa no Financeiro (${unsettled.length === 1 ? 'linha' : 'linhas'} ${unsettled.map((item) => item.line).join(', ')}): confira o título e acerte a baixa.`.slice(0, 500);
+    const finished = await this.repo.updateBatch(tx, scope, batchId, { status, finishedAt: this.now().toISOString(), attentionReason, updatedBy: actorId });
     await audit({ action: 'payment.batch.finish', resource: 'fin_payment_batches', recordId: batchId,
-      summary: `Lote nº ${batch.number} ${status === 'concluido' ? 'concluído: todos os itens pagos' : 'terminou com itens sem pagamento'}`,
-      after: { status, paid: items.filter((item) => item.status === 'pago').length, failed: items.filter((item) => item.status === 'falhou').length } });
+      summary: `Lote nº ${batch.number} ${status === 'concluido' ? 'concluído: todos os itens pagos' : 'terminou com itens sem pagamento'}${unsettled.length > 0 ? ' (com item pago sem baixa a conferir)' : ''}`,
+      after: { status, paid: items.filter((item) => item.status === 'pago').length, failed: items.filter((item) => item.status === 'falhou').length, unsettled: unsettled.length } });
     return finished;
   }
 

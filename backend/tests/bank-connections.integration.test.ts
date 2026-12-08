@@ -7,6 +7,7 @@ import { BankConnectionsService, DrizzleBankConnectionsRepository, connectStateK
 import { SimulatorBankingAdapter } from '../api/src/banking/open-finance/index.js';
 import { DrizzleStatementsRepository, StatementImportService } from '../api/src/banking/statements/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
+import { PostgresReconciliationReader } from '../api/src/plugins/banking-reconciliation.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleWebhookEventsRepository } from '../api/src/integrations/webhook-events/index.js';
 import { startOpenFinanceSimulator } from '../scripts/simuladores/open-finance-simulador.js';
@@ -188,6 +189,17 @@ describeWithDatabase('F3-D3: conexões de Open Finance e eventos de aviso no Pos
     expect(lines).toHaveLength(4);
     expect(lines.every((line) => line.connection_id === connectionA && line.bank_account_id === accounts.a && line.dedupe_key.startsWith('provider:'))).toBe(true);
     expect(audited.map((event) => event.action)).toEqual(['bank.connection_started', 'bank.connection_authorized', 'bank.connection_accounts_linked', 'bank.connection_synced', 'bank.connection_synced']);
+  });
+
+  it('F3-FIX4 (D5): a sincronização grava o saldo que o Open Finance informa (fin_statement_imports open_finance) e o resumo da conciliação o lê', async () => {
+    const rows = (await admin.query(`SELECT bank_account_id::text AS account, statement_balance_cents::int AS cents, statement_balance_on::text AS on_date, total_lines, file_name
+      FROM fin_statement_imports WHERE tenant_id = $1 AND company_id = $2 AND source = 'open_finance' ORDER BY created_at, statement_balance_cents`, [tenants.a, scopes.a.companyId])).rows;
+    const mine = rows.filter((row) => row.account === accounts.a);
+    expect(mine.length).toBeGreaterThanOrEqual(1);
+    expect(mine.at(-1)).toEqual({ account: accounts.a, cents: 1_523_456, on_date: '2027-01-31', total_lines: 0, file_name: null });
+    expect(rows.some((row) => row.account !== accounts.a && row.cents === 500_000)).toBe(true);
+    const latest = await database.withTenantScope(scopes.a, (tx) => new PostgresReconciliationReader().latestStatementBalance(tx, scopes.a, accounts.a));
+    expect(latest).toEqual({ cents: 1_523_456, on: '2027-01-31' });
   });
 
   it('mesma transação do arquivo e do Open Finance: FITID = id do provedor não duplica; mesma data e valor → duplicate_of na mesma conta', async () => {

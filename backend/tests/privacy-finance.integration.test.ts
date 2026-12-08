@@ -60,6 +60,9 @@ const TX_BY_NAME = randomUUID();
 const TX_OUTRA = randomUUID();
 const TX_MARIA_B = randomUUID();
 const DUNNING_MESSAGE = randomUUID();
+const DDA_BY_PARTY = randomUUID();
+const DDA_BY_DOCUMENT = randomUUID();
+const DDA_OUTRA = randomUUID();
 const owner = 'usuario-h1';
 /** Tudo o que identifica a Maria no financeiro (nome, partes, CPF com e sem máscara e e-mail do pagador). */
 const MARIA_TRACES = /maria|silva|52998224725|529\.982\.247-25|maria@exemplo|99999-0000|11999990000/iu;
@@ -75,6 +78,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
   let ledger: FinanceLedgerService<DatabaseTransaction>;
   let service: PrivacySubjectsService<DatabaseTransaction>;
   let dunning = false;
+  let anonymized: { protocol: string; ddaBoletos: number | undefined } | null = null;
   const docs = { receivable: '', payable: '', outra: '', mariaB: '', payableInstallment: '', receivableInstallment: '' };
   const accounts = { a: '', b: '' };
   const events: AuditEvent[] = [];
@@ -191,6 +195,17 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     [tenantId, companyA, BATCH, JSON.stringify(['Maria da Silva', 'Consultoria de junho', '500,00']), JSON.stringify({ partyId: MARIA, description: 'Consultoria de junho' }), docs.receivable, owner]);
 
     if (dunning) await seedDunning();
+
+    // F3-FIX4 (H1): boletos do DDA (D6) emitidos pela Maria como beneficiária — um já ligado a ela (party_id), outro
+    // só pelo CPF (ainda "novo"); e um da Outra, que não muda.
+    const dda = (id: string, name: string, document: string, dueDate: string, partyId: string | null) => admin.query(
+      `INSERT INTO public.fin_dda_boletos (id, tenant_id, company_id, provider, provider_boleto_id, beneficiary_name, beneficiary_document, amount_cents, due_date,
+         linha_digitavel, linha_valida, party_id, created_by)
+       VALUES ($1, $2, $3, 'parceiro_asaas', $4, $5, $6, 12345, $7, '', false, $8, $9)`,
+      [id, tenantId, companyA, `dda-${id}`, name, document, dueDate, partyId, owner]);
+    await dda(DDA_BY_PARTY, 'MARIA DA SILVA ME', MARIA_CPF, '2026-03-10', MARIA);
+    await dda(DDA_BY_DOCUMENT, 'Maria da Silva', MARIA_CPF, '2027-02-01', null);
+    await dda(DDA_OUTRA, 'OUTRA PESSOA LIMA', OUTRA_CPF, '2026-03-10', null);
   }, 120_000);
 
   /**
@@ -220,6 +235,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
       // Os gatilhos de restrição adiados (rateio e parcelas) não podem ficar pendentes para o ENABLE.
       await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       if (dunning) await admin.query('DELETE FROM public.fin_dunning_messages WHERE tenant_id = $1', [tenantId]);
+      await admin.query('DELETE FROM public.fin_dda_boletos WHERE tenant_id = $1', [tenantId]);
       for (const table of [...LEDGER_TABLES, 'fin_charges', 'fin_pix_mandates', 'fin_bank_transactions']) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
       for (const table of ['fin_charges', 'fin_pix_mandates', 'fin_bank_transactions', 'fin_statement_imports', ...LEDGER_TABLES]) {
         await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
@@ -327,6 +343,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     const { request } = await open();
     const label = `Titular anonimizado ${request.protocol}`;
     const result = await service.anonymize(context(), MARIA, { requestId: request.id, confirm: true });
+    anonymized = { protocol: request.protocol, ddaBoletos: result.cleared.finance.ddaBoletos };
     expect(result.party).toMatchObject({ id: MARIA, name: label, retentionUntil: '2031-12-31' });
     expect(result.cleared.finance).toMatchObject({ documents: 2, documentTexts: 2, ledgerEntries: expect.any(Number), charges: 1, bankTransactions: 2, pixMandates: 1,
       reconciliationRules: 1, importRows: 1 });
@@ -383,7 +400,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     // Guarda: o nome e o documento que saíram das telas, por título, linha de extrato e Pix Automático.
     const retained = await asApp<{ source: string; source_id: string; retained_name: string; retained_document_value: string | null; retention_until: string }>(scopeA, sql`
       SELECT source, source_id, retained_name, retained_document_value, retention_until::text AS retention_until
-        FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid AND source LIKE 'fin_%' ORDER BY source, retention_until, source_id`);
+        FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid AND source LIKE 'fin_%' AND source <> 'fin_dda_boleto' ORDER BY source, retention_until, source_id`);
     expect(retained).toEqual([
       { source: 'fin_bank_transaction', source_id: TX_MARIA, retained_name: 'MARIA DA SILVA', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
       { source: 'fin_bank_transaction', source_id: TX_BY_NAME, retained_name: 'Maria da Silva', retained_document_value: null, retention_until: '2031-12-31' },
@@ -412,6 +429,36 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     // De novo, com o pedido já concluído: a função recusa (só age com o pedido de anonimização em aberto).
     expect(await pgError(asApp(scopeA, sql`SELECT dz23_private.f3_anonymize_party_finance(${tenantId}, ${companyA}, ${MARIA}::uuid, ${request.protocol})`)))
       .toBe('PRIVACY_REQUEST_NOT_OPEN');  });
+
+  it('F3-FIX4 (H1): boletos do DDA da pessoa (ligados a ela ou com o CPF dela) mascaram nome e documento, com guarda de 5 anos; o da Outra fica', async () => {
+    expect(anonymized).not.toBeNull();
+    const label = `Titular anonimizado ${anonymized!.protocol}`;
+    expect(anonymized!.ddaBoletos).toBe(2);
+    const rows = Object.fromEntries((await admin.query(`SELECT id::text AS id, beneficiary_name, beneficiary_document, amount_cents::int AS amount, due_date::text AS due,
+      retention_until::text AS retention_until, status FROM public.fin_dda_boletos WHERE id = ANY ($1::uuid[])`, [[DDA_BY_PARTY, DDA_BY_DOCUMENT, DDA_OUTRA]])).rows.map((row) => [row.id, row]));
+    expect(rows[DDA_BY_PARTY]).toEqual({ id: DDA_BY_PARTY, beneficiary_name: label, beneficiary_document: '', amount: 12345, due: '2026-03-10', retention_until: '2031-12-31', status: 'novo' });
+    expect(rows[DDA_BY_DOCUMENT]).toMatchObject({ beneficiary_name: label, beneficiary_document: '', due: '2027-02-01', retention_until: '2032-12-31' });
+    expect(rows[DDA_OUTRA]).toMatchObject({ beneficiary_name: 'OUTRA PESSOA LIMA', beneficiary_document: OUTRA_CPF, retention_until: null });
+    // A guarda tem o nome e o documento que saíram da tela (5 anos depois do vencimento).
+    const retained = await asApp<{ source_id: string; retained_name: string; retained_document_value: string | null; retention_until: string }>(scopeA, sql`
+      SELECT source_id, retained_name, retained_document_value, retention_until::text AS retention_until
+        FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid AND source = 'fin_dda_boleto' ORDER BY retention_until`);
+    expect(retained).toEqual([
+      { source_id: DDA_BY_PARTY, retained_name: 'MARIA DA SILVA ME', retained_document_value: MARIA_CPF, retention_until: '2031-12-31' },
+      { source_id: DDA_BY_DOCUMENT, retained_name: 'Maria da Silva', retained_document_value: MARIA_CPF, retention_until: '2032-12-31' },
+    ]);
+    // O app não muda nome/documento do boleto nem com a chave; o dono sem a chave segue barrado pela guarda do DDA.
+    expect(await pgError(database.withTenantScope(scopeA, async (tx) => {
+      await tx.execute(sql.raw("SELECT pg_catalog.set_config('dz23.privacy_finance_redaction', 'on', true)"));
+      await tx.execute(sql`UPDATE public.fin_dda_boletos SET beneficiary_name = 'x' WHERE id = ${DDA_OUTRA}::uuid`);
+    }))).toBe('42501');
+    await admin.query('BEGIN');
+    try {
+      await expect(admin.query(`UPDATE public.fin_dda_boletos SET beneficiary_name = 'x' WHERE id = '${DDA_OUTRA}'`)).rejects.toThrow(/DZ23_DDA_IMMUTABLE/u);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
 
   it('a exceção às guardas vale só para a função: app direto, dono sem a chave e dono com a chave fora da regra continuam recusados', async () => {
     const [entry] = (await admin.query('SELECT id::text AS id FROM public.fin_ledger_entries WHERE document_id = $1 LIMIT 1', [docs.payable])).rows as Array<{ id: string }>;

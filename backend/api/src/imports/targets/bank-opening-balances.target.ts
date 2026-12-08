@@ -122,6 +122,15 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
     return (await deps.setup.listBankAccounts(tx, scope)).find((account) => account.id === id.toLowerCase() || account.id === id);
   }
 
+  /**
+   * F3-FIX4 (3.1): trava a conta ANTES de ler saldo/abertura. Duas importações (ou importação × desfazer) da mesma
+   * conta ficam em fila: a segunda só lê depois do commit da primeira e sai `IMPORT_PREVIEW_STALE` (ou "mudou
+   * depois da importação") em vez de sobrescrever — o saldo, a trilha e o desfazer ficam coerentes.
+   */
+  async function lockAccount(tx: FTx, scope: FinanceScope, id: string): Promise<void> {
+    await deps.setup.lockBankAccount?.(tx, scope, id);
+  }
+
   async function changedSinceImport(tx: FTx, scope: FinanceScope, id: string, record: BankBalanceRecord | undefined): Promise<boolean> {
     const summary = await deps.probe.cashSummary(tx, scope, id);
     if (summary.firstEntryDate !== null) return true;
@@ -155,6 +164,7 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
       const ids: string[] = [];
       for (const raw of records) {
         const record = raw as unknown as BankBalanceRecord;
+        await lockAccount(ftx, scope, record.accountId);
         if ((await deps.probe.cashSummary(ftx, scope, record.accountId)).firstEntryDate !== null) {
           throw new BankBalanceImportError('BANK_ACCOUNT_HAS_MOVEMENT', 'A conta ganhou movimento depois da prévia.');
         }
@@ -188,15 +198,23 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
 
     async isReferenced(scope, id, tx, record) {
       const typed = record as unknown as BankBalanceRecord | undefined;
-      return tx === undefined ? deps.read(scope, (inner) => changedSinceImport(inner, scope, id, typed)) : changedSinceImport(deps.pick(tx), scope, id, typed);
+      if (tx === undefined) return deps.read(scope, (inner) => changedSinceImport(inner, scope, id, typed));
+      const ftx = deps.pick(tx);
+      await lockAccount(ftx, scope, id);
+      return changedSinceImport(ftx, scope, id, typed);
     },
 
     async remove(tx, scope, id, actorId, options?: ImportWriteOptions) {
       const record = options?.record as unknown as BankBalanceRecord | undefined;
       if (!record || !options?.audit) throw new BankBalanceImportError('IMPORT_FINANCE_AUDIT_REQUIRED', 'trilha ou registro da linha ausente');
       const ftx = deps.pick(tx);
+      await lockAccount(ftx, scope, id);
       const before = await accountOf(ftx, scope, id);
       if (!before) return;
+      // Trava tomada: se outra gravação mudou o saldo depois da conferência, não desfaz por cima dela.
+      if (before.openingBalanceCents !== record.openingBalanceCents || before.openingDate !== record.openingDate) {
+        throw new BankBalanceImportError('IMPORT_PREVIEW_STALE', 'O saldo inicial da conta mudou depois da importação. Ajuste pela tela da conta.');
+      }
       await deps.setup.saveBankAccount(ftx, scope, { id: before.id, openingBalanceCents: record.previousOpeningBalanceCents, openingDate: record.previousOpeningDate }, actorId);
       await options.audit({
         action: 'finance.bank_account.opening_import_undo', resource: 'fin_bank_accounts', recordId: before.id,

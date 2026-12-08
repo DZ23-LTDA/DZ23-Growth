@@ -105963,6 +105963,258 @@
         }
       }
     },
+    "/api/webhooks/dunning/{provider}": {
+      "post": {
+        "summary": "Aviso de entrega da régua de cobrança (Zenvia, Meta, Resend)",
+        "tags": [
+          "webhooks"
+        ],
+        "description": "Público. Corpo bruto até 256 KB. Zenvia: cabeçalho x-dz23-webhook-token; Meta: X-Hub-Signature-256 (HMAC do corpo com o app secret); Resend: svix-id, svix-timestamp (até 5 min) e svix-signature. Inválido → 400 sem detalhe e nada lido. A mensagem enviada ganha a situação de entrega (entregue, lida ou não entregue), só para a frente; mensagem desconhecida não muda nada.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "description": "zenvia | meta | resend (outro → 404)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ received, updated }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ received, updated }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Assinatura, token ou corpo inválido (nada gravado)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Assinatura, token ou corpo inválido (nada gravado)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "DUNNING_RECEIPT_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Provedor desconhecido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Provedor desconhecido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "DUNNING_RECEIPT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "413: Aviso maior que 256 KB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "413: Aviso maior que 256 KB",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FST_ERR_CTP_BODY_TOO_LARGE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: O aviso de entrega deste provedor não está configurado neste ambiente",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: O aviso de entrega deste provedor não está configurado neste ambiente",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "DUNNING_RECEIPT_NOT_CONFIGURED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/privacy/subject-requests": {
       "post": {
         "summary": "Registra um pedido do titular (LGPD art. 18) — protocolo LGPD-AAAA-000123 e prazo de 15 dias",

@@ -7,7 +7,10 @@ import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { defaultBankAccountId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { DrizzleFinanceSetupRepository } from '../api/src/finance/setup/setup.repository.js';
+import { PostgresBankAccountLedgerProbe } from '../api/src/finance/setup/setup.service.js';
 import { ImportService, postgresImportBackend } from '../api/src/imports/index.js';
+import { bankBalancesImportWriter } from '../api/src/imports/targets/bank-opening-balances.target.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -198,5 +201,42 @@ describeWithDatabase('F3-C7: importação de títulos e saldos no PostgreSQL', (
     expect(undo).toMatchObject({ removed: 1 });
     const restored = (await admin.query('SELECT opening_balance_cents, opening_date::text AS opening_date FROM fin_bank_accounts WHERE id = $1', [defaultBankAccountId(scope)])).rows[0];
     expect(restored).toEqual(before);
+  });
+
+  it('F3-FIX4 (3.1): duas importações simultâneas do saldo inicial da MESMA conta → a segunda espera a trava da conta e sai obsoleta (não sobrescreve)', async () => {
+    const scope = await addCompany();
+    const accountId = defaultBankAccountId(scope);
+    const before = (await admin.query('SELECT opening_balance_cents::int AS cents, opening_date::text AS date FROM fin_bank_accounts WHERE id = $1', [accountId])).rows[0];
+    const writer = bankBalancesImportWriter<DatabaseTransaction, DatabaseTransaction>({
+      read: (s, work) => database.withTenantScope(s, work), pick: (tx) => tx, setup: new DrizzleFinanceSetupRepository(), probe: new PostgresBankAccountLedgerProbe(),
+    });
+    const record = (cents: number, date: string) => ({ accountId, openingDate: date, openingBalanceCents: cents, previousOpeningDate: before.date, previousOpeningBalanceCents: before.cents });
+    const audits: string[] = [];
+    const options = (label: string) => ({ audit: async () => { audits.push(label); } });
+
+    let releaseA!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseA = resolve; });
+    let aWrote!: () => void;
+    const wroteA = new Promise<void>((resolve) => { aWrote = resolve; });
+    const a = database.withTenantScope(scope, async (tx) => {
+      await writer.createMany(tx, scope, [record(50_000, '2026-09-30')], 'user-a', randomUUID(), options('a'));
+      aWrote();
+      await gate;
+    });
+    await wroteA;
+    const b = database.withTenantScope(scope, (tx) => writer.createMany(tx, scope, [record(70_000, '2026-09-29')], 'user-b', randomUUID(), options('b')));
+    const bOutcome = b.then(() => 'gravou', (error: { code?: string }) => error.code ?? 'erro');
+    // Espera a B ficar presa numa trava (da conta, com a correção; da linha, sem ela) antes de soltar a A.
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const waiting = await admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted");
+      if (waiting.rows[0].n > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    releaseA();
+    await a;
+    expect(await bOutcome).toBe('IMPORT_PREVIEW_STALE');
+    const after = (await admin.query('SELECT opening_balance_cents::int AS cents, opening_date::text AS date FROM fin_bank_accounts WHERE id = $1', [accountId])).rows[0];
+    expect(after).toEqual({ cents: 50_000, date: '2026-09-30' });
+    expect(audits).toEqual(['a']);
   });
 });

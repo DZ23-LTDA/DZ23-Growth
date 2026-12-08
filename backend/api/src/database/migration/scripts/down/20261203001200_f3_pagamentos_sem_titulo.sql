@@ -5,8 +5,9 @@
 -- (backend/api/src/payments/webhooks, plugins/payment-webhooks.ts e a ligação no app.ts e no
 -- scheduler/finance-jobs.ts).
 --
--- ATENÇÃO: apaga os pagamentos sem título PENDENTES (dinheiro recebido ainda sem destino) e os tokens do
--- webhook do Pix (a URL registrada no PSP para de funcionar). Exporte a lista de pendentes antes.
+-- ATENÇÃO: apaga os pagamentos sem título (já resolvidos) e os tokens do webhook do Pix (a URL registrada no PSP
+-- para de funcionar). F3-FIX4 (5.3): com algum pagamento sem título PENDENTE (dinheiro recebido ainda sem
+-- destino), o down RECUSA e não apaga nada — resolva ou exporte os pendentes antes.
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
@@ -21,6 +22,19 @@ BEGIN
   END IF;
 END
 $f3e5_down_role$;
+
+-- F3-FIX4 (5.3): dinheiro recebido sem destino não some com o down.
+DO $f3e5_down_pending$
+DECLARE
+  v_pending integer;
+BEGIN
+  SELECT pg_catalog.count(*) INTO v_pending FROM public.fin_unapplied_payments AS u WHERE u.status = 'pendente';
+  IF v_pending > 0 THEN
+    RAISE EXCEPTION 'DZ23_F3_PAGAMENTOS_SEM_TITULO_PENDING:% pagamento(s) sem título pendente(s)', v_pending
+      USING HINT = 'Resolva ou exporte os pagamentos sem título pendentes (Cobranças > Pagamentos sem título) antes de desfazer esta migração: o down apagaria dinheiro recebido ainda sem destino.';
+  END IF;
+END
+$f3e5_down_pending$;
 
 DROP FUNCTION dz23_private.find_pix_webhook_owner(text);
 DROP FUNCTION dz23_private.find_charge_owner_by_id(text, uuid);

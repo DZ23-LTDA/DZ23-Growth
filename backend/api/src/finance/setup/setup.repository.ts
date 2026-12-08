@@ -133,6 +133,11 @@ export interface FinanceSetupRepository<Tx = DatabaseTransaction> {
   saveCostCenter(tx: Tx, scope: FinanceScope, input: CostCenterInput, actorId: string): Promise<FinanceCostCenter>;
   listBankAccounts(tx: Tx, scope: FinanceScope, filter?: { active?: boolean }): Promise<FinanceBankAccount[]>;
   saveBankAccount(tx: Tx, scope: FinanceScope, input: BankAccountInput, actorId: string): Promise<FinanceBankAccount>;
+  /**
+   * F3-FIX4 (3.1): trava a linha da conta (`FOR UPDATE`) até o fim da transação, para quem lê e regrava o saldo
+   * inicial (importação e desfazer) não sobrescrever outra gravação simultânea. Em memória não há concorrência.
+   */
+  lockBankAccount?(tx: Tx, scope: FinanceScope, accountId: string): Promise<void>;
   getSettings(tx: Tx, scope: FinanceScope): Promise<FinanceSettings>;
   saveSettings(tx: Tx, scope: FinanceScope, patch: FinanceSettingsPatch, actorId: string): Promise<FinanceSettings>;
   /** Ids que NÃO são desta empresa (ou nem são uuid), na ordem: categorias, centros, contas. Desativado conta como existente. */
@@ -546,6 +551,12 @@ export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<Dat
       filter.active !== undefined ? eq(finBankAccounts.active, filter.active) : undefined,
     )).orderBy(asc(finBankAccounts.name), asc(finBankAccounts.id));
     return rows.map(toBankAccount);
+  }
+
+  async lockBankAccount(tx: DatabaseTransaction, scope: FinanceScope, accountId: string): Promise<void> {
+    if (!isUuid(accountId)) return;
+    await tx.execute(sql`SELECT 1 FROM public.fin_bank_accounts
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${accountId}::uuid FOR UPDATE`);
   }
 
   async saveBankAccount(tx: DatabaseTransaction, scope: FinanceScope, input: BankAccountInput, actorId: string): Promise<FinanceBankAccount> {

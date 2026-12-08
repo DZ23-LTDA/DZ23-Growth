@@ -339,6 +339,18 @@ export class BankConnectionsService<Tx = unknown> {
       if (error instanceof BankingProviderError) await this.recordFailure(scope, connection, error, actor);
       throw error;
     }
+    // F3-FIX4 (D5): o saldo das contas que o provedor informa (antes lido e descartado). Falha aqui não derruba a
+    // sincronização do extrato: o resumo da conciliação só fica sem o saldo do Open Finance desta vez.
+    const balances = new Map<string, { cents: number; on: string; at: string }>();
+    try {
+      for (const account of await provider.listAccounts(connection.providerItemId)) {
+        if (account.balanceCents === null || !Number.isSafeInteger(account.balanceCents)) continue;
+        const at = account.balanceAt !== null && !Number.isNaN(Date.parse(account.balanceAt)) ? new Date(account.balanceAt) : now;
+        balances.set(account.providerAccountId, { cents: account.balanceCents, on: businessToday(at) > today ? today : businessToday(at), at: at.toISOString() });
+      }
+    } catch (error) {
+      if (!(error instanceof BankingProviderError)) throw error;
+    }
     return this.repository.transaction(scope, async (tx) => {
       const current = await this.requireConnection(tx, scope, connectionId, true);
       if (current.status !== 'ativa' && current.status !== 'erro') throw new BankConnectionError('BANK_CONNECTION_NOT_ACTIVE');
@@ -350,6 +362,11 @@ export class BankConnectionsService<Tx = unknown> {
         total.inserted += result.inserted;
         total.duplicates += result.duplicates;
         total.probableDuplicates += result.probableDuplicates;
+        const balance = balances.get(item.providerAccountId);
+        if (balance) {
+          await this.options.statements.recordProviderBalance(tx, scope, { bankAccountId: item.bankAccountId, connectionId, balanceCents: balance.cents,
+            balanceOn: balance.on, at: balance.at });
+        }
         // Parou no teto com mais por trazer: o cursor vai ao dia até onde chegou (sem avanço se não dá para saber).
         if (item.reached !== null) cursor[item.providerAccountId] = item.reached;
       }

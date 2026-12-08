@@ -233,11 +233,13 @@ export interface FinanceAnonymizationCounts {
   importRows: number;
   /** Preferências da régua apagadas (E7; as mensagens não guardam destinatário nem texto). */
   dunningPreferences: number;
+  /** F3-FIX4 (H1): boletos do DDA da pessoa com nome e documento do beneficiário trocados pelo rótulo (guarda de 5 anos). */
+  ddaBoletos: number;
 }
 
 export const EMPTY_FINANCE_COUNTS: Readonly<FinanceAnonymizationCounts> = Object.freeze({
   documents: 0, documentTexts: 0, ledgerEntries: 0, charges: 0, bankTransactions: 0, pixMandates: 0,
-  reconciliationRules: 0, importRows: 0, dunningPreferences: 0,
+  reconciliationRules: 0, importRows: 0, dunningPreferences: 0, ddaBoletos: 0,
 });
 
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */

@@ -555,6 +555,13 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       SELECT dz23_private.f3_anonymize_party_finance(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol}) AS counts
     `);
     const finance = financeCountsOf((financeResult.rows[0] as { counts: unknown }).counts);
+    // F3-FIX4 (H1): boletos do DDA (D6) em que a pessoa é a beneficiária (ligados a ela ou com o documento dela):
+    // guarda de 5 anos (nome e documento em privacy_retention_records) e o rótulo no lugar — pela função SECURITY
+    // DEFINER da 001750 (mesmas conferências da do financeiro).
+    const ddaResult = await tx.execute(sql`
+      SELECT dz23_private.f3_anonymize_party_dda(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol}, ${apply.previousDocument?.value ?? null}::text) AS count
+    `);
+    finance.ddaBoletos = Number((ddaResult.rows[0] as { count: number | string }).count ?? 0);
     // Vendas: o documento fica (guarda legal); a gravação recalcula o search_text pelo gatilho, para o
     // nome antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);

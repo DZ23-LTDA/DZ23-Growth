@@ -92,6 +92,31 @@ export interface CancelPendingCharge {
   reason: 'parcela_cancelada' | 'parcela_renegociada' | 'parcela_paga' | 'parcela_reprogramada';
 }
 
+/**
+ * F3-FIX4 (5.1): reconsulta agendada de uma cobrança cujo aviso "pago" chegou com o provedor ainda dizendo
+ * "ativa" (`fin_charge_payment_rechecks`, migração 001750). Uma por cobrança; resolvida quando o provedor confirma
+ * (baixa), quando a cobrança encerra ou quando o prazo acaba.
+ */
+export interface PaymentRecheck {
+  chargeId: string;
+  provider: string;
+  providerChargeId: string;
+  firstNoticeAt: string;
+  nextCheckAt: string;
+  attempts: number;
+}
+
+export type PaymentRecheckResolution = 'paga' | 'encerrada' | 'prazo_esgotado';
+
+export interface PaymentRecheckPatch {
+  nextCheckAt?: string;
+  attempts?: number;
+  lastProviderStatus?: string | null;
+  resolvedAt?: string;
+  resolution?: PaymentRecheckResolution;
+  actorId: string;
+}
+
 export interface UnappliedListFilter {
   status?: UnappliedStatus;
   page: number;
@@ -113,6 +138,12 @@ export interface PaymentWebhookRepository<Tx = DatabaseTransaction> {
     input: { paidAt: string; paidCents: number; paymentRef: string | null; actorId: string }): Promise<boolean>;
   markChargeEnded(tx: Tx, scope: FinanceScope, chargeId: string, expected: 'criando' | 'ativa', status: 'cancelada' | 'expirada', actorId: string): Promise<boolean>;
   listCancelPending(tx: Tx, scope: FinanceScope, limit: number): Promise<CancelPendingCharge[]>;
+
+  /** F3-FIX4 (5.1): agenda (ou reabre) a reconsulta da cobrança; mantém o horário mais cedo e a 1ª data do aviso. */
+  scheduleRecheck(tx: Tx, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void>;
+  /** Reconsultas abertas com horário até `now`, as mais antigas primeiro. */
+  listDueRechecks(tx: Tx, scope: FinanceScope, now: string, limit: number): Promise<PaymentRecheck[]>;
+  updateRecheck(tx: Tx, scope: FinanceScope, chargeId: string, patch: PaymentRecheckPatch): Promise<void>;
 
   insertPixHook(tx: Tx, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void>;
   /** Ativa o token novo e revoga o ativo anterior (o PSP já aceitou a URL nova). */
@@ -275,6 +306,41 @@ export class DrizzlePaymentWebhookRepository implements PaymentWebhookRepository
       .map((row) => ({ chargeId: row.charge_id, installmentId: row.installment_id, reason: row.reason }));
   }
 
+  async scheduleRecheck(tx: DatabaseTransaction, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void> {
+    await tx.execute(sql`INSERT INTO public.fin_charge_payment_rechecks
+        (tenant_id, company_id, charge_id, provider, provider_charge_id, first_notice_at, next_check_at, created_by)
+      VALUES (${scope.tenantId}, ${scope.companyId}, ${input.chargeId}::uuid, ${input.provider}, ${input.providerChargeId}, ${input.at}::timestamptz,
+        ${input.nextCheckAt}::timestamptz, ${input.actorId})
+      ON CONFLICT (tenant_id, company_id, charge_id) DO UPDATE
+        SET next_check_at = CASE WHEN fin_charge_payment_rechecks.resolved_at IS NULL
+                                 THEN LEAST(fin_charge_payment_rechecks.next_check_at, EXCLUDED.next_check_at) ELSE EXCLUDED.next_check_at END,
+            first_notice_at = CASE WHEN fin_charge_payment_rechecks.resolved_at IS NULL THEN fin_charge_payment_rechecks.first_notice_at ELSE EXCLUDED.first_notice_at END,
+            attempts = CASE WHEN fin_charge_payment_rechecks.resolved_at IS NULL THEN fin_charge_payment_rechecks.attempts ELSE 0 END,
+            resolved_at = NULL, resolution = NULL, updated_by = ${input.actorId}`);
+  }
+
+  async listDueRechecks(tx: DatabaseTransaction, scope: FinanceScope, now: string, limit: number): Promise<PaymentRecheck[]> {
+    const rows = await tx.execute(sql`SELECT r.charge_id::text AS charge_id, r.provider, r.provider_charge_id, r.first_notice_at, r.next_check_at, r.attempts
+        FROM public.fin_charge_payment_rechecks AS r
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.resolved_at IS NULL AND r.next_check_at <= ${now}::timestamptz
+       ORDER BY r.next_check_at, r.charge_id
+       LIMIT ${Math.max(1, Math.min(limit, 500))}`);
+    return (rows.rows as Array<{ charge_id: string; provider: string; provider_charge_id: string; first_notice_at: Date | string; next_check_at: Date | string; attempts: number | string }>)
+      .map((row) => ({ chargeId: row.charge_id, provider: row.provider, providerChargeId: row.provider_charge_id, firstNoticeAt: iso(row.first_notice_at),
+        nextCheckAt: iso(row.next_check_at), attempts: Number(row.attempts) }));
+  }
+
+  async updateRecheck(tx: DatabaseTransaction, scope: FinanceScope, chargeId: string, patch: PaymentRecheckPatch): Promise<void> {
+    await tx.execute(sql`UPDATE public.fin_charge_payment_rechecks AS r
+         SET next_check_at = COALESCE(${patch.nextCheckAt ?? null}::timestamptz, r.next_check_at),
+             attempts = COALESCE(${patch.attempts ?? null}::integer, r.attempts),
+             last_provider_status = CASE WHEN ${patch.lastProviderStatus !== undefined} THEN ${patch.lastProviderStatus ?? null}::text ELSE r.last_provider_status END,
+             resolved_at = COALESCE(${patch.resolvedAt ?? null}::timestamptz, r.resolved_at),
+             resolution = COALESCE(${patch.resolution ?? null}::text, r.resolution),
+             updated_by = ${patch.actorId}
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.charge_id = ${chargeId}::uuid AND r.resolved_at IS NULL`);
+  }
+
   async insertPixHook(tx: DatabaseTransaction, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {
     await tx.execute(sql`INSERT INTO public.fin_pix_webhook_hooks (id, tenant_id, company_id, token_sha256, created_by)
       VALUES (${row.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${row.tokenSha256}, ${row.createdBy})`);
@@ -343,6 +409,7 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
   private readonly charges = new Map<string, Scoped<MemoryCharge>>();
   private readonly hooks = new Map<string, Scoped<MemoryHook>>();
   private readonly installments = new Map<string, MemoryInstallmentState>();
+  private readonly rechecks = new Map<string, Scoped<PaymentRecheck & { resolvedAt: string | null; resolution: PaymentRecheckResolution | null; lastProviderStatus: string | null }>>();
   private readonly clock: () => Date;
 
   constructor(options: { now?: () => Date } = {}) {
@@ -373,11 +440,12 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
       unapplied: new Map([...this.unapplied].map(([key, value]) => [key, structuredClone(value)])),
       charges: new Map([...this.charges].map(([key, value]) => [key, structuredClone(value)])),
       hooks: new Map([...this.hooks].map(([key, value]) => [key, structuredClone(value)])),
+      rechecks: new Map([...this.rechecks].map(([key, value]) => [key, structuredClone(value)])),
     };
     try {
       return await work();
     } catch (error) {
-      for (const [target, source] of [[this.unapplied, snapshot.unapplied], [this.charges, snapshot.charges], [this.hooks, snapshot.hooks]] as const) {
+      for (const [target, source] of [[this.unapplied, snapshot.unapplied], [this.charges, snapshot.charges], [this.hooks, snapshot.hooks], [this.rechecks, snapshot.rechecks]] as const) {
         (target as Map<string, unknown>).clear();
         for (const [key, value] of source as Map<string, unknown>) (target as Map<string, unknown>).set(key, value);
       }
@@ -470,6 +538,35 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
       if (reason) result.push({ chargeId: charge.id, installmentId: charge.installmentId, reason });
     }
     return result.slice(0, limit);
+  }
+
+  async scheduleRecheck(_tx: unknown, scope: FinanceScope, input: { chargeId: string; provider: string; providerChargeId: string; at: string; nextCheckAt: string; actorId: string }): Promise<void> {
+    const key = `${scope.tenantId}|${scope.companyId}|${input.chargeId.toLowerCase()}`;
+    const current = this.rechecks.get(key);
+    if (current && current.resolvedAt === null) {
+      if (input.nextCheckAt < current.nextCheckAt) current.nextCheckAt = input.nextCheckAt;
+      return;
+    }
+    this.rechecks.set(key, { chargeId: input.chargeId.toLowerCase(), provider: input.provider, providerChargeId: input.providerChargeId, firstNoticeAt: input.at,
+      nextCheckAt: input.nextCheckAt, attempts: 0, resolvedAt: null, resolution: null, lastProviderStatus: null, scope: { ...scope } });
+  }
+
+  async listDueRechecks(_tx: unknown, scope: FinanceScope, now: string, limit: number): Promise<PaymentRecheck[]> {
+    return [...this.rechecks.values()]
+      .filter((item) => this.same(item.scope, scope) && item.resolvedAt === null && Date.parse(item.nextCheckAt) <= Date.parse(now))
+      .sort((left, right) => Date.parse(left.nextCheckAt) - Date.parse(right.nextCheckAt))
+      .slice(0, limit)
+      .map(({ chargeId, provider, providerChargeId, firstNoticeAt, nextCheckAt, attempts }) => ({ chargeId, provider, providerChargeId, firstNoticeAt, nextCheckAt, attempts }));
+  }
+
+  async updateRecheck(_tx: unknown, scope: FinanceScope, chargeId: string, patch: PaymentRecheckPatch): Promise<void> {
+    const found = this.rechecks.get(`${scope.tenantId}|${scope.companyId}|${chargeId.toLowerCase()}`);
+    if (!found || found.resolvedAt !== null) return;
+    if (patch.nextCheckAt !== undefined) found.nextCheckAt = patch.nextCheckAt;
+    if (patch.attempts !== undefined) found.attempts = patch.attempts;
+    if (patch.lastProviderStatus !== undefined) found.lastProviderStatus = patch.lastProviderStatus;
+    if (patch.resolvedAt !== undefined) found.resolvedAt = patch.resolvedAt;
+    if (patch.resolution !== undefined) found.resolution = patch.resolution;
   }
 
   async insertPixHook(_tx: unknown, scope: FinanceScope, row: { id: string; tokenSha256: string; createdBy: string }): Promise<void> {

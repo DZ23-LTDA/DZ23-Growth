@@ -97,6 +97,19 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM workspace_activity_events WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    // F3-FIX4 (CI da onda 6): a cobrança vencida no razão (só-inserção: limpa sem os gatilhos, numa transação).
+    const ledgerTables = ['fin_installments', 'fin_allocations', 'fin_documents', 'fin_categories'];
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+      for (const table of ledgerTables) await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of ledgerTables) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM company_settings WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
@@ -138,6 +151,26 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       [id, tenantId, companyId, resource, JSON.stringify(data), old],
     );
     await record(ids.finance, 'finance', { title: 'Cobrança FIX14 sigilosa', description: 'Cobrança FIX14 sigilosa', direction: 'receivable', status: 'overdue', amount: 990 });
+    // F3-FIX4 (CI da onda 6): desde a F3-C4 a inteligência operacional conta as cobranças vencidas no RAZÃO. A cópia do
+    // título no razão como a C3 faz (documento + parcela com o MESMO id do registro antigo), a receber, vencida em
+    // 02/01/2026, do dono — no padrão dos testes que a C4 adaptou (operational-timeline-own-only-f2).
+    const ledgerDocument = randomUUID();
+    const ledgerCategory = randomUUID();
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, 'Receita FIX14', 'receita', 'receita_bruta', $4)`,
+        [ledgerCategory, tenantId, companyId, users.dono]);
+      await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, description, competence_date, origin, total_cents, installments_count, owner_id, legacy_source, created_by)
+        VALUES ($1, $2, $3, 'receber', 'Cobrança FIX14 sigilosa', '2026-01-01', 'migracao', 99000, 1, $4, 'workspace', $4)`, [ledgerDocument, tenantId, companyId, users.dono]);
+      await admin.query(`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, 99000, $5)`,
+        [tenantId, companyId, ledgerDocument, ledgerCategory, users.dono]);
+      await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, legacy_source, created_by)
+        VALUES ($1, $2, $3, $4, 1, '2026-01-02', 99000, $5, 'workspace', $5)`, [ids.finance, tenantId, companyId, ledgerDocument, users.dono]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     // F2-I2: o negócio vive no funil (crm_opportunities, C7), não em workspace_records 'deals'.
     await asApp(`INSERT INTO crm_pipelines (id, tenant_id, company_id, name, is_default) VALUES ($1, $2, $3, 'Funil FIX14', true)`, [crm.pipeline, tenantId, companyId]);
     await asApp(`INSERT INTO crm_stages (id, tenant_id, company_id, pipeline_id, name, kind, position) VALUES ($1, $2, $3, $4, 'Novo lead', 'aberta', 0)`, [crm.stage, tenantId, companyId, crm.pipeline]);

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { transactionalFinanceAuditWriter } from '../api/src/finance/pos-finance-ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { createBatchPartnerResolver, PaymentBatchesService, postgresPaymentBatchesBackend } from '../api/src/payments/batches/index.js';
@@ -201,6 +202,28 @@ describeWithDatabase('F3-E8: lotes e alçadas no PostgreSQL', () => {
       [scopes.a.tenantId, scopes.a.companyId, 'payment.batch.%'])).rows.map((row: { action: string }) => row.action);
     expect(actions).toEqual(expect.arrayContaining(['payment.batch.create', 'payment.batch.submit', 'payment.batch.approve', 'payment.batch.send', 'payment.batch.item_scheduled',
       'payment.batch.item_paid']));
+  });
+
+  it('F3-FIX4 (7.2): baixa MANUAL de parcela num lote ativo → 409 INSTALLMENT_IN_PAYMENT_BATCH (banco); outra origem passa; lote cancelado libera', async () => {
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: writer }));
+    const actor = { actorId: 'user-fin', access: 'system' as const, via: 'api' as const };
+    const settle = (installmentId: string, source: 'manual' | 'conciliacao', key: string) => database.withTenantScope(scopes.a, (tx) => ledger.settle(tx, actor, scopes.a, {
+      installmentId, paidOn: '2026-12-05', bankAccountId: fx.accountId, method: 'pix', source, idempotencyKey: key }));
+    const codeOf = async (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string }) => error.code ?? 'sem-codigo');
+
+    const detail = await approvedBatch([120_000], `fix4-int-lote-${randomUUID()}`);
+    const installmentId = detail.items[0]!.installmentId;
+    expect(await codeOf(settle(installmentId, 'manual', `fix4-manual-${randomUUID()}`))).toBe('INSTALLMENT_IN_PAYMENT_BATCH');
+    expect((await admin.query('SELECT count(*)::int AS n FROM fin_settlements WHERE tenant_id = $1 AND installment_id = $2', [scopes.a.tenantId, installmentId])).rows[0].n).toBe(0);
+
+    // Cancelado o lote, a parcela volta a aceitar a baixa manual.
+    await service.cancel(context('montador'), detail.batch.id, { reason: 'Pago no caixa' });
+    expect(await codeOf(settle(installmentId, 'manual', `fix4-manual-${randomUUID()}`))).toBe('ok');
+
+    // A conciliação (baixa do extrato) não é barrada: o lote marca o item com atenção se o aviso chegar depois.
+    const other = await approvedBatch([130_000], `fix4-int-lote-${randomUUID()}`);
+    expect(await codeOf(settle(other.items[0]!.installmentId, 'conciliacao', `fix4-conc-${randomUUID()}`))).toBe('ok');
+    await service.cancel(context('montador'), other.batch.id, { reason: 'fim do teste' });
   });
 
   it('dois envios ao mesmo tempo: a trava por item no banco deixa só um chamar o parceiro', async () => {

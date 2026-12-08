@@ -131,7 +131,8 @@ export type InsertOutcome = 'inserted' | 'live_conflict' | 'uncertain_conflict' 
 export type ChargeUpdateGuard = { attemptedAt: string | null } | { sendingAt: string };
 
 export interface ChargesRepository<Tx = DatabaseTransaction> {
-  installmentContext(tx: Tx, scope: FinanceScope, installmentId: string): Promise<ChargeInstallmentContext | null>;
+  /** `lock: true` (F3-FIX4) trava a linha da parcela (`FOR UPDATE`) até o fim da transação. */
+  installmentContext(tx: Tx, scope: FinanceScope, installmentId: string, options?: { lock?: boolean }): Promise<ChargeInstallmentContext | null>;
   insert(tx: Tx, scope: FinanceScope, row: NewCharge): Promise<InsertOutcome>;
   findById(tx: Tx, scope: FinanceScope, id: string): Promise<ChargeRecord | null>;
   findByIdempotency(tx: Tx, scope: FinanceScope, createdBy: string, key: string): Promise<ChargeRecord | null>;
@@ -241,8 +242,9 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     return row ? { tenantId: row.tenant_id, companyId: row.company_id } : null;
   }
 
-  async installmentContext(tx: DatabaseTransaction, scope: FinanceScope, installmentId: string): Promise<ChargeInstallmentContext | null> {
+  async installmentContext(tx: DatabaseTransaction, scope: FinanceScope, installmentId: string, options: { lock?: boolean } = {}): Promise<ChargeInstallmentContext | null> {
     if (!isChargeUuid(installmentId)) return null;
+    const lock = options.lock === true ? sql` FOR UPDATE OF i` : sql``;
     const rows = (await tx.execute(sql`
       SELECT i.id, i.document_id, i.number, d.installments_count, i.due_date::text AS due_date, i.amount_cents::text AS amount_cents,
              i.paid_cents::text AS paid_cents, i.discount_cents::text AS discount_cents, i.discount_until::text AS discount_until, i.status,
@@ -262,7 +264,7 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
            ORDER BY (pa.kind = 'cobranca') DESC, pa.position, pa.created_at
            LIMIT 1) AS addr ON true
        WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.id = ${installmentId.toLowerCase()}::uuid
-       LIMIT 1
+       LIMIT 1${lock}
     `)).rows as Array<Record<string, unknown>>;
     const row = rows[0];
     if (!row) return null;

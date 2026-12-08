@@ -82,10 +82,19 @@ export function addDays(date: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
-/** Id da cobrança agendada de uma parcela (o mesmo em toda rodada). */
-export function mandateChargeId(installmentId: string): string {
-  return deterministicUuid('dz23:pix-auto:v1', [installmentId.toLowerCase()]);
+/**
+ * Id da cobrança agendada de uma parcela (o mesmo em toda rodada). F3-FIX4 (6.3): `generation` > 0 é a nova
+ * tentativa depois de uma cobrança CANCELADA ou EXPIRADA da mesma parcela (a 0 mantém o id de antes).
+ */
+export function mandateChargeId(installmentId: string, generation = 0): string {
+  return generation === 0
+    ? deterministicUuid('dz23:pix-auto:v1', [installmentId.toLowerCase()])
+    : deterministicUuid('dz23:pix-auto:v1', [installmentId.toLowerCase(), String(generation)]);
 }
+
+/** Teto de tentativas por parcela (cobranças canceladas/expiradas seguidas): acima disso a rodada para e conta falha. */
+export const PIX_AUTOMATICO_MAX_GENERATIONS = 20;
+const ENDED_STATUSES: ReadonlySet<ChargeStatus> = new Set<ChargeStatus>(['cancelada', 'expirada']);
 
 export interface MandateChargesDeps<Tx = unknown> {
   mandates: PixMandatesRepository<Tx>;
@@ -139,8 +148,9 @@ export class MandateChargesScheduler<Tx = unknown> {
         addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS - 1)));
       for (const installment of missed) {
         try {
+          // F3-FIX4 (6.3): cobrança cancelada/expirada não conta como "agendada" — a parcela ganha o aviso.
           const [scheduled, live] = await this.tx(scope, async (tx) => [
-            await this.deps.charges.findById(tx, scope, mandateChargeId(installment.installmentId)),
+            (await this.currentCharge(tx, scope, installment.installmentId)).charge,
             await this.deps.charges.liveForInstallment(tx, scope, installment.installmentId),
           ] as const);
           if (!scheduled && !live) await this.notice(scope, mandate, installment, 'fora_da_janela', PIX_AUTOMATICO_MESSAGES.outOfWindow, report);
@@ -155,8 +165,9 @@ export class MandateChargesScheduler<Tx = unknown> {
 
   private async schedule(scope: FinanceScope, mandate: PixMandateRecord, installment: MandateInstallment, automatico: PixAutomaticoProvider,
     report: MandateChargesReport): Promise<void> {
-    const chargeId = mandateChargeId(installment.installmentId);
-    const existing = await this.tx(scope, (tx) => this.deps.charges.findById(tx, scope, chargeId));
+    const current = await this.tx(scope, (tx) => this.currentCharge(tx, scope, installment.installmentId));
+    const existing = current.charge;
+    const chargeId = mandateChargeId(installment.installmentId, current.generation);
     if (existing) {
       // Já agendada (ou recusada de vez): nada. Parada no meio (sem resposta do PSP): repete o MESMO pedido.
       if (existing.status === 'criando' && (existing.attemptedAt === null || this.isStale(existing))) {
@@ -164,14 +175,24 @@ export class MandateChargesScheduler<Tx = unknown> {
       }
       return;
     }
-    const openCents = installment.amountCents - installment.paidCents;
-    if (mandate.maxAmountCents !== null && openCents > mandate.maxAmountCents) {
+    const staleOpenCents = installment.amountCents - installment.paidCents;
+    if (mandate.maxAmountCents !== null && staleOpenCents > mandate.maxAmountCents) {
       await this.notice(scope, mandate, installment, 'acima_do_limite', PIX_AUTOMATICO_MESSAGES.overLimit(mandate.maxAmountCents), report);
       return;
     }
+    const maxAmountCents = mandate.maxAmountCents;
+    let overLimit: MandateInstallment | null = null;
     const inserted = await this.tx(scope, async (tx) => {
-      const context = await this.deps.charges.installmentContext(tx, scope, installment.installmentId);
+      // F3-FIX4 (6.2): a parcela é relida SOB TRAVA e o valor sai dela (não da leitura do início da rodada):
+      // uma baixa parcial no meio do caminho não vira cobrança do valor antigo.
+      const context = await this.deps.charges.installmentContext(tx, scope, installment.installmentId, { lock: true });
       if (!context || context.direction !== 'receber' || context.documentStatus !== 'ativo' || (context.status !== 'aberta' && context.status !== 'parcial')) return null;
+      const openCents = context.amountCents - context.paidCents;
+      if (openCents < 1) return null;
+      if (maxAmountCents !== null && openCents > maxAmountCents) {
+        overLimit = { ...installment, amountCents: context.amountCents, paidCents: context.paidCents, status: context.status };
+        return null;
+      }
       if (await this.deps.charges.liveForInstallment(tx, scope, installment.installmentId)) return null; // já cobrada por outro meio
       const description = `${context.description} — parcela ${context.number}/${context.installmentsCount} — Pix Automático`.replace(/\s+/gu, ' ').trim().slice(0, 140);
       const outcome = await this.deps.charges.insert(tx, scope, {
@@ -179,7 +200,9 @@ export class MandateChargesScheduler<Tx = unknown> {
         amountCents: openCents, dueDate: installment.dueDate, expiresAt: null, description, terms: { ...NO_TERMS }, maxInstallments: null,
         payer: context.payer ?? { name: 'Cliente', document: null, email: null, phone: null, address: null },
         publicTokenHash: chargeTokenHash(chargePublicToken(this.deps.tokenSecret, chargeId)), replacesChargeId: null,
-        idempotencyKey: `pix-automatico:${installment.installmentId.toLowerCase()}`, createdBy: PIX_MANDATE_SYSTEM_ACTOR,
+        idempotencyKey: current.generation === 0 ? `pix-automatico:${installment.installmentId.toLowerCase()}`
+          : `pix-automatico:${installment.installmentId.toLowerCase()}:${current.generation}`,
+        createdBy: PIX_MANDATE_SYSTEM_ACTOR,
       });
       if (outcome !== 'inserted') return null;
       await this.deps.audit(scope, { action: 'charge.create', resource: 'charges', recordId: chargeId, actorKind: 'system', actorId: PIX_MANDATE_SYSTEM_ACTOR,
@@ -187,7 +210,24 @@ export class MandateChargesScheduler<Tx = unknown> {
         after: { installmentId: context.installmentId, kind: 'pix_automatico', mandateId: mandate.id, amountCents: openCents, dueDate: installment.dueDate } }, tx);
       return this.deps.charges.findById(tx, scope, chargeId);
     });
+    if (overLimit && maxAmountCents !== null) {
+      await this.notice(scope, mandate, overLimit, 'acima_do_limite', PIX_AUTOMATICO_MESSAGES.overLimit(maxAmountCents), report);
+      return;
+    }
     if (inserted) await this.dispatch(scope, mandate, inserted, automatico, report);
+  }
+
+  /**
+   * F3-FIX4 (6.3): a cobrança do Pix Automático que vale para a parcela — a primeira geração que não foi
+   * cancelada nem expirada (`charge: null` = nenhuma; `generation` = o número da próxima a criar).
+   */
+  private async currentCharge(tx: Tx, scope: FinanceScope, installmentId: string): Promise<{ charge: ChargeRecord | null; generation: number }> {
+    for (let generation = 0; generation < PIX_AUTOMATICO_MAX_GENERATIONS; generation += 1) {
+      const charge = await this.deps.charges.findById(tx, scope, mandateChargeId(installmentId, generation));
+      if (!charge) return { charge: null, generation };
+      if (!ENDED_STATUSES.has(charge.status)) return { charge, generation };
+    }
+    throw Object.assign(new Error('PIX_AUTOMATICO_TOO_MANY_ATTEMPTS'), { code: 'PIX_AUTOMATICO_TOO_MANY_ATTEMPTS' });
   }
 
   private isStale(charge: ChargeRecord): boolean {

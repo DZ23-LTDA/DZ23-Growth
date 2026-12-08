@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
@@ -11,6 +11,7 @@ import { ResendCompatibleEmailChannel } from '../api/src/dunning/channels/email.
 import { StaticChannelResolver } from '../api/src/dunning/channels/simulated.channels.js';
 import { ZenviaSmsChannel } from '../api/src/dunning/channels/sms.channel.js';
 import { MetaWhatsAppTemplateChannel } from '../api/src/dunning/channels/whatsapp.channel.js';
+import { DrizzleDunningDeliveryStore, DunningDeliveryService } from '../api/src/dunning/delivery-receipts.js';
 import { DEFAULT_POLICY_STEPS, DrizzleDunningRepository } from '../api/src/dunning/dunning.repository.js';
 import { DunningService, dunningOptOutToken } from '../api/src/dunning/dunning.service.js';
 import { DrizzleFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
@@ -281,6 +282,41 @@ describeWithDatabase('F3-E7: régua de cobrança no PostgreSQL', () => {
     const insertPolicy = await pgFailure(asApp(scope, async (tx) => tx.execute(
       sql`INSERT INTO public.fin_dunning_policies (id, tenant_id, company_id, name, created_by) VALUES (gen_random_uuid(), ${scope.tenantId}, ${scope.companyId}, 'Outra', 'x')`)));
     expect(insertPolicy.code).toBe('42501');
+  });
+
+  it('F3-FIX4 (E7): aviso de entrega assinado (Resend/Svix) acha a empresa pela função e grava "entregue" na mensagem enviada; só para a frente', async () => {
+    const { scope, fx } = await freshCompany();
+    const client = await party(scope);
+    await title(scope, fx, client, ['2026-12-10']);
+    await cycle(serviceFor(), scope);
+    const [row] = await rows(scope);
+    expect(row).toMatchObject({ channel: 'email', status: 'enviada' });
+    const delivery = new DunningDeliveryService({ store: new DrizzleDunningDeliveryStore(database), now: () => new Date(),
+      secrets: { zenviaToken: null, metaAppSecret: null, resendWebhookSecret: MESSAGES_SIMULATOR_CREDENTIALS.resendWebhookSecret } });
+    const body = JSON.stringify({ type: 'email.delivered', created_at: '2026-12-07T11:05:00.000Z', data: { email_id: row.provider_message_id, to: ['maria@cliente.test'] } });
+    const id = `msg_${randomUUID()}`;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const key = Buffer.from(MESSAGES_SIMULATOR_CREDENTIALS.resendWebhookSecret.slice('whsec_'.length), 'base64');
+    const signature = createHmac('sha256', key).update(`${id}.${timestamp}.${body}`).digest('base64');
+    const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
+    expect(await delivery.handle('resend', Buffer.from(body), headers)).toEqual({ received: 1, updated: 1 });
+    expect(await delivery.handle('resend', Buffer.from(body), headers)).toEqual({ received: 1, updated: 0 });
+    const stored = (await admin.query('SELECT delivery_status, delivered_at FROM fin_dunning_messages WHERE company_id = $1 AND provider_message_id = $2',
+      [scope.companyId, row.provider_message_id])).rows;
+    expect(stored).toEqual([{ delivery_status: 'entregue', delivered_at: new Date('2026-12-07T11:05:00.000Z') }]);
+    // A função devolve só a empresa; id desconhecido → nada.
+    expect((await asApp(scope, async (tx) => (await tx.execute(sql`SELECT * FROM dz23_private.fin_dunning_message_scope('email', 'nao-existe')`)).rows))).toEqual([]);
+    // Para trás não volta, nem pelo app direto; outras colunas da enviada seguem finais.
+    const back = await pgFailure(asApp(scope, async (tx) => tx.execute(
+      sql`UPDATE public.fin_dunning_messages SET delivery_status = 'nao_entregue' WHERE company_id = ${scope.companyId} AND provider_message_id = ${row.provider_message_id}`)));
+    expect(back.message ?? '').toMatch(/DUNNING_DELIVERY_BACKWARD/u);
+    const mixed = await pgFailure(asApp(scope, async (tx) => tx.execute(
+      sql`UPDATE public.fin_dunning_messages SET delivery_status = 'lida', attempts = attempts + 1 WHERE company_id = ${scope.companyId} AND provider_message_id = ${row.provider_message_id}`)));
+    expect(['42501', '23514']).toContain(mixed.code);
+    // Situação de entrega só em mensagem enviada (regra do banco).
+    const notSent = await pgFailure(asApp(scope, async (tx) => tx.execute(
+      sql`UPDATE public.fin_dunning_messages SET delivery_status = 'entregue' WHERE company_id = ${scope.companyId} AND status <> 'enviada'`)));
+    expect(['23514', 'NO_ERROR']).toContain(notSent.code ?? 'NO_ERROR');
   });
 
   it('RLS: a empresa B não lê as mensagens da A nem grava preferência apontando para a A', async () => {
