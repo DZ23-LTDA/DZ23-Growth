@@ -1,4 +1,7 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { businessToday } from '../../../../shared/src/finance.js';
+
+import { accountingEventId, competenceOf, infoLines } from '../../accounting-events/index.js';
 
 import { installmentVisible, isAccountVisible, titleVisibilities } from '../../finance/ledger/title-visibility.js';
 import { existingSettlementWindow, suggest, suggestedTotal } from './reconciliation-engine.js';
@@ -8,6 +11,7 @@ import { ReconciliationError } from './reconciliation.types.js';
 import { directionOfAmount, learnMatchText, ruleMatches } from './rule-matcher.js';
 
 import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
+import type { AccountingEventDraft } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -289,6 +293,19 @@ export class ReconciliationService<Tx = unknown> {
           await this.deps.store.insertUndo(inner, scope, row.id, reason, actor.actorId);
           await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
         }
+        // F3-AE: desfazer é um evento novo ligado à conciliação confirmada (nunca a edita). Conciliação de
+        // antes da 001770 ganha o evento confirmado que faltou (autor 'migration') antes do desfazer.
+        for (const row of active) {
+          if (!hasConfirmedEvent(row)) continue;
+          const confirmed = reconciliationEventDraft(row, row.items, group, lines);
+          await this.deps.ledger.ensureAccountingEvent(inner, scope, confirmed);
+          await this.deps.ledger.recordAccountingEvent(inner, scope, {
+            type: 'banking.reconciliation.undone', occurredOn: businessToday(this.deps.now?.() ?? new Date()), competence: confirmed.competence ?? null,
+            source: { domain: 'banking', entity: 'fin_reconciliations', entityId: row.id, eventId: `${row.id}:undo` }, direction: confirmed.direction ?? null,
+            lines: confirmed.lines.map((line) => ({ ...line, amountCents: -line.amountCents })), refs: confirmed.refs ?? {},
+            reversalOf: accountingEventId(scope, 'banking', row.id), actor: ledgerActor, auditAction: 'reconciliation.undo',
+          });
+        }
         await this.audit(inner, actor, scope, { action: 'reconciliation.undo', resource: 'fin_reconciliations', recordId: record.id,
           summary: `Conciliação desfeita: ${reason}`.slice(0, 500),
           before: { kind: record.kind, auto: record.auto, bankTransactionIds: active.map((row) => row.bankTransactionId), items: active.flatMap((row) => row.items) },
@@ -520,7 +537,7 @@ export class ReconciliationService<Tx = unknown> {
         amountCents: Math.abs(out.amountCents), transferDate: out.postedOn, description: `Transferência conciliada: ${out.description}`.slice(0, 300), idempotencyKey: `concil-transf:${id}` });
       const items = [{ line: 1, settlementId: null, transferId: transfer.transfer.id, documentId: null }];
       return {
-        action: 'reconciliation.transfer', summary: 'Transferência entre contas conciliada (duas linhas do extrato)', line: first!,
+        action: 'reconciliation.transfer', summary: 'Transferência entre contas conciliada (duas linhas do extrato)', line: first!, counterpart: other!,
         row: { id, bankTransactionId: first!.id, groupId: id, kind: 'transferencia', auto: false, ruleId: null, confidence: 100, note: null, idempotencyKey: key, createdBy: actor.actorId },
         items, status: 'conciliada',
         after: async () => {
@@ -672,6 +689,13 @@ export class ReconciliationService<Tx = unknown> {
         await this.audit(inner, actor, scope, { action: plan.action, resource: 'fin_reconciliations', recordId: plan.row.id, summary: plan.summary.slice(0, 500),
           after: { kind: plan.row.kind, auto: plan.row.auto, ruleId: plan.row.ruleId, bankTransactionId: plan.line.id, bankAccountId: plan.line.bankAccountId,
             postedOn: plan.line.postedOn, amountCents: plan.line.amountCents, items: plan.items, note: plan.row.note, ...(plan.auditAfter ?? {}) } });
+        // F3-AE: linha do extrato conciliada com dinheiro (ignorar não é fato contábil).
+        if (hasConfirmedEvent(plan.row)) {
+          const lines = plan.counterpart ? [plan.line, plan.counterpart] : [plan.line];
+          const group = lines.map((line) => ({ groupId: plan.row.groupId, bankTransactionId: line.id }));
+          await this.deps.ledger.recordAccountingEvent(inner, scope, { ...reconciliationEventDraft(plan.row, plan.items, group, lines),
+            actor: this.ledgerActor(actor), auditAction: plan.action });
+        }
         return plan.row.id;
       });
     } catch (error) {
@@ -707,7 +731,39 @@ type WritePlan = {
   status: 'conciliada' | 'ignorada';
   after?: () => Promise<void>;
   auditAfter?: Record<string, unknown>;
+  /** Transferência: a outra linha do extrato (a irmã do par). */
+  counterpart?: BankTransactionView;
 };
+
+/** Conciliação que leva evento contábil: a linha principal do grupo, com dinheiro (não a ignorada nem o par da transferência). */
+function hasConfirmedEvent(row: Pick<NewReconciliation, 'id' | 'groupId' | 'kind'>): boolean {
+  return row.kind !== 'ignorada' && row.id === row.groupId;
+}
+
+/**
+ * F3-AE: o evento `banking.reconciliation.confirmed` de uma conciliação. Valores fora do razão (o razão já
+ * tem a baixa ou a transferência, com o evento delas): a linha do extrato, com sinal e conta.
+ */
+function reconciliationEventDraft(row: Pick<NewReconciliation, 'id' | 'groupId' | 'kind' | 'auto' | 'ruleId' | 'bankTransactionId'>, items: readonly ReconciliationItem[],
+  group: ReadonlyArray<Pick<NewReconciliation, 'groupId' | 'bankTransactionId'>>, lines: readonly BankTransactionView[]): Omit<AccountingEventDraft, 'actor' | 'auditAction'> {
+  const groupLines = group.filter((member) => member.groupId === row.groupId).map((member) => member.bankTransactionId);
+  const mine = lines.filter((line) => groupLines.includes(line.id) || line.id === row.bankTransactionId);
+  const main = mine.find((line) => line.id === row.bankTransactionId) ?? mine[0]!;
+  const transfer = row.kind === 'transferencia';
+  const settlementIds = items.map((item) => item.settlementId).filter((id): id is string => id !== null);
+  const documentIds = items.map((item) => item.documentId).filter((id): id is string => id !== null);
+  const transferId = items.find((item) => item.transferId !== null)?.transferId ?? undefined;
+  return {
+    type: 'banking.reconciliation.confirmed', occurredOn: main.postedOn, competence: competenceOf(main.postedOn),
+    source: { domain: 'banking', entity: 'fin_reconciliations', entityId: row.id, eventId: row.id },
+    direction: transfer ? null : directionOfAmount(main.amountCents),
+    lines: infoLines((transfer ? mine : [main]).map((line) => ({
+      role: transfer ? (line.amountCents < 0 ? 'transferencia_saida' : 'transferencia_entrada') : 'principal', amountCents: line.amountCents, bankAccountId: line.bankAccountId,
+    }))),
+    refs: { reconciliationId: row.id, bankTransactionIds: (transfer ? mine : [main]).map((line) => line.id), origin: row.auto ? 'automatica' : 'manual', ruleId: row.ruleId,
+      ...(settlementIds.length > 0 ? { settlementIds } : {}), ...(documentIds.length > 0 ? { documentId: documentIds[0]! } : {}), ...(transferId ? { transferId } : {}) },
+  };
+}
 
 /** Gancho da importação de extrato e da sincronização do Open Finance (D1/D3): concilia o automático. */
 export function reconciliationStatementHooks<Tx>(service: Pick<ReconciliationService<Tx>, 'autoReconcile'>): Required<StatementHooks<Tx>> {

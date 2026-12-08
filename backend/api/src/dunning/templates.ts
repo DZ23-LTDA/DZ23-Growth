@@ -107,10 +107,38 @@ function looksLikeCnpj(match: string): boolean {
   return cnpjCheckDigits(base) === compact.slice(12);
 }
 
+/** F3-FIX7a: janela com forma de CNPJ no INÍCIO do texto (sem a borda de palavra do `CNPJ_SHAPE`). */
+const CNPJ_WINDOW = /^[0-9a-z]{2}[./-]?[0-9a-z]{3}[./-]?[0-9a-z]{3}[./-]?[0-9a-z]{4}[./-]?\d{2}/iu;
+
+/**
+ * F3-FIX7a: CNPJ GRUDADO a letras ou dígitos ("Loja12ABC34501DE35"): o `\b` do `CNPJ_SHAPE` não acha a borda.
+ * Dentro de cada trecho longo sem espaço, corta toda janela com forma de CNPJ cujos dígitos verificadores batem
+ * (só com DV válido: sem a borda, "tem dígito na raiz" pegaria palavra comum com número). Falha segura.
+ */
+function stripGluedCnpj(token: string): string {
+  let kept = '';
+  let index = 0;
+  while (index < token.length) {
+    const window = CNPJ_WINDOW.exec(token.slice(index))?.[0];
+    if (window) {
+      const compact = window.replace(/[./-]/gu, '');
+      if (cnpjCheckDigits(compact.slice(0, 12)) === compact.slice(12)) {
+        index += window.length;
+        continue;
+      }
+    }
+    kept += token[index];
+    index += 1;
+  }
+  return kept;
+}
+
 function stripSegment(text: string): string {
   return text
     // CNPJ (numérico ou alfanumérico de 2026), em qualquer caixa, com ou sem máscara (F3-FIX6).
     .replace(CNPJ_SHAPE, (match) => (looksLikeCnpj(match) ? '' : match))
+    // F3-FIX7a: CNPJ grudado a outras letras ou dígitos (trecho sem espaço maior que um CNPJ).
+    .replace(/[0-9a-z./-]{15,}/giu, stripGluedCnpj)
     // CPF com máscara completa ou parcial.
     .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/gu, '')
     // Qualquer sequência de 9 ou mais dígitos (CPF/CNPJ sem máscara, telefone, conta).

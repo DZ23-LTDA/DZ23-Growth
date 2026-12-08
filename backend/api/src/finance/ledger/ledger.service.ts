@@ -13,6 +13,8 @@ import {
 import { splitInstallments, sumCents } from '../../../../shared/src/money.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
+import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, linesFromLedgerEntries, PostgresAccountingEventRepository }
+  from '../../accounting-events/index.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { FinanceServiceError, translateFinanceServiceError } from './finance.errors.js';
 import {
@@ -30,6 +32,7 @@ import { FinanceLedgerError, SETTLEMENT_SOURCES, isLedgerUuid, openCentsOf } fro
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
 import type { AmountDue, FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
+import type { AccountingEventDraft, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -44,6 +47,7 @@ import type {
   NewAllocation,
   NewDocument,
   NewInstallment,
+  NewLedgerEntry,
   NewSettlement,
   NewTransfer,
   SettlementRow,
@@ -143,8 +147,17 @@ export interface FinanceLedgerServiceDeps<Tx> {
   audit: FinanceLedgerAuditWriter<Tx>;
   /** Ponto de salvamento: erro dentro desfaz só o que foi feito nele (a transação de quem chama continua). */
   savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * F3-AE: log de eventos contábeis (outbox), gravado na MESMA transação do fato. Sem ele, o padrão
+   * (`AutoAccountingEventSink`) grava na tabela `accounting_events` quando a transação é do Postgres e num
+   * log em memória desta instância no app de teste.
+   */
+  events?: AccountingEventSink<Tx>;
   now?: () => Date;
 }
+
+/** O que outro módulo (conciliação, cobrança, lote, contas) descreve para o razão gravar como evento contábil. */
+export type AccountingEventRequest = Omit<AccountingEventDraft, 'actor'> & { actor: FinanceActor | { actorId: string; actorKind: AccountingEventDraft['actor']['actorKind'] } };
 
 const ID_INFO = {
   document: 'dz23:fin-document:v1',
@@ -154,6 +167,9 @@ const ID_INFO = {
   transferReversal: 'dz23:fin-transfer-reversal:v1',
   renegotiation: 'dz23:fin-renegotiation:v1',
 } as const;
+
+/** F3-AE: ids dos fatos que não têm linha própria (reprogramação), para a chave de idempotência do evento. */
+const ACCOUNTING_ID_INFO = { reschedule: 'dz23:acc-fact-reschedule:v1' } as const;
 
 const MAX_OWNER_TRANSFER = 200;
 const MAX_IDS = 360;
@@ -270,7 +286,21 @@ const isConflict = (error: unknown) => error instanceof FinanceLedgerError
   && (error.code === 'FINANCE_IDEMPOTENCY_CONFLICT' || error.code === 'FINANCE_DUPLICATE_SOURCE');
 
 export class FinanceLedgerService<Tx = unknown> {
-  constructor(private readonly deps: FinanceLedgerServiceDeps<Tx>) {}
+  /** F3-AE: onde os eventos contábeis deste serviço são gravados (na transação de cada fato). */
+  readonly accountingEvents: AccountingEventSink<Tx>;
+
+  constructor(private readonly deps: FinanceLedgerServiceDeps<Tx>) {
+    this.accountingEvents = deps.events ?? new AutoAccountingEventSink(deps.now);
+  }
+
+  /**
+   * F3-AE: grava o evento contábil de um fato de outro módulo (conciliação, pagamento sem título, lote,
+   * saldo inicial) na transação dele, pelo mesmo log do razão. Repetir o mesmo fato não cria outro evento.
+   */
+  recordAccountingEvent(tx: Tx, scope: FinanceScope, request: AccountingEventRequest): Promise<AccountingEventRecordResult> {
+    const actor = 'actorKind' in request.actor ? request.actor : { actorId: request.actor.actorId, actorKind: actorKindOf(request.actor) };
+    return this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...request, actor }));
+  }
 
   /* ------------------------------------------- títulos ---------------------------------------- */
 
@@ -322,6 +352,15 @@ export class FinanceLedgerService<Tx = unknown> {
       await this.deps.ledger.updateInstallment(tx, scope, installment.id, { dueDate, updatedBy: actor.actorId });
       await this.audit(tx, actor, scope, { action: 'finance.installment.reschedule', resource: 'fin_installments', recordId: installment.id,
         summary: `Parcela ${installment.number} reprogramada: ${reason}`.slice(0, 500), before: { dueDate: installment.dueDate }, after: { dueDate, reason } });
+      // F3-AE: sem valor (informa a F8 e a F4); reprogramar não é idempotente, então o fato leva o instante.
+      const recordedAt = (this.deps.now?.() ?? new Date()).toISOString();
+      await this.emit(tx, actor, scope, 'finance.installment.reschedule', {
+        type: 'finance.installment.rescheduled', occurredOn: this.today(), competence: competenceOf(aggregate.document.competenceDate),
+        source: { domain: 'finance', entity: 'fin_installments', entityId: installment.id,
+          eventId: deterministicUuid(ACCOUNTING_ID_INFO.reschedule, [installment.id, installment.dueDate, dueDate, recordedAt]) },
+        direction: aggregate.document.direction, lines: [],
+        refs: { documentId: aggregate.document.id, installmentIds: [installment.id], previousDueDate: installment.dueDate, newDueDate: dueDate },
+      });
       return this.lockInstallment(tx, scope, installment.id);
     });
   }
@@ -425,10 +464,11 @@ export class FinanceLedgerService<Tx = unknown> {
       expectedBankAccountId: lowerOrNull(input.expectedBankAccountId), paymentMethod: input.paymentMethod ?? null, ownerId: input.ownerId, createdBy: actor.actorId,
     }));
 
+    const entries = documentEntries({ document, allocations, actorId: actor.actorId });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertDocument(inner, scope, document, allocations, rows);
-        await this.deps.ledger.insertEntries(inner, scope, documentEntries({ document, allocations, actorId: actor.actorId }));
+        await this.deps.ledger.insertEntries(inner, scope, entries);
       });
     } catch (error) {
       if (!isConflict(error)) throw error;
@@ -439,6 +479,13 @@ export class FinanceLedgerService<Tx = unknown> {
     await this.audit(tx, actor, scope, { action: 'finance.document.create', resource: 'fin_documents', recordId: documentId,
       summary: `Título ${direction === 'receber' ? 'a receber' : 'a pagar'} lançado: ${input.description}`.slice(0, 500),
       after: { direction, origin, totalCents, installments: installments.length, fineBp, interestMonthlyBp, competenceDate: input.competenceDate, partyId: document.partyId } });
+    await this.emit(tx, actor, scope, 'finance.document.create', {
+      type: 'finance.document.created', occurredOn: this.today(), competence: competenceOf(input.competenceDate),
+      source: { domain: 'finance', entity: 'fin_documents', entityId: documentId, eventId: documentId }, direction,
+      lines: linesFromLedgerEntries(entries, direction),
+      refs: { documentId, installmentIds: rows.map((row) => row.id), partyId: document.partyId, origin },
+      correlation: { idempotencyKey: key },
+    });
 
     if (input.settleNow) {
       for (const row of rows) {
@@ -507,19 +554,32 @@ export class FinanceLedgerService<Tx = unknown> {
       ...(allocations !== undefined ? { allocations } : {}),
       updatedBy: actor.actorId,
     });
+    let reposted: NewLedgerEntry[] = [];
+    let revision = 0;
     if (repost) {
       const existing = await this.deps.ledger.listEntries(tx, scope, { documentId: doc.id });
       const reversed = new Set(existing.map((row) => row.reversalOf).filter((value): value is string => value !== null));
       const active = existing.filter((row) => row.basis === 'competencia' && row.sourceKind === 'documento' && row.reversalOf === null && !reversed.has(row.id));
       const after = await this.loadDocument(tx, scope, doc.id);
-      await this.deps.ledger.insertEntries(tx, scope, [
+      revision = existing.length;
+      reposted = [
         ...mirrorEntries({ originals: active, actorId: actor.actorId, description: `Relançamento: ${doc.description}` }),
-        ...documentEntries({ document: after.document, allocations: after.allocations, actorId: actor.actorId, revision: existing.length }),
-      ]);
+        ...documentEntries({ document: after.document, allocations: after.allocations, actorId: actor.actorId, revision }),
+      ];
+      await this.deps.ledger.insertEntries(tx, scope, reposted);
     }
     const view = await this.loadDocument(tx, scope, doc.id);
     await this.audit(tx, actor, scope, { action: 'finance.document.update', resource: 'fin_documents', recordId: doc.id,
       summary: `Título alterado: ${view.document.description}`.slice(0, 500), before: documentAudit(before), after: documentAudit(view) });
+    if (repost) {
+      // F3-AE: só a mudança de valor (rateio/competência) é fato contábil; descrição, número e observação não.
+      await this.emit(tx, actor, scope, 'finance.document.update', {
+        type: 'finance.document.amended', occurredOn: this.today(), competence: competenceOf(view.document.competenceDate),
+        source: { domain: 'finance', entity: 'fin_documents', entityId: doc.id, eventId: `${doc.id}:rev:${revision}` }, direction: doc.direction,
+        lines: linesFromLedgerEntries(reposted, doc.direction),
+        refs: { documentId: doc.id, partyId: doc.partyId, origin: doc.origin },
+      });
+    }
     return { ...view, replayed: false };
   }
 
@@ -585,6 +645,13 @@ export class FinanceLedgerService<Tx = unknown> {
       summary: `Baixa da parcela ${installment.number}: ${aggregate.document.description}`.slice(0, 500),
       after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn, bankAccountId: row.bankAccountId, method, source, principalCents, fineCents,
         interestCents, discountCents, totalCents } });
+    await this.emit(tx, actor, scope, 'finance.settlement.create', {
+      type: 'finance.settlement.created', occurredOn: paidOn, competence: competenceOf(paidOn),
+      source: { domain: 'finance', entity: 'fin_settlements', entityId: settlementId, eventId: settlementId }, direction: aggregate.document.direction,
+      lines: linesFromLedgerEntries(entries, aggregate.document.direction),
+      refs: { documentId: aggregate.document.id, installmentIds: [installment.id], settlementId, partyId: aggregate.document.partyId, origin: source, method },
+      correlation: { idempotencyKey: key, causationId: input.sourceRef ?? null },
+    });
     return this.settlementView(tx, scope, settlementId, false);
   }
 
@@ -627,6 +694,18 @@ export class FinanceLedgerService<Tx = unknown> {
       summary: `Baixa estornada: ${reason}`.slice(0, 500),
       before: { settlementId: original.id, totalCents: original.totalCents, paidOn: original.paidOn, bankAccountId: original.bankAccountId },
       after: { reversalOf: original.id, reason, installmentId: original.installmentId } });
+    // F3-AE: o estorno é um evento novo ligado ao original (nunca edita o original). Baixa gravada sem
+    // evento (cópia do legado depois da 001770) ganha o evento original antes, com autor 'migration'.
+    await this.ensureSettlementEvent(tx, scope, aggregate, original, originals);
+    await this.emit(tx, actor, scope, 'finance.settlement.reverse', {
+      type: 'finance.settlement.reversed', occurredOn: this.today(), competence: competenceOf(original.paidOn),
+      source: { domain: 'finance', entity: 'fin_settlements', entityId: reversalId, eventId: reversalId }, direction: aggregate.document.direction,
+      lines: linesFromLedgerEntries(entries, aggregate.document.direction),
+      refs: { documentId: aggregate.document.id, installmentIds: [original.installmentId], settlementId: original.id, partyId: aggregate.document.partyId,
+        origin: original.source, method: original.method },
+      reversalOf: accountingEventId(scope, 'finance', original.id),
+      correlation: { idempotencyKey: key },
+    });
     return this.settlementView(tx, scope, reversalId, false);
   }
 
@@ -659,12 +738,20 @@ export class FinanceLedgerService<Tx = unknown> {
       let cancelledBefore = aggregate.installments.filter((row) => row.status === 'cancelada').reduce((sum, row) => sum + row.amountCents, 0);
       for (const row of targets) {
         await this.deps.ledger.updateInstallment(tx, scope, row.id, { status: 'cancelada', cancelReason: reason, updatedBy: actor.actorId });
-        await this.deps.ledger.insertEntries(tx, scope, cancellationEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: row.id,
-          amountCents: row.amountCents, cancelledBeforeCents: cancelledBefore, actorId: actor.actorId }));
+        const entries = cancellationEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: row.id,
+          amountCents: row.amountCents, cancelledBeforeCents: cancelledBefore, actorId: actor.actorId });
+        await this.deps.ledger.insertEntries(tx, scope, entries);
         cancelledBefore += row.amountCents;
         cancelled += 1;
         await this.audit(tx, actor, scope, { action: 'finance.installment.cancel', resource: 'fin_installments', recordId: row.id,
           summary: `Parcela ${row.number} cancelada: ${reason}`.slice(0, 500), before: { status: row.status }, after: { status: 'cancelada', reason, amountCents: row.amountCents } });
+        // F3-AE: parcela só se cancela uma vez (status 'cancelada' é pulado acima): o id da parcela é a chave.
+        await this.emit(tx, actor, scope, 'finance.installment.cancel', {
+          type: 'finance.installment.cancelled', occurredOn: this.today(), competence: competenceOf(aggregate.document.competenceDate),
+          source: { domain: 'finance', entity: 'fin_installments', entityId: row.id, eventId: `${row.id}:cancel` }, direction: aggregate.document.direction,
+          lines: linesFromLedgerEntries(entries, aggregate.document.direction),
+          refs: { documentId: aggregate.document.id, installmentIds: [row.id], partyId: aggregate.document.partyId, origin: aggregate.document.origin },
+        });
       }
       const targetIds = new Set(targets.map((row) => row.id));
       if (targets.length > 0 && aggregate.document.status === 'ativo'
@@ -729,6 +816,7 @@ export class FinanceLedgerService<Tx = unknown> {
       number: installment.number, dueDate: installment.dueDate, amountCents: installment.amountCents, discountCents: installment.discountCents,
       discountUntil: installment.discountUntil, ownerId, createdBy: actor.actorId }));
 
+    const adjustments = adjustmentEntries({ document, renegotiationId, inherited, adjustmentCents: input.adjustmentCents, categories, actorId: actor.actorId });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertRenegotiation(inner, scope, { id: renegotiationId, direction: first.direction, partyId: first.partyId,
@@ -736,8 +824,7 @@ export class FinanceLedgerService<Tx = unknown> {
         rows.map((row) => ({ installmentId: row.id, openCents: openCentsOf(row) })));
         for (const row of rows) await this.deps.ledger.updateInstallment(inner, scope, row.id, { status: 'renegociada', updatedBy: actor.actorId });
         await this.deps.ledger.insertDocument(inner, scope, document, allocations, installments);
-        await this.deps.ledger.insertEntries(inner, scope, adjustmentEntries({ document, renegotiationId, inherited, adjustmentCents: input.adjustmentCents,
-          categories, actorId: actor.actorId }));
+        await this.deps.ledger.insertEntries(inner, scope, adjustments);
         const renegotiated = new Set(rows.map((row) => row.id));
         for (const aggregate of aggregates.values()) {
           const stillOpen = aggregate.installments.some((row) => !renegotiated.has(row.id) && (row.status === 'aberta' || row.status === 'parcial'));
@@ -755,6 +842,22 @@ export class FinanceLedgerService<Tx = unknown> {
       summary: `Renegociação de ${rows.length} parcela(s): ${reason}`.slice(0, 500),
       before: { installments: rows.map((row) => ({ id: row.id, openCents: openCentsOf(row) })) },
       after: { documentId, totalCents, adjustmentCents: input.adjustmentCents, installments: plan.length } });
+    // F3-AE: o título novo (sem linha de competência própria: herda a das parcelas antigas) e a renegociação
+    // (só a diferença, acréscimo ou abatimento, que é o que vai ao razão).
+    const competence = competenceOf(competenceDate);
+    await this.emit(tx, actor, scope, 'finance.renegotiation.create', {
+      type: 'finance.document.created', occurredOn: this.today(), competence,
+      source: { domain: 'finance', entity: 'fin_documents', entityId: documentId, eventId: documentId }, direction: first.direction, lines: [],
+      refs: { documentId, installmentIds: installments.map((row) => row.id), renegotiationId, partyId: first.partyId, origin: 'renegociacao' },
+      correlation: { idempotencyKey: documentKey },
+    });
+    await this.emit(tx, actor, scope, 'finance.renegotiation.create', {
+      type: 'finance.renegotiation.created', occurredOn: this.today(), competence,
+      source: { domain: 'finance', entity: 'fin_renegotiations', entityId: renegotiationId, eventId: renegotiationId }, direction: first.direction,
+      lines: linesFromLedgerEntries(adjustments, first.direction),
+      refs: { documentId, installmentIds: rows.map((row) => row.id).sort(), renegotiationId, partyId: first.partyId },
+      correlation: { idempotencyKey: key },
+    });
     return { ...(await this.loadDocument(tx, scope, documentId)), replayed: false };
   }
 
@@ -796,10 +899,11 @@ export class FinanceLedgerService<Tx = unknown> {
     const id = deterministicUuid(ID_INFO.transfer, [scope.tenantId, scope.companyId, key]);
     const row: NewTransfer = { id, fromAccountId: lower(input.fromAccountId), toAccountId: lower(input.toAccountId), amountCents: input.amountCents, transferDate,
       description, reversalOf: null, reason: null, idempotencyKey: key, createdBy: actor.actorId };
+    const entries = transferEntries({ transfer: row, actorId: actor.actorId });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertTransfer(inner, scope, row);
-        await this.deps.ledger.insertEntries(inner, scope, transferEntries({ transfer: row, actorId: actor.actorId }));
+        await this.deps.ledger.insertEntries(inner, scope, entries);
       });
     } catch (error) {
       if (!isConflict(error)) throw error;
@@ -809,6 +913,11 @@ export class FinanceLedgerService<Tx = unknown> {
     }
     await this.audit(tx, actor, scope, { action: 'finance.transfer.create', resource: 'fin_transfers', recordId: id, summary: `Transferência entre contas: ${description}`.slice(0, 500),
       after: { fromAccountId: row.fromAccountId, toAccountId: row.toAccountId, amountCents: row.amountCents, transferDate } });
+    await this.emit(tx, actor, scope, 'finance.transfer.create', {
+      type: 'finance.transfer.created', occurredOn: transferDate, competence: competenceOf(transferDate),
+      source: { domain: 'finance', entity: 'fin_transfers', entityId: id, eventId: id }, direction: null, lines: linesFromLedgerEntries(entries, null),
+      refs: { transferId: id }, correlation: { idempotencyKey: key },
+    });
     return this.transferView(tx, scope, id, false);
   }
 
@@ -824,10 +933,22 @@ export class FinanceLedgerService<Tx = unknown> {
     const row: NewTransfer = { id, fromAccountId: original.toAccountId, toAccountId: original.fromAccountId, amountCents: original.amountCents,
       transferDate: original.transferDate, description: `Estorno: ${original.description}`.slice(0, 300), reversalOf: original.id, reason, idempotencyKey: null,
       createdBy: actor.actorId };
+    const mirrored = mirrorEntries({ originals: lines, actorId: actor.actorId, description: `Estorno de transferência: ${reason}` });
     await this.deps.ledger.insertTransfer(tx, scope, row);
-    await this.deps.ledger.insertEntries(tx, scope, mirrorEntries({ originals: lines, actorId: actor.actorId, description: `Estorno de transferência: ${reason}` }));
+    await this.deps.ledger.insertEntries(tx, scope, mirrored);
     await this.audit(tx, actor, scope, { action: 'finance.transfer.reverse', resource: 'fin_transfers', recordId: id, summary: `Transferência estornada: ${reason}`.slice(0, 500),
       before: { transferId: original.id, amountCents: original.amountCents }, after: { reversalOf: original.id, reason } });
+    const originalEvent = accountingEventId(scope, 'finance', original.id);
+    await this.ensureAccountingEvent(tx, scope, {
+      type: 'finance.transfer.created', occurredOn: original.transferDate, competence: competenceOf(original.transferDate),
+      source: { domain: 'finance', entity: 'fin_transfers', entityId: original.id, eventId: original.id }, direction: null, lines: linesFromLedgerEntries(lines, null),
+      refs: { transferId: original.id }, correlation: { idempotencyKey: original.idempotencyKey },
+    });
+    await this.emit(tx, actor, scope, 'finance.transfer.reverse', {
+      type: 'finance.transfer.reversed', occurredOn: this.today(), competence: competenceOf(original.transferDate),
+      source: { domain: 'finance', entity: 'fin_transfers', entityId: id, eventId: id }, direction: null, lines: linesFromLedgerEntries(mirrored, null),
+      refs: { transferId: original.id }, reversalOf: originalEvent,
+    });
     const transfer = (await this.deps.ledger.findTransfer(tx, scope, id))!;
     const entries = (await this.deps.ledger.listEntries(tx, scope, { transferId: original.id })).filter((line) => line.reversalOf !== null);
     return { transfer, entries, replayed: false };
@@ -907,6 +1028,39 @@ export class FinanceLedgerService<Tx = unknown> {
 
   private async audit(tx: Tx, actor: FinanceActor, scope: FinanceScope, event: Omit<AuditEvent, 'scope'>): Promise<void> {
     await this.deps.audit({ ...event, scope: { tenantId: scope.tenantId, companyId: scope.companyId } }, tx, actor);
+  }
+
+  /* ------------------------------------------- F3-AE: eventos contábeis ------------------------ */
+
+  private today(): string {
+    return businessToday(this.deps.now?.() ?? new Date());
+  }
+
+  /** Grava o evento do fato na transação do fato (falhou → o fato é desfeito por quem chama). */
+  private async emit(tx: Tx, actor: FinanceActor, scope: FinanceScope, auditAction: string, draft: Omit<AccountingEventDraft, 'actor' | 'auditAction'>): Promise<void> {
+    await this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...draft, auditAction, actor: { actorId: actor.actorId, actorKind: actorKindOf(actor) } }));
+  }
+
+  /**
+   * F3-AE: o fato original de um estorno precisa ter evento (a FK `reversal_of` exige). Fato gravado fora do
+   * serviço depois da 001770 (cópia do legado da C5) ganha aqui o evento que faltou, com autor 'migration'.
+   */
+  async ensureAccountingEvent(tx: Tx, scope: FinanceScope, draft: Omit<AccountingEventDraft, 'actor' | 'auditAction'>): Promise<void> {
+    const found = await this.accountingEvents.findBySource(tx, scope, draft.source.domain, draft.source.eventId);
+    if (found) return;
+    await this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...draft, auditAction: 'accounting.event.backfill',
+      actor: { actorId: 'sistema:eventos-contabeis', actorKind: 'migration' } }));
+  }
+
+  private async ensureSettlementEvent(tx: Tx, scope: FinanceScope, aggregate: DocumentAggregate, original: SettlementRow, entries: readonly LedgerEntryRow[]): Promise<void> {
+    await this.ensureAccountingEvent(tx, scope, {
+      type: 'finance.settlement.created', occurredOn: original.paidOn, competence: competenceOf(original.paidOn),
+      source: { domain: 'finance', entity: 'fin_settlements', entityId: original.id, eventId: original.id }, direction: aggregate.document.direction,
+      lines: linesFromLedgerEntries(entries, aggregate.document.direction),
+      refs: { documentId: aggregate.document.id, installmentIds: [original.installmentId], settlementId: original.id, partyId: aggregate.document.partyId,
+        origin: original.source, method: original.method },
+      correlation: { idempotencyKey: original.idempotencyKey },
+    });
   }
 
   private async guard<T>(work: () => Promise<T>): Promise<T> {
@@ -990,14 +1144,15 @@ export function postgresFinanceLedgerDeps(options: { audit: FinanceLedgerAuditWr
     parties: new PostgresFinancePartyReader(),
     audit: options.audit,
     savepoint: (tx, work) => tx.transaction(work),
+    events: new PostgresAccountingEventRepository(),
     ...(options.now ? { now: options.now } : {}),
   };
 }
 
 export function inMemoryFinanceLedgerDeps(options: {
   ledger: FinanceLedgerRepository<unknown>; setup: FinanceSetupRepository<unknown>; parties: FinancePartyReader<unknown>; audit: FinanceLedgerAuditWriter<unknown>;
-  now?: () => Date;
+  now?: () => Date; events?: AccountingEventSink<unknown>;
 }): FinanceLedgerServiceDeps<unknown> {
   return { ledger: options.ledger, setup: options.setup, parties: options.parties, audit: options.audit, savepoint: (tx, work) => work(tx),
-    ...(options.now ? { now: options.now } : {}) };
+    ...(options.events ? { events: options.events } : {}), ...(options.now ? { now: options.now } : {}) };
 }

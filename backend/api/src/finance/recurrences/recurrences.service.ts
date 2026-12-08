@@ -4,6 +4,7 @@ import { sumCents } from '../../../../shared/src/money.js';
 import { RecurrenceError as SharedRecurrenceError, billingDates, isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceServiceError } from '../ledger/finance.errors.js';
 import { DrizzleFinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import { FinanceLedgerService, PostgresFinancePartyReader } from '../ledger/ledger.service.js';
@@ -21,6 +22,7 @@ import {
 } from './recurrences.repository.js';
 
 import type { FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
+import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -381,6 +383,8 @@ export interface RecurrencesBackend<Tx = unknown> {
   savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** F3-AE: log de eventos contábeis do título gerado (padrão: Postgres na transação do banco, memória no app de teste). */
+  events?: AccountingEventSink<Tx>;
 }
 
 export function postgresRecurrencesBackend(database: DatabaseService): RecurrencesBackend<DatabaseTransaction> {
@@ -453,9 +457,12 @@ export const MAX_CATCH_UP_PER_RECURRENCE = 24;
 
 export class RecurrencesService<Tx = unknown> {
   private readonly now: () => Date;
+  /** F3-AE: onde o título gerado pela recorrência grava o evento contábil. */
+  readonly accountingEvents: AccountingEventSink<Tx>;
 
   constructor(private readonly deps: { backend: RecurrencesBackend<Tx>; now?: () => Date }) {
     this.now = deps.now ?? (() => new Date());
+    this.accountingEvents = deps.backend.events ?? new AutoAccountingEventSink(this.now);
   }
 
   private get backend(): RecurrencesBackend<Tx> {
@@ -665,6 +672,7 @@ export class RecurrencesService<Tx = unknown> {
       parties: this.backend.parties,
       savepoint: (inner, work) => this.backend.savepoint(inner, work),
       audit: (event, inner) => options.audit(event, this.backend.auditTransaction(inner)),
+      events: this.accountingEvents,
       now: () => options.now,
     });
     const totalCents = totalOf(row.template);

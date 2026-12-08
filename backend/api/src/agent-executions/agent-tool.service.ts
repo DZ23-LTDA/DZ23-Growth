@@ -465,7 +465,8 @@ export class AgentToolService {
       throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação já foi iniciada por outra chamada.');
     }
     try {
-      const rawOutput = await definition.execute({ ...operation, actorId, requestId, executionId: operation.id, signal: controller.signal }, payload);
+      // F3-FIX7a: o perfil de quem executa vai junto (a ferramenta do financeiro decide com ele).
+      const rawOutput = await definition.execute({ ...operation, actorId, requestId, executionId: operation.id, signal: controller.signal, ...(access ? { access } : {}) }, payload);
       // A partir daqui o efeito da ferramenta já ocorreu; este é o hash do resultado.
       const parsed = definition.outputSchema.safeParse(rawOutput);
       const effectHash = effectDigest(parsed.success ? parsed.data : rawOutput);

@@ -1,6 +1,7 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
+import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../partner/index.js';
@@ -8,6 +9,7 @@ import { ApprovalPolicyError, batchItemsHash, requiredApprovalsFor, validateAppr
 import { BatchRepositoryError } from './batches.repository.js';
 import { BATCH_PAYMENT_METHODS, checkPaymentTarget, isBoletoOverdue } from './payment-target.js';
 
+import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -71,6 +73,8 @@ export interface PaymentBatchesBackend<Tx = unknown> {
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** Empresa do pagamento pelo id do parceiro (webhook sem sessão). */
   ownerOfPayment(provider: string, providerPaymentId: string): Promise<FinanceScope | null>;
+  /** F3-AE: log de eventos contábeis (padrão: Postgres na transação do banco, memória no app de teste). */
+  events?: AccountingEventSink<Tx>;
 }
 
 /** Parceiro dos lotes (PAYMENT_BATCH_PROVIDER + conexão da empresa). Sem configuração → 503. */
@@ -199,6 +203,8 @@ type Payable = { installment: InstallmentRow; aggregate: DocumentAggregate };
 
 export class PaymentBatchesService<Tx = unknown> {
   private readonly now: () => Date;
+  /** F3-AE: onde a baixa do item e o `payment.batch.executed` gravam o evento contábil. */
+  readonly accountingEvents: AccountingEventSink<Tx>;
 
   constructor(private readonly options: {
     backend: PaymentBatchesBackend<Tx>;
@@ -207,6 +213,7 @@ export class PaymentBatchesService<Tx = unknown> {
     now?: () => Date;
   }) {
     this.now = options.now ?? (() => new Date());
+    this.accountingEvents = options.backend.events ?? new AutoAccountingEventSink(this.now);
   }
 
   private get backend(): PaymentBatchesBackend<Tx> {
@@ -802,6 +809,7 @@ export class PaymentBatchesService<Tx = unknown> {
       ledger: this.backend.ledger, setup: this.backend.setup, parties: this.backend.parties,
       savepoint: (inner, work) => this.backend.savepoint(inner, work),
       audit: (event, inner) => input.writer(event, this.backend.auditTransaction(inner)),
+      events: this.accountingEvents,
       now: this.now,
     });
     const audit = (event: Omit<AuditEvent, 'scope'>) => input.writer(event, this.backend.auditTransaction(tx));
@@ -825,6 +833,17 @@ export class PaymentBatchesService<Tx = unknown> {
     await audit({ action: 'payment.batch.item_paid', resource: 'fin_payment_batch_items', recordId: item.id,
       summary: `Lote nº ${batch.number}, linha ${item.line}: pago${attention ? ' (baixa a conferir)' : ' e baixado'}`,
       after: { batchId: batch.id, line: item.line, providerPaymentId: input.providerPaymentId, settlementId, paidOn: input.paidOn, amountCents: item.amountCents, attention } });
+    // F3-AE: o item pago no parceiro (uma vez: o item só passa a 'pago' uma vez). A baixa, quando entrou, tem
+    // o próprio `finance.settlement.created` com `origin: 'lote'`; aqui fica o dinheiro que saiu pelo lote.
+    await ledger.recordAccountingEvent(tx, scope, {
+      type: 'payment.batch.executed', occurredOn: input.paidOn, competence: input.paidOn.slice(0, 7),
+      source: { domain: 'payments', entity: 'fin_payment_batch_items', entityId: item.id, eventId: item.id }, direction: 'pagar',
+      lines: [{ role: 'principal', amountCents: -item.amountCents, basis: null, categoryId: null, costCenterId: null, bankAccountId: batch.bankAccountId, ledgerEntryId: null }],
+      refs: { batchId: batch.id, batchItemId: item.id, installmentIds: [item.installmentId], ...(settlementId ? { settlementId } : {}), method: item.method,
+        origin: attention ? 'baixa_a_conferir' : 'baixado' },
+      correlation: { causationId: input.providerPaymentId },
+      actor: input.actor, auditAction: 'payment.batch.item_paid',
+    });
   }
 
   /** Lote enviado → concluido (todos pagos) | parcial; interrompido sem item a conferir → volta a enviado. */

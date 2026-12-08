@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { AccessTarget } from '../access-control/access-policy.js';
-import type { AccessAction, AccessResource } from '../access-control/access.types.js';
+import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 
 export type AgentToolScope = { tenantId: string; companyId: string };
@@ -17,6 +17,11 @@ export type AgentToolContext = AgentToolScope & {
   executionId: string;
   idempotencyKey: string;
   signal: AbortSignal;
+  /**
+   * F3-FIX7a: perfil de acesso de quem executa (quem pediu, na execução direta; quem aprovou ou retomou). A
+   * ferramenta que grava no financeiro decide com ele (sem ele: falha fechada).
+   */
+  access?: EffectiveAccess;
 };
 
 export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {

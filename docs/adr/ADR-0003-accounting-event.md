@@ -1,6 +1,7 @@
 # ADR-0003 — Contrato `AccountingEvent` e outbox contábil da F3
 
-- **Status:** proposto (09/12/2026, F3-PRE). Vira "aceito" quando a tarefa **F3-AE** passar no gate (DoD do Plano §18.5).
+- **Status:** **implementado** (F3-AE, 09/12/2026, sem commit; base `9c4db127`) — verificação local verde (§6). Vira "aceito" depois da
+  auditoria do lote (Codex + DeepSeek flash + Qwen) e do CI do retrato (DoD do Plano §18.5). Antes: proposto (F3-PRE).
 - **Base:** HEAD `89ae438c` (`dz23/f3-financeiro-bancos-cobranca`).
 - **Normas de referência:** regra operacional 8 ("preparar contratos/eventos contábeis desde F3"); Plano Mestre V3.1
   §4.1 item 12 e §18.9; GOAL V3.2 §14 (cadeia de custódia: `source_domain`, `source_entity_id`, `source_event_id`,
@@ -295,3 +296,64 @@ confirmado.
 
 **Rollback/forward-fix:** sem dado real, o `down` recusa se houver evento; em ambiente descartável, `down` com tabela
 vazia → `up` de novo (teste). Em produção futura: forward-fix (evento novo de correção), nunca edição.
+
+## 6. Implementação (F3-AE, 09/12/2026)
+
+**Entregue** (sem commit; o coordenador faz o commit): contrato, emissores, migração `20261203001770` + `down/`, testes e
+junções. Evidências: `D:\IA-Workspace\DZ23\evidencias\F03\AE\README.md`.
+
+| Peça | Onde |
+|---|---|
+| Contrato (tipos, catálogo, validação, texto canônico do `jsonb`, SHA-256) | `backend/api/src/accounting-events/accounting-event.ts` |
+| Fato → evento (funções puras; linhas a partir do razão com o papel do valor) | `backend/api/src/accounting-events/accounting-event.builder.ts` |
+| Gravação idempotente e leitura mínima da F8 (Postgres, memória e destino automático) | `backend/api/src/accounting-events/accounting-event.repository.ts` |
+| Emissores | `finance/ledger/ledger.service.ts` (título criado/alterado, parcela cancelada/reprogramada, baixa, estorno, renegociação, transferência e estorno), `banking/reconciliation/reconciliation.service.ts` (conciliação confirmada/desfeita), `payments/webhooks/payment-webhook.service.ts` (pagamento sem título recebido/resolvido, estorno no provedor; a cobrança liquidada é a baixa do razão), `payments/batches/batches.service.ts` (item do lote pago), `finance/setup/setup.service.ts` (saldo inicial); DDA, recorrência, títulos da API, PDV, comissão, venda, importação e agente emitem pelo razão |
+| Migração | `20261203001770_f3_eventos_contabeis.sql`: `accounting_events` (só inserção, RLS forçado, FK composta do estorno, um estorno por evento, gatilho de conferência), `accounting_event_cursors`, `dz23_private.f3_accounting_events_backfill(inquilino, empresa)` (preenchimento dos fatos já gravados, rodado na própria migração) e bloco final que confere o razão (`differenceCents = 0`) |
+| Testes | `backend/tests/accounting-event-contract.test.ts`, `accounting-events-ledger.test.ts`, `accounting-events-emitters.test.ts`, `f3-accounting-events-migration.test.ts`, `f3-accounting-events.integration.test.ts` (invariantes 1–8 da §2.5 no Postgres) |
+
+**Decisões da implementação (Ruling), com o risco aceito:**
+
+1. **Chave de idempotência = (inquilino, empresa, domínio, `source_event_id`)**, sem `event_type` (pedido da tarefa). O id
+   do evento é `deterministicUuid('dz23:acc-event:v1', [inquilino, empresa, domínio, source_event_id])`. Fatos sem linha
+   própria usam sufixo estável: `<parcela>:cancel`, `<título>:rev:<n>` (alteração), `<conciliação>:undo`,
+   `<pendência>:resolve`; reprogramação de vencimento e alteração de saldo inicial (não idempotentes por natureza) levam
+   o instante no HKDF. Risco: dois tipos para o mesmo id de fato colidiriam — não há caso hoje (cada fato tem o seu id).
+2. **Payload sem `seq`, `recordedAt` e `payloadSha256`** (vêm do banco e são acrescentados na leitura).
+   `payloadSha256` = SHA-256 de `payload::text` (texto canônico do `jsonb`); o TypeScript reproduz (`canonicalJsonb`) e o
+   gatilho recalcula e recusa se diferir — a integração prova a paridade em todos os tipos.
+3. **Repetição com conteúdo diferente** compara só o fato (sem correlação e autor) → `ACCOUNTING_EVENT_CONFLICT`
+   (falha fechada; desfaz o fato). Aviso repetido por outro caminho (outro autor) não é conflito.
+4. **`totalCents` = Σ de TODAS as linhas** (como a §2.2). Na baixa com multa/juros/desconto os encargos aparecem em
+   caixa e em competência (como no razão), então o total não é o dinheiro da baixa: o dinheiro é Σ das linhas de
+   `basis = 'caixa'`. Consumidor lê as linhas pela base.
+5. **Sem dado pessoal também na correlação:** valor que não é uuid (chave de idempotência do cliente, id do provedor)
+   vira `sha256:<32 hex>`; `refs.reason`/`origin`/`method` só aceitam código curto; motivo livre fica fora (está na
+   trilha). Gatilho recusa chave fora do contrato no payload, nas linhas e nas ligações.
+6. **Código em `backend/api/src/accounting-events/`** (como a §5), com o contrato também aí e não em `backend/shared`
+   (o front não precisa dele). Pasta `accounting/` é proibida pela guarda de escopo (D12: segmento removido;
+   `scripts/product-scope-guard.test.mjs`); o lock previa `accounting/**` e foi seguido pelo nome da §5.
+7. **Destino padrão `AutoAccountingEventSink`**: transação do Postgres → tabela (nenhum fato real fica sem evento, mesmo
+   nos serviços que montam o razão por conta própria: DDA, recorrência, lotes, títulos, conciliação da API); fora do
+   banco (app de teste) → log em memória da instância. `postgresFinanceLedgerDeps` fixa o repositório do Postgres.
+8. **Sem FK para `companies`**: o log é só inserção e a limpeza das integrações apaga empresas; o isolamento vem do RLS
+   (`WITH CHECK` pela empresa da transação). FK composta só no estorno (`reversal_of`).
+9. **O gatilho não confere o id derivado**: `dz23_app` não tem `EXECUTE` em `dz23_private.deterministic_uuid` (dar
+   seria privilégio novo). O TypeScript confere; o preenchimento usa a mesma função como migrador e a integração prova
+   que os ids batem.
+10. **Estorno de fato sem evento** (baixa/transferência gravada fora do serviço depois da 001770, como a cópia do legado
+    que a C5 vai rodar de novo): o serviço grava antes o evento original (autor `migration`, ação
+    `accounting.event.backfill`) e depois o estorno ligado. A C5 deve chamar
+    `dz23_private.f3_accounting_events_backfill(inquilino, empresa)` depois de reexecutar a cópia (pendência).
+11. **Valores fora do razão** (conciliação, lote, pagamento sem título, estorno no provedor, saldo inicial) vão em linhas
+    informativas (`basis = null`, sem `ledgerEntryId`) e não entram na conferência com o razão; a baixa/transferência
+    correspondente já tem o próprio evento com as linhas do razão.
+12. **`finance.document.created` do título da renegociação sem linhas**: o título novo herda a competência das parcelas
+    antigas (o razão não relança); a diferença vai em `finance.renegotiation.created`.
+13. **Data do fato (`occurredOn`)**: baixa = `paidOn`; transferência = `transferDate`; conciliação = data da linha do
+    extrato; saldo inicial = abertura; pagamento sem título = dia do pagamento; demais = dia de negócio em
+    America/Sao_Paulo do registro (ADR-0002). Competência = AAAA-MM do título (títulos, cancelamento, renegociação) ou
+    da data do fato (baixa, transferência, conciliação…).
+14. **Tarifa do provedor** (`payment.provider_fee.recorded`) fica no catálogo sem emissor até a F3-TARIFA. Tarifa
+    bancária lançada pela conciliação já gera título + baixa + conciliação.
+15. **Leitura da F8** = `PostgresAccountingEventRepository.list` (cursor `seq`, competência e tipos; 1–500 por página) e
+    `findBySource`. Sem rota (a §5 deixa a rota para a F8). `accounting_event_cursors` nasce vazia.

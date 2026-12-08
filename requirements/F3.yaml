@@ -433,10 +433,15 @@ requisitos:
     descricao: "Contrato AccountingEvent versionado emitido por todos os fatos financeiros da F3, na mesma transação, sem classificação contábil."
     obrigatorio: true
     risco: ALTO
-    testes: []
-    evidencias: ["../../dz23-ia/docs/adr/ADR-0003-accounting-event.md"]
-    estado: FAIL
-    nota: "Não implementado (o código só grava audit_trail). Contrato proposto e plano na tarefa F3-AE (migração 20261203001770)."
+    testes: [accounting-event-contract.test.ts, accounting-events-ledger.test.ts, accounting-events-emitters.test.ts, f3-accounting-events-migration.test.ts,
+      f3-accounting-events.integration.test.ts]
+    evidencias: ["../../dz23-ia/docs/adr/ADR-0003-accounting-event.md", AE/README.md, AE/20-GREEN-integracao.txt, AE/06-ciclo-up-down-up.txt]
+    estado: PASS
+    sha_avaliado: "9c4db127 + árvore da F3-AE (sem commit)"
+    nota: "F3-AE: AccountingEvent v1 (17 tipos) gravado na MESMA transação do fato (outbox accounting_events, migração 20261203001770 + down/),
+      idempotente por (empresa, domínio, id do fato), só inserção, RLS forçado, sem classificação contábil nem dado pessoal; preenchimento dos fatos
+      já gravados com differenceCents = 0. Invariantes 1–8 da ADR-0003 §2.5 verdes no Postgres (dz23_f3_ae). Falta: auditoria do lote e CI do retrato
+      (o PASS é local; revisor confere amostra no gate). Tarifa do provedor sem emissor até a F3-TARIFA."
 
   - id: REQ-F3-040
     tipo: pre-requisito
@@ -463,10 +468,10 @@ requisitos:
     descricao: "Toda migração tem down/ e o ciclo up -> down -> up roda em PostgreSQL real (GOAL §5.12)."
     obrigatorio: true
     risco: MÉDIO
-    testes: [f2-fix9-downs.integration.test.ts]
-    evidencias: ["../../dz23-ia/docs/database/plano-downs-f0.md", FIX4/04-down-001750.txt]
-    estado: FAIL
-    nota: "19 migrações da F0 sem down/ e sem teste de ciclo para o conjunto. Tarefa F3-DOWNS."
+    testes: [migration-downs-coverage.test.ts, migration-cycle.integration.test.ts, f2-fix9-downs.integration.test.ts]
+    evidencias: ["../../dz23-ia/docs/database/plano-downs-f0.md", DOWNS/README.md, DOWNS/03-GREEN-cobertura.txt, DOWNS/04a-GREEN-ciclo-80-migracoes.txt, DOWNS/04c-ciclo-81-migracoes-com-001770.txt, DOWNS/04d-ciclo-82-migracoes.txt, DOWNS/05-mutacao-down-quebrado-falha.txt]
+    estado: PASS
+    nota: "F3-DOWNS (base 9c4db127): os 19 down/ da F0 escritos (linha de base e C4 recusam por desenho, DZ23_F0_DOWN_IRREVERSIBLE; C4b, B7 e F0-G só com a chave dz23.allow_weaker_security_down). migration-downs-coverage.test.ts exige down/ para toda migração em scripts/ (vermelho com 19 faltando, verde 80/80). Ciclo up → down → up no Postgres real (dz23_f3_downs): 80 up, 78 down até a C4 com o catálogo idêntico ao de antes de cada up, reaplicação pelo MigrationEngine com catálogo final idêntico, 12 recusas com dado e 3 sem chave provadas. Com a 001770 da F3-AE e o seu down/: 81 up, 79 down, ciclo 20/20 e cobertura 87/87 verdes; toda migração nova passa pelo mesmo portão. Dívida DW-04 (19 downs da F1–F3 sem recusa de dado) e a junção do ci.yml no plano-downs-f0.md."
 
   # ---------------------------------------------------------------- Restante do plano F3 (ondas 7–12)
   - id: REQ-F3-043

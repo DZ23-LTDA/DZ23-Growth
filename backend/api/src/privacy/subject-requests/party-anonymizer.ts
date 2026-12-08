@@ -59,7 +59,11 @@ export interface AnonymizationInput {
   party: { id: string; name: string; document: PartyDocument | null; anonymizedAt: string | null };
   protocol: string;
   sales: SaleSnapshot[];
-  receivables: ReceivableSnapshot[];
+  /**
+   * Títulos no formato antigo (F2, workspace_records). F3-FIX7a: o serviço não lê mais (os títulos estão no razão,
+   * em `finance`); fica opcional para o plano continuar puro e testável com dados antigos.
+   */
+  receivables?: ReceivableSnapshot[];
   /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos). */
   contracts: ContractSnapshot[];
   /** F3-H1: o financeiro novo da pessoa (ausente = nada no razão). */
@@ -78,6 +82,8 @@ export interface AnonymizationPlan {
   erased: string[];
   /** O que fica, e por quê (vazio quando nada fica). */
   retained: string[];
+  /** F3-FIX7a: linhas de extrato só com o nome (homônimo na empresa) que ficaram sem mascarar. */
+  ambiguousBankTransactions: number;
   legalBasis: string;
 }
 
@@ -152,7 +158,8 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   if (party.anonymizedAt) throw privacyErrors.alreadyAnonymized();
   const pending = openFinanceSummary(finance);
   if (Object.values(pending).some((count) => count > 0)) throw privacyErrors.openFinance(pending);
-  const open = input.receivables.filter((receivable) => isOpenReceivableStatus(receivable.status));
+  const legacyReceivables = input.receivables ?? [];
+  const open = legacyReceivables.filter((receivable) => isOpenReceivableStatus(receivable.status));
   if (open.length > 0) throw privacyErrors.openReceivables(open.length);
   const active = input.contracts.filter(isBillingContract);
   if (active.length > 0) throw privacyErrors.activeContracts(active.map((contract) => contract.number).sort((a, b) => a - b));
@@ -166,10 +173,11 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     retentionUntil: fiscalRetentionUntil(date),
   });
 
+  const ambiguous = Math.max(0, Math.trunc(Number(finance.ambiguousBankTransactions ?? 0)) || 0);
   const billed = input.contracts.filter(hasBilling);
   const retention: RetentionPlanItem[] = [
     ...input.sales.filter((sale) => RETAINED_SALE_KINDS.has(sale.kind)).map((sale) => retain('sales_document', sale.id, sale.issueDate)),
-    ...input.receivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now))),
+    ...legacyReceivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now))),
     ...billed.map((contract) => retain('sales_contract', contract.id, contractReferenceDate(contract, now))),
     ...finance.documents.map((item) => retain('fin_document', item.id, financeFactDate([item.factDate], now))),
     ...finance.bankTransactions.map((item) => ({
@@ -205,6 +213,7 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     partyRetentionUntil,
     erased: [...ANONYMIZATION_ERASED_ITEMS],
     retained,
+    ambiguousBankTransactions: ambiguous,
     contracts: {
       retainedIds: billed.map((contract) => contract.id),
       erasedIds: input.contracts.filter((contract) => !hasBilling(contract)).map((contract) => contract.id),
@@ -435,6 +444,10 @@ export function anonymizationResponseText(plan: AnonymizationPlan): string {
     `Cadastro anonimizado. Apagado: ${plan.erased.join(', ')}.`,
     plan.retained.length > 0 ? `Guardado por obrigação legal: ${plan.retained.join('; ')}.` : 'Nada precisou ser guardado por obrigação legal.',
     `Base legal da guarda: ${plan.legalBasis}.`,
+    // F3-FIX7a: homônimo sem documento não é mascarado (seria dado de outra pessoa); fica registrado aqui.
+    ...(plan.ambiguousBankTransactions > 0 ? [
+      `Extrato: ${plan.ambiguousBankTransactions} linha(s) de extrato só com o nome, sem documento, ficaram como estão porque há outra pessoa com o mesmo nome na empresa (homônimo); não dá para saber de quem são. Confira pela conciliação.`,
+    ] : []),
     ANONYMIZATION_PENDING_NOTE,
   ];
   return parts.join(' ');

@@ -6,9 +6,10 @@ import { PaymentProviderError } from '../payment-provider.port.js';
 import { isWebhookUuid } from './unapplied-payments.repository.js';
 
 import type { AmountDue, FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
+import type { AccountingEventRecordResult } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
-import type { FinanceActor, FinanceLedgerService, SettleInput } from '../../finance/ledger/ledger.service.js';
+import type { AccountingEventRequest, FinanceActor, FinanceLedgerService, SettleInput } from '../../finance/ledger/ledger.service.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { WebhookEventsRepository } from '../../integrations/webhook-events/index.js';
@@ -122,6 +123,8 @@ export interface SettlementPort<Tx> {
   settle(tx: Tx, scope: FinanceScope, actor: FinanceActor, input: SettleInput): Promise<{ settlementId: string; installmentStatus: string }>;
   /** Conta das cobranças (`charges_account_id`) ou a padrão (`fallback: true`, com aviso). `null` sem nenhuma. */
   chargesAccount(tx: Tx, scope: FinanceScope): Promise<{ accountId: string; fallback: boolean } | null>;
+  /** F3-AE: evento contábil do fato (pagamento sem título, estorno no provedor), na transação do aviso. */
+  recordEvent(tx: Tx, scope: FinanceScope, request: AccountingEventRequest): Promise<AccountingEventRecordResult>;
 }
 
 export interface PaymentWebhookServiceDeps<Tx> {
@@ -578,6 +581,18 @@ export class PaymentWebhookService<Tx = unknown> {
     const inserted = await this.deps.repository.insertUnapplied(tx, scope, { ...row, id, createdBy: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
     if (!inserted) return;
     const refund = row.reason === 'estorno_no_provedor';
+    // F3-AE: dinheiro que chegou sem virar baixa (ou saiu no provedor) é fato contábil; o aviso repetido não
+    // chega aqui (o único da pendência barra antes) e, se chegasse, o evento é o mesmo (idempotente).
+    await this.deps.ledger.recordEvent(tx, scope, {
+      type: refund ? 'payment.provider_refund.recorded' : 'payment.unapplied.received', occurredOn: row.paidOn, competence: row.paidOn.slice(0, 7),
+      source: { domain: 'payments', entity: 'fin_unapplied_payments', entityId: id, eventId: id }, direction: 'receber',
+      lines: [{ role: refund ? 'estorno_provedor' : 'recebido_sem_titulo', amountCents: refund ? -row.amountCents : row.amountCents, basis: null, categoryId: null,
+        costCenterId: null, bankAccountId: null, ledgerEntryId: null }],
+      refs: { unappliedPaymentId: id, chargeId: charge.id, installmentIds: [row.installmentId], origin: row.provider.replace(/[^a-z0-9_]/gu, '_').slice(0, 80),
+        reason: row.reason },
+      correlation: { causationId: row.providerChargeId },
+      actor: { actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR, actorKind: 'provider' }, auditAction: refund ? 'charge.refunded' : 'charge.unapplied',
+    });
     await this.deps.audit(this.auditEvent(scope, {
       action: refund ? 'charge.refunded' : 'charge.unapplied', resource: 'fin_unapplied_payments', recordId: id,
       summary: refund
@@ -687,6 +702,18 @@ export class PaymentWebhookService<Tx = unknown> {
         resolutionNote: input.note?.trim() ? input.note.trim().slice(0, 500) : null, resolvedBy: actor.actorId, resolvedAt: this.now().toISOString(),
       });
       if (!resolved) throw new PaymentWebhookError('UNAPPLIED_PAYMENT_ALREADY_RESOLVED');
+      // F3-AE: a pendência sai do "recebido sem título" (aplicada numa parcela — a baixa tem o evento dela —,
+      // devolvida ao cliente ou virou crédito do cliente). Resolve uma vez só (o banco barra a segunda).
+      const refund = row.reason === 'estorno_no_provedor';
+      await this.deps.ledger.recordEvent(tx, scope, {
+        type: 'payment.unapplied.resolved', occurredOn: businessToday(this.now()), competence: row.paidOn.slice(0, 7),
+        source: { domain: 'payments', entity: 'fin_unapplied_payments', entityId: row.id, eventId: `${row.id}:resolve` }, direction: 'receber',
+        lines: [{ role: refund ? 'estorno_provedor' : 'recebido_sem_titulo', amountCents: refund ? row.amountCents : -row.amountCents, basis: null, categoryId: null,
+          costCenterId: null, bankAccountId: null, ledgerEntryId: null }],
+        refs: { unappliedPaymentId: row.id, chargeId: row.chargeId, installmentIds: [row.installmentId, ...(installmentId && installmentId !== row.installmentId ? [installmentId] : [])],
+          reason: input.resolution, ...(settlementId ? { settlementId } : {}) },
+        actor: { actorId: actor.actorId, access: actor.access, via: 'cobranca' }, auditAction: 'charge.unapplied.resolve',
+      });
       await actor.audit({
         action: 'charge.unapplied.resolve', resource: 'fin_unapplied_payments', recordId: row.id, summary: 'Pagamento sem título resolvido',
         before: { status: 'pendente' }, after: { status: 'resolvido', resolution: input.resolution, installmentId, settlementId, amountCents: row.amountCents },
@@ -770,6 +797,7 @@ export function ledgerSettlementPort<Tx>(deps: { service: FinanceLedgerService<T
       const view = await deps.service.settle(tx, actor, scope, input);
       return { settlementId: view.settlement.id, installmentStatus: view.installment.status };
     },
+    recordEvent: (tx, scope, request) => deps.service.recordAccountingEvent(tx, scope, request),
     async chargesAccount(tx, scope) {
       // Em sequência: as duas leituras usam a mesma conexão da transação.
       const settings = await deps.setup.getSettings(tx, scope);

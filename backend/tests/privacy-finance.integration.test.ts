@@ -297,7 +297,8 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     expect(finance.charges).toEqual([expect.objectContaining({ id: CHARGE, installmentId: docs.receivableInstallment, kind: 'pix', status: 'paga', amountCents: 50_000,
       payer: expect.objectContaining({ email: 'maria@exemplo.test' }) })]);
     expect(finance.pixMandates).toEqual([expect.objectContaining({ id: MANDATE, status: 'falhou', frequency: 'mensal', startDate: '2025-07-01' })]);
-    expect(finance.bankTransactions.map((item) => item.id).sort()).toEqual([TX_MARIA, TX_BY_NAME].sort());
+    // F3-FIX7a: só a linha ligada pelo documento (ou conciliação); a linha só com o nome não vai para o titular.
+    expect(finance.bankTransactions.map((item) => item.id)).toEqual([TX_MARIA]);
     expect(finance.bankTransactions.find((item) => item.id === TX_MARIA)).toMatchObject({ postedOn: '2025-06-12', amountCents: 50_000, counterpartyName: 'MARIA DA SILVA' });
     // Régua (E7): só canal, situação e envio (o corpo e o destinatário nunca são guardados).
     if (dunning) expect(finance.dunningMessages).toEqual([{ channel: 'email', status: 'enviada', sentAt: '2025-06-07T11:00:00.000Z' }]);
@@ -419,6 +420,8 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     const exported = await service.exportPersonalData(context(), MARIA);
     expect(exported.finance.titles).toHaveLength(2);
     expect(JSON.stringify(exported.finance)).not.toMatch(MARIA_TRACES);
+    // F3-FIX7a: a linha do CPF (mascarada, guardada com o documento) continua; a só do nome (mascarada, sem homônimo) não.
+    expect(exported.finance.bankTransactions.map((item) => item.id)).toEqual([TX_MARIA]);
 
     // B não é afetada: título e extrato da Maria na B iguais.
     expect((await admin.query('SELECT description, retention_until FROM public.fin_documents WHERE id = $1', [docs.mariaB])).rows[0]).toEqual({ description: 'Reembolso Maria da Silva', retention_until: null });

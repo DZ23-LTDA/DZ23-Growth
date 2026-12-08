@@ -80,6 +80,27 @@ describe('F3-E7: modelos da régua de cobrança', () => {
     }
   });
 
+  it('F3-FIX7a: CNPJ alfanumérico GRUDADO a letras (sem espaço) também sai, com e sem máscara, em qualquer caixa', () => {
+    // 12ABC34501DE + DV 35 (módulo 11, ASCII−48): documento válido de 2026.
+    for (const [text, expected] of [
+      ['LOJA12ABC34501DE35COBRA', 'LOJACOBRA'],
+      ['loja12abc34501de35cobra', 'lojacobra'],
+      ['Loja12.ABC.345/01DE-35cobra', 'Lojacobra'],
+      ['Boa Massa12ABC34501DE35', 'Boa Massa'],
+      ['X12ABC34501DE35 vence', 'X vence'],
+    ] as const) {
+      const out = stripPersonalDocuments(text);
+      expect(out, text).toBe(expected);
+      expect(out, text).not.toMatch(/34501|ABC345/iu);
+    }
+    const sms = renderDunningTemplate('vence_hoje', { ...base, empresa: 'BoaMassa12abc34501de35' }).sms;
+    expect(sms).not.toMatch(/34501/u);
+    // Palavras comuns grudadas a números continuam (sem DV válido de CNPJ no meio).
+    for (const legit of ['Supermercado2026Centro', 'PedidoABCD12345XY', 'Parcela03de12', 'ADMINISTRACAOGERAL']) {
+      expect(stripPersonalDocuments(legit), legit).toBe(legit);
+    }
+  });
+
   it('campos sanitizados: espaços, quebras de linha e tamanho (nada injeta linha nova no assunto)', () => {
     const text = renderDunningTemplate('vence_hoje', { ...base, empresa: '  Empresa\r\nBcc: x@y.z  ', primeiroNome: '\n Ana \t' });
     expect(text.subject).not.toMatch(/[\r\n]/u);

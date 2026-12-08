@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { businessToday } from '../../../../shared/src/finance.js';
+import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { LedgerCategoryHistory, NO_RECONCILIATION_RULES, PostgresCategoryHistory, suggestCategory } from './category-suggestion.js';
@@ -23,6 +24,7 @@ import {
 } from './title-visibility.js';
 
 import type { FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
+import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -64,6 +66,8 @@ export interface FinanceTitlesBackend<Tx = unknown> {
   savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** F3-AE: log de eventos contábeis (padrão: Postgres na transação do banco, memória no app de teste). */
+  events?: AccountingEventSink<Tx>;
 }
 
 /** Arquivos dos anexos (objeto no armazenamento; a linha fica em `fin_document_attachments`). */
@@ -246,6 +250,8 @@ const MAX_MERGED_ROWS = 2_000;
 
 export class FinanceTitlesService<Tx = unknown> {
   private readonly now: () => Date;
+  /** F3-AE: onde os títulos, baixas e transferências desta API gravam o evento contábil. */
+  readonly accountingEvents: AccountingEventSink<Tx>;
 
   constructor(private readonly options: {
     backend: FinanceTitlesBackend<Tx>;
@@ -255,6 +261,7 @@ export class FinanceTitlesService<Tx = unknown> {
     now?: () => Date;
   }) {
     this.now = options.now ?? (() => new Date());
+    this.accountingEvents = options.backend.events ?? new AutoAccountingEventSink(this.now);
   }
 
   private get backend(): FinanceTitlesBackend<Tx> {
@@ -269,6 +276,7 @@ export class FinanceTitlesService<Tx = unknown> {
       parties: this.backend.parties,
       savepoint: (tx, work) => this.backend.savepoint(tx, work),
       audit: (event, tx) => context.audit(event, this.backend.auditTransaction(tx)),
+      events: this.accountingEvents,
       now: this.now,
     });
   }

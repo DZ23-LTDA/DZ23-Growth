@@ -19,18 +19,20 @@ describe("PlatformGate", () => {
     );
 
     const main = screen.getByRole("main");
-    expect(main).toHaveTextContent("Área restrita ao Dono da Plataforma");
+    expect(main).toHaveTextContent("Área restrita à administração da plataforma");
     expect(screen.getByRole("heading", {
-      name: "Área restrita ao Dono da Plataforma",
+      name: "Área restrita à administração da plataforma",
       level: 1,
     })).toBeInTheDocument();
     expect(screen.queryByRole("heading", {
-      name: "Área restrita ao Dono da Plataforma",
+      name: "Área restrita à administração da plataforma",
       level: 2,
     })).not.toBeInTheDocument();
     expect(screen.queryByText("conteúdo protegido")).not.toBeInTheDocument();
     // ADM-SEP: a tela fala do papel pelo nome que a dona usa, sem identificador técnico.
-    expect(main).toHaveTextContent("Só o Dono da Plataforma DZ23 entra aqui.");
+    // F3-FIX7a: o texto diz a regra real (papel de dono OU permissão administrativa/leitura da plataforma).
+    expect(main).toHaveTextContent("É preciso ter a permissão administrativa da plataforma DZ23.");
+    expect(main).not.toHaveTextContent(/Só o Dono/u);
     expect(main).not.toHaveTextContent(/platform_owner|super_admin|Super Admin/u);
   });
 
@@ -55,7 +57,7 @@ describe("PlatformGate", () => {
     );
 
     expect(screen.getAllByRole("main")).toHaveLength(1);
-    expect(screen.getByRole("main")).toHaveTextContent("Área restrita ao Dono da Plataforma");
-    expect(screen.getByRole("heading", { name: "Área restrita ao Dono da Plataforma", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveTextContent("Área restrita à administração da plataforma");
+    expect(screen.getByRole("heading", { name: "Área restrita à administração da plataforma", level: 1 })).toBeInTheDocument();
   });
 });

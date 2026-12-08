@@ -2,11 +2,13 @@ import { boletoAmountCents, boletoDueDate, isValidLinhaDigitavel, normalizeLinha
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
+import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { PaymentProviderError } from '../../payments/payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../../payments/partner/index.js';
 import { DdaRepositoryError, documentKindOf } from './dda.repository.js';
 
+import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -129,6 +131,8 @@ export interface DdaBackend<Tx = unknown> {
   transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** F3-AE: log de eventos contábeis do título lançado (padrão: Postgres na transação do banco, memória no app de teste). */
+  events?: AccountingEventSink<Tx>;
 }
 
 /** Fonte do DDA da empresa (o parceiro). `null` = sem parceiro configurado (503 "aguardando credencial"). */
@@ -244,9 +248,12 @@ function shiftDays(day: string, days: number): string {
 
 export class DdaService<Tx = unknown> {
   private readonly now: () => Date;
+  /** F3-AE: onde o título lançado do DDA grava o evento contábil. */
+  readonly accountingEvents: AccountingEventSink<Tx>;
 
   constructor(private readonly options: { backend: DdaBackend<Tx>; partner: DdaPartnerResolver; now?: () => Date }) {
     this.now = options.now ?? (() => new Date());
+    this.accountingEvents = options.backend.events ?? new AutoAccountingEventSink(this.now);
   }
 
   private get backend(): DdaBackend<Tx> {
@@ -562,6 +569,7 @@ export class DdaService<Tx = unknown> {
       savepoint: (inner, work) => this.backend.savepoint(inner, work),
       // O título grava a própria trilha (finance.document.create) na transação da decisão.
       audit: (event, inner) => context.audit(event, this.backend.auditTransaction(inner)),
+      events: this.accountingEvents,
       now: this.now,
     });
   }

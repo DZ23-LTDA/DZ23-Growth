@@ -244,7 +244,7 @@ export class PrivacySubjectsService<Tx = unknown> {
         party: { id: locked.id, name: locked.name, document: locked.document, anonymizedAt: locked.anonymizedAt },
         protocol: request.protocol,
         sales: await this.store.salesOf(tx, scope, partyId),
-        receivables: await this.store.receivablesOf(tx, scope, partyId),
+        // F3-FIX7a: os títulos a receber estão no razão (`finance`); a leitura antiga (workspace_records) saiu.
         contracts: await this.store.contractsOf(tx, scope, partyId),
         // F3-H1: o financeiro novo, lido ANTES de qualquer gravação (o nome e o documento ainda estão no cadastro).
         finance: await this.store.financeOf(tx, scope, partyId),
@@ -280,7 +280,9 @@ export class PrivacySubjectsService<Tx = unknown> {
           // F3-H1: o financeiro (só contagens): fica guardado com o rótulo no lugar do nome.
           + `financeiro: ${finance.documents} título(s), ${finance.charges} cobrança(s), ${finance.bankTransactions} linha(s) de extrato e `
           + `${finance.pixMandates} Pix Automático(s) mascarados e guardados; ${plan.retention.length} registro(s) guardados por obrigação legal`,
-        after: { partyId, retentionUntil: plan.partyRetentionUntil, retainedRecords: plan.retention.length, cleared: outcome.cleared },
+        after: { partyId, retentionUntil: plan.partyRetentionUntil, retainedRecords: plan.retention.length, cleared: outcome.cleared,
+          // F3-FIX7a: linhas de extrato só com o nome, deixadas sem mascarar por haver homônimo na empresa.
+          ambiguousBankTransactions: plan.ambiguousBankTransactions },
         scope,
       }, this.store.auditTransaction(tx));
       return {

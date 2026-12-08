@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "a71cf47f18c1cb0f9ab2cdac54691c5c08253317",
+  "commit": "9c4db1273c6b402364de7049ea045b1367706d5d",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 3868,
+  "file_count": 3905,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 22723
+      "size": 24095
     },
     {
       "path": ".gitignore",
@@ -467,6 +467,22 @@
       "size": 2677
     },
     {
+      "path": "backend/api/src/accounting-events/accounting-event.builder.ts",
+      "size": 8109
+    },
+    {
+      "path": "backend/api/src/accounting-events/accounting-event.repository.ts",
+      "size": 12759
+    },
+    {
+      "path": "backend/api/src/accounting-events/accounting-event.ts",
+      "size": 16391
+    },
+    {
+      "path": "backend/api/src/accounting-events/index.ts",
+      "size": 136
+    },
+    {
       "path": "backend/api/src/agent-executions/agent-commercial.ts",
       "size": 6386
     },
@@ -492,7 +508,7 @@
     },
     {
       "path": "backend/api/src/agent-executions/agent-finance.ts",
-      "size": 7217
+      "size": 9315
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.registry.ts",
@@ -500,11 +516,11 @@
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.service.ts",
-      "size": 45744
+      "size": 45874
     },
     {
       "path": "backend/api/src/agent-executions/agent-tool.types.ts",
-      "size": 7036
+      "size": 7285
     },
     {
       "path": "backend/api/src/agent-executions/builtin-agent-tools.ts",
@@ -1352,7 +1368,7 @@
     },
     {
       "path": "backend/api/src/banking/dda/dda.service.ts",
-      "size": 37976
+      "size": 38555
     },
     {
       "path": "backend/api/src/banking/dda/index.ts",
@@ -1392,7 +1408,7 @@
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.service.ts",
-      "size": 48290
+      "size": 52749
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.types.ts",
@@ -2315,6 +2331,90 @@
       "size": 34972
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261203001770_f3_eventos_contabeis.sql",
+      "size": 44458
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261203001795_f3_fix7a_lgpd_guarda_ausente.sql",
+      "size": 21315
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
+      "size": 1884
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128110000_rls_e_auditoria_completos.sql",
+      "size": 2019
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128130000_omnichannel_worker_role.sql",
+      "size": 2607
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128140000_omnichannel_outbound_dispatch.sql",
+      "size": 11118
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128160000_omnichannel_dispatch_at_most_once.sql",
+      "size": 18887
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128170000_storage_quota_reservations.sql",
+      "size": 2188
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128180000_billing_subscription_event_order.sql",
+      "size": 2240
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128190000_inbox_message_resend_link.sql",
+      "size": 2315
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128200000_billing_snapshot_failure_reconciliation.sql",
+      "size": 1560
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128210000_omnichannel_lease_exhausted_sent.sql",
+      "size": 6804
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128220000_billing_webhook_claim_subscription_tombstone.sql",
+      "size": 2803
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128230000_omnichannel_settle_exhausted_while_paused.sql",
+      "size": 1471
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128240000_billing_webhook_claim_token_restrictive_marker.sql",
+      "size": 3394
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128250000_c4b_reforcos_rls.sql",
+      "size": 10581
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128270000_b7_limpeza_final.sql",
+      "size": 2561
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128280000_e1_remove_tabelas_app_celular.sql",
+      "size": 5527
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128290000_f0g_plataforma_e_catalogo.sql",
+      "size": 2918
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128300000_f0g2_catalogo_somente_leitura.sql",
+      "size": 1664
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261128310000_f0g3_catalogo_privilegio_coluna.sql",
+      "size": 1647
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261201100000_company_branch.sql",
       "size": 1756
     },
@@ -2559,6 +2659,14 @@
       "size": 6359
     },
     {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001770_f3_eventos_contabeis.sql",
+      "size": 2318
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001795_f3_fix7a_lgpd_guarda_ausente.sql",
+      "size": 18367
+    },
+    {
       "path": "backend/api/src/database/migration/status.ts",
       "size": 280
     },
@@ -2700,7 +2808,7 @@
     },
     {
       "path": "backend/api/src/dunning/templates.ts",
-      "size": 9508
+      "size": 10658
     },
     {
       "path": "backend/api/src/external-identity/drizzle-external-identity.repository.ts",
@@ -2816,7 +2924,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.service.ts",
-      "size": 64254
+      "size": 75906
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.types.ts",
@@ -2832,7 +2940,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/titles.service.ts",
-      "size": 42287
+      "size": 42869
     },
     {
       "path": "backend/api/src/finance/legacy/legacy-finance-mapping.md",
@@ -2856,7 +2964,7 @@
     },
     {
       "path": "backend/api/src/finance/recurrences/recurrences.service.ts",
-      "size": 46829
+      "size": 47412
     },
     {
       "path": "backend/api/src/finance/sales-finance-refs.ts",
@@ -2888,7 +2996,7 @@
     },
     {
       "path": "backend/api/src/finance/setup/setup.service.ts",
-      "size": 25310
+      "size": 27668
     },
     {
       "path": "backend/api/src/fiscal-focus/catalog-fiscal-product-import.repository.ts",
@@ -3536,7 +3644,7 @@
     },
     {
       "path": "backend/api/src/payments/batches/batches.service.ts",
-      "size": 66023
+      "size": 67640
     },
     {
       "path": "backend/api/src/payments/batches/index.ts",
@@ -3636,7 +3744,7 @@
     },
     {
       "path": "backend/api/src/payments/webhooks/payment-webhook.service.ts",
-      "size": 48495
+      "size": 51345
     },
     {
       "path": "backend/api/src/payments/webhooks/unapplied-payments.repository.ts",
@@ -4192,7 +4300,7 @@
     },
     {
       "path": "backend/api/src/privacy/subject-requests/party-anonymizer.ts",
-      "size": 24790
+      "size": 25771
     },
     {
       "path": "backend/api/src/privacy/subject-requests/party-personal-data.export.ts",
@@ -4200,15 +4308,15 @@
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.repository.ts",
-      "size": 64411
+      "size": 67278
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.service.ts",
-      "size": 14493
+      "size": 14716
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.types.ts",
-      "size": 23489
+      "size": 23898
     },
     {
       "path": "backend/api/src/public-lookups/cep.lookup.ts",
@@ -6047,8 +6155,24 @@
       "size": 13302
     },
     {
+      "path": "backend/tests/accounting-event-contract.test.ts",
+      "size": 11814
+    },
+    {
+      "path": "backend/tests/accounting-events-emitters.test.ts",
+      "size": 17846
+    },
+    {
+      "path": "backend/tests/accounting-events-ledger.test.ts",
+      "size": 14370
+    },
+    {
       "path": "backend/tests/agent-execution-security.test.ts",
       "size": 6426
+    },
+    {
+      "path": "backend/tests/agent-finance-fix7a.test.ts",
+      "size": 8589
     },
     {
       "path": "backend/tests/agent-tool-approve-once.test.ts",
@@ -6344,7 +6468,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 37664
+      "size": 37859
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -6440,7 +6564,7 @@
     },
     {
       "path": "backend/tests/builtin-agent-tools-audit.test.ts",
-      "size": 13960
+      "size": 14207
     },
     {
       "path": "backend/tests/builtin-agent-tools.test.ts",
@@ -6872,7 +6996,7 @@
     },
     {
       "path": "backend/tests/dunning-templates.test.ts",
-      "size": 5688
+      "size": 6762
     },
     {
       "path": "backend/tests/dunning.integration.test.ts",
@@ -7259,6 +7383,14 @@
       "size": 7645
     },
     {
+      "path": "backend/tests/f3-accounting-events-migration.test.ts",
+      "size": 7034
+    },
+    {
+      "path": "backend/tests/f3-accounting-events.integration.test.ts",
+      "size": 30303
+    },
+    {
       "path": "backend/tests/f3-cadastros-financeiros-migration.test.ts",
       "size": 13823
     },
@@ -7313,6 +7445,10 @@
     {
       "path": "backend/tests/f3-fix4-migration.test.ts",
       "size": 7505
+    },
+    {
+      "path": "backend/tests/f3-fix7a-privacy-migration.test.ts",
+      "size": 6600
     },
     {
       "path": "backend/tests/f3-importacao-financeira-migration.test.ts",
@@ -8067,6 +8203,14 @@
       "size": 18513
     },
     {
+      "path": "backend/tests/migration-cycle.integration.test.ts",
+      "size": 27582
+    },
+    {
+      "path": "backend/tests/migration-downs-coverage.test.ts",
+      "size": 6057
+    },
+    {
       "path": "backend/tests/migration-engine.test.ts",
       "size": 18177
     },
@@ -8580,7 +8724,11 @@
     },
     {
       "path": "backend/tests/privacy-finance.integration.test.ts",
-      "size": 42538
+      "size": 42848
+    },
+    {
+      "path": "backend/tests/privacy-homonimos-fix7a.integration.test.ts",
+      "size": 15100
     },
     {
       "path": "backend/tests/privacy-legacy-records.integration.test.ts",
@@ -8592,7 +8740,7 @@
     },
     {
       "path": "backend/tests/privacy-subjects-endpoint.test.ts",
-      "size": 23729
+      "size": 24744
     },
     {
       "path": "backend/tests/privacy-subjects.integration.test.ts",
@@ -9520,7 +9668,7 @@
     },
     {
       "path": "docs/adr/ADR-0003-accounting-event.md",
-      "size": 23576
+      "size": 30568
     },
     {
       "path": "docs/adr/README.md",
@@ -9576,7 +9724,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 368854
+      "size": 369046
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -9596,7 +9744,7 @@
     },
     {
       "path": "docs/database/plano-downs-f0.md",
-      "size": 9108
+      "size": 20855
     },
     {
       "path": "docs/deploy-3980fa8-readiness-runbook.md",
@@ -9984,7 +10132,7 @@
     },
     {
       "path": "e2e/helpers/admin-master-host.ts",
-      "size": 1255
+      "size": 1951
     },
     {
       "path": "e2e/helpers/alvo-explicito.ts",
@@ -10812,7 +10960,7 @@
     },
     {
       "path": "requirements/F3.yaml",
-      "size": 27729
+      "size": 30022
     },
     {
       "path": "scripts/admin-master-host-contract.test.mjs",
@@ -10988,11 +11136,11 @@
     },
     {
       "path": "scripts/lib/router-route-inventory.d.mts",
-      "size": 444
+      "size": 504
     },
     {
       "path": "scripts/lib/router-route-inventory.mjs",
-      "size": 4702
+      "size": 8854
     },
     {
       "path": "scripts/lib/vitest-avisos.mjs",
@@ -11220,7 +11368,7 @@
     },
     {
       "path": "src/app/admin-separacao.test.tsx",
-      "size": 5744
+      "size": 9847
     },
     {
       "path": "src/app/backend-navigation-target-contract.test.ts",
@@ -11996,11 +12144,11 @@
     },
     {
       "path": "src/components/platform-admin/PlatformGate.test.tsx",
-      "size": 2455
+      "size": 2696
     },
     {
       "path": "src/components/platform-admin/PlatformGate.tsx",
-      "size": 2151
+      "size": 2304
     },
     {
       "path": "src/components/platform-admin/PlatformShell.test.tsx",

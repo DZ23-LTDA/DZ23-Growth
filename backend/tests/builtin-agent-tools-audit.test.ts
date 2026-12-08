@@ -119,6 +119,8 @@ function context(signal: AbortSignal = new AbortController().signal): AgentToolC
     executionId: 'exec-1',
     idempotencyKey: 'idem-1',
     signal,
+    // F3-FIX7a: a ferramenta do financeiro decide com o perfil de quem executa (aqui, o dono da empresa).
+    access: { profileId: 'dono', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } },
   } as AgentToolContext;
 }
 

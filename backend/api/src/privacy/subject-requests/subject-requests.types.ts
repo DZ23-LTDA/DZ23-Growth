@@ -178,7 +178,10 @@ export interface FinanceDocumentSnapshot {
   factDate: string;
 }
 
-/** Linha de extrato da pessoa (pelo documento, pela conciliação ou pelo nome sem outro documento). */
+/**
+ * Linha de extrato da pessoa: pelo documento, pela conciliação ou (F3-FIX7a: só para mascarar, nunca para exportar)
+ * pelo nome sem documento quando não há homônimo na empresa.
+ */
 export interface FinanceBankTransactionSnapshot {
   id: string;
   /** AAAA-MM-DD. */
@@ -200,6 +203,11 @@ export interface FinanceSnapshot {
   bankTransactions: FinanceBankTransactionSnapshot[];
   /** Pix Automático da pessoa (todos): `factDate` = início, fim, autorização ou cancelamento, o mais recente. */
   pixMandates: Array<{ id: string; factDate: string }>;
+  /**
+   * F3-FIX7a: linhas sem documento só com o nome igual ao dela que NÃO entram (há outra pessoa com o mesmo nome na
+   * empresa, no cadastro ou já anonimizada): ficam como estão e a resposta do pedido registra quantas (ausente = 0).
+   */
+  ambiguousBankTransactions?: number;
 }
 
 export const EMPTY_FINANCE_SNAPSHOT: Readonly<FinanceSnapshot> = Object.freeze({
@@ -431,9 +439,11 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   listRequests(scope: SubjectScope, query: SubjectRequestListQuery, now: Date): Promise<{ items: SubjectRequest[]; total: number }>;
   getParty(tx: Tx | undefined, scope: SubjectScope, partyId: string, lock?: boolean): Promise<PrivacyParty | null>;
   loadPersonalData(scope: SubjectScope, partyId: string): Promise<PartyPersonalDataSource | null>;
-  /** Vendas e títulos da pessoa (para o plano de guarda), na transação da anonimização. */
+  /**
+   * Vendas da pessoa (para o plano de guarda), na transação da anonimização. F3-FIX7a: os títulos vêm do razão
+   * (`financeOf`); a leitura antiga de títulos (`receivablesOf`, workspace_records) saiu.
+   */
   salesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]>;
-  receivablesOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]>;
   /** F2-FIX11: contratos recorrentes da pessoa (vivos e removidos), na transação da anonimização. */
   contractsOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]>;
   /**

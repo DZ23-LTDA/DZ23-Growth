@@ -392,13 +392,9 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     }));
   }
 
-  /**
-   * F3-H1: os títulos em JSON antigo (workspace_records) saíram de cena — a C3 copiou para o razão com o
-   * mesmo id de parcela e a C5 corta o recurso. Quem bloqueia e guarda os títulos agora é `financeOf`.
-   */
-  async receivablesOf(): Promise<ReceivableSnapshot[]> {
-    return [];
-  }
+  // F3-FIX7a: `receivablesOf` (stub vazio desde a F3-H1) saiu da porta: os títulos em JSON antigo (workspace_records)
+  // saíram de cena (a C3 copiou para o razão com o mesmo id de parcela e a C5 corta o recurso). Quem bloqueia e guarda
+  // os títulos é `financeOf`; a exportação lê os títulos a receber do razão (`loadPersonalData`).
 
   async financeOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<FinanceSnapshot> {
     if (!UUID.test(partyId)) return { ...EMPTY_FINANCE_SNAPSHOT };
@@ -434,14 +430,24 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       SELECT name, document_value FROM public.parties WHERE ${by(scope)} AND id = ${id}
     `)).rows[0] as { name: string; document_value: string | null } | undefined;
     // Extrato: ainda sem guarda de outro pedido (a linha é mascarada uma vez só).
+    const notRetained = sql`NOT EXISTS (SELECT 1 FROM public.privacy_retention_records r
+                          WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text)`;
     const transactions = (await tx.execute(sql`
       SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.counterparty_name, t.counterparty_document
         FROM public.fin_bank_transactions t
-       WHERE ${partyBankTransactions(scope, partyId, party?.name ?? null, party?.document_value ?? null)}
-         AND NOT EXISTS (SELECT 1 FROM public.privacy_retention_records r
-                          WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text)
+       WHERE ${partyBankTransactions(scope, partyId, party?.name ?? null, party?.document_value ?? null, 'anonymize')}
+         AND ${notRetained}
        ORDER BY t.posted_on, t.id
     `)).rows as Array<{ id: string; posted_on: string; counterparty_name: string | null; counterparty_document: string | null }>;
+    // F3-FIX7a: linhas só com o nome dela, sem documento, que ficam de fora por haver homônimo na empresa (registradas).
+    const ambiguous = (await tx.execute(sql`
+      SELECT pg_catalog.count(*)::int AS total
+        FROM public.fin_bank_transactions t
+       WHERE t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId}
+         AND ${sameNameWithoutDocument(party?.name ?? null)} AND ${homonymOf(scope, partyId, party?.name ?? null)}
+         AND NOT ${reconciledWithParty(partyId)}
+         AND ${notRetained}
+    `)).rows[0] as { total: number };
     const mandates = (await tx.execute(sql`
       SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, (m.authorized_at)::date, (m.cancelled_at)::date)::text AS fact_date
         FROM public.fin_pix_mandates m
@@ -457,6 +463,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       pendingUnappliedPayments: Number(pending.unapplied),
       bankTransactions: transactions.map((row) => ({ id: row.id, postedOn: row.posted_on, counterpartyName: row.counterparty_name, counterpartyDocument: row.counterparty_document })),
       pixMandates: mandates.map((row) => ({ id: row.id, factDate: row.fact_date })),
+      ambiguousBankTransactions: Number(ambiguous.total),
     };
   }
 
@@ -676,27 +683,65 @@ function financeCountsOf(raw: unknown): FinanceAnonymizationCounts {
   return counts;
 }
 
-/**
- * F3-H1: linhas de extrato da pessoa (empresa explícita): pelo documento da contraparte igual ao dela; pela
- * conciliação (não desfeita) com baixa ou título dela; ou pelo nome igual (sem caixa e sem acento) quando a
- * linha não traz outro documento. Uma linha com documento de outra pessoa nunca entra só pelo nome.
- */
-function partyBankTransactions(scope: SubjectScope, partyId: string, name: string | null, documentValue: string | null): SQL {
-  const document = documentValue && documentValue.length >= 8 ? documentValue.toUpperCase() : null;
-  const compact = sql`pg_catalog.regexp_replace(pg_catalog.upper(COALESCE(t.counterparty_document, '')), '[^0-9A-Z]', '', 'g')`;
-  return sql`t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND (
-    (${document}::text IS NOT NULL AND ${compact} = ${document}::text)
-    OR EXISTS (
+/** F3-FIX7a: documento sem máscara (só letras e dígitos, maiúsculas), dos dois lados; curto demais = nenhum. */
+function compactDocument(value: string | null): string | null {
+  const compact = (value ?? '').toUpperCase().replace(/[^0-9A-Z]/gu, '');
+  return compact.length >= 8 ? compact : null;
+}
+
+const BANK_LINE_DOCUMENT = sql`pg_catalog.regexp_replace(pg_catalog.upper(COALESCE(t.counterparty_document, '')), '[^0-9A-Z]', '', 'g')`;
+
+/** Linha `t` conciliada (sem desfazer) com baixa ou título da pessoa. */
+function reconciledWithParty(partyId: string): SQL {
+  return sql`EXISTS (
       SELECT 1 FROM public.fin_reconciliations rc
         JOIN public.fin_reconciliation_items ri ON ri.tenant_id = rc.tenant_id AND ri.company_id = rc.company_id AND ri.reconciliation_id = rc.id
         LEFT JOIN public.fin_settlements s ON s.tenant_id = ri.tenant_id AND s.company_id = ri.company_id AND s.id = ri.settlement_id
         LEFT JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
         JOIN public.fin_documents d ON d.tenant_id = rc.tenant_id AND d.company_id = rc.company_id AND d.id = COALESCE(ri.document_id, i.document_id)
        WHERE rc.tenant_id = t.tenant_id AND rc.company_id = t.company_id AND rc.bank_transaction_id = t.id AND d.party_id = ${partyId}::uuid
-         AND NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos u WHERE u.tenant_id = rc.tenant_id AND u.company_id = rc.company_id AND u.reconciliation_id = rc.id))
-    OR (${name}::text IS NOT NULL AND pg_catalog.btrim(COALESCE(t.counterparty_name, '')) <> ''
+         AND NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos u WHERE u.tenant_id = rc.tenant_id AND u.company_id = rc.company_id AND u.reconciliation_id = rc.id))`;
+}
+
+/** Linha `t` sem documento com o nome igual ao dado (sem caixa e sem acento). */
+function sameNameWithoutDocument(name: string | null): SQL {
+  return sql`(${name}::text IS NOT NULL AND pg_catalog.btrim(COALESCE(t.counterparty_name, '')) <> ''
         AND dz23_private.search_normalize(t.counterparty_name) = dz23_private.search_normalize(${name}::text)
-        AND (${compact} = '' OR (${document}::text IS NOT NULL AND ${compact} = ${document}::text)))
+        AND ${BANK_LINE_DOCUMENT} = '')`;
+}
+
+/**
+ * F3-FIX7a: há na empresa OUTRA pessoa com o mesmo nome — no cadastro ou já anonimizada (o nome antigo dela
+ * está no registro de guarda). Com homônimo, uma linha só com o nome pode ser de qualquer um dos dois.
+ */
+function homonymOf(scope: SubjectScope, partyId: string, name: string | null): SQL {
+  return sql`(EXISTS (SELECT 1 FROM public.parties p
+                 WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id <> ${partyId}::uuid
+                   AND dz23_private.search_normalize(p.name) = dz23_private.search_normalize(${name}::text))
+       OR EXISTS (SELECT 1 FROM public.privacy_retention_records r
+                   WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.party_id IS DISTINCT FROM ${partyId}::uuid
+                     AND dz23_private.search_normalize(r.retained_name) = dz23_private.search_normalize(${name}::text)))`;
+}
+
+/**
+ * F3-H1 / F3-FIX7a: linhas de extrato da pessoa (empresa explícita).
+ *   - `export` (o que vai para o titular): SÓ pelo documento da contraparte igual ao dela ou pela conciliação
+ *     (não desfeita) com baixa ou título dela. Nome igual não basta: a linha sem documento pode ser de um
+ *     homônimo ou de alguém fora do cadastro, e a exportação entregaria dado de terceiro.
+ *   - `anonymize` (o que é mascarado e guardado): o mesmo, mais a linha sem documento com o nome igual ao dela
+ *     QUANDO não há outra pessoa com esse nome na empresa (nem no cadastro, nem já anonimizada). Com homônimo a
+ *     linha fica como está (contada em `ambiguousBankTransactions`), porque mascarar destruiria dado de outra pessoa.
+ * Uma linha com documento de outra pessoa nunca entra pelo nome.
+ */
+function partyBankTransactions(scope: SubjectScope, partyId: string, name: string | null, documentValue: string | null, mode: 'export' | 'anonymize'): SQL {
+  const document = compactDocument(documentValue);
+  const byName = mode === 'anonymize'
+    ? sql`OR (${sameNameWithoutDocument(name)} AND NOT ${homonymOf(scope, partyId, name)})`
+    : sql``;
+  return sql`t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND (
+    (${document}::text IS NOT NULL AND ${BANK_LINE_DOCUMENT} = ${document}::text)
+    OR ${reconciledWithParty(partyId)}
+    ${byName}
   )`;
 }
 
@@ -737,16 +782,17 @@ async function loadFinanceExport(tx: DatabaseTransaction, scope: SubjectScope, p
      WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
      ORDER BY m.created_at, m.id
   `)).rows as Array<{ id: string; status: string; frequency: string; start_date: string; end_date: string | null; authorized_at: Date | string | null; cancelled_at: Date | string | null }>;
-  // Extrato da pessoa: o de agora (documento, conciliação, nome) e o já mascarado pela anonimização dela.
-  const party = (await tx.execute(sql`SELECT name FROM public.parties WHERE ${by(scope)} AND id = ${id}`)).rows[0] as { name: string } | undefined;
+  // Extrato da pessoa (F3-FIX7a: só documento ou conciliação, nunca só o nome): o de agora e o já mascarado pela
+  // anonimização dela — este só quando a guarda prova o vínculo (documento da linha guardado) ou a conciliação continua.
   const transactions = (await tx.execute(sql`
     SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.amount_cents::text AS amount_cents, t.description, t.counterparty_name, t.counterparty_document
       FROM public.fin_bank_transactions t
-     WHERE (${partyBankTransactions(scope, partyId, party?.name ?? null, documentValue)})
+     WHERE (${partyBankTransactions(scope, partyId, null, documentValue, 'export')})
         OR (t.tenant_id = ${scope.tenantId} AND t.company_id = ${scope.companyId} AND EXISTS (
               SELECT 1 FROM public.privacy_retention_records r
                WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.party_id = ${id}
-                 AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text))
+                 AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text
+                 AND (r.retained_document_value IS NOT NULL OR ${reconciledWithParty(partyId)})))
      ORDER BY t.posted_on, t.id
   `)).rows as Array<{ id: string; posted_on: string; amount_cents: string; description: string; counterparty_name: string | null; counterparty_document: string | null }>;
   return {
@@ -812,7 +858,7 @@ export function drizzlePrivacySubjectsStore(database: DatabaseService): DrizzleP
 
 export interface InMemoryPrivacySubjectsOptions {
   parties: PartiesRepository<unknown>;
-  /** Títulos da pessoa (padrão: nenhum). */
+  /** Títulos da pessoa, só para a exportação em memória (padrão: nenhum). F3-FIX7a: a anonimização usa `finance`. */
   receivables?: (scope: SubjectScope, partyId: string) => Promise<ReceivableSnapshot[]>;
   /** Vendas da pessoa (padrão: nenhuma). */
   sales?: (scope: SubjectScope, partyId: string) => Promise<SaleSnapshot[]>;
@@ -967,10 +1013,6 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
 
   async salesOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<SaleSnapshot[]> {
     return this.options.sales?.(scope, partyId) ?? [];
-  }
-
-  async receivablesOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<ReceivableSnapshot[]> {
-    return this.options.receivables?.(scope, partyId) ?? [];
   }
 
   async contractsOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<ContractSnapshot[]> {

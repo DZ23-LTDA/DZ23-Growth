@@ -1,4 +1,6 @@
 import { MoneyError, toCents } from '../../../shared/src/money.js';
+import { decideAccess } from '../access-control/access-policy.js';
+import { accessDeniedMessage } from '../access-control/require-access.js';
 import { AuditWriteError } from '../audit-trail/audit-writer.js';
 import { FinanceLedgerService, PostgresFinancePartyReader, postgresFinanceLedgerDeps } from '../finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../finance/setup/setup.repository.js';
@@ -23,6 +25,12 @@ import type { AgentToolContext } from './agent-tool.types.js';
  * - a pessoa (`customerId`) precisa ser da empresa (senão 404 `AGENT_TOOL_CUSTOMER_NOT_FOUND`);
  * - idempotente pela execução: `agent-tool:<execução>:<chave>` (retomar a execução não lança outro título);
  * - a trilha `finance.*` vai como ator "agent" (o agente da execução), na MESMA transação do lançamento.
+ * - F3-FIX7a: ANTES de abrir a transação, decide com o perfil de quem executa (`context.access`, o de quem pediu
+ *   ou aprovou), pelo mesmo `decideAccess` das telas: `finance_receivables.create` no título que vai nascer (dono =
+ *   quem executa, sem conta bancária e sem centro de custo). Sem perfil: 403 ACCESS_CONTEXT_REQUIRED; sem a ação:
+ *   403; perfil limitado por conta ou centro de custo: 403 ACCESS_SCOPE_DENIED (o título sairia do escopo dele);
+ *   "só os seus" passa (o dono é ele). Só depois disso o razão grava com o ator `system` + via `agente`: a decisão
+ *   de acesso já foi tomada aqui, e `system` só marca no evento contábil que quem lançou foi o agente.
  */
 export type AgentReceivableInput = {
   customerId: string;
@@ -62,6 +70,7 @@ export function ledgerAgentReceivables<Tx>(deps: LedgerAgentReceivablesDeps<Tx>)
         if (error instanceof MoneyError) throw new AgentExecutionError('AGENT_TOOL_INPUT_INVALID', 'Valor inválido: use reais com no máximo 2 casas decimais.', 422);
         throw error;
       }
+      assertMayCreateReceivable(context);
       return deps.transaction(scope, async (tx) => {
         const party = await deps.parties.find(tx, scope, input.customerId);
         if (!party) throw new AgentExecutionError('AGENT_TOOL_CUSTOMER_NOT_FOUND', 'O cliente não foi encontrado nesta empresa.', 404);
@@ -86,6 +95,20 @@ export function ledgerAgentReceivables<Tx>(deps: LedgerAgentReceivablesDeps<Tx>)
   };
 }
 
+/** F3-FIX7a: o perfil de quem executa pode criar ESTE título (dono = ele, sem conta e sem centro de custo)? */
+function assertMayCreateReceivable(context: AgentToolContext): void {
+  if (!context.access) {
+    throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para criar o título.', 403);
+  }
+  const target = {
+    resource: 'finance_receivables' as const,
+    action: 'create' as const,
+    record: { ownerId: context.actorId, bankAccountId: null, costCenterId: null },
+  };
+  const decision = decideAccess(context.actorId, context.access, target);
+  if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+}
+
 async function receivableCategory<Tx>(deps: LedgerAgentReceivablesDeps<Tx>, tx: Tx, scope: FinanceScope): Promise<string> {
   try {
     return (await deps.setup.categoryBySystemKey(tx, scope, RECEIVABLE_CATEGORY_KEY)).id;
@@ -99,15 +122,21 @@ async function receivableCategory<Tx>(deps: LedgerAgentReceivablesDeps<Tx>, tx: 
 /**
  * Trilha do lançamento como ator "agent" (o agente da execução), na empresa da execução. No Postgres, na
  * transação do lançamento (se falhar, o título é desfeito); na memória (sem transação), direto.
+ * F3-FIX7a: com transação e um sink que não grava nela, falha FECHADA (503, nada gravado fora da transação):
+ * antes caía em `record`, fora dela (o título podia ser desfeito e a trilha ficar, ou o contrário).
  */
 export function agentFinanceAuditWriter<Tx>(sink: () => AuditSink | undefined, context: AgentToolContext): FinanceLedgerAuditWriter<Tx> {
   const request = { id: context.requestId, ip: undefined, headers: {}, authenticated: false } as unknown as FastifyRequest;
   return async (event, tx) => {
     const target = sink();
     if (!target) throw new AgentExecutionError('AGENT_TOOL_AUDIT_UNAVAILABLE', 'A trilha de auditoria não está disponível; nada foi lançado.', 503);
+    const inTransaction = tx !== undefined && tx !== null;
+    if (inTransaction && !target.recordInTransaction) {
+      throw new AgentExecutionError('AGENT_TOOL_AUDIT_UNAVAILABLE', 'A trilha de auditoria não grava na transação do lançamento; nada foi lançado.', 503);
+    }
     const stamped = { ...event, actorKind: 'agent' as const, actorId: context.agentId, scope: { tenantId: context.tenantId, companyId: context.companyId } };
     try {
-      if (tx && target.recordInTransaction) await target.recordInTransaction(request, stamped, tx as unknown as DatabaseTransaction);
+      if (inTransaction) await target.recordInTransaction!(request, stamped, tx as unknown as DatabaseTransaction);
       else await target.record(request, stamped);
     } catch (error) {
       throw error instanceof AuditWriteError ? error : new AuditWriteError(error);
