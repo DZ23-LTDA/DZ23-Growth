@@ -122,6 +122,9 @@ test.describe("F3-J2 acesso", () => {
       summary.lembretes = Number(reminders[0]!.n);
       if ([...new Set(dues.map((row) => row.due))].some((due) => new Date(`${due}T12:00:00Z`).getUTCDay() !== 0)) {
         expect(Number(summary.lembretes), "um lembrete por parcela das duas vendas").toBeGreaterThanOrEqual(2);
+      } else {
+        // Lote 19 (DeepSeek): a régua não manda no domingo; o pulo fica registrado no relatório, nunca em silêncio.
+        test.info().annotations.push({ type: "NOT_TESTED", description: "lembrete do vendedor: todos os vencimentos das vendas caíram num domingo" });
       }
     });
 
@@ -163,6 +166,7 @@ test.describe("F3-J2 acesso", () => {
       await expect(p.getByRole("main")).not.toContainText("Lote nº");
       summary.vendedorPagamentos = (await p.getByRole("main").innerText()).slice(0, 300);
       others.push(...seller.blocked);
+      otherErrors.push(...seller.errors);
       await seller.close();
     });
 

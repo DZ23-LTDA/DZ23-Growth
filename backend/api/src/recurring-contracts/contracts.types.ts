@@ -59,6 +59,12 @@ export type ContractAdjustmentStatus = (typeof CONTRACT_ADJUSTMENT_STATUSES)[num
 
 export const MAX_CONTRACT_ITEMS = 500;
 export const MAX_GENERATE_DAYS_BEFORE = 60;
+/**
+ * F3-FIX15: com mandato Pix Automático ATIVO, o título da competência sai com pelo menos esta antecedência do
+ * vencimento (a borda de cima da janela do job `pix-automatico-agendamento`, vencimento entre hoje + 2 e hoje +
+ * 10; o teste f3-fix15 confere que é igual a `PIX_AUTOMATICO_WINDOW_MAX_DAYS`).
+ */
+export const PIX_AUTOMATICO_MANDATE_LEAD_DAYS = 10;
 export const MAX_CONTRACT_NUMBER = 2_147_483_647;
 /** `terms` (seções e versões do contrato antigo) até 1 MiB em JSON. */
 export const MAX_TERMS_BYTES = 1_048_576;

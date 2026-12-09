@@ -81,6 +81,9 @@ function requireDatabaseEnv() {
   for (const name of names) {
     const host = new URL(process.env[name]).hostname;
     if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) throw new Error(`${name} não é local`);
+    // Lote 19 (Codex): só banco reservado para teste (dz23_f3_* ou *_e2e); um banco local de desenvolvimento com dados não serve.
+    const database = decodeURIComponent(new URL(process.env[name]).pathname.replace(/^\//u, ''));
+    if (!/^(dz23_f\d+_[a-z0-9_]+|[a-z0-9_]+_e2e)$/u.test(database)) throw new Error(`${name} aponta para "${database}", que não é um banco descartável de teste (use dz23_f3_* ou *_e2e)`);
   }
   return Object.fromEntries(names.map((name) => [name, process.env[name]]));
 }

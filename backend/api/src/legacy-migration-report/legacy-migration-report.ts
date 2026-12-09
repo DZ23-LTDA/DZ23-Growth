@@ -28,6 +28,11 @@ export type LegacyNotMigratedItem = {
 export type LegacyMigrationReport = {
   /** Quantos registros antigos não vieram (a lista pode ser cortada em `LEGACY_REPORT_MAX_ITEMS`). */
   notMigratedCount: number;
+  /**
+   * F3-FIX15: quantos de fato NÃO vieram (sem os avisos "Migrado, confira", que vieram). Opcional: só aparece
+   * quando há aviso na lista; sem ele, vale `notMigratedCount` (a forma da resposta fica igual à de antes).
+   */
+  missingCount?: number;
   items: LegacyNotMigratedItem[];
   /** Quando o relatório foi gravado (a migração); `null` sem relatório nesta empresa. */
   generatedAt: string | null;
@@ -39,6 +44,11 @@ export interface LegacyMigrationReportReader {
 
 export const LEGACY_REPORT_MAX_ITEMS = 500;
 const LABEL_MAX = 120;
+/** F3-FIX15: aviso da C3 ("Migrado, confira: …"): o registro VEIO para o sistema novo (code 'aviso' ou, sem code, pelo texto). */
+export function legacyItemCameWithWarning(item: Pick<LegacyNotMigratedItem, 'reason' | 'code'>): boolean {
+  return item.code === 'aviso' || (item.code === undefined && item.reason.startsWith('Migrado, confira'));
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 type ReportRow = { not_migrated: unknown; updated_at: Date | string };
@@ -64,7 +74,13 @@ export function summarizeLegacyReports(rows: ReadonlyArray<{ notMigrated: unknow
     }
   }
   const all = [...byKey.values()].sort((a, b) => a.resource.localeCompare(b.resource) || (a.label ?? '').localeCompare(b.label ?? '') || a.id.localeCompare(b.id));
-  return { notMigratedCount: all.length, items: all.slice(0, LEGACY_REPORT_MAX_ITEMS), generatedAt };
+  const warnings = all.filter(legacyItemCameWithWarning).length;
+  return {
+    notMigratedCount: all.length,
+    ...(warnings > 0 ? { missingCount: all.length - warnings } : {}),
+    items: all.slice(0, LEGACY_REPORT_MAX_ITEMS),
+    generatedAt,
+  };
 }
 
 /** Postgres: dentro de `withTenantScope` da empresa da sessão (RLS da tabela e do legado). */

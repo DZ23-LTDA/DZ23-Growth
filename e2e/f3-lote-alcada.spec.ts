@@ -33,12 +33,13 @@ import {
 const FORNECEDOR_A = "Aluguel do galpão J2";
 const FORNECEDOR_B = "Manutenção das máquinas J2";
 
-async function asUser(browser: Browser, user: F3User, isMobile: boolean): Promise<{ page: Page; close: () => Promise<void>; blocked: string[] }> {
+async function asUser(browser: Browser, user: F3User, isMobile: boolean): Promise<{ page: Page; close: () => Promise<void>; blocked: string[]; errors: string[] }> {
   const context = await browser.newContext({ locale: "pt-BR", timezoneId: "America/Sao_Paulo", serviceWorkers: "block", viewport: isMobile ? { width: 390, height: 844 } : { width: 1280, height: 900 } });
   const blocked = await blockExternalNetwork(context);
   const page = await context.newPage();
+  const errors = await watchScreenErrors(page);
   await login(page, user);
-  return { page, blocked, close: () => context.close() };
+  return { page, blocked, errors, close: () => context.close() };
 }
 
 async function openBatch(page: Page) {
@@ -70,6 +71,7 @@ test.describe("F3-J2 lote com alçada e DDA", () => {
     await startTrace(context, `${testInfo.title} (${testInfo.project.name})`);
     const summary: Record<string, unknown> = { hoje: today, vencimento: due };
     const others: string[] = [];
+    const otherErrors: string[] = [];
 
     await test.step("preparo (financeiro): conta de saída e duas contas a pagar", async () => {
       await createBankAccount(page, { name: "Banco Simulado", openingBalance: "20.000,00", openingDate: `${today.slice(0, 7)}-01`, main: true });
@@ -107,11 +109,13 @@ test.describe("F3-J2 lote com alçada e DDA", () => {
       const panelDona = await approve(dona.page);
       await expect(panelDona.getByText("Aprovações: 1 de 2")).toBeVisible();
       others.push(...dona.blocked);
+      otherErrors.push(...dona.errors);
       await dona.close();
       const aprovadora = await asUser(browser, company.users.aprovador, isMobile);
       const panelAprov = await approve(aprovadora.page);
       await expect(panelAprov.getByText("Aprovações: 2 de 2")).toBeVisible();
       others.push(...aprovadora.blocked);
+      otherErrors.push(...aprovadora.errors);
       await aprovadora.close();
     });
 
@@ -177,7 +181,7 @@ test.describe("F3-J2 lote com alçada e DDA", () => {
 
     const trace = await stopTrace(context, testInfo, "lote-alcada", company);
     const video = await page.video()?.path();
-    expectCleanRun(screenErrors, [...blocked, ...others]);
+    expectCleanRun([...screenErrors, ...otherErrors], [...blocked, ...others]);
     await saveEvidence(testInfo, "lote-alcada", [trace, ...(video ? [video] : [])], summary);
   });
 });

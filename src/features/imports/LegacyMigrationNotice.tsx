@@ -19,10 +19,14 @@ export interface LegacyNotMigratedItem {
   id: string;
   reason: string;
   label: string | null;
+  /** Código do motivo (F3-J2); 'aviso' = veio para o sistema novo, só pede conferência. */
+  code?: string;
 }
 
 export interface LegacyMigrationReport {
+  /** F3-FIX15: só o que de fato não veio (os avisos "Migrado, confira" vieram e ficam fora). */
   notMigratedCount: number;
+  /** Lista só com o que não veio. */
   items: LegacyNotMigratedItem[];
 }
 
@@ -44,13 +48,16 @@ const REASON_LABELS: Record<string, string> = {
   id_em_uso_no_dominio_novo: "já existe um registro com o mesmo código",
 };
 
+/** F3-J2/FIX15: aviso da migração ("Migrado, confira: …"): o registro VEIO; não entra neste aviso. */
+function cameWithWarning(item: LegacyNotMigratedItem): boolean {
+  return item.code === "aviso" || (item.code === undefined && item.reason.startsWith("Migrado, confira"));
+}
+
 function parseReport(raw: unknown): LegacyMigrationReport {
   const value = raw && typeof raw === "object" && "data" in raw ? (raw as { data: unknown }).data : raw;
   const data = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const items = Array.isArray(data.items) ? data.items : [];
-  return {
-    notMigratedCount: typeof data.notMigratedCount === "number" && Number.isFinite(data.notMigratedCount) ? data.notMigratedCount : 0,
-    items: items
+  const parsed = items
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
       .filter((item) => typeof item.id === "string" && typeof item.resource === "string" && typeof item.reason === "string")
       .map((item) => ({
@@ -58,8 +65,16 @@ function parseReport(raw: unknown): LegacyMigrationReport {
         id: item.id as string,
         reason: item.reason as string,
         label: typeof item.label === "string" && item.label.trim() !== "" ? item.label : null,
-      })),
-  };
+        ...(typeof item.code === "string" && item.code !== "" ? { code: item.code } : {}),
+      }));
+  const missing = parsed.filter((item) => !cameWithWarning(item));
+  const total = typeof data.notMigratedCount === "number" && Number.isFinite(data.notMigratedCount) ? data.notMigratedCount : 0;
+  // F3-FIX15: `missingCount` (opcional) conta só o que não veio; sem ele (API antiga ou sem aviso), desconta os
+  // avisos que estão na lista.
+  const count = typeof data.missingCount === "number" && Number.isFinite(data.missingCount)
+    ? data.missingCount
+    : total - (parsed.length - missing.length);
+  return { notMigratedCount: Math.max(count, missing.length, 0), items: missing };
 }
 
 export function LegacyMigrationNotice() {

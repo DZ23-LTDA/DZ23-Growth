@@ -65,4 +65,49 @@ describe("F2-FIX16 — aviso do que não veio do sistema anterior (Importação)
     await waitFor(() => expect(mockedApi.get).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+  it("F3-FIX15: conta só o que não veio; os avisos (vieram, mas confira) ficam fora da contagem e da lista", async () => {
+    const C = "33333333-3333-4333-8333-333333333333";
+    mockedApi.get.mockResolvedValue({ success: true, data: {
+      notMigratedCount: 7,
+      missingCount: 3,
+      items: [
+        { resource: "finance", id: A, code: "aviso", reason: "Migrado, confira: título sem categoria.", label: "Aluguel antigo" },
+        { resource: "contacts", id: B, reason: "erro_banco", label: "Cliente Antigo Ltda" },
+        { resource: "finance", id: C, reason: "Migrado, confira: conta bancária não existe.", label: "Luz antiga" },
+      ],
+      generatedAt: "2026-12-09T10:00:00.000Z",
+    } });
+    renderWithProviders(<LegacyMigrationNotice />);
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("3 registros do sistema anterior não foram trazidos na migração.");
+    await userEvent.click(screen.getByText("Ver a lista"));
+    expect(screen.getByText(/Cliente Antigo Ltda/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Aluguel antigo/u)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Luz antiga/u)).not.toBeInTheDocument();
+    expect(screen.getByText("E mais 2 que não cabem aqui.")).toBeInTheDocument();
+  });
+
+  it("F3-FIX15: sem missingCount (API antiga), desconta os avisos da lista; só avisos → não mostra nada", async () => {
+    mockedApi.get.mockResolvedValueOnce({ success: true, data: {
+      notMigratedCount: 2,
+      items: [
+        { resource: "finance", id: A, code: "aviso", reason: "Migrado, confira: x.", label: "Aluguel antigo" },
+        { resource: "contacts", id: B, reason: "erro_banco", label: "Cliente Antigo Ltda" },
+      ],
+      generatedAt: "2026-12-09T10:00:00.000Z",
+    } });
+    const first = renderWithProviders(<LegacyMigrationNotice />);
+    expect(await screen.findByRole("status")).toHaveTextContent("1 registro do sistema anterior não foi trazido na migração.");
+    first.unmount();
+
+    mockedApi.get.mockResolvedValueOnce({ success: true, data: {
+      notMigratedCount: 1,
+      missingCount: 0,
+      items: [{ resource: "finance", id: A, code: "aviso", reason: "Migrado, confira: x.", label: "Aluguel antigo" }],
+      generatedAt: "2026-12-09T10:00:00.000Z",
+    } });
+    renderWithProviders(<LegacyMigrationNotice />);
+    await waitFor(() => expect(mockedApi.get).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });

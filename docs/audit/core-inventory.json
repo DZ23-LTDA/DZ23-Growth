@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "0543a1f8575e59ff30770d0cc41a3a274a59bc2c",
+  "commit": "671cb8a3501e59c2f480f1c90a840bc718458645",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4238,
+  "file_count": 4241,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24589
+      "size": 24624
     },
     {
       "path": ".gitignore",
@@ -3468,7 +3468,7 @@
     },
     {
       "path": "backend/api/src/legacy-migration-report/legacy-migration-report.ts",
-      "size": 6379
+      "size": 7156
     },
     {
       "path": "backend/api/src/main.ts",
@@ -4472,7 +4472,7 @@
     },
     {
       "path": "backend/api/src/recurring-contracts/billing.job.ts",
-      "size": 36679
+      "size": 40646
     },
     {
       "path": "backend/api/src/recurring-contracts/contracts-validation.ts",
@@ -4492,7 +4492,7 @@
     },
     {
       "path": "backend/api/src/recurring-contracts/contracts.types.ts",
-      "size": 10628
+      "size": 11228
     },
     {
       "path": "backend/api/src/recurring-contracts/in-memory-contracts.repository.ts",
@@ -7651,6 +7651,18 @@
       "size": 17878
     },
     {
+      "path": "backend/tests/f3-fix15-legacy-report-count.test.ts",
+      "size": 2713
+    },
+    {
+      "path": "backend/tests/f3-fix15-pix-automatico-antecedencia.test.ts",
+      "size": 9910
+    },
+    {
+      "path": "backend/tests/f3-fix15.integration.test.ts",
+      "size": 13755
+    },
+    {
       "path": "backend/tests/f3-fix2-cobrancas-concorrencia-migration.test.ts",
       "size": 6456
     },
@@ -10104,7 +10116,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 404503
+      "size": 405286
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10504,7 +10516,7 @@
     },
     {
       "path": "e2e/f3-acesso.spec.ts",
-      "size": 13790
+      "size": 14124
     },
     {
       "path": "e2e/f3-cobranca-baixa.spec.ts",
@@ -10520,7 +10532,7 @@
     },
     {
       "path": "e2e/f3-lote-alcada.spec.ts",
-      "size": 11348
+      "size": 11571
     },
     {
       "path": "e2e/f3-migracao-legado.spec.ts",
@@ -10624,7 +10636,7 @@
     },
     {
       "path": "e2e/stubs/f3-stack.mjs",
-      "size": 32224
+      "size": 32649
     },
     {
       "path": "e2e/stubs/first-use-stack.mjs",
@@ -14156,11 +14168,11 @@
     },
     {
       "path": "src/features/imports/LegacyMigrationNotice.test.tsx",
-      "size": 3453
+      "size": 6074
     },
     {
       "path": "src/features/imports/LegacyMigrationNotice.tsx",
-      "size": 4586
+      "size": 5781
     },
     {
       "path": "src/features/imports/api.test.ts",
