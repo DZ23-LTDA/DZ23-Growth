@@ -66,11 +66,24 @@ export interface ChargeContext {
   authorize: (installment: ChargeInstallmentContext, action: ChargeAction) => void;
 }
 
+/**
+ * F3-FIX11: tarifa do provedor registrada para (provedor, id do pagamento) — o título a pagar da F3-TARIFA (origem
+ * `cobranca`). `refunded`: o provedor devolveu a tarifa (a baixa dela foi estornada). Sem registro → null.
+ */
+export interface ChargeProviderFeeReader<Tx = unknown> {
+  find(tx: Tx, scope: FinanceScope, provider: string, providerChargeId: string): Promise<{ feeCents: number; refunded: boolean } | null>;
+}
+
 export interface ChargesBackend<Tx = unknown> {
   repository: ChargesRepository<Tx>;
   publicScope: ChargePublicScopeResolver;
   transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** F3-FIX11: leitura da tarifa do provedor (padrão Postgres: o razão). Sem ela, `providerFeeCents`/`netCents` saem null. */
+  providerFees?: ChargeProviderFeeReader<Tx>;
 }
+
+/** F3-FIX11: tipos de cobrança sob demanda que o provedor da empresa atende agora (sem nome de provedor nem credencial). */
+export type ChargeAvailability = Record<'boleto_pix' | 'pix' | 'cartao_link', boolean>;
 
 export interface ChargeView {
   id: string;
@@ -104,6 +117,14 @@ export interface ChargeView {
   createdAt: string;
   updatedAt: string;
   createdBy: string;
+  /** F3-FIX11: primeira abertura da página pública por um navegador (null: ainda não aberta). */
+  viewedAt: string | null;
+  /**
+   * F3-FIX11: só em cobrança PAGA, na lista e no detalhe. Tarifa que o provedor descontou (título da F3-TARIFA; devolvida
+   * → 0) e o líquido (`paidCents − tarifa`). null: não paga, ou o provedor não informou tarifa (a tela mostra só o pago).
+   */
+  providerFeeCents: number | null;
+  netCents: number | null;
   /** Só no "Atualizar": o que o provedor disse agora (a baixa de 'paga' é da E5). */
   providerStatus?: ProviderCharge['status'];
   providerPaidCents?: number;
@@ -230,24 +251,55 @@ export class ChargesService<Tx = unknown> {
       barcode: charge.barcode, checkoutUrl: charge.checkoutUrl, publicUrl: this.publicUrlOf(charge.id), paidAt: charge.paidAt, paidCents: charge.paidCents,
       failureCode: charge.failureCode, failureMessage: charge.failureMessage, outcomeUncertain: charge.outcomeUncertain, cancelReason: charge.cancelReason,
       cancelledAt: charge.cancelledAt, replacesChargeId: charge.replacesChargeId, createdAt: charge.createdAt, updatedAt: charge.updatedAt,
-      createdBy: charge.createdBy,
+      createdBy: charge.createdBy, viewedAt: charge.viewedAt, providerFeeCents: null, netCents: null,
     };
+  }
+
+  /** F3-FIX11: tarifa e líquido da cobrança paga (na transação de quem chama). */
+  private async withFee<V extends ChargeView>(tx: Tx, scope: FinanceScope, view: V): Promise<V> {
+    const reader = this.options.backend.providerFees;
+    if (!reader || view.status !== 'paga' || view.paidCents === null || view.providerChargeId === null) return view;
+    const fee = await reader.find(tx, scope, view.provider, view.providerChargeId);
+    if (!fee) return view;
+    const providerFeeCents = fee.refunded ? 0 : fee.feeCents;
+    return { ...view, providerFeeCents, netCents: view.paidCents - providerFeeCents };
   }
 
   /* ---------------------------------------------------------------------------------- leitura */
 
   async list(scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListItem[]; total: number; page: number; pageSize: number }> {
-    const result = await this.tx(scope, (tx) => this.repo.list(tx, scope, filter, visibility));
-    return {
-      items: result.items.map((row) => ({ ...this.view(row), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
-        documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId })),
-      total: result.total, page: filter.page, pageSize: filter.pageSize,
-    };
+    return this.tx(scope, async (tx) => {
+      const result = await this.repo.list(tx, scope, filter, visibility);
+      const items: ChargeListItem[] = [];
+      for (const row of result.items) {
+        items.push(await this.withFee(tx, scope, { ...this.view(row), installmentNumber: row.installmentNumber, installmentsCount: row.installmentsCount,
+          documentId: row.documentId, partyId: row.partyId, ownerId: row.ownerId }));
+      }
+      return { items, total: result.total, page: filter.page, pageSize: filter.pageSize };
+    });
   }
 
   async get(context: ChargeContext, scope: FinanceScope, chargeId: string): Promise<ChargeView> {
     const { charge } = await this.loadAuthorized(context, scope, chargeId, 'view');
-    return this.view(charge);
+    return this.tx(scope, (tx) => this.withFee(tx, scope, this.view(charge)));
+  }
+
+  /**
+   * F3-FIX11: o que dá para cobrar agora, por tipo, sem expor provedor nem credencial (para a tela já desabilitar
+   * "Boleto com Pix", "Pix" ou "Cartão" antes de tentar). Só confere a configuração (não chama o provedor).
+   */
+  async availability(scope: FinanceScope): Promise<ChargeAvailability> {
+    const result: ChargeAvailability = { boleto_pix: false, pix: false, cartao_link: false };
+    for (const kind of Object.keys(result) as Array<keyof ChargeAvailability>) {
+      try {
+        const resolved = await this.options.router.resolve(scope, kind);
+        await resolved.release().catch(() => undefined);
+        result[kind] = true;
+      } catch (error) {
+        if (!(error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED')) throw error;
+      }
+    }
+    return result;
   }
 
   private async loadAuthorized(context: ChargeContext, scope: FinanceScope, chargeId: string, action: ChargeAction): Promise<{ charge: ChargeRecord; installment: ChargeInstallmentContext }> {
@@ -660,7 +712,11 @@ export class ChargesService<Tx = unknown> {
 
   /* ---------------------------------------------------------------------------------- página pública */
 
-  async publicView(token: string): Promise<PublicChargeView | null> {
+  /**
+   * F3-FIX11: `markViewed` (a rota decide: navegador de verdade, não robô de pré-visualização de link) grava a PRIMEIRA
+   * abertura — só a hora, uma vez, sem nada da pessoa. Cobrança indisponível (404) não marca.
+   */
+  async publicView(token: string, options: { markViewed?: boolean } = {}): Promise<PublicChargeView | null> {
     if (typeof token !== 'string' || !CHARGE_PUBLIC_TOKEN_PATTERN.test(token)) return null;
     const hash = chargeTokenHash(token);
     const scope = await this.options.backend.publicScope.resolvePublicScope(hash);
@@ -668,7 +724,9 @@ export class ChargesService<Tx = unknown> {
     return this.tx(scope, async (tx) => {
       const charge = await this.repo.findByTokenHash(tx, scope, hash);
       if (!charge) return null;
-      return toPublicChargeView(charge, await this.repo.companyName(tx, scope), this.now());
+      const view = toPublicChargeView(charge, await this.repo.companyName(tx, scope), this.now());
+      if (view && options.markViewed === true && charge.viewedAt === null) await this.repo.markViewed(tx, scope, charge.id);
+      return view;
     });
   }
 }

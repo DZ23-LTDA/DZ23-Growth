@@ -48,7 +48,53 @@ export const PDF_STATEMENT_LIMITS = Object.freeze({
   /** Teto de memória do worker que lê o PDF (heap \"old\" do V8, em MB). */
   maxWorkerHeapMb: 256,
   maxLines: 5_000,
+  /** F3-FIX11: leituras de PDF ao mesmo tempo por processo (cada uma é um worker de até `maxWorkerHeapMb`). */
+  maxConcurrentWorkers: 2,
+  /** F3-FIX11: leituras esperando vaga por processo; além disso → STATEMENT_PDF_BUSY (503), sem abrir worker. */
+  maxQueuedReads: 4,
 });
+
+/**
+ * F3-FIX11 (auditoria lote 15): semáforo de leituras de PDF por processo. `acquire` reserva a vaga (ou o lugar na fila)
+ * na HORA da chamada; fila cheia → STATEMENT_PDF_BUSY sem abrir worker. A vaga volta sempre (sucesso, erro ou prazo),
+ * pela função devolvida por `acquire`, que só libera uma vez. A espera na fila é limitada pelo prazo duro de cada leitura.
+ */
+export interface PdfWorkerPool {
+  acquire(): Promise<() => void>;
+  stats(): { running: number; queued: number };
+}
+
+export function createPdfWorkerPool(limits: { maxConcurrent: number; maxQueued: number }): PdfWorkerPool {
+  if (!Number.isInteger(limits.maxConcurrent) || limits.maxConcurrent < 1 || !Number.isInteger(limits.maxQueued) || limits.maxQueued < 0) {
+    throw new Error('PDF_WORKER_POOL_INVALID');
+  }
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  const releaser = (): (() => void) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    };
+  };
+  return {
+    acquire() {
+      if (running < limits.maxConcurrent) {
+        running += 1;
+        return Promise.resolve(releaser());
+      }
+      if (waiting.length >= limits.maxQueued) return Promise.reject(new StatementError('STATEMENT_PDF_BUSY'));
+      // A vaga passa direto de quem sai para quem espera (running não muda).
+      return new Promise((resolve) => { waiting.push(() => resolve(releaser())); });
+    },
+    stats: () => ({ running, queued: waiting.length }),
+  };
+}
+
+const DEFAULT_PDF_WORKER_POOL = createPdfWorkerPool({ maxConcurrent: PDF_STATEMENT_LIMITS.maxConcurrentWorkers, maxQueued: PDF_STATEMENT_LIMITS.maxQueuedReads });
 
 export const PDF_STATEMENT_LAYOUTS = ['valor-cd', 'credito-debito', 'agrupado-por-dia'] as const;
 export type PdfStatementLayout = (typeof PDF_STATEMENT_LAYOUTS)[number];
@@ -127,6 +173,8 @@ export interface PdfExtractOptions {
   maxMillis?: number;
   maxHeapMb?: number;
   workerUrl?: URL;
+  /** F3-FIX11: semáforo das leituras (padrão: o do processo). */
+  pool?: PdfWorkerPool;
 }
 
 /** O worker roda do .js compilado (dist) e, nos testes, do próprio .ts (Node remove os tipos). */
@@ -141,6 +189,15 @@ function defaultWorkerUrl(): URL {
  * teto (`resourceLimits`): estourou → STATEMENT_PDF_TOO_HEAVY. O event loop da API nunca roda o pdf.js.
  */
 async function readPdfRows(content: Buffer, options: PdfExtractOptions): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
+  const release = await (options.pool ?? DEFAULT_PDF_WORKER_POOL).acquire();
+  try {
+    return await readPdfRowsInWorker(content, options);
+  } finally {
+    release();
+  }
+}
+
+async function readPdfRowsInWorker(content: Buffer, options: PdfExtractOptions): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
   const maxMillis = options.maxMillis ?? PDF_STATEMENT_LIMITS.maxMillis;
   const maxHeapMb = options.maxHeapMb ?? PDF_STATEMENT_LIMITS.maxWorkerHeapMb;
   // Cópia: o pdf.js toma posse do buffer que recebe (o hash do arquivo original continua valendo).

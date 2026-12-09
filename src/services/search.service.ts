@@ -26,6 +26,12 @@ export type SearchRecordType =
   | "supplier"
   | "opportunity";
 
+/**
+ * F3-I8: o tipo `finance` agora é o título do razão (conta a receber ou a pagar, achado pela descrição, pelo número ou pela
+ * pessoa). Quem lê vê "Título"; o servidor já esconde os que a pessoa não pode ver, então nada é filtrado aqui.
+ */
+export const FINANCE_RESULT_LABEL = "Título";
+
 export interface SearchRecordResult {
   type: SearchRecordType;
   id: string;

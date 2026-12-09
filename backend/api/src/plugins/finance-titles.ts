@@ -1,4 +1,8 @@
+import { z } from 'zod';
+
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
+import { successResponse } from '../core/responses.js';
+import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import {
   FinanceTitlesError,
@@ -23,6 +27,7 @@ import type { AccessAction } from '../access-control/access.types.js';
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { FinanceAttachmentStore, FinanceTitlesBackend, InstallmentChargeCanceller, TitlesContext } from '../finance/ledger/titles.service.js';
+import type { AuditActorNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 
 export { InMemoryFinanceAttachmentStore, inMemoryFinanceTitlesBackend, postgresFinanceTitlesBackend };
 export type { FinanceAttachmentStore, FinanceTitlesBackend, InstallmentChargeCanceller };
@@ -43,6 +48,7 @@ export type { FinanceAttachmentStore, FinanceTitlesBackend, InstallmentChargeCan
  *   POST   /api/finance/renegotiations                              aprovar (cancela as cobranças vivas)
  *   POST   /api/finance/transfers                                   contas bancárias: criar
  *   POST   /api/finance/transfers/:id/reverse                       contas bancárias: aprovar
+ *   GET    /api/finance/transfers?bankAccountId&from&to&status&page&pageSize   contas bancárias: ver (F3-FIX11)
  *   POST   /api/finance/documents/:id/attachments                   editar (multipart, PDF/PNG/JPEG, até 10 MB)
  *   GET    /api/finance/documents/:id/attachments/:attachmentId     ver
  *   DELETE /api/finance/documents/:id/attachments/:attachmentId     editar (só antes de qualquer baixa)
@@ -69,7 +75,31 @@ export type FinanceTitlesPluginDependencies = {
   /** Arquivos dos anexos. Padrão: `app.storage`. */
   attachments?: FinanceAttachmentStore;
   now?: () => Date;
+  /** F3-FIX11: nome de exibição de quem fez/desfez a transferência. Padrão: `app.users`; sem ele, null. */
+  actorNames?: AuditActorNameResolver;
 };
+
+/* F3-FIX11: filtros da lista de transferências (validados depois do acesso). */
+const TRANSFER_DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAAA-MM-DD.');
+const transfersQuery = z.object({
+  bankAccountId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id de conta no formato UUID.').optional(),
+  from: TRANSFER_DATE.optional(),
+  to: TRANSFER_DATE.optional(),
+  status: z.enum(['ativa', 'desfeita']).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+}).strict();
+
+const transfersSchema = {
+  tags: ['finance'], security: [{ bearerAuth: [] }],
+  summary: 'Transferências entre contas (para desfazer), mais nova primeiro',
+  description: 'Filtros: bankAccountId (sai de OU entra nesta conta), from/to (AAAA-MM-DD, data da transferência), status (ativa|desfeita), page, pageSize (1–200). '
+    + 'Item { id, fromAccountId, toAccountId, amountCents, on, description, status, createdAt, createdBy, byName, reversal: { id, on, reason, at, by, byName } | null }. '
+    + 'Só aparece transferência com as DUAS contas no escopo do perfil (partial: true quando o perfil tem escopo); conta pedida fora → 404. Exige contas bancárias: ver.',
+  querystring: { type: 'object', properties: { bankAccountId: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, status: { type: 'string' },
+    page: { type: 'string' }, pageSize: { type: 'string' } } },
+  response: { 200: { description: '{ items, total, page, pageSize, partial }', type: 'object', additionalProperties: true } },
+} as const;
 
 type Permission = 'workspace:data:read' | 'workspace:data:write';
 
@@ -103,7 +133,7 @@ const accessFirst = {
     else await requireAnyAccess(request, both('view'));
   },
   bankAccounts: (action: AccessAction) => async (request: FastifyRequest) => {
-    sessionOf(request, 'workspace:data:write');
+    sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
     await requireAccess(request, { resource: 'bank_accounts', action });
   },
 };
@@ -176,6 +206,32 @@ export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependen
 
   app.post('/api/finance/transfers', { schema: s.transfer, preValidation: r.bankAccounts('create') }, h.transfer);
   app.post('/api/finance/transfers/:id/reverse', { schema: s.reverseTransfer, preValidation: r.bankAccounts('approve') }, h.reverseTransfer);
+
+  // F3-FIX11: lista para "Desfazer transferência" (tela de Bancos). Nomes: só o de exibição.
+  const actorNames: AuditActorNameResolver = dependencies.actorNames
+    ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
+  app.get('/api/finance/transfers', { schema: transfersSchema, preValidation: r.bankAccounts('view') }, async (request) => {
+    const context = await contextOf(request, 'workspace:data:read');
+    const query = transfersQuery.parse(request.query ?? {});
+    const { page, pageSize, ...rest } = query;
+    const filter = { page, pageSize, ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)) };
+    const list = await service.listTransfers(context, filter);
+    const ids = list.items.flatMap((item) => [item.createdBy, ...(item.reversal ? [item.reversal.createdBy] : [])]);
+    const names = ids.length > 0 ? await actorNames(ids) : new Map<string, string | null>();
+    const nameOf = (id: string) => {
+      const name = names.get(id) ?? null;
+      return name && !name.includes('@') ? name : null;
+    };
+    return successResponse({
+      items: list.items.map((item) => ({
+        id: item.id, fromAccountId: item.fromAccountId, toAccountId: item.toAccountId, amountCents: item.amountCents, on: item.transferDate, description: item.description,
+        status: item.reversal ? 'desfeita' : 'ativa', createdAt: item.createdAt, createdBy: item.createdBy, byName: nameOf(item.createdBy),
+        reversal: item.reversal ? { id: item.reversal.id, on: item.reversal.transferDate, reason: item.reversal.reason, at: item.reversal.createdAt,
+          by: item.reversal.createdBy, byName: nameOf(item.reversal.createdBy) } : null,
+      })),
+      total: list.total, page: list.page, pageSize: list.pageSize, partial: list.partial,
+    }, request.id);
+  });
 
   app.get('/api/finance/documents/:id/attachments/:attachmentId', { schema: s.getAttachment, preValidation: r.titles('view') }, h.getAttachment);
   app.delete('/api/finance/documents/:id/attachments/:attachmentId', { schema: s.deleteAttachment, preValidation: r.titles('edit') }, h.deleteAttachment);

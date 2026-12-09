@@ -1,0 +1,15 @@
+/**
+ * F3-I7 — chaves do React Query das Configurações do financeiro, sempre com a empresa na 2ª posição (trocar de
+ * empresa nunca mostra o cache da anterior). Fora de `src/services/queryKeys.ts`, como as outras features da F3.
+ */
+export const financeSettingsKeys = {
+  all: (companyId: string) => ["finance-settings", companyId] as const,
+  categories: (companyId: string) => ["finance-settings", companyId, "categories"] as const,
+  costCenters: (companyId: string) => ["finance-settings", companyId, "cost-centers"] as const,
+  settings: (companyId: string) => ["finance-settings", companyId, "settings"] as const,
+  accounts: (companyId: string) => ["finance-settings", companyId, "accounts"] as const,
+  dunning: (companyId: string) => ["finance-settings", companyId, "dunning-policy"] as const,
+  approvals: (companyId: string) => ["finance-settings", companyId, "approval-policies"] as const,
+  legacy: (companyId: string) => ["finance-settings", companyId, "legacy-report"] as const,
+  timezone: (companyId: string) => ["finance-settings", companyId, "timezone"] as const,
+};

@@ -66,6 +66,8 @@ export interface ChargeRecord {
   updatedAt: string;
   createdBy: string;
   updatedBy: string | null;
+  /** F3-FIX11: primeira abertura da página pública por um navegador (só a hora; nada da pessoa). */
+  viewedAt: string | null;
 }
 
 export type NewCharge = Pick<ChargeRecord, 'id' | 'installmentId' | 'kind' | 'provider' | 'simulated' | 'amountCents' | 'dueDate' | 'expiresAt'
@@ -156,6 +158,8 @@ export interface ChargesRepository<Tx = DatabaseTransaction> {
   list(tx: Tx, scope: FinanceScope, filter: ChargeListFilter, visibility: ChargeVisibility): Promise<{ items: ChargeListRow[]; total: number }>;
   companyName(tx: Tx, scope: FinanceScope): Promise<string>;
   findByTokenHash(tx: Tx, scope: FinanceScope, tokenHash: string): Promise<ChargeRecord | null>;
+  /** F3-FIX11: grava a primeira abertura da página pública (uma vez; depois não muda). Nada da pessoa. */
+  markViewed(tx: Tx, scope: FinanceScope, id: string): Promise<void>;
 }
 
 /** A empresa da cobrança pelo hash do token (sem sessão). */
@@ -190,14 +194,14 @@ type ChargeDbRow = {
   failure_code: string | null; failure_message: string | null; outcome_uncertain: boolean; attempted_at: Date | string | null; sending_at: Date | string | null;
   cancel_reason: string | null;
   cancelled_at: Date | string | null; cancelled_by: string | null; idempotency_key: string; created_at: Date | string; updated_at: Date | string;
-  created_by: string; updated_by: string | null;
+  created_by: string; updated_by: string | null; viewed_at: Date | string | null;
 };
 
 const CHARGE_COLUMNS = sql.raw(`c.id, c.installment_id, c.kind, c.provider, c.simulated, c.status, c.amount_cents::text AS amount_cents,
   c.due_date::text AS due_date, c.expires_at, c.description, c.terms, c.max_installments, c.payer, c.public_token_hash, c.replaces_charge_id,
   c.provider_charge_id, c.txid, c.pix_copia_cola, c.linha_digitavel, c.barcode, c.checkout_url, c.paid_at, c.paid_cents::text AS paid_cents,
   c.failure_code, c.failure_message, c.outcome_uncertain, c.attempted_at, c.sending_at, c.cancel_reason, c.cancelled_at, c.cancelled_by, c.idempotency_key,
-  c.created_at, c.updated_at, c.created_by, c.updated_by`);
+  c.created_at, c.updated_at, c.created_by, c.updated_by, c.viewed_at`);
 
 function toCharge(row: ChargeDbRow): ChargeRecord {
   return {
@@ -209,7 +213,7 @@ function toCharge(row: ChargeDbRow): ChargeRecord {
     failureMessage: row.failure_message, outcomeUncertain: row.outcome_uncertain, attemptedAt: isoOrNull(row.attempted_at), sendingAt: isoOrNull(row.sending_at),
     cancelReason: row.cancel_reason,
     cancelledAt: isoOrNull(row.cancelled_at), cancelledBy: row.cancelled_by, idempotencyKey: row.idempotency_key, createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at), createdBy: row.created_by, updatedBy: row.updated_by,
+    updatedAt: iso(row.updated_at), createdBy: row.created_by, updatedBy: row.updated_by, viewedAt: isoOrNull(row.viewed_at),
   };
 }
 
@@ -437,6 +441,13 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     if (!HASH.test(tokenHash)) return null;
     return this.one(tx, sql`${this.scoped(scope)} AND c.public_token_hash = ${tokenHash}`);
   }
+
+  async markViewed(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<void> {
+    if (!UUID.test(id)) return;
+    // Hora do banco (a restrição confere viewed_at >= created_at); só a primeira vez; updated_at fica (guarda da 001805).
+    await tx.execute(sql`UPDATE public.fin_charges SET viewed_at = pg_catalog.now()
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${id}::uuid AND viewed_at IS NULL`);
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -521,7 +532,7 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
     this.charges.set(this.key(scope, row.id), {
       ...structuredClone(row), scope: { ...scope }, status: 'criando', providerChargeId: null, txid: null, pixCopiaECola: null, linhaDigitavel: null,
       barcode: null, checkoutUrl: null, paidAt: null, paidCents: null, failureCode: null, failureMessage: null, outcomeUncertain: false, attemptedAt: null,
-      sendingAt: null, cancelReason: null, cancelledAt: null, cancelledBy: null, createdAt: now, updatedAt: now, updatedBy: null,
+      sendingAt: null, cancelReason: null, cancelledAt: null, cancelledBy: null, createdAt: now, updatedAt: now, updatedBy: null, viewedAt: null,
     });
     return 'inserted';
   }
@@ -611,5 +622,11 @@ export class InMemoryChargesRepository implements ChargesRepository<unknown>, Ch
   async findByTokenHash(_tx: unknown, scope: FinanceScope, tokenHash: string): Promise<ChargeRecord | null> {
     const found = this.inScope(scope).find((item) => item.publicTokenHash === tokenHash);
     return found ? this.get(scope, found.id) : null;
+  }
+
+  async markViewed(_tx: unknown, scope: FinanceScope, id: string): Promise<void> {
+    const found = this.charges.get(this.key(scope, id));
+    // Como o banco: uma vez só, e updated_at/updated_by não mudam.
+    if (found && found.viewedAt === null) found.viewedAt = this.clock().toISOString();
   }
 }

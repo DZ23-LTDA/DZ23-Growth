@@ -59,12 +59,14 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
       'primeira_venda_caixa', 'primeiro_compromisso', 'primeira_compra', 'whatsapp',
       // F2-I1: no fim, valem a partir da F2.
       'primeiro_orcamento', 'primeira_venda',
+      // F3-I8: o caminho do dinheiro, valem a partir da F3.
+      'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca',
     ]);
     expect([...COMMON_MISSIONS]).toEqual(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp']);
-    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda']);
-    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda']);
-    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda']);
-    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda']);
+    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca']);
+    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca']);
+    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca']);
+    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca']);
     // Na F1 (hoje) os conjuntos efetivos são os do plano da F1.
     expect(missionSetFor('comercio', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa']);
     expect(missionSetFor('servicos', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso']);
@@ -82,13 +84,15 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
     expect(missionSetFor('comercio', 'F3', table)).toContain('whatsapp');
     // F10 vem depois de F9 (comparação por número, não por texto).
     expect(missionSetFor('comercio', 'F9', { ...MISSION_AVAILABLE_FROM, whatsapp: 'F10' })).not.toContain('whatsapp');
-    // Hoje (F1) as 9 missões do plano da F1 estão disponíveis; as 2 da F2-I1 esperam a virada.
-    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'primeiro_orcamento' || id === 'primeira_venda' ? 'F2' : 'F1');
+    // As 9 missões do plano da F1 valem na F1; as 2 da F2-I1 esperam a virada para a F2; as 4 da F3-I8, a virada para a F3.
+    const F2_MISSIONS: readonly string[] = ['primeiro_orcamento', 'primeira_venda'];
+    const F3_MISSIONS: readonly string[] = ['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'];
+    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(F2_MISSIONS.includes(id) ? 'F2' : F3_MISSIONS.includes(id) ? 'F3' : 'F1');
   });
 
   it('isMissionId só aceita os ids conhecidos', () => {
     expect(isMissionId('whatsapp')).toBe(true);
-    for (const value of ['', 'WHATSAPP', 'conta_bancaria', 1, null, undefined, '__proto__']) expect(isMissionId(value)).toBe(false);
+    for (const value of ['', 'WHATSAPP', 'missao_inexistente', 1, null, undefined, '__proto__']) expect(isMissionId(value)).toBe(false);
   });
 });
 
@@ -210,7 +214,7 @@ describe('serviço de missões (F1-F2)', () => {
   it('id desconhecido: MissionNotFoundError (404) sem tocar no repositório', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
     const service = new OnboardingMissionsService({ repository });
-    await expect(service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'conta_bancaria')).rejects.toBeInstanceOf(MissionNotFoundError);
+    await expect(service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'missao_inexistente')).rejects.toBeInstanceOf(MissionNotFoundError);
     await expect(service.restore({ ...SCOPE, actorId: 'u-dono' }, '__proto__')).rejects.toMatchObject({ statusCode: 404, code: 'MISSION_NOT_FOUND' });
     expect(repository.calls).toEqual([]);
   });
@@ -360,7 +364,7 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
   it('missão desconhecida: 404 MISSION_NOT_FOUND', async () => {
     const { service } = fixture();
     const app = await buildApp(service);
-    const response = await call(app, 'POST', '/api/onboarding/missions/conta_bancaria/dismiss', 'dono');
+    const response = await call(app, 'POST', '/api/onboarding/missions/missao_inexistente/dismiss', 'dono');
     expect(response.status).toBe(404);
     expect(response.body?.error?.code).toBe('MISSION_NOT_FOUND');
     await app.close();

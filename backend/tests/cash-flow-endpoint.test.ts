@@ -108,10 +108,10 @@ describe('F3-B6: inventário de acesso', () => {
     const { app } = await buildFixture();
     const declared = Object.keys(cashFlowRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(balances|cash-flow)/u.test(route.path))
+      .filter((route) => route.method !== 'HEAD' && (/^\/api\/finance\/(balances|cash-flow)/u.test(route.path) || route.path === '/api/finance/bank-accounts/:id/ledger'))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toEqual(['GET /api/finance/balances', 'GET /api/finance/cash-flow']);
+    expect(declared).toEqual(['GET /api/finance/balances', 'GET /api/finance/bank-accounts/:id/ledger', 'GET /api/finance/cash-flow']);
   });
 
   it('perfil vazio: as duas rotas negam com 403 ACCESS_* antes da query (query inválida não vira 400)', async () => {
@@ -229,5 +229,82 @@ describe('F3-B6: fluxo de caixa', () => {
     const large = await get('financeiro-1', '/api/finance/cash-flow?from=2027-01-01&to=2028-12-31&granularity=dia');
     expect(large.statusCode).toBe(422);
     expect(errorCode(large.body)).toBe('CASH_FLOW_RANGE_TOO_LARGE');
+  });
+});
+
+/* F3-FIX11 item 4 (FIX10 §6.2): extrato do razão da conta — movimentos com saldo acumulado que bate com /balances. */
+describe('F3-FIX11: GET /api/finance/bank-accounts/:id/ledger', () => {
+  type Line = { entryId: string; on: string; amountCents: number; kind: string; runningBalanceCents: number; documentId: string | null; settlementId: string | null };
+  const balanceOn = async (fx: Awaited<ReturnType<typeof buildFixture>>, member: string, date: string, account: string) =>
+    (data(await fx.get(member, `/api/finance/balances?date=${date}`)).accounts as Array<{ bankAccountId: string; balanceCents: number }>)
+      .find((row) => row.bankAccountId === account)?.balanceCents ?? 0;
+
+  it('março: abertura 1.000,00, baixa e despesa em ordem com o saldo corrido; o fechamento bate com /balances', async () => {
+    const fx = await buildFixture();
+    const response = await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31`);
+    expect(response.statusCode, response.body).toBe(200);
+    const body = data(response) as { account: { id: string; name: string }; openingBalanceCents: number; accountOpening: unknown; items: Line[]; total: number;
+      closingBalanceCents: number; periodCents: number; partial: boolean; from: string; to: string };
+    expect(body).toMatchObject({ account: { id: fx.account, name: 'Conta J2' }, from: '2027-03-01', to: '2027-03-31', openingBalanceCents: 100_000, accountOpening: null,
+      partial: false });
+    expect(body.items.length).toBe(body.total);
+    expect(body.items.map((line) => line.on)).toEqual([...body.items.map((line) => line.on)].sort());
+    let running = body.openingBalanceCents;
+    for (const line of body.items) {
+      running += line.amountCents;
+      expect(line.runningBalanceCents, line.entryId).toBe(running);
+    }
+    expect(body.periodCents).toBe(40_827 - 35_000);
+    expect(body.closingBalanceCents).toBe(running);
+    expect(body.closingBalanceCents).toBe(105_827);
+    expect(body.closingBalanceCents).toBe(await balanceOn(fx, 'financeiro-1', '2027-03-31', fx.account));
+    // A baixa entra no razão por componente (principal, multa, juros): o tipo vem do razão (`baixa`, `baixa_juros`…).
+    expect(body.items.every((line) => line.kind.startsWith('baixa'))).toBe(true);
+    expect(body.items.every((line) => line.documentId !== null && line.settlementId !== null)).toBe(true);
+  });
+
+  it('paginação: o saldo corrido da página 2 continua o da página 1 (mesmo resultado que sem paginar)', async () => {
+    const fx = await buildFixture();
+    const all = data(await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31`)).items as Line[];
+    const paged: Line[] = [];
+    for (let page = 1; page <= all.length; page += 1) {
+      paged.push(...(data(await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31&page=${page}&pageSize=1`)).items as Line[]));
+    }
+    expect(paged).toEqual(all);
+  });
+
+  it('período que começa antes da abertura: abertura 0 e o saldo inicial da conta em accountOpening; fecha igual a /balances', async () => {
+    const fx = await buildFixture();
+    const body = data(await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2026-12-01&to=2027-01-31`));
+    expect(body).toMatchObject({ openingBalanceCents: 0, accountOpening: { on: '2027-01-01', amountCents: 100_000 }, items: [], closingBalanceCents: 100_000 });
+    expect(body.closingBalanceCents).toBe(await balanceOn(fx, 'financeiro-1', '2027-01-31', fx.account));
+  });
+
+  it('quem vê só a receber: a despesa não aparece, partial: true, e o fechamento bate com o /balances do mesmo perfil', async () => {
+    const onlyReceivables = custom([['finance_receivables'], ['bank_accounts']]);
+    const fx = await buildFixture({ access: { 'contador-1': onlyReceivables } });
+    const body = data(await fx.get('contador-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31`));
+    expect(body.partial).toBe(true);
+    expect(body.periodCents).toBe(40_827);
+    expect(body.closingBalanceCents).toBe(await balanceOn(fx, 'contador-1', '2027-03-31', fx.account));
+  });
+
+  it('conta fora do escopo, de outra empresa ou inexistente → 404; vendedor → 403; datas inválidas → 400; período grande → 422', async () => {
+    const restricted = custom([['finance_receivables'], ['finance_payables'], ['bank_accounts']], { bankAccountIds: [randomUUID()], costCenterIds: 'all' });
+    const fx = await buildFixture({ access: { 'contador-1': restricted } });
+    for (const [member, account] of [['contador-1', fx.account], ['financeiro-1', fx.otherAccount], ['financeiro-1', randomUUID()]] as const) {
+      const response = await fx.get(member, `/api/finance/bank-accounts/${account}/ledger?from=2027-03-01&to=2027-03-31`);
+      expect(response.statusCode, `${member} ${account}`).toBe(404);
+      expect(errorCode(response.body)).toBe('CASH_FLOW_ACCOUNT_NOT_FOUND');
+    }
+    const seller = await fx.get('vendedor-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31`);
+    expect(seller.statusCode).toBe(403);
+    expect(errorCode(seller.body)).toMatch(/^ACCESS_/u);
+    expect((await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=01/03/2027`)).statusCode).toBe(400);
+    expect((await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-01&to=2027-03-31&extra=1`)).statusCode).toBe(400);
+    const big = await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2025-01-01&to=2027-03-31`);
+    expect(big.statusCode).toBe(422);
+    expect(errorCode(big.body)).toBe('CASH_FLOW_RANGE_TOO_LARGE');
+    expect((await fx.get('financeiro-1', `/api/finance/bank-accounts/${fx.account}/ledger?from=2027-03-31&to=2027-03-01`)).statusCode).toBe(422);
   });
 });

@@ -138,6 +138,83 @@ describeWithDatabase('F3-B6: saldos e fluxo de caixa no PostgreSQL', () => {
     }
   });
 
+  /* F3-FIX11 item 4 no Postgres: extrato do razão por conta (SQL = linha a linha; fecha = saldo) e lista de transferências. */
+  it('F3-FIX11: extrato do razão da conta — SQL igual à leitura linha a linha, corrido coerente e fechamento = /balances, em todas as visões', async () => {
+    const h = harness();
+    const fx = await j2Scenario(h);
+    await h.run(fx.scope, (tx) => service.transfer(tx, { actorId: 'usuario-b6', access: 'system', via: 'api' }, fx.scope, {
+      fromAccountId: fx.account, toAccountId: fx.accountY, amountCents: 12_345, transferDate: '2027-03-18', description: 'Reserva', idempotencyKey: `transf-${randomUUID()}`,
+    }));
+    const generic = new CashFlowService({ repository: new LedgerCashFlowRepository({ ledger: new DrizzleFinanceLedgerRepository(), setup: new DrizzleFinanceSetupRepository() }), now: () => CASH_FLOW_NOW });
+    const views: CashFlowVisibility[] = [ALL, { ...ALL, directions: { receber: {} } }, { ...ALL, directions: { receber: { ownerId: 'outra-pessoa' }, pagar: {} } }, { ...ALL, costCenterIds: [fx.centerA] }];
+    const byId = <T extends { entryId: string }>(items: readonly T[]) => [...items].sort((left, right) => (left.entryId < right.entryId ? -1 : 1));
+    for (const visibility of views) {
+      for (const account of [fx.account, fx.accountY]) {
+        for (const period of [{ from: '2027-03-01', to: '2027-03-31' }, { from: '2026-12-01', to: '2027-04-30' }]) {
+          const input = { accountId: account, ...period, page: 1, pageSize: 500 };
+          const sqlView = await h.run(fx.scope, (tx) => h.cashFlow.accountLedger(tx, fx.scope, visibility, input));
+          const lineByLine = await h.run(fx.scope, (tx) => generic.accountLedger(tx, fx.scope, visibility, input));
+          const label = JSON.stringify({ visibility, account, period });
+          const { items: sqlItems, ...sqlRest } = sqlView;
+          const { items: genericItems, ...genericRest } = lineByLine;
+          expect(sqlRest, label).toEqual(genericRest);
+          expect(byId(sqlItems.map(({ runningBalanceCents: _r, createdAt: _c, ...item }) => item)), label)
+            .toEqual(byId(genericItems.map(({ runningBalanceCents: _r, createdAt: _c, ...item }) => item)));
+          let running = sqlView.openingBalanceCents + (sqlView.accountOpening?.amountCents ?? 0);
+          for (const line of sqlItems) {
+            running += line.amountCents;
+            expect(line.runningBalanceCents, label).toBe(running);
+          }
+          expect(sqlView.closingBalanceCents, label).toBe(running);
+          const balance = (await h.run(fx.scope, (tx) => h.cashFlow.balances(tx, fx.scope, visibility, { date: period.to }))).accounts.find((row) => row.bankAccountId === account);
+          expect(sqlView.closingBalanceCents, label).toBe(balance?.balanceCents ?? 0);
+        }
+      }
+    }
+    // Paginação: a página 2 continua o corrido da 1.
+    const whole = await h.run(fx.scope, (tx) => h.cashFlow.accountLedger(tx, fx.scope, ALL, { accountId: fx.account, from: '2027-03-01', to: '2027-03-31', page: 1, pageSize: 500 }));
+    const second = await h.run(fx.scope, (tx) => h.cashFlow.accountLedger(tx, fx.scope, ALL, { accountId: fx.account, from: '2027-03-01', to: '2027-03-31', page: 2, pageSize: 1 }));
+    expect(second.items).toEqual(whole.items.slice(1, 2));
+    // Conta de outra empresa: 404.
+    const other = await addCompany();
+    await expect(h.run(fx.scope, (tx) => h.cashFlow.accountLedger(tx, fx.scope, ALL, { accountId: randomUUID(), from: '2027-03-01', to: '2027-03-31', page: 1, pageSize: 10 })))
+      .rejects.toMatchObject({ code: 'CASH_FLOW_ACCOUNT_NOT_FOUND' });
+    const leaked = await database.withTenantScope(other, (tx) => repository.accountLedger(tx, fx.scope, ALL, { accountId: fx.account, from: '2027-01-01', to: '2027-12-31', page: 1, pageSize: 10 }));
+    expect(leaked).toEqual({ items: [], total: 0, periodCents: 0 });
+  });
+
+  it('F3-FIX11: lista de transferências no Postgres — originais com o estorno, as duas pontas no escopo, filtros e RLS', async () => {
+    const h = harness();
+    const fx = await j2Scenario(h);
+    const actor = { actorId: 'usuario-fix11', access: 'system' as const, via: 'api' as const };
+    const first = await h.run(fx.scope, (tx) => service.transfer(tx, actor, fx.scope, {
+      fromAccountId: fx.account, toAccountId: fx.accountY, amountCents: 1_000, transferDate: '2027-03-10', description: 'Primeira', idempotencyKey: `t1-${randomUUID()}`,
+    }));
+    const second = await h.run(fx.scope, (tx) => service.transfer(tx, actor, fx.scope, {
+      fromAccountId: fx.caixa, toAccountId: fx.account, amountCents: 2_000, transferDate: '2027-03-12', description: 'Segunda', idempotencyKey: `t2-${randomUUID()}`,
+    }));
+    await h.run(fx.scope, (tx) => service.reverseTransfer(tx, actor, fx.scope, { transferId: first.transfer.id, reason: 'Conta errada' }));
+    const ledger = new DrizzleFinanceLedgerRepository();
+    const list = (filter: Partial<Parameters<typeof ledger.listTransfers>[2]>) => h.run(fx.scope, (tx) => ledger.listTransfers(tx, fx.scope, { accountIds: 'all', page: 1, pageSize: 50, ...filter }));
+    const all = await list({});
+    expect(all.total).toBe(2);
+    expect(all.items.map((item) => item.id)).toEqual([second.transfer.id, first.transfer.id]);
+    expect(all.items[1]).toMatchObject({ amountCents: 1_000, transferDate: '2027-03-10', reversalOf: null, reversal: { reversalOf: first.transfer.id, reason: 'Conta errada',
+      fromAccountId: fx.accountY, toAccountId: fx.account } });
+    expect(all.items[0]!.reversal).toBeNull();
+    expect((await list({ status: 'ativa' })).items.map((item) => item.id)).toEqual([second.transfer.id]);
+    expect((await list({ status: 'desfeita' })).items.map((item) => item.id)).toEqual([first.transfer.id]);
+    expect((await list({ bankAccountId: fx.accountY })).items.map((item) => item.id)).toEqual([first.transfer.id]);
+    expect((await list({ from: '2027-03-11', to: '2027-03-31' })).items.map((item) => item.id)).toEqual([second.transfer.id]);
+    // Escopo: as duas pontas dentro; uma fora → some.
+    expect((await list({ accountIds: [fx.account, fx.accountY] })).items.map((item) => item.id)).toEqual([first.transfer.id]);
+    expect((await list({ accountIds: [fx.account] })).total).toBe(0);
+    expect((await list({ page: 2, pageSize: 1 })).items.map((item) => item.id)).toEqual([first.transfer.id]);
+    // RLS: a sessão de outra empresa não vê nada, mesmo pedindo o escopo da A.
+    const other = await addCompany();
+    expect(await database.withTenantScope(other, (tx) => ledger.listTransfers(tx, fx.scope, { accountIds: 'all', page: 1, pageSize: 50 }))).toEqual({ items: [], total: 0 });
+  });
+
   it('RLS: a sessão da empresa B não soma linha nenhuma da A, mesmo filtrando pelo id da conta da A', async () => {
     const h = harness();
     const fx = await j2Scenario(h);

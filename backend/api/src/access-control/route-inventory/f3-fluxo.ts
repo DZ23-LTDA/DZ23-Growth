@@ -18,5 +18,6 @@ export const cashFlowRouteAccess: RouteAccessFragment = {
   routes: {
     'GET /api/finance/balances': deny(CHECKS, NOTE),
     'GET /api/finance/cash-flow': deny(CHECKS, `${NOTE} Conta pedida fora do escopo → 404 CASH_FLOW_ACCOUNT_NOT_FOUND.`),
+    'GET /api/finance/bank-accounts/:id/ledger': deny(CHECKS, `F3-FIX11: extrato do razão da conta com saldo corrido (bate com /balances). ${NOTE} Conta fora do escopo → 404 CASH_FLOW_ACCOUNT_NOT_FOUND.`),
   },
 };

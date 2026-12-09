@@ -5,7 +5,7 @@
  */
 export const MENU_MODULE_IDS = [
   'inicio', 'atendimento', 'tarefas', 'agenda', 'clientes', 'vendas', 'produtos', 'estoque', 'caixa', 'compras',
-  'financeiro', 'bancos', 'conciliacao', 'cobrancas', 'fluxo-dre', 'notas', 'documentos', 'contratos', 'fornecedores', 'comissoes', 'funil',
+  'financeiro', 'bancos', 'conciliacao', 'cobrancas', 'fluxo-dre', 'pagamentos', 'notas', 'documentos', 'contratos', 'fornecedores', 'comissoes', 'funil',
   'relatorios', 'sofia', 'aprovacoes', 'configuracoes',
 ] as const;
 export type MenuModuleId = (typeof MENU_MODULE_IDS)[number];

@@ -145,7 +145,7 @@ describe('F3-B5: inventário de acesso', { timeout: 90_000 }, () => {
         && !route.path.endsWith('/charges') && !route.path.includes('/dunning'))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toHaveLength(18);
+    expect(declared).toHaveLength(19); // F3-FIX11: +GET /api/finance/transfers
   });
 
   it('perfil vazio: toda rota do fragmento nega com 403 ACCESS_* antes do corpo', async () => {
@@ -407,5 +407,70 @@ describe('F3-B5: transferências, sugestão e rascunho', () => {
     expect(data(clone).draft).toMatchObject({ direction: 'receber', partyId: CLIENTE, allocations: [{ categoryId: SERVICOS, amountCents: 2_000 }],
       installments: [{ dueDate: '2026-12-16', amountCents: 2_000 }] });
     expect(data(clone).draft.idempotencyKey).toBeUndefined();
+  });
+});
+
+/* F3-FIX11 item 4 (FIX10 §6.1): lista de transferências para "Desfazer transferência" na tela de Bancos. */
+describe('F3-FIX11: GET /api/finance/transfers', () => {
+  async function seeded() {
+    const f = await buildFixture();
+    const move = async (description: string, amountCents: number, transferDate = TODAY) => {
+      const response = await f.send('financeiro-1', 'POST', '/api/finance/transfers',
+        { fromAccountId: f.banco, toAccountId: CAIXA, amountCents, transferDate, description, idempotencyKey: key() });
+      expect(response.statusCode, response.body).toBe(201);
+      return data(response).transfer as { id: string };
+    };
+    const first = await move('Suprimento do caixa', 10_000);
+    const second = await move('Troco da semana', 5_000);
+    const reversed = await f.send('financeiro-1', 'POST', `/api/finance/transfers/${first.id}/reverse`, { reason: 'Conta errada' });
+    expect(reversed.statusCode, reversed.body).toBe(201);
+    return { f, first, second };
+  }
+
+  it('lista as originais (mais nova primeiro) com situação, estorno e nome de quem fez; filtros por situação, conta e período', async () => {
+    const { f, first, second } = await seeded();
+    const all = await f.send('contador-1', 'GET', '/api/finance/transfers');
+    expect(all.statusCode, all.body).toBe(200);
+    const body = data(all);
+    expect(body).toMatchObject({ total: 2, page: 1, pageSize: 50, partial: false });
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual([second.id, first.id]);
+    expect(body.items[0]).toMatchObject({ id: second.id, fromAccountId: f.banco, toAccountId: CAIXA, amountCents: 5_000, on: TODAY, description: 'Troco da semana',
+      status: 'ativa', createdBy: 'financeiro-1', reversal: null });
+    expect(body.items[0]).toHaveProperty('byName');
+    expect(body.items[1]).toMatchObject({ id: first.id, status: 'desfeita', on: TODAY, reversal: { reason: 'Conta errada', by: 'financeiro-1', on: TODAY } });
+    const ativas = data(await f.send('contador-1', 'GET', '/api/finance/transfers?status=ativa'));
+    expect(ativas.items.map((item: { id: string }) => item.id)).toEqual([second.id]);
+    const desfeitas = data(await f.send('contador-1', 'GET', '/api/finance/transfers?status=desfeita'));
+    expect(desfeitas.items.map((item: { id: string }) => item.id)).toEqual([first.id]);
+    expect(data(await f.send('contador-1', 'GET', `/api/finance/transfers?bankAccountId=${CAIXA}&from=${TODAY}&to=${TODAY}`)).total).toBe(2);
+    expect(data(await f.send('contador-1', 'GET', `/api/finance/transfers?bankAccountId=${CAIXA}&from=2026-12-11`)).total).toBe(0);
+    expect(data(await f.send('contador-1', 'GET', '/api/finance/transfers?page=2&pageSize=1')).items.map((item: { id: string }) => item.id)).toEqual([first.id]);
+  });
+
+  it('escopo de conta: com UMA ponta fora do perfil a transferência não aparece (partial); conta pedida fora → 404', async () => {
+    // O perfil é lido a cada pedido: o escopo (só a conta "Banco X") entra depois que a conta existe.
+    const restricted: EffectiveAccess = { ...preset('contador-1'), scopes: { bankAccountIds: [], costCenterIds: 'all' } };
+    const f = await buildFixture({ access: { 'contador-1': restricted } });
+    restricted.scopes = { bankAccountIds: [f.banco], costCenterIds: 'all' };
+    const created = await f.send('financeiro-1', 'POST', '/api/finance/transfers', { fromAccountId: f.banco, toAccountId: CAIXA, amountCents: 1_000, transferDate: TODAY,
+      description: 'Para o caixa', idempotencyKey: key() });
+    expect(created.statusCode, created.body).toBe(201);
+    expect(data(await f.send('financeiro-1', 'GET', '/api/finance/transfers')).total).toBe(1);
+    expect(data(await f.send('contador-1', 'GET', '/api/finance/transfers'))).toMatchObject({ items: [], total: 0, partial: true });
+    const outside = await f.send('contador-1', 'GET', `/api/finance/transfers?bankAccountId=${CAIXA}`);
+    expect(outside.statusCode).toBe(404);
+    expect(errorCode(outside.body)).toBe('FINANCE_BANK_ACCOUNT_NOT_FOUND');
+    expect(data(await f.send('contador-1', 'GET', `/api/finance/transfers?bankAccountId=${f.banco}`))).toMatchObject({ items: [], partial: true });
+  });
+
+  it('acesso: bank_accounts.view antes da consulta (vendedor/perfil vazio → 403); filtro inválido → 400', async () => {
+    const { f } = await seeded();
+    const seller = await f.send('vendedor-1', 'GET', '/api/finance/transfers');
+    expect(seller.statusCode).toBe(403);
+    expect(errorCode(seller.body)).toMatch(/^ACCESS_/u);
+    expect((await f.send('contador-1', 'GET', '/api/finance/transfers?status=talvez')).statusCode).toBe(400);
+    expect((await f.send('contador-1', 'GET', '/api/finance/transfers?from=05/12/2026')).statusCode).toBe(400);
+    const empty = await buildFixture({ empty: true });
+    expect((await empty.send('financeiro-1', 'GET', '/api/finance/transfers')).statusCode).toBe(403);
   });
 });

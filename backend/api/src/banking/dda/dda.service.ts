@@ -331,10 +331,29 @@ export class DdaService<Tx = unknown> {
 
   /* ------------------------------------------- listar ----------------------------------------- */
 
+  /**
+   * F3-FIX11: listar NÃO exige parceiro. Sem parceiro configurado, a lista sai com o que já foi guardado (em geral nada)
+   * e `partner: { configured: false, message }` ("Pronto, aguardando credencial"), em vez do 503 — a tela mostra a caixa
+   * com o motivo. Buscar no parceiro (`sync`) e lançar continuam exigindo o parceiro.
+   */
   async list(context: DdaContext, filter: { status?: DdaStatus; page: number; pageSize: number }): Promise<{
     items: DdaBoletoView[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
+    partner: { configured: boolean; message: string | null };
   }> {
-    await this.partner(context.scope);
+    let configured: boolean;
+    try {
+      configured = (await this.options.partner.resolve(context.scope)) !== null;
+    } catch (error) {
+      if (!(error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED')) throw error;
+      configured = false;
+    }
+    const partner = { configured, message: configured ? null : DDA_MESSAGES.notConfigured };
+    return { ...(await this.listStored(context, filter)), partner };
+  }
+
+  private async listStored(context: DdaContext, filter: { status?: DdaStatus; page: number; pageSize: number }): Promise<{
+    items: DdaBoletoView[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
+  }> {
     const { centers, accounts } = scopesOf(context.access);
     const restricted = centers !== 'all' || accounts !== 'all';
     return this.backend.transaction(context.scope, async (tx) => {

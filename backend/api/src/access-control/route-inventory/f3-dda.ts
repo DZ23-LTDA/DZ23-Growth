@@ -15,7 +15,7 @@ const DECISION = 'F3-D6: depois, o escopo de centro de custo e conta do perfil (
 export const ddaRouteAccess: RouteAccessFragment = {
   name: 'f3-dda',
   routes: {
-    'GET /api/finance/dda': deny([['payment_batches', 'view']], 'F3-D6: boletos do DDA; ligado a título fora do escopo do perfil não aparece (partial).'),
+    'GET /api/finance/dda': deny([['payment_batches', 'view']], 'F3-D6: boletos do DDA; ligado a título fora do escopo do perfil não aparece (partial). F3-FIX11: sem parceiro, 200 com partner.configured false e o motivo.'),
     'POST /api/finance/dda/sync': deny([['payment_batches', 'create']], 'F3-D6: busca no parceiro e guarda os boletos novos (não duplica); sem parceiro: 503.'),
     'POST /api/finance/dda/:id/launch': deny([['payment_batches', 'create']], `${DECISION} Cria título a pagar origem dda e o fornecedor pelo documento; linha inválida → 422.`),
     'POST /api/finance/dda/:id/link': deny([['payment_batches', 'create']], `${DECISION} Liga a parcela a pagar aberta do mesmo fornecedor e valor; não cria título.`),

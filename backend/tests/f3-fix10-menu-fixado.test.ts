@@ -25,6 +25,8 @@ describe('F3-FIX10: menuPinned nas configurações da empresa', () => {
       expect(() => normalizeCompanySettingsPatch({ menuPinned: bad }), JSON.stringify(bad)).toThrow();
     }
     expect(MENU_MODULE_IDS).toContain('conciliacao');
+    // F3-FIX11 item 7: a tela de pagamentos em lote (F3-I6) entrou no registro do front.
+    expect(MENU_MODULE_IDS).toContain('pagamentos');
   });
 
   it('serviço: grava e lê de volta; empresa sem gravação lê []; a trilha registra a troca', async () => {

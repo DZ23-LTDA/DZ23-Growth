@@ -37,6 +37,7 @@ export const financeTitlesRouteAccess: RouteAccessFragment = {
     'POST /api/finance/renegotiations': deny(APPROVE, `${RECORD} Cancela as cobranças vivas das parcelas renegociadas.`),
     'POST /api/finance/transfers': deny([['bank_accounts', 'create']], 'F3-B5: as duas contas no escopo de conta do perfil (403 FINANCE_SCOPE_DENIED).'),
     'POST /api/finance/transfers/:id/reverse': deny([['bank_accounts', 'approve']], 'F3-B5: as duas contas no escopo de conta do perfil (403 FINANCE_SCOPE_DENIED).'),
+    'GET /api/finance/transfers': deny([['bank_accounts', 'view']], 'F3-FIX11: só transferências com as DUAS contas no escopo do perfil (partial); conta pedida fora → 404.'),
     'POST /api/finance/documents/:id/attachments': deny(EDIT, `${RECORD} PDF/PNG/JPEG pelos primeiros bytes (415), até 10 MB (413).`),
     'GET /api/finance/documents/:id/attachments/:attachmentId': deny(VIEW, RECORD),
     'DELETE /api/finance/documents/:id/attachments/:attachmentId': deny(EDIT, `${RECORD} Só antes de qualquer baixa do título (409 FINANCE_ATTACHMENT_LOCKED).`),

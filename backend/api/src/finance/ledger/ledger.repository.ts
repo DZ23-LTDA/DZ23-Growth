@@ -66,6 +66,8 @@ import type {
   TitleList,
   TitleRow,
   TitleVisibility,
+  TransferListFilter,
+  TransferListRow,
   TransferRow,
 } from './ledger.types.js';
 
@@ -101,6 +103,8 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   findByIdempotencyKey(tx: Tx, scope: FinanceScope, kind: IdempotencyKind, key: string): Promise<string | null>;
   listTitles(tx: Tx, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList>;
   listEntries(tx: Tx, scope: FinanceScope, filter: EntryFilter): Promise<LedgerEntryRow[]>;
+  /** F3-FIX11: transferências originais (mais nova primeiro), com o estorno; as duas pontas no escopo de contas. */
+  listTransfers(tx: Tx, scope: FinanceScope, filter: TransferListFilter): Promise<{ items: TransferListRow[]; total: number }>;
   updateInstallment(tx: Tx, scope: FinanceScope, id: string, patch: InstallmentPatch): Promise<void>;
   updateDocument(tx: Tx, scope: FinanceScope, id: string, patch: DocumentPatch): Promise<void>;
 }
@@ -343,6 +347,50 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(finTransfers.tenantId, scope.tenantId), eq(finTransfers.companyId, scope.companyId), eq(finTransfers.id, id),
     )).limit(1);
     return row ? toTransfer(row) : null;
+  }
+
+  async listTransfers(tx: DatabaseTransaction, scope: FinanceScope, filter: TransferListFilter): Promise<{ items: TransferListRow[]; total: number }> {
+    const conditions = [sql`t.tenant_id = ${scope.tenantId}`, sql`t.company_id = ${scope.companyId}`, sql`t.reversal_of IS NULL`];
+    if (filter.accountIds !== 'all') {
+      const ids = `{${filter.accountIds.filter(isLedgerUuid).map((id) => id.toLowerCase()).join(',')}}`;
+      conditions.push(sql`t.from_account_id = ANY (${ids}::uuid[]) AND t.to_account_id = ANY (${ids}::uuid[])`);
+    }
+    if (filter.bankAccountId !== undefined) {
+      if (!isLedgerUuid(filter.bankAccountId)) return { items: [], total: 0 };
+      conditions.push(sql`(t.from_account_id = ${filter.bankAccountId}::uuid OR t.to_account_id = ${filter.bankAccountId}::uuid)`);
+    }
+    if (filter.from !== undefined) conditions.push(sql`t.transfer_date >= ${filter.from}::date`);
+    if (filter.to !== undefined) conditions.push(sql`t.transfer_date <= ${filter.to}::date`);
+    if (filter.status === 'ativa') conditions.push(sql`r.id IS NULL`);
+    if (filter.status === 'desfeita') conditions.push(sql`r.id IS NOT NULL`);
+    const from = sql`public.fin_transfers AS t
+      LEFT JOIN public.fin_transfers AS r ON r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.reversal_of = t.id`;
+    const where = sql.join(conditions, sql` AND `);
+    const [count] = (await tx.execute(sql`SELECT pg_catalog.count(*)::text AS total FROM ${from} WHERE ${where}`)).rows as Array<{ total: string }>;
+    const rows = (await tx.execute(sql`
+      SELECT t.id::text AS id, t.from_account_id::text AS from_account_id, t.to_account_id::text AS to_account_id, t.amount_cents::text AS amount_cents,
+             t.transfer_date::text AS transfer_date, t.description, t.reason, t.idempotency_key, t.created_at, t.created_by,
+             r.id::text AS r_id, r.transfer_date::text AS r_date, r.description AS r_description, r.reason AS r_reason, r.idempotency_key AS r_key,
+             r.created_at AS r_created_at, r.created_by AS r_created_by, r.amount_cents::text AS r_amount
+        FROM ${from}
+       WHERE ${where}
+       ORDER BY t.transfer_date DESC, t.created_at DESC, t.id DESC
+       LIMIT ${filter.pageSize} OFFSET ${(filter.page - 1) * filter.pageSize}
+    `)).rows as Array<Record<string, string | Date | null>>;
+    const at = (value: string | Date | null | undefined) => (value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString());
+    return {
+      total: Number(count?.total ?? 0),
+      items: rows.map((row) => ({
+        id: String(row.id), fromAccountId: String(row.from_account_id), toAccountId: String(row.to_account_id), amountCents: Number(row.amount_cents),
+        transferDate: String(row.transfer_date), description: String(row.description), reversalOf: null, reason: row.reason === null ? null : String(row.reason),
+        idempotencyKey: row.idempotency_key === null ? null : String(row.idempotency_key), createdAt: at(row.created_at), createdBy: String(row.created_by),
+        reversal: row.r_id === null ? null : {
+          id: String(row.r_id), fromAccountId: String(row.to_account_id), toAccountId: String(row.from_account_id), amountCents: Number(row.r_amount),
+          transferDate: String(row.r_date), description: String(row.r_description), reversalOf: String(row.id), reason: row.r_reason === null ? null : String(row.r_reason),
+          idempotencyKey: row.r_key === null ? null : String(row.r_key), createdAt: at(row.r_created_at), createdBy: String(row.r_created_by),
+        },
+      })),
+    };
   }
 
   async findRenegotiation(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<RenegotiationRow | null> {

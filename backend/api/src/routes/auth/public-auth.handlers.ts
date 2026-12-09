@@ -264,8 +264,12 @@ export type PublicAuthMeResult = {
   companies: PublicAuthCompanySummary[];
   /** F1-E1: empresa em que a sessão atual está (a que o servidor usa por padrão). */
   activeCompanyId: string | null;
-  /** F1-C4: empresa da sessão com o ramo (company_settings, F1-A4); null sem empresa na sessão. */
-  company: { companyId: string; businessBranch: string | null } | null;
+  /**
+   * F1-C4: empresa da sessão com o ramo (company_settings, F1-A4); null sem empresa na sessão.
+   * F3-FIX11: `menuPinned` = itens que a EMPRESA fixou no menu (ids de módulo, na ordem), para todo membro — inclusive quem
+   * não tem settings.view (o menu é igual para a empresa inteira). Gravar continua por PATCH das configurações (settings.edit).
+   */
+  company: { companyId: string; businessBranch: string | null; menuPinned: string[] } | null;
   /** F1-C4: acesso efetivo na empresa da sessão, o mesmo que o servidor aplica; null sem empresa. */
   access: EffectiveAccess | null;
   memberships: {
@@ -1453,7 +1457,7 @@ async function listUserCompanies(
       const scope = { tenantId: tenant.tenantId, companyId: membership.companyId };
       const isSessionCompany = tenant.tenantId === membershipContext.tenantId && membership.companyId === membershipContext.companyId;
       const [businessBranch, access] = await Promise.all([
-        readBusinessBranch(app, scope),
+        readCompanyMenu(app, scope).then((menu) => menu.businessBranch),
         readEffectiveAccess(app, scope, userId, isSessionCompany
           ? rolesFromMembership(membershipContext)
           : { activeTenantRole: tenantRole, companyRole: membership.role }),
@@ -1473,13 +1477,13 @@ async function listUserCompanies(
 }
 
 /** F1-C4: ramo da empresa em company_settings; sem configuração ou sem leitura, null. */
-async function readBusinessBranch(app: FastifyInstance, scope: { tenantId: string; companyId: string }): Promise<string | null> {
+async function readCompanyMenu(app: FastifyInstance, scope: { tenantId: string; companyId: string }): Promise<{ businessBranch: string | null; menuPinned: string[] }> {
   try {
     const settings = await app.companySettings.get(tenantSystemContext(scope.tenantId), scope);
-    return settings.businessBranch ?? null;
+    return { businessBranch: settings.businessBranch ?? null, menuPinned: [...(settings.menuPinned ?? [])] };
   } catch (error) {
     app.log.warn({ event: 'auth_me_business_branch_unavailable', err: error, companyId: scope.companyId }, 'could not read the company branch');
-    return null;
+    return { businessBranch: null, menuPinned: [] };
   }
 }
 
@@ -1513,10 +1517,10 @@ async function buildPublicAuthMeResult(
   const companies = await listUserCompanies(app, userContext.userId, membershipContext);
   const sessionCompanyId = membershipContext.companyId;
   const sessionScope = sessionCompanyId ? { tenantId: membershipContext.tenantId, companyId: sessionCompanyId } : undefined;
-  const [access, businessBranch] = sessionScope
+  const [access, companyMenu] = sessionScope
     ? await Promise.all([
       readEffectiveAccess(app, sessionScope, userContext.userId, rolesFromMembership(membershipContext)),
-      readBusinessBranch(app, sessionScope),
+      readCompanyMenu(app, sessionScope),
     ])
     : [null, null];
   const onboarding = await resolveProfileOnboarding(app, {
@@ -1541,7 +1545,7 @@ async function buildPublicAuthMeResult(
     },
     companies,
     activeCompanyId: membershipContext.companyId ?? null,
-    company: sessionCompanyId ? { companyId: sessionCompanyId, businessBranch } : null,
+    company: sessionCompanyId ? { companyId: sessionCompanyId, businessBranch: companyMenu?.businessBranch ?? null, menuPinned: companyMenu?.menuPinned ?? [] } : null,
     access,
     memberships: {
       tenantRole: membershipContext.tenantRole,

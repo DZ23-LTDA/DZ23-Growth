@@ -364,4 +364,25 @@ describeWithDatabase('F3-E8: lotes e alçadas no PostgreSQL', () => {
     }
     expect(await service.ownerOf('parceiro_asaas', 'bill:nao-existe')).toBeNull();
   });
+
+  /* F3-FIX11 item 2: fornecedor no item (nome lido de parties, sem trava) e approvalsCount na lista, no Postgres. */
+  it('F3-FIX11: item traz partyName (fornecedor do título; apagado → null) e a lista traz approvalsCount', async () => {
+    const partyId = randomUUID();
+    await admin.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pj', ARRAY['supplier'], 'Areia & Cia Ltda', 'montador', 'montador', 'montador')`, [partyId, scopes.a.tenantId, scopes.a.companyId]);
+    const draft = titleDraft(fx, { direction: 'pagar', partyId, parts: [70_000], description: 'Areia', dueDates: ['2026-12-20'] });
+    await database.withTenantScope(scopes.a, (tx) => new DrizzleFinanceLedgerRepository().insertDocument(tx, scopes.a, draft.doc, draft.allocations, draft.installments));
+    const withParty = draft.installments[0]!.id;
+    const without = await payable(scopes.a, fx, 30_000);
+    const created = await service.create(context('montador'), { bankAccountId: fx.accountId, scheduledFor: '2026-12-10', idempotencyKey: `fix11-${randomUUID()}`,
+      items: [{ installmentId: withParty, method: 'pix_chave', target: 'areia@exemplo.test' }, { installmentId: without, method: 'pix_chave', target: 'outro@exemplo.test' }] });
+    expect(Object.fromEntries(created.detail.items.map((item) => [item.installmentId, item.partyName]))).toEqual({ [withParty]: 'Areia & Cia Ltda', [without]: null });
+    await service.submit(context('montador'), created.detail.batch.id);
+    await service.approve(context('aprovador-1'), created.detail.batch.id, { itemsHash: created.detail.batch.itemsHash });
+    const list = await service.list(context('montador'), { page: 1, pageSize: 200 });
+    expect(list.items.find((row) => row.id === created.detail.batch.id)).toMatchObject({ approvalsCount: 1 });
+    await admin.query('UPDATE public.parties SET deleted_at = now() WHERE id = $1', [partyId]);
+    expect((await service.get(context('montador'), created.detail.batch.id)).items.find((item) => item.installmentId === withParty)?.partyName).toBeNull();
+    await service.cancel(context('montador'), created.detail.batch.id, { reason: 'teste F3-FIX11' });
+  });
 });

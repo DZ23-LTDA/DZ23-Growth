@@ -55,6 +55,7 @@ const AccessProfilesPage = lazyNamed(() => import("@/pages/settings/AccessProfil
 const AuditPage = lazyNamed(() => import("@/pages/settings/AuditPage"), "AuditPage");
 const SalesFormScreen = lazyNamed(() => import("@/features/sales/SalesFormScreen"), "SalesFormScreen");
 const SalesSettingsPage = lazyNamed(() => import("@/pages/settings/SalesSettingsPage"), "SalesSettingsPage");
+const FinanceSettingsPage = lazyNamed(() => import("@/pages/settings/FinanceSettingsPage"), "FinanceSettingsPage");
 const PrivacyRequestsPage = lazyNamed(() => import("@/pages/settings/PrivacyRequestsPage"), "PrivacyRequestsPage");
 const ImportDataPage = lazyNamed(() => import("@/pages/settings/ImportDataPage"), "ImportDataPage");
 
@@ -183,6 +184,8 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/configuracoes/auditoria", <AuditPage />, { access: { resource: "audit", action: "view" } }),
       // F2-G4: Configurações › Vendas (ler: settings.view; gravar: settings.edit, conferido pela C3).
       protectedRoute("dashboard/configuracoes/vendas", <SalesSettingsPage />, { access: { resource: "settings", action: "view" } }),
+      // F3-I7: configurações do financeiro.
+      protectedRoute("dashboard/configuracoes/financeiro", <FinanceSettingsPage />, { access: { resource: "finance_setup", action: "view" } }),
       // F2-H4: fila de pedidos de titulares (LGPD).
       protectedRoute("dashboard/configuracoes/privacidade-titulares", <PrivacyRequestsPage />, { access: { resource: "privacy_requests", action: "view" } }),
       // F2-G7: importar dados (planilha e migração de outro ERP); o servidor também exige create no destino.

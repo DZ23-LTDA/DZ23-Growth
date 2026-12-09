@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { Pencil, Search } from "lucide-react";
 
 import { MetricValue } from "@/components/ds/MetricValue";
@@ -99,6 +99,9 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
   const canDelete = can(resource, "delete");
   const canApprove = can(resource, "approve");
   const canCharge = direction === "receber" && can("charges", "create");
+  // F3-I6: contas a pagar escolhidas vão para um lote novo (aprovação por alçada).
+  const canBatch = direction === "pagar" && can("payment_batches", "create");
+  const navigate = useNavigate();
 
   // Lidos uma vez ao montar (valor inicial): quem chega de um link do fluxo ou do DRE já vê a lista filtrada.
   const [urlParams] = useSearchParams();
@@ -371,6 +374,9 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
           <p className="mr-auto text-sm font-medium" aria-live="polite">{chosen.length === 1 ? "1 selecionada" : `${chosen.length} selecionadas`}</p>
           {canEdit && chosenOpen.length > 0 ? <Button type="button" size="sm" onClick={() => onSettle(chosenOpen.map(toSettle))}>Marcar como pago</Button> : null}
           {canCharge && chosenOpen.length > 0 ? <Button type="button" size="sm" variant="outline" onClick={() => onCharge(chosenOpen.map((item) => ({ installmentId: item.installmentId, description: toSettle(item).description, openCents: item.openCents })))}>Cobrar</Button> : null}
+          {canBatch && chosenOpen.length > 0 ? (
+            <Button type="button" size="sm" variant="outline" onClick={() => navigate(`/dashboard/pagamentos?novo=1&parcelas=${chosenOpen.map((item) => item.installmentId).join(",")}`)}>Pôr em lote</Button>
+          ) : null}
           {canApprove && chosenOpen.length > 0 && chosenOpen.every((item) => !isLocked(item) && item.partyId) ? (
             <Button type="button" size="sm" variant="outline" onClick={() => onRenegotiate(chosenOpen.map((item) => ({ installmentId: item.installmentId, description: toSettle(item).description, dueDate: item.dueDate, openCents: item.openCents, partyId: item.partyId, direction: item.direction })))}>Renegociar</Button>
           ) : null}

@@ -31,7 +31,8 @@ const F2 = { phase: 'F2' as const };
 describe('missões novas da F2 (F2-I1)', () => {
   it('F2-J1: a fase atual das missões é F2 (orçamento e venda valem sem passar a fase)', () => {
     expect(MISSIONS_CURRENT_PHASE).toBe('F2');
-    expect(missionSetFor('comercio')).toEqual([...MISSION_SETS.comercio]);
+    // F3-I8: as missões do financeiro (F3) estão no conjunto, mas só aparecem depois da virada.
+    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
 
@@ -40,7 +41,7 @@ describe('missões novas da F2 (F2-I1)', () => {
     expect(MISSION_IDS).toContain('primeira_venda');
     expect(MISSION_AVAILABLE_FROM.primeiro_orcamento).toBe('F2');
     expect(MISSION_AVAILABLE_FROM.primeira_venda).toBe('F2');
-    for (const id of MISSION_IDS.filter((item) => item !== 'primeiro_orcamento' && item !== 'primeira_venda')) {
+    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'].includes(item))) {
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F1');
     }
   });
@@ -56,7 +57,7 @@ describe('missões novas da F2 (F2-I1)', () => {
   it('na F1 nenhuma das duas aparece; na F2 aparecem', () => {
     expect(ids(computeMissions(context(), F1))).not.toContain('primeiro_orcamento');
     expect(ids(computeMissions(context(), F1))).not.toContain('primeira_venda');
-    expect(ids(computeMissions(context(), F2))).toEqual([...MISSION_SETS.comercio]);
+    expect(ids(computeMissions(context(), F2))).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
     expect(computeMissions(context(), F2)).toMatchObject({ done: 0, total: 8 });
     expect(ids(computeMissions(context({ branch: 'industria' }), F2))).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda']);
   });

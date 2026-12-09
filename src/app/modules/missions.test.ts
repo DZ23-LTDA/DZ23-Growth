@@ -14,12 +14,14 @@ import {
 import { MODULE_REGISTRY } from "./registry";
 import { CURRENT_PHASE, isAvailable } from "./types";
 
+const F3_MISSIONS = ["conta_bancaria", "extrato_importado", "primeiras_conciliadas", "primeira_cobranca"] as const;
+
 describe("catálogo de missões (F1-F2)", () => {
   it("os ids e os conjuntos vêm da fonte única compartilhada com o servidor", () => {
-    // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2).
-    expect(MISSION_IDS).toHaveLength(11);
+    // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2); F3-I8: + 4 do financeiro (valem a partir da F3).
+    expect(MISSION_IDS).toHaveLength(15);
     expect(COMMON_MISSIONS).toEqual(["empresa", "equipe", "primeiro_cliente", "whatsapp"]);
-    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"]);
+    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_MISSIONS]);
     for (const id of MISSION_IDS) expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
   });
 
@@ -94,5 +96,53 @@ describe("missão desconhecida (F1-FIX7)", () => {
 
   it("missionHref de id desconhecido leva ao Início em vez de quebrar", () => {
     expect(missionHref("missao_nova_do_servidor" as never)).toBe("/dashboard");
+  });
+});
+
+describe("missões do financeiro (F3-I8)", () => {
+  it("quatro missões novas, todas da F3: nada anunciado antes de a tela de destino abrir", () => {
+    for (const id of F3_MISSIONS) {
+      expect(MISSION_IDS, id).toContain(id);
+      expect(MISSION_AVAILABLE_FROM[id], id).toBe("F3");
+      expect(isAvailable(MISSION_AVAILABLE_FROM[id]), `${id} ainda não vale na F2`).toBe(false);
+    }
+  });
+
+  it("têm título, 'por que importa' em uma frase e botão, como as demais", () => {
+    expect(MISSION_CATALOG.conta_bancaria.title).toBe("Cadastre sua conta do banco");
+    expect(MISSION_CATALOG.extrato_importado.title).toBe("Traga o extrato (OFX ou conectando o banco)");
+    expect(MISSION_CATALOG.primeiras_conciliadas.title).toBe("Concilie as primeiras linhas");
+    expect(MISSION_CATALOG.primeira_cobranca.title).toBe("Gere sua primeira cobrança");
+    for (const id of F3_MISSIONS) {
+      const entry = MISSION_CATALOG[id];
+      expect(entry.why, id).toMatch(/^[A-ZÀ-Ú].+\.$/u);
+      expect(entry.why.split(". ").length, id).toBe(1);
+      expect(entry.actionLabel.length, id).toBeGreaterThan(2);
+    }
+  });
+
+  it("cada missão abre a tela certa, e as telas existem no registro (com a fase delas, J1)", () => {
+    expect(missionHref("conta_bancaria")).toBe("/dashboard/bancos?novo=conta");
+    expect(missionHref("extrato_importado")).toBe("/dashboard/conciliacao?aba=conciliar");
+    expect(missionHref("primeiras_conciliadas")).toBe("/dashboard/conciliacao?aba=conciliar");
+    expect(missionHref("primeira_cobranca")).toBe("/dashboard/cobrancas?novo=1");
+    for (const id of F3_MISSIONS) {
+      const url = new URL(missionHref(id), "https://dz23.local");
+      const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname);
+      expect(module, `${id} → ${url.pathname}`).toBeDefined();
+      // A tela de destino chega na mesma fase da missão (a virada J1 liga as duas).
+      expect(module!.availableFrom, id).toBe(MISSION_AVAILABLE_FROM[id]);
+    }
+  });
+
+  it("valem para todo ramo, no fim da lista; sem ramo confirmado continuam só as comuns", () => {
+    for (const branch of ["comercio", "servicos", "industria", "misto"] as const) {
+      expect(MISSION_SETS[branch].slice(-4), branch).toEqual([...F3_MISSIONS]);
+    }
+    for (const id of F3_MISSIONS) expect(COMMON_MISSIONS).not.toContain(id);
+  });
+
+  it("nenhuma depende de módulo que a empresa possa desligar (o financeiro é essencial)", () => {
+    for (const id of F3_MISSIONS) expect(MISSION_MODULE[id], id).toBeNull();
   });
 });

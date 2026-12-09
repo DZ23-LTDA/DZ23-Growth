@@ -67,8 +67,8 @@ PENDÊNCIAS, RTM, required-checks, plano de `down/`) vêm **antes das telas** (o
 | 7 | F3-TARIFA | tarifa do provedor como fato próprio | F3-AE | Claude Opus | NOT_READY | ADR-0001 L-10 |
 | 8 | F3-PDF | extrato em PDF com extração e conferência (GOAL §9) | decisão de escopo (plano F3 adiou para F7) — PEND-18 | a definir | NOT_READY | RTM REQ-F3-012 |
 | 9 | CI-NOMES | `name:` estável no job da matriz `container-scan` (para virar check obrigatório) | — | especialista-github (diagnóstico) + coordenador | PRONTA | `docs/quality/required-checks.yml` |
-| 10 | Onda 7 | I1 títulos, I2 contas/saldos, I3 conciliação, I4 cobranças/página pública/régua, I5 fluxo e DRE | 1–4 | Claude Sonnet (telas) | NOT_STARTED | plano F3 §Parte I |
-| 11 | Onda 8 | I6 lotes/DDA, I7 configurações, I8 início/busca, H2 matriz de acesso | onda 7 | Sonnet (telas) / Opus (H2) | NOT_STARTED | idem |
+| 10 | Onda 7 | I1 títulos, I2 contas/saldos, I3 conciliação, I4 cobranças/página pública/régua, I5 fluxo e DRE | 1–4 | Claude Sonnet (telas) | FEITA (lotes 13–15, CI verde) | plano F3 §Parte I |
+| 11 | Onda 8 | I6 lotes/DDA, I7 configurações, I8 início/busca, H2 matriz de acesso | onda 7 | Sonnet (telas) / Opus (H2) | FEITA em 09/12 (I6+I7+I8+H2+FIX11), commit da onda 8; auditoria tripla a seguir | `evidencias/F03/FIX11/README.md` |
 | 12 | Onda 9 | C5 corte do legado no backend (migração `001800`), C6 corte no front | ondas 7–8 | Opus | NOT_STARTED | plano F3 §Parte C |
 | 13 | Onda 10 | J1 virada de fase (`CURRENT_PHASE = F3`) | tudo | coordenador | NOT_STARTED | plano F3 §Parte J |
 | 14 | Onda 11 | J2 critério de pronto em navegador real | J1 | Sonnet + coordenador | NOT_STARTED | idem |
@@ -97,3 +97,4 @@ PENDÊNCIAS, RTM, required-checks, plano de `down/`) vêm **antes das telas** (o
 | Data | Quem | O quê |
 |---|---|---|
 | 09/12/2026 | subagente Claude (F3-PRE) | criação a partir do ledger SDD da F3 (`progress.md:1-168`), evidências F00–F03 e leitura do GitHub (`gh run list`, `gh api …/check-runs`, tags) |
+| 09/12/2026 | coordenador | onda 8: I6 lotes/DDA, I7 configurações do financeiro, I8 início/busca/missões, H2 matriz de acesso (1.276 combinações), FIX11 (missões, nomes nos lotes, tarifa/líquido/vista nas cobranças, transferências e extrato do razão, menuPinned no /me, migração 001805). Backend 7.546 testes, front 3.429, integrações em série 137/138 (a falha é o caso conhecido dos papéis temporários locais) |

@@ -9,6 +9,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 import {
+  FINANCE_RESULT_LABEL,
   SEARCH_QUERY_MAX_LENGTH,
   SEARCH_QUERY_MIN_LENGTH,
   describeSearchError,
@@ -68,5 +69,36 @@ describe("search.service (F1-G2)", () => {
     expect(describeSearchError(new ApiError({ code: "forbidden", message: "x", httpStatus: 403 }))).toMatch(/permissão/u);
     expect(describeSearchError(new ApiError({ code: "server", message: "x", httpStatus: 500 }))).toMatch(/Não foi possível buscar agora/u);
     expect(describeSearchError(new Error("x"))).toMatch(/Não foi possível buscar agora/u);
+  });
+});
+
+describe("busca do título do financeiro (F3-I8)", () => {
+  beforeEach(() => {
+    apiGet.mockReset();
+  });
+
+  const TITLE = {
+    type: "finance", id: "d0000000-0000-4000-8000-000000000001", title: "Aluguel da sala 2",
+    subtitle: "A pagar · Imobiliária Central", href: "/dashboard/financeiro?registro=d0000000-0000-4000-8000-000000000001",
+  };
+
+  it("o resultado de título chega como o servidor mandou: descrição, direção e pessoa, com o link do registro", async () => {
+    apiGet.mockResolvedValue({ data: { results: [TITLE], tookMs: 4 } });
+    const response = await searchRecords("aluguel", { companyId: "empresa-a" });
+    expect(response.results).toEqual([TITLE]);
+  });
+
+  it("achar por número do título ou pelo nome da pessoa é do servidor: a tela manda o termo inteiro, sem filtrar nada no navegador", async () => {
+    apiGet.mockResolvedValue({ data: { results: [], tookMs: 1 } });
+    await searchRecords("NF-1042", { companyId: "empresa-a", types: ["finance"] });
+    await searchRecords("Imobiliária", { companyId: "empresa-a", types: ["finance"] });
+    expect(apiGet.mock.calls.map((call) => call[1].query)).toEqual([
+      { q: "NF-1042", companyId: "empresa-a", types: "finance" },
+      { q: "Imobiliária", companyId: "empresa-a", types: "finance" },
+    ]);
+  });
+
+  it("o tipo se chama 'Título' (não mais 'Lançamento'): é o documento do razão, a receber ou a pagar", () => {
+    expect(FINANCE_RESULT_LABEL).toBe("Título");
   });
 });

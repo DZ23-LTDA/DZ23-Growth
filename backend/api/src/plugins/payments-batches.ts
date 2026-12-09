@@ -16,6 +16,7 @@ import {
 import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../payments/payment-connections.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -23,6 +24,8 @@ import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { FinanceScope } from '../finance/setup/setup.repository.js';
 import type { BatchesContext, BatchPartnerResolver, PaymentBatchesBackend, PaymentBatchErrorCode } from '../payments/batches/index.js';
+import type { BatchDetail } from '../payments/batches/batches.service.js';
+import type { AuditActorNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import type { PaymentConnections } from '../payments/payment-connections.js';
 import type { PartnerEnv } from '../payments/partner/index.js';
 
@@ -39,6 +42,7 @@ import type { PartnerEnv } from '../payments/partner/index.js';
  *   POST  /api/finance/payment-batches/:id/send           {}                                        editar (envia lote aprovado)
  *   POST  /api/finance/payment-batches/:id/cancel         { reason }                                excluir
  *   POST  /api/finance/payment-batches/:id/items/:line/resolve  { outcome, providerPaymentId?, reason }  aprovar (item "a conferir")
+ *   GET   /api/finance/payment-batches/approval-policies  (F3-FIX11: as mesmas faixas, só leitura)     payment_batches: criar
  *   GET   /api/finance/approval-policies                                                            finance_setup: ver
  *   PUT   /api/finance/approval-policies                  { policies[] }                            finance_setup: editar
  *
@@ -47,6 +51,9 @@ import type { PartnerEnv } from '../payments/partner/index.js';
  * conta de saída e centro de custo de todo item no escopo do perfil (fora → 404, como inexistente). Quem
  * montou/alterou não aprova (403 PAYMENT_APPROVER_IS_CREATOR). Sem parceiro: 503 PAYMENT_PROVIDER_NOT_CONFIGURED
  * "Pronto, aguardando credencial" e nada sai. Trilha `payment.batch.*` na transação da mudança.
+ *
+ * F3-FIX11: o lote traz `createdByName`/`itemsUpdatedByName` e cada decisão `approverName` — SÓ o nome de exibição da pessoa
+ * (nunca o e-mail: nome que parece e-mail sai null); a lista traz `approvalsCount`; o item, `partyName`.
  *
  * Junção: `app.ts` chama `registerPaymentsBatchesRoutes(app, paymentsBatches)` depois do controle de acesso, da
  * trilha e das conexões de integração; a porta `PaymentExecutionEventsPort` da E5 recebe `paymentBatchesServiceFor(app)`.
@@ -62,6 +69,8 @@ export type PaymentsBatchesPluginDependencies = {
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   now?: () => Date;
+  /** F3-FIX11: nome de exibição das pessoas. Padrão: `app.users` (perfil); sem ele, os nomes saem null. */
+  actorNames?: AuditActorNameResolver;
 };
 
 type Permission = 'workspace:data:read' | 'workspace:data:write';
@@ -152,6 +161,9 @@ const schemas = {
   cancel: { tags, security, params, summary: 'Cancela o lote antes do envio', description: 'Corpo { reason }. Depois do envio → 409. Exige payment_batches: excluir.', response: write },
   resolve: { tags, security, params: lineParamsSchema, summary: 'Resolve item "a conferir" depois de conferir no parceiro',
     description: 'Corpo { outcome: pago|nao_pago, providerPaymentId (obrigatório se pago), reason }. Pago dá baixa no razão. Exige payment_batches: aprovar.', response: write },
+  getPoliciesForCreators: { tags, security, summary: 'Alçadas de aprovação, para quem monta lote (só leitura)',
+    description: 'As mesmas faixas de GET /api/finance/approval-policies ({ policies, isDefault }), para a tela dizer "precisa de N aprovações" antes de mandar. '
+      + 'Exige payment_batches: criar (não exige finance_setup).', response: read },
   getPolicies: { tags, security, summary: 'Alçadas de aprovação do pagamento em lote', description: 'Sem faixa cadastrada: o padrão (até R$ 5.000,00 → 1; acima → 2). Exige finance_setup: ver.', response: read },
   putPolicies: { tags, security, summary: 'Troca as alçadas (faixas de R$ 0,00 ao infinito, sem sobreposição; 1 a 3 aprovações)',
     description: 'Corpo { policies: [{ minCents, maxCents|null, requiredApprovals }] }. Exige finance_setup: editar.', response: { ...write, 200: ok('{ policies, isDefault }') } },
@@ -265,6 +277,26 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
   };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
   const config = { rateLimit: { max: 60, timeWindow: '1 minute' } };
+
+  // F3-FIX11: nomes de exibição (lidos na hora: `app.users` pode ser registrado depois deste plugin). E-mail nunca sai.
+  const resolveNames: AuditActorNameResolver = dependencies.actorNames
+    ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
+  const displayName = (names: ReadonlyMap<string, string | null>, id: string | null | undefined): string | null => {
+    const name = id ? names.get(id) ?? null : null;
+    return name && !name.includes('@') ? name : null;
+  };
+  async function named<T extends BatchDetail>(detail: T): Promise<T & { batch: T['batch'] & { createdByName: string | null; itemsUpdatedByName: string | null } }> {
+    const ids = [detail.batch.createdBy, detail.batch.itemsUpdatedBy, ...detail.approvals.map((row) => row.approverId), ...detail.previousApprovals.map((row) => row.approverId)]
+      .filter((id): id is string => typeof id === 'string' && id !== '');
+    const names = ids.length > 0 ? await resolveNames(ids) : new Map<string, string | null>();
+    return {
+      ...detail,
+      batch: { ...detail.batch, createdByName: displayName(names, detail.batch.createdBy), itemsUpdatedByName: displayName(names, detail.batch.itemsUpdatedBy) },
+      approvals: detail.approvals.map((row) => ({ ...row, approverName: displayName(names, row.approverId) })),
+      previousApprovals: detail.previousApprovals.map((row) => ({ ...row, approverName: displayName(names, row.approverId) })),
+    };
+  }
+
   const view = accessFirst('payment_batches', 'view', 'workspace:data:read');
   const write = (action: AccessAction) => accessFirst('payment_batches', action, 'workspace:data:write');
 
@@ -282,43 +314,50 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
       bankAccountId: body.bankAccountId, scheduledFor: body.scheduledFor, items: body.items, idempotencyKey: body.idempotencyKey,
       ...(body.description !== undefined ? { description: body.description } : {}),
     }));
-    return reply.status(result.replayed ? 200 : 201).send(successResponse({ ...result.detail, replayed: result.replayed }, request.id));
+    return reply.status(result.replayed ? 200 : 201).send(successResponse({ ...(await named(result.detail)), replayed: result.replayed }, request.id));
   });
+
+  // F3-FIX11: caminho fixo (vence o `/:id`); quem monta lote lê as faixas sem precisar ver as configurações do financeiro.
+  app.get('/api/finance/payment-batches/approval-policies', { schema: schemas.getPoliciesForCreators, preValidation: accessFirst('payment_batches', 'create', 'workspace:data:read') },
+    async (request) => {
+      const session = sessionOf(request, 'workspace:data:read');
+      return successResponse(await service.getPolicies(await contextOf(request, session)), request.id);
+    });
 
   app.get('/api/finance/payment-batches/:id', { schema: schemas.get, preValidation: view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
-    return successResponse(await service.get(await contextOf(request, session), idOf(request)), request.id);
+    return successResponse(await named(await service.get(await contextOf(request, session), idOf(request))), request.id);
   });
 
   app.patch('/api/finance/payment-batches/:id/items', { schema: schemas.editItems, config, preValidation: write('create') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const body = editBody.parse(request.body);
-    return successResponse(await guarded(async () => service.editItems(await contextOf(request, session), id,
-      { items: body.items, ...(body.scheduledFor ? { scheduledFor: body.scheduledFor } : {}) })), request.id);
+    return successResponse(await named(await guarded(async () => service.editItems(await contextOf(request, session), id,
+      { items: body.items, ...(body.scheduledFor ? { scheduledFor: body.scheduledFor } : {}) }))), request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/submit', { schema: schemas.submit, config, preValidation: write('create') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     emptyBody.parse(request.body ?? undefined);
-    return successResponse(await guarded(async () => service.submit(await contextOf(request, session), id)), request.id);
+    return successResponse(await named(await guarded(async () => service.submit(await contextOf(request, session), id))), request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/approve', { schema: schemas.approve, config, preValidation: write('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const body = approveBody.parse(request.body);
-    return successResponse(await guarded(async () => service.approve(await contextOf(request, session), id,
-      { itemsHash: body.itemsHash, ...(body.reason ? { reason: body.reason } : {}) })), request.id);
+    return successResponse(await named(await guarded(async () => service.approve(await contextOf(request, session), id,
+      { itemsHash: body.itemsHash, ...(body.reason ? { reason: body.reason } : {}) }))), request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/reject', { schema: schemas.reject, config, preValidation: write('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const body = rejectBody.parse(request.body);
-    return successResponse(await guarded(async () => service.reject(await contextOf(request, session), id,
-      { reason: body.reason, ...(body.itemsHash ? { itemsHash: body.itemsHash } : {}) })), request.id);
+    return successResponse(await named(await guarded(async () => service.reject(await contextOf(request, session), id,
+      { reason: body.reason, ...(body.itemsHash ? { itemsHash: body.itemsHash } : {}) }))), request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/send', { schema: schemas.send, config, preValidation: write('edit') }, async (request) => {
@@ -326,22 +365,22 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
     const id = idOf(request);
     emptyBody.parse(request.body ?? undefined);
     const result = await guarded(async () => service.send(await contextOf(request, session), id));
-    return successResponse({ ...result.detail, summary: result.summary }, request.id);
+    return successResponse({ ...(await named(result.detail)), summary: result.summary }, request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/cancel', { schema: schemas.cancel, config, preValidation: write('delete') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const id = idOf(request);
     const body = cancelBody.parse(request.body);
-    return successResponse(await guarded(async () => service.cancel(await contextOf(request, session), id, { reason: body.reason })), request.id);
+    return successResponse(await named(await guarded(async () => service.cancel(await contextOf(request, session), id, { reason: body.reason }))), request.id);
   });
 
   app.post('/api/finance/payment-batches/:id/items/:line/resolve', { schema: schemas.resolve, config, preValidation: write('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id, line } = lineParams.parse(request.params ?? {});
     const body = resolveBody.parse(request.body);
-    return successResponse(await guarded(async () => service.resolveItem(await contextOf(request, session), id, line,
-      { outcome: body.outcome, reason: body.reason, ...(body.providerPaymentId ? { providerPaymentId: body.providerPaymentId } : {}) })), request.id);
+    return successResponse(await named(await guarded(async () => service.resolveItem(await contextOf(request, session), id, line,
+      { outcome: body.outcome, reason: body.reason, ...(body.providerPaymentId ? { providerPaymentId: body.providerPaymentId } : {}) }))), request.id);
   });
 
   app.get('/api/finance/approval-policies', { schema: schemas.getPolicies, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {

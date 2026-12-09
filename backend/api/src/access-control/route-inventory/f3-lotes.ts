@@ -26,6 +26,7 @@ export const paymentBatchesRouteAccess: RouteAccessFragment = {
     'POST /api/finance/payment-batches/:id/cancel': deny([['payment_batches', 'delete']], `${BATCH} Só antes do envio.`),
     'POST /api/finance/payment-batches/:id/items/:line/resolve': deny([['payment_batches', 'approve']], `${BATCH} Só item "a conferir" (o parceiro não confirmou o cancelamento).`),
     'GET /api/finance/approval-policies': deny([['finance_setup', 'view']], 'F3-E8: alçadas de aprovação do pagamento em lote.'),
+    'GET /api/finance/payment-batches/approval-policies': deny([['payment_batches', 'create']], 'F3-FIX11: as mesmas faixas, só leitura, para quem monta lote (sem exigir finance_setup).'),
     'PUT /api/finance/approval-policies': deny([['finance_setup', 'edit']], 'F3-E8: troca as faixas de alçada (sem sobreposição; o banco confere).'),
   },
 };

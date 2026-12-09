@@ -35,7 +35,7 @@ import type { FinanceScope, FinanceSetupRepository } from '../setup/setup.reposi
 import type { CategoryHistory, CategorySuggestion, ReconciliationRuleSuggester } from './category-suggestion.js';
 import type { FinanceLedgerRepository } from './ledger.repository.js';
 import type { CreateDocumentInput, DocumentPatchInput, DocumentView, FinanceActor, FinancePartyReader, InstallmentPlan, SettlementView, TransferView } from './ledger.service.js';
-import type { AttachmentMime, AttachmentRow, DocumentAggregate, InstallmentRow, TitleFilter, TitleList, TitleRow, TitleVisibility } from './ledger.types.js';
+import type { AttachmentMime, AttachmentRow, DocumentAggregate, InstallmentRow, TitleFilter, TitleList, TitleRow, TitleVisibility, TransferListFilter, TransferListRow } from './ledger.types.js';
 
 /**
  * F3-B5: orquestra a API de títulos sobre o serviço de lançamentos (B3), POR REQUISIÇÃO:
@@ -198,9 +198,11 @@ export type FinanceTitlesErrorCode =
   | 'FINANCE_ATTACHMENT_NOT_FOUND'
   | 'FINANCE_ATTACHMENT_LOCKED'
   | 'FINANCE_ATTACHMENT_STORAGE_UNAVAILABLE'
-  | 'FINANCE_TITLES_PAGE_TOO_DEEP';
+  | 'FINANCE_TITLES_PAGE_TOO_DEEP'
+  | 'FINANCE_BANK_ACCOUNT_NOT_FOUND';
 
 export const FINANCE_TITLES_ERRORS: Record<FinanceTitlesErrorCode, { status: number; message: string }> = {
+  FINANCE_BANK_ACCOUNT_NOT_FOUND: { status: 404, message: 'Conta bancária não encontrada nesta empresa (ou fora das contas do seu perfil).' },
   FINANCE_ATTACHMENT_MULTIPART_REQUIRED: { status: 400, message: 'Envie o arquivo como multipart/form-data, no campo file (um arquivo só).' },
   FINANCE_ATTACHMENT_EMPTY: { status: 422, message: 'O arquivo está vazio. Escolha o arquivo de novo.' },
   FINANCE_ATTACHMENT_TOO_LARGE: { status: 413, message: 'O anexo passa de 10 MB. Reduza o arquivo (ou digitalize em resolução menor) e envie de novo.' },
@@ -485,6 +487,28 @@ export class FinanceTitlesService<Tx = unknown> {
 
   async reverseTransfer(context: TitlesContext, transferId: string, input: { reason: string }): Promise<TransferView> {
     return this.backend.transaction(context.scope, (tx) => this.ledgerFor(context).reverseTransfer(tx, this.actor(context), context.scope, { transferId, ...input }));
+  }
+
+  /**
+   * F3-FIX11: transferências originais (mais nova primeiro), com a situação e o estorno, para "Desfazer transferência".
+   * Escopo de conta do perfil: só aparece a transferência com as DUAS pontas no escopo (uma ponta fora → some, `partial`);
+   * conta pedida fora do escopo → 404, como inexistente. Só leitura: não grava trilha.
+   */
+  async listTransfers(context: TitlesContext, filter: Omit<TransferListFilter, 'accountIds'>): Promise<{ items: TransferListRow[]; total: number; page: number; pageSize: number; partial: boolean }> {
+    const access = context.access as Partial<EffectiveAccess> | undefined;
+    const raw = access?.isOwner === true ? 'all' : access?.scopes?.bankAccountIds;
+    const accountIds: 'all' | string[] = raw === 'all' ? 'all'
+      : Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && id !== '').map((id) => id.toLowerCase()) : [];
+    if (filter.bankAccountId !== undefined && accountIds !== 'all' && !accountIds.includes(filter.bankAccountId.toLowerCase())) {
+      throw new FinanceTitlesError('FINANCE_BANK_ACCOUNT_NOT_FOUND');
+    }
+    return this.backend.transaction(context.scope, async (tx) => {
+      if (filter.bankAccountId !== undefined && !(await this.backend.setup.listBankAccounts(tx, context.scope)).some((account) => account.id.toLowerCase() === filter.bankAccountId!.toLowerCase())) {
+        throw new FinanceTitlesError('FINANCE_BANK_ACCOUNT_NOT_FOUND');
+      }
+      const list = await this.backend.ledger.listTransfers(tx, context.scope, { ...filter, accountIds });
+      return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accountIds !== 'all' };
+    });
   }
 
   /* ------------------------------------------- anexos ----------------------------------------- */

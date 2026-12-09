@@ -15,6 +15,8 @@ import { ChargesService, DrizzleChargesRepository } from '../api/src/payments/ch
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
 import { createPaymentProviderRouter } from '../api/src/payments/payment-router.js';
 import { DrizzlePaymentWebhookOwners, DrizzlePaymentWebhookRepository, PaymentWebhookService, ledgerSettlementPort } from '../api/src/payments/webhooks/index.js';
+import { ledgerProviderFeeReader } from '../api/src/payments/webhooks/provider-fee.js';
+import { chargePublicToken } from '../api/src/payments/charges/public-charge.js';
 import { postgresReconciliationApiBackend } from '../api/src/plugins/banking-reconciliation.js';
 import { routerWebhookProviders } from '../api/src/plugins/payment-webhooks.js';
 import { startPartnerSimulator, type PartnerSimulator } from '../scripts/simuladores/parceiro-simulador.js';
@@ -206,6 +208,56 @@ describeWithDatabase('F3-TARIFA: tarifa do provedor no PostgreSQL', () => {
       FROM accounting_events WHERE tenant_id = $1 AND company_id = $2 AND event_type = 'payment.provider_fee.recorded'`, [scopes.a.tenantId, scopes.a.companyId])).rows;
     expect(events).toEqual([{ event_type: 'payment.provider_fee.recorded', timezone: 'America/Rio_Branco', total_cents: '-349', occurred_on: baixa.paid_on, direction: 'pagar',
       refs: expect.objectContaining({ chargeId: charge.id, documentId: fees[0].id, settlementId: feeSettlement.id, settlementIds: [baixa.id], reason: 'tarifa_registrada' }) }]);
+  });
+
+  /* F3-FIX11 item 3: a vista da cobrança paga traz a tarifa e o líquido (lidos do razão, na mesma transação). */
+  it('F3-FIX11: cobrança paga → providerFeeCents 349 e netCents 39.651 no detalhe e na lista; não paga → null', async () => {
+    const chargesRepository = new DrizzleChargesRepository(database);
+    const withFees = new ChargesService<DatabaseTransaction>({
+      backend: { repository: chargesRepository, publicScope: chargesRepository, transaction: (scope, work) => database.withTenantScope(scope, work),
+        providerFees: ledgerProviderFeeReader(new DrizzleFinanceLedgerRepository()) },
+      router, publicBaseUrl: 'https://app.dz23.test', tokenSecret: 'segredo-de-teste-da-tarifa-com-32-bytes!', now: () => NOW,
+    });
+    const charge = paid.charge!;
+    expect(await withFees.get(context(), scopes.a, charge.id)).toMatchObject({ status: 'paga', paidCents: 40_000, providerFeeCents: 349, netCents: 39_651 });
+    const list = await withFees.list(scopes.a, { page: 1, pageSize: 50 }, { costCenterIds: 'all', bankAccountIds: 'all' } as never);
+    expect(list.items.find((item) => item.id === charge.id)).toMatchObject({ providerFeeCents: 349, netCents: 39_651 });
+    const open = await newCharge(installments[4]!);
+    expect(await withFees.get(context(), scopes.a, open.id)).toMatchObject({ status: 'ativa', providerFeeCents: null, netCents: null });
+  });
+
+  /* F3-FIX11 item 3: primeira abertura da página pública — uma vez, sem mexer em updated_at; o banco recusa trocar. */
+  it('F3-FIX11: viewed_at gravado uma vez pela página pública (dz23_app, RLS); updated_at fica; trocar depois → 42501; nascer vista → 23514', async () => {
+    const charge = await newCharge(installments[3]!);
+    const before = (await admin.query('SELECT viewed_at, updated_at, updated_by FROM fin_charges WHERE id = $1', [charge.id])).rows[0];
+    expect(before.viewed_at).toBeNull();
+    const token = chargePublicToken('segredo-de-teste-da-tarifa-com-32-bytes!', charge.id);
+    expect(await charges.publicView(token)).not.toBeNull();
+    expect((await admin.query('SELECT viewed_at FROM fin_charges WHERE id = $1', [charge.id])).rows[0].viewed_at).toBeNull();
+    expect(await charges.publicView(token, { markViewed: true })).not.toBeNull();
+    const after = (await admin.query('SELECT viewed_at, updated_at, updated_by FROM fin_charges WHERE id = $1', [charge.id])).rows[0];
+    expect(after.viewed_at).toBeInstanceOf(Date);
+    expect(after.updated_at.toISOString()).toBe(before.updated_at.toISOString());
+    expect(after.updated_by).toBe(before.updated_by);
+    expect((await charges.get(context(), scopes.a, charge.id)).viewedAt).toBe(after.viewed_at.toISOString());
+    // De novo: não muda.
+    await charges.publicView(token, { markViewed: true });
+    expect((await admin.query('SELECT viewed_at FROM fin_charges WHERE id = $1', [charge.id])).rows[0].viewed_at.toISOString()).toBe(after.viewed_at.toISOString());
+    // O banco garante: o app não troca a hora gravada; nem o migrador.
+    const changed = await asApp(scopes.a, () => errorOf(app.query("UPDATE fin_charges SET viewed_at = now() + interval '1 day' WHERE id = $1", [charge.id])));
+    expect(changed.code).toBe('42501');
+    expect(changed.message).toContain('CHARGE_VIEWED_AT_IMMUTABLE');
+    // Nascer "vista" → 23514 (a guarda da 001805).
+    const born = await asApp(scopes.a, () => errorOf(app.query(`INSERT INTO fin_charges (id, tenant_id, company_id, installment_id, kind, provider, amount_cents, description, terms, payer,
+        public_token_hash, idempotency_key, created_by, viewed_at) VALUES ($1, $2, $3, $4, 'pix', 'pix_bcb', 100, 'x', '{}'::jsonb, '{"name":"x"}'::jsonb, $5, $6, 'user-financeiro', now())`,
+    [randomUUID(), scopes.a.tenantId, scopes.a.companyId, installments[3], createHash('sha256').update(randomUUID()).digest('hex'), `vista-${randomUUID()}`])));
+    expect(born.code).toBe('23514');
+    expect(born.message).toContain('CHARGE_VIEWED_AT_INVALID');
+    // Outra empresa do mesmo inquilino não marca (RLS): nada acontece.
+    await asApp(scopes.c, async () => {
+      const result = await app.query('UPDATE fin_charges SET viewed_at = now() WHERE id = $1 AND viewed_at IS NULL', [charge.id]);
+      expect(result.rowCount).toBe(0);
+    });
   });
 
   it('resumo extrato − razão (D5) da conta do provedor: differenceCents = 0; a conciliação sugere só a baixa que já existe (bruto e tarifa)', async () => {

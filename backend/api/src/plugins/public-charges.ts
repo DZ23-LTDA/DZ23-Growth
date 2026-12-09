@@ -16,6 +16,7 @@ import type { PaymentsChargesPluginDependencies } from './payments-charges.js';
  * primeiro nome do pagador, descrição, valor, vencimento, situação e os meios de pagar (Pix copia e
  * cola, linha digitável, link do cartão) — sem documento, e-mail, telefone nem endereço. Token
  * inexistente, errado, fora do formato ou de cobrança que falhou → o MESMO 404.
+ * F3-FIX11: a primeira abertura por um navegador grava `viewedAt` (só a hora, uma vez); robô de pré-visualização não marca.
  * Junção: `app.ts` chama `registerPublicChargesRoutes(app, paymentsCharges)` (mesmas dependências).
  */
 export type PublicChargesPluginDependencies = PaymentsChargesPluginDependencies & {
@@ -23,6 +24,17 @@ export type PublicChargesPluginDependencies = PaymentsChargesPluginDependencies 
 };
 
 export const PUBLIC_CHARGE_PER_MINUTE = 30;
+
+/**
+ * F3-FIX11: robôs de pré-visualização de link (WhatsApp, e-mail, redes) e buscadores abrem a página sem a pessoa ter
+ * visto nada. A primeira abertura (`viewedAt`) só é marcada em GET de navegador; o agente é lido só para essa decisão
+ * e nunca é gravado.
+ */
+const LINK_PREVIEW_AGENT = /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegr|slack|discord|skypeuri|linkedin|embedly|pinterest|vkshare|google-?(?:inspection|read-aloud)|headless|curl|wget|python-requests|okhttp|go-http-client/iu;
+
+export function isLikelyHumanBrowser(userAgent: unknown): boolean {
+  return typeof userAgent === 'string' && /mozilla\//iu.test(userAgent) && !LINK_PREVIEW_AGENT.test(userAgent);
+}
 
 const notFoundSchema = {
   description: '404: cobrança inexistente (token errado, fora do formato ou cobrança indisponível)',
@@ -76,7 +88,9 @@ export async function registerPublicChargesRoutes(app: FastifyInstance, dependen
   }, async (request, reply) => {
     privateHeaders(reply);
     const token = (request.params as { token?: unknown } | undefined)?.token;
-    const view = await service.publicView(typeof token === 'string' ? token : '');
+    const view = await service.publicView(typeof token === 'string' ? token : '', {
+      markViewed: request.method === 'GET' && isLikelyHumanBrowser(request.headers['user-agent']),
+    });
     if (!view) throw new ChargeError('CHARGE_NOT_FOUND');
     return successResponse(view, request.id);
   });

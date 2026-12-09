@@ -259,6 +259,26 @@ export interface TransferRow extends NewTransfer {
   createdAt: string;
 }
 
+/**
+ * F3-FIX11: lista de transferências (tela de Bancos, "Desfazer transferência"). Só as originais (o estorno vem junto em
+ * `reversal`). `accountIds`: contas que o perfil vê — a transferência só aparece com as DUAS pontas dentro.
+ */
+export interface TransferListFilter {
+  accountIds: 'all' | readonly string[];
+  /** Só as que saem de OU entram nesta conta. */
+  bankAccountId?: string;
+  from?: string;
+  to?: string;
+  status?: 'ativa' | 'desfeita';
+  page: number;
+  pageSize: number;
+}
+
+export interface TransferListRow extends TransferRow {
+  /** O estorno (contas trocadas, mesmo valor), se desfeita. */
+  reversal: TransferRow | null;
+}
+
 export interface AttachmentRow extends NewAttachment {
   createdAt: string;
 }

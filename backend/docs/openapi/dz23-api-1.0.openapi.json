@@ -68247,6 +68247,139 @@
         }
       }
     },
+    "/api/finance/bank-accounts/{id}/ledger": {
+      "get": {
+        "summary": "Extrato do razão da conta: movimentos de caixa com saldo corrido",
+        "tags": [
+          "finance"
+        ],
+        "description": "Filtros: from, to (AAAA-MM-DD; padrão: do dia 1º do mês até hoje; até 400 dias), page, pageSize (1–500). Resposta { account, from, to, openingBalanceCents, accountOpening ({ on, amountCents } se a conta abriu no período), items: [{ entryId, on, amountCents (com sinal), kind (baixa|estorno|transferencia|…), description, documentId, installmentId, settlementId, transferId, createdAt, runningBalanceCents }], total, page, pageSize, periodCents, closingBalanceCents, partial }. O fechamento bate com GET /api/finance/balances?date=<to> (mesma visibilidade). Conta fora do escopo do perfil → 404. Exige contas bancárias: ver E (a receber: ver OU a pagar: ver).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extrato do razão da conta",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Extrato do razão da conta",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/finance/cash-flow": {
       "get": {
         "summary": "Fluxo de caixa diário ou mensal, previsto × realizado, conferido com o razão",
@@ -80812,6 +80945,272 @@
         }
       }
     },
+    "/api/finance/charges/availability": {
+      "get": {
+        "summary": "Que tipos de cobrança dá para gerar agora (provedor configurado por tipo)",
+        "tags": [
+          "finance"
+        ],
+        "description": "Resposta { boleto_pix, pix, cartao_link } (true/false). Só confere a configuração da empresa: não chama o provedor e não diz qual é. false = \"Pronto, aguardando credencial\". Exige charges: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou a parcela é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou a parcela é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Cobrança ou parcela inexistente, de outra empresa ou fora do escopo de centro de custo/conta do perfil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Cobrança ou parcela inexistente, de outra empresa ou fora do escopo de centro de custo/conta do perfil",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "CHARGE_NOT_FOUND",
+                            "FINANCE_INSTALLMENT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/finance/charges/{id}": {
       "get": {
         "summary": "Cobrança",
@@ -91403,6 +91802,144 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "Transferências entre contas (para desfazer), mais nova primeiro",
+        "tags": [
+          "finance"
+        ],
+        "description": "Filtros: bankAccountId (sai de OU entra nesta conta), from/to (AAAA-MM-DD, data da transferência), status (ativa|desfeita), page, pageSize (1–200). Item { id, fromAccountId, toAccountId, amountCents, on, description, status, createdAt, createdBy, byName, reversal: { id, on, reason, at, by, byName } | null }. Só aparece transferência com as DUAS contas no escopo do perfil (partial: true quando o perfil tem escopo); conta pedida fora → 404. Exige contas bancárias: ver.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "bankAccountId",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "status",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items, total, page, pageSize, partial }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ items, total, page, pageSize, partial }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/finance/transfers/{id}/reverse": {
@@ -99595,6 +100132,274 @@
                           "enum": [
                             "PAYMENT_PROVIDER_NOT_CONFIGURED",
                             "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/payment-batches/approval-policies": {
+      "get": {
+        "summary": "Alçadas de aprovação, para quem monta lote (só leitura)",
+        "tags": [
+          "finance"
+        ],
+        "description": "As mesmas faixas de GET /api/finance/approval-policies ({ policies, isDefault }), para a tela dizer \"precisa de N aprovações\" antes de mandar. Exige payment_batches: criar (não exige finance_setup).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou quem montou/alterou o lote tenta aprovar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou quem montou/alterou o lote tenta aprovar",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "PAYMENT_APPROVER_IS_CREATOR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_BATCH_NOT_FOUND",
+                            "FINANCE_INSTALLMENT_NOT_FOUND",
+                            "PAYMENT_BATCH_ITEM_NOT_FOUND"
                           ]
                         },
                         "message": {

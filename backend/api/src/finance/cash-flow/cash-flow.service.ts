@@ -9,6 +9,7 @@ import { LedgerCashFlowRepository, PostgresCashFlowRepository } from './cash-flo
 import {
   CashFlowError,
   MAX_CASH_FLOW_ACCOUNTS,
+  MAX_CASH_FLOW_DAYS,
   assertDate,
   cashFlowPeriods,
   normalizeCashFlowRange,
@@ -179,6 +180,37 @@ export class CashFlowService<Tx = unknown> {
   }
 
   /** Contas pedidas no filtro: todas visíveis (fora do escopo ou de outra empresa → 404). */
+  /**
+   * F3-FIX11 (FIX10 §6.2): extrato do razão da conta — as linhas de caixa visíveis no período, em ordem, com o saldo
+   * corrido que BATE com `balances` (mesma visibilidade: o fechamento = saldo da conta em `to`). Saldo de abertura = saldo
+   * no dia anterior a `from`; conta aberta DENTRO do período: o saldo inicial vem em `accountOpening` e entra no corrido
+   * (antes da abertura não há linha: a B4 recusa). Conta fora do escopo/de outra empresa → 404 CASH_FLOW_ACCOUNT_NOT_FOUND.
+   */
+  async accountLedger(tx: Tx, scope: FinanceScope, raw: CashFlowVisibility, input: { accountId: string; from: string; to: string; page: number; pageSize: number }) {
+    const from = assertDate(input?.from, 'Início');
+    const to = assertDate(input?.to, 'Fim');
+    if (from > to) throw new CashFlowError('CASH_FLOW_INVALID', 'Período inválido: o início tem de ser antes do fim.');
+    const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+    if (days > MAX_CASH_FLOW_DAYS) throw new CashFlowError('CASH_FLOW_RANGE_TOO_LARGE');
+    const view = await this.view(tx, scope, raw);
+    const account = isLedgerUuid(input.accountId) ? view.accounts.find((item) => item.id === lower(input.accountId)) : undefined;
+    if (!account) throw new CashFlowError('CASH_FLOW_ACCOUNT_NOT_FOUND');
+    const dayBefore = shiftDays(from, -1);
+    const [before] = await this.deps.repository.cashByAccount(tx, scope, view.visibility, { accountIds: [account.id], until: dayBefore });
+    const openingBalanceCents = sumCents([dayBefore >= account.openingDate ? account.openingBalanceCents : 0, before?.cents ?? 0]);
+    const accountOpening = account.openingDate >= from && account.openingDate <= to ? { on: account.openingDate, amountCents: account.openingBalanceCents } : null;
+    const base = sumCents([openingBalanceCents, accountOpening?.amountCents ?? 0]);
+    const page = await this.deps.repository.accountLedger(tx, scope, view.visibility, { accountId: account.id, from, to, page: input.page, pageSize: input.pageSize });
+    return {
+      account: { id: account.id, name: account.name, kind: account.kind, active: account.active },
+      from, to, openingBalanceCents, accountOpening,
+      items: page.items.map(({ periodRunningCents, ...line }) => ({ ...line, runningBalanceCents: sumCents([base, periodRunningCents]) })),
+      total: page.total, page: input.page, pageSize: input.pageSize,
+      periodCents: page.periodCents, closingBalanceCents: sumCents([base, page.periodCents]),
+      partial: visibilityIsRestricted(view.visibility),
+    };
+  }
+
   private requestedAccounts(ids: readonly string[] | undefined, visible: readonly CashFlowAccount[]): CashFlowAccount[] | null {
     if (ids === undefined) return null;
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_CASH_FLOW_ACCOUNTS) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PDF_STATEMENT_LIMITS, StatementError, extractPdfStatement, parsePdfStatementRows, type PdfTextRow } from '../api/src/banking/statements/index.js';
+import { PDF_STATEMENT_LIMITS, StatementError, createPdfWorkerPool, extractPdfStatement, parsePdfStatementRows, type PdfTextRow } from '../api/src/banking/statements/index.js';
 import { LAYOUT_A_EXPECTED, layoutAPdf } from './f3-pdf-fixtures.js';
 
 /*
@@ -119,5 +119,42 @@ describe('F3-FIX10: célula de valor ilegível nunca vira o saldo', () => {
     expect(statement.layout).toBe('agrupado-por-dia');
     expect(statement.lines[0]!.amountCents).toBeNull();
     expect(statement.lines[0]!.reasons).toContain('valor_ilegivel');
+  });
+});
+
+/*
+ * F3-FIX11 item 6b (auditoria lote 15): limite de workers do PDF por processo. Cada leitura abre um worker com até 256 MB;
+ * muitos PDFs ao mesmo tempo derrubariam o processo. Agora há um semáforo por processo (fila curta): passou do limite e
+ * da fila → recusa clara (503 STATEMENT_PDF_BUSY, "tente de novo"), sem abrir worker.
+ */
+describe('F3-FIX11: leitura do PDF com limite de workers simultâneos', () => {
+  it('limites explícitos: até 2 leituras ao mesmo tempo e 4 na fila por processo', () => {
+    expect(PDF_STATEMENT_LIMITS.maxConcurrentWorkers).toBe(2);
+    expect(PDF_STATEMENT_LIMITS.maxQueuedReads).toBe(4);
+  });
+
+  it('cheio (1 lendo, fila 1 ocupada): a terceira é recusada na hora com STATEMENT_PDF_BUSY 503; a da fila roda quando a vaga abre', async () => {
+    const pool = createPdfWorkerPool({ maxConcurrent: 1, maxQueued: 1 });
+    expect(pool.stats()).toEqual({ running: 0, queued: 0 });
+    const first = errorOf(extractPdfStatement(layoutAPdf(), { maxMillis: 600, workerUrl: HANG_WORKER, pool }));
+    const second = extractPdfStatement(layoutAPdf(), { pool });
+    expect(pool.stats()).toEqual({ running: 1, queued: 1 });
+    const started = Date.now();
+    const third = await errorOf(extractPdfStatement(layoutAPdf(), { pool }));
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(third).toBeInstanceOf(StatementError);
+    expect(third).toMatchObject({ code: 'STATEMENT_PDF_BUSY', statusCode: 503 });
+    expect(third.message).toMatch(/tente de novo/iu);
+    expect((await first).code).toBe('STATEMENT_PDF_TIMEOUT');
+    expect((await second).layout).toBe(LAYOUT_A_EXPECTED.layout);
+    expect(pool.stats()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('a vaga volta mesmo quando a leitura falha (PDF inválido não ocupa o semáforo)', async () => {
+    const pool = createPdfWorkerPool({ maxConcurrent: 1, maxQueued: 0 });
+    for (let round = 0; round < 3; round += 1) {
+      expect((await errorOf(extractPdfStatement(layoutAPdf(), { maxMillis: 300, workerUrl: HANG_WORKER, pool }))).code).toBe('STATEMENT_PDF_TIMEOUT');
+    }
+    expect(pool.stats()).toEqual({ running: 0, queued: 0 });
   });
 });

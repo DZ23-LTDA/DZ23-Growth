@@ -144,6 +144,8 @@ export type FinanceParty = { id: string; kind: 'pf' | 'pj' | 'estrangeiro'; docu
 /** Pessoa do título (para o teto da multa de pessoa física). `null` = não é desta empresa. */
 export interface FinancePartyReader<Tx> {
   find(tx: Tx, scope: FinanceScope, partyId: string): Promise<FinanceParty | null>;
+  /** F3-FIX11: nomes (para mostrar na tela, ex.: fornecedor do item do lote), sem trava. Pessoa apagada não volta. */
+  names?(tx: Tx, scope: FinanceScope, partyIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
 }
 
 export interface FinanceLedgerServiceDeps<Tx> {
@@ -1155,14 +1157,37 @@ export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTr
     const row = result.rows[0] as { id: string; kind: FinanceParty['kind']; document_kind: FinanceParty['documentKind'] } | undefined;
     return row ? { id: row.id, kind: row.kind, documentKind: row.document_kind } : null;
   }
+
+  async names(tx: DatabaseTransaction, scope: FinanceScope, partyIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(partyIds.filter(isLedgerUuid).map(lower))];
+    if (ids.length === 0) return new Map();
+    const result = await tx.execute(sql`
+      SELECT party.id::text AS id, party.name
+        FROM public.parties AS party
+       WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.deleted_at IS NULL
+         AND party.id = ANY (${`{${ids.join(',')}}`}::uuid[])
+    `);
+    return new Map((result.rows as Array<{ id: string; name: string }>).map((row) => [lower(row.id), row.name]));
+  }
 }
 
 /** Pessoas em memória (app de teste): o teste registra quem existe em cada empresa. */
 export class InMemoryFinancePartyReader implements FinancePartyReader<unknown> {
   private readonly parties = new Map<string, FinanceParty>();
+  private readonly partyNames = new Map<string, string>();
 
-  add(scope: FinanceScope, party: FinanceParty): void {
+  add(scope: FinanceScope, party: FinanceParty, name?: string): void {
     this.parties.set(`${scope.tenantId}\u0000${scope.companyId}\u0000${lower(party.id)}`, { ...party, id: lower(party.id) });
+    if (name !== undefined) this.partyNames.set(`${scope.tenantId}\u0000${scope.companyId}\u0000${lower(party.id)}`, name);
+  }
+
+  async names(_tx: unknown, scope: FinanceScope, partyIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const names = new Map<string, string>();
+    for (const id of partyIds) {
+      const name = this.partyNames.get(`${scope.tenantId}\u0000${scope.companyId}\u0000${lower(id)}`);
+      if (name !== undefined) names.set(lower(id), name);
+    }
+    return names;
   }
 
   async find(_tx: unknown, scope: FinanceScope, partyId: string): Promise<FinanceParty | null> {

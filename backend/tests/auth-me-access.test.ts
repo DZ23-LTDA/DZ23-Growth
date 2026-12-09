@@ -72,7 +72,7 @@ describe('F1-C4: /api/auth/me com acesso efetivo e ramo', () => {
       });
       await context.companySettings.update(tenantContext, { tenantId: 'tenant_1', companyId: 'company-1', patch: { businessBranch: 'servicos' }, actorId: 'user-1' });
       const me = await meFor(context);
-      expect(me.body.data.company).toEqual({ companyId: 'company-1', businessBranch: 'servicos' });
+      expect(me.body.data.company).toEqual({ companyId: 'company-1', businessBranch: 'servicos', menuPinned: [] });
       expect(me.body.data.companies[0].businessBranch).toBe('servicos');
     } finally {
       await context.close();
@@ -83,8 +83,25 @@ describe('F1-C4: /api/auth/me com acesso efetivo e ramo', () => {
     const context = await buildTestApp();
     try {
       const me = await meFor(context);
-      expect(me.body.data.company).toEqual({ companyId: 'company-1', businessBranch: null });
+      expect(me.body.data.company).toEqual({ companyId: 'company-1', businessBranch: null, menuPinned: [] });
       expect(me.body.data.companies[0].businessBranch).toBeNull();
+    } finally {
+      await context.close();
+    }
+  });
+
+  /* F3-FIX11 item 5 (FIX-TELAS2 J3): o menu fixado da empresa chega a TODO membro pelo /me (quem não tem settings.view não lê
+   * GET /api/companies/:id/settings). Só os ids dos módulos (nenhum dado da empresa além do que o menu já mostra). */
+  it('F3-FIX11: menu fixado da empresa em company.menuPinned (na ordem gravada); sem gravação → []', async () => {
+    const context = await buildTestApp();
+    try {
+      const tenantContext = createTenantContext({
+        identity: { tenantId: 'tenant_1' }, scope: 'tenant', source: 'system_operation', systemOperation: true, policy: { allowSystemOperation: true },
+      });
+      await context.companySettings.update(tenantContext, { tenantId: 'tenant_1', companyId: 'company-1', patch: { menuPinned: ['pagamentos', 'bancos'] }, actorId: 'user-1' });
+      const me = await meFor(context);
+      expect(me.status).toBe(200);
+      expect(me.body.data.company).toMatchObject({ companyId: 'company-1', menuPinned: ['pagamentos', 'bancos'] });
     } finally {
       await context.close();
     }

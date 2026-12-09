@@ -1,5 +1,5 @@
 import type { HomeCardId } from "@/app/modules/branch-profiles";
-import { isAvailable, type Phase } from "@/app/modules/types";
+import { CURRENT_PHASE, isAvailable, type Phase } from "@/app/modules/types";
 import type { MetricFormat, MetricStatus } from "@/components/ds/MetricValue";
 import type { AccessResource } from "@/features/access/useAccess";
 import type { DashboardResource, DashboardSummaryDto } from "@/services/dashboard.service";
@@ -28,6 +28,8 @@ export interface HomeCardDefinition {
   dataset: DashboardResource;
   /** Nada anunciado sem funcionar: sem fonte de dados na fase atual, o cartão não aparece. */
   availableFrom: Phase;
+  /** F3-I8: a partir desta fase outro cartão responde melhor e este sai (sem dois números do mesmo assunto no Início). */
+  supersededFrom?: Phase;
   /** Valor do agregado; `null` quando a fonte não respondeu. */
   read: (summary: DashboardSummaryDto) => number | null;
 }
@@ -53,6 +55,8 @@ export const HOME_CARDS: Readonly<Record<HomeCardId, HomeCardDefinition>> = {
     access: ["finance_receivables", "finance_payables"],
     dataset: "finance",
     availableFrom: "F1",
+    // F3-I8: "Saldo de hoje" (saldo real das contas, conferido com o razão) substitui o "recebido menos pago no período".
+    supersededFrom: "F3",
     read: (summary) => financeValue(summary, "netCashFlow"),
   },
   a_receber: {
@@ -140,15 +144,76 @@ export const HOME_CARDS: Readonly<Record<HomeCardId, HomeCardDefinition>> = {
 
 export type CanView = (resource: AccessResource) => boolean;
 
+/**
+ * F3-I8 — as quatro respostas do dono (PROPOSTA §3/§4): quanto tenho, o que entra e sai, quem me deve e se o mês fecha no
+ * azul. Cada uma diz de onde vem o número. Diferente dos cartões acima, estas não leem `/api/dashboard/summary`: leem os
+ * saldos e o fluxo de caixa do razão (B6) e os títulos atrasados (B5), as mesmas fontes das telas de destino.
+ *
+ * O acesso é o do servidor para a fonte: saldos e fluxo pedem "Contas bancárias: ver"; atrasados, "Contas a receber: ver".
+ */
+export const FINANCE_ANSWER_IDS = ["saldo_hoje", "entra_e_sai", "atrasados", "mes_no_azul"] as const;
+export type FinanceAnswerId = (typeof FINANCE_ANSWER_IDS)[number];
+
+export interface FinanceAnswerDefinition {
+  id: FinanceAnswerId;
+  /** A pergunta do dono, com as palavras dele. */
+  title: string;
+  /** Texto "Fonte: …" mostrado no cartão. */
+  source: string;
+  /** Todos exigidos (`view`), como a API da fonte exige. */
+  access: readonly AccessResource[];
+  availableFrom: Phase;
+}
+
+export const FINANCE_ANSWERS: Readonly<Record<FinanceAnswerId, FinanceAnswerDefinition>> = {
+  saldo_hoje: {
+    id: "saldo_hoje",
+    title: "Saldo de hoje",
+    source: "Contas bancárias — saldo de cada conta até hoje, calculado com os lançamentos pagos e recebidos.",
+    access: ["bank_accounts"],
+    availableFrom: "F3",
+  },
+  entra_e_sai: {
+    id: "entra_e_sai",
+    title: "Entra e sai em 7 e 30 dias",
+    source: "Fluxo de caixa — contas a receber e a pagar em aberto, pelo vencimento (dia útil do banco). O atrasado fica de fora.",
+    access: ["bank_accounts"],
+    availableFrom: "F3",
+  },
+  atrasados: {
+    id: "atrasados",
+    title: "Quem está atrasado",
+    source: "Contas a receber — parcelas vencidas e ainda não recebidas, das mais antigas para as mais novas.",
+    access: ["finance_receivables"],
+    availableFrom: "F3",
+  },
+  mes_no_azul: {
+    id: "mes_no_azul",
+    title: "O mês fecha no azul?",
+    source: "Fluxo de caixa — o que entrou e saiu neste mês mais o que ainda está previsto até o último dia.",
+    access: ["bank_accounts"],
+    availableFrom: "F3",
+  },
+};
+
+/** As respostas que a pessoa pode ver e que já funcionam nesta fase, na ordem das perguntas. */
+export function visibleFinanceAnswers(can: CanView, phase: Phase = CURRENT_PHASE): FinanceAnswerDefinition[] {
+  return FINANCE_ANSWER_IDS
+    .map((id) => FINANCE_ANSWERS[id])
+    .filter((answer) => isAvailable(answer.availableFrom, phase) && answer.access.every((resource) => can(resource)));
+}
+
 /** Cartões do ramo, na ordem do ramo, só os que a pessoa pode ver e que funcionam nesta fase. */
 export function visibleHomeCards(
   ids: readonly HomeCardId[],
   can: CanView,
   deniedDatasets: ReadonlySet<DashboardResource>,
+  phase: Phase = CURRENT_PHASE,
 ): HomeCardDefinition[] {
   return ids
     .map((id) => HOME_CARDS[id])
-    .filter((card) => isAvailable(card.availableFrom)
+    .filter((card) => isAvailable(card.availableFrom, phase)
+      && !(card.supersededFrom && isAvailable(card.supersededFrom, phase))
       && card.access.every((resource) => can(resource))
       && !deniedDatasets.has(card.dataset));
 }

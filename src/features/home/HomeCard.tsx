@@ -28,7 +28,7 @@ export function HomeCard({ card, state, onRetry }: HomeCardProps) {
         {card.title} <span className="whitespace-nowrap">· {BASIS_LABEL[card.basis]}</span>
       </h3>
       {state.status === "carregando" ? (
-        <Skeleton className="h-8 w-32" aria-label="Carregando valor" />
+        <div role="status" aria-label="Carregando valor"><Skeleton className="h-8 w-32" /></div>
       ) : state.status === "indisponivel" ? (
         <MetricValue status="indisponivel" format={card.format} source={card.source} action={{ label: "Tentar de novo", onClick: onRetry }} />
       ) : (

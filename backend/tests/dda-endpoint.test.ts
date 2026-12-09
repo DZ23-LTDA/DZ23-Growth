@@ -98,14 +98,22 @@ describe('F3-D6: rotas do DDA', () => {
     expect(link.statusCode).toBe(409);
   });
 
-  it('sem parceiro configurado: 503 PAYMENT_PARTNER_NOT_CONFIGURED "Pronto, aguardando credencial"', async () => {
+  it('sem parceiro configurado: buscar (sync) → 503 PAYMENT_PARTNER_NOT_CONFIGURED "Pronto, aguardando credencial"', async () => {
     const { app } = await build(false);
-    for (const request of [{ method: 'GET' as const, url: '/api/finance/dda' }, { method: 'POST' as const, url: '/api/finance/dda/sync' }]) {
-      const response = await app.inject({ ...request, headers: { 'x-test-actor': 'dono' } });
-      expect(response.statusCode).toBe(503);
-      expect(json(response).error?.code).toBe('PAYMENT_PARTNER_NOT_CONFIGURED');
-      expect(json(response).error?.message).toMatch(/Pronto, aguardando credencial/u);
-    }
+    const response = await app.inject({ method: 'POST', url: '/api/finance/dda/sync', headers: { 'x-test-actor': 'dono' } });
+    expect(response.statusCode).toBe(503);
+    expect(json(response).error?.code).toBe('PAYMENT_PARTNER_NOT_CONFIGURED');
+    expect(json(response).error?.message).toMatch(/Pronto, aguardando credencial/u);
+  });
+
+  it('F3-FIX11: sem parceiro, GET /api/finance/dda → 200 com lista vazia e o motivo (a tela mostra a caixa, não um erro)', async () => {
+    const { app } = await build(false);
+    const response = await app.inject({ method: 'GET', url: '/api/finance/dda', headers: { 'x-test-actor': 'dono' } });
+    expect(response.statusCode).toBe(200);
+    expect(json(response).data).toMatchObject({ items: [], total: 0, partner: { configured: false } });
+    expect((json(response).data.partner as { message: string }).message).toMatch(/Pronto, aguardando credencial/u);
+    // Sem perfil continua 403 antes de tudo.
+    expect((await app.inject({ method: 'GET', url: '/api/finance/dda', headers: { 'x-test-actor': 'vazio' } })).statusCode).toBe(403);
   });
 
   it('boleto inexistente → 404', async () => {

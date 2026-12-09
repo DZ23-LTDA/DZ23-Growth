@@ -86,6 +86,7 @@ describe("registro único de módulos", () => {
       conciliacao: "reconciliation", // F3-I3
       cobrancas: "charges", // F3-I4
       "fluxo-dre": "reports", // F3-I5
+      pagamentos: "payment_batches", // F3-I6
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",

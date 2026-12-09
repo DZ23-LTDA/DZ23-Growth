@@ -177,6 +177,29 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     expect(screen.queryByRole("button", { name: "Cobrar" })).toBeNull();
   });
 
+  it("F3-I6: conta a pagar escolhida oferece 'Pôr em lote' só para quem cria lote; a receber nunca", async () => {
+    const user = userEvent.setup();
+    server.titles = [makeItem({ direction: "pagar" })];
+    const first = renderList({ direction: "pagar" });
+    await screen.findByText("Aluguel do espaço");
+    await user.click(within(screen.getByTestId("finance-desktop-table")).getByRole("checkbox", { name: "Selecionar Aluguel do espaço" }));
+    expect(screen.getByRole("button", { name: "Pôr em lote" })).toBeInTheDocument();
+    first.unmount();
+
+    renderList({ direction: "pagar" }, { denyActions: [["payment_batches", "create"]] });
+    await screen.findByText("Aluguel do espaço");
+    await user.click(within(screen.getByTestId("finance-desktop-table")).getByRole("checkbox", { name: "Selecionar Aluguel do espaço" }));
+    expect(screen.queryByRole("button", { name: "Pôr em lote" })).toBeNull();
+  });
+
+  it("F3-I6: a receber não oferece 'Pôr em lote'", async () => {
+    const user = userEvent.setup();
+    renderList();
+    await screen.findByText("Mensalidade de novembro");
+    await user.click(within(screen.getByTestId("finance-desktop-table")).getByRole("checkbox", { name: "Selecionar Mensalidade de novembro" }));
+    expect(screen.queryByRole("button", { name: "Pôr em lote" })).toBeNull();
+  });
+
   it("390 px: a lista vira cartões (sem tabela larga) com tudo legível e as ações", async () => {
     setViewport(390);
     const user = userEvent.setup();

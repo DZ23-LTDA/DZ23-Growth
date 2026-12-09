@@ -124,7 +124,7 @@ const ACTOR: FinanceActor = { actorId: PROVIDER_FEE_ACTOR, access: 'system', via
 
 type Deps<Tx> = { service: FinanceLedgerService<Tx>; ledger: FinanceLedgerRepository<Tx>; setup: FinanceSetupRepository<Tx> };
 
-async function findRecord<Tx>(deps: Deps<Tx>, tx: Tx, scope: FinanceScope, documentKey: string): Promise<ProviderFeeRecord | null> {
+async function findRecord<Tx>(deps: Pick<Deps<Tx>, 'ledger'>, tx: Tx, scope: FinanceScope, documentKey: string): Promise<ProviderFeeRecord | null> {
   const id = await deps.ledger.findByIdempotencyKey(tx, scope, 'document', documentKey);
   if (!id) return null;
   const aggregate = await deps.ledger.findDocument(tx, scope, id);
@@ -206,6 +206,21 @@ export function ledgerProviderFeePort<Tx>(deps: Deps<Tx>): ProviderFeePort<Tx> {
         actor: { actorId: PROVIDER_FEE_ACTOR, actorKind: 'provider' }, auditAction: 'charge.provider_fee.refunded',
       });
       return { status: 'devolvida', fee, refundSettlementId: reversal.settlement.id, replayed: reversal.replayed };
+    },
+  };
+}
+
+/**
+ * F3-FIX11: só a leitura da tarifa registrada de (provedor, pagamento), para a vista da cobrança paga (tarifa e líquido).
+ * A mesma chave do registro (`providerFeeKeys`); devolvida = a baixa da tarifa foi estornada.
+ */
+export function ledgerProviderFeeReader<Tx>(ledger: FinanceLedgerRepository<Tx>): {
+  find(tx: Tx, scope: FinanceScope, provider: string, providerChargeId: string): Promise<{ feeCents: number; refunded: boolean } | null>;
+} {
+  return {
+    async find(tx, scope, provider, providerChargeId) {
+      const fee = await findRecord({ ledger }, tx, scope, providerFeeKeys(provider, providerChargeId).document);
+      return fee ? { feeCents: fee.feeCents, refunded: fee.refundSettlementId !== null } : null;
     },
   };
 }

@@ -92,14 +92,24 @@ describe('F3-D6: sincronização do DDA', () => {
     expect(after.status).toBe('novo');
   });
 
-  it('sem parceiro configurado: 503 PAYMENT_PARTNER_NOT_CONFIGURED "Pronto, aguardando credencial"', async () => {
+  it('sem parceiro configurado: buscar → 503 PAYMENT_PARTNER_NOT_CONFIGURED "Pronto, aguardando credencial"', async () => {
     const world = await ddaWorld({ simulator: null });
-    for (const promise of [world.service.sync(world.context()), world.service.list(world.context(), { page: 1, pageSize: 50 })]) {
-      const failure = await errorOf(promise);
-      expect(failure.code).toBe('PAYMENT_PARTNER_NOT_CONFIGURED');
-      expect(failure.statusCode).toBe(503);
-      expect(failure.message).toMatch(/Pronto, aguardando credencial/u);
-    }
+    const failure = await errorOf(world.service.sync(world.context()));
+    expect(failure.code).toBe('PAYMENT_PARTNER_NOT_CONFIGURED');
+    expect(failure.statusCode).toBe(503);
+    expect(failure.message).toMatch(/Pronto, aguardando credencial/u);
+  });
+
+  it('F3-FIX11: sem parceiro, LISTAR funciona — lista vazia com o motivo (partner.configured false), sem 503', async () => {
+    const world = await ddaWorld({ simulator: null });
+    const list = await world.service.list(world.context(), { page: 1, pageSize: 50 });
+    expect(list).toMatchObject({ items: [], total: 0, partner: { configured: false } });
+    expect(list.partner.message).toMatch(/Pronto, aguardando credencial/u);
+  });
+
+  it('F3-FIX11: com parceiro, a lista diz partner.configured true (sem mensagem)', async () => {
+    const world = await ddaWorld({ simulator });
+    expect((await world.service.list(world.context(), { page: 1, pageSize: 50 })).partner).toEqual({ configured: true, message: null });
   });
 });
 

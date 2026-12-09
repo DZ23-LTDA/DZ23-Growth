@@ -24,6 +24,10 @@ type FactsRow = {
   has_calendar_event: boolean;
   has_purchase: boolean;
   has_whatsapp: boolean;
+  has_bank_account: boolean;
+  has_statement_import: boolean;
+  has_reconciliation: boolean;
+  has_charge: boolean;
 };
 
 /**
@@ -35,6 +39,9 @@ type FactsRow = {
  * Demonstração (`is_demo` no domínio novo, `data.__demo` nos registros) nunca conta; apagado também não.
  * Cada fato é um EXISTS sobre índice (tenant, company, ...): não lê os registros. Os módulos
  * desligados (`module_state` com `enabled: false`) tiram a missão do total no serviço.
+ * F3-FIX11 (junção da I8): conta bancária ativa, extrato importado (qualquer origem: OFX, CSV, PDF conferido, Open
+ * Finance), conciliação não ignorada e não desfeita, cobrança que chegou ao provedor (nem 'criando' nem 'falhou').
+ * As tabelas `fin_*` não têm demonstração; o RLS por empresa vale (sem escopo de conta: o fato é da empresa).
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -97,7 +104,18 @@ export class PostgresMissionsRepository implements MissionsRepository {
                AND e.deleted_at IS NULL AND e.connection_state = 'open')
            OR EXISTS (SELECT 1 FROM public.integration_connections c
              WHERE c.tenant_id::text = ${tenantId} AND c.company_id::text = ${companyId}
-               AND c.provider_id = 'meta_whatsapp' AND c.status = 'connected')) AS has_whatsapp
+               AND c.provider_id = 'meta_whatsapp' AND c.status = 'connected')) AS has_whatsapp,
+          EXISTS (SELECT 1 FROM public.fin_bank_accounts a
+            WHERE a.tenant_id = ${tenantId} AND a.company_id = ${companyId} AND a.active) AS has_bank_account,
+          EXISTS (SELECT 1 FROM public.fin_statement_imports s
+            WHERE s.tenant_id = ${tenantId} AND s.company_id = ${companyId}) AS has_statement_import,
+          EXISTS (SELECT 1 FROM public.fin_reconciliations r
+            WHERE r.tenant_id = ${tenantId} AND r.company_id = ${companyId} AND r.kind <> 'ignorada'
+              AND NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos u
+                WHERE u.tenant_id = r.tenant_id AND u.company_id = r.company_id AND u.reconciliation_id = r.id)) AS has_reconciliation,
+          EXISTS (SELECT 1 FROM public.fin_charges c
+            WHERE c.tenant_id = ${tenantId} AND c.company_id = ${companyId}
+              AND c.status NOT IN ('criando', 'falhou')) AS has_charge
         FROM (SELECT 1) AS one
         LEFT JOIN settings s ON true
       `),
@@ -123,6 +141,10 @@ export class PostgresMissionsRepository implements MissionsRepository {
         hasCalendarEvent: row.has_calendar_event === true,
         hasPurchase: row.has_purchase === true,
         hasWhatsapp: row.has_whatsapp === true,
+        hasBankAccount: row.has_bank_account === true,
+        hasStatementImport: row.has_statement_import === true,
+        hasReconciliation: row.has_reconciliation === true,
+        hasCharge: row.has_charge === true,
       },
     };
   }

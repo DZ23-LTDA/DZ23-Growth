@@ -50,6 +50,8 @@ import type {
   TitleList,
   TitleRow,
   TitleVisibility,
+  TransferListFilter,
+  TransferListRow,
   TransferRow,
 } from './ledger.types.js';
 import type { FinanceSetupRepository } from '../setup/setup.repository.js';
@@ -376,6 +378,20 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async findTransfer(_tx: unknown, scope: FinanceScope, id: string): Promise<TransferRow | null> {
     const row = isLedgerUuid(id) ? this.store(scope).transfers.get(id.toLowerCase()) : undefined;
     return row ? { ...row } : null;
+  }
+
+  async listTransfers(_tx: unknown, scope: FinanceScope, filter: TransferListFilter): Promise<{ items: TransferListRow[]; total: number }> {
+    const all = [...this.store(scope).transfers.values()];
+    const allowed = filter.accountIds === 'all' ? null : new Set(filter.accountIds.map((id) => id.toLowerCase()));
+    const account = filter.bankAccountId?.toLowerCase();
+    const rows = all.filter((row) => row.reversalOf === null).map((row) => ({ ...row, reversal: all.find((other) => other.reversalOf === row.id) ?? null }))
+      .filter((row) => allowed === null || (allowed.has(row.fromAccountId.toLowerCase()) && allowed.has(row.toAccountId.toLowerCase())))
+      .filter((row) => account === undefined || row.fromAccountId.toLowerCase() === account || row.toAccountId.toLowerCase() === account)
+      .filter((row) => (filter.from === undefined || row.transferDate >= filter.from) && (filter.to === undefined || row.transferDate <= filter.to))
+      .filter((row) => filter.status === undefined || (filter.status === 'desfeita') === (row.reversal !== null))
+      .reverse() // gravada por último primeiro (desempate estável com relógio fixo; no banco, created_at e id)
+      .sort((left, right) => right.transferDate.localeCompare(left.transferDate) || right.createdAt.localeCompare(left.createdAt));
+    return { total: rows.length, items: rows.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize).map((row) => ({ ...row, reversal: row.reversal ? { ...row.reversal } : null })) };
   }
 
   async findRenegotiation(_tx: unknown, scope: FinanceScope, id: string): Promise<RenegotiationRow | null> {

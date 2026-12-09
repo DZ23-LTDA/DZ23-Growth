@@ -7,6 +7,8 @@ import { successResponse } from '../core/responses.js';
 import { ChargeError, ChargesService, DrizzleChargesRepository, CHARGE_STATUSES } from '../payments/charges/index.js';
 import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../payments/payment-connections.js';
 import { createPaymentProviderRouter } from '../payments/payment-router.js';
+import { ledgerProviderFeeReader } from '../payments/webhooks/provider-fee.js';
+import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -27,6 +29,11 @@ import type { PaymentProviderRouter, PaymentRouterEnv } from '../payments/paymen
  *   POST /api/finance/charges/:id/cancel         { reason }                                   charges: excluir
  *   POST /api/finance/charges/:id/reissue        { dueDate, idempotencyKey }                  charges: editar
  *   POST /api/finance/charges/:id/refresh        {}                                           charges: ver
+ *   GET  /api/finance/charges/availability                                                    charges: ver (F3-FIX11)
+ *
+ * F3-FIX11: a cobrança traz `viewedAt` (primeira abertura da página pública) e, se paga, `providerFeeCents` e `netCents`
+ * (lista e detalhe). `availability` diz, por tipo, se o provedor da empresa está configurado — sem nome de provedor,
+ * credencial ou detalhe (para quem não tem `settings.view` saber antes de tentar).
  *
  * Ordem (padrão de rota F3): sessão (401) → empresa ativa → RBAC `workspace:data:*` → perfil `charges.<ação>`
  * (403 ACCESS_*) — no `preValidation`, antes de ler o corpo — → zod (400) → serviço. Depois, sobre a
@@ -133,6 +140,12 @@ const schemas = {
       installmentId: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } },
     response: read,
   },
+  availability: {
+    tags, security, summary: 'Que tipos de cobrança dá para gerar agora (provedor configurado por tipo)',
+    description: 'Resposta { boleto_pix, pix, cartao_link } (true/false). Só confere a configuração da empresa: não chama o provedor e não diz qual é. '
+      + 'false = "Pronto, aguardando credencial". Exige charges: ver.',
+    response: read,
+  },
   get: { tags, security, params, summary: 'Cobrança', description: 'Exige charges: ver (e a parcela visível ao perfil).', response: read },
   cancel: { tags, security, params, summary: 'Cancela a cobrança no provedor e no DZ23', description: 'Corpo { reason }. Paga → 409. Exige charges: excluir.', response: write },
   reissue: {
@@ -236,7 +249,9 @@ export function chargesServiceFor(app: FastifyInstance, dependencies: PaymentsCh
   const config = app.hasDecorator('config') ? app.config : undefined;
   const backend = dependencies.backend ?? (() => {
     const repository = new DrizzleChargesRepository(app.database);
-    return { repository, publicScope: repository, transaction: (scope, work) => app.database.withTenantScope(scope, work) } as ChargesBackend<unknown>;
+    // F3-FIX11: tarifa do provedor (título da F3-TARIFA) para o líquido da cobrança paga, na mesma transação.
+    return { repository, publicScope: repository, transaction: (scope, work) => app.database.withTenantScope(scope, work),
+      providerFees: ledgerProviderFeeReader(new DrizzleFinanceLedgerRepository()) } as ChargesBackend<unknown>;
   })();
   const connections = dependencies.connections
     ?? (app.hasDecorator('integrationConnections') ? integrationPaymentConnections(app.integrationConnections) : NO_PAYMENT_CONNECTIONS);
@@ -286,6 +301,12 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
     const { page, pageSize, ...filters } = query;
     const result = await service.list(session.scope, { page, pageSize, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined)) }, visibility);
     return successResponse(result, request.id);
+  });
+
+  // F3-FIX11: caminho fixo (vence o `/:id` no roteador).
+  app.get('/api/finance/charges/availability', { schema: schemas.availability, preValidation: accessFirst('view') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    return successResponse(await service.availability(session.scope), request.id);
   });
 
   app.get('/api/finance/charges/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {

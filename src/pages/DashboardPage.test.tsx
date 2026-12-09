@@ -314,3 +314,15 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     expect(usePageTitle).not.toHaveBeenCalledWith("Dashboard");
   });
 });
+
+describe("F3-I8: as quatro respostas do financeiro no Início", () => {
+  it("antes da virada para a F3 a seção não aparece (nada anunciado sem funcionar)", async () => {
+    state.result = summary();
+    state.error = null;
+    state.allow = ["tasks", "bank_accounts", "finance_receivables"];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter><DashboardPage /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole("heading", { name: "Visão geral" });
+    expect(screen.queryByRole("heading", { name: "O financeiro hoje" })).toBeNull();
+  });
+});

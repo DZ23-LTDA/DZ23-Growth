@@ -1,4 +1,5 @@
 import {
+  Banknote,
   Landmark,
   Scale,
   HandCoins,
@@ -206,6 +207,14 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     id: "fluxo-dre", label: "Fluxo de caixa e DRE", path: "/dashboard/fluxo-e-dre", icon: TrendingUp, section: "financas",
     access: { resource: "reports", action: "view" },
     page: () => import("@/pages/CashFlowDrePage"),
+    showInMenu: true, availableFrom: "F3",
+    menuBranches: ALL_MENU_BRANCHES,
+  },
+  {
+    // F3-I6: pagamentos em lote com aprovação por alçada (aprovar no celular) e DDA (boletos contra a empresa).
+    id: "pagamentos", label: "Pagamentos em lote", path: "/dashboard/pagamentos", icon: Banknote, section: "financas",
+    access: { resource: "payment_batches", action: "view" },
+    page: () => import("@/pages/PaymentBatchesPage"),
     showInMenu: true, availableFrom: "F3",
     menuBranches: ALL_MENU_BRANCHES,
   },

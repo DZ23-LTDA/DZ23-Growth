@@ -164,8 +164,8 @@ requisitos:
     evidencias: [D4/, D5/]
     estado: PARTIAL
     nota: >-
-      No HEAD há 1 ALTO confirmado aberto (DeepSeek onda 6): perfil com escopo de conta restrito cria ou altera regra
-      global. Corrigido na FIX5 (7befa143), item 1; falta CI e auditoria.
+      O ALTO da onda 6 (perfil com escopo de conta restrito criando regra global) foi corrigido na FIX5 (7befa143), com CI
+      verde e auditoria. PARTIAL até a jornada E2E da conciliação (ondas 10–12).
 
   - id: REQ-F3-014
     tipo: entrega
@@ -524,10 +524,10 @@ requisitos:
     descricao: "Isolamento de tenant e escopo do financeiro (\"só os seus\", conta, centro de custo) em toda leitura e escrita, falha fechada (H2)."
     obrigatorio: true
     risco: CRÍTICO
-    testes: [f3-recursos-de-acesso.integration.test.ts, finance-title-visibility.test.ts, cash-flow.integration.test.ts, reconciliation-api.integration.test.ts]
-    evidencias: [A1/, B5/, B6/, FIX3/]
-    estado: PARTIAL
-    nota: "Cada tarefa testou o próprio escopo; a matriz H2 (onda 8) ainda não existe. ALTO da regra global aberto no HEAD (REQ-F3-013)."
+    testes: [f3-recursos-de-acesso.integration.test.ts, finance-title-visibility.test.ts, cash-flow.integration.test.ts, reconciliation-api.integration.test.ts, finance-access-matrix.test.ts, finance-access-matrix.integration.test.ts]
+    evidencias: [A1/, B5/, B6/, FIX3/, H2/, FIX11/]
+    estado: PASS
+    nota: "F3-H2: matriz de 1.276 combinações (recurso × ação × perfil × escopo) e 107 casos no Postgres, sem falha de acesso; no CI (postgres-integration). FIX11: transferências só com as duas contas no escopo; extrato do razão com a mesma barreira do saldo."
 
   # ---------------------------------------------------------------- Derivados das ADRs da F3-PRE
   - id: REQ-F3-048

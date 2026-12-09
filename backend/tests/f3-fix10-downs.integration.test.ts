@@ -80,9 +80,11 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
              pg_catalog.to_regclass('public.fin_statement_pdf_lines') IS NOT NULL AS pdf_lines,
              (SELECT pg_catalog.pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint WHERE conname = 'fin_statement_imports_source_check') AS source_check,
              EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'public.company_settings'::pg_catalog.regclass AND attname = 'menu_pinned' AND NOT attisdropped) AS menu_pinned,
+             EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'public.fin_charges'::pg_catalog.regclass AND attname = 'viewed_at' AND NOT attisdropped) AS viewed_at,
+             (SELECT pg_catalog.pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint WHERE conname = 'company_settings_menu_pinned_check') AS menu_check,
              (SELECT pg_catalog.array_agg(c.relname::text || ':' || c.relforcerowsecurity::text ORDER BY c.relname)
                 FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-               WHERE n.nspname = 'public' AND c.relname IN ('company_settings', 'fin_documents', 'fin_statement_imports', 'fin_statement_pdf_batches', 'fin_statement_pdf_lines')) AS forced`);
+               WHERE n.nspname = 'public' AND c.relname IN ('company_settings', 'fin_charges', 'fin_documents', 'fin_statement_imports', 'fin_statement_pdf_batches', 'fin_statement_pdf_lines')) AS forced`);
     return rows[0] as Record<string, unknown>;
   }
 
@@ -90,9 +92,10 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
     ['20261203001802_f3_tarifa_do_provedor.sql', 'DZ23_F3_TARIFA_DOWN_NOT_IN_TRANSACTION'],
     ['20261203001803_f3_pdf_extratos_conferencia.sql', 'DZ23_F3_PDF_DOWN_NOT_IN_TRANSACTION'],
     ['20261203001804_f3_fix10_import_unico_e_menu_fixado.sql', 'DZ23_F3_FIX10_DOWN_NOT_IN_TRANSACTION'],
+    ['20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql', 'DZ23_F3_FIX11_DOWN_NOT_IN_TRANSACTION'],
   ])('%s em autocommit sem ON_ERROR_STOP (comando a comando, erros ignorados) → recusa e o catálogo fica igual', async (name, code) => {
     const before = await catalog();
-    expect(before).toMatchObject({ fee_key: true, fee_ref_check: true, pdf_batches: true, pdf_lines: true, menu_pinned: true });
+    expect(before).toMatchObject({ fee_key: true, fee_ref_check: true, pdf_batches: true, pdf_lines: true, menu_pinned: true, viewed_at: true });
     const errors: string[] = [];
     const statements = splitSqlStatements(downFile(name));
     // O divisor mantém cada DO $tag$…$tag$ inteiro (senão o teste mediria o divisor, não o down).
@@ -108,24 +111,95 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
     expect(await catalog()).toEqual(before);
   });
 
+  /*
+   * F3-FIX11 item 6c (auditoria lote 15): o teste antigo aceitava HAS_ROWS como sucesso ("se já houver dado, recusa"), então
+   * um down que SEMPRE recusasse passava. Agora são dois casos separados e determinísticos, os dois dentro de BEGIN e
+   * desfeitos com ROLLBACK (o banco compartilhado das integrações não muda):
+   *   - SEM dado: os dados que travariam são neutralizados como dono, só nesta transação; o down TEM de funcionar;
+   *   - COM dado: uma linha que trava é gravada como dono, só nesta transação; o down TEM de recusar com o código exato.
+   */
+  const NEWER: Record<string, string[]> = {
+    '20261203001802_f3_tarifa_do_provedor.sql': ['20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql', '20261203001804_f3_fix10_import_unico_e_menu_fixado.sql', '20261203001803_f3_pdf_extratos_conferencia.sql'],
+    '20261203001803_f3_pdf_extratos_conferencia.sql': ['20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql', '20261203001804_f3_fix10_import_unico_e_menu_fixado.sql'],
+    '20261203001804_f3_fix10_import_unico_e_menu_fixado.sql': ['20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql'],
+    '20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql': [],
+  };
+
+  /** Como dono, sem RLS e sem as guardas de usuário (só nesta transação). */
+  async function asOwner(table: string, work: () => Promise<unknown>): Promise<void> {
+    await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
+    await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+    await work();
+    await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+    await admin.query(`ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY`);
+  }
+
+  /** Tira, nesta transação, todo dado que faria os downs até `name` recusarem (o ROLLBACK devolve tudo). */
+  async function neutralize(): Promise<void> {
+    await asOwner('fin_charges', () => admin.query('UPDATE public.fin_charges SET viewed_at = NULL WHERE viewed_at IS NOT NULL'));
+    await asOwner('company_settings', () => admin.query("UPDATE public.company_settings SET menu_pinned = '{}' WHERE pg_catalog.cardinality(menu_pinned) > 0"));
+    await asOwner('fin_statement_pdf_lines', () => admin.query('DELETE FROM public.fin_statement_pdf_lines'));
+    await asOwner('fin_statement_pdf_batches', () => admin.query('DELETE FROM public.fin_statement_pdf_batches'));
+    await asOwner('fin_statement_imports', () => admin.query("UPDATE public.fin_statement_imports SET source = 'csv' WHERE source = 'pdf'"));
+    await asOwner('fin_documents', () => admin.query("UPDATE public.fin_documents SET origin = 'manual' WHERE origin = 'cobranca'"));
+  }
+
+  /** Grava a linha como dono, sem FK nem guarda (só nesta transação). */
+  async function insertBare(table: string, columns: Record<string, string>): Promise<void> {
+    const { rows } = await admin.query<{ conname: string }>("SELECT conname FROM pg_catalog.pg_constraint WHERE conrelid = $1::regclass AND contype = 'f'", [`public.${table}`]);
+    for (const row of rows) await admin.query(`ALTER TABLE public.${table} DROP CONSTRAINT ${JSON.stringify(row.conname)}`);
+    await asOwner(table, () => admin.query(`INSERT INTO public.${table} (${Object.keys(columns).join(', ')}) VALUES (${Object.values(columns).join(', ')})`));
+  }
+
+  const SEEDS: Record<string, { table: string; columns: Record<string, string>; message: string }> = {
+    '20261203001802_f3_tarifa_do_provedor.sql': { table: 'fin_documents', message: 'DZ23_F3_TARIFA_DOWN_HAS_ROWS',
+      columns: { tenant_id: "'fix11-t'", company_id: "'fix11-c'", direction: "'pagar'", description: "'Tarifa'", competence_date: "'2026-12-01'", origin: "'cobranca'",
+        origin_ref: "'parceiro_asaas:pay_fix11'", total_cents: '199', installments_count: '1', owner_id: "'sistema:cobranca'", created_by: "'sistema:cobranca'" } },
+    '20261203001803_f3_pdf_extratos_conferencia.sql': { table: 'fin_statement_imports', message: 'DZ23_F3_PDF_DOWN_HAS_ROWS:fin_statement_imports.pdf',
+      columns: { tenant_id: "'fix11-t'", company_id: "'fix11-c'", bank_account_id: 'gen_random_uuid()', source: "'pdf'", file_name: "'extrato.pdf'", file_sha256: `'${'a'.repeat(64)}'`,
+        period_from: "'2026-12-01'", period_to: "'2026-12-01'", total_lines: '1', new_lines: '1', duplicate_lines: '0', created_by: "'fix11'" } },
+    '20261203001804_f3_fix10_import_unico_e_menu_fixado.sql': { table: 'company_settings', message: 'DZ23_F3_FIX10_DOWN_HAS_ROWS:company_settings.menu_pinned',
+      columns: { id: 'gen_random_uuid()', tenant_id: "'fix11-t'", company_id: "'fix11-menu'", menu_pinned: "ARRAY['bancos']" } },
+    '20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql': { table: 'fin_charges', message: 'DZ23_F3_FIX11_DOWN_HAS_ROWS:fin_charges.viewed_at',
+      columns: { id: 'gen_random_uuid()', tenant_id: "'fix11-t'", company_id: "'fix11-c'", installment_id: 'gen_random_uuid()', kind: "'pix'", provider: "'pix_bcb'",
+        amount_cents: '1000', description: "'Cobrança'", terms: "'{}'::jsonb", payer: `'{"name":"Cliente"}'::jsonb`, public_token_hash: `'${'b'.repeat(64)}'`,
+        idempotency_key: "'fix11-viewed'", created_by: "'fix11'", viewed_at: 'pg_catalog.now()' } },
+  };
+
   it.each([
-    ['20261203001802_f3_tarifa_do_provedor.sql', 'fee_key', []],
-    ['20261203001803_f3_pdf_extratos_conferencia.sql', 'pdf_batches', ['20261203001804_f3_fix10_import_unico_e_menu_fixado.sql']],
-    ['20261203001804_f3_fix10_import_unico_e_menu_fixado.sql', 'menu_pinned', []],
-  ])('%s dentro de BEGIN funciona (conferido e desfeito com ROLLBACK)', async (name, key, before) => {
+    ['20261203001802_f3_tarifa_do_provedor.sql', 'fee_key'],
+    ['20261203001803_f3_pdf_extratos_conferencia.sql', 'pdf_batches'],
+    ['20261203001804_f3_fix10_import_unico_e_menu_fixado.sql', 'menu_pinned'],
+    ['20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql', 'viewed_at'],
+  ])('%s SEM dado, dentro de BEGIN: o down FUNCIONA (conferido e desfeito com ROLLBACK)', async (name, key) => {
     await admin.query('BEGIN');
     try {
+      await neutralize();
       // Ordem inversa: o down de uma migração mais nova vai antes.
-      for (const newer of before as string[]) await admin.query(downFile(newer));
-      // Banco compartilhado com outras suítes: se já houver dado (ex.: tarifa "cobranca" gravada pela f3-tarifa), o down
-      // recusa com HAS_ROWS — também prova que, dentro de BEGIN, ele chegou à conferência de dados.
-      const error = await admin.query(downFile(name)).then(() => null, (caught: Error) => caught);
-      if (error) expect(error.message).toMatch(/_DOWN_HAS_ROWS/u);
-      else expect((await catalog())[key]).toBe(false);
+      for (const newer of NEWER[name]!) await admin.query(downFile(newer));
+      await admin.query(downFile(name));
+      expect((await catalog())[key]).toBe(false);
     } finally {
       await admin.query('ROLLBACK');
     }
     expect((await catalog())[key]).toBe(true);
+  });
+
+  it.each(Object.keys(SEEDS))('%s COM dado, dentro de BEGIN: o down RECUSA com o código exato e nada muda', async (name) => {
+    const seed = SEEDS[name]!;
+    const before = await catalog();
+    await admin.query('BEGIN');
+    try {
+      await neutralize();
+      for (const newer of NEWER[name]!) await admin.query(downFile(newer));
+      await insertBare(seed.table, seed.columns);
+      await admin.query('SAVEPOINT antes_do_down');
+      const error = await admin.query(downFile(name)).then(() => null, (caught: Error) => caught);
+      expect(error?.message).toBe(seed.message);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await catalog()).toEqual(before);
   });
 
   it('down da 001804 com empresa que fixou item no menu → recusa (HAS_ROWS) e nada muda', async () => {
@@ -169,5 +243,46 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ unique: true });
     expect(String(rows[0].def)).toMatch(/WHERE \(import_id IS NOT NULL\)/u);
+  });
+});
+
+/*
+ * F3-FIX11 item 6 (auditoria lote 15 — Qwen/DeepSeek): o CHECK de company_settings.menu_pinned conferia a LISTA juntada
+ * por vírgula; um item com vírgula ('bancos,financeiro') passava como se fossem dois ids válidos. Agora cada elemento é
+ * conferido (migração 20261203001805).
+ */
+describeWithDatabase('F3-FIX11: menu_pinned conferido item a item no banco', () => {
+  let admin: Client;
+
+  beforeAll(async () => {
+    admin = new Client({ connectionString: migrationUrl });
+    await admin.connect();
+  });
+
+  afterAll(async () => {
+    await admin?.end().catch(() => undefined);
+  });
+
+  async function insertError(value: string): Promise<string | undefined> {
+    await admin.query('BEGIN');
+    try {
+      const error = await admin.query(`INSERT INTO public.company_settings (id, tenant_id, company_id, menu_pinned) VALUES (gen_random_uuid(), 'fix11-t', 'fix11-x', ${value})`)
+        .then(() => null, (caught: Error & { code?: string }) => caught);
+      return error?.code;
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  }
+
+  it('item com vírgula, vírgula sobrando ou dois ids colados → 23514', async () => {
+    for (const bad of ["ARRAY['bancos,financeiro']", "ARRAY['bancos,']", "ARRAY[',bancos']", "ARRAY['bancos', 'a,b']"]) {
+      expect(await insertError(bad), bad).toBe('23514');
+    }
+  });
+
+  it('lista válida continua aceita (vazia, um, vários, 25)', async () => {
+    for (const good of ["'{}'::text[]", "ARRAY['bancos']", "ARRAY['bancos', 'fluxo-dre', 'contas_a_pagar']", `ARRAY[${Array.from({ length: 25 }, (_unused, index) => `'m${index}'`).join(',')}]`]) {
+      expect(await insertError(good), good).toBeUndefined();
+    }
   });
 });

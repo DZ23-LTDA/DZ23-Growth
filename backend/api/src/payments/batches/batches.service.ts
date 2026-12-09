@@ -156,7 +156,12 @@ export interface BatchItemView extends BatchItemRow {
   documentId: string | null;
   description: string | null;
   partyId: string | null;
+  /** F3-FIX11: nome do fornecedor do título (null: título sem pessoa ou pessoa apagada). */
+  partyName: string | null;
 }
+
+/** F3-FIX11: linha da lista com o andamento das aprovações da revisão atual. */
+export type BatchListRow = BatchRow & { approvalsCount: number };
 
 export interface BatchDetail {
   batch: BatchRow;
@@ -244,14 +249,20 @@ export class PaymentBatchesService<Tx = unknown> {
   /* ------------------------------------------- leitura ---------------------------------------- */
 
   async list(context: BatchesContext, filter: { status?: BatchStatus; page: number; pageSize: number }): Promise<{
-    items: BatchRow[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
+    items: BatchListRow[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
   }> {
     const { accounts, centers } = scopesOf(context.access);
     return this.backend.transaction(context.scope, async (tx) => {
       const bankAccountIds = accounts === 'all' ? 'all' as const : [...accounts];
+      // F3-FIX11: `approvalsCount` (aprovações válidas da revisão atual) em cada linha, como no detalhe.
+      const counted = async (rows: readonly BatchRow[]): Promise<BatchListRow[]> => {
+        const out: BatchListRow[] = [];
+        for (const row of rows) out.push({ ...row, approvalsCount: await this.validApprovals(tx, context.scope, row) });
+        return out;
+      };
       if (centers === 'all') {
         const list = await this.repo.listBatches(tx, context.scope, { ...filter, bankAccountIds });
-        return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all', truncated: false };
+        return { ...list, items: await counted(list.items), page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all', truncated: false };
       }
       // F3-FIX5: com escopo de centro, filtra ANTES de contar e paginar (o total não revela lote fora do escopo e a
       // página vem cheia). As contas já são filtradas no banco.
@@ -268,7 +279,7 @@ export class PaymentBatchesService<Tx = unknown> {
         for (const batch of chunk.items) if (await this.centersVisible(tx, context, batch)) visible.push(batch);
         if (chunk.items.length < SCOPED_SCAN_PAGE || page * SCOPED_SCAN_PAGE >= chunk.total) break;
       }
-      return { items: visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize), total: visible.length, page: filter.page,
+      return { items: await counted(visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize)), total: visible.length, page: filter.page,
         pageSize: filter.pageSize, partial: true, truncated };
     });
   }
@@ -895,12 +906,16 @@ export class PaymentBatchesService<Tx = unknown> {
     const payables = await this.payables(tx, scope, items.map((item) => item.installmentId), { lock: false });
     const approvals = await this.repo.listApprovals(tx, scope, batch.id);
     const current = approvals.filter((row) => row.revision === batch.revision);
+    const partyIds = [...payables.values()].map((payable) => payable.aggregate.document.partyId).filter((id): id is string => id !== null);
+    const names = partyIds.length > 0 && this.backend.parties.names ? await this.backend.parties.names(tx, scope, partyIds) : new Map<string, string>();
     return {
       batch,
       items: items.map((item) => {
         const payable = payables.get(item.installmentId);
+        const partyId = payable?.aggregate.document.partyId ?? null;
         return { ...item, installmentNumber: payable?.installment.number ?? null, dueDate: payable?.installment.dueDate ?? null,
-          documentId: payable?.aggregate.document.id ?? null, description: payable?.aggregate.document.description ?? null, partyId: payable?.aggregate.document.partyId ?? null };
+          documentId: payable?.aggregate.document.id ?? null, description: payable?.aggregate.document.description ?? null, partyId,
+          partyName: partyId === null ? null : names.get(partyId.toLowerCase()) ?? null };
       }),
       approvals: current,
       approvalsCount: await this.validApprovals(tx, scope, batch),

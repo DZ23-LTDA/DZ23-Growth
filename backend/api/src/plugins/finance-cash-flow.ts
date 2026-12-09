@@ -18,6 +18,7 @@ import type { FinanceScope } from '../finance/setup/setup.repository.js';
  *
  *   GET /api/finance/balances?date                                   saldo por conta na data (padrão: hoje em Brasília)
  *   GET /api/finance/cash-flow?from&to&granularity&bankAccountIds     fluxo por dia ou mês, com a conferência do razão
+ *   GET /api/finance/bank-accounts/:id/ledger?from&to&page&pageSize  F3-FIX11: extrato do razão da conta (saldo corrido = /balances)
  *
  * Acesso (padrão de rota da F2/F3, tudo no `preValidation`, antes da query): sessão (401) → empresa ativa
  * da sessão → RBAC `workspace:data:read` → perfil: contas bancárias: ver E (contas a receber: ver OU contas
@@ -47,6 +48,25 @@ const ACCOUNT_LIST = z.string().max(MAX_CASH_FLOW_ACCOUNTS * 37).transform((valu
 });
 
 const balancesQuery = z.object({ date: DATE.optional() }).strict();
+/* F3-FIX11: extrato do razão da conta. Padrão: do dia 1º do mês até hoje (fuso de Brasília). */
+const ledgerParams = z.object({ id: z.string().max(100) }).strict();
+const ledgerQuery = z.object({
+  from: DATE.optional(),
+  to: DATE.optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
+}).strict();
+const ledgerSchema = {
+  tags: ['finance'], security: [{ bearerAuth: [] }],
+  summary: 'Extrato do razão da conta: movimentos de caixa com saldo corrido',
+  description: 'Filtros: from, to (AAAA-MM-DD; padrão: do dia 1º do mês até hoje; até 400 dias), page, pageSize (1–500). Resposta { account, from, to, openingBalanceCents, '
+    + 'accountOpening ({ on, amountCents } se a conta abriu no período), items: [{ entryId, on, amountCents (com sinal), kind (baixa|estorno|transferencia|…), description, '
+    + 'documentId, installmentId, settlementId, transferId, createdAt, runningBalanceCents }], total, page, pageSize, periodCents, closingBalanceCents, partial }. '
+    + 'O fechamento bate com GET /api/finance/balances?date=<to> (mesma visibilidade). Conta fora do escopo do perfil → 404. Exige contas bancárias: ver E (a receber: ver OU a pagar: ver).',
+  params: { type: 'object', properties: { id: { type: 'string', description: 'UUID da conta' } } },
+  querystring: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, page: { type: 'string' }, pageSize: { type: 'string' } } },
+  response: { 200: { description: 'Extrato do razão da conta', type: 'object', additionalProperties: true } },
+} as const;
 const cashFlowQuery = z.object({
   from: DAY_OR_MONTH,
   to: DAY_OR_MONTH,
@@ -157,6 +177,18 @@ export async function registerFinanceCashFlowRoutes(app: FastifyInstance, depend
     const query = balancesQuery.parse(request.query ?? {});
     const visibility = await visibilityOf(request);
     const result = await backend.transaction(scope, (tx) => service.balances(tx, scope, visibility, { date: query.date ?? today() }));
+    return successResponse(result, request.id);
+  });
+
+  // F3-FIX11: mesma barreira e mesma visibilidade do saldo (o fechamento bate com /balances).
+  app.get('/api/finance/bank-accounts/:id/ledger', { schema: ledgerSchema, preValidation: accessFirst }, async (request) => {
+    const { scope } = sessionOf(request);
+    const { id } = ledgerParams.parse(request.params ?? {});
+    const query = ledgerQuery.parse(request.query ?? {});
+    const visibility = await visibilityOf(request);
+    const to = query.to ?? today();
+    const from = query.from ?? `${to.slice(0, 8)}01`;
+    const result = await backend.transaction(scope, (tx) => service.accountLedger(tx, scope, visibility, { accountId: id, from, to, page: query.page, pageSize: query.pageSize }));
     return successResponse(result, request.id);
   });
 

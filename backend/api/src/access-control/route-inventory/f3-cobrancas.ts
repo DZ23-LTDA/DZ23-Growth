@@ -16,6 +16,7 @@ export const chargesRouteAccess: RouteAccessFragment = {
     'POST /api/finance/installments/:id/charges': deny([['charges', 'create']], `${RECORD} Sem provedor: 503 "Pronto, aguardando credencial".`),
     'GET /api/finance/charges': deny([['charges', 'view']], 'F3-E1: depois, só cobranças de parcelas visíveis ao perfil ("só os seus", centro de custo e conta).'),
     'GET /api/finance/charges/:id': deny([['charges', 'view']], RECORD),
+    'GET /api/finance/charges/availability': deny([['charges', 'view']], 'F3-FIX11: por tipo (boleto_pix, pix, cartao_link), se o provedor da empresa está configurado; sem nome de provedor nem credencial.'),
     'POST /api/finance/charges/:id/cancel': deny([['charges', 'delete']], RECORD),
     'POST /api/finance/charges/:id/reissue': deny([['charges', 'edit']], RECORD),
     'POST /api/finance/charges/:id/refresh': deny([['charges', 'view']], `${RECORD} Paga no provedor não dá baixa aqui (E5).`),

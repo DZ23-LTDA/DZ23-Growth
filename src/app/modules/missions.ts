@@ -114,6 +114,35 @@ export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> =
     path: "/dashboard/vendas",
     query: { novo: "venda" },
   },
+  // F3-I8: o caminho do dinheiro; valem a partir da F3 (as telas de destino entram no menu na virada J1).
+  conta_bancaria: {
+    title: "Cadastre sua conta do banco",
+    why: "Com a conta cadastrada o Início mostra o seu saldo de hoje e o que entra e sai nos próximos dias.",
+    actionLabel: "Cadastrar conta",
+    path: "/dashboard/bancos",
+    query: { novo: "conta" },
+  },
+  extrato_importado: {
+    title: "Traga o extrato (OFX ou conectando o banco)",
+    why: "Com o extrato aqui o DZ23 confere o que o banco mostra com o que você lançou.",
+    actionLabel: "Trazer extrato",
+    path: "/dashboard/conciliacao",
+    query: { aba: "conciliar" },
+  },
+  primeiras_conciliadas: {
+    title: "Concilie as primeiras linhas",
+    why: "Conciliar liga cada linha do extrato a um lançamento e mostra o que ainda falta registrar.",
+    actionLabel: "Conciliar linhas",
+    path: "/dashboard/conciliacao",
+    query: { aba: "conciliar" },
+  },
+  primeira_cobranca: {
+    title: "Gere sua primeira cobrança",
+    why: "A cobrança por Pix, boleto ou link dá baixa sozinha quando o cliente paga.",
+    actionLabel: "Gerar cobrança",
+    path: "/dashboard/cobrancas",
+    query: { novo: "1" },
+  },
 };
 
 /**

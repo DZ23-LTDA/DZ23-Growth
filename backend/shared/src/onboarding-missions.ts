@@ -17,6 +17,11 @@ export const MISSION_IDS = [
   // F2-I1: contam no domínio novo (documentos de venda); valem a partir da F2.
   'primeiro_orcamento',
   'primeira_venda',
+  // F3-I8: o caminho do dinheiro (conta, extrato, conciliação, cobrança); valem a partir da F3.
+  'conta_bancaria',
+  'extrato_importado',
+  'primeiras_conciliadas',
+  'primeira_cobranca',
 ] as const;
 
 export type MissionId = (typeof MISSION_IDS)[number];
@@ -38,7 +43,7 @@ export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F2';
 /**
  * "Nada anunciado sem funcionar": uma missão só aparece a partir da fase em que a tela ou o
  * formulário de destino funciona. As nove abaixo têm destino pronto na F1. Missões de conta
- * bancária, cobrança e nota entram aqui (com a sua fase) na F3/F4.
+ * bancária, extrato, conciliação e cobrança entraram na F3-I8 (fase F3); nota entra na F4.
  */
 export const MISSION_AVAILABLE_FROM: Readonly<Record<MissionId, MissionPhase>> = Object.freeze({
   empresa: 'F1',
@@ -53,21 +58,30 @@ export const MISSION_AVAILABLE_FROM: Readonly<Record<MissionId, MissionPhase>> =
   // F2-I1: o formulário único de orçamento e venda (G3) só entra no menu na virada J1.
   primeiro_orcamento: 'F2',
   primeira_venda: 'F2',
+  // F3-I8: as telas de destino (Contas bancárias, Conciliação e Cobranças) entram no menu na virada J1.
+  conta_bancaria: 'F3',
+  extrato_importado: 'F3',
+  primeiras_conciliadas: 'F3',
+  primeira_cobranca: 'F3',
 });
 
 /** Missões que valem para todo ramo. Sem ramo confirmado, só estas aparecem. */
 export const COMMON_MISSIONS: readonly MissionId[] = Object.freeze(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp'] as const);
 
+/** F3-I8: o caminho do dinheiro, na ordem em que a pessoa o percorre. */
+const FINANCE_MISSIONS = Object.freeze(['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'] as const);
+
 /**
  * Conjunto de missões por ramo: as comuns mais as do ramo (plano F1, tarefa F2). F2-I1 acrescenta no
  * fim `primeiro_orcamento` (comércio, serviços e misto) e `primeira_venda` (os quatro ramos); as duas
- * só aparecem quando a fase atual chega a F2 (`MISSION_AVAILABLE_FROM`).
+ * só aparecem quando a fase atual chega a F2 (`MISSION_AVAILABLE_FROM`). F3-I8 acrescenta, depois delas e
+ * em todo ramo (o financeiro é o mesmo para todos, DEC-63), as quatro do caminho do dinheiro.
  */
 export const MISSION_SETS: Readonly<Record<BusinessBranch, readonly MissionId[]>> = Object.freeze({
-  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda'] as const),
-  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda'] as const),
-  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda'] as const),
-  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda'] as const),
+  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
+  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
+  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', ...FINANCE_MISSIONS] as const),
+  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
 });
 
 /**
@@ -87,6 +101,11 @@ export const MISSION_MODULE: Readonly<Record<MissionId, string | null>> = Object
   whatsapp: 'whatsapp',
   primeiro_orcamento: 'crm',
   primeira_venda: 'crm',
+  // F3-I8: o financeiro é essencial (não se desliga): nenhuma dessas depende de módulo desligável.
+  conta_bancaria: null,
+  extrato_importado: null,
+  primeiras_conciliadas: null,
+  primeira_cobranca: null,
 });
 
 const MISSION_ID_SET: ReadonlySet<string> = new Set(MISSION_IDS);

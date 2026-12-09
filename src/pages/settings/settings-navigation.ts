@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
-import { BadgePercent, FileUp, ScrollText, ShieldCheck, UserCog } from "lucide-react";
+import { BadgePercent, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
+import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
 import { IMPORT_DATA_PATH } from "@/features/imports/paths";
 
 export { IMPORT_DATA_PATH };
@@ -72,6 +73,16 @@ export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
     icon: BadgePercent,
     group: "Conta e empresa",
     access: { resource: "settings", action: "view" },
+  },
+  {
+    // F3-I7: categorias, centros de custo, padrões, régua de cobrança, alçadas e o que não veio do financeiro antigo.
+    // Ver exige finance_setup.view (a rota); gravar exige finance_setup.edit (o servidor confere).
+    id: "financeiro",
+    label: "Financeiro",
+    to: FINANCE_SETTINGS_PATH,
+    icon: Wallet,
+    group: "Conta e empresa",
+    access: { resource: "finance_setup", action: "view" },
   },
   {
     // F2-H4: fila de pedidos do titular (LGPD art. 18). Ver exige privacy_requests.view (a rota);

@@ -22,6 +22,7 @@ export type ModuleId =
   | "conciliacao"
   | "cobrancas"
   | "fluxo-dre"
+  | "pagamentos"
   | "notas"
   | "documentos"
   | "contratos"

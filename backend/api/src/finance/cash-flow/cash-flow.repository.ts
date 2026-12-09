@@ -44,6 +44,22 @@ export type AccountCash = { bankAccountId: string; cents: number; lastEntryDate:
 export type PeriodCash = { period: string; inCents: number; outCents: number };
 export type OpenByDueDate = { dueDate: string; direction: FinanceDirection; openCents: number };
 
+/** F3-FIX11: linha do extrato do razão da conta (base caixa), com o saldo corrido DENTRO do período (começa em 0). */
+export type AccountLedgerLine = {
+  entryId: string;
+  on: string;
+  amountCents: number;
+  kind: string;
+  description: string;
+  documentId: string | null;
+  installmentId: string | null;
+  settlementId: string | null;
+  transferId: string | null;
+  createdAt: string;
+  periodRunningCents: number;
+};
+export type AccountLedgerPage = { items: AccountLedgerLine[]; total: number; periodCents: number };
+
 export interface CashFlowRepository<Tx = DatabaseTransaction> {
   /** F3-FUSO: fuso de negócio da empresa (o "hoje" do previsto/vencido); opcional — sem ele, America/Sao_Paulo. */
   businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
@@ -61,6 +77,12 @@ export interface CashFlowRepository<Tx = DatabaseTransaction> {
    * vencimento (bruto) e direção. `accountFilter`: só parcelas com essa conta esperada.
    */
   openByDueDate(tx: Tx, scope: FinanceScope, visibility: CashFlowVisibility, input: { dueTo: string; accountFilter: readonly string[] | null }): Promise<OpenByDueDate[]>;
+  /**
+   * F3-FIX11: linhas de caixa VISÍVEIS da conta no período (mesma regra do saldo), em ordem (data, gravação, id), com o
+   * corrido do período calculado sobre TODAS as linhas do período antes de paginar (a página 2 continua a 1).
+   */
+  accountLedger(tx: Tx, scope: FinanceScope, visibility: CashFlowVisibility,
+    input: { accountId: string; from: string; to: string; page: number; pageSize: number }): Promise<AccountLedgerPage>;
 }
 
 const lower = (value: string) => value.toLowerCase();
@@ -180,6 +202,33 @@ export class PostgresCashFlowRepository implements CashFlowRepository<DatabaseTr
     return safeCents(row?.cents);
   }
 
+  async accountLedger(tx: DatabaseTransaction, scope: FinanceScope, visibility: CashFlowVisibility,
+    input: { accountId: string; from: string; to: string; page: number; pageSize: number }): Promise<AccountLedgerPage> {
+    if (!isLedgerUuid(input.accountId)) return { items: [], total: 0, periodCents: 0 };
+    const where = sql`${entryConditions(scope, visibility, [input.accountId])} AND e.entry_date BETWEEN ${input.from}::date AND ${input.to}::date`;
+    const [summary] = (await tx.execute(sql`
+      SELECT pg_catalog.count(*)::text AS total, COALESCE(pg_catalog.sum(e.amount_cents), 0)::text AS cents FROM ${ENTRY_FROM} WHERE ${where}
+    `)).rows as Array<{ total: string; cents: string }>;
+    const rows = (await tx.execute(sql`
+      WITH ordered AS (
+        SELECT e.id::text AS id, e.entry_date::text AS on_date, e.amount_cents::text AS cents, e.source_kind, e.description, e.document_id::text AS document_id,
+               e.installment_id::text AS installment_id, e.settlement_id::text AS settlement_id, e.transfer_id::text AS transfer_id, e.created_at,
+               pg_catalog.sum(e.amount_cents) OVER (ORDER BY e.entry_date, e.created_at, e.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text AS running
+          FROM ${ENTRY_FROM}
+         WHERE ${where}
+      )
+      SELECT * FROM ordered ORDER BY on_date, created_at, id LIMIT ${input.pageSize} OFFSET ${(input.page - 1) * input.pageSize}
+    `)).rows as Array<{ id: string; on_date: string; cents: string; source_kind: string; description: string; document_id: string | null; installment_id: string | null;
+      settlement_id: string | null; transfer_id: string | null; created_at: Date | string; running: string }>;
+    return {
+      total: Number(summary?.total ?? 0),
+      periodCents: safeCents(summary?.cents),
+      items: rows.map((row) => ({ entryId: row.id, on: row.on_date, amountCents: safeCents(row.cents), kind: row.source_kind, description: row.description,
+        documentId: row.document_id, installmentId: row.installment_id, settlementId: row.settlement_id, transferId: row.transfer_id,
+        createdAt: (row.created_at instanceof Date ? row.created_at : new Date(row.created_at)).toISOString(), periodRunningCents: safeCents(row.running) })),
+    };
+  }
+
   async openByDueDate(tx: DatabaseTransaction, scope: FinanceScope, visibility: CashFlowVisibility,
     input: { dueTo: string; accountFilter: readonly string[] | null }): Promise<OpenByDueDate[]> {
     const conditions: SQL[] = [
@@ -207,7 +256,7 @@ export class PostgresCashFlowRepository implements CashFlowRepository<DatabaseTr
  * Leitura genérica do razão (memória e conferência)
  * ---------------------------------------------------------------------------------------------- */
 
-type VisibleEntry = { entryDate: string; amountCents: number; transferId: string | null; direction: FinanceDirection | null; bankAccountId: string };
+type VisibleEntry = { entryDate: string; amountCents: number; transferId: string | null; direction: FinanceDirection | null; bankAccountId: string; entry: LedgerEntryRow };
 
 /**
  * Sobre os repositórios da B1/B2 (qualquer armazenamento): lê todas as linhas do razão da empresa e os
@@ -294,6 +343,24 @@ export class LedgerCashFlowRepository<Tx> implements CashFlowRepository<Tx> {
       .map(([key, openCents]) => ({ dueDate: key.slice(0, 10), direction: key.slice(11) as FinanceDirection, openCents }));
   }
 
+  async accountLedger(tx: Tx, scope: FinanceScope, visibility: CashFlowVisibility,
+    input: { accountId: string; from: string; to: string; page: number; pageSize: number }): Promise<AccountLedgerPage> {
+    if (!isLedgerUuid(input.accountId)) return { items: [], total: 0, periodCents: 0 };
+    const rows = (await this.visibleEntries(tx, scope, visibility, [input.accountId]))
+      .filter((row) => row.entryDate >= input.from && row.entryDate <= input.to)
+      .sort((left, right) => compareText(left.entryDate, right.entryDate) || compareText(left.entry.createdAt, right.entry.createdAt)
+        || compareText(left.entry.id.toLowerCase(), right.entry.id.toLowerCase()));
+    let running = 0;
+    const lines: AccountLedgerLine[] = rows.map(({ entry }) => {
+      running = sumCents([running, entry.amountCents]);
+      return { entryId: lower(entry.id), on: entry.entryDate, amountCents: entry.amountCents, kind: entry.sourceKind, description: entry.description,
+        documentId: entry.documentId === null ? null : lower(entry.documentId), installmentId: entry.installmentId === null ? null : lower(entry.installmentId),
+        settlementId: entry.settlementId === null ? null : lower(entry.settlementId), transferId: entry.transferId === null ? null : lower(entry.transferId),
+        createdAt: entry.createdAt, periodRunningCents: running };
+    });
+    return { total: lines.length, periodCents: running, items: lines.slice((input.page - 1) * input.pageSize, input.page * input.pageSize) };
+  }
+
   /** Linhas de caixa visíveis nas contas pedidas, com a direção do título (regras iguais às do SQL). */
   private async visibleEntries(tx: Tx, scope: FinanceScope, visibility: CashFlowVisibility, accountIds: readonly string[]): Promise<VisibleEntry[]> {
     const accounts = new Set(accountIds.map(lower));
@@ -305,7 +372,7 @@ export class LedgerCashFlowRepository<Tx> implements CashFlowRepository<Tx> {
       .filter((entry) => entry.basis === 'caixa' && entry.bankAccountId !== null && accounts.has(lower(entry.bankAccountId)));
     const visible: VisibleEntry[] = [];
     for (const entry of entries) {
-      const base = { entryDate: entry.entryDate, amountCents: entry.amountCents, bankAccountId: lower(entry.bankAccountId!) };
+      const base = { entryDate: entry.entryDate, amountCents: entry.amountCents, bankAccountId: lower(entry.bankAccountId!), entry };
       if (entry.documentId === null) {
         if (entry.transferId !== null) visible.push({ ...base, transferId: lower(entry.transferId), direction: null });
         else if (otherVisible && (centers === 'all' || (entry.costCenterId !== null && centers.has(lower(entry.costCenterId))))) {

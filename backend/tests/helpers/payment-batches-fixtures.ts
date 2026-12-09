@@ -174,7 +174,7 @@ export async function batchWorld(options: { partner?: FakePartner | null; now?: 
 
   const boleto = (amountCents: number, dueDate = '2026-12-15') => buildBoleto({ amountCents, dueDate, seed: `e8-${randomUUID()}` }).linha;
 
-  return { scope, setup, ledger, titles, backend, partner, service, audits, account: account.id, otherAccount: otherAccount.id,
+  return { scope, setup, ledger, titles, backend, parties, partner, service, audits, account: account.id, otherAccount: otherAccount.id,
     centerA: centerA.id, centerB: centerB.id, payable, context, boleto };
 }
 
@@ -194,7 +194,7 @@ const actors: Record<BatchActorKey, { id: string; companyRole: string; tenantRol
   contaReserva: { id: 'user-reserva', companyRole: 'operator', tenantRole: 'operator', preset: 'contaReserva' },
 };
 
-export async function buildBatchesApp(options: { partner?: FakePartner | null } = {}) {
+export async function buildBatchesApp(options: { partner?: FakePartner | null; actorNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>> } = {}) {
   const world = await batchWorld(options.partner === undefined ? {} : { partner: options.partner });
   const scope = world.scope;
   const access = new InMemoryAccessRepository();
@@ -233,7 +233,8 @@ export async function buildBatchesApp(options: { partner?: FakePartner | null } 
     for (const method of [route.method].flat()) if (method !== 'HEAD') routes.push(`${method} ${route.url}`);
   });
   await registerErrorHandlerPlugin(app);
-  await registerPaymentsBatchesRoutes(app, { service: world.service, audit: new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }) });
+  await registerPaymentsBatchesRoutes(app, { service: world.service, audit: new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }),
+    ...(options.actorNames ? { actorNames: options.actorNames } : {}) });
   await app.ready();
   return { ...world, app, routes, auditStore };
 }

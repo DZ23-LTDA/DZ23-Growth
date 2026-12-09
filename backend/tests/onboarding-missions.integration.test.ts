@@ -409,4 +409,106 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     const other = await fixtures.query<{ updated_by: string | null }>('SELECT updated_by FROM public.company_settings WHERE company_id = $1', [companyB]);
     expect(other.rows[0]!.updated_by).not.toBe('invasor');
   });
+
+  /* F3-FIX11 item 1 (junção J1 da I8): os quatro fatos do financeiro no Postgres, com o papel da aplicação e RLS. */
+  it('F3-FIX11: conta ativa, extrato, conciliação (desfeita e ignorada não contam) e cobrança (criando/falhou não contam)', async () => {
+    const f3 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F3' });
+    const companyF = randomUUID();
+    const companyG = randomUUID();
+    await fixtures.query(`INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $3, $4, 'Empresa F3', 'active'), ($2, $3, $5, 'Empresa F3 outra', 'active')`,
+      [companyF, companyG, tenantId, `f3-f-${run}`, `f3-g-${run}`]);
+    await settings(companyF, { branch: 'servicos', confirmed: true });
+    await settings(companyG, { branch: 'servicos', confirmed: true });
+    const F3_IDS = ['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'] as const;
+    const f3Status = async (companyId: string) => {
+      const response = await f3.list(scope(companyId));
+      return Object.fromEntries(F3_IDS.map((id) => [id, statusOf(response, id)]));
+    };
+    expect(await f3Status(companyF)).toEqual({ conta_bancaria: 'a_fazer', extrato_importado: 'a_fazer', primeiras_conciliadas: 'a_fazer', primeira_cobranca: 'a_fazer' });
+
+    /** Grava como dono, sem as guardas (só nesta transação): aqui só importa o fato, não o caminho. */
+    const GUARDED = ['fin_statement_imports', 'fin_bank_transactions', 'fin_reconciliations', 'fin_reconciliation_undos', 'fin_documents', 'fin_installments', 'fin_charges'];
+    const bare = async (work: (client: PoolClient) => Promise<void>) => {
+      const client = await fixtures.connect();
+      try {
+        await client.query('BEGIN');
+        for (const table of GUARDED) await client.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+        await work(client);
+        for (const table of GUARDED) await client.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const account = async (companyId: string, active: boolean) => {
+      const id = randomUUID();
+      await fixtures.query(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, active, created_by)
+        VALUES ($1, $2, $3, $4, 'corrente', '2026-01-01', $5, $6)`, [id, tenantId, companyId, `Conta ${id.slice(0, 6)}`, active, owner]);
+      return id;
+    };
+    const line = async (companyId: string, accountId: string) => {
+      const importId = randomUUID();
+      const lineId = randomUUID();
+      await bare(async (client) => {
+        await client.query(`INSERT INTO public.fin_statement_imports (id, tenant_id, company_id, bank_account_id, source, file_name, file_sha256, period_from, period_to, total_lines, new_lines, duplicate_lines, created_by)
+          VALUES ($1, $2, $3, $4, 'ofx', 'extrato.ofx', $5, '2026-12-01', '2026-12-01', 1, 1, 0, $6)`, [importId, tenantId, companyId, accountId, hash(importId), owner]);
+        await client.query(`INSERT INTO public.fin_bank_transactions (id, tenant_id, company_id, bank_account_id, import_id, posted_on, amount_cents, description, dedupe_key, created_by)
+          VALUES ($1, $2, $3, $4, $5, '2026-12-01', 1000, 'PIX RECEBIDO', $6, $7)`, [lineId, tenantId, companyId, accountId, importId, `fitid:${lineId}`, owner]);
+      });
+      return lineId;
+    };
+    const reconcile = async (companyId: string, lineId: string, kind: 'baixa_existente' | 'ignorada', undo: boolean) => {
+      const id = randomUUID();
+      await bare(async (client) => {
+        await client.query(`INSERT INTO public.fin_reconciliations (id, tenant_id, company_id, bank_transaction_id, group_id, kind, note, created_by)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [id, tenantId, companyId, lineId, randomUUID(), kind, kind === 'ignorada' ? 'tarifa do banco' : null, owner]);
+        if (undo) {
+          await client.query(`INSERT INTO public.fin_reconciliation_undos (reconciliation_id, tenant_id, company_id, reason, undone_by) VALUES ($1, $2, $3, 'conciliei errado', $4)`,
+            [id, tenantId, companyId, owner]);
+        }
+      });
+    };
+    const charge = async (companyId: string, status: 'criando' | 'falhou' | 'ativa') => {
+      const documentId = randomUUID();
+      const installmentId = randomUUID();
+      const chargeId = randomUUID();
+      await bare(async (client) => {
+        await client.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, description, competence_date, total_cents, installments_count, owner_id, created_by)
+          VALUES ($1, $2, $3, 'receber', 'Serviço', '2026-12-01', 1000, 1, $4, $4)`, [documentId, tenantId, companyId, owner]);
+        await client.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, created_by)
+          VALUES ($1, $2, $3, $4, 1, '2026-12-20', 1000, $5, $5)`, [installmentId, tenantId, companyId, documentId, owner]);
+        await client.query(`INSERT INTO public.fin_charges (id, tenant_id, company_id, installment_id, kind, provider, status, amount_cents, description, terms, payer, public_token_hash,
+            provider_charge_id, failure_code, failure_message, idempotency_key, created_by)
+          VALUES ($1, $2, $3, $4, 'pix', 'pix_bcb', $5, 1000, 'Serviço', '{}'::jsonb, '{"name":"Cliente"}'::jsonb, $6, $7, $8, $9, $10, $11)`,
+        [chargeId, tenantId, companyId, installmentId, status, hash(chargeId), status === 'ativa' ? `pix-${chargeId}` : null,
+          status === 'falhou' ? 'PROVIDER_DOWN' : null, status === 'falhou' ? 'Fora do ar' : null, `idem-${chargeId}`, owner]);
+      });
+    };
+
+    // Conta inativa não conta; ativa conta. Nada da F conta para a G (mesmo inquilino).
+    await account(companyF, false);
+    expect((await f3Status(companyF)).conta_bancaria).toBe('a_fazer');
+    const accountF = await account(companyF, true);
+    // Extrato importado (a linha ainda sem conciliar).
+    const first = await line(companyF, accountF);
+    expect(await f3Status(companyF)).toMatchObject({ conta_bancaria: 'feita', extrato_importado: 'feita', primeiras_conciliadas: 'a_fazer' });
+    // Conciliação desfeita e linha ignorada não contam; conciliação viva conta.
+    await reconcile(companyF, first, 'baixa_existente', true);
+    await reconcile(companyF, await line(companyF, accountF), 'ignorada', false);
+    expect((await f3Status(companyF)).primeiras_conciliadas).toBe('a_fazer');
+    await reconcile(companyF, await line(companyF, accountF), 'baixa_existente', false);
+    expect((await f3Status(companyF)).primeiras_conciliadas).toBe('feita');
+    // Cobrança: 'criando' e 'falhou' não contam; 'ativa' (chegou ao provedor) conta.
+    await charge(companyF, 'criando');
+    await charge(companyF, 'falhou');
+    expect((await f3Status(companyF)).primeira_cobranca).toBe('a_fazer');
+    await charge(companyF, 'ativa');
+    expect(await f3Status(companyF)).toEqual({ conta_bancaria: 'feita', extrato_importado: 'feita', primeiras_conciliadas: 'feita', primeira_cobranca: 'feita' });
+    expect(await f3Status(companyG)).toEqual({ conta_bancaria: 'a_fazer', extrato_importado: 'a_fazer', primeiras_conciliadas: 'a_fazer', primeira_cobranca: 'a_fazer' });
+    // Na fase atual (F2) nenhuma das quatro aparece, mesmo com os fatos.
+    expect((await service.list(scope(companyF))).missions.map((mission) => mission.id)).toEqual(expect.not.arrayContaining([...F3_IDS]));
+  }, 60_000);
 });
