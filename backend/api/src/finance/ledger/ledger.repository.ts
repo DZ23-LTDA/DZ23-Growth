@@ -217,7 +217,7 @@ type TitleDbRow = {
   party_name: string | null; description: string; document_number: string | null; competence_date: string; due_date: string; amount_cents: string;
   discount_cents: string; discount_until: string | null; paid_cents: string; status: TitleRow['status']; origin: TitleRow['origin']; origin_ref: string | null;
   document_status: TitleRow['documentStatus']; owner_id: string; expected_bank_account_id: string | null; payment_method: TitleRow['paymentMethod'];
-  dunning_paused: boolean; category_ids: string[]; cost_center_ids: string[];
+  dunning_paused: boolean; category_ids: string[]; cost_center_ids: string[]; document_created_at: string; paid_on: string | null;
 };
 
 export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<DatabaseTransaction> {
@@ -441,7 +441,15 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
              ARRAY(SELECT DISTINCT a.category_id::text FROM public.fin_allocations AS a
                     WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY 1) AS category_ids,
              ARRAY(SELECT DISTINCT a.cost_center_id::text FROM public.fin_allocations AS a
-                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id AND a.cost_center_id IS NOT NULL ORDER BY 1) AS cost_center_ids
+                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id AND a.cost_center_id IS NOT NULL ORDER BY 1) AS cost_center_ids,
+             pg_catalog.to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS document_created_at,
+             -- F3-FIX12: na mesma consulta da página (sem N+1): a última baixa que não foi estornada, só da parcela quitada.
+             CASE WHEN i.status = 'paga' THEN (
+               SELECT pg_catalog.max(s.paid_on)::text FROM public.fin_settlements AS s
+                WHERE s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
+                  AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r
+                                   WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id)
+             ) END AS paid_on
         FROM ${from}
         LEFT JOIN public.parties AS party ON party.tenant_id = d.tenant_id AND party.company_id = d.company_id AND party.id = d.party_id
        WHERE ${where}
@@ -457,6 +465,7 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
           paidCents: Number(row.paid_cents), openCents: 0, status: row.status, overdue: false, origin: row.origin, originRef: row.origin_ref,
           documentStatus: row.document_status, ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id, paymentMethod: row.payment_method,
           dunningPaused: row.dunning_paused, categoryIds: [...row.category_ids].sort(), costCenterIds: [...row.cost_center_ids].sort(),
+          paidOn: row.paid_on ?? null, documentCreatedAt: iso(row.document_created_at),
         };
         item.openCents = openCentsOf(item);
         item.overdue = item.openCents > 0 && item.dueDate <= cutoff;

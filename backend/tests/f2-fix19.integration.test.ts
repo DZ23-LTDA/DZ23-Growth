@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { PostgresDemoDataRepository } from '../api/src/onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../api/src/onboarding-missions/demo-data.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
@@ -17,6 +18,7 @@ import { WorkspaceRecordsRepository } from '../api/src/workspace-records/index.j
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLedgerDataOfTenant } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -29,6 +31,8 @@ import '../api/src/plugins/auth.js';
  *             existe ou fora do formato uuid: o banco recusa (23503 PARTY_NOT_FOUND) ao criar e ao trocar a
  *             pessoa; pessoa excluída continua 23503 PARTY_DELETED. Registro antigo (gravado antes, pelo
  *             migrador) com pessoa de fora: editar outro campo, excluir e restaurar continuam.
+ *   F3-FIX13  o mesmo achado 1 no razão: o serviço recusa pessoa da B, inexistente, fora do formato e excluída
+ *             (FINANCE_REF_NOT_FOUND); no banco a FK composta fin_documents_party_fkey recusa a da B.
  *   achado 7  a rota (handlers de produção + repositório do Postgres) devolve 422 FINANCE_PARTY_NOT_FOUND e
  *             422 FINANCE_PARTY_DELETED em POST e PATCH /api/finance.
  *   DeepSeek  a rota reconhece a recusa pelo código estável (23503 + HINT), não pelo texto da mensagem;
@@ -117,6 +121,12 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
    * demonstração (histórico só de inclusão) — ids aleatórios num banco descartável.
    */
   async function cleanup(): Promise<void> {
+    // F3-FIX13: o título do razão (e os cadastros do financeiro da empresa A) do caso do achado 1 no razão.
+    await deleteLedgerDataOfTenant(admin, tenantId);
+    for (const table of ['fin_settings', 'fin_bank_accounts', 'fin_cost_centers']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+    for (let round = 0; round < 4; round += 1) {
+      await admin.query('DELETE FROM public.fin_categories AS c WHERE c.tenant_id = $1 AND NOT EXISTS (SELECT 1 FROM public.fin_categories AS child WHERE child.parent_id = c.id)', [tenantId]);
+    }
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const statement of [
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
@@ -205,6 +215,34 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
       const row = await admin.query(`SELECT data ->> 'partyId' AS party, data ->> 'description' AS description, deleted_at FROM public.workspace_records WHERE id = $1`, [id]);
       expect(row.rows).toEqual([{ party, description: 'Mensalidade antiga', deleted_at: null }]);
     }
+  });
+
+  it('achado 1 (F3-FIX13, razão): o título do razão só nasce com pessoa viva da própria empresa — o serviço recusa a da B, a inexistente, a fora do formato e a excluída (FINANCE_REF_NOT_FOUND); no banco a FK composta recusa a da B ao criar e ao trocar', async () => {
+    await admin.query('SELECT dz23_private.f3_provision_finance_defaults($1, $2)', [tenantId, companyA]);
+    const category = randomUUID();
+    await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, 'Mensalidades FIX19', 'receita', 'receita_bruta', $4)`,
+      [category, tenantId, companyA, owner]);
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    const actor = { actorId: owner, access: 'system' as const, via: 'api' as const };
+    const create = (partyId: string) => asApp((tx) => ledger.createDocument(tx, actor, scopeA, {
+      direction: 'receber', partyId, description: 'Mensalidade no razão', competenceDate: '2026-12-01', origin: 'manual', ownerId: owner,
+      allocations: [{ categoryId: category, amountCents: 1000 }], installments: [{ dueDate: '2026-12-20', amountCents: 1000 }], idempotencyKey: `fix19-razao-${randomUUID()}`,
+    }));
+    for (const party of [CLIENTE_B, NINGUEM, 'cliente-antigo-123', EXCLUIDA_A]) {
+      await expect(create(party), party).rejects.toMatchObject({ code: 'FINANCE_REF_NOT_FOUND' });
+    }
+    const created = await create(CLIENTE_A);
+    expect(created.document.partyId).toBe(CLIENTE_A);
+    const documents = async () => (await admin.query('SELECT party_id::text AS party FROM public.fin_documents WHERE tenant_id = $1', [tenantId])).rows;
+    expect(await documents()).toEqual([{ party: CLIENTE_A }]);
+
+    // Direto no banco, como dz23_app: a FK composta (tenant, empresa, pessoa) recusa a pessoa da B ao criar e ao trocar.
+    expect(await failure(asApp((tx) => tx.execute(sql`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, total_cents, installments_count, owner_id, created_by)
+      VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, 'receber', ${CLIENTE_B}::uuid, 'Direto no banco', '2026-12-01', 1000, 1, ${owner}, ${owner})`))))
+      .toMatchObject({ code: '23503', constraint: 'fin_documents_party_fkey' });
+    expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.fin_documents SET party_id = ${CLIENTE_B}::uuid WHERE id = ${created.document.id}::uuid`))))
+      .toMatchObject({ code: '23503', constraint: 'fin_documents_party_fkey' });
+    expect(await documents()).toEqual([{ party: CLIENTE_A }]);
   });
 
   it('achado 7 (F3-C5): a rota antiga (POST e PATCH /api/finance com o repositório do Postgres) responde 410 RESOURCE_MOVED, sem gravar', async () => {

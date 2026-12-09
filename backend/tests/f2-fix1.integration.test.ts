@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
+import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -184,6 +185,21 @@ describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
   }
 
   const inA = <T>(work: (tx: DatabaseTransaction) => Promise<T>) => database.withTenantScope(scopeA, work);
+
+  /** F3-FIX13: o erro do Postgres (o drizzle embrulha em `cause`). */
+  async function pgFailure(work: Promise<unknown>): Promise<{ code?: string; message?: string; hint?: string }> {
+    try {
+      await work;
+    } catch (error) {
+      let current = error as { code?: string; message?: string; hint?: string; cause?: unknown } | undefined;
+      for (let depth = 0; current && depth < 5; depth += 1) {
+        if (typeof current.code === 'string' && /^[0-9A-Z]{5}$/u.test(current.code)) return { code: current.code, message: current.message, hint: current.hint };
+        current = current.cause as typeof current;
+      }
+      return { message: (error as Error).message };
+    }
+    return { code: 'NO_ERROR' };
+  }
   const context = (): CommissionWriteContext => ({ scope: scopeA, actorId: owner, audit: async () => undefined, authorize: () => undefined });
 
   async function confirmSale(target: CommissionsService<DatabaseTransaction>, overrides: Partial<SalesDocumentDraft> = {}) {
@@ -234,6 +250,31 @@ describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
       expect(response.status, JSON.stringify(patch)).toBe(410);
     }
     expect(await title()).toEqual({ origin: 'comissao', direction: 'pagar', amount: 5000, status: 'aberta' });
+    // F3-FIX13 (reposto no razão): o app não exclui o título nem a parcela e não muda valor, direção nem origem
+    // (privilégio: 42501); nem o migrador muda direção ou origem (guarda FINANCE_LEDGER_KEY_IMMUTABLE).
+    const installmentId = payout.payableRecordId;
+    const documentId = (await admin.query('SELECT document_id::text AS id FROM public.fin_installments WHERE id = $1', [installmentId])).rows[0].id as string;
+    for (const statement of [
+      sql`DELETE FROM public.fin_installments WHERE id = ${installmentId}::uuid`,
+      sql`DELETE FROM public.fin_documents WHERE id = ${documentId}::uuid`,
+      sql`UPDATE public.fin_installments SET amount_cents = 1 WHERE id = ${installmentId}::uuid`,
+      sql`UPDATE public.fin_documents SET direction = 'receber' WHERE id = ${documentId}::uuid`,
+      sql`UPDATE public.fin_documents SET origin = 'manual' WHERE id = ${documentId}::uuid`,
+    ]) {
+      const error = await pgFailure(inA((tx) => tx.execute(statement)));
+      expect(error.code).toBe('42501');
+      expect(error.message).toMatch(/permission denied/u);
+    }
+    for (const change of ["direction = 'receber'", "origin = 'manual'", 'origin_ref = NULL']) {
+      await admin.query('BEGIN');
+      try {
+        expect(await pgFailure(admin.query(`UPDATE public.fin_documents SET ${change} WHERE id = $1`, [documentId])), change)
+          .toMatchObject({ code: '42501', message: 'FINANCE_LEDGER_KEY_IMMUTABLE', hint: 'DZ23_FINANCE_LEDGER_KEY_IMMUTABLE' });
+      } finally {
+        await admin.query('ROLLBACK');
+      }
+    }
+    expect(await title()).toEqual({ origin: 'comissao', direction: 'pagar', amount: 5000, status: 'aberta' });
 
     // Cancelado pelas Comissões: a parcela é cancelada no razão e não reabre pela rota antiga.
     await service.cancelPayout(context(), payout.id, { reason: 'teste' });
@@ -241,6 +282,20 @@ describeWithDatabase('F2-FIX1: travas e leituras no PostgreSQL', () => {
     expect(reopened.status).toBe(410);
     expect((await title())?.status).toBe('cancelada');
     expect(await entryState(sale.id)).toEqual([['prevista', '0.00']]);
+    // F3-FIX13 (reposto no razão): o cancelado não reabre — nem direto no banco (guarda da parcela) nem pela baixa.
+    expect(await pgFailure(inA((tx) => tx.execute(sql`UPDATE public.fin_installments SET status = 'aberta', cancelled_at = NULL, cancel_reason = NULL WHERE id = ${installmentId}::uuid`))))
+      .toMatchObject({ code: '23514', message: 'INSTALLMENT_STATUS_INVALID', hint: 'DZ23_INSTALLMENT_STATUS_INVALID' });
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    const apiActor = { actorId: owner, access: 'system' as const, via: 'api' as const };
+    await expect(inA((tx) => ledger.settle(tx, apiActor, scopeA, { installmentId, paidOn: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()),
+      bankAccountId: defaultBankAccountId(scopeA), method: 'pix', source: 'manual', fineCents: 0, interestCents: 0, idempotencyKey: `fix1-reabre-${randomUUID()}` })))
+      .rejects.toMatchObject({ code: 'INSTALLMENT_NOT_OPEN' });
+    expect((await title())?.status).toBe('cancelada');
+    // F3-FIX13 (reposto no razão): ninguém cria título "comissão" pela API do Financeiro (só as Comissões).
+    await expect(inA((tx) => ledger.createDocument(tx, apiActor, scopeA, {
+      direction: 'pagar', description: 'Comissão forjada', competenceDate: '2026-12-01', origin: 'comissao', originRef: payout.id, ownerId: owner,
+      allocations: [{ categoryId: randomUUID(), amountCents: 5000 }], installments: [{ dueDate: '2026-12-10', amountCents: 5000 }], idempotencyKey: `fix1-forjada-${randomUUID()}`,
+    }))).rejects.toMatchObject({ code: 'FINANCE_ORIGIN_RESERVED' });
 
     const forged = await call('POST', '/api/finance', { direction: 'pagar', customer: 'Lucas', amount: 50, status: 'aberta', origin: 'comissao', payoutId: payout.id });
     expect(forged.status).toBe(410);

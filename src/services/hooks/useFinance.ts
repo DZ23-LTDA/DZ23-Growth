@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/hooks/useTenant";
-import { listInvoices, type Invoice } from "@/features/finance/invoice-view";
+import { listInvoices, type Invoice, type InvoiceList } from "@/features/finance/invoice-view";
 import { queryKeys } from "@/services/queryKeys";
 
 export type { Invoice };
@@ -21,11 +21,17 @@ export function useFinance(options: { enabled?: boolean } = {}) {
     if (!enabled) queryClient.removeQueries({ queryKey, exact: true });
   }, [enabled, queryClient, queryKey]);
 
-  return useQuery({
+  const query = useQuery({
     enabled,
     queryKey,
     queryFn: listInvoices,
-    placeholderData: [] as Invoice[],
-    select: (data) => (enabled ? data : []),
+    placeholderData: EMPTY,
+    select: (data: InvoiceList): Invoice[] => (enabled ? data.items : []),
   });
+  // F3-FIX12: `data` continua sendo a lista de parcelas; `truncated` (lido do mesmo cache, que muda junto com
+  // `data`) avisa que a leitura parou no teto (1.000 por direção) e que as somas da tela podem estar incompletas.
+  const truncated = enabled && (queryClient.getQueryData<InvoiceList>(queryKey)?.truncated ?? false);
+  return Object.assign(query, { truncated });
 }
+
+const EMPTY: InvoiceList = { items: [], truncated: false };

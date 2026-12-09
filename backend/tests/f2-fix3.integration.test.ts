@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
+import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
@@ -190,6 +191,7 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
   }
 
   const ledger = () => new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+  const apiActor = { actorId: owner, access: 'system' as const, via: 'api' as const };
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
   /** Baixa no razão (a conta padrão abre hoje: baixa de hoje); sem valor, a parcela inteira. */
@@ -222,6 +224,16 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     expect(refused.status).toBe(410);
     expect(refused.body.error).toMatchObject({ code: 'RESOURCE_MOVED' });
     expect((await titlesOf(sale.id)).map((title) => title.status)).toEqual(['paga', 'aberta']);
+    // F3-FIX13 (reposto): o Financeiro do razão também não cancela a 2ª pela API — 409 com a origem e nada muda.
+    const apiCancel = await database.withTenantScope(scopeA, (tx) => ledger().cancelInstallments(tx, apiActor, scopeA, { installmentIds: [second!.id], reason: 'pelo Financeiro' }))
+      .then(() => null, (error: unknown) => error);
+    expect(apiCancel).toMatchObject({ code: 'FINANCE_TITLE_LOCKED_BY_ORIGIN', statusCode: 409, message: `Este título veio da Venda nº ${sale.number}. Altere pela venda.` });
+    expect((await titlesOf(sale.id)).map((title) => title.status)).toEqual(['paga', 'aberta']);
+    // F3-FIX13 (reposto): mesmo cancelada "por fora" — direto no banco, como dz23_app (a guarda da parcela
+    // aceita aberta → cancelada) —, a comissão por recebimento não libera 100 %: conta só o que entrou.
+    await database.withTenantScope(scopeA, (tx) => tx.execute(sql`UPDATE public.fin_installments SET status = 'cancelada', cancelled_at = now(), cancel_reason = 'por fora'
+      WHERE id = ${second!.id}::uuid`));
+    expect((await titlesOf(sale.id)).map((title) => title.status)).toEqual(['paga', 'cancelada']);
 
     const { payout } = await commissions.createPayout(commissionContext(), {
       salespersonId: RECEIVE_SP, from: '2026-11-01', to: '2026-11-30', dueDate: '2026-12-10', idempotencyKey: `fix3-metade-${randomUUID()}`,
@@ -245,6 +257,15 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     const due = await patchFinance(payout.payableRecordId, { dueAt: '2026-11-30' });
     expect(due.status).toBe(410);
     expect(due.body.error?.code).toBe('RESOURCE_MOVED');
+    // F3-FIX13 (reposto no razão, Postgres): pela API do Financeiro o título da comissão não muda o vencimento
+    // nem é cancelado (409 com a origem); o vencimento continua o do pagamento.
+    const commissionLock = { code: 'FINANCE_TITLE_LOCKED_BY_ORIGIN', statusCode: 409, message: 'Este título veio de um pagamento de comissão. Altere pelas Comissões.' };
+    expect(await database.withTenantScope(scopeA, (tx) => ledger().reschedule(tx, apiActor, scopeA, { installmentId: payout.payableRecordId, dueDate: '2026-11-30', reason: 'adiar' }))
+      .then(() => null, (error: unknown) => error)).toMatchObject(commissionLock);
+    expect(await database.withTenantScope(scopeA, (tx) => ledger().cancelInstallments(tx, apiActor, scopeA, { installmentIds: [payout.payableRecordId], reason: 'pelo Financeiro' }))
+      .then(() => null, (error: unknown) => error)).toMatchObject(commissionLock);
+    expect((await admin.query('SELECT status, due_date::text AS due FROM public.fin_installments WHERE id = $1', [payout.payableRecordId])).rows[0])
+      .toEqual({ status: 'aberta', due: '2026-11-10' });
 
     // Baixa parcial (R$ 10,00) no título do pagamento: cancelar o pagamento → 409 e nada desfeito.
     await receive(payout.payableRecordId, 1000);

@@ -25,7 +25,11 @@ import type { SalesDocument } from '../shared/src/sales.js';
  * provas rodam contra o adaptador do razão (F3-C1) — o "título" é a parcela do razão:
  *   - venda de R$ 100,00 em 3 parcelas → 3 parcelas que somam 10000 centavos + 3 vínculos;
  *   - efeito repetido (inclusive 5 transações ao mesmo tempo) não cria segunda parcela;
- *   - empresa B não lê nem grava vínculo da A; a restrição única recusa a mesma parcela duas vezes;
+ *   - empresa B não lê nem grava vínculo da A; a restrição única recusa a mesma parcela duas vezes
+ *     (F3-FIX13: com o NOME de cada restrição — (venda, parcela) e a parcela do razão);
+ *   - F3-FIX13 (reposto da F2): o gatilho só liga parcela a receber do razão de origem venda/contrato da
+ *     mesma venda e empresa, e só documento venda — outra venda, outra empresa, outra origem, a pagar,
+ *     parcela inexistente e orçamento → 23514 SALES_RECEIVABLE_LINK_INVALID;
  *   - vínculo novo sem parcela do razão é recusado (F3-C5) e o app não altera nem apaga vínculo;
  *   - cancelar com 1 paga → { cancelled: 2, paid: 1 }; o valor em aberto ignora pagas e canceladas;
  *   - o app só lê e insere vínculo (sem UPDATE, DELETE nem TRUNCATE).
@@ -46,7 +50,7 @@ const ITEM_A = randomUUID();
 const ITEM_B = randomUUID();
 const actor = 'user-c5-gerente';
 
-type PgError = { code?: string; message?: string; constraint?: string; cause?: { code?: string; message?: string; constraint?: string } };
+type PgError = { code?: string; message?: string; detail?: string; constraint?: string; cause?: { code?: string; message?: string; detail?: string; constraint?: string } };
 
 let nextNumber = 1000;
 function saleDraft(overrides: Partial<SalesDocumentDraft> = {}): SalesDocumentDraft {
@@ -110,6 +114,7 @@ describeWithDatabase('F2-C5: vínculos venda ↔ conta a receber no PostgreSQL',
 
   async function cleanup(): Promise<void> {
     await deleteLedgerDataOfTenant(admin, tenantId);
+    await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);
     // F2-FIX3 (item 7): trava as tabelas de venda SEM ESPERAR e tenta de novo (padrão da C8), para não
     // entrar em impasse com as outras suítes de integração que rodam ao mesmo tempo no mesmo banco.
     await deleteSalesDocumentsOfTenant(admin, tenantId);
@@ -129,6 +134,47 @@ describeWithDatabase('F2-C5: vínculos venda ↔ conta a receber no PostgreSQL',
   }
   const codeOf = (error: PgError) => error.code ?? error.cause?.code;
   const messageOf = (error: PgError) => `${error.message ?? ''} ${error.cause?.message ?? ''}`;
+  const constraintOf = (error: PgError) => error.constraint ?? error.cause?.constraint;
+  const detailOf = (error: PgError) => error.detail ?? error.cause?.detail ?? '';
+
+  /**
+   * F3-FIX13: título do razão gravado pelo migrador (documento, rateio e parcelas que somam o total), com a
+   * origem, a referência e a direção escolhidas — para provar a guarda do vínculo com parcelas que o
+   * adaptador nunca criaria (outra venda, outra empresa, outra origem, a pagar). Devolve os ids das parcelas.
+   */
+  async function ledgerTitle(companyId: string, partyId: string, options: { origin: string; originRef: string; direction?: 'receber' | 'pagar'; installments?: number }): Promise<string[]> {
+    const direction = options.direction ?? 'receber';
+    const count = options.installments ?? 1;
+    const category = randomUUID();
+    const document = randomUUID();
+    const ids = Array.from({ length: count }, () => randomUUID());
+    await admin.query('BEGIN');
+    try {
+      await admin.query('INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        [category, tenantId, companyId, `Categoria FIX13 ${category.slice(0, 8)}`, direction === 'pagar' ? 'despesa' : 'receita',
+          direction === 'pagar' ? 'despesas_operacionais' : 'receita_bruta', actor]);
+      await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, origin, origin_ref, total_cents, installments_count, owner_id, created_by)
+        VALUES ($1, $2, $3, $4, $5, 'Título FIX13', '2026-11-01', $6, $7, $8, $9, $10, $10)`,
+      [document, tenantId, companyId, direction, partyId, options.origin, options.originRef, count * 1000, count, actor]);
+      await admin.query('INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, $5, $6)',
+        [tenantId, companyId, document, category, count * 1000, actor]);
+      for (const [index, id] of ids.entries()) {
+        await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, created_by)
+          VALUES ($1, $2, $3, $4, $5, '2027-03-10', 1000, $6, $6)`, [id, tenantId, companyId, document, index + 1, actor]);
+      }
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    return ids;
+  }
+
+  /** Vínculo gravado como dz23_app na empresa A (transação desfeita no fim). */
+  const linkAsApp = (saleId: string, installment: number, finInstallmentId: string) => errorOf(asApp(companyA, () => app.query(
+    `INSERT INTO public.sales_receivable_links (tenant_id, company_id, sale_id, installment, fin_installment_id, effect_key, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, 'teste')`, [tenantId, companyA, saleId, installment, finInstallmentId, `efeito-${randomUUID()}`],
+  )));
 
   /** Abre transação como dz23_app no escopo da empresa e desfaz no fim. */
   async function asApp<T>(companyId: string, work: () => Promise<T>): Promise<T> {
@@ -221,21 +267,62 @@ describeWithDatabase('F2-C5: vínculos venda ↔ conta a receber no PostgreSQL',
     )));
     expect(codeOf(crossInsert)).toBe('42501');
 
-    // Mesma parcela 1 de novo (com outra parcela da mesma venda, a 2ª): o único (venda, parcela) recusa.
-    const duplicate = await errorOf(asApp(companyA, () => app.query(
-      `INSERT INTO public.sales_receivable_links (tenant_id, company_id, sale_id, installment, fin_installment_id, effect_key, created_by)
-       VALUES ($1, $2, $3, 1, $4, 'outro-efeito-qualquer', 'teste')`, [tenantId, companyA, sale.id, receivableIds[1]],
-    )));
+    // F3-FIX13: parcela 1 de novo com uma parcela do razão VÁLIDA e ainda sem vínculo (título de contrato da
+    // mesma venda) e outro efeito: só o único (venda, parcela) pode recusar — a parcela do razão não repete e o
+    // efeito é novo, então o nome da restrição prova qual delas barrou.
+    const [spare] = await ledgerTitle(companyA, PARTY_A, { origin: 'contrato', originRef: sale.id });
+    const duplicate = await linkAsApp(sale.id, 1, spare!);
     expect(codeOf(duplicate)).toBe('23505');
+    expect(constraintOf(duplicate)).toBe('sales_receivable_links_sale_installment_key');
+    // A mesma parcela do razão numa parcela de venda livre (9): o índice único parcial recusa.
+    const reused = await linkAsApp(sale.id, 9, receivableIds[0]!);
+    expect(codeOf(reused)).toBe('23505');
+    expect(constraintOf(reused)).toBe('sales_receivable_links_fin_installment_key');
+    // Controle: a parcela sobrando numa parcela livre passa (a recusa acima foi só da unicidade).
+    expect((await linkAsApp(sale.id, 9, spare!)).code).toBe('NO_ERROR');
+  });
+
+  it('F3-FIX13: o gatilho só liga parcela a receber do razão, de origem venda/contrato, da mesma venda e empresa, e só documento do tipo venda', async () => {
+    const sale = await confirmedSale();
+    const otherSale = await confirmedSale();
+    const quote = await inA((tx) => sales.create(tx, scopeA, { ...saleDraft({ kind: 'orcamento' }), installments: [] }, actor));
+    const installmentRule = 'parcela a receber do razão (origem venda ou contrato) da mesma venda e empresa';
+    const cases: Array<[string, string, string, string]> = [
+      ['parcela de OUTRA venda', sale.id, (await ledgerTitle(companyA, PARTY_A, { origin: 'venda', originRef: otherSale.id }))[0]!, installmentRule],
+      // Mesma referência da venda, mas a parcela é da empresa B: o gatilho (que roda antes da FK composta) recusa.
+      ['parcela de OUTRA empresa', sale.id, (await ledgerTitle(companyB, PARTY_B, { origin: 'venda', originRef: sale.id }))[0]!, installmentRule],
+      ['origem que não é venda (manual)', sale.id, (await ledgerTitle(companyA, PARTY_A, { origin: 'manual', originRef: sale.id }))[0]!, installmentRule],
+      ['título a pagar', sale.id, (await ledgerTitle(companyA, PARTY_A, { origin: 'contrato', originRef: sale.id, direction: 'pagar' }))[0]!, installmentRule],
+      ['parcela que não existe', sale.id, randomUUID(), installmentRule],
+      ['documento que não é venda (orçamento)', quote.id, (await ledgerTitle(companyA, PARTY_A, { origin: 'venda', originRef: quote.id }))[0]!,
+        'título a receber da mesma venda e empresa'],
+    ];
+    for (const [label, saleId, finInstallmentId, detail] of cases) {
+      const error = await linkAsApp(saleId, 1, finInstallmentId);
+      expect(codeOf(error), label).toBe('23514');
+      expect(messageOf(error), label).toContain('SALES_RECEIVABLE_LINK_INVALID');
+      expect(detailOf(error), label).toContain(detail);
+    }
+    // Controle: a parcela a receber da própria venda, na mesma empresa, liga.
+    const [own] = await ledgerTitle(companyA, PARTY_A, { origin: 'venda', originRef: sale.id });
+    expect((await linkAsApp(sale.id, 1, own!)).code).toBe('NO_ERROR');
   });
 
   it('F3-C5: vínculo novo sem parcela do razão é recusado (o título JSON antigo não serve mais); o app não altera nem apaga vínculo', async () => {
     const sale = await confirmedSale();
+    // F3-FIX13: título JSON antigo VÁLIDO para a guarda (gravado pelo migrador: finance, origem venda, desta
+    // venda) — assim quem recusa é a restrição do corte, não o gatilho (com um id qualquer, o gatilho barrava
+    // antes e a prova não chegava à restrição).
+    const legacyRecord = randomUUID();
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, 'migrador', 'migrador')`,
+    [legacyRecord, tenantId, companyA, JSON.stringify({ direction: 'receber', origin: 'venda', saleId: sale.id, installment: 1, amountCents: 3334 })]);
     const onlyLegacy = await errorOf(asApp(companyA, () => app.query(
       `INSERT INTO public.sales_receivable_links (tenant_id, company_id, sale_id, installment, workspace_record_id, effect_key, created_by)
-       VALUES ($1, $2, $3, 1, $4, $5, 'teste')`, [tenantId, companyA, sale.id, randomUUID(), `efeito-${randomUUID()}`],
+       VALUES ($1, $2, $3, 1, $4, $5, 'teste')`, [tenantId, companyA, sale.id, legacyRecord, `efeito-${randomUUID()}`],
     )));
     expect(codeOf(onlyLegacy)).toBe('23514');
+    expect(constraintOf(onlyLegacy)).toBe('sales_receivable_links_fin_installment_required');
     // E o app não grava título antigo para tentar (o banco recusa o recurso movido).
     const legacyTitle = await errorOf(asApp(companyA, () => app.query(
       `INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)

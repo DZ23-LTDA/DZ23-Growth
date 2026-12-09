@@ -19,6 +19,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
 import { useCalendar, useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
+import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 import { useIntegrationConnections } from "@/services/integration-connections.service";
 import { cn } from "@/lib/utils";
 import { agentExecutionService } from "@/services/agent-execution.service";
@@ -106,8 +108,9 @@ export function OperationalOverview() {
     const unreadConversations = conversations.filter(
       (item) => number(item, "unreadCount") > 0 || item.unread === true,
     );
+    // F3-FIX12: "cobranças vencidas" são contas a receber; conta a pagar vencida não é cobrança.
     const overdueFinance = finance.filter((item) =>
-      ["vencida", "overdue"].includes(normalizedStatus(item)),
+      item.direction !== "pagar" && ["vencida", "overdue"].includes(normalizedStatus(item)),
     );
     const reviewDocuments = documents.filter((item) =>
       ["review", "revisao", "revisão", "pending_review"].includes(normalizedStatus(item)),
@@ -120,14 +123,10 @@ export function OperationalOverview() {
           normalizedStatus(item) !== "cancelado",
       )
       .sort((a, b) => text(a, "startAt", "startsAt").localeCompare(text(b, "startAt", "startsAt")));
-    const received = finance
-      .filter((item) => ["paga", "paid", "recebida", "received"].includes(normalizedStatus(item)))
-      .reduce((total, item) => total + number(item, "amount", "value", "total"), 0);
-    const pending = finance
-      .filter((item) =>
-        ["aberta", "vencida", "open", "overdue", "pending"].includes(normalizedStatus(item)),
-      )
-      .reduce((total, item) => total + number(item, "amount", "value", "total"), 0);
+    // F3-FIX12: só contas a receber, em centavos inteiros; "A receber" pelo que falta pagar.
+    const financeSummary = summarizeInvoices(financeQuery.data ?? [], { days: null });
+    const received = centsToReais(financeSummary.paidRevenueCents);
+    const pending = centsToReais(financeSummary.openReceivableCents);
     return {
       openTasks,
       unreadConversations,
@@ -137,7 +136,7 @@ export function OperationalOverview() {
       received,
       pending,
     };
-  }, [appointments, conversations, documents, finance, tasks]);
+  }, [appointments, conversations, documents, finance, financeQuery.data, tasks]);
 
   const attention = [
     {
@@ -352,6 +351,7 @@ export function OperationalOverview() {
             />
           ) : (
             <div className="space-y-3 text-sm">
+              <InvoiceTruncatedNotice truncated={financeQuery.truncated} />
               <SummaryLine label="Recebido" value={money(summary.received)} />
               <SummaryLine label="A receber" value={money(summary.pending)} />
             </div>

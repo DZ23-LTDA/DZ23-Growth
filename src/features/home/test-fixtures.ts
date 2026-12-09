@@ -84,7 +84,7 @@ export function overdueTitle(overrides: Partial<TitleListItem> = {}): TitleListI
     partyId: null, partyName: "Maria Souza", description: "Mensalidade", documentNumber: null, competenceDate: "2026-11-01", dueDate: "2026-12-01",
     amountCents: 15_000, paidCents: 0, openCents: 15_000, status: "aberta", overdue: true, origin: "manual", originLabel: "Lançado à mão",
     documentStatus: "ativo", categoryIds: [], categoryNames: [], costCenterIds: [], costCenterNames: [], ownerId: "u1",
-    expectedBankAccountId: null, paymentMethod: null, dunningPaused: false,
+    expectedBankAccountId: null, paymentMethod: null, dunningPaused: false, paidOn: null, createdAt: "2026-11-01T12:00:00.000Z",
     ...overrides,
   };
 }

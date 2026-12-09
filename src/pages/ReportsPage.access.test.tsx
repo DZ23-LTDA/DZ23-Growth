@@ -37,7 +37,9 @@ function source(name: string, resource: AccessResource | AccessResource[], data:
   });
 }
 
-const invoice = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, status: "aberta", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() + 86_400_000).toISOString() };
+const invoice = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, amountCents: 15_000, openCents: 15_000, direction: "receber", status: "aberta", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() + 86_400_000).toISOString() };
+let financeRows: Array<Record<string, unknown>> = [invoice];
+let financeTruncated = false;
 const pipeline = { id: "pipe-1", name: "Funil de vendas", isDefault: true, position: 0, createdAt: "", updatedAt: "", stages: [
   { id: "st-novo", pipelineId: "pipe-1", name: "Novo lead", position: 0, probabilityBp: 1000, kind: "aberta", createdAt: "", updatedAt: "" },
   { id: "st-ganho", pipelineId: "pipe-1", name: "Fechado ganho", position: 1, probabilityBp: 10000, kind: "ganha", createdAt: "", updatedAt: "" },
@@ -70,7 +72,7 @@ vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks
 // F3-C6: a leitura resumida do financeiro vem das parcelas novas; aqui só a rede é trocada.
 vi.mock("@/features/finance/invoice-view", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/features/finance/invoice-view")>();
-  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) };
+  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => ({ items: financeRows, truncated: financeTruncated })) };
 });
 vi.mock("@/services/inventory.service", () => ({
   inventoryService: {
@@ -126,6 +128,35 @@ describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     for (const key of Object.keys(requested)) delete requested[key];
     threads = [];
     modules = ALL_MODULES;
+    financeRows = [invoice];
+    financeTruncated = false;
+  });
+
+  it("F3-FIX12: 'Receita (pago)' soma só contas a RECEBER pagas no período, pela data do pagamento (não pelo vencimento)", async () => {
+    allowed = FINANCEIRO;
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const paid = { ...invoice, status: "paga", openCents: 0 };
+    financeRows = [
+      // Mês trocado: venceu há 60 dias, pago há 2 → entra no período de 30 dias.
+      { ...paid, id: "r-late", amount: 123.45, amountCents: 12_345, dueAt: day(-60), paidAt: day(-2) },
+      // Pago há 45 dias (venceu ontem) → fora do período.
+      { ...paid, id: "r-old", amount: 500, amountCents: 50_000, dueAt: day(-1), paidAt: day(-45) },
+      // Conta a PAGAR paga → nunca é receita.
+      { ...paid, id: "p-1", direction: "pagar", amount: 999, amountCents: 99_900, dueAt: day(-3), paidAt: day(-3) },
+    ];
+    renderPage();
+    await settled();
+    const kpi = (await screen.findAllByText("Receita (pago)"))[0]!.parentElement!;
+    expect(kpi).toHaveTextContent(/R\$\s*123,45/);
+    expect(screen.queryByTestId("invoice-truncated-notice")).not.toBeInTheDocument();
+  });
+
+  it("F3-FIX12: leitura no teto (truncada) mostra o aviso de total incompleto", async () => {
+    allowed = FINANCEIRO;
+    financeTruncated = true;
+    renderPage();
+    await settled();
+    expect(await screen.findByTestId("invoice-truncated-notice")).toHaveTextContent("os totais podem estar incompletos");
   });
 
   it.each([

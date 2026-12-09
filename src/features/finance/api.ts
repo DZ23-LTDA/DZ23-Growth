@@ -45,6 +45,10 @@ export interface TitleListItem {
   expectedBankAccountId: string | null;
   paymentMethod: FinancePaymentMethod | null;
   dunningPaused: boolean;
+  /** F3-FIX12: data (AAAA-MM-DD) da última baixa não estornada, só quando a parcela está paga; senão `null`. */
+  paidOn: string | null;
+  /** F3-FIX12: criação do título, ISO 8601. */
+  createdAt: string;
 }
 
 export interface TitleTotals {

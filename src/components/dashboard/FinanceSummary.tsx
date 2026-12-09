@@ -5,40 +5,28 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useFinance } from "@/services/hooks";
-
-type FinanceRecord = Record<string, unknown> & { id: string };
+import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
+import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 
 function fmtBRL(v: number) {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
 }
 
-function asNumber(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function statusOf(record: FinanceRecord): string {
-  return typeof record.status === "string" ? record.status.toLowerCase() : "";
-}
-
-function amountOf(record: FinanceRecord): number {
-  return asNumber(record.amount) || asNumber(record.value) || asNumber(record.total);
-}
-
+/**
+ * F3-FIX12: só contas a RECEBER (as a pagar não são "recebido" nem "em aberto" do cliente), somadas em centavos
+ * inteiros; em aberto e vencido pelo que falta pagar. Sem período aqui: "Recebido" é tudo o que já foi pago.
+ */
 export function FinanceSummary() {
-  const { data } = useFinance();
-  const invoices = useMemo(() => (data ?? []) as unknown as FinanceRecord[], [data]);
+  const { data, truncated } = useFinance();
+  const invoices = useMemo(() => data ?? [], [data]);
 
   const totals = useMemo(() => {
-    const paid = invoices
-      .filter((i) => ["paga", "paid", "recebida", "received"].includes(statusOf(i)))
-      .reduce((a, i) => a + amountOf(i), 0);
-    const open = invoices
-      .filter((i) => ["aberta", "open", "pending"].includes(statusOf(i)))
-      .reduce((a, i) => a + amountOf(i), 0);
-    const overdue = invoices
-      .filter((i) => ["vencida", "overdue"].includes(statusOf(i)))
-      .reduce((a, i) => a + amountOf(i), 0);
-    return { paid, open, overdue };
+    const summary = summarizeInvoices(invoices, { days: null });
+    return {
+      paid: centsToReais(summary.paidRevenueCents),
+      open: centsToReais(summary.openReceivableCents - summary.overdueReceivableCents),
+      overdue: centsToReais(summary.overdueReceivableCents),
+    };
   }, [invoices]);
 
   return (
@@ -53,7 +41,8 @@ export function FinanceSummary() {
           </Link>
         </Button>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        <InvoiceTruncatedNotice truncated={truncated} />
         {invoices.length === 0 ? (
           <EmptyState title="Sem faturas" description="Emita a primeira fatura no módulo financeiro." />
         ) : (

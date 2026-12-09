@@ -540,4 +540,41 @@ export function financeLedgerContract(harness: () => FinanceLedgerHarness, scope
     const accountScope = await list({}, { costCenterIds: 'all', bankAccountIds: [fx.accountId] });
     expect(accountScope.items.map((item) => item.description)).toEqual(['Mensalidade Ação Social', 'Projeto dividido', 'Mensalidade Ação Social']);
   });
+
+  it('F3-FIX12 listTitles: paidOn = última baixa ATIVA da parcela quitada (parcial e aberta: null; estornada não conta); createdAt do título', async () => {
+    const scope = await h().freshScope();
+    const fx = await ledgerFixture(h(), scope);
+    // Quatro parcelas de 400,00: vencem 10/03, 10/04, 10/05 e 10/06.
+    const draft = titleDraft(fx, { parts: [40_000, 40_000, 40_000, 40_000], dueDates: ['2026-03-10', '2026-04-10', '2026-05-10', '2026-06-10'] });
+    await insert(scope, draft);
+    const [march, april, may, june] = draft.installments.map((row) => row.id) as [string, string, string, string];
+    // Mês trocado: vence em março, paga em abril.
+    await settle(scope, settlementDraft(fx, march, { principalCents: 40_000, paidOn: '2026-04-02' }));
+    // Parcial: só metade paga.
+    await settle(scope, settlementDraft(fx, april, { principalCents: 20_000, paidOn: '2026-04-09' }));
+    // Estornada não conta: duas metades (12/03 e 20/05), estorna a de 20/05 e paga a outra metade em 01/04.
+    await settle(scope, settlementDraft(fx, may, { principalCents: 20_000, paidOn: '2026-03-12' }));
+    const late = settlementDraft(fx, may, { principalCents: 20_000, paidOn: '2026-05-20' });
+    await settle(scope, late);
+    await settle(scope, reversalDraft(late, { paidOn: late.paidOn }));
+    await settle(scope, settlementDraft(fx, may, { principalCents: 20_000, paidOn: '2026-04-01' }));
+    // Junho: quitada e estornada por inteiro → volta a aberta, sem data de pagamento.
+    const full = settlementDraft(fx, june, { principalCents: 40_000, paidOn: '2026-06-10' });
+    await settle(scope, full);
+    await settle(scope, reversalDraft(full, { paidOn: full.paidOn }));
+
+    const list = await h().run(scope, (tx) => repo().listTitles(tx, scope, { today: '2026-07-01' }, { costCenterIds: 'all', bankAccountIds: 'all' }));
+    const byId = new Map(list.items.map((item) => [item.installmentId, item]));
+    expect([march, april, may, june].map((id) => [byId.get(id)!.status, byId.get(id)!.paidOn])).toEqual([
+      ['paga', '2026-04-02'],
+      ['parcial', null],
+      ['paga', '2026-04-01'],
+      ['aberta', null],
+    ]);
+    for (const item of list.items) {
+      expect(typeof item.documentCreatedAt).toBe('string');
+      expect(Number.isNaN(Date.parse(item.documentCreatedAt))).toBe(false);
+      expect(new Date(item.documentCreatedAt).toISOString()).toBe(item.documentCreatedAt);
+    }
+  });
 }

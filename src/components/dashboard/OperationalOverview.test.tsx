@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   documents: [] as Record<string, unknown>[],
   integrations: [] as { providerId: string; status: string }[],
   approvals: [] as Record<string, unknown>[],
+  financeTruncated: false,
 }));
 
 const query = (data: unknown) => ({ data, isLoading: false });
@@ -25,7 +26,7 @@ vi.mock("@/services/hooks", () => ({
   useTasks: () => query(state.tasks),
   useWhatsapp: () => query(state.conversations),
   useCalendar: () => query(state.calendar),
-  useFinance: () => query(state.finance),
+  useFinance: () => ({ ...query(state.finance), truncated: state.financeTruncated }),
   useDocuments: () => query(state.documents),
 }));
 
@@ -59,6 +60,7 @@ describe("OperationalOverview", () => {
     state.conversations = [];
     state.calendar = [];
     state.finance = [];
+    state.financeTruncated = false;
     state.documents = [];
     state.integrations = [];
     state.approvals = [];
@@ -95,9 +97,12 @@ describe("OperationalOverview", () => {
         startAt: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14).toISOString(),
       },
     ];
+    // F3-FIX12: parcelas no formato real (centavos); a conta a PAGAR paga e a vencida não entram em "Recebido"/"A receber".
     state.finance = [
-      { id: "paid-1", status: "paid", amount: 1250 },
-      { id: "due-1", status: "overdue", amount: 300 },
+      { id: "paid-1", status: "paga", direction: "receber", amount: 1250, amountCents: 125_000, openCents: 0, paidAt: "2026-12-01", dueAt: "2026-11-30", createdAt: "2026-11-01T00:00:00.000Z" },
+      { id: "due-1", status: "vencida", direction: "receber", amount: 300, amountCents: 30_000, openCents: 30_000, dueAt: "2026-11-01", createdAt: "2026-10-01T00:00:00.000Z" },
+      { id: "pay-1", status: "paga", direction: "pagar", amount: 999, amountCents: 99_900, openCents: 0, paidAt: "2026-12-02", dueAt: "2026-12-02", createdAt: "2026-11-01T00:00:00.000Z" },
+      { id: "pay-2", status: "vencida", direction: "pagar", amount: 77, amountCents: 7_700, openCents: 7_700, dueAt: "2026-11-02", createdAt: "2026-11-01T00:00:00.000Z" },
     ];
     state.documents = [{ id: "doc-1", status: "pending_review" }];
     state.integrations = [{ providerId: "meta_whatsapp", status: "connected" }];
@@ -112,9 +117,20 @@ describe("OperationalOverview", () => {
     expect(screen.getByText("2 mensagens novas")).toBeInTheDocument();
     expect(screen.getByText("R$ 1.250,00")).toBeInTheDocument();
     expect(screen.getByText("R$ 300,00")).toBeInTheDocument();
+    expect(screen.queryByText("R$ 2.249,00")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("invoice-truncated-notice")).not.toBeInTheDocument();
     expect(screen.getByText("Funcionando")).toBeInTheDocument();
     expect(
       await screen.findByRole("link", { name: /1 ações da Sofia aguardando aprovação/ }),
     ).toHaveAttribute("href", "/dashboard/aprovacoes");
+  });
+
+  it("F3-FIX12: leitura truncada no teto mostra o aviso de total incompleto", () => {
+    state.finance = [
+      { id: "paid-1", status: "paga", direction: "receber", amount: 10, amountCents: 1_000, openCents: 0, paidAt: "2026-12-01", dueAt: "2026-11-30", createdAt: "2026-11-01T00:00:00.000Z" },
+    ];
+    state.financeTruncated = true;
+    renderOverview();
+    expect(screen.getByTestId("invoice-truncated-notice")).toHaveTextContent("os totais podem estar incompletos");
   });
 });

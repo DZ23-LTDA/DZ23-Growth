@@ -234,6 +234,36 @@ describe('F3-B5: lançar e baixar', () => {
   });
 });
 
+describe('F3-FIX12: data do pagamento e da criação na lista', () => {
+  it('GET /api/finance/titles: paidOn só na parcela quitada (última baixa ativa; mês trocado), null na parcial/estornada; createdAt do título', async () => {
+    const f = await buildFixture();
+    const view = await create(f, 'financeiro-1', receivable({ competenceDate: '2026-11-01',
+      installments: [{ dueDate: '2026-11-25', amountCents: 40_000 }, { dueDate: '2026-12-05', amountCents: 40_000 }, { dueDate: '2026-12-06', amountCents: 40_000 }] }));
+    const [nov, partial, reversed] = view.installments.map((row) => row.id) as [string, string, string];
+    const settle = (installmentId: string, body: Record<string, unknown>) =>
+      f.send('financeiro-1', 'POST', `/api/finance/installments/${installmentId}/settle`, { bankAccountId: f.banco, method: 'pix', idempotencyKey: key(), ...body });
+    const paid = await settle(nov, { paidOn: '2026-12-02', principalCents: 40_000 });
+    expect(paid.statusCode, paid.body).toBe(201);
+    expect((await settle(partial, { paidOn: '2026-12-03', principalCents: 10_000 })).statusCode).toBe(201);
+    const undone = await settle(reversed, { paidOn: '2026-12-04', principalCents: 40_000 });
+    expect(undone.statusCode, undone.body).toBe(201);
+    const back = await f.send('financeiro-1', 'POST', `/api/finance/settlements/${data(undone).settlement.id}/reverse`, { reason: 'Pix devolvido', idempotencyKey: key() });
+    expect(back.statusCode, back.body).toBe(201);
+
+    const list = await f.send('financeiro-1', 'GET', "/api/finance/titles?direction=receber");
+    expect(list.statusCode, list.body).toBe(200);
+    const items = data(list).items as Array<{ installmentId: string; status: string; dueDate: string; paidOn: string | null; createdAt: string }>;
+    const byId = new Map(items.map((item) => [item.installmentId, item]));
+    expect([nov, partial, reversed].map((id) => [byId.get(id)!.status, byId.get(id)!.paidOn])).toEqual([
+      ['paga', '2026-12-02'],
+      ['parcial', null],
+      ['aberta', null],
+    ]);
+    expect(byId.get(nov)!.dueDate.slice(0, 7)).not.toBe(byId.get(nov)!.paidOn!.slice(0, 7));
+    for (const item of items) expect(new Date(item.createdAt).toISOString()).toBe(item.createdAt);
+  });
+});
+
 describe('F3-B5: visibilidade', () => {
   it('vendedor ("só os seus") não vê título de colega na lista, no detalhe (404), nos totais nem pela pessoa', async () => {
     const f = await buildFixture();

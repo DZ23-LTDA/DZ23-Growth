@@ -387,6 +387,13 @@ export interface TitleRow {
   dunningPaused: boolean;
   categoryIds: string[];
   costCenterIds: string[];
+  /**
+   * F3-FIX12: data (AAAA-MM-DD) da última baixa ativa (não estornada) da parcela quitada; `null` se a parcela
+   * não está `paga` (aberta, parcial, cancelada, renegociada). Parcial fica `null`: ainda não foi paga.
+   */
+  paidOn: string | null;
+  /** F3-FIX12: quando o título (documento) foi criado, ISO 8601 em UTC. */
+  documentCreatedAt: string;
 }
 
 export interface TitleSums {

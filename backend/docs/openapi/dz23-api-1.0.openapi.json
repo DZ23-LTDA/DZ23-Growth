@@ -85409,7 +85409,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Query: direction, status (aberta|parcial|paga|cancelada|renegociada|vencida), dueFrom, dueTo, competence (AAAA-MM), partyId, categoryId, costCenterId, bankAccountId, origin, q, page, pageSize (até 200). Totais somam só o visível (partial: true quando o perfil vê só parte). Exige contas a receber: ver OU contas a pagar: ver; depois, ver a direção do título e a visibilidade do perfil (fora → 404).",
+        "description": "Query: direction, status (aberta|parcial|paga|cancelada|renegociada|vencida), dueFrom, dueTo, competence (AAAA-MM), partyId, categoryId, costCenterId, bankAccountId, origin, q, page, pageSize (até 200). Totais somam só o visível (partial: true quando o perfil vê só parte). Cada parcela traz paidOn (AAAA-MM-DD da última baixa não estornada, só quando paga; senão null) e createdAt (criação do título, ISO 8601). Exige contas a receber: ver OU contas a pagar: ver; depois, ver a direção do título e a visibilidade do perfil (fora → 404).",
         "security": [
           {
             "bearerAuth": []

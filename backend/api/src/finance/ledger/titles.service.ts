@@ -142,6 +142,10 @@ export type TitleListItem = {
   expectedBankAccountId: string | null;
   paymentMethod: FinancePaymentMethod | null;
   dunningPaused: boolean;
+  /** F3-FIX12: data da última baixa ativa (não estornada) da parcela quitada; `null` se não está paga (parcial incluída). */
+  paidOn: string | null;
+  /** F3-FIX12: criação do título (documento), ISO 8601 em UTC. */
+  createdAt: string;
 };
 
 export type TitleListResult = {
@@ -713,6 +717,7 @@ function listItem(row: TitleRow, names: { categories: Map<string, string>; costC
     categoryIds: row.categoryIds, categoryNames: row.categoryIds.map((id) => names.categories.get(id) ?? 'Categoria removida'),
     costCenterIds: row.costCenterIds, costCenterNames: row.costCenterIds.map((id) => names.costCenters.get(id) ?? 'Centro removido'),
     ownerId: row.ownerId, expectedBankAccountId: row.expectedBankAccountId, paymentMethod: row.paymentMethod, dunningPaused: row.dunningPaused,
+    paidOn: row.paidOn, createdAt: row.documentCreatedAt,
   };
 }
 

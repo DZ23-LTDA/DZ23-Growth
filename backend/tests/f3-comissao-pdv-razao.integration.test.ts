@@ -396,6 +396,7 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
 
     // A parcela do título de OUTRO pagamento → recusada.
     const stolen = await errorOf(asApp(companyA, () => insertPayout(payout.payout.payableRecordId)));
+    expect(pgCode(stolen)).toBe('23514'); // F3-FIX13: o código também, não só o nome
     expect(pgMessage(stolen)).toContain('COMMISSION_PAYOUT_INSTALLMENT_MISMATCH');
     // fin_installment_id diferente do payable_record_id → CHECK.
     const different = await errorOf(asApp(companyA, () => insertPayout(randomUUID(), payout.payout.payableRecordId)));

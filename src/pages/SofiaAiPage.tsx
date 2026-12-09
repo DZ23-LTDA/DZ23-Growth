@@ -25,6 +25,7 @@ import { useOpportunityOptions } from "@/features/crm/lookups";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
 import type { Appointment } from "@/stores/calendarStore";
 import type { Invoice } from "@/features/finance/invoice-view";
+import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 import type { Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAccess } from "@/features/access/useAccess";
@@ -117,7 +118,8 @@ export function SofiaAiPage() {
       }
     });
     invoices.forEach((i) => {
-      if (i.status === "vencida" || (i.status === "aberta" && new Date(i.dueAt) < new Date())) {
+      // F3-FIX12: "cobrar fatura vencida" é só conta a receber; conta a pagar vencida não é cobrança.
+      if (i.direction !== "pagar" && (i.status === "vencida" || (i.status === "aberta" && new Date(i.dueAt) < new Date()))) {
         out.push({
           id: `inv-${i.id}`,
           kind: "overdue-invoice",
@@ -211,6 +213,8 @@ export function SofiaAiPage() {
           action: { label: "Cadastrar um cliente", to: "/dashboard/contatos?novo=1" },
         }}
       >
+
+      {canFinance && <InvoiceTruncatedNotice truncated={financeQuery.truncated} />}
 
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">

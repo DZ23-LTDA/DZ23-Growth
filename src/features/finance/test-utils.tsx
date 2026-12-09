@@ -76,6 +76,8 @@ export function makeItem(overrides: Partial<TitleListItem> = {}): TitleListItem 
     expectedBankAccountId: null,
     paymentMethod: null,
     dunningPaused: false,
+    paidOn: null,
+    createdAt: "2026-11-30T12:00:00.000Z",
     ...overrides,
   };
 }

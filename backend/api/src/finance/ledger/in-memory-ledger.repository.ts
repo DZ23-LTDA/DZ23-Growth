@@ -456,6 +456,8 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
       paymentMethod: installment.paymentMethod, dunningPaused: installment.dunningPaused,
       categoryIds: [...new Set(allocations.map((allocation) => allocation.categoryId))].sort(),
       costCenterIds: [...new Set(allocations.flatMap((allocation) => (allocation.costCenterId ? [allocation.costCenterId] : [])))].sort(),
+      paidOn: installment.status === 'paga' ? lastActivePaidOn(store.settlements.values(), installment.id) : null,
+      documentCreatedAt: document.createdAt,
     }));
     const sum = (pick: (match: (typeof matches)[number]) => number) => matches.reduce((total, match) => total + pick(match), 0);
     return {
@@ -564,4 +566,16 @@ function strip<T extends { seq: number }>(row: T): Omit<T, 'seq'> {
 function stripDocument(row: Stored<DocumentRow> & { searchText: string }): DocumentRow {
   const { seq: _seq, searchText: _searchText, ...rest } = row;
   return rest;
+}
+
+/** F3-FIX12: a última `paidOn` das baixas da parcela que não foram estornadas (igual ao Postgres). */
+function lastActivePaidOn(settlements: Iterable<SettlementRow>, installmentId: string): string | null {
+  const rows = [...settlements];
+  const reversed = new Set(rows.flatMap((row) => (row.kind === 'estorno' && row.reversalOf ? [row.reversalOf] : [])));
+  let last: string | null = null;
+  for (const row of rows) {
+    if (row.installmentId !== installmentId || row.kind !== 'baixa' || reversed.has(row.id)) continue;
+    if (last === null || row.paidOn > last) last = row.paidOn;
+  }
+  return last;
 }

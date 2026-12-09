@@ -183,7 +183,7 @@ const CHARGES = 'Parcela a receber com cobrança viva: a cobrança é cancelada 
 export const titleSchemas = {
   list: {
     tags, security, summary: 'Lista as parcelas (contas a receber e a pagar) com o documento e os totais do filtro',
-    description: `Query: direction, status (aberta|parcial|paga|cancelada|renegociada|vencida), dueFrom, dueTo, competence (AAAA-MM), partyId, categoryId, costCenterId, bankAccountId, origin, q, page, pageSize (até ${MAX_TITLES_PAGE_SIZE}). Totais somam só o visível (partial: true quando o perfil vê só parte). ${VIEW}`,
+    description: `Query: direction, status (aberta|parcial|paga|cancelada|renegociada|vencida), dueFrom, dueTo, competence (AAAA-MM), partyId, categoryId, costCenterId, bankAccountId, origin, q, page, pageSize (até ${MAX_TITLES_PAGE_SIZE}). Totais somam só o visível (partial: true quando o perfil vê só parte). Cada parcela traz paidOn (AAAA-MM-DD da última baixa não estornada, só quando paga; senão null) e createdAt (criação do título, ISO 8601). ${VIEW}`,
     response: read,
   },
   partyTitles: { tags, security, params, summary: 'Títulos de uma pessoa (ficha do cliente/fornecedor)', description: `Mesmos filtros da lista, sem partyId. Substitui GET /api/parties/:id/receivables (sai no C5). ${VIEW}`, response: read },

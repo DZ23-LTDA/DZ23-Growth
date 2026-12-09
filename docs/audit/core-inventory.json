@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "2d4512d3e43bfc38f254adf4097f58dc844e1cae",
+  "commit": "18e371fe918db2a90f6cd95342159717719440bc",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4220,
+  "file_count": 4223,
   "excluded_count": 0,
   "files": [
     {
@@ -3008,7 +3008,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/in-memory-ledger.repository.ts",
-      "size": 35656
+      "size": 37008
     },
     {
       "path": "backend/api/src/finance/ledger/index.ts",
@@ -3020,7 +3020,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.repository.ts",
-      "size": 37510
+      "size": 39006
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.schema.ts",
@@ -3032,7 +3032,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.types.ts",
-      "size": 36094
+      "size": 37242
     },
     {
       "path": "backend/api/src/finance/ledger/origin-locks.ts",
@@ -3048,7 +3048,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/titles.service.ts",
-      "size": 46627
+      "size": 47728
     },
     {
       "path": "backend/api/src/finance/legacy/legacy-finance-mapping.md",
@@ -4632,7 +4632,7 @@
     },
     {
       "path": "backend/api/src/routes/finance/titles.schemas.ts",
-      "size": 15312
+      "size": 15672
     },
     {
       "path": "backend/api/src/routes/imports/imports.schemas.ts",
@@ -5844,7 +5844,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 4103452
+      "size": 4103598
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -7280,7 +7280,7 @@
     },
     {
       "path": "backend/tests/f2-fix1.integration.test.ts",
-      "size": 20180
+      "size": 24294
     },
     {
       "path": "backend/tests/f2-fix10-privacy-legacy-migration.test.ts",
@@ -7400,11 +7400,11 @@
     },
     {
       "path": "backend/tests/f2-fix19.integration.test.ts",
-      "size": 18720
+      "size": 22377
     },
     {
       "path": "backend/tests/f2-fix3.integration.test.ts",
-      "size": 20901
+      "size": 23291
     },
     {
       "path": "backend/tests/f2-fix6-credit.test.ts",
@@ -7552,7 +7552,7 @@
     },
     {
       "path": "backend/tests/f3-comissao-pdv-razao.integration.test.ts",
-      "size": 30767
+      "size": 30857
     },
     {
       "path": "backend/tests/f3-conciliacao-migration.test.ts",
@@ -7940,7 +7940,7 @@
     },
     {
       "path": "backend/tests/finance-titles-endpoint.test.ts",
-      "size": 34015
+      "size": 36272
     },
     {
       "path": "backend/tests/finance-titles-import-target.test.ts",
@@ -8188,7 +8188,7 @@
     },
     {
       "path": "backend/tests/helpers/finance-ledger-contract.ts",
-      "size": 35381
+      "size": 37811
     },
     {
       "path": "backend/tests/helpers/finance-ledger-service-contract.ts",
@@ -9448,7 +9448,7 @@
     },
     {
       "path": "backend/tests/sales-receivables.integration.test.ts",
-      "size": 18064
+      "size": 25092
     },
     {
       "path": "backend/tests/sales-report.integration.test.ts",
@@ -10084,7 +10084,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 403807
+      "size": 403617
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -11680,7 +11680,7 @@
     },
     {
       "path": "src/ai/sofia/suggestions.ts",
-      "size": 5529
+      "size": 5694
     },
     {
       "path": "src/ai/tools/crm.tools.ts",
@@ -12044,7 +12044,7 @@
     },
     {
       "path": "src/components/dashboard/FinanceSummary.tsx",
-      "size": 3056
+      "size": 2936
     },
     {
       "path": "src/components/dashboard/IntegrationsHealth.tsx",
@@ -12052,11 +12052,11 @@
     },
     {
       "path": "src/components/dashboard/OperationalOverview.test.tsx",
-      "size": 4721
+      "size": 6218
     },
     {
       "path": "src/components/dashboard/OperationalOverview.tsx",
-      "size": 17501
+      "size": 18279
     },
     {
       "path": "src/components/dashboard/QuickActions.tsx",
@@ -13903,6 +13903,10 @@
       "size": 8944
     },
     {
+      "path": "src/features/finance/InvoiceTruncatedNotice.tsx",
+      "size": 1016
+    },
+    {
       "path": "src/features/finance/RecurrenceForm.tsx",
       "size": 10711
     },
@@ -13960,7 +13964,7 @@
     },
     {
       "path": "src/features/finance/api.ts",
-      "size": 21499
+      "size": 22261
     },
     {
       "path": "src/features/finance/charge-notices.ts",
@@ -13979,12 +13983,20 @@
       "size": 9670
     },
     {
+      "path": "src/features/finance/invoice-summary.test.ts",
+      "size": 4128
+    },
+    {
+      "path": "src/features/finance/invoice-summary.ts",
+      "size": 3700
+    },
+    {
       "path": "src/features/finance/invoice-view.test.ts",
-      "size": 4123
+      "size": 5883
     },
     {
       "path": "src/features/finance/invoice-view.ts",
-      "size": 3818
+      "size": 5277
     },
     {
       "path": "src/features/finance/keys.ts",
@@ -14000,7 +14012,7 @@
     },
     {
       "path": "src/features/finance/test-utils.tsx",
-      "size": 13094
+      "size": 12892
     },
     {
       "path": "src/features/finance/title-form.schema.test.ts",
@@ -14060,7 +14072,7 @@
     },
     {
       "path": "src/features/home/test-fixtures.ts",
-      "size": 5287
+      "size": 5340
     },
     {
       "path": "src/features/imports/ColumnMapper.tsx",
@@ -15368,7 +15380,7 @@
     },
     {
       "path": "src/pages/HealthScorePage.tsx",
-      "size": 14855
+      "size": 15384
     },
     {
       "path": "src/pages/InboxPage.estado.test.tsx",
@@ -15516,11 +15528,11 @@
     },
     {
       "path": "src/pages/ReportsPage.access.test.tsx",
-      "size": 14288
+      "size": 16043
     },
     {
       "path": "src/pages/ReportsPage.tsx",
-      "size": 23902
+      "size": 24530
     },
     {
       "path": "src/pages/SalesPage.test.tsx",
@@ -15556,11 +15568,11 @@
     },
     {
       "path": "src/pages/SofiaAiPage.access.test.tsx",
-      "size": 6741
+      "size": 6834
     },
     {
       "path": "src/pages/SofiaAiPage.tsx",
-      "size": 16090
+      "size": 16787
     },
     {
       "path": "src/pages/SofiaApprovalsPage.test.tsx",
@@ -16200,7 +16212,7 @@
     },
     {
       "path": "src/services/hooks/useFinance.ts",
-      "size": 1195
+      "size": 1714
     },
     {
       "path": "src/services/hooks/useFinancialDocuments.ts",
@@ -16608,7 +16620,7 @@
     },
     {
       "path": "src/stores/healthScoreStore.ts",
-      "size": 7931
+      "size": 8291
     },
     {
       "path": "src/stores/inboxStore.load.test.ts",
