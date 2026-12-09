@@ -385,17 +385,16 @@ export async function getSalesSettings(): Promise<SalesSettingsView> {
 
 /* ---------------------------------- financeiro ---------------------------------- */
 
-async function listFinanceCatalog(resource: "finance-categories" | "finance-cost-centers"): Promise<NamedOption[]> {
-  const result = unwrap<{ items: NamedOption[] }>(await api.get(`/api/${resource}`, { query: { page: 1, pageSize: 100 } }));
-  return result.items ?? [];
+/** F3-C6: categorias e centros de custo vêm do financeiro novo (`/api/finance/categories` e `/cost-centers`). */
+export async function listFinanceCategories(): Promise<NamedOption[]> {
+  const items = itemsOf<NamedOption & { kind?: string }>(unwrap<unknown>(await api.get("/api/finance/categories", { query: { active: "true" } })));
+  // A venda gera receita: categoria de despesa não entra na lista.
+  return items.filter((item) => item.kind === undefined || item.kind === "receita").map(({ id, name }) => ({ id, name }));
 }
 
-export function listFinanceCategories(): Promise<NamedOption[]> {
-  return listFinanceCatalog("finance-categories");
-}
-
-export function listCostCenters(): Promise<NamedOption[]> {
-  return listFinanceCatalog("finance-cost-centers");
+export async function listCostCenters(): Promise<NamedOption[]> {
+  const items = itemsOf<NamedOption>(unwrap<unknown>(await api.get("/api/finance/cost-centers", { query: { active: "true" } })));
+  return items.map(({ id, name }) => ({ id, name }));
 }
 
 /* ---------------------------------- pessoas e catálogo ---------------------------------- */

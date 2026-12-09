@@ -9,7 +9,7 @@ import { type PurchaseOrder, type PurchaseStatus, type PurchaseEvent } from "@/s
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { usePartyClients } from "@/features/parties/lookups";
-import { useCreateFinanceItem } from "@/services/hooks/useFinance";
+import { isoDateFromToday, useCreatePurchasePayable, type PurchasePayableInput } from "@/features/finance/purchase-payable";
 import { useCatalogProducts } from "@/features/catalog/lookups";
 import { usePurchasesHooks } from "@/services/hooks";
 import { useRegisterMovement } from "@/services/hooks/useInventory";
@@ -44,7 +44,16 @@ export function PurchasesPage() {
   // produto do catálogo novo (`/api/catalog/items`).
   const { data: suppliers = [] } = usePartyClients("supplier", { enabled: can("suppliers") });
   const { data: products = [] } = useCatalogProducts({ enabled: can("products"), type: ["produto", "kit"] });
-  const createInvoice = useCreateFinanceItem();
+  const createPayable = useCreatePurchasePayable();
+  const payableOf = (p: PurchaseOrder): PurchasePayableInput => ({
+    purchaseId: p.id,
+    number: p.number,
+    productName: p.productName,
+    ...(p.supplierId ? { supplierId: p.supplierId } : {}),
+    totalCents: Math.round(p.quantity * p.unitCost * 100),
+    dueDate: isoDateFromToday(14),
+    competenceDate: isoDateFromToday(0),
+  });
   const registerMovement = useRegisterMovement();
 
   const [search, setSearch] = useState("");
@@ -77,16 +86,13 @@ export function PurchasesPage() {
 
   const approve = async (p: PurchaseOrder) => {
     const total = p.quantity * p.unitCost;
-    const inv = await createInvoice.mutateAsync({
-      customer: p.supplier,
-      description: `Compra ${p.number} · ${p.productName}`,
-      amount: total,
-      direction: "pagar",
-      origin: "compra",
-      status: "aberta",
-      dueAt: new Date(Date.now() + 86400000 * 14).toISOString(),
-      category: "Fornecedores",
-    });
+    let inv: { id: string };
+    try {
+      inv = await createPayable.mutateAsync(payableOf(p));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível gerar a conta a pagar. Tente de novo.");
+      return;
+    }
     appendTimeline(p, { at: now(), kind: "finance", message: `Conta a pagar criada (${fmt(total)})` }, {
       status: "Enviado",
       approvedAt: now(),
@@ -96,6 +102,20 @@ export function PurchasesPage() {
   };
 
   const receive = async (p: PurchaseOrder) => {
+    // Primeiro a conta a pagar (se ainda não havia): se o financeiro recusar, o estoque não se mexe.
+    let extraPatch: Partial<PurchaseOrder> = { status: "Recebido", receivedAt: now() };
+    let invMsg = "Sem produto vinculado — estoque não movimentado";
+    if (p.productId) invMsg = `Entrada de ${p.quantity} un no estoque`;
+    if (!p.invoiceId) {
+      let inv: { id: string };
+      try {
+        inv = await createPayable.mutateAsync(payableOf(p));
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Não foi possível gerar a conta a pagar. Tente de novo.");
+        return;
+      }
+      extraPatch = { ...extraPatch, invoiceId: inv.id };
+    }
     if (p.productId) {
       // F2-I4: o saldo sobe pela movimentação de entrada (o servidor grava o estoque). Antes a tela
       // também regravava `stock` no produto antigo, contando a entrada duas vezes.
@@ -106,24 +126,6 @@ export function PurchasesPage() {
         reason: `Recebimento compra ${p.number}`,
         reference: p.id,
       });
-    }
-    // Se ainda não havia conta a pagar (foi direto para recebido)
-    let extraPatch: Partial<PurchaseOrder> = { status: "Recebido", receivedAt: now() };
-    let invMsg = "Sem produto vinculado — estoque não movimentado";
-    if (p.productId) invMsg = `Entrada de ${p.quantity} un no estoque`;
-    if (!p.invoiceId) {
-      const total = p.quantity * p.unitCost;
-      const inv = await createInvoice.mutateAsync({
-        customer: p.supplier,
-        description: `Compra ${p.number} · ${p.productName}`,
-        amount: total,
-        direction: "pagar",
-        origin: "compra",
-        status: "aberta",
-        dueAt: new Date(Date.now() + 86400000 * 14).toISOString(),
-        category: "Fornecedores",
-      });
-      extraPatch = { ...extraPatch, invoiceId: inv.id };
     }
     updatePurchase.mutate({
       id: p.id,

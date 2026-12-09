@@ -4,7 +4,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { drizzleCreditChecksStore } from '../credit/index.js';
-import { PARTY_RECEIVABLE_FILTERS, createSalesReceivablesAdapter } from '../finance/sales-receivables.adapter.js';
+import { LEDGER_PARTY_RECEIVABLE_FILTERS, createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import { DrizzlePartiesRepository, partyNotFound } from '../parties/index.js';
 import { DrizzlePricingRepository } from '../pricing/index.js';
 import { partiesAccessFirst } from '../routes/parties/parties.handlers.js';
@@ -26,14 +26,14 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
-import type { PartyReceivablesReader } from '../finance/sales-receivables.adapter.js';
+import type { LedgerPartyReceivablesReader as PartyReceivablesReader } from '../finance/ledger-receivables.adapter.js';
 import type { Party } from '../parties/index.js';
 import type { PartySummaryReaders, PartySummarySalesAccess, SalesReportQuery, SalesReportReaders, SalesReportViewer } from '../sales-reports/index.js';
 import type { ReceivablesPort } from '../sales/sales.ports.js';
 import type { SalesScope } from '../sales/sales.types.js';
 
 export type SalesReportsPluginDependencies = {
-  /** Estado das parcelas e valor em aberto (C5: `SalesReceivablesAdapter`, o mesmo das vendas). Obrigatório. */
+  /** Estado das parcelas e valor em aberto (F3-C1: `LedgerReceivablesAdapter`, o mesmo das vendas). Obrigatório. */
   receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty'>;
   /** Documentos de venda. Sem ele: Postgres (`DrizzleSalesRepository`). App de teste: o repositório do `inMemorySalesStore()` das vendas. */
   sales?: SalesReportReaders['sales'];
@@ -43,7 +43,7 @@ export type SalesReportsPluginDependencies = {
   salespeople?: SalesReportReaders['salespeople'];
   /**
    * F2-FIX7: títulos a receber da pessoa (ficha). Sem ele: o próprio `receivables`, se souber listar
-   * (`SalesReceivablesAdapter`); senão o adaptador Postgres (`createSalesReceivablesAdapter`).
+   * (`LedgerReceivablesAdapter`); senão o adaptador do razão no Postgres (`createLedgerReceivablesAdapter`).
    */
   partyReceivables?: PartyReceivablesReader;
   /** Consultas de crédito (data da última). Sem ele: Postgres. */
@@ -85,7 +85,7 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     today,
   });
   const partyReceivables = dependencies.partyReceivables
-    ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createSalesReceivablesAdapter(app.database));
+    ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createLedgerReceivablesAdapter(app.database));
   const routeDependencies: RouteDependencies = { reports, summaries, parties, today, partyReceivables };
 
   app.get('/api/sales/reports/summary', { schema: salesReportRouteSchema, preValidation: salesAccessFirst('view') },
@@ -217,7 +217,7 @@ export async function handlePartySummary(request: FastifyRequest, dependencies: 
 const PAGE = z.coerce.number().int().min(1).max(10_000);
 export const partyReceivablesQuerySchema = z.object({
   companyId,
-  status: z.enum(PARTY_RECEIVABLE_FILTERS).optional(),
+  status: z.enum(LEDGER_PARTY_RECEIVABLE_FILTERS).optional(),
   page: PAGE.default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 }).strict();
@@ -350,7 +350,7 @@ export const partyReceivablesRouteSchema = {
     type: 'object',
     properties: {
       companyId: { type: 'string' },
-      status: { type: 'string', enum: [...PARTY_RECEIVABLE_FILTERS] },
+      status: { type: 'string', enum: [...LEDGER_PARTY_RECEIVABLE_FILTERS] },
       page: { type: 'integer', minimum: 1 },
       pageSize: { type: 'integer', minimum: 1, maximum: 100 },
     },

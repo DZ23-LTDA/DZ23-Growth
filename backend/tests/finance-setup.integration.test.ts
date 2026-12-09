@@ -281,7 +281,7 @@ describeWithDatabase('F3-B4: API dos cadastros financeiros no PostgreSQL', () =>
     expect(events.rows.map((row: { action: string }) => row.action)).toEqual(['finance.category.create', 'finance.category.update']);
   });
 
-  it('perfis de acesso: conta e centro novos da empresa valem no escopo; os da B não (400 como hoje); id antigo do JSON ainda vale', async () => {
+  it('perfis de acesso: conta e centro novos da empresa valem no escopo; os da B não (400 como hoje); id antigo do JSON não vale mais (F3-C5)', async () => {
     const store = new DatabaseAccessProfileStore(database);
     const centerA = await call('POST', '/api/finance/cost-centers', { idempotencyKey: 'b4-centro-escopo-1', name: 'Fábrica A' });
     const centerB = await call('POST', '/api/finance/cost-centers', { idempotencyKey: 'b4-centro-escopo-b', name: 'Fábrica B' }, { company: 'b' });
@@ -290,8 +290,9 @@ describeWithDatabase('F3-B4: API dos cadastros financeiros no PostgreSQL', () =>
     await admin.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'finance', $4)",
       [randomUUID(), tenantId, companyA, JSON.stringify({ description: 'Título antigo', bankAccountId: 'conta-legada', costCenterId: 'centro-legado' })]);
 
+    // F3-C5: depois do corte só os cadastros do razão valem (a C3 copiou conta e centro com o MESMO id).
     expect(await store.unknownScopeIds(scopeA, { bankAccountIds: [defaultBankAccountId(scopeA), 'conta-legada'], costCenterIds: [centerAId, 'centro-legado'] }))
-      .toEqual({ bankAccountIds: [], costCenterIds: [] });
+      .toEqual({ bankAccountIds: ['conta-legada'], costCenterIds: ['centro-legado'] });
     expect(await store.unknownScopeIds(scopeA, { bankAccountIds: [defaultBankAccountId(scopeB), 'inventada'], costCenterIds: [centerBId] }))
       .toEqual({ bankAccountIds: [defaultBankAccountId(scopeB), 'inventada'], costCenterIds: [centerBId] });
 

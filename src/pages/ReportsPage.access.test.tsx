@@ -67,7 +67,11 @@ vi.mock("@/features/catalog/api", async (importOriginal) => {
 // F2-I4: os serviços antigos (contacts, products, pipeline) saíram do código; que nenhum módulo os
 // importe ou chame as rotas antigas é garantido por `src/test/legacy-front-sweep.test.ts`.
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => [task]) } }));
-vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) } }));
+// F3-C6: a leitura resumida do financeiro vem das parcelas novas; aqui só a rede é trocada.
+vi.mock("@/features/finance/invoice-view", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/finance/invoice-view")>();
+  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => [invoice]) };
+});
 vi.mock("@/services/inventory.service", () => ({
   inventoryService: {
     getMovements: source("inventory", "inventory", () => []),

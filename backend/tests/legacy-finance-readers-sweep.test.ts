@@ -21,9 +21,10 @@ import { describe, expect, it } from 'vitest';
  * esses usos (`assertEnabled(context, 'finance')`, `requiredCapabilities: ['finance']`, `intent === 'finance'`,
  * `tags = ['finance']`) não alcançam registro e não contam.
  *
- * PENDÊNCIAS DE OUTRAS TAREFAS: arquivos que ainda leem o recurso antigo e pertencem a outra tarefa
- * (o corte C5; a LGPD H1 já limpou a dela). Cada entrada diz o dono. A lista só pode DIMINUIR: entrada cujo arquivo já
- * está limpo faz o teste falhar (tire a entrada), e arquivo sujo fora da lista também.
+ * PENDÊNCIAS DE OUTRAS TAREFAS: arquivos que ainda leem o recurso antigo e pertencem a outra tarefa. Desde o
+ * corte (F3-C5) a lista está VAZIA e assim fica: rotas genéricas, mapa de acesso, inventário, escopo dos perfis,
+ * refs da venda e os adaptadores antigos (removidos) não citam mais o financeiro antigo. A lista só pode
+ * DIMINUIR: entrada cujo arquivo já está limpo faz o teste falhar (tire a entrada), e arquivo sujo fora da lista também.
  */
 
 const LEGACY = ['finance', 'finance-categories', 'finance-cost-centers'] as const;
@@ -32,27 +33,14 @@ const SOURCE_ROOT = fileURLToPath(new URL('../api/src/', import.meta.url));
 
 /** Fora da varredura por definição (plano F3-C4): o domínio genérico de registros, o legado do financeiro e o relatório. */
 const EXCLUDED_PREFIXES = ['workspace-records/', 'finance/legacy/', 'legacy-migration-report/', 'database/migration/'] as const;
-const EXCLUDED_FILES = new Set([
-  // Rótulos da trilha para a escrita GENÉRICA de registros (o tipo exige uma chave por recurso); não lê
-  // nem grava nada. Sai com o corte (C5), junto das rotas genéricas desses recursos.
-  'audit-trail/workspace-record-audit.ts',
-]);
+// F3-C5: os rótulos da trilha (`audit-trail/workspace-record-audit.ts`) saíram com o corte; nada fica de fora.
+const EXCLUDED_FILES = new Set<string>([]);
 
 /**
  * Arquivo → dono da pendência. Quando a tarefa dona entregar, a entrada sai (o teste avisa).
  * Nenhum arquivo da C4 pode estar aqui.
  */
-export const PENDING_OTHER_TASKS: Readonly<Record<string, string>> = Object.freeze({
-  'access-control/require-access.ts': 'F3-C5 (corte: as rotas genéricas do recurso antigo respondem 410 antes do acesso)',
-  'access-control/route-access-inventory.ts': 'F3-C5 (inventário: as entradas antigas viram "recurso movido")',
-  'access-control/workspace-resource-map.ts': 'F3-C5 (mapa do recurso antigo para o recurso de acesso)',
-  'access-control/access-profile.store.ts': 'F3-C5 (escopo de centro de custo aceita o id antigo até o corte)',
-  'commissions/commission-payables.adapter.ts': 'F3-C5 (adaptador antigo de comissões, removido no corte)',
-  'finance/sales-receivables.adapter.ts': 'F3-C5 (adaptador antigo de recebíveis, removido no corte)',
-  'finance/sales-finance-refs.ts': 'F3-C5 (refs antigas de venda, removidas no corte)',
-  'finance/ledger-finance-refs.ts': 'F3-C5 (C1 aceita os ids antigos de categoria/centro até o corte)',
-  'routes/workspace-records/workspace-records.handlers.ts': 'F3-C5 (gate MOVED_RESOURCES nas rotas genéricas)',
-});
+export const PENDING_OTHER_TASKS: Readonly<Record<string, string>> = Object.freeze({});
 
 /** Arquivos que a C4 limpou: nunca podem voltar à lista de pendências. */
 const C4_FILES = [
@@ -205,6 +193,12 @@ describe('F3-C4: nenhum leitor do financeiro antigo (workspace_records)', () => 
   it('nenhum arquivo do backend (fora das pendências declaradas) lê ou grava o financeiro antigo', () => {
     const offenders = sweep().filter((hit) => !(hit.file in PENDING_OTHER_TASKS));
     expect(offenders.map((hit) => `${hit.file}:${hit.line} [${hit.resource}] ${hit.text}`)).toEqual([]);
+  });
+
+  it('F3-C5: depois do corte não sobra pendência nem exceção (nenhum arquivo do backend cita o financeiro antigo)', () => {
+    expect(PENDING_OTHER_TASKS).toEqual({});
+    expect([...EXCLUDED_FILES]).toEqual([]);
+    expect(sweep().map((hit) => `${hit.file}:${hit.line} [${hit.resource}] ${hit.text}`)).toEqual([]);
   });
 
   it('a lista de pendências só diminui e nunca tem arquivo da C4', () => {

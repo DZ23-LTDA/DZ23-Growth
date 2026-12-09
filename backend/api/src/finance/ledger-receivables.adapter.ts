@@ -24,7 +24,7 @@ import type { FinanceSetupRepository } from './setup/index.js';
 
 /**
  * F3-C1: a venda confirmada vira UM documento a receber no razão (`FinanceLedgerService.createDocument`),
- * não mais títulos `finance` em JSON (F2, `SalesReceivablesAdapter`, que a C5 apaga). Vendas não muda:
+ * não mais títulos em JSON (o adaptador da F2 saiu no corte, F3-C5). Vendas não muda:
  * continua falando pela `ReceivablesPort` (`sales/sales.ports.ts`).
  *
  * - Documento: origem `venda` (ou `contrato` quando a venda veio de um contrato), `originRef` = id da
@@ -106,6 +106,11 @@ export interface LedgerPartyReceivable {
 export interface LedgerPartyReceivablesPage {
   items: LedgerPartyReceivable[];
   total: number;
+}
+
+/** Leitura dos títulos da pessoa (ficha do cliente): o adaptador do razão e a porta em memória dos testes. */
+export interface LedgerPartyReceivablesReader {
+  listForParty(scope: SalesScope, partyId: string, query: LedgerPartyReceivablesQuery): Promise<LedgerPartyReceivablesPage>;
 }
 
 /* ------------------------------------------------------------------------------------------------

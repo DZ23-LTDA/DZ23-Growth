@@ -51,7 +51,11 @@ vi.mock("@/features/crm/lookups", async () => {
   };
 });
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => []), create: vi.fn(async (data: unknown) => data) } }));
-vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [overdue]) } }));
+// F3-C6: a leitura resumida do financeiro vem das parcelas novas; aqui só a rede é trocada.
+vi.mock("@/features/finance/invoice-view", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/finance/invoice-view")>();
+  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => [overdue]) };
+});
 vi.mock("@/services/calendar.service", () => ({ calendarService: { list: source("calendar", "calendar", () => []) } }));
 vi.mock("@/services/inventory.service", () => ({
   inventoryService: { getMeta: source("inventoryMeta", "inventory", () => ({})), getMovements: source("inventory", "inventory", () => []) },

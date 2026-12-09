@@ -1,7 +1,7 @@
-import { pagePartyReceivables } from '../../api/src/finance/sales-receivables.adapter.js';
+import { pageLedgerPartyReceivables as pagePartyReceivables } from '../../api/src/finance/ledger-receivables.adapter.js';
 
 import type { SalesDocument } from '../../shared/src/sales.js';
-import type { PartyReceivable, PartyReceivablesPage, PartyReceivablesQuery } from '../../api/src/finance/sales-receivables.adapter.js';
+import type { LedgerPartyReceivable as PartyReceivable, LedgerPartyReceivablesPage as PartyReceivablesPage, LedgerPartyReceivablesQuery as PartyReceivablesQuery } from '../../api/src/finance/ledger-receivables.adapter.js';
 import type {
   CommissionsPort,
   InventoryPort,
@@ -12,7 +12,7 @@ import type {
 
 /*
  * F2-C4: portas de vendas em memória para testes (serviço, rotas e app de teste). NÃO são os
- * adaptadores reais: recebíveis de verdade são da C5 (`SalesReceivablesAdapter`, recurso `finance`)
+ * adaptadores reais: recebíveis de verdade são do razão (F3-C1, `LedgerReceivablesAdapter`)
  * e comissões da C6 (`CommissionsService`). Aqui só se registra o que a venda pediu, com a mesma
  * idempotência por `effectKey` do contrato da porta, para o teste conferir "uma chamada, um título".
  */

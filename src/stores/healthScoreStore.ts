@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import type { Task } from "@/types/sofia";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { PipelineColumn } from "@/types/domain";
 

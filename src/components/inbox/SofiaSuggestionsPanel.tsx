@@ -11,7 +11,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { usePartyClients } from "@/features/parties/lookups";
 import { useOpportunityOptions } from "@/features/crm/lookups";
 import type { InboxThread } from "@/stores/inboxStore";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { KnowledgeArticle } from "@/types/entities";
 import type { Task } from "@/types/sofia";
 import { InboxApiClient } from "@/services/inbox-api-client";

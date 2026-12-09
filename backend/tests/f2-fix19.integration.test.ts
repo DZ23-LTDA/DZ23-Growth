@@ -160,71 +160,74 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
     }
   });
 
-  it('achado 1: empresa A gravando título com a pessoa da empresa B (mesmo inquilino) → recusado (PARTY_NOT_FOUND)', async () => {
-    expect(await failure(insertTitle(title(CLIENTE_B)))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title(NINGUEM)))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title('cliente-antigo-123')))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title(EXCLUIDA_A)))).toMatchObject({ code: '23503', message: 'PARTY_DELETED', hint: 'DZ23_FINANCE_PARTY_DELETED' });
-    // Pessoa da própria empresa, título sem pessoa e partyId vazio: gravam.
-    await insertTitle(title(CLIENTE_A));
-    await insertTitle(title());
-    await insertTitle(title(''));
-    const stored = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance' ORDER BY party NULLS FIRST`, [tenantId]);
-    expect(stored.rows.map((row: { party: string | null }) => row.party)).toEqual([null, '', CLIENTE_A]);
+  // F3-C5: o financeiro antigo foi cortado. Toda gravação do app no título antigo é recusada pelo corte
+  // (WORKSPACE_RESOURCE_MOVED, 42501) — com pessoa da B, inexistente, fora do formato, excluída ou da própria A —
+  // e a rota antiga responde 410. A pessoa do título do razão é conferida pela FK composta (B2).
+  it('achado 1 (F3-C5): empresa A gravando título com qualquer pessoa → recusado pelo corte (WORKSPACE_RESOURCE_MOVED); nada gravado', async () => {
+    for (const party of [CLIENTE_B, NINGUEM, 'cliente-antigo-123', EXCLUIDA_A, CLIENTE_A, undefined, '']) {
+      expect(await failure(insertTitle(title(party))), String(party)).toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+    }
+    const stored = await admin.query(`SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId]);
+    expect(stored.rows).toEqual([{ n: 0 }]);
   });
 
-  it('achado 1: trocar a pessoa de um título vivo para a da empresa B, inexistente ou fora do formato → recusado; para a da A → passa', async () => {
+  it('achado 1 (F3-C5): trocar a pessoa de um título antigo, ou um registro virar título → recusado pelo corte; nada muda', async () => {
     const id = randomUUID();
-    await insertTitle(title(CLIENTE_A), id);
-    for (const party of [CLIENTE_B, NINGUEM, 'abc']) {
-      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(party)}::jsonb WHERE id = ${id}::uuid`))), party)
-        .toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(CLIENTE_A), owner]);
+    for (const party of [CLIENTE_B, NINGUEM, 'abc', CLIENTE_A]) {
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(party, { description: 'Outra' })}::jsonb WHERE id = ${id}::uuid`))), party)
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
     }
-    // Registro de outro recurso que vira título com a pessoa da B: também recusado.
+    // Registro de outro recurso que vira título: também recusado.
     const task = randomUUID();
     await asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
       VALUES (${task}::uuid, ${tenantId}, ${companyA}, 'tasks', ${title(CLIENTE_B)}::jsonb, ${owner}, ${owner})`));
     expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET resource = 'finance' WHERE id = ${task}::uuid`))))
-      .toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(CLIENTE_A, { description: 'Outra' })}::jsonb WHERE id = ${id}::uuid`));
+      .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
     const row = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE id = $1`, [id]);
     expect(row.rows).toEqual([{ party: CLIENTE_A }]);
   });
 
-  it('registro antigo (gravado pelo migrador com pessoa de fora ou fora do formato): editar outro campo, excluir e restaurar continuam', async () => {
+  it('registro antigo (gravado pelo migrador com pessoa de fora ou fora do formato): o app não edita, não exclui nem restaura; o migrador sim', async () => {
     for (const party of [CLIENTE_B, 'cliente-antigo-9']) {
       const id = randomUUID();
       await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
         VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(party), owner]);
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = ${id}::uuid`));
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now() WHERE id = ${id}::uuid`));
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = NULL WHERE id = ${id}::uuid`));
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = ${id}::uuid`))))
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now() WHERE id = ${id}::uuid`))))
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+      // O migrador (manutenção, LGPD, marca da migração) continua podendo.
+      await admin.query(`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = $1`, [id]);
+      await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [id]);
+      await admin.query('UPDATE public.workspace_records SET deleted_at = NULL WHERE id = $1', [id]);
       const row = await admin.query(`SELECT data ->> 'partyId' AS party, data ->> 'description' AS description, deleted_at FROM public.workspace_records WHERE id = $1`, [id]);
       expect(row.rows).toEqual([{ party, description: 'Mensalidade antiga', deleted_at: null }]);
     }
   });
 
-  it('achado 7: a rota (POST e PATCH /api/finance com o repositório do Postgres) devolve os dois 422', async () => {
+  it('achado 7 (F3-C5): a rota antiga (POST e PATCH /api/finance com o repositório do Postgres) responde 410 RESOURCE_MOVED, sem gravar', async () => {
     app = await buildFinanceApp();
+    const count = async () => (await admin.query(`SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId])).rows;
+    const before = await count();
     const body = (partyId: string) => ({ direction: 'receber', description: 'Mensalidade pela rota', customer: 'Cliente', amount: 10, amountCents: 1000, dueAt: '2026-12-20T12:00:00.000Z', status: 'aberta', partyId });
-    const notFound = await app.inject({ method: 'POST', url: '/api/finance', payload: body(CLIENTE_B) });
-    expect(notFound.statusCode).toBe(422);
-    expect(notFound.json().error).toMatchObject({ code: 'FINANCE_PARTY_NOT_FOUND', message: 'A pessoa deste título não foi encontrada nesta empresa. Escolha outra pessoa.' });
-    const deleted = await app.inject({ method: 'POST', url: '/api/finance', payload: body(EXCLUIDA_A) });
-    expect(deleted.statusCode).toBe(422);
-    expect(deleted.json().error).toMatchObject({ code: 'FINANCE_PARTY_DELETED' });
-
-    const created = await app.inject({ method: 'POST', url: '/api/finance', payload: body(CLIENTE_A) });
-    expect(created.statusCode).toBe(200);
-    const id = (created.json().data as { id: string }).id;
-    const patchNotFound = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId: NINGUEM } });
-    expect(patchNotFound.statusCode).toBe(422);
-    expect(patchNotFound.json().error?.code).toBe('FINANCE_PARTY_NOT_FOUND');
-    const patchDeleted = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId: EXCLUIDA_A } });
-    expect(patchDeleted.statusCode).toBe(422);
-    expect(patchDeleted.json().error?.code).toBe('FINANCE_PARTY_DELETED');
+    for (const party of [CLIENTE_B, EXCLUIDA_A, CLIENTE_A]) {
+      const created = await app.inject({ method: 'POST', url: '/api/finance', payload: body(party) });
+      expect(created.statusCode, party).toBe(410);
+      expect(created.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { movedTo: '/api/finance/titles' } });
+    }
+    const id = randomUUID();
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(CLIENTE_A), owner]);
+    for (const partyId of [NINGUEM, EXCLUIDA_A]) {
+      const patched = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId } });
+      expect(patched.statusCode).toBe(410);
+      expect(patched.json().error?.code).toBe('RESOURCE_MOVED');
+    }
     const row = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE id = $1`, [id]);
     expect(row.rows).toEqual([{ party: CLIENTE_A }]);
+    expect(await count()).toEqual([{ n: before[0].n + 1 }]);
   });
 
   it('DeepSeek: remover a demonstração — item de demonstração cuja VARIAÇÃO tem saldo de estoque fica (kept)', async () => {

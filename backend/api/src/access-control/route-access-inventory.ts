@@ -2,10 +2,10 @@ import { byRecord, deny, filter, reason } from './route-inventory/builders.js';
 import { ROUTE_ACCESS_FRAGMENTS, mergeRouteAccessFragments } from './route-inventory/index.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from './workspace-resource-map.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
-import { isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
+import { isF3MovedWorkspaceResource, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 
 import type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
-import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
+import type { ActiveWorkspaceRecordResource } from './workspace-resource-map.js';
 import type { AccessAction } from './access.types.js';
 
 /**
@@ -42,6 +42,8 @@ const WHATSAPP_ADMIN = 'Conexão do canal: só dono/administrador (papel), em wh
 const BILLING = 'Assinatura da empresa: RBAC billing:manage (dono), não o perfil.';
 /** F2-I3: rota de recurso que saiu de workspace_records (410 RESOURCE_MOVED para qualquer perfil). */
 const MOVED_RESOURCE = 'F2: recurso movido; responde 410 sem dado';
+/** F3-C5: o financeiro antigo de workspace_records (títulos, categorias, centros de custo): 410 para qualquer perfil. */
+const F3_MOVED_RESOURCE = 'F3: recurso movido; responde 410 sem dado';
 
 /** Rotas de registro de workspace (`/api/<recurso>` e `/api/<recurso>/:id`), geradas do mapa da C2. */
 function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
@@ -49,10 +51,13 @@ function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
   for (const resource of workspaceRecordResources) {
     // F2-I3: recurso movido (contacts, products, deals, contracts, pos-quotes, pos-commission-rules,
     // pos-commissions): toda rota genérica responde 410 RESOURCE_MOVED para qualquer perfil, sem dado.
-    if (isMovedWorkspaceResource(resource)) {
+    // F3-C5: o mesmo para o financeiro antigo (finance, finance-categories, finance-cost-centers); as rotas
+    // novas (/api/finance/titles, /api/finance/categories…) têm decisão própria nos fragmentos f3-*.
+    if (isMovedWorkspaceResource(resource) || isF3MovedWorkspaceResource(resource)) {
       const movedBase = `/api/${resource}`;
+      const text = isF3MovedWorkspaceResource(resource) ? F3_MOVED_RESOURCE : MOVED_RESOURCE;
       for (const route of [`GET ${movedBase}`, `GET ${movedBase}/:id`, `POST ${movedBase}`, `PATCH ${movedBase}/:id`, `DELETE ${movedBase}/:id`]) {
-        routes[route] = reason('member', MOVED_RESOURCE);
+        routes[route] = reason('member', text);
       }
       continue;
     }
@@ -82,7 +87,7 @@ function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
     }
     routes[`GET ${base}`] = resource === 'modules'
       ? reason('member', 'F1-FIX11: estado ligado/desligado de cada módulo (o menu se monta com isso); configurações só com settings.')
-      : deny(checksFor('view'), resource === 'finance' ? 'a receber OU a pagar; a lista sai filtrada por registro' : 'lista filtrada por registro (só os seus, escopo)');
+      : deny(checksFor('view'), 'lista filtrada por registro (só os seus, escopo)');
     routes[`GET ${detail}`] = byRecord(checksFor('view'), 'requireWorkspaceAccess(view, registro): sem o registro, 404');
     routes[`POST ${base}`] = deny(checksFor('create'));
     routes[`PATCH ${detail}`] = deny(checksFor('edit'));
@@ -91,13 +96,8 @@ function workspaceRecordRoutes(): Record<string, RouteAccessDecision> {
   return routes;
 }
 
-function targetsOf(resource: WorkspaceRecordResource, action: AccessAction): RouteAccessCheck[] {
-  if (resource === 'finance-categories' || resource === 'finance-cost-centers') {
-    return action === 'view' ? [['finance_payables', 'view']] : [['settings', 'edit']];
-  }
-  const mapped = WORKSPACE_ACCESS_RESOURCE_MAP[resource];
-  if (mapped === 'finance_by_direction') return [['finance_receivables', action], ['finance_payables', action]];
-  return [[mapped, action]];
+function targetsOf(resource: ActiveWorkspaceRecordResource, action: AccessAction): RouteAccessCheck[] {
+  return [[WORKSPACE_ACCESS_RESOURCE_MAP[resource], action]];
 }
 
 const INBOX_ROUTES: Record<string, RouteAccessDecision> = {

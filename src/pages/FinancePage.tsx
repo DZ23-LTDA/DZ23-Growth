@@ -21,9 +21,6 @@ import { TitlesList } from "@/features/finance/TitlesList";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
-// Mantido só porque `responsive-business-lists.test.tsx` (fora da trava da F3-I1) ainda importa daqui; sai com ele.
-export { InvoiceMobileList } from "./FinancePage.legacy-mobile";
-
 type TabId = "receber" | "pagar" | "recorrentes";
 
 const TAB_PARAM = "aba";

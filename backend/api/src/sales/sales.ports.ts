@@ -4,9 +4,9 @@ import type { SalesScope } from './sales.types.js';
 
 /**
  * F2-C2: portas do domínio de vendas. Vendas não conhece o financeiro, as comissões nem o estoque:
- * fala com eles só por estas interfaces, ligadas em `app.ts` (C4). Na F2 o adaptador de recebíveis
- * grava no recurso `finance` (C5, `SalesReceivablesAdapter`) e a F3 troca pelo razão sem tocar em
- * vendas; comissões ficam com a C6; estoque com a F5 (até lá, `NoopInventoryPort`).
+ * fala com eles só por estas interfaces, ligadas em `app.ts` (C4). Desde a F3 o adaptador de recebíveis
+ * é o do razão (`LedgerReceivablesAdapter`, F3-C1; o da F2, em JSON, saiu no corte F3-C5) — vendas não
+ * mudou; comissões ficam com a C6; estoque com a F5 (até lá, `NoopInventoryPort`).
  *
  * Toda escrita recebe a transação da venda (`tx`): o efeito entra ou sai junto com o documento e a
  * auditoria. Os adaptadores são idempotentes (efeito repetido não cria segundo título/comissão).

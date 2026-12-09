@@ -50,7 +50,7 @@ Hooks disponíveis (barrel em `src/services/hooks/index.ts`):
 | Products        | `useProducts`      | `useCreateProduct` / `useUpdateProduct` / `useDeleteProduct` |
 | Tasks           | `useTasks`         | `useCreateTask` / `useUpdateTask` / `useDeleteTask` |
 | Deals (CRM)     | `useDeals`         | via `useDealsHooks.*` (kanban store p/ DnD) |
-| Finance         | `useFinance`       | `useFinanceHooks.{useCreate,useUpdate,useRemove}` |
+| Finance         | `useFinance`       | leitura resumida das parcelas (`/api/finance/titles`); escrita nas telas de `src/features/finance` |
 | Inventory       | `useInventory`     | `useInventoryHooks.*`          |
 | Calendar        | `useCalendar`      | `useCalendarHooks.*`           |
 | Modules         | `useModules`       | catálogo read-only             |

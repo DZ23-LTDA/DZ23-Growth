@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { InMemoryCommissionPayables } from '../api/src/commissions/commission-payables.adapter.js';
+import { InMemoryCommissionPayables } from '../api/src/commissions/commission-payables.port.js';
 import { LedgerCommissionPayables } from '../api/src/commissions/ledger-commission-payables.adapter.js';
 import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
 import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 import { codeOf } from './helpers/finance-ledger-service-contract.js';
 
-import type { CommissionPayableInput } from '../api/src/commissions/commission-payables.adapter.js';
+import type { CommissionPayableInput } from '../api/src/commissions/commission-payables.port.js';
 import type { FinanceActor } from '../api/src/finance/ledger/ledger.service.js';
 import type { FinanceScope } from '../api/src/finance/setup/index.js';
 

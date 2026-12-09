@@ -12,8 +12,10 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { registerAccessProfileRoutes } from '../api/src/plugins/access-profiles.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
+import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditEvent, AuditSink, AuditTrailInsertRow } from '../api/src/audit-trail/index.js';
@@ -35,6 +37,9 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const tenantId = randomUUID();
 const companyA = randomUUID();
 const companyB = randomUUID();
+// F3-C5: o escopo de conta/centro do perfil só aceita cadastro do razão desta empresa (o id antigo do JSON não vale
+// mais): a conta "ba1" dos testes passa a ser a conta padrão da empresa A.
+const BA1 = defaultBankAccountId({ tenantId, companyId: companyA });
 const users = { dono: randomUUID(), operador: randomUUID() };
 type UserKey = keyof typeof users;
 const roles: Record<UserKey, string> = { dono: 'company_owner', operador: 'operator' };
@@ -59,6 +64,7 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
       await app.query('BEGIN');
       await app.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, company]);
       await app.query('SELECT dz23_private.provision_company_access_presets($1, $2)', [tenantId, company]);
+      await app.query('SELECT dz23_private.f3_provision_finance_defaults($1, $2)', [tenantId, company]);
       await app.query('COMMIT');
     }
     const preset = async (key: string) => (await admin.query<{ id: string }>(
@@ -72,9 +78,6 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
         [randomUUID(), tenantId, companyA, users[key], roles[key], await preset(key === 'dono' ? 'dono' : 'atendente')],
       );
     }
-    // F1-FIX5 item 2.6: a conta ba1 dos testes é usada num lançamento da empresa A.
-    await admin.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'finance', $4)",
-      [randomUUID(), tenantId, companyA, JSON.stringify({ description: 'Conta ba1', bankAccountId: 'ba1' })]);
     server = await buildServer();
   });
 
@@ -91,6 +94,7 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
+    await deleteLedgerTestCompanies(admin, tenantId);
     await admin.query('DELETE FROM companies WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenants WHERE id::text = $1', [tenantId]);
     await admin.query('DELETE FROM users WHERE id::text = ANY($1::text[])', [Object.values(users)]);
@@ -131,7 +135,7 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     return { status: response.statusCode, body: response.json() as { data: any; error: { code: string } | null } };
   }
 
-  const caixa = { name: 'Caixa da loja', grants: [{ resource: 'pos', actions: ['view', 'create'], ownOnly: false }], scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } };
+  const caixa = { name: 'Caixa da loja', grants: [{ resource: 'pos', actions: ['view', 'create'], ownOnly: false }], scopes: { bankAccountIds: [BA1], costCenterIds: 'all' } };
 
   it('operador sem users.edit → 403', async () => {
     const response = await call('operador', 'POST', '/api/access/profiles', caixa);
@@ -146,11 +150,11 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     const stored = await admin.query('SELECT resource, actions FROM access_profile_grants WHERE profile_id = $1', [id]);
     expect(stored.rows).toEqual([{ resource: 'pos', actions: ['view', 'create'] }]);
     const scopes = await admin.query('SELECT scope_type, scope_id FROM access_profile_scopes WHERE profile_id = $1', [id]);
-    expect(scopes.rows).toEqual([{ scope_type: 'bank_account', scope_id: 'ba1' }]);
+    expect(scopes.rows).toEqual([{ scope_type: 'bank_account', scope_id: BA1 }]);
 
     expect((await call('dono', 'PUT', `/api/access/members/${users.operador}`, { profileId: id })).status).toBe(200);
     const effective = await access.effectiveFor(tenantId, companyA, users.operador, { activeTenantRole: 'operator', companyRole: 'operator' });
-    expect(effective).toMatchObject({ profileId: id, profileName: 'Caixa da loja', isOwner: false, scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } });
+    expect(effective).toMatchObject({ profileId: id, profileName: 'Caixa da loja', isOwner: false, scopes: { bankAccountIds: [BA1], costCenterIds: 'all' } });
     expect(effective.grants).toEqual(caixa.grants);
 
     const inUse = await call('dono', 'DELETE', `/api/access/profiles/${id}`);
@@ -192,27 +196,30 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
     }
   });
 
-  it('FIX5 2.6: escopo só com conta/centro de custo usados em registros DESTA empresa', async () => {
-    const recordA = randomUUID();
+  // F3-C5: o escopo vale só para cadastro do razão DESTA empresa (conta e centro de custo); o id antigo do JSON
+  // (usado em lançamento antigo) não vale mais — a C3 copiou conta e centro com o MESMO id.
+  it('FIX5 2.6: escopo só com conta/centro de custo do razão DESTA empresa (o id antigo do JSON não vale)', async () => {
     const centroA = randomUUID();
-    const recordB = randomUUID();
+    const centroB = randomUUID();
+    await admin.query('INSERT INTO fin_cost_centers (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, $4, $5)', [centroA, tenantId, companyA, 'Loja', 'dono']);
+    await admin.query('INSERT INTO fin_cost_centers (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, $4, $5)', [centroB, tenantId, companyB, 'Loja B', 'dono']);
+    const recordA = randomUUID();
     await admin.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'finance', $4)",
-      [recordA, tenantId, companyA, JSON.stringify({ description: 'Aluguel', bankAccountId: 'conta-da-a', direction: 'pagar' })]);
-    await admin.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'finance-cost-centers', $4)",
-      [centroA, tenantId, companyA, JSON.stringify({ name: 'Loja' })]);
-    await admin.query("INSERT INTO workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'finance', $4)",
-      [recordB, tenantId, companyB, JSON.stringify({ description: 'Da B', bankAccountId: 'conta-da-b', costCenterId: 'centro-da-b' })]);
+      [recordA, tenantId, companyA, JSON.stringify({ description: 'Aluguel', bankAccountId: 'conta-antiga-da-a', direction: 'pagar' })]);
     try {
-      const daB = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 conta da B', scopes: { bankAccountIds: ['conta-da-b'], costCenterIds: 'all' } });
+      const daB = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 conta da B', scopes: { bankAccountIds: [defaultBankAccountId({ tenantId, companyId: companyB })], costCenterIds: 'all' } });
       expect(daB.status).toBe(400);
       expect(daB.body.error?.code).toBe('ACCESS_SCOPE_UNKNOWN');
-      const centroDaB = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 centro da B', scopes: { bankAccountIds: 'all', costCenterIds: ['centro-da-b'] } });
+      const centroDaB = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 centro da B', scopes: { bankAccountIds: 'all', costCenterIds: [centroB] } });
       expect(centroDaB.status).toBe(400);
-      const daA = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 conta da A', scopes: { bankAccountIds: ['conta-da-a'], costCenterIds: [centroA] } });
+      const antiga = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 conta antiga', scopes: { bankAccountIds: ['conta-antiga-da-a'], costCenterIds: 'all' } });
+      expect(antiga.status).toBe(400);
+      expect(antiga.body.error?.code).toBe('ACCESS_SCOPE_UNKNOWN');
+      const daA = await call('dono', 'POST', '/api/access/profiles', { ...caixa, name: 'FIX5 conta da A', scopes: { bankAccountIds: [BA1], costCenterIds: [centroA] } });
       expect(daA.status, JSON.stringify(daA.body)).toBe(201);
       await admin.query('DELETE FROM access_profiles WHERE id = $1', [daA.body.data.id]);
     } finally {
-      await admin.query('DELETE FROM workspace_records WHERE id = ANY($1::uuid[])', [[recordA, centroA, recordB]]);
+      await admin.query('DELETE FROM workspace_records WHERE id = $1', [recordA]);
     }
   });
 

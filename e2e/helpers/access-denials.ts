@@ -75,7 +75,8 @@ function seesAll(persona: Persona, resource: AccessResource): boolean {
 function recordResources(resource: string): AccessResource[] | null {
   if (!Object.hasOwn(WORKSPACE_ACCESS_RESOURCE_MAP, resource)) return null;
   const target = WORKSPACE_ACCESS_RESOURCE_MAP[resource as keyof typeof WORKSPACE_ACCESS_RESOURCE_MAP];
-  return target === "finance_by_direction" ? ["finance_receivables", "finance_payables"] : [target];
+  // F3-C5: o financeiro antigo saiu do mapa (responde 410 a todos); o resto é um recurso só.
+  return [target];
 }
 
 /** O que o servidor faria com o GET deste caminho para a persona. Exportado para o teste. */

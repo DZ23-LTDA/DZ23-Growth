@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { createSalesReceivablesAdapter } from '../api/src/finance/sales-receivables.adapter.js';
+import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosRepository } from '../api/src/pos/index.js';
 import { withPosLedgerReceivables } from '../api/src/pos/pos-ledger-receivables.js';
@@ -215,7 +215,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
   });
 
   it('parcelas do PDV para a comissão por recebimento: Pix pago, fiado em aberto', async () => {
-    const reader = withPosLedgerReceivables(createSalesReceivablesAdapter(database), database);
+    const reader = withPosLedgerReceivables(createLedgerReceivablesAdapter(database), database);
     const statuses = await reader.statusForSale(scopeA, posMirrorSaleId(scopeA, sale.id));
     expect(statuses.map(({ installment, status, amountCents, paidCents }) => ({ installment, status, amountCents, paidCents }))).toEqual([
       { installment: 1, status: 'paga', amountCents: 5000, paidCents: 5000 },
@@ -224,7 +224,7 @@ describeWithDatabase('F2-F1: PDV com catálogo, pessoas e comissão do domínio 
   });
 
   it('empresa B não vê o espelho nem a comissão da A (dz23_app, RLS)', async () => {
-    const reader = withPosLedgerReceivables(createSalesReceivablesAdapter(database), database);
+    const reader = withPosLedgerReceivables(createLedgerReceivablesAdapter(database), database);
     expect(await reader.statusForSale(scopeB, posMirrorSaleId(scopeA, sale.id))).toEqual([]);
     const store = postgresSalesStore(database);
     expect(await store.repository.get(scopeB, posMirrorSaleId(scopeA, sale.id))).toBeNull();

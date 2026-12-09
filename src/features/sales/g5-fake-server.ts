@@ -74,7 +74,7 @@ export function salesRoutes(server: FakeSalesServer): ApiRoutes {
       if (path === "/api/salespeople") return ok({ items: [{ id: "vend-1", name: "Joana Vendas", active: true }] });
       if (path === "/api/price-lists") return ok({ items: [] });
       if (path === "/api/sales/settings") return ok({ settings: { maxDiscountBp: 10000, defaultValidityDays: 15, defaultInstallments: 1, defaultIntervalDays: 30 } });
-      if (path === "/api/finance-categories" || path === "/api/finance-cost-centers") return ok({ items: [], total: 0, page: 1, pageSize: 100 });
+      if (path === "/api/finance/categories" || path === "/api/finance/cost-centers") return ok({ items: [] });
       if (path === "/api/sales/contracts") return ok({ items: server.contracts });
       const contractMatch = /^\/api\/sales\/contracts\/([^/]+)(\/preview|\/adjustments)?$/u.exec(path);
       if (contractMatch) {

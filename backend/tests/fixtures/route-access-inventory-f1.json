@@ -1,7 +1,7 @@
 {
-  "description": "Linha de base do inventário de rotas ao fim da F1 (HEAD 0114489c), conferida na F2-A1. Não editar: as rotas novas entram por fragmento (route-inventory/f2-*.ts). F2-I3: as 23 rotas dos recursos movidos (genéricas de contacts/products/deals/contracts e as 3 do PDV avançado de regra/pagamento de comissão) viram reason(member, 410) e entram as 15 genéricas de pos-quotes/pos-commission-rules/pos-commissions (410).",
+  "description": "Linha de base do inventário de rotas ao fim da F1 (HEAD 0114489c), conferida na F2-A1. Não editar: as rotas novas entram por fragmento (route-inventory/f2-*.ts). F2-I3: as 23 rotas dos recursos movidos (genéricas de contacts/products/deals/contracts e as 3 do PDV avançado de regra/pagamento de comissão) viram reason(member, 410) e entram as 15 genéricas de pos-quotes/pos-commission-rules/pos-commissions (410). F3-C5: as 15 rotas genéricas do financeiro antigo (finance, finance-categories, finance-cost-centers) viram reason(member, F3: recurso movido; 410).",
   "count": 443,
-  "sha256": "91f7e6fd31290d833c0d7dae80dc092977addc0e7c9fefbd3517ef5a7fba64d0",
+  "sha256": "be7922385651bbab09de83124f5f8eaa9294c1f447a8973fce920eddd47a33ec",
   "keys": [
     "DELETE /api/access/profiles/:id",
     "DELETE /api/agents/:id",

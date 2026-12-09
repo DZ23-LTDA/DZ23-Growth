@@ -6,13 +6,14 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { CommissionsService, drizzleCommissionStore } from '../api/src/commissions/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { createSalesReceivablesAdapter } from '../api/src/finance/sales-receivables.adapter.js';
+import { createLedgerReceivablesAdapter as createSalesReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { postgresDueCompanies, postgresRecurringBillingJob } from '../api/src/recurring-contracts/billing.job.js';
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { PostgresSchedulerLeaseStore } from '../api/src/scheduling/scheduler-lease.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -43,9 +44,11 @@ const describeWithDatabase = describeWithIntegrationDatabase([
   'TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL', 'RLS_SCHEDULER_DATABASE_INTEGRATION_URL',
 ]);
 
-const tenantId = `tenant-d4-${randomUUID()}`;
-const companyA = `empresa-a-${randomUUID()}`;
-const companyB = `empresa-b-${randomUUID()}`;
+// F3-C5: os títulos da cobrança vão para o razão (o adaptador de JSON saiu no corte); o razão exige inquilino e
+// empresas de verdade (uuid) com os padrões do financeiro.
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const PARTY = randomUUID();
 const ANONYMIZED_PARTY = randomUUID();
@@ -108,6 +111,7 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
     await app.connect();
     await scheduler.connect();
     await cleanup();
+    await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'd4');
     await admin.query(
       `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
        VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Padaria Recorrente Ltda', 'dono', 'dono', 'dono')`, [PARTY, tenantId, companyA],
@@ -129,15 +133,18 @@ describeWithDatabase('F2-D4: gerador de cobranças recorrentes no PostgreSQL', (
   async function cleanup(): Promise<void> {
     await admin.query("DELETE FROM public.scheduler_leases WHERE lease_key LIKE $1", [`recurring-billing:${tenantId}:%`]);
     for (const nameOf of ['recurring_billing_runs', 'sales_contract_billings', 'sales_contract_adjustments', 'sales_contract_items', 'sales_contracts',
-      'commission_entries', 'sales_receivable_links']) {
+      'commission_entries']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
-    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource IN ('finance', 'tasks')", [tenantId]);
+    await deleteLedgerDataOfTenant(admin, tenantId);
+    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'tasks'", [tenantId]);
     // F2-FIX3 (item 7): documentos de venda pelo helper (LOCK NOWAIT e nova tentativa), sem impasse com as outras suítes.
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await deleteLedgerTestCompanies(admin, tenantId);
   }
 
   /** Contrato ativo gravado pelo migrador (sem RLS): mensal no dia 10, R$ 1.000,00. */

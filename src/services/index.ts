@@ -1,6 +1,5 @@
 /** Barrel export — components import services from here. */
 export { tasksService } from "./tasks.service";
-export { financeService } from "./finance.service";
 export { inventoryService } from "./inventory.service";
 export { calendarService } from "./calendar.service";
 export { modulesService } from "./modules.service";

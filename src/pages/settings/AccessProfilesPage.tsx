@@ -27,7 +27,7 @@ import { useTenant } from "@/hooks/useTenant";
 import { ApiError } from "@/lib/http/ApiError";
 import { useAccess } from "@/features/access/useAccess";
 import { AccessProfilesApiClient, type AccessProfileDto } from "@/services/access-profiles.service";
-import { financeService } from "@/services/finance.service";
+import { listCostCenters } from "@/features/finance-settings/api";
 import { TeamApiClient } from "@/services/team.service";
 
 import {
@@ -68,7 +68,7 @@ export function AccessProfilesPage() {
   const profilesQuery = useQuery({ queryKey: profilesKey, queryFn: () => AccessProfilesApiClient.list() });
   const costCentersQuery = useQuery({
     queryKey: ["access-profiles", companyId, "cost-centers"],
-    queryFn: () => financeService.listCostCenterEntries(),
+    queryFn: () => listCostCenters(),
     enabled: draft !== null,
   });
 

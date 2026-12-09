@@ -7,7 +7,7 @@ import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABL
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
-import { DrizzleSalesFinanceRefs, SALES_FINANCE_REF_FIELDS } from '../finance/sales-finance-refs.js';
+import { LEDGER_SALES_FINANCE_REF_FIELDS as SALES_FINANCE_REF_FIELDS, createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
 import { parties as partiesTable } from '../parties/parties.schema.js';
 import { readPosQuoteMarker } from '../pos/pos-quote-marker.js';
@@ -33,7 +33,7 @@ import type {
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { CatalogItem, CatalogRepository, CatalogVariant } from '../catalog/catalog.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
-import type { SalesFinanceRefField, SalesFinanceRefs, SalesFinanceRefsLookup } from '../finance/sales-finance-refs.js';
+import type { LedgerSalesFinanceRefField as SalesFinanceRefField, LedgerSalesFinanceRefs as SalesFinanceRefs, SalesFinanceRefsLookup } from '../finance/ledger-finance-refs.js';
 import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
@@ -243,7 +243,8 @@ export interface SalesLookups {
   pricing: Pick<PricingRepository<unknown>, 'getPriceList' | 'getSalesperson' | 'findSalespersonByUserId'>;
   /**
    * F2-FIX3 (achado 6): confere se categoria, centro de custo e conta da venda são desta empresa.
-   * O Postgres (`postgresSalesLookups`) sempre tem; app de teste sem ela não confere a existência.
+   * O Postgres (`postgresSalesLookups`) sempre tem (F3-C1/C5: os cadastros do razão); app de teste sem ela
+   * não confere a existência.
    */
   finance?: SalesFinanceRefsLookup;
 }
@@ -253,7 +254,7 @@ export function postgresSalesLookups(database: DatabaseService): SalesLookups {
     parties: new DrizzlePartiesRepository(database),
     catalog: new DrizzleCatalogRepository(database),
     pricing: new DrizzlePricingRepository(database) as unknown as SalesLookups['pricing'],
-    finance: new DrizzleSalesFinanceRefs(database),
+    finance: createLedgerFinanceRefs(database),
   };
 }
 

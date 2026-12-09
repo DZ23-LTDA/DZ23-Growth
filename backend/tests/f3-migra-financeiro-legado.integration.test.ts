@@ -121,6 +121,28 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
 
   const sync = async (companyId: string) => (await admin.query('SELECT dz23_private.f3_sync_legacy_finance($1, $2) AS result', [tenantId, companyId])).rows[0].result;
 
+  /**
+   * F3-C5: desde o corte (20261203001900) vínculo de venda e pagamento de comissão novos exigem a parcela do razão.
+   * Este teste semeia o estado de ANTES do corte (só o registro antigo); para isso as duas restrições saem só
+   * durante a semente e voltam NOT VALID (como a C5 as deixa quando sobra vínculo antigo); depois que a
+   * sincronização liga tudo, e na limpeza, voltam a ser validadas (como no banco migrado).
+   */
+  const C5_REQUIRED = [['sales_receivable_links', 'sales_receivable_links_fin_installment_required'], ['commission_payouts', 'commission_payouts_fin_installment_required']] as const;
+  async function withoutC5Required(work: () => Promise<void>): Promise<void> {
+    for (const [table, name] of C5_REQUIRED) await admin.query(`ALTER TABLE public.${table} DROP CONSTRAINT ${name}`);
+    try {
+      await work();
+    } finally {
+      for (const [table, name] of C5_REQUIRED) await admin.query(`ALTER TABLE public.${table} ADD CONSTRAINT ${name} CHECK (fin_installment_id IS NOT NULL) NOT VALID`);
+    }
+  }
+  async function revalidateC5Required(): Promise<void> {
+    for (const [table, name] of C5_REQUIRED) {
+      const pending = await admin.query(`SELECT 1 FROM public.${table} WHERE fin_installment_id IS NULL LIMIT 1`);
+      if (pending.rowCount === 0) await admin.query(`ALTER TABLE public.${table} VALIDATE CONSTRAINT ${name}`);
+    }
+  }
+
   async function asAppCommit(companyId: string, text: string, params: unknown[]): Promise<void> {
     await app.query('BEGIN');
     try {
@@ -175,13 +197,15 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6, '2026-11-26T12:00:00Z', '2026-11-28T12:00:00Z', $7)`,
         [record.id, tenantId, record.company, record.resource, JSON.stringify(record.data), record.createdBy ?? 'user-antigo', record.deleted ? '2026-11-27T12:00:00Z' : null]);
     }
-    for (const [installment, record] of [[1, R.venda1], [2, R.venda2]] as const) {
-      await admin.query(`INSERT INTO public.sales_receivable_links (tenant_id, company_id, sale_id, installment, workspace_record_id, effect_key, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, 'user-vendedor')`, [tenantId, companyA, SALE, installment, record, `sales-effect-c3-${SALE}`]);
-    }
-    await admin.query(`INSERT INTO public.commission_payouts (id, tenant_id, company_id, salesperson_id, period_from, period_to, due_date, total, payable_record_id, status,
-      idempotency_key, owner_id, created_by) VALUES ($1, $2, $3, $4, '2026-11-01', '2026-11-30', '2026-12-10', 15.00, $5, 'aberto', $6, 'user-lucas', 'dono')`,
-    [PAYOUT, tenantId, companyA, LUCAS, R.comissao, `c3-payout-${PAYOUT}`]);
+    await withoutC5Required(async () => {
+      for (const [installment, record] of [[1, R.venda1], [2, R.venda2]] as const) {
+        await admin.query(`INSERT INTO public.sales_receivable_links (tenant_id, company_id, sale_id, installment, workspace_record_id, effect_key, created_by)
+          VALUES ($1, $2, $3, $4, $5, $6, 'user-vendedor')`, [tenantId, companyA, SALE, installment, record, `sales-effect-c3-${SALE}`]);
+      }
+      await admin.query(`INSERT INTO public.commission_payouts (id, tenant_id, company_id, salesperson_id, period_from, period_to, due_date, total, payable_record_id, status,
+        idempotency_key, owner_id, created_by) VALUES ($1, $2, $3, $4, '2026-11-01', '2026-11-30', '2026-12-10', 15.00, $5, 'aberto', $6, 'user-lucas', 'dono')`,
+      [PAYOUT, tenantId, companyA, LUCAS, R.comissao, `c3-payout-${PAYOUT}`]);
+    });
     for (const [index, record, method, amount, status] of [[0, R.pdvDinheiro, 'dinheiro', 50, 'paid'], [1, R.pdvFiado, 'fiado', 30, 'receivable']] as const) {
       await admin.query(`INSERT INTO public.pos_finance_ledger_entries (id, tenant_id, company_id, sale_id, workspace_record_id, movement_type, payment_index, payment_method,
         amount, status, effect_key, created_by) VALUES ($1, $2, $3, $4, $5, 'pos_sale', $6, $7, $8, $9, $10, 'operadora')`,
@@ -189,6 +213,7 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
     }
     firstRun = await sync(companyA);
     const runB = await sync(companyB);
+    await revalidateC5Required();
     // Evidência (opcional): o retorno das duas empresas, para guardar o JSON de contagens.
     if (process.env.F3_C3_COUNTS_OUT) writeFileSync(process.env.F3_C3_COUNTS_OUT, JSON.stringify({ companyA: firstRun, companyB: runB }, null, 2));
   }, 120_000);
@@ -207,6 +232,7 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
     await asAppCommit(companyA, 'DELETE FROM public.pos_cash_registers WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.commission_payouts WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId]);
+    await revalidateC5Required();
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('BEGIN');
     try {

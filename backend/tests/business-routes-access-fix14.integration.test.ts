@@ -150,7 +150,12 @@ describeWithDatabase('F1-FIX14: automações, inteligência operacional e config
       'INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_at, updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)',
       [id, tenantId, companyId, resource, JSON.stringify(data), old],
     );
-    await record(ids.finance, 'finance', { title: 'Cobrança FIX14 sigilosa', description: 'Cobrança FIX14 sigilosa', direction: 'receivable', status: 'overdue', amount: 990 });
+    // F3-C5: o registro antigo do financeiro é dado de ANTES do corte — o app não grava mais esse recurso (o banco
+    // recusa com WORKSPACE_RESOURCE_MOVED); quem o deixa no banco aqui é o migrador.
+    await admin.query(
+      'INSERT INTO workspace_records (id, tenant_id, company_id, resource, data, created_at, updated_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)',
+      [ids.finance, tenantId, companyId, 'finance', JSON.stringify({ title: 'Cobrança FIX14 sigilosa', description: 'Cobrança FIX14 sigilosa', direction: 'receivable', status: 'overdue', amount: 990 }), old],
+    );
     // F3-FIX4 (CI da onda 6): desde a F3-C4 a inteligência operacional conta as cobranças vencidas no RAZÃO. A cópia do
     // título no razão como a C3 faz (documento + parcela com o MESMO id do registro antigo), a receber, vencida em
     // 02/01/2026, do dono — no padrão dos testes que a C4 adaptou (operational-timeline-own-only-f2).

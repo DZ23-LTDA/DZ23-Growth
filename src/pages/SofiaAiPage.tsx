@@ -24,7 +24,7 @@ import { useCalendar, useCreateTask, useFinance, useTasks } from "@/services/hoo
 import { useOpportunityOptions } from "@/features/crm/lookups";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
 import type { Appointment } from "@/stores/calendarStore";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAccess } from "@/features/access/useAccess";
@@ -178,7 +178,7 @@ export function SofiaAiPage() {
   const handleDetail = (s: Suggestion) => {
     if (s.kind === "lead-without-task") navigate(`/dashboard/funil?${new URLSearchParams({ [RECORD_PARAM]: s.refId }).toString()}`);
     else if (s.kind === "low-stock") navigate("/inventory");
-    else if (s.kind === "overdue-invoice") navigate("/finance");
+    else if (s.kind === "overdue-invoice") navigate("/dashboard/financeiro");
     else if (s.kind === "unconfirmed-appointment") navigate("/dashboard/agenda");
   };
 

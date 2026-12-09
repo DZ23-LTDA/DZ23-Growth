@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { InMemoryCatalogRepository } from '../api/src/catalog/index.js';
-import { InMemorySalesFinanceRefs } from '../api/src/finance/index.js';
+import { LEDGER_SALES_FINANCE_REF_FIELDS } from '../api/src/finance/ledger-finance-refs.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../api/src/pricing/index.js';
 import { InMemorySalesRepository } from '../api/src/sales/index.js';
@@ -10,6 +10,7 @@ import { SalesApiError, SalesService, inMemorySalesStore } from '../api/src/sale
 import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesPort } from './helpers/sales-test-ports.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+import type { LedgerSalesFinanceRefField, LedgerSalesFinanceRefs, SalesFinanceRefsLookup } from '../api/src/finance/ledger-finance-refs.js';
 import type { SalesContext, SalesDocumentCommand } from '../api/src/sales/sales.service.js';
 
 /*
@@ -23,6 +24,37 @@ import type { SalesContext, SalesDocumentCommand } from '../api/src/sales/sales.
  * O escopo é conferido ANTES da existência: quem tem escopo restrito não descobre se uma conta fora
  * dele existe.
  */
+/**
+ * F3-C5: a conferência em memória (ids conhecidos por empresa) era a `InMemorySalesFinanceRefs` do arquivo
+ * antigo `finance/sales-finance-refs.ts`, removido no corte; o teste é do SERVIÇO de vendas, então a porta
+ * em memória vem para cá, com o mesmo comportamento (o Postgres usa `LedgerFinanceRefs`, os cadastros do razão).
+ */
+class InMemorySalesFinanceRefs implements SalesFinanceRefsLookup {
+  private readonly known = new Map<string, { categories: Set<string>; costCenters: Set<string>; bankAccounts: Set<string> }>();
+
+  add(target: { tenantId: string; companyId: string }, ids: { categories?: readonly string[]; costCenters?: readonly string[]; bankAccounts?: readonly string[] }): void {
+    const key = `${target.tenantId}\u0000${target.companyId}`;
+    const current = this.known.get(key) ?? { categories: new Set<string>(), costCenters: new Set<string>(), bankAccounts: new Set<string>() };
+    for (const id of ids.categories ?? []) current.categories.add(id);
+    for (const id of ids.costCenters ?? []) current.costCenters.add(id);
+    for (const id of ids.bankAccounts ?? []) current.bankAccounts.add(id);
+    this.known.set(key, current);
+  }
+
+  async unknownRefs(target: { tenantId: string; companyId: string }, refs: LedgerSalesFinanceRefs): Promise<LedgerSalesFinanceRefField[]> {
+    const known = this.known.get(`${target.tenantId}\u0000${target.companyId}`);
+    const sets: Record<LedgerSalesFinanceRefField, Set<string> | undefined> = {
+      financeCategoryId: known?.categories,
+      costCenterId: known?.costCenters,
+      bankAccountId: known?.bankAccounts,
+    };
+    return LEDGER_SALES_FINANCE_REF_FIELDS.filter((field) => {
+      const id = refs[field];
+      return typeof id === 'string' && id !== '' && !sets[field]?.has(id);
+    });
+  }
+}
+
 const scope = { tenantId: 'tenant-fix3', companyId: 'empresa-a' };
 const otherCompany = { tenantId: 'tenant-fix3', companyId: 'empresa-b' };
 const TODAY = '2026-12-02';

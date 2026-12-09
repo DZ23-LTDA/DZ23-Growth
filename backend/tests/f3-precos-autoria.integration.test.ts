@@ -5,11 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { DrizzleSalesReceivablesStore, SalesReceivablesAdapter } from '../api/src/finance/index.js';
+import { createLedgerFinanceRefs } from '../api/src/finance/ledger-finance-refs.js';
+import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { NoopInventoryPort } from '../api/src/sales/noop-inventory.port.js';
 import { SalesApiError, SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
 
@@ -28,13 +32,15 @@ import type { SalesContext } from '../api/src/sales/sales.service.js';
  *                  (repositório e adaptador de recebíveis do Postgres): sem sales.approve → 403 e nada
  *                  muda; com sales.approve → dono novo, título em aberto com o dono novo (gravado por quem
  *                  aprovou), título pago com o dono antigo, trilha sales.owner_transfer na transação.
+ * F3-C5: o adaptador de recebíveis real é o do razão (o de títulos em JSON saiu no corte); o "título" é a
+ * parcela do razão e a 1ª é recebida por uma baixa de verdade. O razão exige inquilino e empresa uuid.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-h3-${randomUUID()}`;
-const companyA = `empresa-h3-${randomUUID()}`;
+const tenantId = randomUUID();
+const companyA = randomUUID();
 const scope = { tenantId, companyId: companyA };
 const PARTY = randomUUID();
 const ITEM = randomUUID();
@@ -58,6 +64,7 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
       DATABASE_STATEMENT_TIMEOUT: '15000',
     })));
     await cleanup();
+    await createLedgerTestCompanies(admin, tenantId, [companyA], 'h3');
     await admin.query(
       `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
        VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Cliente H3', 'dono', 'dono', 'dono')`, [PARTY, tenantId, companyA],
@@ -84,8 +91,7 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
   });
 
   async function cleanup(): Promise<void> {
-    await admin.query('DELETE FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId]);
-    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+    await deleteLedgerDataOfTenant(admin, tenantId);
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('DELETE FROM public.sales_settings WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
@@ -95,6 +101,8 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
     await admin.query('DELETE FROM public.salespeople WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await deleteLedgerTestCompanies(admin, tenantId);
   }
 
   /** Transação como dz23_app na empresa A; desfeita no fim (nada fica gravado). */
@@ -185,8 +193,8 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
     function service(): SalesService<DatabaseTransaction> {
       return new SalesService<DatabaseTransaction>({
         store: postgresSalesStore(database),
-        lookups: postgresSalesLookups(database),
-        receivables: new SalesReceivablesAdapter(new DrizzleSalesReceivablesStore(database), { now: () => new Date('2026-12-02T15:00:00.000Z') }),
+        lookups: { ...postgresSalesLookups(database), finance: createLedgerFinanceRefs(database) },
+        receivables: createLedgerReceivablesAdapter(database, { now: () => new Date('2026-12-02T15:00:00.000Z') }),
         commissions: new RecordingCommissionsPort<DatabaseTransaction>(),
         inventory: new NoopInventoryPort<DatabaseTransaction>(),
         today: () => '2026-12-02',
@@ -203,11 +211,21 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
     }
     async function titles(saleId: string) {
       const { rows } = await admin.query<{ id: string; installment: number; owner: string; updated_by: string }>(
-        `SELECT r.id::text AS id, l.installment, r.data ->> 'ownerId' AS owner, r.updated_by
-           FROM public.sales_receivable_links l JOIN public.workspace_records r ON r.id = l.workspace_record_id
+        `SELECT i.id::text AS id, l.installment, i.owner_id AS owner, i.updated_by
+           FROM public.sales_receivable_links l JOIN public.fin_installments i ON i.tenant_id = l.tenant_id AND i.company_id = l.company_id AND i.id = l.fin_installment_id
           WHERE l.tenant_id = $1 AND l.sale_id = $2::uuid ORDER BY l.installment`, [tenantId, saleId],
       );
       return rows;
+    }
+
+    /** A 1ª parcela recebida no Financeiro: baixa no razão. */
+    async function receive(installmentId: string): Promise<void> {
+      const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+      await database.withTenantScope(scope, (tx) => ledger.settle(tx, { actorId: 'user-h3-financeiro', access: 'system', via: 'api' }, scope, {
+        // A conta padrão abre no dia em que os padrões foram criados (hoje): a baixa é de hoje.
+        installmentId, paidOn: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()), bankAccountId: defaultBankAccountId(scope), method: 'pix', source: 'manual',
+        fineCents: 0, interestCents: 0, idempotencyKey: `baixa-h3-${installmentId}`,
+      }));
     }
 
     it('o guarda do banco: dono muda em venda confirmada; com mudança de situação ou em venda cancelada, SALE_LOCKED', async () => {
@@ -235,9 +253,7 @@ describeWithDatabase('F3-H3: autoria nos preços e dono da venda confirmada (Pos
       const sales = service();
       const sale = await confirmedSale(sales);
       const [first] = await titles(sale.id);
-      await admin.query(
-        `UPDATE public.workspace_records SET data = data || '{"status":"paga","paidAmountCents":10000}'::jsonb WHERE id = $1::uuid`, [first!.id],
-      );
+      await receive(first!.id);
 
       const denied = await sales.update(context('user-h3-vera', false), sale.id, { ownerId: 'user-h3-caio' }).catch((error: unknown) => error);
       expect(denied).toBeInstanceOf(SalesApiError);

@@ -21,7 +21,7 @@ import type { CommissionReceivablesReader, CommissionStore } from '../commission
 export type CommissionsPluginDependencies = {
   /**
    * Estado das parcelas da venda (base "recebimento"). Obrigatório: em produção, o adaptador de
-   * recebíveis da C5 (`SalesReceivablesAdapter`), o mesmo ligado na C4.
+   * recebíveis do razão (`LedgerReceivablesAdapter`, F3-C1), o mesmo das vendas.
    */
   receivables: CommissionReceivablesReader;
   /** Sem ele: Postgres (`app.database`, Drizzle, RLS por empresa). App de teste: `inMemoryCommissionStore(...)`. */

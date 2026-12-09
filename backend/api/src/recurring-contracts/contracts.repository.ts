@@ -171,6 +171,10 @@ const FOREIGN_KEY_ERRORS: Record<string, ContractErrorCode> = {
   sales_contract_items_contract_fkey: 'CONTRACT_NOT_FOUND',
   sales_contract_billings_contract_fkey: 'CONTRACT_NOT_FOUND',
   sales_contract_adjustments_contract_fkey: 'CONTRACT_NOT_FOUND',
+  // F3-C5 (migração 20261203001900): referências do financeiro → cadastros do razão da mesma empresa.
+  sales_contracts_finance_category_fkey: 'CONTRACT_FINANCE_REF_NOT_FOUND',
+  sales_contracts_cost_center_fkey: 'CONTRACT_FINANCE_REF_NOT_FOUND',
+  sales_contracts_bank_account_fkey: 'CONTRACT_FINANCE_REF_NOT_FOUND',
 };
 
 const CHECK_ERRORS: ReadonlyArray<[prefix: string, code: ContractErrorCode]> = [

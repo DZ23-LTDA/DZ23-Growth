@@ -19,7 +19,7 @@ import {
   type HealthContext,
 } from "@/stores/healthScoreStore";
 import { AlertTriangle, Heart, Info, RefreshCcw, Search } from "lucide-react";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";

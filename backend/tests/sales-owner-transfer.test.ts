@@ -5,8 +5,7 @@ import { AccessService } from '../api/src/access-control/access.service.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { InMemoryCatalogRepository } from '../api/src/catalog/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
-import { InMemorySalesReceivablesStore } from '../api/src/finance/in-memory-sales-receivables.store.js';
-import { SalesReceivablesAdapter } from '../api/src/finance/sales-receivables.adapter.js';
+import { inMemoryLedgerReceivables } from '../api/src/finance/ledger-receivables.adapter.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../api/src/pricing/index.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
@@ -18,6 +17,7 @@ import { RecordingCommissionsPort, RecordingInventoryPort } from './helpers/sale
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PresetProfileKey } from '../api/src/access-control/access.types.js';
+import type { ReceivablesPort } from '../api/src/sales/sales.ports.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -26,6 +26,9 @@ import '../api/src/plugins/auth.js';
  * com sales.approve; a troca grava sales.owner_transfer na trilha e repassa o novo dono aos títulos
  * EM ABERTO da venda pela porta (ReceivablesPort.transferOwner; aqui o adaptador real de recebíveis
  * sobre o armazenamento em memória). Título pago fica com o dono antigo.
+ * F3-C5: o adaptador antigo (títulos em JSON) saiu no corte; o adaptador real agora é o do razão
+ * (`LedgerReceivablesAdapter` sobre o razão em memória) — o "título" é a parcela do razão. O teste de unidade
+ * do `transferOwner` antigo saiu junto (o do razão está em ledger-receivables-adapter.test.ts).
  *   - vendedor ("só os seus", sem sales.approve) → 403 SALE_OWNER_CHANGE_FORBIDDEN, nada muda;
  *   - perfil financeiro com sales.approve → 200: dono novo, título em aberto com o dono novo, pago não;
  *   - o novo dono tem de ser usuário de vendedor ativo da empresa (422); orçamento/pedido: o dono segue o
@@ -72,14 +75,25 @@ async function buildFixture() {
   const catalog = new InMemoryCatalogRepository();
   const pricing = new InMemoryPricingRepository();
   const store = inMemorySalesStore();
-  const finance = new InMemorySalesReceivablesStore(() => scopeA);
-  const receivables = new SalesReceivablesAdapter(finance, { now: () => new Date(`${TODAY}T15:00:00.000Z`) });
+  const finance = inMemoryLedgerReceivables({ now: () => new Date(`${TODAY}T15:00:00.000Z`) });
+  await finance.setup.provisionDefaults(scopeA);
+  // A venda em memória não leva o escopo na transação; o razão em memória lê a empresa dela.
+  const tx = { scope: scopeA };
+  const receivables: ReceivablesPort<unknown> = {
+    createForSale: (_tx, input) => finance.adapter.createForSale(tx, input),
+    cancelForSale: (_tx, input) => finance.adapter.cancelForSale(tx, input),
+    statusForSale: (scope, saleId) => finance.adapter.statusForSale(scope, saleId, tx),
+    openAmountForParty: (scope, partyId) => finance.adapter.openAmountForParty(scope, partyId, tx),
+    transferOwner: (_tx, input) => finance.adapter.transferOwner(tx, input),
+  };
   const auditStore = new InMemoryAuditTrailStore();
 
   const cliente = await parties.create(undefined, scopeA, { kind: 'pj', roles: ['customer'], name: 'Cliente H3 Ltda' }, 'user-dono');
-  const item = await catalog.transaction((tx) => catalog.create(tx, scopeA, {
+  finance.parties.add(scopeA, { id: cliente.id, kind: 'pj', documentKind: 'cnpj' });
+  const item = await catalog.transaction((catalogTx) => catalog.create(catalogTx, scopeA, {
     type: 'servico', format: 'simples', name: 'Consultoria', sku: 'CONS-H3', unit: 'H', salePriceCents: 10000,
   }, 'user-dono'));
+  finance.store.setItemTypes(scopeA, { [item.id]: 'servico' });
   const vera = await pricing.transaction((tx) => pricing.createSalesperson(tx, scopeA, { name: 'Vera', userId: 'user-vendedor', active: true }, 'user-dono'));
   await pricing.transaction((tx) => pricing.createSalesperson(tx, scopeA, { name: 'Caio', userId: 'user-vendedor-2', active: true }, 'user-dono'));
   await pricing.transaction((tx) => pricing.createSalesperson(tx, scopeA, { name: 'Ex-vendedor', userId: 'user-inativo', active: false }, 'user-dono'));
@@ -151,15 +165,23 @@ async function confirmedSale(f: Fixture) {
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const sale = created.body.data as { id: string; ownerId: string; status: string };
   expect(sale).toMatchObject({ status: 'confirmada', ownerId: 'user-vendedor' });
-  const titles = f.finance.recordsOf(scopeA);
+  const titles = f.finance.store.linksOf(scopeA);
   expect(titles).toHaveLength(2);
-  const first = titles.find((title) => title.data.installment === 1)!;
-  const second = titles.find((title) => title.data.installment === 2)!;
-  f.finance.patchRecord(scopeA, first.id, { status: 'paga', paidAmountCents: 10000 });
-  return { sale, paidId: first.id, openId: second.id };
+  const first = titles.find((title) => title.installment === 1)!.finInstallmentId!;
+  const second = titles.find((title) => title.installment === 2)!.finInstallmentId!;
+  // A 1ª parcela recebida no Financeiro (baixa no razão).
+  const accounts = await f.finance.setup.listBankAccounts(null, scopeA);
+  await f.finance.service.settle({ scope: scopeA }, { actorId: 'user-financeiro', access: 'system', via: 'api' }, scopeA, {
+    installmentId: first, paidOn: TODAY, bankAccountId: accounts.find((account) => account.isDefault)!.id, method: 'pix', source: 'manual',
+    fineCents: 0, interestCents: 0, idempotencyKey: `baixa-h3-${first}`,
+  });
+  return { sale, paidId: first, openId: second };
 }
 
-const ownerOf = (f: Fixture, id: string) => f.finance.recordsOf(scopeA).find((title) => title.id === id)!.data.ownerId;
+async function ownerOf(f: Fixture, id: string): Promise<string | undefined> {
+  const [row] = await f.finance.ledger.readInstallments(null, scopeA, [id]);
+  return row?.ownerId;
+}
 
 describe('F3-H3: troca do dono da venda confirmada', () => {
   it('vendedor sem sales.approve → 403 SALE_OWNER_CHANGE_FORBIDDEN; nada muda (dono, títulos, trilha)', async () => {
@@ -171,7 +193,7 @@ describe('F3-H3: troca do dono da venda confirmada', () => {
     expect(response.body.error?.code).toBe('SALE_OWNER_CHANGE_FORBIDDEN');
     expect(response.body.error?.message).toMatch(/aprova/u);
     expect((await call(f.app, 'dono', 'GET', `/api/sales/documents/${sale.id}`)).body.data.ownerId).toBe('user-vendedor');
-    expect(ownerOf(f, openId)).toBe('user-vendedor');
+    expect(await ownerOf(f, openId)).toBe('user-vendedor');
     expect(f.auditStore.rows.length).toBe(before);
   });
 
@@ -180,15 +202,16 @@ describe('F3-H3: troca do dono da venda confirmada', () => {
     const { sale, paidId, openId } = await confirmedSale(f);
     // No Postgres o autor vem de sales_documents.updated_by (quem aprovou a troca, gravado na mesma
     // transação; provado em f3-precos-autoria.integration.test.ts); a memória não lê o documento.
-    f.finance.setSaleActor(scopeA, sale.id, 'user-financeiro');
+    f.finance.store.setSaleActor(scopeA, sale.id, 'user-financeiro');
     const response = await call(f.app, 'financeiro', 'PATCH', `/api/sales/documents/${sale.id}`, { ownerId: 'user-vendedor-2' });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect(response.body.data).toMatchObject({ id: sale.id, ownerId: 'user-vendedor-2', status: 'confirmada' });
-    expect(ownerOf(f, openId)).toBe('user-vendedor-2');
-    expect(ownerOf(f, paidId)).toBe('user-vendedor');
-    const open = f.finance.recordsOf(scopeA).find((title) => title.id === openId)!;
-    expect(open.updatedBy).toBe('user-financeiro');
-    expect((open.data.events as Array<{ kind: string }>).at(-1)).toMatchObject({ kind: 'owner' });
+    expect(await ownerOf(f, openId)).toBe('user-vendedor-2');
+    expect(await ownerOf(f, paidId)).toBe('user-vendedor');
+    // No razão a troca é um evento da trilha do título (finance.owner_transfer) com quem aprovou.
+    expect(f.finance.events.filter((event) => event.action === 'finance.owner_transfer')).toEqual([
+      expect.objectContaining({ action: 'finance.owner_transfer', actorId: 'user-financeiro' }),
+    ]);
     const transfer = f.auditStore.rows.filter((row) => row.action === 'sales.owner_transfer');
     expect(transfer).toHaveLength(1);
     expect(transfer[0]).toMatchObject({ actorId: 'user-financeiro', resource: 'sales_documents', recordId: sale.id });
@@ -206,7 +229,7 @@ describe('F3-H3: troca do dono da venda confirmada', () => {
       expect(response.status, ownerId).toBe(422);
       expect(response.body.error?.code).toBe('SALES_SALESPERSON_NOT_FOUND');
     }
-    expect(ownerOf(f, openId)).toBe('user-vendedor');
+    expect(await ownerOf(f, openId)).toBe('user-vendedor');
   });
 
   it('o mesmo dono não grava nada; observação junto com o dono passa; outro campo travado continua 409 SALE_LOCKED', async () => {
@@ -229,33 +252,5 @@ describe('F3-H3: troca do dono da venda confirmada', () => {
     const response = await call(f.app, 'dono', 'PATCH', `/api/sales/documents/${quote.body.data.id}`, { ownerId: 'user-vendedor-2' });
     expect(response.status).toBe(422);
     expect(response.body.error?.code).toBe('SALE_OWNER_CHANGE_NOT_ALLOWED');
-  });
-});
-
-describe('F3-H3: ReceivablesPort.transferOwner no adaptador atual (recurso finance)', () => {
-  it('move só aberta/vencida da venda; paga, cancelada e apagada ficam; venda sem vínculo → 0', async () => {
-    const finance = new InMemorySalesReceivablesStore(() => scopeA);
-    const adapter = new SalesReceivablesAdapter(finance, { now: () => new Date(`${TODAY}T15:00:00.000Z`) });
-    const saleId = '11111111-1111-4111-8111-111111111111';
-    const sale = {
-      id: saleId, kind: 'venda', status: 'confirmada', number: 7, ownerId: 'user-a', partyId: 'p',
-      totals: { totalCents: 40000 },
-      installments: [1, 2, 3, 4].map((number) => ({ number, dueDate: number === 1 ? '2026-11-01' : '2027-01-01', amountCents: 10000, method: 'pix' })),
-    } as unknown as Parameters<SalesReceivablesAdapter['createForSale']>[1]['sale'];
-    const tx = { scope: scopeA };
-    await adapter.createForSale(tx, { sale, party: { id: 'p', name: 'P' }, effectKey: 'efeito-h3-1' });
-    const [vencida, paga, cancelada, apagada] = finance.recordsOf(scopeA).sort((a, b) => Number(a.data.installment) - Number(b.data.installment));
-    finance.patchRecord(scopeA, paga!.id, { status: 'paga' });
-    finance.patchRecord(scopeA, cancelada!.id, { status: 'cancelada' });
-    finance.patchRecord(scopeA, apagada!.id, {}, { deleted: true });
-    finance.setSaleActor(scopeA, saleId, 'user-aprovador');
-
-    expect(await adapter.transferOwner(tx, { saleId, ownerId: 'user-b' })).toEqual({ moved: 1 });
-    const owners = Object.fromEntries(finance.recordsOf(scopeA).map((row) => [row.id, row.data.ownerId]));
-    expect(owners).toEqual({ [vencida!.id]: 'user-b', [paga!.id]: 'user-a', [cancelada!.id]: 'user-a', [apagada!.id]: 'user-a' });
-    // Repetir não muda nada (já é do novo dono).
-    expect(await adapter.transferOwner(tx, { saleId, ownerId: 'user-b' })).toEqual({ moved: 0 });
-    expect(await adapter.transferOwner(tx, { saleId: '22222222-2222-4222-8222-222222222222', ownerId: 'user-b' })).toEqual({ moved: 0 });
-    expect(await adapter.transferOwner(tx, { saleId: 'nao-e-uuid', ownerId: 'user-b' })).toEqual({ moved: 0 });
   });
 });

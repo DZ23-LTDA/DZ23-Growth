@@ -38,7 +38,6 @@ import type { Task, WhatsappInstance } from "@/types/sofia";
 import type { Company } from "@/types/tenant";
 import type { Appointment } from "@/stores/calendarStore";
 import type { InventoryMovement } from "@/stores/inventoryStore";
-import type { Invoice } from "@/stores/financeStore";
 import type { BusinessModule } from "@/stores/modulesStore";
 import type { Automation } from "@/stores/automationsStore";
 import type { SofiaDocument } from "@/stores/documentsStore";
@@ -172,8 +171,10 @@ function unwrapEnvelope<T = unknown>(payload: T): unknown {
  * F2-I4: cliente, produto, oportunidade e contrato saíram do JSON genérico (`workspace_records`) e
  * respondem 410 depois da I3. Eles vêm dos domínios novos (`src/features/{parties,catalog,crm,sales}`),
  * nunca daqui; `src/test/legacy-front-sweep.test.ts` reprova a volta.
+ * F3-C6: o financeiro antigo (rota raiz e catálogos genéricos) também saiu; títulos, categorias e centros de custo vêm de
+ * `src/features/finance*` (`/api/finance/titles`, `/categories`, `/cost-centers`) e `legacy-finance-front-sweep.test.ts` reprova a volta.
  */
-export type MovedDomainKey = "contacts" | "products" | "crm" | "contracts";
+export type MovedDomainKey = "contacts" | "products" | "crm" | "contracts" | "finance";
 export type RestDomainKey = Exclude<DomainKey, MovedDomainKey>;
 
 /**
@@ -182,7 +183,6 @@ export type RestDomainKey = Exclude<DomainKey, MovedDomainKey>;
  */
 export const REST_RESOURCES: Record<RestDomainKey, string> = {
   tasks: "tasks",
-  finance: "finance",
   inventory: "inventory",
   calendar: "calendar",
   whatsapp: "whatsapp",
@@ -204,7 +204,6 @@ function build<T extends { id: string }>(domain: RestDomainKey): ICrudService<T>
 
 export interface RestProviderShape {
   tasks: ICrudService<Task>;
-  finance: ICrudService<Invoice>;
   inventory: ICrudService<InventoryMovement>;
   calendar: ICrudService<Appointment>;
   modules: ICrudService<BusinessModule>;
@@ -221,7 +220,6 @@ export interface RestProviderShape {
 
 export const RestProvider: RestProviderShape = {
   tasks: build<Task>("tasks"),
-  finance: build<Invoice>("finance"),
   inventory: build<InventoryMovement>("inventory"),
   calendar: build<Appointment>("calendar"),
   modules: build<BusinessModule>("modules"),

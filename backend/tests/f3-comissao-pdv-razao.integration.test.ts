@@ -385,7 +385,7 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     expect(seenByB.rows[0]).toEqual({ n: 0 });
   });
 
-  it('migração: pagamento de comissão só liga a parcela do próprio título; id antigo (sem parcela) fica sem vínculo; B não lê', async () => {
+  it('migração: pagamento de comissão só liga a parcela do próprio título; id antigo (sem parcela) recusado desde o corte (F3-C5); B não lê', async () => {
     await isolate();
     await confirmSale({ issueDate: '2026-09-10' });
     const payout = await commissions.createPayout(context(), { salespersonId: LUCAS, from: '2026-09-01', to: '2026-09-30', dueDate: '2026-10-10', idempotencyKey: `c2-mig-${randomUUID()}` });
@@ -400,9 +400,11 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     // fin_installment_id diferente do payable_record_id → CHECK.
     const different = await errorOf(asApp(companyA, () => insertPayout(randomUUID(), payout.payout.payableRecordId)));
     expect(pgCode(different)).toBe('23514');
-    // Título antigo (id sem parcela no razão): grava sem vínculo.
-    const legacy = await asApp(companyA, () => insertPayout(randomUUID()));
-    expect(legacy.rows[0]).toEqual({ installment: null });
+    // Título antigo (id sem parcela no razão): F3-C5 — desde o corte, pagamento novo sem parcela do razão é recusado
+    // (commission_payouts_fin_installment_required); antes do corte gravava sem vínculo.
+    const legacy = await errorOf(asApp(companyA, () => insertPayout(randomUUID())));
+    expect(pgCode(legacy)).toBe('23514');
+    expect(pgMessage(legacy)).toContain('commission_payouts_fin_installment_required');
     // O app não troca o vínculo (sem UPDATE na coluna).
     const update = await errorOf(asApp(companyA, () => app.query('UPDATE commission_payouts SET fin_installment_id = NULL WHERE id = $1', [payout.payout.id])));
     expect(pgCode(update)).toBe('42501');

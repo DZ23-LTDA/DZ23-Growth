@@ -6,14 +6,13 @@ import {
   resolveWorkspaceRecordScope,
   sanitizeWorkspaceRecordData,
   validateWorkspaceDomainRecord,
-  assertFinanceRecordChange,
   WorkspaceModuleAccessService,
   UNIT_SCOPED_RESOURCES,
   workspaceModuleDependencies,
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
-import { assertWorkspaceResourceNotMoved } from '../../workspace-records/moved-resources.js';
+import { ResourceMovedError, assertWorkspaceResourceNotMoved, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
 import { AccessDeniedError, filterByAccess, requireAccess, requireAnyAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
 import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
@@ -195,6 +194,9 @@ export async function authorizeWorkspaceRecordHistory(
   requireAuthentication(request);
   const { resource: parsedResource, id } = workspaceRecordIdParamsSchema.parse({ resource: rawResource, id: rawId });
   const resource = parseWorkspaceRecordResource(parsedResource);
+  // F3-C5: o financeiro antigo foi cortado — o histórico do título fica no razão
+  // (/api/audit/records/fin_documents/:id); aqui, 410 sem ler o registro antigo.
+  if (isF3MovedWorkspaceResource(resource)) throw new ResourceMovedError(resource);
   const scope = resolveWorkspaceRecordScope(request.membershipContext);
   requirePermission(request, 'workspace:data:read', { ...scope, scope: 'company' });
   await assertResourceModule(app, scope, resource);
@@ -228,8 +230,6 @@ export async function handleCreateWorkspaceRecord(
   // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, estado ou cobrança.
   await requireWorkspaceActionFirst(request, resource, 'create', request.body);
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'create');
-  // F2-C5: título com origem `venda` só nasce pela venda (SalesReceivablesAdapter).
-  assertFinanceRecordChange(resource, undefined, body);
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
   await assertUnitScopedProductOpeningStock(app, scope, request, resource, body);
@@ -246,7 +246,6 @@ export async function handleCreateWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, body, 'workspace:data:write');
   await assertCalendarAvailability(app, scope, resource, body, undefined, effectiveBusinessUnitIds(request));
   await assertProductIntegrity(app, scope, resource, body);
-  await assertFinanceCatalogNameAvailable(app, scope, resource, body);
   await assertSingletonResourceAvailable(app, scope, resource);
   body = await withRecordOwner(request, resource, body, actor.id);
   await requireWorkspaceAccess(request, resource, 'create', body);
@@ -263,8 +262,6 @@ export async function handleCreateWorkspaceRecord(
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
-    if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
-    if (resource === 'finance' && isPartyNotFound(error)) throw financePartyNotFound();
     throw error;
   }
   await publishWorkspaceAutomationEvent(app, {
@@ -327,8 +324,6 @@ export async function handleUpdateWorkspaceRecord(
   // F1-C3: edit no registro anterior E no resultado (não move para fora do escopo nem do dono).
   await requireWorkspaceAccess(request, resource, 'edit', previous);
   await requireWorkspaceAccess(request, resource, 'edit', { ...previous, ...body });
-  // F2-C5/FIX1: título da venda ou da comissão só aceita baixa e novo vencimento (409 *_LOCKED).
-  assertFinanceRecordChange(resource, previous, body);
   assertUnitScopedAssignmentImmutable(resource, previous, body);
   await assertWorkspaceModuleStateTransition(app, scope, resource, { ...previous, ...body }, previous, {
     actorId: actor.id,
@@ -339,7 +334,6 @@ export async function handleUpdateWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, body, 'workspace:data:write');
   await assertCalendarAvailability(app, scope, resource, body, id, effectiveBusinessUnitIds(request));
   await assertProductIntegrity(app, scope, resource, body, id);
-  await assertFinanceCatalogNameAvailable(app, scope, resource, body, id);
 
   const audit = recordAudit(request, app);
   let record: WorkspaceRecordData | undefined;
@@ -353,8 +347,6 @@ export async function handleUpdateWorkspaceRecord(
   } catch (error) {
     if (resource === 'modules' && body.recordType === 'module_state' && isPostgresCode(error, '23505')) throw new WorkspaceRecordRouteError('WORKSPACE_MODULE_STATE_CONFLICT', 'Este módulo já possui uma configuração nesta empresa.', 409);
     if (resource === 'calendar' && isPostgresCode(error, '23P01')) throw new WorkspaceRecordRouteError('CALENDAR_PROFESSIONAL_CONFLICT', 'Este profissional já possui um atendimento nesse horário.', 409);
-    if (resource === 'finance' && isPartyDeleted(error)) throw financePartyDeleted();
-    if (resource === 'finance' && isPartyNotFound(error)) throw financePartyNotFound();
     throw error;
   }
 
@@ -410,8 +402,6 @@ export async function handleDeleteWorkspaceRecord(
   }
   assertUnitScopedRecordAccess(request, resource, previous, 'workspace:data:write');
   await requireWorkspaceAccess(request, resource, 'delete', previous);
-  // F2-C5/FIX1: título da venda ou da comissão sai pelo cancelamento dela, nunca por exclusão.
-  assertFinanceRecordChange(resource, previous, null);
 
   const audit = recordAudit(request, app);
   const deleted = await app.workspaceRecords.delete({
@@ -535,7 +525,6 @@ function recordAudit(request: FastifyRequest, app: FastifyInstance) {
   };
 }
 
-const financeCatalogResources = new Set<WorkspaceRecordResource>(['finance-categories', 'finance-cost-centers']);
 const singletonResources = new Set<WorkspaceRecordResource>(['health-score-settings']);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
@@ -769,14 +758,6 @@ export function assertProductStockMutation(current: WorkspaceRecordData | undefi
     throw new WorkspaceRecordRouteError('PRODUCT_KIT_STOCK_DERIVED', 'O saldo de um kit é calculado pelos componentes e não pode ser informado separadamente.', 422);
   }
 }
-async function assertFinanceCatalogNameAvailable(app: FastifyInstance, scope: { tenantId: string; companyId: string }, resource: WorkspaceRecordResource, data: WorkspaceRecordData, excludeId?: string) {
-  if (!financeCatalogResources.has(resource) || typeof data.name !== 'string') return;
-  const normalized = data.name.trim().toLocaleLowerCase('pt-BR');
-  const records = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource });
-  if (records.some((item) => item.id !== excludeId && typeof item.name === 'string' && item.name.trim().toLocaleLowerCase('pt-BR') === normalized)) {
-    throw new WorkspaceRecordRouteError('FINANCE_CATALOG_NAME_CONFLICT', 'Já existe um item com este nome.', 409);
-  }
-}
 async function assertSingletonResourceAvailable(app: FastifyInstance, scope: { tenantId: string; companyId: string }, resource: WorkspaceRecordResource) {
   if (!singletonResources.has(resource)) return;
   const records = await app.workspaceRecords.list({ ...scope, resource, page: 1, pageSize: 1 });
@@ -829,18 +810,16 @@ async function assertWorkspaceModuleStateTransition(
 export function requiredWorkspaceModuleForResource(resource: WorkspaceRecordResource): string | undefined {
   if (resource === 'health-score-settings') return 'reports';
 
-  // Recursos do núcleo do produto. Sem estas linhas, `GET /api/finance` não
+  // Recursos do núcleo do produto. Sem estas linhas, a rota genérica do recurso não
   // passava por verificação de direito nenhuma: a matriz comercial era aplicada
   // apenas ao ATIVAR um módulo e ao esconder o menu, então quem chamasse a API
-  // diretamente contornava a restrição inteira.
+  // diretamente contornava a restrição inteira. (F3-C5: o financeiro antigo saiu daqui;
+  // as rotas dele respondem 410 antes de qualquer conferência.)
   return coreResourceModules[resource];
 }
 
 /** Recurso → módulo do produto. O direito vem da matriz, via o módulo. */
 const coreResourceModules: Partial<Record<WorkspaceRecordResource, string>> = {
-  finance: 'finance',
-  'finance-categories': 'finance',
-  'finance-cost-centers': 'finance',
   automations: 'automations',
   contracts: 'contracts',
 };
@@ -910,6 +889,8 @@ export async function handleSaveWorkspacePreferences(
  * F2-I3: os recursos que viraram domínio próprio (contacts, products, deals, contracts, pos-quotes,
  * pos-commission-rules, pos-commissions) respondem 410 RESOURCE_MOVED com o destino, para qualquer
  * perfil, depois da sessão e antes de consulta, corpo, módulo, acesso ou banco — sem devolver dado.
+ * F3-C5: o financeiro antigo (títulos, categorias e centros de custo em JSON) também, com o destino no
+ * financeiro novo; as rotas dele recusam já no `onRequest` (plugins/public-workspace-records.ts).
  */
 export function gateMovedResource(request: FastifyRequest, resourceOverride?: string): void {
   requireAuthentication(request);
@@ -1006,42 +987,6 @@ function isLowStock(record: WorkspaceRecordData | undefined): boolean {
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-/**
- * F2-FIX18/FIX19: recusas do gatilho finance_party_alive (migração 20261202003500). O código estável é
- * SQLSTATE 23503 + HINT fixo (DZ23_FINANCE_PARTY_DELETED / DZ23_FINANCE_PARTY_NOT_FOUND), lido direto do
- * erro do pg ou de `cause` (drizzle embrulha). O texto da mensagem NÃO conta (pode mudar).
- */
-const FINANCE_PARTY_DELETED_HINT = 'DZ23_FINANCE_PARTY_DELETED';
-const FINANCE_PARTY_NOT_FOUND_HINT = 'DZ23_FINANCE_PARTY_NOT_FOUND';
-
-function hasPostgresHint(error: unknown, code: string, hint: string): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const value = error as { code?: unknown; hint?: unknown; cause?: { code?: unknown; hint?: unknown } };
-  if (value.code === code && value.hint === hint) return true;
-  return Boolean(value.cause && typeof value.cause === 'object' && value.cause.code === code && value.cause.hint === hint);
-}
-
-/** Pessoa do título excluída (422 FINANCE_PARTY_DELETED). */
-export function isPartyDeleted(error: unknown): boolean {
-  return hasPostgresHint(error, '23503', FINANCE_PARTY_DELETED_HINT);
-}
-
-function financePartyDeleted(): WorkspaceRecordRouteError {
-  return new WorkspaceRecordRouteError('FINANCE_PARTY_DELETED', 'A pessoa deste título foi excluída. Escolha outra pessoa.', 422);
-}
-
-/**
- * Pessoa do título que não é desta empresa — de outra empresa ou inquilino, inexistente ou fora do formato
- * uuid (422 FINANCE_PARTY_NOT_FOUND).
- */
-export function isPartyNotFound(error: unknown): boolean {
-  return hasPostgresHint(error, '23503', FINANCE_PARTY_NOT_FOUND_HINT);
-}
-
-function financePartyNotFound(): WorkspaceRecordRouteError {
-  return new WorkspaceRecordRouteError('FINANCE_PARTY_NOT_FOUND', 'A pessoa deste título não foi encontrada nesta empresa. Escolha outra pessoa.', 422);
 }
 
 function isPostgresCode(error: unknown, code: string): boolean {

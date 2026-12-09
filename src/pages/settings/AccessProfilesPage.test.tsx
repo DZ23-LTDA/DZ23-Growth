@@ -30,7 +30,7 @@ vi.mock("@/services/access-profiles.service", () => ({
   },
 }));
 vi.mock("@/services/team.service", () => ({ TeamApiClient: { list: api.members } }));
-vi.mock("@/services/finance.service", () => ({ financeService: { listCostCenterEntries: api.costCenters } }));
+vi.mock("@/features/finance-settings/api", () => ({ listCostCenters: api.costCenters }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 

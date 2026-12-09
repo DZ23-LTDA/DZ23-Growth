@@ -19,17 +19,6 @@ import {
 // Fields marked `.passthrough()` keep extra server fields around without
 // tripping the parser during backend evolution.
 
-const FinanceContractSchema = z
-  .object({
-    id: z.string(),
-    customer: z.string().optional(),
-    description: z.string().optional(),
-    amount: z.number().optional(),
-    status: z.string().optional(),
-    dueAt: z.string().optional(),
-  })
-  .passthrough();
-
 const InventoryMovementContractSchema = z
   .object({
     id: z.string(),
@@ -104,7 +93,6 @@ export type WorkspaceResource = (typeof WORKSPACE_RESOURCES)[number];
 export const REST_SCHEMAS: Partial<Record<DomainKey, z.ZodTypeAny>> = {
   users: UserSchema.passthrough(),
   companies: CompanySchema.passthrough(),
-  finance: FinanceContractSchema,
   inventory: InventoryMovementContractSchema,
   documents: DocumentContractSchema,
   // memberships schema is exposed for services that need it directly

@@ -9,7 +9,7 @@ import type { FinanceLedgerRepository } from '../finance/ledger/ledger.repositor
 import type { FinanceActor, FinanceLedgerAuditWriter } from '../finance/ledger/ledger.service.js';
 import type { InstallmentRow } from '../finance/ledger/ledger.types.js';
 import type { FinanceScope, FinanceSetupRepository } from '../finance/setup/setup.repository.js';
-import type { CommissionPayableInput, CommissionPayableLookup, CommissionPayablesPort } from './commission-payables.adapter.js';
+import type { CommissionPayableInput, CommissionPayableLookup, CommissionPayablesPort } from './commission-payables.port.js';
 import type { CommissionScope } from './commission.types.js';
 
 /**

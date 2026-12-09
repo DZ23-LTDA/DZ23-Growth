@@ -11,7 +11,6 @@ import { createEntityHooks } from "./createEntityHooks";
 import { queryKeys } from "@/services/queryKeys";
 import {
   tasksService,
-  financeService,
   inventoryService,
   calendarService,
   modulesService,
@@ -26,7 +25,6 @@ import {
 } from "@/services";
 
 export const useTasksHooks = createEntityHooks(tasksService, queryKeys.tasks, { domain: "tasks" });
-export const useFinanceHooks = createEntityHooks(financeService, queryKeys.finance, { domain: "finance" });
 export const useInventoryHooks = createEntityHooks(inventoryService, queryKeys.inventory, { domain: "inventory" });
 export const useCalendarHooks = createEntityHooks(calendarService, queryKeys.calendar, { domain: "calendar" });
 export const useModulesHooks = createEntityHooks(modulesService, queryKeys.modules, { domain: "modules" });
@@ -47,7 +45,7 @@ export const useUpdateTask = useTasksHooks.useUpdate;
 export const useDeleteTask = useTasksHooks.useRemove;
 export { useTaskBulkActions } from "./useTaskBulkActions";
 
-export const useFinance = useFinanceHooks.useList;
+export { useFinance } from "./useFinance";
 export const useInventory = useInventoryHooks.useList;
 export const useCalendar = useCalendarHooks.useList;
 export const useModules = useModulesHooks.useList;

@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-import { sql } from 'drizzle-orm';
-
 import { formatBRL } from '../../../shared/src/money.js';
 import { centsToDecimal } from '../pricing/index.js';
 
@@ -9,11 +7,10 @@ import type { DatabaseTransaction } from '../database/index.js';
 import type { CommissionScope } from './commission.types.js';
 
 /**
- * F2-C6: título a pagar do pagamento de comissão. Na F2 ele mora no recurso `finance`
- * (workspace_records), que o Financeiro já mostra, com `direction: 'pagar'` e `origin: 'comissao'`
- * (mesmo padrão do PDV e dos recebíveis da venda); a F3 troca este adaptador pelo razão sem tocar
- * nas comissões. Tudo na transação do pagamento: o título entra ou sai junto com as entradas pagas
- * e a auditoria.
+ * F2-C6: porta do título a pagar do pagamento de comissão. Tudo na transação do pagamento: o título entra
+ * ou sai junto com as entradas pagas e a auditoria. Desde a F3-C2 o título mora no razão
+ * (`LedgerCommissionPayables`, `ledger-commission-payables.adapter.ts`); F3-C5: o adaptador antigo (título
+ * em JSON no `workspace_records`) foi removido. Aqui ficam a porta e o Financeiro em memória do app de teste.
  */
 export type CommissionPayableStatus = 'aberta' | 'paga' | 'cancelada' | 'outro';
 
@@ -21,7 +18,7 @@ export type CommissionPayableStatus = 'aberta' | 'paga' | 'cancelada' | 'outro';
  * F2-FIX1 (achado 1): `statusOf` distingue o título apagado no Financeiro (`'removida'`) do que nunca
  * existiu (`null`). Os dois são falha FECHADA no cancelamento do pagamento: sem o título não dá para
  * saber se a comissão foi paga, então o pagamento não é desfeito (e a comissão não fica a pagar de novo).
- * O título já não pode ser excluído pela API de registros (`assertFinanceRecordChange`).
+ * No razão o título da comissão é travado por origem (`finance/ledger/origin-locks.ts`).
  */
 export type CommissionPayableLookup = CommissionPayableStatus | 'removida' | 'parcial';
 
@@ -69,7 +66,7 @@ export interface CommissionPayablesPort<Tx = DatabaseTransaction> {
   cancel(tx: Tx, scope: CommissionScope, recordId: string, input: { reason: string; actorId: string }): Promise<void>;
 }
 
-/** Dados do título no formato do Financeiro (valor em reais para a tela antiga e em centavos). */
+/** Dados do título no Financeiro em memória (valor em reais e em centavos). */
 export function commissionPayableData(input: CommissionPayableInput, now: Date): Record<string, unknown> {
   const reais = Number(centsToDecimal(input.totalCents));
   return {
@@ -100,56 +97,6 @@ function normalizeStatus(value: unknown): CommissionPayableStatus {
   if (value === 'paga' || value === 'pago') return 'paga';
   if (value === 'cancelada' || value === 'cancelado') return 'cancelada';
   return 'outro';
-}
-
-export class DrizzleCommissionPayables implements CommissionPayablesPort<DatabaseTransaction> {
-  async createForPayout(tx: DatabaseTransaction, scope: CommissionScope, input: CommissionPayableInput): Promise<{ recordId: string }> {
-    const recordId = randomUUID();
-    const now = new Date();
-    await tx.execute(sql`
-      INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at)
-      VALUES (${recordId}::uuid, ${scope.tenantId}, ${scope.companyId}, 'finance', ${JSON.stringify(commissionPayableData(input, now))}::jsonb,
-        ${input.actorId}, ${input.actorId}, ${now}, ${now})
-    `);
-    return { recordId };
-  }
-
-  async statusOf(tx: DatabaseTransaction, scope: CommissionScope, recordId: string): Promise<CommissionPayableLookup | null> {
-    const result = await tx.execute(sql`
-      SELECT data, (deleted_at IS NOT NULL) AS deleted FROM public.workspace_records
-      WHERE id = ${recordId}::uuid AND tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-        AND resource = 'finance'
-      FOR UPDATE
-    `);
-    const row = result.rows[0] as { data?: unknown; deleted?: unknown } | undefined;
-    if (!row) return null;
-    return commissionPayableLookup(asRecord(row.data), row.deleted === true);
-  }
-
-  async cancel(tx: DatabaseTransaction, scope: CommissionScope, recordId: string, input: { reason: string; actorId: string }): Promise<void> {
-    const now = new Date();
-    const event = [{ at: now.toISOString(), kind: 'status', message: `Pagamento de comissão cancelado: ${input.reason}` }];
-    await tx.execute(sql`
-      UPDATE public.workspace_records
-      SET data = jsonb_set(
-        jsonb_set(data, '{status}', '"cancelada"'::jsonb, true),
-        '{events}', COALESCE(data->'events', '[]'::jsonb) || ${JSON.stringify(event)}::jsonb, true
-      ), updated_by = ${input.actorId}, updated_at = ${now}
-      WHERE id = ${recordId}::uuid AND tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-        AND resource = 'finance' AND deleted_at IS NULL
-    `);
-  }
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (typeof value === 'string') {
-    try {
-      return asRecord(JSON.parse(value));
-    } catch {
-      return {};
-    }
-  }
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 type StoredPayable = { id: string; scope: CommissionScope; status: CommissionPayableStatus; data: Record<string, unknown>; deleted?: boolean };

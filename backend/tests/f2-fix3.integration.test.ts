@@ -8,7 +8,10 @@ import { AccessService } from '../api/src/access-control/access.service.js';
 import { CommissionsService, drizzleCommissionStore } from '../api/src/commissions/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { DrizzleSalesFinanceRefs, createSalesReceivablesAdapter } from '../api/src/finance/index.js';
+import { createLedgerFinanceRefs } from '../api/src/finance/ledger-finance-refs.js';
+import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { handleUpdateWorkspaceRecord } from '../api/src/routes/workspace-records/index.js';
 import { NoopInventoryPort } from '../api/src/sales/index.js';
@@ -17,6 +20,7 @@ import { WorkspaceRecordsRepository } from '../api/src/workspace-records/index.j
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -27,8 +31,10 @@ import '../api/src/plugins/auth.js';
 
 /*
  * F2-FIX3 no Postgres real (banco descartável dz23_f2_fix3, como dz23_app), pelos caminhos de
- * produção (SalesService + SalesReceivablesAdapter + CommissionsService + rota do Financeiro com o
- * repositório de verdade):
+ * produção. F3-C5: o Financeiro é o razão — SalesService + LedgerReceivablesAdapter + CommissionsService
+ * (título da comissão no razão) + LedgerFinanceRefs; a rota antiga do Financeiro responde 410. O que era
+ * só do JSON antigo saiu: a situação "vazia ou desconhecida" (achado 5; o razão só tem situações válidas)
+ * e o cancelamento "por fora" direto no banco (o razão não deixa):
  *   1. venda em 2 parcelas, comissão por recebimento: 1ª recebida no Financeiro, cancelar a 2ª pelo
  *      Financeiro → 409; a comissão libera só a metade (não 100 %);
  *   2. baixa parcial no título do pagamento de comissão → cancelar o pagamento 409 e nada desfeito;
@@ -41,10 +47,12 @@ const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-fix3-${randomUUID()}`;
-const companyA = `empresa-a-${randomUUID()}`;
-const companyB = `empresa-b-${randomUUID()}`;
+// F3-C5: o razão exige inquilino e empresas de verdade (uuid), com os padrões do financeiro.
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
+const scopeB = { tenantId, companyId: companyB };
 const PARTY = randomUUID();
 const PARTY_OPEN = randomUUID();
 const ITEM = randomUUID();
@@ -69,17 +77,18 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     database = new DatabaseService(ConfigService.fromEnv(validEnv({
       DATABASE_URL: appUrl, DATABASE_POOL_MAX: '8', DATABASE_CONNECTION_TIMEOUT: '15000', DATABASE_STATEMENT_TIMEOUT: '15000',
     })));
-    const receivables = createSalesReceivablesAdapter(database);
+    const receivables = createLedgerReceivablesAdapter(database);
     commissions = new CommissionsService(drizzleCommissionStore(database), { receivables });
     sales = new SalesService<DatabaseTransaction>({
       store: postgresSalesStore(database),
-      lookups: postgresSalesLookups(database),
+      lookups: { ...postgresSalesLookups(database), finance: createLedgerFinanceRefs(database) },
       receivables,
       commissions,
       inventory: new NoopInventoryPort<DatabaseTransaction>(),
       today: () => '2026-12-02',
     });
     await cleanup();
+    await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'fix3');
     for (const [id, name] of [[PARTY, 'Cliente Duas Parcelas Ltda'], [PARTY_OPEN, 'Cliente Em Aberto Ltda']] as const) {
       await admin.query(
         `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
@@ -94,16 +103,15 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 1000, 'recebimento', 'teste:fixture')`, [tenantId, companyA, RECEIVE_SP]);
     await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Fábio Faturamento', 'user-fabio', 'teste:fixture')`, [BILLING_SP, tenantId, companyA]);
     await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 500, 'faturamento', 'teste:fixture')`, [tenantId, companyA, BILLING_SP]);
-    // Catálogos do Financeiro: centro de custo e categoria da empresa A; centro de custo da empresa B
-    // (mesmo inquilino); conta bancária conhecida pela A só por já estar num lançamento dela (F1).
-    for (const [id, company, resource, name] of [[CC_A, companyA, 'finance-cost-centers', 'Loja'], [CC_B, companyB, 'finance-cost-centers', 'Loja B'], [CAT_A, companyA, 'finance-categories', 'Vendas']] as const) {
-      await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)`,
-        [id, tenantId, company, resource, JSON.stringify({ name }), owner]);
+    // Cadastros do Financeiro (razão): centro de custo e categoria de receita da empresa A; centro de custo da
+    // empresa B (mesmo inquilino). A conta é a padrão de cada empresa.
+    for (const [id, company, name] of [[CC_A, companyA, 'Loja'], [CC_B, companyB, 'Loja B']] as const) {
+      await admin.query('INSERT INTO public.fin_cost_centers (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, $4, $5)', [id, tenantId, company, name, owner]);
     }
-    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-      [randomUUID(), tenantId, companyA, JSON.stringify({ direction: 'pagar', customer: 'Aluguel', amount: 10, status: 'paga', bankAccountId: 'conta-itau-a' }), owner]);
-    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-      [randomUUID(), tenantId, companyB, JSON.stringify({ direction: 'pagar', customer: 'Aluguel B', amount: 10, status: 'paga', bankAccountId: 'conta-itau-b' }), owner]);
+    await admin.query(
+      `INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, "position", created_by)
+       VALUES ($1, $2, $3, 'Vendas FIX3', 'receita', 'receita_bruta', 500, $4)`, [CAT_A, tenantId, companyA, owner],
+    );
     server = await buildServer();
   });
 
@@ -118,13 +126,15 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     for (const nameOf of ['commission_payout_lines', 'commission_payouts']) await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1 AND reversed_entry_id IS NOT NULL', [tenantId]);
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1', [tenantId]);
-    await admin.query('DELETE FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId]);
+    await deleteLedgerDataOfTenant(admin, tenantId);
     await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);
     await deleteSalesDocumentsOfTenant(admin, tenantId, { extraStatements: [['DELETE FROM public.sales_settings WHERE tenant_id = $1', [tenantId]]] });
     await admin.query('DELETE FROM public.document_sequences WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     for (const nameOf of ['commission_rules', 'salespeople', 'catalog_items', 'parties']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await deleteLedgerTestCompanies(admin, tenantId);
   }
 
   async function buildServer(): Promise<FastifyInstance> {
@@ -171,11 +181,23 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
 
   async function titlesOf(saleId: string): Promise<Array<{ id: string; installment: number; status: string }>> {
     const { rows } = await admin.query(
-      `SELECT r.id::text AS id, l.installment, r.data->>'status' AS status FROM public.sales_receivable_links l
-         JOIN public.workspace_records r ON r.id = l.workspace_record_id WHERE l.tenant_id = $1 AND l.sale_id = $2 ORDER BY l.installment`,
+      `SELECT i.id::text AS id, l.installment, i.status FROM public.sales_receivable_links l
+         JOIN public.fin_installments i ON i.tenant_id = l.tenant_id AND i.company_id = l.company_id AND i.id = l.fin_installment_id
+        WHERE l.tenant_id = $1 AND l.sale_id = $2 ORDER BY l.installment`,
       [tenantId, saleId],
     );
     return rows as Array<{ id: string; installment: number; status: string }>;
+  }
+
+  const ledger = () => new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+  const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+
+  /** Baixa no razão (a conta padrão abre hoje: baixa de hoje); sem valor, a parcela inteira. */
+  async function receive(installmentId: string, principalCents?: number): Promise<void> {
+    await database.withTenantScope(scopeA, (tx) => ledger().settle(tx, { actorId: owner, access: 'system', via: 'api' }, scopeA, {
+      installmentId, paidOn: today(), bankAccountId: defaultBankAccountId(scopeA), method: 'pix', source: 'manual',
+      ...(principalCents === undefined ? {} : { principalCents }), fineCents: 0, interestCents: 0, idempotencyKey: `fix3-baixa-${randomUUID()}`,
+    }));
   }
 
   async function countSales(): Promise<number> {
@@ -194,18 +216,13 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     const [first, second] = await titlesOf(sale.id);
     expect([first!.status, second!.status]).toEqual(['aberta', 'aberta']);
 
-    const paid = await patchFinance(first!.id, { status: 'paga', paidAt: '2026-11-05T12:00:00.000Z', paidAmountCents: 50000 });
-    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    await receive(first!.id);
+    // F3-C5: a rota antiga do Financeiro não cancela mais nada (410); no razão o título da venda só sai pela venda.
     const refused = await patchFinance(second!.id, { status: 'cancelada' });
-    expect(refused.status).toBe(409);
-    expect(refused.body.error).toMatchObject({
-      code: 'RECEIVABLE_FROM_SALE_LOCKED',
-      message: `Este título veio da Venda nº ${sale.number} e só é cancelado pelo cancelamento da venda. Cancele a venda em Vendas.`,
-    });
+    expect(refused.status).toBe(410);
+    expect(refused.body.error).toMatchObject({ code: 'RESOURCE_MOVED' });
     expect((await titlesOf(sale.id)).map((title) => title.status)).toEqual(['paga', 'aberta']);
 
-    // Mesmo se a 2ª ficasse cancelada por fora (legado, direto no banco), a comissão não libera 100 %.
-    await admin.query(`UPDATE public.workspace_records SET data = jsonb_set(data, '{status}', '"cancelada"') WHERE id = $1`, [second!.id]);
     const { payout } = await commissions.createPayout(commissionContext(), {
       salespersonId: RECEIVE_SP, from: '2026-11-01', to: '2026-11-30', dueDate: '2026-12-10', idempotencyKey: `fix3-metade-${randomUUID()}`,
     });
@@ -223,52 +240,67 @@ describeWithDatabase('F2-FIX3: correções da revisão da onda 3 no PostgreSQL',
     });
     expect(payout.totalCents).toBe(5000);
 
+    // F3-C5: a rota antiga do Financeiro responde 410 (o vencimento do título da comissão é travado no razão
+    // por origem — finance-origin-locks.test.ts).
     const due = await patchFinance(payout.payableRecordId, { dueAt: '2026-11-30' });
-    expect(due.status).toBe(409);
-    expect(due.body.error?.code).toBe('PAYABLE_FROM_COMMISSION_LOCKED');
-    expect((await patchFinance(payout.payableRecordId, { dueAt: '2026-11-10T00:00:00.000Z' })).status).toBe(409); // dia 09 em São Paulo
-    expect((await patchFinance(payout.payableRecordId, { dueAt: '2026-11-10' })).status).toBe(200);
+    expect(due.status).toBe(410);
+    expect(due.body.error?.code).toBe('RESOURCE_MOVED');
 
-    const partial = await patchFinance(payout.payableRecordId, { paidAmount: 10 });
-    expect(partial.status, JSON.stringify(partial.body)).toBe(200);
+    // Baixa parcial (R$ 10,00) no título do pagamento: cancelar o pagamento → 409 e nada desfeito.
+    await receive(payout.payableRecordId, 1000);
     await expect(commissions.cancelPayout(commissionContext(), payout.id, { reason: 'valor errado' }))
       .rejects.toMatchObject({ code: 'COMMISSION_PAYOUT_PARTIALLY_PAID', statusCode: 409 });
     expect((await admin.query('SELECT status FROM public.commission_payouts WHERE id = $1', [payout.id])).rows[0]).toEqual({ status: 'aberto' });
-    expect((await admin.query("SELECT data->>'status' AS status, data->>'dueAt' AS due FROM public.workspace_records WHERE id = $1", [payout.payableRecordId])).rows[0])
-      .toEqual({ status: 'aberta', due: '2026-11-10' });
+    expect((await admin.query('SELECT status, due_date::text AS due, paid_cents::int AS paid FROM public.fin_installments WHERE id = $1', [payout.payableRecordId])).rows[0])
+      .toEqual({ status: 'parcial', due: '2026-11-10', paid: 1000 });
     const entries = await admin.query('SELECT status, paid::text FROM public.commission_entries WHERE tenant_id = $1 AND salesperson_id = $2', [tenantId, BILLING_SP]);
     expect(entries.rows).toEqual([{ status: 'paga', paid: '50.00' }]);
   });
 
-  it('achado 5: título sem situação ou com situação desconhecida conta no valor em aberto do cliente (limite de crédito)', async () => {
-    const adapter = createSalesReceivablesAdapter(database);
-    for (const data of [{ amount: 100 }, { amount: 50, status: '' }, { amount: 30, status: 'rascunho' }, { amount: 999, status: 'paga' }, { amount: 777, status: 'cancelada' }]) {
-      await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-        [randomUUID(), tenantId, companyA, JSON.stringify({ direction: 'receber', partyId: PARTY_OPEN, customer: 'Cliente Em Aberto Ltda', ...data }), owner]);
+  it('achado 5 (F3-C5): o valor em aberto do cliente vem do razão — aberta e parcial contam (menos o recebido); paga e cancelada não', async () => {
+    const adapter = createLedgerReceivablesAdapter(database);
+    const ids: string[] = [];
+    for (const amountCents of [10000, 5000, 3000, 99900, 77700]) {
+      const view = await database.withTenantScope(scopeA, (tx) => ledger().createDocument(tx, { actorId: owner, access: 'system', via: 'api' }, scopeA, {
+        direction: 'receber', partyId: PARTY_OPEN, description: `Título ${amountCents}`, competenceDate: '2026-12-01', origin: 'manual', ownerId: owner,
+        allocations: [{ categoryId: CAT_A, amountCents }], installments: [{ dueDate: '2027-01-10', amountCents }], idempotencyKey: `fix3-aberto-${randomUUID()}`,
+      }));
+      ids.push(view.installments[0]!.id);
     }
-    expect(await adapter.openAmountForParty(scopeA, PARTY_OPEN)).toBe(18000);
+    await receive(ids[1]!, 2000); // parcial: 3000 em aberto
+    await receive(ids[3]!); // paga
+    await database.withTenantScope(scopeA, (tx) => ledger().cancelInstallments(tx, { actorId: owner, access: 'system', via: 'api' }, scopeA, { installmentIds: [ids[4]!], reason: 'teste' }));
+    expect(await adapter.openAmountForParty(scopeA, PARTY_OPEN)).toBe(10000 + 3000 + 3000);
   });
 
   it('achado 6: centro de custo, categoria e conta só desta empresa (a B do mesmo inquilino não serve) e no escopo do perfil; nada gravado', async () => {
-    const refs = new DrizzleSalesFinanceRefs(database);
-    expect(await refs.unknownRefs(scopeA, { costCenterId: CC_A, financeCategoryId: CAT_A, bankAccountId: 'conta-itau-a' })).toEqual([]);
-    expect(await refs.unknownRefs(scopeA, { costCenterId: CC_B, financeCategoryId: randomUUID(), bankAccountId: 'conta-itau-b' }))
+    const refs = createLedgerFinanceRefs(database);
+    expect(await refs.unknownRefs(scopeA, { costCenterId: CC_A, financeCategoryId: CAT_A, bankAccountId: defaultBankAccountId(scopeA) })).toEqual([]);
+    expect(await refs.unknownRefs(scopeA, { costCenterId: CC_B, financeCategoryId: randomUUID(), bankAccountId: defaultBankAccountId(scopeB) }))
       .toEqual(['financeCategoryId', 'costCenterId', 'bankAccountId']);
 
     const before = await countSales();
     const base = { kind: 'venda' as const, partyId: PARTY, items: [{ itemId: ITEM, quantity: '1', unitPriceCents: 100000 }] };
     await expect(sales.create(salesContext(), { ...base, idempotencyKey: `fix3-ccb-${randomUUID()}`, costCenterId: CC_B }))
       .rejects.toMatchObject({ statusCode: 422, code: 'SALES_FINANCE_REF_UNKNOWN', details: { fields: ['costCenterId'] } });
-    await expect(sales.create(salesContext({ financeScopes: { bankAccountIds: ['conta-caixa-a'], costCenterIds: 'all' } }), {
-      ...base, idempotencyKey: `fix3-escopo-${randomUUID()}`, bankAccountId: 'conta-itau-a',
+    await expect(sales.create(salesContext({ financeScopes: { bankAccountIds: [randomUUID()], costCenterIds: 'all' } }), {
+      ...base, idempotencyKey: `fix3-escopo-${randomUUID()}`, bankAccountId: defaultBankAccountId(scopeA),
     })).rejects.toMatchObject({ statusCode: 403, code: 'ACCESS_SCOPE_DENIED' });
     expect(await countSales()).toBe(before);
 
-    const ok = await sales.create(salesContext({ financeScopes: { bankAccountIds: ['conta-itau-a'], costCenterIds: [CC_A] } }), {
-      ...base, idempotencyKey: `fix3-ok-${randomUUID()}`, costCenterId: CC_A, financeCategoryId: CAT_A, bankAccountId: 'conta-itau-a',
+    const ok = await sales.create(salesContext({ financeScopes: { bankAccountIds: [defaultBankAccountId(scopeA)], costCenterIds: [CC_A] } }), {
+      ...base, idempotencyKey: `fix3-ok-${randomUUID()}`, costCenterId: CC_A, financeCategoryId: CAT_A, bankAccountId: defaultBankAccountId(scopeA),
     });
     const [title] = await titlesOf(ok.id);
-    const stored = await admin.query('SELECT data FROM public.workspace_records WHERE id = $1', [title!.id]);
-    expect(stored.rows[0].data).toMatchObject({ costCenterId: CC_A, categoryId: CAT_A, bankAccountId: 'conta-itau-a' });
+    const stored = await admin.query(
+      `SELECT i.expected_bank_account_id::text AS account, a.category_id::text AS category, a.cost_center_id::text AS center
+         FROM public.fin_installments AS i
+         JOIN public.fin_allocations AS a ON a.tenant_id = i.tenant_id AND a.company_id = i.company_id AND a.document_id = i.document_id
+        WHERE i.id = $1`, [title!.id],
+    );
+    expect(stored.rows).toEqual([{ account: defaultBankAccountId(scopeA), category: CAT_A, center: CC_A }]);
+    // F3-C5: a venda guarda as três referências como uuid ligado por FK composta aos cadastros do razão.
+    const sale = await admin.query('SELECT finance_category_id::text AS category, cost_center_id::text AS center, bank_account_id::text AS account FROM public.sales_documents WHERE id = $1', [ok.id]);
+    expect(sale.rows).toEqual([{ category: CAT_A, center: CC_A, account: defaultBankAccountId(scopeA) }]);
   });
 });

@@ -453,18 +453,19 @@ describe('F3-C1: troca de dono (H3) e renegociação pela venda (B3)', () => {
   });
 });
 
-describe('F3-C1: LedgerFinanceRefs confere categoria, centro e conta no razão (e aceita os ids antigos até o corte)', () => {
-  it('ids do razão desta empresa passam; de outra empresa, inexistentes ou categoria de despesa não passam; ids antigos do JSON passam', async () => {
+describe('F3-C1/C5: LedgerFinanceRefs confere categoria, centro e conta no razão (e, desde o corte, só no razão)', () => {
+  it('ids do razão desta empresa passam; de outra empresa, inexistentes ou categoria de despesa não passam; ids antigos do JSON não passam mais (F3-C5)', async () => {
     const fx = await setup();
-    const legacy = { categories: ['cat-antiga'], costCenters: ['cc-antigo'], bankAccounts: ['conta-antiga'] };
-    const refs = new LedgerFinanceRefs(inMemoryLedgerFinanceRefsBackend(fx.setup, { legacy: new Map([[`${scopeA.tenantId}\u0000${scopeA.companyId}`, legacy]]) }));
+    const refs = new LedgerFinanceRefs(inMemoryLedgerFinanceRefsBackend(fx.setup));
     expect(await refs.unknownRefs(scopeA, { financeCategoryId: fx.category, costCenterId: fx.center, bankAccountId: fx.account })).toEqual([]);
     expect(await refs.unknownRefs(scopeB, { financeCategoryId: fx.category, costCenterId: fx.center, bankAccountId: fx.account }))
       .toEqual(['financeCategoryId', 'costCenterId', 'bankAccountId']);
     expect(await refs.unknownRefs(scopeA, { financeCategoryId: fx.despesa })).toEqual(['financeCategoryId']);
     expect(await refs.unknownRefs(scopeA, { financeCategoryId: '99999999-9999-4999-8999-999999999999', bankAccountId: 'nada' }))
       .toEqual(['financeCategoryId', 'bankAccountId']);
-    expect(await refs.unknownRefs(scopeA, { financeCategoryId: 'cat-antiga', costCenterId: 'cc-antigo', bankAccountId: 'conta-antiga' })).toEqual([]);
+    // F3-C5: o id antigo do JSON (que a C3 não copiou com o mesmo id) não é mais aceito.
+    expect(await refs.unknownRefs(scopeA, { financeCategoryId: 'cat-antiga', costCenterId: 'cc-antigo', bankAccountId: 'conta-antiga' }))
+      .toEqual(['financeCategoryId', 'costCenterId', 'bankAccountId']);
     expect(await refs.unknownRefs(scopeA, {})).toEqual([]);
   });
 });

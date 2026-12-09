@@ -6,26 +6,31 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { drizzleCreditChecksStore } from '../api/src/credit/index.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { createSalesReceivablesAdapter } from '../api/src/finance/index.js';
+import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { DrizzlePartiesRepository } from '../api/src/parties/index.js';
 import { DrizzlePricingRepository } from '../api/src/pricing/index.js';
 import { PartySummaryService, SalesReportService } from '../api/src/sales-reports/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
-import type { SalesReceivablesAdapter } from '../api/src/finance/index.js';
+import type { LedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { SalesDocument } from '../shared/src/sales.js';
 
 /*
  * F2-C8 no Postgres real (banco descartável dz23_f2_c8, como dz23_app, RLS por empresa), com os
- * leitores de produção: DrizzleSalesRepository, SalesReceivablesAdapter (C5, recurso `finance`),
+ * leitores de produção: DrizzleSalesRepository, LedgerReceivablesAdapter (F3-C1; o adaptador da F2, com títulos
+ * `finance` em JSON, saiu no corte F3-C5),
  * DrizzlePartiesRepository, DrizzlePricingRepository e consultas de crédito.
  *   - só venda confirmada entra (cancelada sai) e o relatório reconcilia com os títulos `finance`
  *     vinculados (differenceCents 0), com recebido e em aberto lidos do Financeiro;
- *   - título apagado no Financeiro aparece como diferença (nunca escondida);
+ *   - F3-C5: título do razão não se apaga (o app não tem DELETE; o de origem venda só sai pela venda), então a
+ *     reconciliação não ganha diferença escondida — o caso "título apagado" virou a prova dessa trava;
  *   - empresa B não soma venda nem título da A (e vice-versa); "só os seus" filtra no banco;
  *   - agrupamento por cliente e por item com os nomes gravados;
  *   - resumo do cliente: vendas, em aberto, vencido (pelo vencimento), orçamentos abertos e crédito;
@@ -36,9 +41,10 @@ const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-c8-${randomUUID()}`;
-const companyA = `empresa-a-${randomUUID()}`;
-const companyB = `empresa-b-${randomUUID()}`;
+// F3-C5: o razão exige inquilino e empresas de verdade (uuid), com os padrões do financeiro.
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const scopeB = { tenantId, companyId: companyB };
 const PARTY_A = randomUUID();
@@ -57,7 +63,7 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
   const admin = new Client({ connectionString: migrationUrl });
   let database: DatabaseService;
   let sales: DrizzleSalesRepository;
-  let receivables: SalesReceivablesAdapter<DatabaseTransaction>;
+  let receivables: LedgerReceivablesAdapter<DatabaseTransaction>;
   let reports: SalesReportService;
   let summaries: PartySummaryService;
   const ids: Record<string, SalesDocument> = {};
@@ -86,12 +92,13 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
       DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
     sales = new DrizzleSalesRepository(database);
-    receivables = createSalesReceivablesAdapter(database, { now: () => NOW });
+    receivables = createLedgerReceivablesAdapter(database, { now: () => NOW });
     reports = new SalesReportService({
       sales, receivables, parties: new DrizzlePartiesRepository(database), salespeople: new DrizzlePricingRepository(database), now: () => NOW,
     });
     summaries = new PartySummaryService({ sales, receivables, creditChecks: drizzleCreditChecksStore(database), today: () => '2026-12-20' });
     // Inquilino novo (UUID) a cada rodada: nada a limpar antes; a limpeza fica no afterAll.
+    await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'c8');
     for (const [company, party, name] of [[companyA, PARTY_A, 'Xis Comércio'], [companyB, PARTY_B, 'Empresa Bê']] as const) {
       await admin.query(
         `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, credit_status, created_by, updated_by)
@@ -146,9 +153,14 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
     });
 
     const paid = await admin.query(
-      `SELECT workspace_record_id::text AS id FROM public.sales_receivable_links WHERE tenant_id = $1 AND sale_id = $2 AND installment = 1`, [tenantId, ids.first!.id],
+      `SELECT fin_installment_id::text AS id FROM public.sales_receivable_links WHERE tenant_id = $1 AND sale_id = $2 AND installment = 1`, [tenantId, ids.first!.id],
     );
-    await admin.query(`UPDATE public.workspace_records SET data = data || '{"status":"paga","paidAt":"2026-12-11T12:00:00.000Z"}'::jsonb WHERE id = $1`, [paid.rows[0].id]);
+    // A 1ª parcela recebida no Financeiro: baixa no razão (a conta padrão abre hoje; a baixa é de hoje).
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    await inScope(scopeA, (tx) => ledger.settle(tx, { actorId: actor, access: 'system', via: 'api' }, scopeA, {
+      installmentId: paid.rows[0].id, paidOn: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()),
+      bankAccountId: defaultBankAccountId(scopeA), method: 'pix', source: 'manual', fineCents: 0, interestCents: 0, idempotencyKey: `baixa-c8-${paid.rows[0].id}`,
+    }));
   });
 
   afterAll(async () => {
@@ -159,8 +171,7 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM public.credit_checks WHERE tenant_id = $1', [tenantId]);
-    await admin.query('DELETE FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId]);
-    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+    await deleteLedgerDataOfTenant(admin, tenantId);
     // Os gatilhos de guarda das vendas também valem para o dono (dz23_migrator): a limpeza os desliga
     // só dentro desta transação (o ALTER volta no mesmo COMMIT). Outras suítes de integração rodam ao
     // mesmo tempo no mesmo banco: trava as 3 tabelas SEM ESPERAR (NOWAIT) e, se alguma estiver em uso,
@@ -191,9 +202,11 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
     }
     await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await deleteLedgerTestCompanies(admin, tenantId);
   }
 
-  it('o app roda como dz23_app (RLS valendo) e os títulos vieram do adaptador da C5', async () => {
+  it('o app roda como dz23_app (RLS valendo) e os títulos vieram do adaptador do razão (F3-C1)', async () => {
     const appClient = new Client({ connectionString: appUrl });
     await appClient.connect();
     try {
@@ -202,9 +215,14 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
       await appClient.end();
     }
     const { rows } = await admin.query(
-      "SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance' AND data ->> 'origin' = 'venda'", [tenantId],
+      `SELECT count(*)::int AS n FROM public.sales_receivable_links AS l
+         JOIN public.fin_installments AS i ON i.tenant_id = l.tenant_id AND i.company_id = l.company_id AND i.id = l.fin_installment_id
+         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+        WHERE l.tenant_id = $1 AND d.origin = 'venda'`, [tenantId],
     );
     expect(rows[0]).toEqual({ n: 5 }); // 2 + 1 + 1 (cancelada) na A; 1 na B
+    const legacy = await admin.query("SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+    expect(legacy.rows[0]).toEqual({ n: 0 });
   });
 
   it('só venda confirmada entra e o relatório reconcilia com as contas a receber vinculadas (differenceCents 0)', async () => {
@@ -284,17 +302,23 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
     expect(summary.restricted).toEqual([]);
   });
 
-  it('título apagado no Financeiro aparece como diferença na reconciliação (nunca escondida)', async () => {
+  it('F3-C5: título do razão não se apaga pelo app (sem DELETE) — a reconciliação continua sem diferença escondida', async () => {
     const link = await admin.query(
-      `SELECT workspace_record_id::text AS id FROM public.sales_receivable_links WHERE tenant_id = $1 AND sale_id = $2 AND installment = 2`, [tenantId, ids.first!.id],
+      `SELECT fin_installment_id::text AS id FROM public.sales_receivable_links WHERE tenant_id = $1 AND sale_id = $2 AND installment = 2`, [tenantId, ids.first!.id],
     );
-    await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [link.rows[0].id]);
+    const appClient = new Client({ connectionString: appUrl });
+    await appClient.connect();
     try {
-      const report = await reports.summary(scopeA, { ...DECEMBER, groupBy: 'mes' }, { canSeeReceivables: true });
-      expect(report.reconciliation).toEqual({ salesNetCents: 14501, receivablesCents: 9751, differenceCents: 4750 });
-      expect(report.groups).toEqual([{ key: '2026-12', label: 'dezembro de 2026', count: 2, netCents: 14501 }]);
+      await appClient.query('BEGIN');
+      await appClient.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
+      const removed = await appClient.query('DELETE FROM public.fin_installments WHERE id = $1', [link.rows[0].id]).then(() => 'NO_ERROR', (error: { code?: string }) => error.code);
+      expect(removed).toBe('42501');
     } finally {
-      await admin.query('UPDATE public.workspace_records SET deleted_at = NULL WHERE id = $1', [link.rows[0].id]);
+      await appClient.query('ROLLBACK').catch(() => undefined);
+      await appClient.end();
     }
+    const report = await reports.summary(scopeA, { ...DECEMBER, groupBy: 'mes' }, { canSeeReceivables: true });
+    expect(report.reconciliation).toEqual({ salesNetCents: 14501, receivablesCents: 14501, differenceCents: 0 });
+    expect(report.groups).toEqual([{ key: '2026-12', label: 'dezembro de 2026', count: 2, netCents: 14501 }]);
   });
 });

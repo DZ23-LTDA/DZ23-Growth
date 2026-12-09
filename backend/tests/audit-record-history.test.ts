@@ -34,7 +34,7 @@ const scopeA = { tenantId: tenant, companyId: companyA };
 const actors: Record<string, { id: string; tenantRole: string; companyRole: string }> = {
   dono: { id: 'user-dono', tenantRole: 'tenant_owner', companyRole: 'company_owner' },
   vendedor: { id: 'user-vendedor', tenantRole: 'operator', companyRole: 'operator' },
-  financeiroBa1: { id: 'user-fin-ba1', tenantRole: 'operator', companyRole: 'operator' },
+  comprasProprias: { id: 'user-compras-proprias', tenantRole: 'operator', companyRole: 'operator' },
 };
 
 class MemoryRecords {
@@ -58,9 +58,10 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
-const financeBa1: AccessGrant[] = [
-  { resource: 'finance_receivables', actions: ['view', 'create', 'edit'], ownOnly: false },
-  { resource: 'finance_payables', actions: ['view', 'create', 'edit'], ownOnly: false },
+// F3-C5: o exemplo era o financeiro antigo (conta bancária fora do escopo); o recurso acabou e o exemplo de
+// "registro fora do alcance do perfil" passa a ser compras só das próprias (vendedor não tem compras).
+const purchasesOwnOnly: AccessGrant[] = [
+  { resource: 'purchases', actions: ['view', 'create', 'edit'], ownOnly: true },
 ];
 
 function event(overrides: Partial<AuditTrailInsertRow>): AuditTrailInsertRow {
@@ -76,10 +77,10 @@ async function buildFixture() {
   const store = new InMemoryAuditTrailStore();
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
-  const ba1 = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeBa1, scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } });
+  const ownPurchases = access.addProfile(scopeA, { name: 'Compras só as suas', grants: purchasesOwnOnly, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
   access.addMember(scopeA, { userId: actors.dono!.id, companyRole: 'company_owner', tenantRole: 'tenant_owner', accessProfileId: presets.dono });
   access.addMember(scopeA, { userId: actors.vendedor!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
-  access.addMember(scopeA, { userId: actors.financeiroBa1!.id, companyRole: 'operator', accessProfileId: ba1 });
+  access.addMember(scopeA, { userId: actors.comprasProprias!.id, companyRole: 'operator', accessProfileId: ownPurchases });
   const names: Record<string, string> = { 'user-dono': 'Ana Dona', 'user-vendedor': 'Bruno Vendas' };
 
   const app = Fastify();
@@ -154,26 +155,38 @@ describe('F1-D3: GET /api/audit/records/:resource/:recordId (histórico de um re
     expect(response.body.data.items[0]).toMatchObject({ actorId: 'user-vendedor', actorName: 'Bruno Vendas', resource: 'contacts', recordId: id });
   });
 
-  it('sem `view` no recurso → 403; registro fora da conta do perfil → 403 ACCESS_SCOPE_DENIED', async () => {
+  it('sem `view` no recurso → 403; registro fora do alcance do perfil (de outro dono) → 403 ACCESS_OWN_ONLY', async () => {
     const { app, records, store } = await buildFixture();
-    const entry = records.seed('finance', { description: 'Venda', direction: 'receber', bankAccountId: 'ba2' });
-    await store.insert(event({ resource: 'finance', recordId: entry }));
-    expect((await get(app, 'vendedor', `/api/audit/records/finance/${entry}`)).status).toBe(403);
-    const scoped = await get(app, 'financeiroBa1', `/api/audit/records/finance/${entry}`);
+    const entry = records.seed('purchases', { title: 'Compra de papel', ownerId: 'user-dono' });
+    await store.insert(event({ resource: 'purchases', recordId: entry }));
+    expect((await get(app, 'vendedor', `/api/audit/records/purchases/${entry}`)).status).toBe(403);
+    const scoped = await get(app, 'comprasProprias', `/api/audit/records/purchases/${entry}`);
     expect(scoped.status).toBe(403);
-    expect(scoped.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    expect(scoped.body.error?.code).toBe('ACCESS_OWN_ONLY');
     expect(JSON.stringify(scoped.body)).not.toContain('Editou');
-    expect((await get(app, 'dono', `/api/audit/records/finance/${entry}`)).status).toBe(200);
+    expect((await get(app, 'dono', `/api/audit/records/purchases/${entry}`)).status).toBe(200);
+  });
+
+  it('F3-C5: histórico do financeiro antigo → 410 RESOURCE_MOVED (o histórico do título fica no razão), sem ler o registro', async () => {
+    const { app, records, store } = await buildFixture();
+    const entry = records.seed('tasks', { title: 'Só para ter um registro' });
+    await store.insert(event({ resource: 'finance', recordId: entry }));
+    for (const resource of ['finance', 'finance-categories', 'finance-cost-centers']) {
+      const response = await get(app, 'dono', `/api/audit/records/${resource}/${entry}`);
+      expect(response.status, resource).toBe(410);
+      expect(response.body.error).toMatchObject({ code: 'RESOURCE_MOVED' });
+      expect(JSON.stringify(response.body)).not.toContain('Editou');
+    }
   });
 
   it('registro excluído (ou de outra empresa): só quem vê o recurso inteiro; o resto recebe 404', async () => {
     const { app, store } = await buildFixture();
     const deleted = randomUUID();
-    await store.insert(event({ resource: 'finance', recordId: deleted, action: 'record.delete', summary: 'Excluiu' }));
-    const owner = await get(app, 'dono', `/api/audit/records/finance/${deleted}`);
+    await store.insert(event({ resource: 'purchases', recordId: deleted, action: 'record.delete', summary: 'Excluiu' }));
+    const owner = await get(app, 'dono', `/api/audit/records/purchases/${deleted}`);
     expect(owner.status).toBe(200);
     expect(owner.body.data.items).toHaveLength(1);
-    const restricted = await get(app, 'financeiroBa1', `/api/audit/records/finance/${deleted}`);
+    const restricted = await get(app, 'comprasProprias', `/api/audit/records/purchases/${deleted}`);
     expect(restricted.status).toBe(404);
     expect(JSON.stringify(restricted.body)).not.toContain('Excluiu');
   });

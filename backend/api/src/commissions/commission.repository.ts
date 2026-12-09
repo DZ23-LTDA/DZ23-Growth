@@ -3,12 +3,12 @@ import type { SQL } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
 import { DrizzlePricingRepository, centsToDecimal } from '../pricing/index.js';
-import { DrizzleCommissionPayables } from './commission-payables.adapter.js';
+import { postgresLedgerCommissionPayables } from './ledger-commission-payables.adapter.js';
 import { CommissionError } from './commission.types.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { CommissionRule, Salesperson } from '../pricing/index.js';
-import type { CommissionPayablesPort } from './commission-payables.adapter.js';
+import type { CommissionPayablesPort } from './commission-payables.port.js';
 import type {
   CommissionEntry,
   CommissionEntryDraft,
@@ -88,7 +88,8 @@ export function drizzleCommissionStore(database: DatabaseService): CommissionSto
   return {
     repository: new DrizzleCommissionRepository(database),
     directory: new DrizzleCommissionDirectory(database),
-    payables: new DrizzleCommissionPayables(),
+    // F3-C2/C5: o título a pagar da comissão mora no razão (o adaptador antigo, em JSON, saiu no corte).
+    payables: postgresLedgerCommissionPayables(),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
     scopeOf: async (tx) => {

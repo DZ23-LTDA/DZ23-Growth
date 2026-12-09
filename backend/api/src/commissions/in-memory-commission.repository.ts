@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { InMemoryCommissionPayables } from './commission-payables.adapter.js';
+import { InMemoryCommissionPayables } from './commission-payables.port.js';
 import { CommissionError } from './commission.types.js';
 
 import type { CommissionRule, InMemoryPricingRepository, Salesperson } from '../pricing/index.js';
