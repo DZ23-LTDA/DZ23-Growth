@@ -17,6 +17,9 @@ vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
   useAccess: () => fakeAccess(),
 }));
+vi.mock("@/hooks/useTenant", () => ({
+  useTenant: () => ({ tenant: { company: { id: "empresa-a", name: "Empresa A", plan: "growth" } }, tenants: [], switchTenant: vi.fn() }),
+}));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: state.user, setRole: vi.fn(), loading: false }),
 }));

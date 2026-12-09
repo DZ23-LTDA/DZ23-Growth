@@ -1,7 +1,8 @@
 /**
  * Ramo da empresa e sugestão pelo CNAE, compartilhado pelo frontend e pelo backend (F1-A2).
  *
- * O ramo só muda ordem, destaque, termos, cards e missões (DEC-63): nada é
+ * O ramo muda ordem, destaque, termos, cards, missões e quais itens vão ao menu principal
+ * (DEC-63, revista pela decisão da dona de 08/12/2026); o resto fica em "Mais": nada é
  * bloqueado por ramo. Por isso a sugestão é só sugestão — quando o CNAE não
  * permite sugerir com segurança, `suggestBranchFromCnae` devolve `null` e o dono
  * escolhe na mão.

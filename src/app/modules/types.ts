@@ -1,10 +1,11 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { AccessResource } from "../../../backend/shared/src/access-control";
+import type { BusinessBranch } from "../../../backend/shared/src/business-branch";
 
 export type { AccessResource } from "../../../backend/shared/src/access-control";
 
-/** Módulos do app de empresa. O mesmo conjunto vale para todo ramo (DEC-63). */
+/** Módulos do app de empresa. Todos existem em todo ramo; o ramo decide só o que vai ao menu principal. */
 export type ModuleId =
   | "inicio"
   | "atendimento"
@@ -17,6 +18,8 @@ export type ModuleId =
   | "caixa"
   | "compras"
   | "financeiro"
+  | "bancos"
+  | "conciliacao"
   | "notas"
   | "documentos"
   | "contratos"
@@ -66,6 +69,12 @@ export interface ModuleEntry {
   showInMenu: boolean;
   availableFrom: Phase;
   /**
+   * Ramos em que o item aparece no MENU PRINCIPAL (decisão da dona, 08/12/2026). Nos demais ramos ele
+   * continua acessível: fica no grupo "Mais" do menu (e pode ser fixado pela empresa), na busca e
+   * por link. Vazio = só em "Mais". Use `ALL_MENU_BRANCHES` para "todos os ramos".
+   */
+  menuBranches: readonly BusinessBranch[];
+  /**
    * Endereços antigos (relativos, sem barra inicial) que continuam funcionando e
    * redirecionam para o caminho canônico, para não quebrar favoritos e links salvos.
    */
@@ -91,4 +100,19 @@ export function canOpenModule(
   const { access } = entry;
   if (access.everyMember) return true;
   return [access.resource, ...(access.orResources ?? [])].some((resource) => can(resource, access.action));
+}
+
+/** Todos os ramos: valor de `menuBranches` para item que serve a qualquer empresa. */
+// Lista própria (e não o valor de BUSINESS_BRANCHES): scripts de Node leem o registro sem o carregador do
+// TypeScript e não resolvem o "./cnae-branch-table.js" que business-branch.ts importa. O teste
+// menu-ramo.test.ts garante que a lista é igual à do backend.
+export const ALL_MENU_BRANCHES: readonly BusinessBranch[] = ["comercio", "servicos", "industria", "misto"];
+
+/**
+ * O item está no menu principal deste ramo? Sem ramo definido ("nao_definido") só entra o que serve a
+ * todos os ramos (o conjunto mínimo comum).
+ */
+export function inMainMenu(entry: { menuBranches: readonly BusinessBranch[] }, branch: BusinessBranch | "nao_definido"): boolean {
+  if (branch === "nao_definido") return ALL_MENU_BRANCHES.every((item) => entry.menuBranches.includes(item));
+  return entry.menuBranches.includes(branch);
 }

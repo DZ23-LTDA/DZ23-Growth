@@ -121,7 +121,7 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   },
   transferencia: {
     label: "Nova transferência", keys: ["n", "t"], access: { resource: "bank_accounts", action: "create" },
-    availableFrom: "F3", moduleId: "financeiro", keywords: ["conta bancaria"],
+    availableFrom: "F3", moduleId: "bancos", keywords: ["conta bancaria"],
   },
   nota: {
     label: "Nova nota fiscal", keys: ["n", "n"], access: { resource: "fiscal", action: "create" },

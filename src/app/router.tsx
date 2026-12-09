@@ -24,6 +24,7 @@ function lazyNamed<T extends string>(
 // --- Public auth pages (own chunks) ---------------------------------------
 const LandingPage = lazyNamed(() => import("@/pages/LandingPage"), "LandingPage");
 const PricingPage = lazyNamed(() => import("@/pages/PricingPage"), "PricingPage");
+const BankAccountsReturnPage = lazyNamed(() => import("@/pages/BankAccountsPage.retorno"), "BankAccountsReturnPage");
 const LegalPage = lazyNamed(() => import("@/pages/LegalPage"), "LegalPage");
 const LoginPage = lazyNamed(() => import("@/pages/auth/LoginPage"), "LoginPage");
 const RegisterPage = lazyNamed(() => import("@/pages/auth/RegisterPage"), "RegisterPage");
@@ -193,6 +194,8 @@ export const router = createBrowserRouter([
       ...migratedProtectedRoute("base-conhecimento", "dashboard/base-conhecimento", <KnowledgeBasePage />, { access: { resource: "sofia" } }),
       ...migratedProtectedRoute("agentes", "dashboard/agentes", <AgentsPage />, { access: { resource: "sofia" } }),
       ...migratedProtectedRoute("documentos-financeiros", "dashboard/documentos-financeiros", <FinancialDocumentsPage />, { access: { resource: "documents" } }),
+      // F3-I2: volta do banco (Open Finance); conclui a conexão e abre o passo de ligar as contas.
+      protectedRoute("dashboard/bancos/retorno", <BankAccountsReturnPage />, { access: { resource: "bank_accounts", action: "create" } }),
       ...migratedProtectedRoute("developers", "dashboard/desenvolvedores", <DevelopersPage />, { access: { resource: "settings" } }),
       ...migratedProtectedRoute("health-score", "dashboard/saude-negocio", <HealthScorePage />, { access: { resource: "reports" } }),
       ...migratedProtectedRoute("monitoring", "dashboard/monitoramento", <MonitoringPage />, { access: { resource: "settings" } }),

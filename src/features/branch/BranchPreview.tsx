@@ -70,7 +70,7 @@ export function BranchPreview({ current, next }: BranchPreviewProps) {
         Seus itens passam a se chamar <strong>{nextProfile.terms.item}</strong>.
       </p>
 
-      <p className="font-medium text-foreground">Nada é desligado — só muda a ordem e os destaques.</p>
+      <p className="font-medium text-foreground">Nada é desligado — o que não é do seu ramo fica em “Mais” e você pode fixar no menu.</p>
     </section>
   );
 }

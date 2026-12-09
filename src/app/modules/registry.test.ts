@@ -82,6 +82,8 @@ describe("registro único de módulos", () => {
       caixa: "pos",
       compras: "purchases",
       financeiro: "finance_receivables",
+      bancos: "bank_accounts", // F3-I2
+      conciliacao: "reconciliation", // F3-I3
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",

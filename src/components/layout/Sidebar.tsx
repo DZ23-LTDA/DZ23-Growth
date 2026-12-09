@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { NavLink } from "react-router";
-import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Pin, PinOff, Search } from "lucide-react";
 
 import type { OrderedMenuEntry } from "@/app/modules/branch-profiles";
 import type { ModuleId } from "@/app/modules/types";
@@ -9,6 +9,7 @@ import { useShellMenu, type ShellMenuSection } from "@/components/layout/useShel
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { FavoriteSidebarSection } from "@/components/workspace/FavoriteSidebarSection";
+import { useMenuPins } from "@/features/modules/menu-pins";
 import { useAccess } from "@/features/access/useAccess";
 import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
@@ -82,16 +83,20 @@ export interface SidebarProps {
  * Menu principal do app de empresa (F1-B4).
  *
  * Os itens vêm do registro único na ordem do ramo, com o selo "Para o seu ramo" nos destaques.
- * Nenhum item some por ramo, módulo "instalado" ou plano (DEC-63, D18): só a permissão de ver tira.
+ * Decisão da dona (08/12/2026): o menu principal mostra só o que o ramo usa; o resto vai para o
+ * grupo "Mais", e a empresa pode fixar qualquer item no principal. Nada some por ramo, módulo
+ * "instalado" ou plano (DEC-63, D18): só a permissão de ver tira um item.
  */
 export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
   const { user, setRole } = useAuth();
   const menu = useShellMenu();
+  const { pin, unpin } = useMenuPins();
   const counters = useCounters();
 
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(readOpenGroups);
   const [search, setSearch] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -119,6 +124,13 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
         .filter((section) => section.items.length > 0),
     [menu.sections, term],
   );
+
+  const moreItems = useMemo(
+    () => menu.more.filter((item) => matches(item.entry.label, term)),
+    [menu.more, term],
+  );
+  // Com filtro digitado, "Mais" abre sozinho se tiver resultado.
+  const showMore = Boolean(term) || moreOpen;
 
   const counterFor = (id: ModuleId) => {
     const key = COUNTER_OF[id];
@@ -209,12 +221,17 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
                 {(isCollapsed || open) && (
                   <div id={listId} className="mt-0.5 flex flex-col gap-0.5">
                     {section.items.map((item) => (
-                      <MenuLink
+                      <MenuRow
                         key={item.entry.id}
                         item={item}
                         collapsed={isCollapsed}
                         counter={counterFor(item.entry.id)}
                         onNavigate={onNavigate}
+                        pinAction={
+                          menu.pinned.has(item.entry.id) && !isCollapsed
+                            ? { kind: "unpin", run: () => unpin(item.entry.id) }
+                            : undefined
+                        }
                       />
                     ))}
                   </div>
@@ -222,6 +239,47 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
               </div>
             );
           })}
+
+          {menu.more.length > 0 && (!term || moreItems.length > 0) && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen((value) => !value)}
+                aria-expanded={showMore}
+                aria-controls="menu-mais"
+                className={cn(
+                  "mt-1 flex min-h-8 w-full items-center gap-2 rounded px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground",
+                  isCollapsed ? "justify-center" : "justify-between",
+                )}
+              >
+                {isCollapsed ? (
+                  <>
+                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                    <span className="sr-only">Mais</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Mais</span>
+                    <ChevronDown className={cn("h-3 w-3 transition-transform", !showMore && "-rotate-90")} aria-hidden="true" />
+                  </>
+                )}
+              </button>
+              {showMore && (
+                <div id="menu-mais" role="group" aria-label="Mais itens" className="mt-0.5 flex flex-col gap-0.5">
+                  {moreItems.map((item) => (
+                    <MenuRow
+                      key={item.entry.id}
+                      item={item}
+                      collapsed={isCollapsed}
+                      counter={counterFor(item.entry.id)}
+                      onNavigate={onNavigate}
+                      pinAction={isCollapsed ? undefined : { kind: "pin", run: () => pin(item.entry.id) }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {isDevSuper && !isCollapsed && (
@@ -264,6 +322,42 @@ function linkClass(collapsed: boolean) {
         : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
       collapsed && "justify-center px-2",
     );
+}
+
+/** Uma linha do menu: o link e, quando cabe, o botão de fixar (em "Mais") ou de tirar do principal. */
+function MenuRow({
+  item,
+  collapsed,
+  counter,
+  onNavigate,
+  pinAction,
+}: {
+  item: OrderedMenuEntry;
+  collapsed: boolean;
+  counter?: number;
+  onNavigate?: () => void;
+  pinAction?: { kind: "pin" | "unpin"; run: () => void };
+}) {
+  if (!pinAction) return <MenuLink item={item} collapsed={collapsed} counter={counter} onNavigate={onNavigate} />;
+  const label = item.entry.label;
+  const pinning = pinAction.kind === "pin";
+  const Icon = pinning ? Pin : PinOff;
+  return (
+    <div className="flex items-center gap-0.5">
+      <div className="min-w-0 flex-1">
+        <MenuLink item={item} collapsed={collapsed} counter={counter} onNavigate={onNavigate} />
+      </div>
+      <button
+        type="button"
+        onClick={pinAction.run}
+        aria-label={pinning ? `Fixar ${label} no menu principal` : `Tirar ${label} do menu principal`}
+        title={pinning ? "Fixar no menu principal" : "Tirar do menu principal"}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+      >
+        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
 }
 
 function MenuLink({

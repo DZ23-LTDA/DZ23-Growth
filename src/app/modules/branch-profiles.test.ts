@@ -53,7 +53,7 @@ type BusinessBranchOnly = (typeof BUSINESS_BRANCHES)[number];
 
 const menuIds = () => menuEntries().map((entry) => entry.id);
 
-describe("perfil do ramo (DEC-63: o ramo nunca esconde item do menu)", () => {
+describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu principal e 'Mais', nunca tira item)", () => {
   it("tem um perfil para cada ramo e para 'nao_definido'", () => {
     expect(Object.keys(BRANCH_PROFILES).sort()).toEqual([...ALL_KEYS].sort());
     for (const key of ALL_KEYS) expect(BRANCH_PROFILES[key].branch).toBe(key);
@@ -77,6 +77,12 @@ describe("perfil do ramo (DEC-63: o ramo nunca esconde item do menu)", () => {
   it.each(ALL_KEYS)("ramo %s: Fornecedores, Funil e Comissões estão no menu (DEC-63: nada bloqueado por ramo)", (key) => {
     expect(BRANCH_PROFILES[key].menuOrder).toEqual(expect.arrayContaining(["fornecedores", "funil", "comissoes"]));
     expect(BRANCH_PROFILES[key].menuOrder).not.toContain("contratos");
+  });
+
+  it.each(ALL_KEYS)("ramo %s: mainMenu é um subconjunto de menuOrder, na mesma ordem", (key) => {
+    const { mainMenu, menuOrder } = BRANCH_PROFILES[key];
+    expect(mainMenu.length).toBeGreaterThan(0);
+    expect(mainMenu).toEqual(menuOrder.filter((id) => mainMenu.includes(id)));
   });
 
   it("sem ramo definido, o menu segue a ordem do registro", () => {

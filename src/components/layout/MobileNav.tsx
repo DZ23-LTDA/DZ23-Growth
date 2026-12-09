@@ -19,8 +19,8 @@ export interface MobileNavProps {
  * rolagem horizontal, com alvos de pelo menos 44 px de altura.
  */
 export function MobileNav({ onOpenMenu, menuOpen = false }: MobileNavProps) {
-  const { ordered } = useShellMenu();
-  const shortcuts = ordered.slice(0, MOBILE_SHORTCUTS);
+  const { main } = useShellMenu();
+  const shortcuts = main.slice(0, MOBILE_SHORTCUTS);
 
   return (
     <nav
