@@ -1,5 +1,6 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { PIX_MANDATE_FREQUENCIES, PIX_MANDATE_LIVE_STATUSES } from './mandates.repository.js';
 
@@ -224,7 +225,8 @@ export class PixMandatesService<Tx = unknown> implements MandateEventsPort<Tx> {
     if (replay) return replay;
 
     const contract = await this.loadContract(context, scope, input.contractId, 'create');
-    const today = businessToday(this.now());
+    // F3-FUSO: "hoje" da empresa (contrato já encerrado?).
+    const today = businessToday(this.now(), await this.tx(scope, (tx) => businessTimeZoneOf(this.repo, tx, scope)));
     if (contract.status !== 'ativo' || (contract.endDate !== null && contract.endDate < today)) throw new PixMandateError('PIX_MANDATE_CONTRACT_NOT_ACTIVE', { status: contract.status });
     const frequency = CONTRACT_FREQUENCY[contract.billingFrequency];
     if (!frequency || !(PIX_MANDATE_FREQUENCIES as readonly string[]).includes(frequency)) {

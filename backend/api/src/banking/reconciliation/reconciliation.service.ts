@@ -1,5 +1,4 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
-import { businessToday } from '../../../../shared/src/finance.js';
 
 import { accountingEventId, competenceOf, infoLines } from '../../accounting-events/index.js';
 
@@ -300,7 +299,7 @@ export class ReconciliationService<Tx = unknown> {
           const confirmed = reconciliationEventDraft(row, row.items, group, lines);
           await this.deps.ledger.ensureAccountingEvent(inner, scope, confirmed);
           await this.deps.ledger.recordAccountingEvent(inner, scope, {
-            type: 'banking.reconciliation.undone', occurredOn: businessToday(this.deps.now?.() ?? new Date()), competence: confirmed.competence ?? null,
+            type: 'banking.reconciliation.undone', occurredOn: await this.deps.ledger.businessTodayOf(inner, scope), competence: confirmed.competence ?? null,
             source: { domain: 'banking', entity: 'fin_reconciliations', entityId: row.id, eventId: `${row.id}:undo` }, direction: confirmed.direction ?? null,
             lines: confirmed.lines.map((line) => ({ ...line, amountCents: -line.amountCents })), refs: confirmed.refs ?? {},
             reversalOf: accountingEventId(scope, 'banking', row.id), actor: ledgerActor, auditAction: 'reconciliation.undo',

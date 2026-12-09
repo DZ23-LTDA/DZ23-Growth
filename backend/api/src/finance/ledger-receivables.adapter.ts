@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { businessToday } from '../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { allocateProportionally } from '../../../shared/src/money.js';
 import { SALES_LIMITS } from '../../../shared/src/sales.js';
 import { loadProfile } from '../access-control/access.repository.js';
@@ -273,7 +274,7 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return this.read(scope, tx, async (work) => {
       const links = await this.deps.store.links(work, scope, saleId);
       if (links.length === 0) return [];
-      const today = businessToday(this.now());
+      const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
       const rows = await this.installmentRows(work, scope, links.map(linkTarget));
       const renegotiated = await this.renegotiationOutcomes(work, scope, [...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id), today);
       return links.map((link) => {
@@ -297,7 +298,7 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     if (!isLedgerUuid(partyId)) return 0;
     if (tx) await this.deps.store.lockParty(tx, scope, partyId);
     return this.read(scope, tx, async (work) => {
-      const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now()) }, ALL_VISIBLE);
+      const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope)) }, ALL_VISIBLE);
       return list.sums.openCents;
     });
   }
@@ -366,8 +367,8 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
   /** F2-FIX7: parcelas a receber da pessoa no razão (todas as origens), para a ficha do cliente. */
   async listForParty(scope: SalesScope, partyId: string, query: LedgerPartyReceivablesQuery): Promise<LedgerPartyReceivablesPage> {
     if (!isLedgerUuid(partyId)) return { items: [], total: 0 };
-    const today = businessToday(this.now());
     const rows = await this.deps.transaction(scope, async (tx) => {
+      const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, tx, scope));
       const all: TitleRow[] = [];
       for (let page = 1; ; page += 1) {
         const list = await this.deps.ledger.listTitles(tx, scope, { direction: 'receber', partyId, page, pageSize: TITLES_PAGE, today }, ALL_VISIBLE);

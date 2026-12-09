@@ -6,6 +6,7 @@
  */
 
 import { BankingCalendarError, nextBankingDay } from './banking-calendar.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday as businessTodayIn } from './business-date.js';
 import { applyBp, proRataInterest, sumCents } from './money.js';
 import { daysInMonth, isValidIsoDate } from './recurrence.js';
 
@@ -84,9 +85,6 @@ export interface AmountDue {
 
 const MAX_BP = 10_000;
 const DAY_MS = 86_400_000;
-const SAO_PAULO_DATE = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
-});
 
 /**
  * Quanto pagar de um título em aberto numa data:
@@ -113,10 +111,13 @@ export function computeAmountDue(input: { openCents: number; dueDate: string; pa
   return { principalCents: openCents, fineCents, interestCents, discountCents, totalCents, lateDays };
 }
 
-/** "Hoje" no fuso de São Paulo, como `AAAA-MM-DD`. */
-export function businessToday(now: Date = new Date()): string {
+/**
+ * "Hoje" da empresa como `AAAA-MM-DD`: delega à função única de `business-date.ts` (F3-FUSO). O fuso é o da empresa
+ * (`public.companies.timezone`); sem ele, `America/Sao_Paulo`.
+ */
+export function businessToday(now: Date = new Date(), timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): string {
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new FinanceError('FINANCE_DATE_INVALID');
-  return SAO_PAULO_DATE.format(now);
+  return businessTodayIn(now, timeZone);
 }
 
 /** Soma meses (pode ser negativo) e prende no último dia do mês: 31/01 + 1 → 28/02 (ou 29). */

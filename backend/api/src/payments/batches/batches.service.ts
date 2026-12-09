@@ -1,5 +1,7 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { businessToday } from '../../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
@@ -224,8 +226,19 @@ export class PaymentBatchesService<Tx = unknown> {
     return this.options.backend.repository;
   }
 
-  private today(): string {
-    return businessToday(this.now());
+  /** F3-FUSO: fuso de negócio da empresa, na transação dada. */
+  private zoneIn(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessTimeZoneOf(this.backend.setup, tx, scope);
+  }
+
+  /** F3-FUSO: "hoje" da empresa (fuso dela), numa transação própria. */
+  private async today(scope: FinanceScope): Promise<string> {
+    return businessToday(this.now(), await this.backend.transaction(scope, (tx) => this.zoneIn(tx, scope)));
+  }
+
+  /** F3-FUSO: "hoje" da empresa, na transação de quem chama. */
+  private async todayIn(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessToday(this.now(), await this.zoneIn(tx, scope));
   }
 
   /* ------------------------------------------- leitura ---------------------------------------- */
@@ -268,7 +281,7 @@ export class PaymentBatchesService<Tx = unknown> {
 
   async create(context: BatchesContext, input: { bankAccountId: string; scheduledFor: string; description?: string; items: ItemInput[]; idempotencyKey: string }): Promise<{ detail: BatchDetail; replayed: boolean }> {
     const key = requireKey(input.idempotencyKey);
-    const scheduledFor = this.requireScheduledFor(input.scheduledFor);
+    const scheduledFor = this.requireScheduledFor(input.scheduledFor, await this.today(context.scope));
     const items = requireItems(input.items);
     const description = input.description === undefined || input.description === null ? null : requireText(input.description, 'Descrição', 250);
     return this.backend.transaction(context.scope, async (tx) => {
@@ -309,7 +322,7 @@ export class PaymentBatchesService<Tx = unknown> {
     return this.backend.transaction(context.scope, async (tx) => {
       const batch = await this.visibleBatch(tx, context, id, true);
       if (!['rascunho', 'aguardando_aprovacao', 'aprovado'].includes(batch.status)) throw fail('PAYMENT_BATCH_NOT_EDITABLE');
-      const scheduledFor = input.scheduledFor === undefined ? batch.scheduledFor : this.requireScheduledFor(input.scheduledFor);
+      const scheduledFor = input.scheduledFor === undefined ? batch.scheduledFor : this.requireScheduledFor(input.scheduledFor, await this.todayIn(tx, context.scope));
       const current = (await this.repo.listItems(tx, context.scope, batch.id)).filter((item) => item.active);
       const prepared = await this.prepareItems(tx, context, items, scheduledFor, batch.id);
       const sameAs = (row: BatchItemRow, item: (typeof prepared)[number]) => row.installmentId === item.installmentId && row.method === item.method
@@ -421,7 +434,8 @@ export class PaymentBatchesService<Tx = unknown> {
 
   async send(context: BatchesContext, id: string): Promise<{ detail: BatchDetail; summary: SendSummary }> {
     const partner = await this.options.partner.resolve(context.scope);
-    const today = this.today();
+    const timeZone = await this.backend.transaction(context.scope, (tx) => this.zoneIn(tx, context.scope));
+    const today = businessToday(this.now(), timeZone);
     const prepared = await this.backend.transaction(context.scope, async (tx) => {
       const batch = await this.visibleBatch(tx, context, id, true);
       if (batch.status === 'interrompido') throw fail('PAYMENT_BATCH_NEEDS_REVIEW');
@@ -475,7 +489,7 @@ export class PaymentBatchesService<Tx = unknown> {
       let result: PartnerPaymentResult;
       try {
         // F3-FIX6: primeira tentativa (vinda da trava) dispensa a busca no parceiro; repetição procura antes de criar.
-        const attempt = { firstAttempt: claimed.firstAttempt, createdOn: businessToday(new Date(claimed.createdAt)) };
+        const attempt = { firstAttempt: claimed.firstAttempt, createdOn: businessToday(new Date(claimed.createdAt), timeZone) };
         result = claimed.method === 'boleto'
           ? await partner.provider.payBoleto({ paymentId: claimed.id, linhaDigitavel: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt })
           : await partner.provider.payPix({ paymentId: claimed.id, pixKey: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt });
@@ -524,7 +538,7 @@ export class PaymentBatchesService<Tx = unknown> {
           after: { batchId: batch.id, line: claimed.line, providerPaymentId: result.providerPaymentId, amountCents: claimed.amountCents, payOn: prepared.payOn } });
         if (result.status === 'pago' && scheduled) {
           summary.paid += 1;
-          await this.markPaid(tx, context.scope, batch, scheduled, { paidOn: this.today(), providerPaymentId: result.providerPaymentId,
+          await this.markPaid(tx, context.scope, batch, scheduled, { paidOn: businessToday(this.now(), timeZone), providerPaymentId: result.providerPaymentId,
             actor: { actorId: context.actorId, access: context.access, via: 'lote' }, writer: context.audit });
         } else {
           summary.scheduled += 1;
@@ -559,7 +573,7 @@ export class PaymentBatchesService<Tx = unknown> {
         const withId = item.providerPaymentId === null
           ? await this.repo.updateItem(tx, context.scope, item.id, { providerPaymentId: input.providerPaymentId!, updatedBy: context.actorId }, { statuses: ['verificar'] })
           : item;
-        await this.markPaid(tx, context.scope, batch, withId!, { paidOn: this.today(), providerPaymentId: input.providerPaymentId!,
+        await this.markPaid(tx, context.scope, batch, withId!, { paidOn: await this.todayIn(tx, context.scope), providerPaymentId: input.providerPaymentId!,
           actor: { actorId: context.actorId, access: context.access, via: 'lote' }, writer: context.audit });
       }
       await this.audit(context, tx, { action: 'payment.batch.item_resolve', resource: 'fin_payment_batch_items', recordId: item.id,
@@ -616,7 +630,7 @@ export class PaymentBatchesService<Tx = unknown> {
           after: { providerPaymentId: event.providerPaymentId, eventId: event.eventId } });
         return;
       }
-      await this.markPaid(tx, scope, batch, item, { paidOn: paidOnOf(event.occurredAt, this.now()), providerPaymentId: event.providerPaymentId,
+      await this.markPaid(tx, scope, batch, item, { paidOn: paidOnOf(event.occurredAt, this.now(), await this.zoneIn(tx, scope)), providerPaymentId: event.providerPaymentId,
         actor: { actorId: BATCH_SYSTEM_ACTOR, access: 'system', via: 'lote' }, writer });
     } else {
       if (item.status === 'pago') {
@@ -652,7 +666,7 @@ export class PaymentBatchesService<Tx = unknown> {
     }
     const lookup = partner.provider.getPayment?.bind(partner.provider);
     if (!lookup) return report;
-    const items = await this.backend.transaction(scope, (tx) => this.repo.listScheduledItems(tx, scope, { dueBy: this.today(), limit: options.limit ?? RECHECK_BATCH }));
+    const items = await this.backend.transaction(scope, async (tx) => this.repo.listScheduledItems(tx, scope, { dueBy: await this.todayIn(tx, scope), limit: options.limit ?? RECHECK_BATCH }));
     for (const item of items) {
       await options.checkpoint?.();
       report.checked += 1;
@@ -678,9 +692,9 @@ export class PaymentBatchesService<Tx = unknown> {
 
   /* =========================================== internos ======================================= */
 
-  private requireScheduledFor(value: unknown): string {
+  private requireScheduledFor(value: unknown, today: string): string {
     if (typeof value !== 'string' || !isValidIsoDate(value)) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: use AAAA-MM-DD.');
-    if (value < this.today()) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: hoje ou depois.');
+    if (value < today) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: hoje ou depois.');
     return value;
   }
 
@@ -963,17 +977,20 @@ function classify(error: unknown): Outcome {
   return { kind: 'uncertain', message: 'Erro inesperado ao falar com o parceiro.' };
 }
 
-/** Dia do pagamento em Brasília: instante com fuso → dia em São Paulo; "AAAA-MM-DD hh:mm" local → a data. */
-export function paidOnOf(occurredAt: string, now: Date): string {
+/**
+ * Dia do pagamento no fuso da empresa (F3-FUSO; padrão America/Sao_Paulo): instante com fuso → dia da empresa;
+ * "AAAA-MM-DD hh:mm" local → a data.
+ */
+export function paidOnOf(occurredAt: string, now: Date, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): string {
   if (typeof occurredAt === 'string') {
     if (/[zZ]|[+-]\d{2}:?\d{2}$/u.test(occurredAt) && occurredAt.includes('T')) {
       const instant = new Date(occurredAt);
-      if (!Number.isNaN(instant.getTime())) return businessToday(instant);
+      if (!Number.isNaN(instant.getTime())) return businessToday(instant, timeZone);
     }
     const local = /^(\d{4}-\d{2}-\d{2})/u.exec(occurredAt);
     if (local && isValidIsoDate(local[1]!)) return local[1]!;
   }
-  return businessToday(now);
+  return businessToday(now, timeZone);
 }
 
 /* ------------------------------------------------------------------------------------------------

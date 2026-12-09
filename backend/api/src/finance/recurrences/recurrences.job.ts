@@ -49,7 +49,8 @@ export function createRecurrencesJob(build: (ctx: FinanceJobContext) => Recurren
     everyMs: RECURRENCES_EVERY_MS,
     async run(ctx) {
       const runtime = build(ctx);
-      const report = await runtime.service.generateDue(ctx.scope, { now: ctx.now, audit: runtime.audit, checkpoint: ctx.checkpoint });
+      // F3-FUSO: "hoje" da empresa (a geração vira o dia na meia-noite LOCAL dela).
+      const report = await runtime.service.generateDue(ctx.scope, { now: ctx.now, timeZone: ctx.timeZone, audit: runtime.audit, checkpoint: ctx.checkpoint });
       if (report.failed > 0) {
         // Só códigos e contagens (nada de nome, valor ou mensagem de banco).
         ctx.logger.warn({ job: RECURRENCES_JOB, companyId: ctx.scope.companyId, failed: report.failed, codes: [...new Set(report.errors)].slice(0, 10) },

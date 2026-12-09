@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
@@ -109,6 +110,8 @@ export interface PixMandateNotice extends NewPixMandateNotice {
 export type MandateInsertOutcome = 'inserted' | 'duplicate' | 'live_conflict';
 
 export interface PixMandatesRepository<Tx = DatabaseTransaction> {
+  /** F3-FUSO: fuso de negócio da empresa; opcional — sem ele, America/Sao_Paulo. */
+  businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   contractContext(tx: Tx, scope: FinanceScope, contractId: string): Promise<MandateContractContext | null>;
   insert(tx: Tx, scope: FinanceScope, row: NewPixMandate): Promise<MandateInsertOutcome>;
   findById(tx: Tx, scope: FinanceScope, id: string): Promise<PixMandateRecord | null>;
@@ -200,6 +203,10 @@ function payerOf(row: Record<string, unknown>): ChargePayer | null {
 }
 
 export class DrizzlePixMandatesRepository implements PixMandatesRepository<DatabaseTransaction>, PixMandateOwnerResolver {
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   constructor(private readonly database?: DatabaseService) {}
 
   async resolveMandateOwner(provider: string, providerMandateId: string): Promise<FinanceScope | null> {

@@ -1,0 +1,176 @@
+/**
+ * F3-EXPURGO: rotina `lgpd-expurgo-guarda` do worker do financeiro — elimina ao FIM DA GUARDA, conforme a coluna
+ * "Depois do prazo" da matriz (docs/security/matriz-de-guarda.md), pela função SECURITY DEFINER
+ * `dz23_private.privacy_purge_expired(inquilino, empresa, modo, lote)` (migração 20261203001800):
+ *   - registro de guarda (`privacy_retention_records`) vencido e SEM trava → eliminado (o nome e o documento guardados
+ *     somem; o título, o razão e o extrato continuam, já mascarados na anonimização);
+ *   - arquivo original do extrato (classe 3) → eliminado: o DZ23 nunca guardou o conteúdo do OFX/CSV, só o nome e o
+ *     SHA-256; o nome (pode identificar alguém) vira um rótulo e o hash fica;
+ *   - aviso do provedor (classe 4, 180 dias técnico): o corpo bruto NUNCA é gravado (só `payload_sha256`): só contado;
+ *   - razão (classe 2) e trilha de auditoria: NUNCA apagados — o razão vencido é só contado (eliminação por período
+ *     inteiro e por empresa fica para a decisão da dona + contador).
+ * Trava (guarda estendida): título em aberto, cobrança viva, parcelamento em aberto, pagamento sem título pendente,
+ * contrato/mandato vivo ou processo registrado em `privacy_legal_holds` → o prazo não corre.
+ *
+ * MODO SIMULAR POR PADRÃO (decisão F3-GUARDA-D1): até a dona ratificar a matriz (PEND-07), a rotina só CONTA o que
+ * eliminaria (a contagem fica em `privacy_purge_runs`). O modo real só liga com `PRIVACY_PURGE_MODE=real` no ambiente
+ * do worker (junção: a variável entra no esquema de configuração; enquanto não entrar, é sempre simular).
+ *
+ * Por empresa, em lotes pequenos (100 por lote, até 20 lotes por rodada), idempotente (o que já saiu não volta a contar),
+ * com trilha: `privacy_purge_events` (o que saiu, sem o dado eliminado) e um evento `privacy.retention.purge` na
+ * audit_trail por lote que eliminou (só contagens). Dados pelo papel dz23_app (RLS da empresa da rodada).
+ *
+ * Junção (`scheduler/finance-jobs.ts`): `import { PRIVACY_JOBS } from './privacy-jobs.js';` e `...PRIVACY_JOBS` em FINANCE_JOBS.
+ */
+import { sql } from 'drizzle-orm';
+
+import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
+import { ConfigService } from '../../config/config.service.js';
+
+import type { FastifyRequest } from 'fastify';
+import type { AuditEvent } from '../../audit-trail/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
+
+export const PRIVACY_PURGE_JOB = 'lgpd-expurgo-guarda';
+export const PRIVACY_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
+/** Por lote (o banco aceita de 1 a 500). */
+export const PRIVACY_PURGE_BATCH = 100;
+/** Teto de lotes por empresa e rodada (o resto fica para a próxima). */
+export const PRIVACY_PURGE_MAX_BATCHES = 20;
+export const PRIVACY_PURGE_ACTOR = 'sistema:lgpd-expurgo';
+
+export type PrivacyPurgeMode = 'simular' | 'real';
+/** Decisão F3-GUARDA-D1: simular até a dona ratificar a matriz de guarda (PEND-07). */
+export const PRIVACY_PURGE_DEFAULT_MODE: PrivacyPurgeMode = 'simular';
+
+/** Só o texto exato `real` liga a eliminação; qualquer outra coisa (ausente, vazio, maiúsculas) é simular. */
+export function privacyPurgeModeFrom(value: unknown): PrivacyPurgeMode {
+  return value === 'real' ? 'real' : PRIVACY_PURGE_DEFAULT_MODE;
+}
+
+export type PrivacyPurgeScope = { tenantId: string; companyId: string };
+
+/** O que a função do banco devolve (o mesmo JSON gravado em privacy_purge_runs.counts). */
+export interface PrivacyPurgeCounts {
+  runId: string;
+  mode: PrivacyPurgeMode;
+  businessDate: string;
+  policyVersion: number;
+  /** expired = vencidos sem trava (simular: o que eliminaria); held = com trava; postponed = o fato andou (prazo novo). */
+  retentionRecords: { expired: number; held: number; postponed: number; eliminated: number };
+  statementFiles: { expired: number; held: number; postponed: number; eliminated: number };
+  providerNotices: { pastPolicy: number; bodyStored: boolean; eliminated: number };
+  /** Lançamentos do razão além do mínimo da classe 2: NUNCA apagados (decisão da dona + contador). */
+  ledgerPendingDecision: number;
+  /** Modo real: vencidos que ficaram para o próximo lote. */
+  remaining: number;
+}
+
+export interface PrivacyPurgeRuntime<Tx = unknown> {
+  transaction<T>(scope: PrivacyPurgeScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  purgeBatch(tx: Tx, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode, limit: number): Promise<PrivacyPurgeCounts>;
+  /** Trilha como sistema, na transação do lote (falha desfaz o lote). */
+  audit(scope: PrivacyPurgeScope, event: Omit<AuditEvent, 'scope'>, tx: Tx): Promise<void>;
+}
+
+export interface PrivacyPurgeReport {
+  mode: PrivacyPurgeMode;
+  batches: number;
+  eliminated: number;
+  /** Simular: o que eliminaria (registros + arquivos vencidos sem trava). */
+  wouldEliminate: number;
+  held: number;
+  remaining: number;
+  ledgerPendingDecision: number;
+}
+
+function eliminatedOf(counts: PrivacyPurgeCounts): number {
+  return counts.retentionRecords.eliminated + counts.statementFiles.eliminated;
+}
+
+function purgeSummary(counts: PrivacyPurgeCounts): string {
+  return `Expurgo ao fim da guarda (modo real): ${counts.retentionRecords.eliminated} registro(s) de guarda e `
+    + `${counts.statementFiles.eliminated} arquivo(s) de extrato eliminados; ${counts.retentionRecords.held + counts.statementFiles.held} com trava; `
+    + 'razão e trilha de auditoria não são apagados.';
+}
+
+/** Uma rodada para uma empresa: simular = uma contagem; real = lotes até acabar ou até o teto. */
+export async function runPrivacyPurge<Tx>(runtime: PrivacyPurgeRuntime<Tx>, scope: PrivacyPurgeScope, mode: PrivacyPurgeMode,
+  checkpoint: () => Promise<void>, options: { limit?: number; maxBatches?: number } = {}): Promise<PrivacyPurgeReport> {
+  const limit = options.limit ?? PRIVACY_PURGE_BATCH;
+  const maxBatches = mode === 'simular' ? 1 : options.maxBatches ?? PRIVACY_PURGE_MAX_BATCHES;
+  const report: PrivacyPurgeReport = { mode, batches: 0, eliminated: 0, wouldEliminate: 0, held: 0, remaining: 0, ledgerPendingDecision: 0 };
+  while (report.batches < maxBatches) {
+    await checkpoint();
+    const counts = await runtime.transaction(scope, async (tx) => {
+      const result = await runtime.purgeBatch(tx, scope, mode, limit);
+      if (mode === 'real' && eliminatedOf(result) > 0) {
+        await runtime.audit(scope, {
+          action: 'privacy.retention.purge',
+          resource: 'privacy_requests',
+          recordId: result.runId,
+          summary: purgeSummary(result),
+          after: { ...result },
+          actorKind: 'system',
+          actorId: PRIVACY_PURGE_ACTOR,
+        }, tx);
+      }
+      return result;
+    });
+    report.batches += 1;
+    report.eliminated += eliminatedOf(counts);
+    report.wouldEliminate = counts.retentionRecords.expired + counts.statementFiles.expired;
+    report.held = counts.retentionRecords.held + counts.statementFiles.held;
+    report.remaining = counts.remaining;
+    report.ledgerPendingDecision = counts.ledgerPendingDecision;
+    if (mode === 'simular' || counts.remaining <= 0 || eliminatedOf(counts) === 0) break;
+  }
+  return report;
+}
+
+function countsOf(raw: unknown): PrivacyPurgeCounts {
+  return (typeof raw === 'string' ? JSON.parse(raw) : raw) as PrivacyPurgeCounts;
+}
+
+/** A rotina no Postgres (papel dz23_app, RLS da empresa); `audit` grava a trilha na transação do lote. */
+export function postgresPrivacyPurgeRuntime(database: DatabaseService,
+  audit: (scope: PrivacyPurgeScope, event: Omit<AuditEvent, 'scope'>, tx: DatabaseTransaction) => Promise<void>): PrivacyPurgeRuntime<DatabaseTransaction> {
+  return {
+    transaction: (scope, work) => database.withTenantScope(scope, work),
+    purgeBatch: async (tx, scope, mode, limit) => {
+      const result = await tx.execute(sql`SELECT dz23_private.privacy_purge_expired(${scope.tenantId}, ${scope.companyId}, ${mode}, ${limit}) AS counts`);
+      return countsOf((result.rows[0] as { counts: unknown }).counts);
+    },
+    audit,
+  };
+}
+
+/** Monta a rotina com o ambiente do processo (modo pela configuração; sem a variável na configuração, simular). */
+export function defaultPrivacyPurgeRuntime(ctx: FinanceJobContext): { runtime: PrivacyPurgeRuntime<DatabaseTransaction>; mode: PrivacyPurgeMode } {
+  const config = ConfigService.fromEnv();
+  const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
+  // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
+  const systemRequest = { id: `worker:${PRIVACY_PURGE_JOB}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const runtime = postgresPrivacyPurgeRuntime(ctx.database,
+    (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx));
+  return { runtime, mode: privacyPurgeModeFrom((config.env as unknown as Record<string, unknown>).PRIVACY_PURGE_MODE) };
+}
+
+export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { runtime: PrivacyPurgeRuntime<Tx>; mode: PrivacyPurgeMode }): FinanceJob {
+  return {
+    name: PRIVACY_PURGE_JOB,
+    everyMs: PRIVACY_PURGE_EVERY_MS,
+    async run(ctx) {
+      const { runtime, mode } = build(ctx);
+      const report = await runPrivacyPurge(runtime, ctx.scope, mode, ctx.checkpoint);
+      ctx.logger.info({
+        job: PRIVACY_PURGE_JOB, mode: report.mode, batches: report.batches, eliminated: report.eliminated, wouldEliminate: report.wouldEliminate,
+        held: report.held, remaining: report.remaining, ledgerPendingDecision: report.ledgerPendingDecision,
+      }, mode === 'real' ? 'expurgo ao fim da guarda' : 'expurgo ao fim da guarda (simulação)');
+      return { processed: report.eliminated, failed: 0 };
+    },
+  };
+}
+
+export const privacyPurgeFinanceJob: FinanceJob = createPrivacyPurgeJob(defaultPrivacyPurgeRuntime);

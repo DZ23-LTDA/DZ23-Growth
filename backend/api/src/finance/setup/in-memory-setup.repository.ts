@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { businessToday } from '../../../../shared/src/finance.js';
+import { InMemoryBusinessTimeZones } from '../../companies/business-time-zone.js';
 
 import {
   DEFAULT_BANK_ACCOUNT,
@@ -53,8 +54,18 @@ type Store = {
  */
 export class InMemoryFinanceSetupRepository implements FinanceSetupRepository<unknown> {
   private readonly companies = new Map<string, Store>();
+  private readonly zones = new InMemoryBusinessTimeZones();
 
   constructor(private readonly options: { now?: () => Date; newId?: () => string } = {}) {}
+
+  /** F3-FUSO (testes): o fuso de negócio da empresa; sem ele, America/Sao_Paulo. */
+  setBusinessTimeZone(scope: FinanceScope, timeZone: string): void {
+    this.zones.set(scope, timeZone);
+  }
+
+  async businessTimeZone(_tx: unknown, scope: FinanceScope): Promise<string> {
+    return this.zones.get(scope);
+  }
 
   private store(scope: FinanceScope): Store {
     const key = `${scope.tenantId}\u0000${scope.companyId}`;

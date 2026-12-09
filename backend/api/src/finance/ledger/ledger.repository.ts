@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
 import { businessToday } from '../../../../shared/src/finance.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 
 import {
   finAllocations,
@@ -367,7 +368,8 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
 
   async listTitles(tx: DatabaseTransaction, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList> {
     const { page, pageSize } = normalizeTitleFilter(filter);
-    const cutoff = overdueCutoff(filter.today ?? businessToday());
+    // F3-FUSO: sem "hoje" do serviço, o da empresa (fuso dela), nunca o do servidor.
+    const cutoff = overdueCutoff(filter.today ?? businessToday(new Date(), await readCompanyTimeZone(tx, scope)));
     const where = titleConditions(scope, filter, visibility, cutoff);
     const from = sql`public.fin_installments AS i
       JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id`;

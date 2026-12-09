@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { businessToday } from '../../../../shared/src/finance.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { LedgerCategoryHistory, NO_RECONCILIATION_RULES, PostgresCategoryHistory, suggestCategory } from './category-suggestion.js';
@@ -301,8 +302,9 @@ export class FinanceTitlesService<Tx = unknown> {
     return { actorId: context.actorId, access: context.access, via: 'api' };
   }
 
-  private today(): string {
-    return businessToday(this.now());
+  /** F3-FUSO: "hoje" da empresa (fuso de `public.companies.timezone`), na transação da requisição. */
+  private async today(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessToday(this.now(), await businessTimeZoneOf(this.backend.setup, tx, scope));
   }
 
   /* ------------------------------------------- lista ------------------------------------------ */
@@ -314,8 +316,8 @@ export class FinanceTitlesService<Tx = unknown> {
     const directions = (filter.direction ? [filter.direction] : (['receber', 'pagar'] as const))
       .filter((direction) => visibilities[direction] !== null) as FinanceDirection[];
     if (directions.length === 0) throw denied('finance_receivables', 'view');
-    const base: TitleFilter = { ...filter, today: filter.today ?? this.today() };
     return this.backend.transaction(context.scope, async (tx) => {
+      const base: TitleFilter = { ...filter, today: filter.today ?? await this.today(tx, context.scope) };
       let list: TitleList;
       if (directions.length === 1) {
         list = await this.backend.ledger.listTitles(tx, context.scope, { ...base, direction: directions[0]!, page, pageSize }, visibilities[directions[0]!]!);
@@ -400,7 +402,7 @@ export class FinanceTitlesService<Tx = unknown> {
   async amountDue(context: TitlesContext, installmentId: string, payDate: string | undefined) {
     return this.backend.transaction(context.scope, async (tx) => {
       await this.visibleInstallment(tx, context, installmentId, 'view');
-      return this.ledgerFor(context).amountDue(tx, context.scope, installmentId, payDate ?? this.today());
+      return this.ledgerFor(context).amountDue(tx, context.scope, installmentId, payDate ?? await this.today(tx, context.scope));
     });
   }
 
@@ -553,8 +555,8 @@ export class FinanceTitlesService<Tx = unknown> {
 
   async suggestCategory(context: TitlesContext, input: { direction: FinanceDirection; partyId?: string; description?: string }): Promise<CategorySuggestion | null> {
     assertAllowed(context, input.direction, 'view');
-    return this.backend.transaction(context.scope, (tx) => suggestCategory({ history: this.backend.history, rules: this.backend.rules ?? (NO_RECONCILIATION_RULES as ReconciliationRuleSuggester<Tx>),
-      setup: this.backend.setup }, tx, context.scope, { ...input, today: this.today() }));
+    return this.backend.transaction(context.scope, async (tx) => suggestCategory({ history: this.backend.history, rules: this.backend.rules ?? (NO_RECONCILIATION_RULES as ReconciliationRuleSuggester<Tx>),
+      setup: this.backend.setup }, tx, context.scope, { ...input, today: await this.today(tx, context.scope) }));
   }
 
   /* ------------------------------------------- histórico -------------------------------------- */

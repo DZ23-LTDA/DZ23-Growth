@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 
 import { isBusinessBranch, isBusinessSubtype } from '../../../../shared/src/business-branch.js';
 import { companies } from '../../membership/repositories/index.js';
 import { companyTypeForBranch } from '../services/companies.service.js';
 import { companySettings } from './company-settings.schema.js';
+import { readCompanyTimeZone } from '../business-time-zone.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type {
@@ -66,13 +67,26 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
   constructor(private readonly database: DatabaseService) {}
 
   async get(input: CompanySettingsLookup): Promise<CompanySettings | undefined> {
-    return this.scoped(input, (client) => this.find(client, input));
+    return this.scoped(input, (client, transaction) => this.findWithTimeZone(client, transaction, input));
+  }
+
+  /** F3-FUSO: as configurações com o fuso de negócio (`public.companies.timezone`). */
+  private async findWithTimeZone(client: CompanySettingsDrizzleClient, transaction: DatabaseTransaction, input: CompanySettingsLookup): Promise<CompanySettings | undefined> {
+    const found = await this.find(client, input);
+    return found ? { ...found, businessTimezone: await readCompanyTimeZone(transaction, input) } : undefined;
   }
 
   async upsert(input: CompanySettingsUpsertInput): Promise<CompanySettings> {
     return this.scoped(input, async (client, transaction) => {
-      const before = await this.find(client, input);
-      const saved = await this.save(client, input, before);
+      const before = await this.findWithTimeZone(client, transaction, input);
+      const written = await this.save(client, input, before);
+      const timeZone = input.patch.businessTimezone;
+      if (timeZone !== undefined) {
+        // F3-FUSO: o fuso mora na empresa; mesma transação (o CHECK do banco recusa nome inválido e desfaz tudo).
+        await transaction.execute(sql`UPDATE public.companies SET timezone = ${timeZone}, updated_at = pg_catalog.now()
+          WHERE tenant_id = ${input.tenantId} AND id::text = ${input.companyId}`);
+      }
+      const saved = { ...written, businessTimezone: await readCompanyTimeZone(transaction, input) };
       const branch = input.patch.businessBranch;
       if (branch !== undefined) {
         // Mesmo withTenantScope = mesma transação: falha aqui desfaz o ramo gravado acima.

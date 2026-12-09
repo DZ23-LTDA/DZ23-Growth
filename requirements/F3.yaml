@@ -47,11 +47,11 @@ requisitos:
     risco: ALTO
     testes: [money-f3.test.ts, finance-ledger-service.test.ts, charges-service.test.ts, payment-webhook-service.test.ts, f3-arred-rounding.test.ts, f3-arred-imputacao.test.ts, f3-arred.integration.test.ts]
     evidencias: [A2/, B3/, ARRED/]
-    estado: PASS
+    estado: PARTIAL
     nota: >-
       Cálculo e teto provados. F3-ARRED: NBR 5891 no empate (REQ-F3-050) e imputação do pagamento a menor juros → multa
       → principal (CC art. 354), com baixa só de encargos e crédito de encargos já pagos (ADR-0001 §7). Decisões em
-      autonomia: PEND-12 e PEND-13 aguardam ratificação da dona (e do jurídico na PEND-13).
+      autonomia: PEND-12 e PEND-13 aguardam ratificação da dona (e do jurídico na PEND-13). PARTIAL até a ratificação (auditoria Codex lote 10).
 
   - id: REQ-F3-003
     tipo: entrega
@@ -254,7 +254,7 @@ requisitos:
     evidencias: [H1/, FIX4/]
     estado: PARTIAL
     nota: >-
-      Funciona, mas a guarda é 31/12 do 5º ano para tudo e nada é eliminado ao fim da guarda (Plano §18.15). Ver
+      Funciona, mas guarda por classe (F3-GUARDA) e expurgo em modo simular (F3-EXPURGO) até a ratificação (Plano §18.15). Ver
       docs/security/matriz-de-guarda.md e REQ-F3-040.
 
   - id: REQ-F3-022
@@ -449,10 +449,10 @@ requisitos:
     descricao: "Matriz de guarda por classe documental aplicada pela LGPD (sem prazo genérico) e eliminação ao fim da guarda."
     obrigatorio: true
     risco: ALTO
-    testes: []
-    evidencias: ["../../dz23-ia/docs/security/matriz-de-guarda.md"]
+    testes: [f3-guarda-retention-policy.test.ts, f3-guarda-anonymizer.test.ts, f3-guarda-migration.test.ts, f3-guarda-purge.test.ts, f3-guarda.integration.test.ts]
+    evidencias: [GUARDA/, "../../dz23-ia/docs/security/matriz-de-guarda.md"]
     estado: PARTIAL
-    nota: "Matriz proposta (prazos a validar com contador/jurídico). Código ainda usa 5 anos para tudo. Tarefas F3-GUARDA e F3-EXPURGO."
+    nota: "Matriz por classe implementada (TS + espelho SQL provado igual em 1.152 combinações), guarda estendida (privacy_legal_holds) e expurgo lgpd-expurgo-guarda em modo simular por padrão (F3-GUARDA-D1). PARTIAL até PEND-07 (prazos a validar com contador/jurídico) e ratificação do modo real."
 
   - id: REQ-F3-041
     tipo: pre-requisito
@@ -547,10 +547,10 @@ requisitos:
     obrigatorio: true
     risco: MÉDIO
     origem: ["Plano §18.9", "ADR-0002 D-01"]
-    testes: []
-    evidencias: []
-    estado: FAIL
-    nota: "Fuso fixo America/Sao_Paulo. Tarefa F3-FUSO."
+    testes: [f3-fuso-business-date.test.ts, f3-fuso-titulos.test.ts, f3-fuso-cobranca.test.ts, f3-fuso-regua.test.ts, f3-fuso-worker.test.ts, f3-fuso-configuracao.test.ts, f3-fuso-migration.test.ts, f3-fuso.integration.test.ts]
+    evidencias: [FUSO/]
+    estado: PASS
+    nota: "F3-FUSO: public.companies.timezone (IANA, padrão America/Sao_Paulo, CHECK) + função única businessToday(now, fuso); hoje/atraso/cobrança/régua/worker por empresa. Fora: extrato com hora (OFX/Open Finance), AccountingEvent.timezone (FUSO/juncoes §5 → FIX9), automações/painel/importações."
 
   - id: REQ-F3-050
     tipo: derivado
@@ -560,7 +560,7 @@ requisitos:
     origem: ["GOAL §5.11", "ADR-0001 L-01"]
     testes: [money-f3.test.ts, rounding-nbr5891.test.ts, f3-arred-rounding.test.ts]
     evidencias: [ARRED/]
-    estado: PASS
+    estado: PARTIAL
     nota: "F3-ARRED: divideRoundHalfEven (backend/shared/src/rounding.ts) em applyBp, proRataInterest, applyPercentDecimal e multiplyQuantity; ruleVersion.money nbr5891-half-even-v1. Texto oficial da norma não lido: decisão em autonomia, PEND-12 aguarda ratificação."
 
   - id: REQ-F3-051

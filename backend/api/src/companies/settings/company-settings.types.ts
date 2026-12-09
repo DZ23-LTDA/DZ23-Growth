@@ -46,6 +46,11 @@ export type CompanySettings = {
   branchConfirmedAt?: string;
   cnaeSecondary?: string[];
   onboardingState?: CompanyOnboardingState;
+  /**
+   * F3-FUSO: fuso de negócio da empresa (nome IANA, ex.: America/Manaus), gravado em `public.companies.timezone`.
+   * Vale para "hoje", atraso e vencimento, janela da régua e hora do worker. Padrão America/Sao_Paulo.
+   */
+  businessTimezone?: string;
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -81,6 +86,7 @@ export type CompanySettingsPatch = Partial<Pick<
   | 'fiscalProvider'
   | 'inboxMode'
   | 'serviceSettings'
+  | 'businessTimezone'
 >> & {
   businessBranch?: BusinessBranch;
   /** null limpa o subtipo. */

@@ -4,6 +4,7 @@ import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { AccessDeniedError } from '../../access-control/require-access.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { BankingProviderError } from '../open-finance/index.js';
 import { CONNECT_STATE_TTL_MS, ConnectStateError, signConnectState, verifyConnectState } from './connect-state.js';
 import { BankConnectionError, isConnectionUuid } from './connections.repository.js';
@@ -266,7 +267,7 @@ export class BankConnectionsService<Tx = unknown> {
             bankCode: offered.bankCode && /^[0-9]{3}$/u.test(offered.bankCode) ? offered.bankCode : null,
             branch: offered.branch?.slice(0, 20) ?? null,
             accountNumber: offered.number?.slice(0, 30) ?? null,
-            openingDate: businessToday(this.now()),
+            openingDate: businessToday(this.now(), await businessTimeZoneOf(this.repository, tx, scope)),
           }, actor.actorId);
           created = true;
         } else {
@@ -299,13 +300,17 @@ export class BankConnectionsService<Tx = unknown> {
   /** Sincroniza as contas ligadas (incremental). Falha do provedor fica gravada na conexão e é relançada. */
   async sync(scope: BankConnectionScope, connectionId: string, options: { actor: BankConnectionsActor<Tx>; from?: string }): Promise<SyncResult> {
     const actor = options.actor;
-    const connection = await this.repository.transaction(scope, (tx) => this.requireConnection(tx, scope, connectionId));
+    const { connection, timeZone } = await this.repository.transaction(scope, async (tx) => ({
+      connection: await this.requireConnection(tx, scope, connectionId),
+      timeZone: await businessTimeZoneOf(this.repository, tx, scope),
+    }));
     if (connection.status === 'expirada') throw new BankingProviderError('BANKING_CONSENT_EXPIRED');
     if ((connection.status !== 'ativa' && connection.status !== 'erro') || !connection.providerItemId) throw new BankConnectionError('BANK_CONNECTION_NOT_ACTIVE');
     if (options.from !== undefined && !isValidIsoDate(options.from)) throw new BankConnectionError('BANK_CONNECTION_ACCOUNT_UNKNOWN', 'Data inicial inválida (use AAAA-MM-DD).');
     const provider = this.provider();
     const now = this.now();
-    const today = businessToday(now);
+    // F3-FUSO: o dia (saldo, até onde o extrato veio) é o da empresa.
+    const today = businessToday(now, timeZone);
     // F3-FIX2: `reached` = dia até onde o extrato veio inteiro. Com o teto de páginas e ainda mais por trazer, NÃO é hoje.
     const fetched: Array<{ bankAccountId: string; providerAccountId: string; lines: ProviderStatementLine[]; reached: string | null; more: boolean }> = [];
     try {
@@ -346,7 +351,7 @@ export class BankConnectionsService<Tx = unknown> {
       for (const account of await provider.listAccounts(connection.providerItemId)) {
         if (account.balanceCents === null || !Number.isSafeInteger(account.balanceCents)) continue;
         const at = account.balanceAt !== null && !Number.isNaN(Date.parse(account.balanceAt)) ? new Date(account.balanceAt) : now;
-        balances.set(account.providerAccountId, { cents: account.balanceCents, on: businessToday(at) > today ? today : businessToday(at), at: at.toISOString() });
+        balances.set(account.providerAccountId, { cents: account.balanceCents, on: businessToday(at, timeZone) > today ? today : businessToday(at, timeZone), at: at.toISOString() });
       }
     } catch (error) {
       if (!(error instanceof BankingProviderError)) throw error;

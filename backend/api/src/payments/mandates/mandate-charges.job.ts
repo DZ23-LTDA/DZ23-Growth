@@ -121,6 +121,8 @@ export interface MandateChargesDeps<Tx = unknown> {
   simulated: boolean;
   audit: SystemAudit;
   now: () => Date;
+  /** F3-FUSO: fuso de negócio da empresa da rodada (o "hoje" da janela do Pix Automático); padrão America/Sao_Paulo. */
+  timeZone?: string;
 }
 
 export type MandateChargesReport = { processed: number; failed: number; scheduled: number; notices: number };
@@ -149,7 +151,7 @@ export class MandateChargesScheduler<Tx = unknown> {
       if (!(error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED')) throw error;
       automatico = null;
     }
-    const today = businessToday(this.deps.now());
+    const today = businessToday(this.deps.now(), this.deps.timeZone);
     for (const mandate of mandates) {
       await checkpoint();
       if (automatico !== null) {
@@ -389,6 +391,7 @@ export function defaultMandateChargesRuntime(ctx: FinanceJobContext): MandateCha
     simulated: env.PAYMENT_PIX_PROVIDER === 'simulador',
     audit: (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx as DatabaseTransaction),
     now: () => ctx.now,
+    timeZone: ctx.timeZone,
   });
   return { scheduler: scheduler as unknown as Pick<MandateChargesScheduler<unknown>, 'run'> };
 }
@@ -398,6 +401,8 @@ export function createMandateChargesJob(build: (ctx: FinanceJobContext) => Manda
     name: PIX_AUTOMATICO_JOB,
     everyMs: PIX_AUTOMATICO_EVERY_MS,
     notBeforeHour: PIX_AUTOMATICO_NOT_BEFORE_HOUR,
+    // F3-FUSO: uma vez por dia de negócio da empresa, a partir das 9h LOCAIS dela.
+    oncePerBusinessDay: true,
     async run(ctx) {
       let runtime: MandateChargesRuntime;
       try {

@@ -15,6 +15,7 @@ import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, linesFromLedgerEntries, PostgresAccountingEventRepository }
   from '../../accounting-events/index.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { DrizzleFinanceSetupRepository } from '../setup/setup.repository.js';
 import { FinanceServiceError, translateFinanceServiceError } from './finance.errors.js';
 import {
@@ -360,7 +361,7 @@ export class FinanceLedgerService<Tx = unknown> {
       // (vencimento e versão `updated_at`) e do vencimento novo — sem o instante: a transação que falhou e é refeita
       // grava o MESMO evento; outra reprogramação parte de outra versão e vira outro fato.
       await this.emit(tx, actor, scope, 'finance.installment.reschedule', {
-        type: 'finance.installment.rescheduled', occurredOn: this.today(), competence: competenceOf(aggregate.document.competenceDate),
+        type: 'finance.installment.rescheduled', occurredOn: await this.today(tx, scope), competence: competenceOf(aggregate.document.competenceDate),
         source: { domain: 'finance', entity: 'fin_installments', entityId: installment.id,
           eventId: deterministicUuid(ACCOUNTING_ID_INFO.reschedule, [installment.id, installment.dueDate, dueDate, installment.updatedAt]) },
         direction: aggregate.document.direction, lines: [],
@@ -485,7 +486,7 @@ export class FinanceLedgerService<Tx = unknown> {
       summary: `Título ${direction === 'receber' ? 'a receber' : 'a pagar'} lançado: ${input.description}`.slice(0, 500),
       after: { direction, origin, totalCents, installments: installments.length, fineBp, interestMonthlyBp, competenceDate: input.competenceDate, partyId: document.partyId } });
     await this.emit(tx, actor, scope, 'finance.document.create', {
-      type: 'finance.document.created', occurredOn: this.today(), competence: competenceOf(input.competenceDate),
+      type: 'finance.document.created', occurredOn: await this.today(tx, scope), competence: competenceOf(input.competenceDate),
       source: { domain: 'finance', entity: 'fin_documents', entityId: documentId, eventId: documentId }, direction,
       lines: linesFromLedgerEntries(entries, direction),
       refs: { documentId, installmentIds: rows.map((row) => row.id), partyId: document.partyId, origin },
@@ -579,7 +580,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (repost) {
       // F3-AE: só a mudança de valor (rateio/competência) é fato contábil; descrição, número e observação não.
       await this.emit(tx, actor, scope, 'finance.document.update', {
-        type: 'finance.document.amended', occurredOn: this.today(), competence: competenceOf(view.document.competenceDate),
+        type: 'finance.document.amended', occurredOn: await this.today(tx, scope), competence: competenceOf(view.document.competenceDate),
         source: { domain: 'finance', entity: 'fin_documents', entityId: doc.id, eventId: `${doc.id}:rev:${revision}` }, direction: doc.direction,
         lines: linesFromLedgerEntries(reposted, doc.direction),
         refs: { documentId: doc.id, partyId: doc.partyId, origin: doc.origin },
@@ -707,7 +708,7 @@ export class FinanceLedgerService<Tx = unknown> {
     // evento (cópia do legado depois da 001770) ganha o evento original antes, com autor 'migration'.
     await this.ensureSettlementEvent(tx, scope, aggregate, original, originals);
     await this.emit(tx, actor, scope, 'finance.settlement.reverse', {
-      type: 'finance.settlement.reversed', occurredOn: this.today(), competence: competenceOf(original.paidOn),
+      type: 'finance.settlement.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(original.paidOn),
       source: { domain: 'finance', entity: 'fin_settlements', entityId: reversalId, eventId: reversalId }, direction: aggregate.document.direction,
       lines: linesFromLedgerEntries(entries, aggregate.document.direction),
       refs: { documentId: aggregate.document.id, installmentIds: [original.installmentId], settlementId: original.id, partyId: aggregate.document.partyId,
@@ -756,7 +757,7 @@ export class FinanceLedgerService<Tx = unknown> {
           summary: `Parcela ${row.number} cancelada: ${reason}`.slice(0, 500), before: { status: row.status }, after: { status: 'cancelada', reason, amountCents: row.amountCents } });
         // F3-AE: parcela só se cancela uma vez (status 'cancelada' é pulado acima): o id da parcela é a chave.
         await this.emit(tx, actor, scope, 'finance.installment.cancel', {
-          type: 'finance.installment.cancelled', occurredOn: this.today(), competence: competenceOf(aggregate.document.competenceDate),
+          type: 'finance.installment.cancelled', occurredOn: await this.today(tx, scope), competence: competenceOf(aggregate.document.competenceDate),
           source: { domain: 'finance', entity: 'fin_installments', entityId: row.id, eventId: `${row.id}:cancel` }, direction: aggregate.document.direction,
           lines: linesFromLedgerEntries(entries, aggregate.document.direction),
           refs: { documentId: aggregate.document.id, installmentIds: [row.id], partyId: aggregate.document.partyId, origin: aggregate.document.origin },
@@ -814,7 +815,8 @@ export class FinanceLedgerService<Tx = unknown> {
     const plan = resolveInstallments(input.installments, totalCents);
     const owners = new Set(documents.map((doc) => doc.ownerId));
     const ownerId = owners.size === 1 ? first.ownerId : actor.actorId;
-    const competenceDate = businessToday(this.deps.now?.());
+    // F3-FUSO: a competência da renegociação é o "hoje" da empresa (derivada do instante no fuso dela).
+    const competenceDate = await this.today(tx, scope);
     const document: NewDocument = {
       id: documentId, direction: first.direction, partyId: first.partyId,
       description: `Renegociação de ${rows.length} parcela${rows.length === 1 ? '' : 's'}: ${first.description}`.slice(0, 300), documentNumber: null, competenceDate,
@@ -855,13 +857,13 @@ export class FinanceLedgerService<Tx = unknown> {
     // (só a diferença, acréscimo ou abatimento, que é o que vai ao razão).
     const competence = competenceOf(competenceDate);
     await this.emit(tx, actor, scope, 'finance.renegotiation.create', {
-      type: 'finance.document.created', occurredOn: this.today(), competence,
+      type: 'finance.document.created', occurredOn: await this.today(tx, scope), competence,
       source: { domain: 'finance', entity: 'fin_documents', entityId: documentId, eventId: documentId }, direction: first.direction, lines: [],
       refs: { documentId, installmentIds: installments.map((row) => row.id), renegotiationId, partyId: first.partyId, origin: 'renegociacao' },
       correlation: { idempotencyKey: documentKey },
     });
     await this.emit(tx, actor, scope, 'finance.renegotiation.create', {
-      type: 'finance.renegotiation.created', occurredOn: this.today(), competence,
+      type: 'finance.renegotiation.created', occurredOn: await this.today(tx, scope), competence,
       source: { domain: 'finance', entity: 'fin_renegotiations', entityId: renegotiationId, eventId: renegotiationId }, direction: first.direction,
       lines: linesFromLedgerEntries(adjustments, first.direction),
       refs: { documentId, installmentIds: rows.map((row) => row.id).sort(), renegotiationId, partyId: first.partyId },
@@ -956,7 +958,7 @@ export class FinanceLedgerService<Tx = unknown> {
       refs: { transferId: original.id }, correlation: { idempotencyKey: original.idempotencyKey },
     });
     await this.emit(tx, actor, scope, 'finance.transfer.reverse', {
-      type: 'finance.transfer.reversed', occurredOn: this.today(), competence: competenceOf(original.transferDate),
+      type: 'finance.transfer.reversed', occurredOn: await this.today(tx, scope), competence: competenceOf(original.transferDate),
       source: { domain: 'finance', entity: 'fin_transfers', entityId: id, eventId: id }, direction: null, lines: linesFromLedgerEntries(mirrored, null),
       refs: { transferId: original.id }, reversalOf: originalEvent,
     });
@@ -1056,8 +1058,14 @@ export class FinanceLedgerService<Tx = unknown> {
 
   /* ------------------------------------------- F3-AE: eventos contábeis ------------------------ */
 
-  private today(): string {
-    return businessToday(this.deps.now?.() ?? new Date());
+  /** F3-FUSO: "hoje" da empresa para quem grava evento pelo razão (conciliação, por exemplo). */
+  businessTodayOf(tx: Tx, scope: FinanceScope): Promise<string> {
+    return this.today(tx, scope);
+  }
+
+  /** F3-FUSO: "hoje" da empresa — o instante do relógio no fuso dela (`public.companies.timezone`). */
+  private async today(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessToday(this.deps.now?.() ?? new Date(), await businessTimeZoneOf(this.deps.setup, tx, scope));
   }
 
   /** Grava o evento do fato na transação do fato (falhou → o fato é desfeito por quem chama). */

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { BRANCH_SUBTYPES, BUSINESS_BRANCHES, BUSINESS_SUBTYPES } from '../../../../shared/src/business-branch.js';
+import { isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { formatCnpj, normalizeCnpj } from '../../../../shared/src/cnpj.js';
 
 import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
@@ -80,6 +81,9 @@ export const companySettingsPatchSchema = z.object({
   businessBranch: z.enum(BUSINESS_BRANCHES).optional(),
   businessSubtype: z.enum(BUSINESS_SUBTYPES).nullable().optional(),
   branchSource: z.enum(['cnae', 'manual']).optional(),
+  // F3-FUSO: fuso de negócio da empresa (IANA Área/Lugar). Muda "hoje", atraso e a régua; vai para a trilha.
+  businessTimezone: z.string().trim().max(64)
+    .refine(isBusinessTimeZone, { message: 'Fuso horário inválido. Use o nome IANA, por exemplo America/Manaus ou America/Rio_Branco.' }).optional(),
 }).strict().refine(
   (patch) => patch.branchSource === undefined || patch.businessBranch !== undefined,
   { message: 'branchSource exige businessBranch.', path: ['branchSource'] },

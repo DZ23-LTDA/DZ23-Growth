@@ -1,24 +1,66 @@
 # Matriz de guarda por classe documental (Plano Mestre V3.1 §18.15)
 
-- **Situação:** proposta técnica (09/12/2026, F3-PRE). **Não é parecer jurídico nem contábil.** Todo prazo marcado
-  "a validar" depende de contador e advogado (PEND-07 em `PENDENCIAS.md`). Nenhum número foi inventado: onde a fonte
-  não foi conferida, o prazo fica em aberto.
-- **Base de código:** HEAD `89ae438c`.
-- **Por que existe:** o Plano §18.15 proíbe "um prazo genérico de 5 ou 10 anos a todos os dados". Hoje a LGPD do
-  titular (F2-H3 e F3-H1) aplica **31/12 do 5º ano depois do fato** a tudo o que guarda.
+- **Situação:** **implementado (prazos técnicos a validar)** — F3-GUARDA + F3-EXPURGO, 09/12/2026, migração
+  `20261203001800_f3_guarda_por_classe.sql`. Proposta técnica da F3-PRE (09/12/2026). **Não é parecer jurídico nem
+  contábil.** Todo prazo marcado "a validar" depende de contador e advogado (PEND-07 em `PENDENCIAS.md`); enquanto isso o
+  código usa o **mínimo legal citado** na própria matriz e marca a origem do valor. Nenhum número foi inventado.
+- **Base de código:** HEAD `36c57bf5` + F3-GUARDA (sem commit; o coordenador faz). Evidências: `evidencias/F03/GUARDA/`.
+- **Por que existe:** o Plano §18.15 proíbe "um prazo genérico de 5 ou 10 anos a todos os dados". Até a F3-GUARDA a LGPD
+  do titular (F2-H3 e F3-H1) aplicava **31/12 do 5º ano depois do fato** a tudo e nada era eliminado ao fim da guarda.
 
-## 1. Como está hoje
+## 1. Como está agora (implementado)
 
-| Onde | O que faz | Arquivo:linha |
+| Onde | O que faz | Arquivo |
 |---|---|---|
-| Constante única | `FISCAL_RETENTION_YEARS = 5`, comentada como "CTN art. 173 e 195, parágrafo único" | `backend/api/src/privacy/subject-requests/subject-requests.types.ts:28-29` |
-| Base legal gravada | texto fixo "LGPD art. 16, I — guarda para cumprimento de obrigação legal ou regulatória (fiscal e contábil, 5 anos)" | `subject-requests.types.ts:31` |
-| Cálculo no TS | `ano do documento + 5` → `AAAA-12-31` | `backend/api/src/privacy/subject-requests/party-anonymizer.ts:96-101`; aplicado a venda, recebível, contrato, título, linha de extrato e mandato Pix (`:153-178`) |
-| Cálculo no SQL (financeiro) | `make_date(ano + 5, 12, 31)` em títulos e mandatos Pix | `backend/api/src/database/migration/scripts/20261203001700_f3_lgpd_financeiro.sql:310-313`, `:368` |
-| Cálculo no SQL (DDA) | o mesmo, pelo vencimento/decisão | `20261203001750_f3_fix4_reconsulta_lotes_dda_entrega.sql:273`, `:289` |
-| Quando é calculado | **só na anonimização** de um titular; dado de quem não pediu nada não tem `retention_until` | `party-anonymizer.ts:150-185` |
-| Fim da guarda | **nada é eliminado** quando `retention_until` passa: não há rotina de expurgo | busca por rotina de expurgo: nenhuma no worker (`backend/api/src/scheduler/finance-jobs.ts`) |
-| Trilha de auditoria | "NÃO há expurgo automático (nenhum job, política ou gatilho apaga evento)" | `20261201120000_audit_trail.sql:18` |
+| Catálogo no TypeScript (único lugar) | as 9 classes da §3 (1–9), versão 1, regra, prazo, guarda estendida, base legal, "depois do prazo", origem do valor e `aValidar` | `backend/api/src/privacy/retention/retention-policy.ts` |
+| Espelho no banco | `public.privacy_retention_policies` (global, versionada, só-inserção: nova versão = linha nova) semeada com os mesmos valores; `dz23_private.privacy_retention_until(classe, fato, ligados[], trava)` faz a mesma conta | `20261203001800_f3_guarda_por_classe.sql` |
+| Prova de igualdade | a semente = o catálogo (texto) e a tabela + a função = o catálogo + `retentionUntil` (grade de datas × todas as classes, com ligados e trava, no Postgres) | `backend/tests/f3-guarda-migration.test.ts`, `backend/tests/f3-guarda.integration.test.ts` |
+| Anonimização do titular | cada registro de guarda leva **classe, versão e a base legal da classe** (`privacy_retention_records.policy_class`, `policy_version`, `legal_basis`); venda/pedido, título e DDA → classe 1; contrato com cobrança e Pix Automático → classe 6; linha de extrato → classe 3, e **conciliada segue o título**; sem data → dia de negócio de São Paulo (`businessToday`) | `party-anonymizer.ts`, `subject-requests.repository.ts`, funções `f3_anonymize_party_finance` / `f3_anonymize_party_dda` recriadas na 001800 |
+| Banco recusa prazo fora da política | gatilho BEFORE INSERT em `privacy_retention_records`: sem classe → `PRIVACY_RETENTION_POLICY_REQUIRED`; classe que não é a da fonte → `PRIVACY_RETENTION_POLICY_CLASS_MISMATCH`; base legal diferente da classe → `PRIVACY_RETENTION_LEGAL_BASIS_MISMATCH` | 001800 |
+| Fato do título | competência, vencimentos, baixas, **cancelamento e renegociação** (o mais recente), num lugar só | `dz23_private.privacy_document_fact_date` |
+| Guarda estendida (*legal hold*) | o prazo não corre com título em aberto, cobrança viva, parcelamento em aberto, pagamento sem título pendente, contrato/mandato vivo ou **processo** registrado em `public.privacy_legal_holds` (judicial, administrativo, fiscalização, parcelamento fiscal; encerrar é final, nunca se apaga) | `privacy_document_holds`, `privacy_retention_record_holds` |
+| Fim da guarda (F3-EXPURGO) | rotina `lgpd-expurgo-guarda` do worker (1×/dia por empresa, lotes de 100, até 20 lotes) chama `dz23_private.privacy_purge_expired` (SECURITY DEFINER, só a empresa da transação). **Modo simular por padrão** (decisão D1 abaixo) | `backend/api/src/privacy/retention/retention-purge.job.ts`, `backend/api/src/scheduler/privacy-jobs.ts` |
+| Trilha da eliminação | `privacy_purge_runs` (cada rodada, simulada ou real, só contagens) e `privacy_purge_events` (cada eliminação: classe, fonte, id, prazo — nunca o dado eliminado), ambas só-inserção; um evento `privacy.retention.purge` na `audit_trail` por lote que eliminou | 001800 + rotina |
+| Nunca apagado | razão (classe 2, só-inserção) e `audit_trail` (classe 8): o expurgo só **conta** o razão vencido (`ledgerPendingDecision`) | 001800 |
+
+### 1.1 O que o expurgo faz por classe ("Depois do prazo")
+
+| Classe | O que existe no banco | O que o expurgo faz (modo real) |
+|---|---|---|
+| 1 título (e venda/pedido, DDA) | registro de guarda com nome e documento | apaga o **registro de guarda** vencido e sem trava; o título continua (já mascarado na anonimização) |
+| 2 razão | lançamentos só-inserção | **nada**; conta como pendente de decisão (eliminação por período inteiro e por empresa, depois de exportar: dona + contador) |
+| 3 extrato | linhas mascaradas na anonimização; do arquivo OFX/CSV o DZ23 **nunca guardou o conteúdo**, só o nome e o SHA-256 | apaga o registro de guarda da linha; o **nome do arquivo** vira `arquivo original eliminado ao fim da guarda (LGPD)` e o **hash fica** |
+| 4 aviso do provedor | o **corpo bruto nunca é gravado** (`provider_webhook_events` só tem `payload_sha256`; não há coluna de corpo) | nada a eliminar; conta os avisos que passaram dos 180 dias |
+| 5 nota fiscal | — (F4) | — |
+| 6 contrato / Pix Automático | registro de guarda | apaga o registro de guarda vencido (trava: contrato ativo/suspenso, mandato vivo) |
+| 7 cadastro | o cadastro já anonimizado (rótulo) | nada a mais (o nome só existia nos registros de guarda) |
+| 8 auditoria | `audit_trail` | **nada** (não é lida nem mexida) |
+| 9 log técnico | fora do banco (log da API/worker/proxy) | fora do expurgo: rotação de log da infraestrutura (a definir no deploy) |
+
+### 1.2 Decisões tomadas em autonomia (aguardam ratificação)
+
+- **F3-GUARDA-D1 — expurgo em modo SIMULAR por padrão.** A rotina só conta o que eliminaria (fica em `privacy_purge_runs`)
+  até a dona ratificar a matriz (PEND-07). O modo real só liga com `PRIVACY_PURGE_MODE=real` no ambiente do worker, e só
+  depois que a variável entrar no esquema de configuração (junção 4 em `evidencias/F03/GUARDA/juncoes.md`); sem ela, é
+  sempre simular. Motivo: eliminar é irreversível e os prazos não foram validados.
+- **F3-GUARDA-D2 — "a validar" = mínimo legal citado.** Classes 1, 2, 3, 5 e 6: 31/12 do 5º ano depois do fato (CTN 173 /
+  CC 206 §5º I); classe 9: 6 meses (Marco Civil art. 15). Classe 4: 180 dias (proposta técnica da matriz). Classes 7 e 8:
+  o maior prazo ligado. Todas com `a_validar = true`; a origem está em `value_origin`.
+- **F3-GUARDA-D3 — DDA e venda/pedido na classe 1.** A matriz põe o DDA ignorado na classe 12 ("prazo curto a validar",
+  proposta 1 ano), fora das classes 1–9 desta tarefa: o DDA fica na classe 1 (guarda a mais é o lado seguro). Venda e pedido
+  (não listados na matriz) também ficam na classe 1 (comprovam a obrigação do título).
+- **F3-GUARDA-D4 — prazo gravado sem a trava.** O `retention_until` gravado é a data pela regra da classe; a guarda estendida
+  é conferida no dia em que o prazo vence (o expurgo recalcula travas e o fato do título). Assim um título reaberto por
+  estorno depois da anonimização segura a guarda sem reescrever o registro.
+
+### 1.3 O que ainda falta (fora desta tarefa)
+
+- Validação dos prazos por contador e advogado (PEND-07) e ratificação da decisão D1 pela dona.
+- Tela/rota para registrar e encerrar a trava de processo (`privacy_legal_holds`): hoje só pelo banco (app com INSERT e
+  UPDATE só do encerramento). Proposta: onda de telas da LGPD.
+- Classes 10–18 da matriz (régua, opt-out, DDA ignorado, lotes, Open Finance, pedidos LGPD, importação, eventos contábeis,
+  credenciais): continuam sem expurgo próprio.
+- Eliminação do razão por período (classe 2): decisão da dona + contador; o expurgo só conta.
 
 ## 2. Fontes legais citadas (o que cada uma diz, em resumo)
 
@@ -72,37 +114,15 @@ Depois do **cancelamento da assinatura** (Plano §18.15): modo só leitura/arqui
 fim da guarda, com exportação. Regras de acesso, cobrança (se houver) e eliminação ao fim **dependem da dona**
 (PEND-08). Não prometer guarda gratuita nem prazo antes do contrato.
 
-## 4. Tarefa F3-GUARDA — ajuste da H1
+## 4. Tarefa F3-GUARDA — ajuste da H1 (feita)
 
-**DoR:** ID F3-GUARDA · fase F3 · depois da F3-AE (mesma área de migração) e antes do gate da F3 · branch da fase ·
-owner: 1 subagente Claude Opus (LGPD + migração) · depende da validação PEND-07 só para os **valores**: o código nasce
-com a tabela de políticas e os valores marcados `a_validar = true`.
+A especificação original desta seção (tabela versionada, `retentionUntil` único, função SQL igual, classe e versão no
+registro de guarda, `businessToday`, testes) foi implementada na F3-GUARDA (§1). Diferenças em relação ao texto original:
 
-**O que fazer:**
-
-1. Tabela versionada `public.privacy_retention_policies` (classe, fato de referência, regra de cálculo, anos, guarda
-   estendida sim/não, base legal em texto, `validated_by`, `validated_at`, `version`, `a_validar`), semeada com a matriz
-   acima; só-inserção por versão (nova versão, nunca edição).
-2. Trocar a constante `FISCAL_RETENTION_YEARS` (`subject-requests.types.ts:28-29`) e `fiscalRetentionUntil`
-   (`party-anonymizer.ts:96-101`) por `retentionUntil(classe, datas, contexto)` que lê a política da versão vigente e
-   aplica a guarda estendida (título aberto, cobrança viva, parcelamento etc.).
-3. Trocar o `make_date(ano + 5, 12, 31)` das funções SQL (`20261203001700_f3_lgpd_financeiro.sql:310-313`, `:368`;
-   `20261203001750_...:273`, `:289`) por uma função `dz23_private.retention_until(classe, data, ...)` que lê a mesma
-   tabela (funções recriadas numa migração nova; as migrações antigas não são alteradas).
-4. `privacy_retention_records` ganha `policy_class` e `policy_version`; `legal_basis` passa a vir da política (não do
-   texto fixo de `subject-requests.types.ts:31`).
-5. `financeFactDate` deixa de usar `now.toISOString().slice(0, 10)` (dia UTC) e passa a `businessToday()`
-   (`party-anonymizer.ts:144-147`; ADR-0002 §5).
-6. **Não** criar expurgo automático nesta tarefa: a eliminação ao fim da guarda (rotina que anonimiza/elimina o que
-   venceu, com relatório e exportação antes) vira a tarefa **F3-EXPURGO** depois da validação jurídica, porque é
-   irreversível e precisa de aprovação da dona.
-7. Testes: unidade por classe (datas de borda: 31/12 × 01/01, guarda estendida com título aberto); integração no
-   Postgres (anonimização grava `policy_class`/`policy_version`; mesma data e política dão o mesmo `retention_until` no TS
-   e no SQL); estático da migração; testes antigos da F2/F3 que fixam "31/12 do 5º ano" são atualizados com motivo
-   registrado (Plano §18.8).
-
-**Migração:** próximo número livre depois da 001770 da F3-AE (proposta `20261203001780_f3_guarda_por_classe.sql` +
-`down/`), antes da `001800` reservada à C5.
-
-**Aceite:** nenhum `retention_until` calculado fora da política; a classe e a versão gravadas em cada registro de guarda;
-política com `a_validar = true` aparece como pendência no relatório da fase; testes verdes; auditoria sem CRÍTICO/ALTO.
+- **Migração:** `20261203001800_f3_guarda_por_classe.sql` (o número 001780 proposto aqui foi pedido como 001800 pelo
+  coordenador).
+- **Item 6 (expurgo):** a F3-EXPURGO entrou junto, mas em **modo simular por padrão** (decisão D1): nada é eliminado até a
+  dona ratificar a matriz e ligar o modo real.
+- **Aceite:** nenhum `retention_until` novo é gravado fora da política (o banco recusa registro sem classe); classe e versão
+  em cada registro novo; toda política nasce `a_validar = true` (pendência PEND-07 no relatório da fase); testes verdes
+  (`evidencias/F03/GUARDA/README.md`). Falta a auditoria tripla do lote.

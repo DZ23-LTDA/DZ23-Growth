@@ -9,18 +9,26 @@ import {
   retentionDocumentOf,
 } from '../api/src/privacy/subject-requests/index.js';
 
-import type { AnonymizationInput, FinanceSnapshot } from '../api/src/privacy/subject-requests/index.js';
+import type { AnonymizationInput, FinanceSnapshot, RetentionPlanItem } from '../api/src/privacy/subject-requests/index.js';
 
 /*
  * F3-H1: o plano da anonimização cobre o financeiro novo (razão da F3).
  *   - bloqueia (409 PARTY_HAS_OPEN_FINANCE) com título aberto a receber OU a pagar, cobrança ativa, Pix
  *     Automático vivo ou pagamento sem título pendente — e diz o que resolver;
- *   - guarda (retention_until = 31/12 do 5º ano depois do fato, a mesma regra da F2) cada título, cada linha
+ *   - guarda (F3-GUARDA: pela classe da matriz — título e extrato até 31/12 do 5º ano depois do fato) cada título, cada linha
  *     de extrato e cada Pix Automático da pessoa, com o nome e o documento que vão sair das telas.
  * O banco real (função dz23_private.f3_anonymize_party_finance) fica em privacy-finance.integration.test.ts.
  */
 const NOW = new Date('2026-12-10T15:00:00.000Z');
 const DOC = { kind: 'cpf' as const, value: '52998224725' };
+
+/**
+ * F3-GUARDA: o item de guarda ganhou a classe, a versão e a base legal da classe (conferidas à parte, em
+ * f3-guarda-anonymizer.test.ts); aqui fica o que este teste já conferia.
+ */
+const withoutPolicy = (item: RetentionPlanItem) => ({
+  source: item.source, sourceId: item.sourceId, retainedName: item.retainedName, retainedDocument: item.retainedDocument, retentionUntil: item.retentionUntil,
+});
 
 function finance(overrides: Partial<FinanceSnapshot> = {}): FinanceSnapshot {
   return { ...EMPTY_FINANCE_SNAPSHOT, ...overrides };
@@ -107,13 +115,15 @@ describe('F3-H1: guarda fiscal e contábil do financeiro', () => {
         pixMandates: [{ id: 'm-1', factDate: '2026-11-30' }],
       }),
     }));
-    expect(plan.retention).toEqual([
+    expect(plan.retention.map(withoutPolicy)).toEqual([
       { source: 'fin_document', sourceId: 'd-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2030-12-31' },
       { source: 'fin_document', sourceId: 'd-2', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
       // A linha do extrato guarda o que vai sair dela: o nome e o documento da contraparte como vieram do banco.
       { source: 'fin_bank_transaction', sourceId: 't-1', retainedName: 'MARIA DA SILVA', retainedDocument: DOC, retentionUntil: '2030-12-31' },
       { source: 'fin_pix_mandate', sourceId: 'm-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
     ]);
+    // F3-GUARDA: título → classe 1, extrato → classe 3, Pix Automático → classe 6 (contrato).
+    expect(plan.retention.map((item) => item.policyClass)).toEqual(['titulo', 'titulo', 'extrato', 'contrato']);
     expect(plan.partyRetentionUntil).toBe('2031-12-31');
     expect(plan.retained.join(' ')).toMatch(/2 título\(s\) do financeiro .*1 linha\(s\) de extrato e 1 Pix Automático/u);
     expect(plan.retained.join(' ')).toMatch(/até 2031-12-31/u);
@@ -124,7 +134,7 @@ describe('F3-H1: guarda fiscal e contábil do financeiro', () => {
     const plan = planPartyAnonymization(input({
       finance: finance({ bankTransactions: [{ id: 't-1', postedOn: '2025-01-02', counterpartyName: null, counterpartyDocument: 'AG 1234 CC 5' }] }),
     }));
-    expect(plan.retention).toEqual([
+    expect(plan.retention.map(withoutPolicy)).toEqual([
       { source: 'fin_bank_transaction', sourceId: 't-1', retainedName: 'Maria da Silva', retainedDocument: null, retentionUntil: '2030-12-31' },
     ]);
   });

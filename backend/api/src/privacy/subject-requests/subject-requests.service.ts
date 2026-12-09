@@ -262,7 +262,8 @@ export class PrivacySubjectsService<Tx = unknown> {
         anonymizedName: plan.anonymizedName,
         protocol: request.protocol,
         partyRetentionUntil: plan.partyRetentionUntil,
-        retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId, legalBasis: plan.legalBasis })),
+        // F3-GUARDA: cada registro leva a base legal DA CLASSE (já no item do plano); o pedido fica com a base geral.
+        retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId })),
         at,
         actorId,
       });

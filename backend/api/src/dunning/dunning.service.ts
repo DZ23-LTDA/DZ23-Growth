@@ -1,7 +1,8 @@
 import { createHash, hkdfSync, randomUUID } from 'node:crypto';
 
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
-import { businessToday } from '../../../shared/src/finance.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday, localTimeOf, zonedInstant } from '../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { formatBRL } from '../../../shared/src/money.js';
 import { chargePublicToken, chargePublicUrl } from '../payments/charges/public-charge.js';
 import { channelErrorCode, DUNNING_CHANNELS, normalizeBrazilPhone, normalizeEmail } from './channels/channel.port.js';
@@ -89,23 +90,14 @@ const SEND_BATCH = 500;
 const MAX_STEPS = 10;
 
 /* ------------------------------------------------------------------------------------------------
- * Janela e datas (America/Sao_Paulo)
+ * Janela e datas — F3-FUSO: no relógio da EMPRESA (fuso IANA; padrão America/Sao_Paulo)
  * ---------------------------------------------------------------------------------------------- */
 
 export type DunningWindow = { quietStart: string; quietEnd: string; allowSunday: boolean };
 
-const SP_PARTS = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
-});
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-function spParts(instant: Date): { date: string; minutes: number; weekday: number } {
-  const parts = Object.fromEntries(SP_PARTS.formatToParts(instant).map((part) => [part.type, part.value]));
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute),
-    weekday: WEEKDAYS.indexOf(String(parts.weekday)),
-  };
+function localParts(instant: Date, timeZone: string): { date: string; minutes: number; weekday: number } {
+  const local = localTimeOf(instant, timeZone);
+  return { date: local.date, minutes: local.hour * 60 + local.minute, weekday: local.weekday };
 }
 
 export function minutesOf(time: string): number {
@@ -123,43 +115,33 @@ function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
-/** Instante do dia `date` às `minutes` no relógio de Brasília. */
+/** Instante do dia `date` às `minutes` no relógio de Brasília (o padrão). Use `zonedInstant` com o fuso da empresa. */
 export function saoPauloInstant(date: string, minutes: number): Date {
-  const [year, month, day] = date.split('-').map(Number) as [number, number, number];
-  const wanted = Date.UTC(year, month - 1, day, 0, minutes);
-  let guess = wanted;
-  for (let round = 0; round < 3; round += 1) {
-    const parts = spParts(new Date(guess));
-    const [y, m, d] = parts.date.split('-').map(Number) as [number, number, number];
-    const diff = Date.UTC(y, m - 1, d, 0, parts.minutes) - wanted;
-    if (diff === 0) break;
-    guess -= diff;
-  }
-  return new Date(guess);
+  return zonedInstant(date, minutes, DEFAULT_BUSINESS_TIME_ZONE);
 }
 
 const dayAllowed = (weekday: number, window: DunningWindow) => weekday !== 0 || window.allowSunday;
 
-export function isInsideWindow(now: Date, window: DunningWindow): boolean {
-  const parts = spParts(now);
+export function isInsideWindow(now: Date, window: DunningWindow, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): boolean {
+  const parts = localParts(now, timeZone);
   return dayAllowed(parts.weekday, window) && parts.minutes >= minutesOf(window.quietStart) && parts.minutes < minutesOf(window.quietEnd);
 }
 
-/** A próxima abertura da janela a partir de `now` (o próprio `now` se já está dentro). */
-export function nextWindowStart(now: Date, window: DunningWindow): Date {
-  if (isInsideWindow(now, window)) return now;
-  const parts = spParts(now);
+/** A próxima abertura da janela a partir de `now` no relógio da empresa (o próprio `now` se já está dentro). */
+export function nextWindowStart(now: Date, window: DunningWindow, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): Date {
+  if (isInsideWindow(now, window, timeZone)) return now;
+  const parts = localParts(now, timeZone);
   const start = minutesOf(window.quietStart);
-  if (parts.minutes < start && dayAllowed(parts.weekday, window)) return saoPauloInstant(parts.date, start);
+  if (parts.minutes < start && dayAllowed(parts.weekday, window)) return zonedInstant(parts.date, start, timeZone);
   for (let offset = 1; offset <= 8; offset += 1) {
-    if (dayAllowed((parts.weekday + offset) % 7, window)) return saoPauloInstant(addDays(parts.date, offset), start);
+    if (dayAllowed((parts.weekday + offset) % 7, window)) return zonedInstant(addDays(parts.date, offset), start, timeZone);
   }
-  return saoPauloInstant(addDays(parts.date, 1), start);
+  return zonedInstant(addDays(parts.date, 1), start, timeZone);
 }
 
 /** A abertura da janela no dia seguinte (ou no próximo dia permitido). */
-function nextDayWindowStart(now: Date, window: DunningWindow): Date {
-  return nextWindowStart(saoPauloInstant(addDays(spParts(now).date, 1), 0), window);
+function nextDayWindowStart(now: Date, window: DunningWindow, timeZone: string): Date {
+  return nextWindowStart(zonedInstant(addDays(localParts(now, timeZone).date, 1), 0, timeZone), window, timeZone);
 }
 
 function formatDateBr(date: string): string {
@@ -319,7 +301,9 @@ export class DunningService<Tx = unknown> {
   async plan(tx: Tx, scope: FinanceScope, now: Date): Promise<number> {
     const policy = await this.policyFor(tx, scope);
     if (!policy.active) return 0;
-    const today = businessToday(now);
+    // F3-FUSO: o dia e a abertura da janela são os do relógio da empresa.
+    const timeZone = await businessTimeZoneOf(this.repository, tx, scope);
+    const today = businessToday(now, timeZone);
     const yesterday = addDays(today, -1);
     const start = minutesOf(policy.quietStart);
     const rows: NewDunningMessage[] = [];
@@ -327,7 +311,7 @@ export class DunningService<Tx = unknown> {
       const candidates = await this.repository.planCandidates(tx, scope, addDays(yesterday, -step.offsetDays), addDays(today, -step.offsetDays));
       for (const candidate of candidates) {
         const target = addDays(candidate.dueDate, step.offsetDays);
-        const opening = saoPauloInstant(target, start);
+        const opening = zonedInstant(target, start, timeZone);
         const scheduledFor = (opening.getTime() > now.getTime() ? opening : now).toISOString();
         for (const channel of step.channels) {
           rows.push({ id: dunningMessageId(candidate.installmentId, step.id, channel), installmentId: candidate.installmentId, stepId: step.id,
@@ -349,18 +333,19 @@ export class DunningService<Tx = unknown> {
   async send(scope: FinanceScope, now: Date): Promise<DunningSendReport> {
     const report: Outcome = { sent: 0, skipped: 0, failed: 0 };
     const nowIso = now.toISOString();
-    const { policy, due } = await this.tx(scope, async (tx) => {
+    const { policy, due, timeZone } = await this.tx(scope, async (tx) => {
       const current = await this.policyFor(tx, scope);
-      await this.expireStale(tx, scope, current, now);
-      return { policy: current, due: await this.repository.dueMessages(tx, scope, nowIso, SEND_BATCH) };
+      const zone = await businessTimeZoneOf(this.repository, tx, scope);
+      await this.expireStale(tx, scope, current, now, zone);
+      return { policy: current, due: await this.repository.dueMessages(tx, scope, nowIso, SEND_BATCH), timeZone: zone };
     });
     if (due.length === 0) return report;
     if (!policy.active) {
       report.skipped += await this.tx(scope, (tx) => this.markSkipped(tx, scope, due, 'regua_desligada'));
       return report;
     }
-    if (!isInsideWindow(now, policy)) {
-      const next = nextWindowStart(now, policy).toISOString();
+    if (!isInsideWindow(now, policy, timeZone)) {
+      const next = nextWindowStart(now, policy, timeZone).toISOString();
       await this.tx(scope, (tx) => this.repository.updateMessages(tx, scope, due.map((row) => row.id), ['agendada', 'falhou'],
         { scheduledFor: next, updatedBy: DUNNING_SYSTEM_ACTOR }));
       return report;
@@ -377,7 +362,7 @@ export class DunningService<Tx = unknown> {
     }
     for (const messages of groups.values()) {
       try {
-        const outcome = await this.dispatchGroup(scope, policy, messages, resolutions.get(messages[0]!.channel)!, now);
+        const outcome = await this.dispatchGroup(scope, policy, messages, resolutions.get(messages[0]!.channel)!, now, timeZone);
         report.sent += outcome.sent;
         report.skipped += outcome.skipped;
         report.failed += outcome.failed;
@@ -407,22 +392,24 @@ export class DunningService<Tx = unknown> {
   }
 
   /** Despacho parado em 'enviando' (processo caiu) → 'incerta'; as mensagens dele falham e vão para o dia seguinte. */
-  private async expireStale(tx: Tx, scope: FinanceScope, policy: DunningPolicyRecord, now: Date): Promise<void> {
+  private async expireStale(tx: Tx, scope: FinanceScope, policy: DunningPolicyRecord, now: Date, timeZone: string): Promise<void> {
     const expired = await this.repository.expireStaleDispatches(tx, scope, new Date(now.getTime() - STALE_DISPATCH_MS).toISOString(), DUNNING_SYSTEM_ACTOR);
     if (expired.length === 0) return;
     const stuck = (await this.repository.messagesOfDispatches(tx, scope, expired)).filter((row) => row.status === 'agendada');
     if (stuck.length === 0) return;
     await this.repository.updateMessages(tx, scope, stuck.map((row) => row.id), ['agendada'], {
-      status: 'falhou', errorCode: 'RESULTADO_INCERTO', incrementAttempts: true, scheduledFor: nextDayWindowStart(now, policy).toISOString(), updatedBy: DUNNING_SYSTEM_ACTOR,
+      status: 'falhou', errorCode: 'RESULTADO_INCERTO', incrementAttempts: true, scheduledFor: nextDayWindowStart(now, policy, timeZone).toISOString(), updatedBy: DUNNING_SYSTEM_ACTOR,
     });
   }
 
   /** Um cliente, um canal: confere tudo, reserva o dia, chama o provedor fora da transação e grava o resultado. */
-  private async dispatchGroup(scope: FinanceScope, policy: DunningPolicyRecord, messages: DunningMessageRecord[], resolution: ChannelResolution, now: Date): Promise<Outcome> {
+  private async dispatchGroup(scope: FinanceScope, policy: DunningPolicyRecord, messages: DunningMessageRecord[], resolution: ChannelResolution, now: Date,
+    timeZone: string): Promise<Outcome> {
     const outcome: Outcome = { sent: 0, skipped: 0, failed: 0 };
     const partyId = messages[0]!.partyId;
     const channelKind = messages[0]!.channel;
-    const today = businessToday(now);
+    // F3-FUSO: o dia do despacho (um por cliente, canal e dia) é o dia da empresa.
+    const today = businessToday(now, timeZone);
     const prepared = await this.tx(scope, async (tx) => {
       const states = new Map((await this.repository.installmentStates(tx, scope, messages.map((row) => row.installmentId))).map((state) => [state.installmentId, state]));
       const cancelled: DunningMessageRecord[] = [];
@@ -459,7 +446,7 @@ export class DunningService<Tx = unknown> {
       if (reserved === 'taken') {
         // Já houve mensagem (ou dúvida) hoje para este cliente neste canal: só amanhã.
         await this.repository.updateMessages(tx, scope, validMessages.map((row) => row.id), ['agendada', 'falhou'],
-          { scheduledFor: nextDayWindowStart(now, policy).toISOString(), updatedBy: DUNNING_SYSTEM_ACTOR });
+          { scheduledFor: nextDayWindowStart(now, policy, timeZone).toISOString(), updatedBy: DUNNING_SYSTEM_ACTOR });
         return null;
       }
       await this.repository.updateMessages(tx, scope, validMessages.map((row) => row.id), ['agendada', 'falhou'],
@@ -505,7 +492,7 @@ export class DunningService<Tx = unknown> {
       outcome.failed += await this.repository.updateMessages(tx, scope, prepared.ids, ['agendada'], {
         status: 'falhou', errorCode: fail.code, incrementAttempts: true, updatedBy: DUNNING_SYSTEM_ACTOR,
         // Pode ter saído: o dia está gasto; a próxima tentativa só amanhã.
-        ...(uncertain ? { scheduledFor: nextDayWindowStart(now, policy).toISOString() } : {}),
+        ...(uncertain ? { scheduledFor: nextDayWindowStart(now, policy, timeZone).toISOString() } : {}),
       });
       await this.deps.systemAudit(scope, { action: 'dunning.message.failed', resource: 'fin_dunning_messages', recordId: prepared.ids[0]!, actorKind: 'system',
         actorId: DUNNING_SYSTEM_ACTOR, summary: `Régua: o provedor de ${channelKind} falhou (${fail.code})`,

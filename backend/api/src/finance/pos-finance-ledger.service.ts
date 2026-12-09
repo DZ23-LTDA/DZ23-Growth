@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { toCents } from '../../../shared/src/money.js';
 import { AuditTrailService } from '../audit-trail/audit-trail.service.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
@@ -132,7 +133,8 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
     if (await this.deps.store.effectExists(tx, scope, input.effectKey)) return;
     assertAllocation(input.payments, input.total);
     const now = this.now();
-    const today = businessToday(now);
+    // F3-FUSO: o dia da venda do PDV (competência, vencimento e baixa) é o dia da empresa.
+    const today = businessToday(now, await businessTimeZoneOf(this.deps.setup, tx, scope));
     const customer = await this.deps.store.resolveCustomer(tx, scope, input.clientId);
     const targets = await this.targets(tx, scope);
     const actor = this.actor(input.actorId);

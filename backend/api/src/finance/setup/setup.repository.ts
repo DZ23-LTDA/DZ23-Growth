@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 
 import { DRE_GROUPS } from '../../../../shared/src/finance.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { BANK_ACCOUNT_KINDS, finBankAccounts, finCategories, finCostCenters, finSettings } from './setup.schema.js';
@@ -125,6 +126,11 @@ export type FinanceRefs = { categoryIds?: readonly string[]; costCenterIds?: rea
 export type UnknownRef = { field: 'categoryIds' | 'costCenterIds' | 'bankAccountIds'; id: string };
 
 export interface FinanceSetupRepository<Tx = DatabaseTransaction> {
+  /**
+   * F3-FUSO: fuso de negócio da empresa (`public.companies.timezone`, IANA). Opcional: quem não sabe, vale
+   * `America/Sao_Paulo` (`businessTimeZoneOf`).
+   */
+  businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   listCategories(tx: Tx, scope: FinanceScope, filter?: { kind?: CategoryKind; active?: boolean }): Promise<FinanceCategory[]>;
   /** Categoria de sistema pela chave; ausente → `FINANCE_SYSTEM_CATEGORY_MISSING`. */
   categoryBySystemKey(tx: Tx, scope: FinanceScope, key: string): Promise<FinanceCategory>;
@@ -475,6 +481,11 @@ export async function provisionFinanceDefaults(client: unknown, scope: FinanceSc
 
 export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<DatabaseTransaction> {
   constructor(private readonly newId: () => string = randomUUID) {}
+
+  /** F3-FUSO: o fuso da empresa, na transação (RLS da empresa). */
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
 
   async listCategories(tx: DatabaseTransaction, scope: FinanceScope, filter: { kind?: CategoryKind; active?: boolean } = {}): Promise<FinanceCategory[]> {
     const rows = await tx.select().from(finCategories).where(and(

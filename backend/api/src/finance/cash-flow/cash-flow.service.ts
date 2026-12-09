@@ -1,6 +1,7 @@
 import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { FINANCE_DIRECTIONS, businessToday } from '../../../../shared/src/finance.js';
 import { sumCents } from '../../../../shared/src/money.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { InMemoryFinanceLedgerRepository } from '../ledger/in-memory-ledger.repository.js';
 import { isLedgerUuid, overdueCutoff } from '../ledger/ledger.types.js';
 import { InMemoryFinanceSetupRepository } from '../setup/in-memory-setup.repository.js';
@@ -51,8 +52,9 @@ const byNameThenId = (left: CashFlowAccount, right: CashFlowAccount) =>
 export class CashFlowService<Tx = unknown> {
   constructor(private readonly deps: CashFlowServiceDeps<Tx>) {}
 
-  private today(): string {
-    return businessToday(this.deps.now?.() ?? new Date());
+  /** F3-FUSO: "hoje" da empresa (fuso dela), na transação da consulta. */
+  private async today(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessToday(this.deps.now?.() ?? new Date(), await businessTimeZoneOf(this.deps.repository, tx, scope));
   }
 
   /** Visibilidade conferida, as contas visíveis da empresa e se algo ficou de fora. */
@@ -112,7 +114,7 @@ export class CashFlowService<Tx = unknown> {
     const ledgerCashCents = await repository.cashTotal(tx, scope, view.visibility, { accountIds, from: range.from, to: range.to });
 
     // Previsto: pelo vencimento ajustado; vencida antes de hoje → overdue.
-    const today = this.today();
+    const today = await this.today(tx, scope);
     const cutoff = overdueCutoff(today);
     const open = await repository.openByDueDate(tx, scope, view.visibility, {
       dueTo: range.to > cutoff ? range.to : cutoff,
@@ -197,7 +199,7 @@ export class CashFlowService<Tx = unknown> {
 export interface CashFlowBackend<Tx = unknown> {
   readonly repository: CashFlowRepository<Tx>;
   transaction<T>(scope: FinanceScope, work: (tx: Tx) => Promise<T>): Promise<T>;
-  /** Relógio ("hoje" em São Paulo); padrão: agora. */
+  /** Relógio ("hoje" no fuso da empresa); padrão: agora. */
   readonly now?: () => Date;
 }
 

@@ -251,7 +251,9 @@ export class DdaService<Tx = unknown> {
   /** F3-AE: onde o título lançado do DDA grava o evento contábil. */
   readonly accountingEvents: AccountingEventSink<Tx>;
 
-  constructor(private readonly options: { backend: DdaBackend<Tx>; partner: DdaPartnerResolver; now?: () => Date }) {
+  constructor(private readonly options: { backend: DdaBackend<Tx>; partner: DdaPartnerResolver; now?: () => Date;
+    /** F3-FUSO: fuso de negócio da empresa (worker: o da rodada); padrão America/Sao_Paulo. */
+    timeZone?: string; }) {
     this.now = options.now ?? (() => new Date());
     this.accountingEvents = options.backend.events ?? new AutoAccountingEventSink(this.now);
   }
@@ -265,7 +267,7 @@ export class DdaService<Tx = unknown> {
   }
 
   private today(): string {
-    return businessToday(this.now());
+    return businessToday(this.now(), this.options.timeZone);
   }
 
   private async partner(scope: FinanceScope) {

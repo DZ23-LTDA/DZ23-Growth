@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { InMemoryBusinessTimeZones, companyTimeZoneSql, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { provisionFinanceDefaults } from '../finance/setup/setup.repository.js';
 import { DUNNING_CHANNELS } from './channels/channel.port.js';
 import { DUNNING_TEMPLATE_KEYS } from './templates.js';
@@ -176,6 +177,8 @@ export interface DunningRepository<Tx = unknown> {
   partyContacts(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<DunningPartyContact[]>;
   liveCharges(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<Array<{ installmentId: string; chargeId: string }>>;
   companyName(tx: Tx, scope: FinanceScope): Promise<string>;
+  /** F3-FUSO: fuso de negócio da empresa (IANA); opcional — sem ele, America/Sao_Paulo. */
+  businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   /** Muda só as que estão num dos estados esperados; devolve quantas mudou. */
   updateMessages(tx: Tx, scope: FinanceScope, ids: readonly string[], expected: readonly DunningMessageStatus[], patch: DunningMessagePatch): Promise<number>;
   /** `taken`: já há despacho vivo do cliente nesse canal e dia (o índice único decide, mesmo em concorrência). */
@@ -422,6 +425,11 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     return rows.map((row) => ({ installmentId: row.installment_id, chargeId: row.id }));
   }
 
+  /** F3-FUSO: o fuso da empresa (janela da régua e "hoje" do planejamento). */
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   async companyName(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
     const rows = (await tx.execute(sql`SELECT name FROM public.companies WHERE tenant_id = ${scope.tenantId} AND id::text = ${scope.companyId} LIMIT 1`)).rows as Array<{ name: string }>;
     return rows[0]?.name ?? '';
@@ -515,8 +523,9 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
   async listMessages(tx: DatabaseTransaction, scope: FinanceScope, filter: DunningMessageFilter, visibility: DunningVisibility): Promise<DunningMessageRecord[]> {
     const conditions: SQL[] = [this.scoped('m', scope)];
     if (filter.status) conditions.push(sql`m.status = ${filter.status}`);
-    if (filter.from) conditions.push(sql`m.scheduled_for >= (${filter.from}::date)::timestamp AT TIME ZONE 'America/Sao_Paulo'`);
-    if (filter.to) conditions.push(sql`m.scheduled_for < ((${filter.to}::date + 1)::timestamp AT TIME ZONE 'America/Sao_Paulo')`);
+    // F3-FUSO: o dia do filtro é o dia da empresa (fuso dela).
+    if (filter.from) conditions.push(sql`m.scheduled_for >= (${filter.from}::date)::timestamp AT TIME ZONE ${companyTimeZoneSql(scope)}`);
+    if (filter.to) conditions.push(sql`m.scheduled_for < ((${filter.to}::date + 1)::timestamp AT TIME ZONE ${companyTimeZoneSql(scope)})`);
     if (visibility.ownerId !== undefined) conditions.push(sql`i.owner_id = ${visibility.ownerId}`);
     if (visibility.costCenterIds !== 'all') {
       conditions.push(sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS a
@@ -674,6 +683,7 @@ type StoredPrefs = PartyDunningPrefs & { tokenHash: string | null };
 
 export class InMemoryDunningRepository implements DunningRepository<unknown> {
   private companies = new Map<string, string>();
+  private readonly zones = new InMemoryBusinessTimeZones();
   private parties = new Map<Key, { id: string; name: string; email: string | null; phone: string | null; ownerId: string; roles: string[] }>();
   private installments = new Map<Key, DunningInstallmentState>();
   private charges = new Map<Key, string>();
@@ -696,6 +706,15 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
 
   seedCompany(scope: FinanceScope, name: string): void {
     this.companies.set(this.scopeKey(scope), name);
+  }
+
+  /** F3-FUSO (testes): fuso de negócio da empresa; sem ele, America/Sao_Paulo. */
+  setBusinessTimeZone(scope: FinanceScope, timeZone: string): void {
+    this.zones.set(scope, timeZone);
+  }
+
+  async businessTimeZone(_tx: unknown, scope: FinanceScope): Promise<string> {
+    return this.zones.get(scope);
   }
 
   seedParty(scope: FinanceScope, party: { id: string; name: string; email: string | null; phone: string | null; ownerId?: string; roles?: string[] }): void {

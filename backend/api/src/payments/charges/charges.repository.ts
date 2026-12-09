@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { checkedTimeZone, companyTimeZoneSql } from '../../companies/business-time-zone.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -100,6 +101,8 @@ export interface ChargeInstallmentContext {
   payer: ChargePayer | null;
   /** F3-ARRED: baixas e estornos da parcela (só valores e datas), para não cobrar de novo encargo já pago adiantado. */
   settlements?: ImputationSettlement[];
+  /** F3-FUSO: fuso de negócio da empresa (IANA) para o "hoje" da cobrança; ausente → America/Sao_Paulo. */
+  timeZone?: string;
 }
 
 export type ChargeVisibility = { ownerId?: string; costCenterIds: readonly string[] | 'all'; bankAccountIds: readonly string[] | 'all' };
@@ -261,7 +264,8 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
              ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
                     WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
              p.name AS party_name, p.document_kind, p.document_value, p.email, COALESCE(p.mobile, p.phone) AS phone,
-             addr.street, addr.number AS address_number, addr.district, addr.city, addr.state, addr.postal_code
+             addr.street, addr.number AS address_number, addr.district, addr.city, addr.state, addr.postal_code,
+             ${companyTimeZoneSql(scope)} AS company_timezone
         FROM public.fin_installments AS i
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
         -- F3-FIX7b (7): pessoa anonimizada (LGPD) não é pagador de cobrança nova (fica sem pagador: o boleto pede o cadastro).
@@ -300,6 +304,7 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
       costCenterIds: (row.cost_center_ids as Array<string | null>) ?? [], payer,
       settlements: ((row.settlements as ImputationSettlement[] | null) ?? []).map((item) => ({ ...item,
         principalCents: Number(item.principalCents), fineCents: Number(item.fineCents), interestCents: Number(item.interestCents) })),
+      timeZone: checkedTimeZone(row.company_timezone),
     };
   }
 
@@ -395,8 +400,9 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
     const conditions: SQL[] = [this.scoped(scope), ...visibilityConditions(visibility)];
     if (filter.status) conditions.push(sql`c.status = ${filter.status}`);
     if (filter.kind) conditions.push(sql`c.kind = ${filter.kind}`);
-    if (filter.from) conditions.push(sql`c.created_at >= (${filter.from}::date)::timestamp AT TIME ZONE 'America/Sao_Paulo'`);
-    if (filter.to) conditions.push(sql`c.created_at < ((${filter.to}::date + 1)::timestamp AT TIME ZONE 'America/Sao_Paulo')`);
+    // F3-FUSO: o dia do filtro é o dia da empresa (fuso dela), não o de São Paulo.
+    if (filter.from) conditions.push(sql`c.created_at >= (${filter.from}::date)::timestamp AT TIME ZONE ${companyTimeZoneSql(scope)}`);
+    if (filter.to) conditions.push(sql`c.created_at < ((${filter.to}::date + 1)::timestamp AT TIME ZONE ${companyTimeZoneSql(scope)})`);
     if (filter.partyId) conditions.push(isChargeUuid(filter.partyId) ? sql`d.party_id = ${filter.partyId.toLowerCase()}::uuid` : sql`false`);
     if (filter.installmentId) conditions.push(isChargeUuid(filter.installmentId) ? sql`c.installment_id = ${filter.installmentId.toLowerCase()}::uuid` : sql`false`);
     const where = sql.join(conditions, sql` AND `);

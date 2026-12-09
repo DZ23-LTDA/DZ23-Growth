@@ -3,13 +3,17 @@
  * Open Finance, DDA, Pix Automático, régua de cobrança). As rotinas ficam em `finance-jobs.ts`.
  *
  * A cada rodada (`tick`), para cada rotina e cada empresa:
- *   1. `notBeforeHour`: antes dessa hora de Brasília a rotina não roda (a régua usa 8).
+ *   0. F3-FUSO: o relógio é o da EMPRESA (`timeZone`, IANA, de `public.companies.timezone`; sem ele, America/Sao_Paulo).
+ *      A rotina recebe o fuso e o "hoje" dela (`ctx.timeZone`, `ctx.today`). Fuso inválido → só aquela empresa falha
+ *      (`BUSINESS_TIME_ZONE_INVALID`).
+ *   1. `notBeforeHour`: antes dessa hora LOCAL da empresa a rotina não roda (a régua usa 8).
  *   2. Lease de execução `finance:<rotina>:<inquilino>:<empresa>` (`SchedulerLeaseCoordinator`, com
  *      renovação): duas instâncias nunca rodam a mesma (rotina, empresa) ao mesmo tempo.
  *   3. Marca de frequência `finance-slot:<rotina>:<inquilino>:<empresa>` no mesmo armazenamento dos
  *      leases, tomada por `everyMs` e NÃO devolvida no sucesso: a próxima instância (ou esta) só
  *      roda de novo depois de `everyMs`. Se a rotina lança, a marca é devolvida e a próxima rodada
- *      tenta de novo. `force` (CLI `--force`) ignora só a marca de frequência.
+ *      tenta de novo. `force` (CLI `--force`) ignora só a marca de frequência. Rotina diária (`oncePerBusinessDay`):
+ *      a marca dura até a próxima meia-noite LOCAL da empresa (uma vez por dia de negócio, sem deriva de horário).
  *   4. Erro de uma (rotina, empresa) entra no relatório (só o código) e não para as outras.
  *
  * O relatório e o log não levam mensagem de erro de banco (pode trazer parâmetros), nome, documento
@@ -17,13 +21,15 @@
  */
 import { sql } from 'drizzle-orm';
 
+import { BusinessDateError, DEFAULT_BUSINESS_TIME_ZONE, businessHourOf, businessToday, msUntilNextBusinessDay } from '../../../shared/src/business-date.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
 import type { SchedulerLeaseCoordinator, SchedulerLeaseStore } from '../scheduling/index.js';
 
-export type FinanceWorkerScope = { tenantId: string; companyId: string };
+/** Empresa da rodada; `timeZone` = fuso de negócio dela (IANA). Sem ele (ex.: `--company` na mão), America/Sao_Paulo. */
+export type FinanceWorkerScope = { tenantId: string; companyId: string; timeZone?: string };
 
 export type FinanceWorkerLogger = {
   info(payload: Record<string, unknown>, message?: string): void;
@@ -34,6 +40,10 @@ export type FinanceWorkerLogger = {
 export interface FinanceJobContext {
   now: Date;
   scope: FinanceWorkerScope;
+  /** F3-FUSO: fuso de negócio da empresa da rodada (IANA). */
+  timeZone: string;
+  /** F3-FUSO: "hoje" da empresa (`AAAA-MM-DD`): `now` no fuso dela. */
+  today: string;
   database: DatabaseService;
   logger: FinanceWorkerLogger;
   /** Renova o lease; lança `SCHEDULER_LEASE_LOST` se outra instância tomou (a rotina deve parar). */
@@ -43,8 +53,13 @@ export interface FinanceJobContext {
 export interface FinanceJob {
   readonly name: string;
   readonly everyMs: number;
-  /** Hora local (America/Sao_Paulo) mínima para rodar (a régua usa 8); sem isso roda a qualquer hora. */
+  /** Hora LOCAL da empresa (fuso dela) mínima para rodar (a régua usa 8); sem isso roda a qualquer hora. */
   readonly notBeforeHour?: number;
+  /**
+   * F3-FUSO: rotina diária — roda uma vez por dia de negócio da empresa (a marca de frequência dura até a próxima
+   * meia-noite local dela, em vez de `everyMs`). Com `notBeforeHour`, a partir dessa hora local.
+   */
+  readonly oncePerBusinessDay?: boolean;
   run(ctx: FinanceJobContext): Promise<{ processed: number; failed: number }>;
 }
 
@@ -145,12 +160,9 @@ function recordHealth(job: string, scope: FinanceWorkerScope, at: Date, ok: bool
 /** O que o worker avisa a cada (rotina, empresa) — gravado no banco por quem liga (`onHealth`). */
 export type FinanceWorkerHealthRecord = { job: string; scope: FinanceWorkerScope; ok: boolean; at: Date; code?: string };
 
-const SAO_PAULO_HOUR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23' });
-
-/** Hora (0–23) do instante em America/Sao_Paulo. */
+/** Hora (0–23) do instante em America/Sao_Paulo (o fuso padrão). O worker usa a hora no fuso de cada empresa. */
 export function saoPauloHour(now: Date): number {
-  const hour = SAO_PAULO_HOUR.formatToParts(now).find((part) => part.type === 'hour')?.value;
-  return Number(hour) % 24;
+  return businessHourOf(now, DEFAULT_BUSINESS_TIME_ZONE);
 }
 
 function workerError(code: string, message: string): Error {
@@ -163,7 +175,8 @@ function validateJobs(jobs: readonly FinanceJob[]): void {
     const validName = typeof job.name === 'string' && job.name.length <= MAX_JOB_NAME && JOB_NAME.test(job.name);
     const validEvery = Number.isSafeInteger(job.everyMs) && job.everyMs >= FINANCE_JOB_MIN_EVERY_MS && job.everyMs <= FINANCE_JOB_MAX_EVERY_MS;
     const validHour = job.notBeforeHour === undefined || (Number.isInteger(job.notBeforeHour) && job.notBeforeHour >= 0 && job.notBeforeHour <= 23);
-    if (!validName || !validEvery || !validHour) {
+    const validDaily = job.oncePerBusinessDay === undefined || typeof job.oncePerBusinessDay === 'boolean';
+    if (!validName || !validEvery || !validHour || !validDaily) {
       throw workerError('FINANCE_WORKER_JOB_INVALID', `rotina "${String(job.name)}": nome em kebab-case (até ${MAX_JOB_NAME}), everyMs entre ${FINANCE_JOB_MIN_EVERY_MS} e ${FINANCE_JOB_MAX_EVERY_MS}, notBeforeHour entre 0 e 23`);
     }
     if (seen.has(job.name)) throw workerError('FINANCE_WORKER_JOB_DUPLICATED', `rotina "${job.name}" registrada duas vezes`);
@@ -212,7 +225,21 @@ export class FinanceWorkerRuntime {
 
   private async runOne(job: FinanceJob, scope: FinanceWorkerScope, report: FinanceTickReport): Promise<void> {
     const now = this.clock();
-    if (job.notBeforeHour !== undefined && saoPauloHour(now) < job.notBeforeHour) {
+    const timeZone = scope.timeZone ?? DEFAULT_BUSINESS_TIME_ZONE;
+    let local: { hour: number; today: string; slotMs: number };
+    try {
+      local = { hour: businessHourOf(now, timeZone), today: businessToday(now, timeZone),
+        slotMs: job.oncePerBusinessDay ? msUntilNextBusinessDay(now, timeZone) : job.everyMs };
+    } catch (error) {
+      // F3-FUSO: fuso inválido gravado na empresa → só ela falha, com o código (nada de cair no fuso de São Paulo).
+      const code = error instanceof BusinessDateError ? error.code : errorCode(error);
+      this.logFailure(job, scope, code, error);
+      recordHealth(job.name, scope, now, false);
+      await this.notifyHealth({ job: job.name, scope: { ...scope }, ok: false, at: now, code });
+      report.ran.push({ job: job.name, companyId: scope.companyId, processed: 0, failed: 0, error: code });
+      return;
+    }
+    if (job.notBeforeHour !== undefined && local.hour < job.notBeforeHour) {
       report.skipped.push({ job: job.name, companyId: scope.companyId, reason: 'before_hour' });
       return;
     }
@@ -223,10 +250,11 @@ export class FinanceWorkerRuntime {
         const slotKey = `${FINANCE_SLOT_PREFIX}:${suffix}`;
         const slot = this.deps.force
           ? undefined
-          : await this.deps.slots.claim(slotKey, this.holderId, job.everyMs);
+          : await this.deps.slots.claim(slotKey, this.holderId, local.slotMs);
         if (!this.deps.force && !slot) return { kind: 'not_due' as const };
         try {
-          const result = await job.run({ now, scope: { ...scope }, database: this.deps.database, logger: this.deps.logger, checkpoint: () => lease.checkpoint() });
+          const result = await job.run({ now, scope: { ...scope }, timeZone, today: local.today, database: this.deps.database, logger: this.deps.logger,
+            checkpoint: () => lease.checkpoint() });
           return { kind: 'ran' as const, processed: result.processed, failed: result.failed };
         } catch (error) {
           // A marca volta: a próxima rodada tenta de novo.
@@ -292,19 +320,20 @@ export type FinanceCompaniesClient = { execute(query: SQL): Promise<{ rows: unkn
 
 /**
  * Empresas pelo papel do agendador (`DATABASE_SCHEDULER_URL`): função SECURITY DEFINER que devolve só
- * ids. A função nasce na migração da primeira tarefa que registra uma rotina (o worker começa sem
- * rotinas); enquanto não existe, a rodada falha com `FINANCE_WORKER_COMPANIES_SOURCE_MISSING`.
+ * ids e o fuso de negócio (F3-FUSO, migração 20261203001799: `finance_worker_company_zones()`); enquanto
+ * não existe, a rodada falha com `FINANCE_WORKER_COMPANIES_SOURCE_MISSING`.
  */
 export function postgresFinanceCompanies(client: FinanceCompaniesClient): () => Promise<FinanceWorkerScope[]> {
   return async () => {
     try {
-      const result = await client.execute(sql`SELECT tenant_id, company_id FROM dz23_private.finance_worker_companies()`);
-      return (result.rows as Array<{ tenant_id: unknown; company_id: unknown }>)
-        .map((row) => ({ tenantId: String(row.tenant_id), companyId: String(row.company_id) }));
+      const result = await client.execute(sql`SELECT tenant_id, company_id, timezone FROM dz23_private.finance_worker_company_zones()`);
+      return (result.rows as Array<{ tenant_id: unknown; company_id: unknown; timezone: unknown }>)
+        .map((row) => ({ tenantId: String(row.tenant_id), companyId: String(row.company_id),
+          timeZone: typeof row.timezone === 'string' && row.timezone !== '' ? row.timezone : DEFAULT_BUSINESS_TIME_ZONE }));
     } catch (error) {
       const code = (error as { code?: string; cause?: { code?: string } }).code ?? (error as { cause?: { code?: string } }).cause?.code;
       if (code === '42883') {
-        throw workerError('FINANCE_WORKER_COMPANIES_SOURCE_MISSING', 'a função dz23_private.finance_worker_companies() ainda não existe neste banco; aplique as migrações da F3 ou rode com --tenant e --company');
+        throw workerError('FINANCE_WORKER_COMPANIES_SOURCE_MISSING', 'a função dz23_private.finance_worker_company_zones() ainda não existe neste banco; aplique as migrações da F3 (até a 20261203001799) ou rode com --tenant e --company');
       }
       throw error;
     }

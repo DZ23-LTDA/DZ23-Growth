@@ -53,8 +53,9 @@ export const EMPTY_FINANCE_EXPORT: Readonly<ExportFinance> = Object.freeze({
 const CANCELLED_SALE_STATUSES: ReadonlySet<string> = new Set(['cancelada', 'cancelado', 'recusado', 'expirado']);
 
 export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados por esta empresa (LGPD art. 18, II e V). '
-  + 'Vendas, pedidos, contas a receber e o financeiro (títulos, baixas, cobranças, extrato e Pix Automático) são guardados por 5 anos '
-  + 'por obrigação fiscal e contábil (LGPD art. 16, I). '
+  + 'Vendas, pedidos, contas a receber e o financeiro (títulos, baixas, cobranças, extrato e Pix Automático) são guardados pelo prazo '
+  + 'de cada classe documental (no mínimo 5 anos, até 31/12 do 5º ano depois do fato; mais, enquanto houver título em aberto, cobrança, '
+  + 'parcelamento ou processo) por obrigação fiscal e contábil (LGPD art. 16, I). '
   + 'A trilha de auditoria aparece só como contagem.';
 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {

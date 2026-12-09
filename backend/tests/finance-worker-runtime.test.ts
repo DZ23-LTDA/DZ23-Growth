@@ -354,16 +354,17 @@ describe('F3-F2: worker do financeiro', () => {
 });
 
 describe('F3-F2: lista de empresas pelo agendador', () => {
-  it('lê só ids da função do agendador', async () => {
+  // F3-FUSO: a lista passou a trazer o fuso de negócio (função finance_worker_company_zones, migração 001799); sem fuso → padrão.
+  it('lê só ids e o fuso da função do agendador', async () => {
     const queries: string[] = [];
     const list = postgresFinanceCompanies({
       execute: async (query: SQL) => {
         queries.push(new PgDialect().sqlToQuery(query).sql);
-        return { rows: [{ tenant_id: 't1', company_id: 'a' }, { tenant_id: 't2', company_id: 'b' }] };
+        return { rows: [{ tenant_id: 't1', company_id: 'a', timezone: 'America/Manaus' }, { tenant_id: 't2', company_id: 'b' }] };
       },
     });
-    expect(await list()).toEqual([{ tenantId: 't1', companyId: 'a' }, { tenantId: 't2', companyId: 'b' }]);
-    expect(queries).toEqual(['SELECT tenant_id, company_id FROM dz23_private.finance_worker_companies()']);
+    expect(await list()).toEqual([{ tenantId: 't1', companyId: 'a', timeZone: 'America/Manaus' }, { tenantId: 't2', companyId: 'b', timeZone: 'America/Sao_Paulo' }]);
+    expect(queries).toEqual(['SELECT tenant_id, company_id, timezone FROM dz23_private.finance_worker_company_zones()']);
   });
 
   it('função ainda ausente no banco vira erro claro (FINANCE_WORKER_COMPANIES_SOURCE_MISSING)', async () => {

@@ -1,6 +1,7 @@
 # ADR-0002 — Datas: evento em UTC, data de negócio, competência, vencimento e fuso
 
-- **Status:** aceito. Formaliza o que está implementado e registra as lacunas (09/12/2026, F3-PRE).
+- **Status:** aceito. Formaliza o que está implementado e registra as lacunas (09/12/2026, F3-PRE). Atualizado pela
+  F3-FUSO (09/12/2026): fuso de negócio por empresa (D-01 resolvida; §2.3).
 - **Base:** HEAD `89ae438c` (`dz23/f3-financeiro-bancos-cobranca`).
 - **Normas de referência:** Plano Mestre V3.1 §4.1 item 13 e §18.9 ("datas de evento em UTC, data de negócio,
   competência e fuso por estabelecimento"); §18.11 (estabelecimentos); GOAL V3.2 §9 ("competência, vencimento, baixa e
@@ -24,7 +25,7 @@ as regras e o que falta.
 | **Data de negócio do fato** (dia em que o dinheiro se moveu) | `date` (sem fuso) | texto `AAAA-MM-DD` (`date(..., { mode: 'string' })`) | `paid_on` da baixa, `transfer_date`, `posted_on` do extrato, `entry_date` do razão | `20261203000300_f3_titulos_e_razao.sql:220`, `:260`, `:288`; `20261203000400_f3_extratos.sql:92`; `ledger.schema.ts:112` |
 | **Competência** | no título: `competence_date date`; no razão: coluna gerada `competence` = `AAAA-MM` de `entry_date` | `competenceDate` (`AAAA-MM-DD`); competência mensal por `competenceOf` (`AAAA-MM`) | DRE por competência agrupa pelo mês | `20261203000300_f3_titulos_e_razao.sql:94`, `:289`; `backend/shared/src/recurrence.ts:110-113` |
 | **Vencimento** | `due_date date` (parcela) | `dueDate` `AAAA-MM-DD` | parcela, desconto até `discount_until` | `20261203000300_f3_titulos_e_razao.sql:160`; `ledger.schema.ts:76-79` |
-| **"Hoje" de negócio** | `pg_catalog.timezone('America/Sao_Paulo', now())::date` | `businessToday()` → `AAAA-MM-DD` em `America/Sao_Paulo` | atraso, vencidos, agenda da régua, padrões de provisão | `backend/shared/src/finance.ts:87-89`, `:116-120`; SQL em `20261203000200_f3_cadastros_financeiros.sql:444`, `20261203000700_f3_dre_gerencial.sql:265`, `20261203001600_f3_regua.sql:385` |
+| **"Hoje" de negócio** | `public.companies.timezone` (IANA, padrão `America/Sao_Paulo`; migração `20261203001799`) | `businessToday(now, fusoDaEmpresa)` → `AAAA-MM-DD` (função única em `backend/shared/src/business-date.ts`) | atraso, vencidos, cobrança, agenda e janela da régua, hora do worker | `backend/shared/src/business-date.ts`; `backend/api/src/companies/business-time-zone.ts` (leitura do fuso na transação, RLS da empresa) |
 
 Regras:
 
@@ -37,9 +38,12 @@ Regras:
    data de competência e linhas de caixa na data da baixa (`backend/api/src/finance/ledger/ledger-postings.ts:8-23`).
    Saldo e fluxo leem a base `caixa`; a DRE lê a base pedida. Liquidação só com evidência: a baixa por cobrança exige a
    reconsulta do provedor (ledger F3, Ruling K1/E5).
-4. **Arquivo de extrato:** o instante do OFX com fuso vira dia de negócio em São Paulo (`backend/shared/src/ofx.ts:66`).
-5. **Rotinas do worker:** hora mínima em `America/Sao_Paulo` (`backend/api/src/scheduler/finance-worker.runtime.ts:46`,
-   `:148-150`); janela da régua no mesmo fuso (`backend/api/src/dunning/dunning.service.ts:92-98`).
+4. **Arquivo de extrato:** o instante do OFX com fuso vira dia de negócio em São Paulo (`backend/shared/src/ofx.ts:66`;
+   ainda não usa o fuso da empresa — ver §2.3, "fora do alcance").
+5. **Rotinas do worker (F3-FUSO):** cada empresa roda no relógio dela: `notBeforeHour` é hora LOCAL, a rodada recebe
+   `ctx.timeZone` e `ctx.today`, e a rotina diária (`oncePerBusinessDay`: DDA às 7h, Pix Automático às 9h) roda uma vez
+   por dia de negócio da empresa, a partir da meia-noite local dela (`backend/api/src/scheduler/finance-worker.runtime.ts`).
+   A janela da régua (8h–20h, segunda a sábado) é conferida no fuso da empresa (`backend/api/src/dunning/dunning.service.ts`).
 
 ### 2.2 Calendário bancário (tarefa A2)
 
@@ -53,12 +57,36 @@ Regras:
 - "Vencido" = em aberto com vencimento até o último dia cujo próximo dia útil é anterior a hoje
   (`backend/api/src/finance/ledger/ledger.types.ts:693-698`).
 
-### 2.3 Fuso
+### 2.3 Fuso (F3-FUSO)
 
-Hoje existe **um fuso só para todo o produto**: `America/Sao_Paulo`, escrito no código e no SQL (lista na §2.1). Não
-existe fuso por empresa nem por estabelecimento: `public.companies` não tem coluna de fuso
-(`20261128100000_baseline_dz23_v1.sql:1339-1347`). `dz23_api.users.timezone` existe (`:1475`) mas não é usado em regra
-de negócio. O Brasil não tem horário de verão desde 2019; o banco de fusos IANA do Node e do Postgres cuida disso.
+- **Onde mora:** `public.companies.timezone text NOT NULL DEFAULT 'America/Sao_Paulo'`, com
+  `companies_timezone_check CHECK (dz23_private.is_business_time_zone(timezone))`: só nome IANA `Área/Lugar` que o
+  Postgres conhece (recusa `BRT`, `-03`, `UTC-3` — o POSIX inverte o sinal — e nome inventado). Toda empresa existente
+  ficou em `America/Sao_Paulo` (nada mudou até alguém escolher). Migração `20261203001799_f3_fuso_empresa.sql` + `down/`
+  (recusa se houver empresa fora do padrão; conferência à prova de RLS).
+- **Como se escolhe:** configuração da empresa (`PATCH /api/companies/:id/settings`, campo `businessTimezone`, exige
+  `settings.edit`; a troca vai para a trilha). Tela e OpenAPI: junção (evidencias/F03/FUSO/juncoes.md).
+- **Função única:** `businessToday(now, fuso)` / `businessDateOf(instante, fuso)` / `localTimeOf` / `zonedInstant` /
+  `msUntilNextBusinessDay` em `backend/shared/src/business-date.ts`; `finance.ts#businessToday` delega a ela. O relógio
+  é sempre passado por quem chama (injetável nos testes). Fuso desconhecido → `BUSINESS_TIME_ZONE_INVALID` (falha
+  fechada; nunca cai em São Paulo em silêncio).
+- **Quem usa o fuso da empresa:** títulos (lista de vencidos, devido hoje, sugestão de categoria), razão (`occurredOn`
+  dos eventos contábeis e competência da renegociação), repositórios do razão (corte de vencidos sem "hoje" dado),
+  cobranças (devido hoje, reemissão, filtro por dia), régua (planejamento, janela, dia do despacho, filtro por dia),
+  fluxo de caixa (vencido/previsto), recorrências, lotes de pagamento (data mínima, dia da baixa), Pix Automático,
+  DDA, conexões bancárias (dia do saldo, abertura da conta), conciliação (evento de desfazer), PDV no razão, recebíveis
+  da venda, worker (hora mínima, "hoje" e rotina diária).
+- **Fora do alcance (continua em `America/Sao_Paulo`; registrado em evidencias/F03/FUSO/README.md):** dia do extrato
+  OFX e do Open Finance quando o arquivo/provedor manda instante com hora (`ofx.ts`, `open-finance/http.ts`); fontes de
+  automação, painel, importações, saúde de integrações, dados de demonstração e referência fiscal (fora da trava); o
+  `AccountingEvent.timezone` (fixo em `America/Sao_Paulo` pela restrição da 001770 — o `occurredOn` já é o dia da
+  empresa; junção §5); `f3_provision_finance_defaults` (data de abertura da conta padrão — a empresa nasce no padrão,
+  então o resultado é o mesmo).
+- **Feriados:** continuam nacionais (D-03, PEND-14). **Estabelecimento/filial:** o fuso fica na empresa até existir
+  a entidade (D-02, F4).
+- O Brasil não tem horário de verão desde 2019; o banco de fusos IANA do Node e do Postgres cuida disso. Fusos
+  brasileiros: `America/Noronha` (UTC−2), `America/Sao_Paulo` e demais UTC−3, `America/Manaus`/`Cuiaba`/
+  `Campo_Grande`/`Porto_Velho`/`Boa_Vista` (UTC−4), `America/Rio_Branco`/`Eirunepe` (UTC−5).
 
 ## 3. Conformidade
 
@@ -67,14 +95,14 @@ de negócio. O Brasil não tem horário de verão desde 2019; o banco de fusos I
 | Datas de evento em UTC | **Conforme** (`timestamptz` em toda tabela nova) | migrações `2026120300*` |
 | Data de negócio separada do instante | **Conforme** (`date` + `businessToday`) | §2.1 |
 | Competência separada de vencimento e baixa | **Conforme** | `20261203000300_f3_titulos_e_razao.sql:94,160,220,288-289`; `tests/finance-ledger-postings.test.ts` |
-| Fuso por estabelecimento | **Não conforme** (D-01, D-02) | §2.3 |
+| Fuso por estabelecimento | **Conforme por empresa** (D-01 resolvida pela F3-FUSO); por estabelecimento depende de D-02 | §2.3; `tests/f3-fuso-*.test.ts`, `tests/f3-fuso.integration.test.ts` |
 | Calendário bancário | **Conforme** no nível nacional; parcial para praças locais (D-03) | `tests/banking-calendar.test.ts` |
 
 ## 4. Lacunas
 
 | ID | Severidade | Lacuna | Prova | Encaminhamento |
 |---|---|---|---|---|
-| D-01 | MÉDIO | Fuso fixo `America/Sao_Paulo`. Empresas em fusos diferentes (AM, MT, MS, RO, RR, AC, Fernando de Noronha) têm o "hoje", o atraso, a janela da régua (8h–20h) e a hora do worker deslocados de 1 a 2 horas. Perto da meia-noite, um título pode virar "vencido" um dia antes, e a régua pode mandar mensagem fora do horário local. | `finance.ts:87-89`; SQL nas 3 migrações citadas; `dunning.service.ts:92-98`; `finance-worker.runtime.ts:148-150` | Tarefa **F3-FUSO** (antes da onda 7): coluna `timezone` (IANA, padrão `America/Sao_Paulo`) na empresa (e depois no estabelecimento); `businessToday(now, tz)`; funções SQL recebem o fuso da empresa; régua e worker por empresa. O `AccountingEvent` já leva `timezone` (ADR-0003). |
+| D-01 | MÉDIO | ~~Fuso fixo `America/Sao_Paulo`.~~ **Resolvida (F3-FUSO, 09/12/2026):** `public.companies.timezone` (IANA, padrão `America/Sao_Paulo`) e função única `businessToday(now, fuso)`; "hoje", atraso, cobrança, janela da régua e worker no relógio da empresa. Resta: extrato com hora e `AccountingEvent.timezone` (§2.3, "fora do alcance"). | `backend/shared/src/business-date.ts`; migração `20261203001799` | Fechada. Estabelecimento: D-02. |
 | D-02 | MÉDIO | Não existe a entidade **estabelecimento/filial** (Plano §18.11). Hoje é tenant → empresa. O fuso, a praça bancária e o CNPJ da filial não têm onde morar. | `public.companies` (baseline `:1339-1347`); nenhuma tabela de estabelecimento | Decidir na F4 (ADR de estabelecimento, com CNPJ alfanumérico). Na F3, o `AccountingEvent` reserva `establishmentId` (nulo). |
 | D-03 | BAIXO | Feriados estaduais e municipais fora do calendário. Boleto que vence em feriado da praça pode ser cobrado com multa pelo DZ23 quando o banco aceitaria sem encargo no dia seguinte. A lista oficial de feriados bancários (FEBRABAN) não foi conferida. | `banking-calendar.ts:9-10` | Validar a regra com a FEBRABAN e com o parceiro escolhido (PEND-14). Se for preciso, calendário por praça na F4/F5. |
 | D-04 | MÉDIO (crítico para F8) | Não há fechamento ou trava de período na F3. O estorno usa a data da baixa original, então um mês "fechado" pode mudar (Ruling B3). Para a contabilidade (F8) o estorno precisa poder ser lançado no período aberto, com referência ao fato original. | ledger F3, Ruling B3 (`.superpowers/sdd/2026-12-03-F3-financeiro-bancos-cobranca/progress.md:59`) | O `AccountingEvent` separa `occurredOn` (data do fato) de `recordedAt` (instante do registro). A F8 decide o período contábil pelo fechamento. Trava de período do financeiro: PEND-15. |
@@ -85,8 +113,8 @@ de negócio. O Brasil não tem horário de verão desde 2019; o banco de fusos I
 
 - Para relatórios e para a contabilidade, o dia que vale é a data de negócio (`date`), não o instante. O instante serve
   para trilha, ordenação e prazo.
-- Qualquer código novo que precise de "hoje" usa `businessToday()` (ou o SQL equivalente) e, depois da F3-FUSO, passa o
-  fuso da empresa. Proibido `new Date().toISOString().slice(0, 10)` em regra de negócio. Hoje esse padrão aparece em
+- Qualquer código novo que precise de "hoje" usa `businessToday(now, fuso)` com o fuso da empresa
+  (`businessTimeZoneOf`/`readCompanyTimeZone`, ou `ctx.timeZone`/`ctx.today` no worker). Proibido `new Date().toISOString().slice(0, 10)` em regra de negócio. Hoje esse padrão aparece em
   `financeFactDate` da LGPD, onde só é usado como reserva quando não há data válida
   (`backend/api/src/privacy/subject-requests/party-anonymizer.ts:144-148`); a F3-GUARDA troca por `businessToday()`.
 
@@ -94,4 +122,6 @@ de negócio. O Brasil não tem horário de verão desde 2019; o banco de fusos I
 
 `backend/tests/banking-calendar.test.ts`, `backend/tests/money-f3.test.ts`, `backend/tests/finance-charges.test.ts`,
 `backend/tests/ofx-parser.test.ts`, `backend/tests/cash-flow-service.test.ts`, `backend/tests/dre-service.test.ts`,
-`backend/tests/dunning-service.test.ts`, `backend/tests/finance-worker-runtime.test.ts`.
+`backend/tests/dunning-service.test.ts`, `backend/tests/finance-worker-runtime.test.ts`; F3-FUSO:
+`backend/tests/f3-fuso-business-date.test.ts`, `f3-fuso-titulos.test.ts`, `f3-fuso-cobranca.test.ts`, `f3-fuso-regua.test.ts`,
+`f3-fuso-worker.test.ts`, `f3-fuso-configuracao.test.ts`, `f3-fuso-migration.test.ts`, `f3-fuso.integration.test.ts`.

@@ -124,10 +124,11 @@ describeWithDatabase('F3-FIX8: evento contábil endurecido, saldo inicial import
     return { request, label };
   }
 
+  // F3-GUARDA (001800): registro de guarda novo diz a classe e a versão; a base legal vem da classe (o gatilho preenche).
   const retention = (scope: FinanceScope, record: { requestId: string; partyId: string; source: string; sourceId: string; name: string; cpf: string | null }) => admin.query(
     `INSERT INTO public.privacy_retention_records (tenant_id, company_id, request_id, party_id, source, source_id, retained_name, retained_document_kind, retained_document_value,
-       retention_until, legal_basis, created_by, updated_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '2030-12-31', 'Guarda fiscal e contábil (teste F3-FIX8)', $10, $10)`,
+       retention_until, legal_basis, policy_class, policy_version, created_by, updated_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '2030-12-31', NULL, dz23_private.privacy_retention_source_class($5), 1, $10, $10)`,
     [scope.tenantId, scope.companyId, record.requestId, record.partyId, record.source, record.sourceId, record.name, record.cpf ? 'cpf' : null, record.cpf, owner]);
 
   const anonymizeFinance = (scope: FinanceScope, partyId: string, protocol: string) => run(scope, (tx) => tx.execute(

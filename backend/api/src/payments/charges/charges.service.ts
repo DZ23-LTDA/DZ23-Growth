@@ -1,6 +1,7 @@
 import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { MAX_CONSUMER_FINE_BP, businessToday, computeAmountDue } from '../../../../shared/src/finance.js';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { applyChargesCredit, chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { chargePublicToken, chargePublicUrl, chargeTokenHash, CHARGE_PUBLIC_TOKEN_PATTERN, toPublicChargeView } from './public-charge.js';
@@ -493,7 +494,8 @@ export class ChargesService<Tx = unknown> {
   /** Valor, vencimento, validade, condições, pagador e descrição do pedido (o retrato gravado). */
   private draft(installment: ChargeInstallmentContext, kind: ChargeKind, dueDateOverride: string | null): Draft {
     const now = this.now();
-    const today = businessToday(now);
+    // F3-FUSO: "hoje" (atraso, multa e juros a partir do dia seguinte ao vencimento) no fuso da empresa.
+    const today = businessToday(now, installment.timeZone ?? DEFAULT_BUSINESS_TIME_ZONE);
     const openCents = installment.amountCents - installment.paidCents;
     const consumer = installment.payer?.document?.kind === 'cpf' || installment.payer?.document === null || installment.payer === null;
     const fineBp = consumer ? Math.min(installment.fineBp, MAX_CONSUMER_FINE_BP) : installment.fineBp;
@@ -599,7 +601,7 @@ export class ChargesService<Tx = unknown> {
   /* ---------------------------------------------------------------------------------- reemitir */
 
   async reissue(context: ChargeContext, scope: FinanceScope, input: { chargeId: string; dueDate: string; idempotencyKey: string }): Promise<{ charge: ChargeView; replayed: boolean }> {
-    const { charge } = await this.loadAuthorized(context, scope, input.chargeId, 'edit');
+    const { charge, installment } = await this.loadAuthorized(context, scope, input.chargeId, 'edit');
     const attempt = { installmentId: charge.installmentId, kind: charge.kind, maxInstallments: null, idempotencyKey: input.idempotencyKey,
       replacesChargeId: charge.id, dueDateOverride: input.dueDate, auditAction: 'charge.reissue' as const };
     const replay = await this.replay(context, scope, attempt);
@@ -607,7 +609,7 @@ export class ChargesService<Tx = unknown> {
     if (charge.kind === 'cartao_link' || charge.kind === 'pix_automatico' || charge.status === 'paga' || charge.status === 'criando') {
       throw new ChargeError('CHARGE_NOT_REISSUABLE');
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/u.test(input.dueDate) || input.dueDate < businessToday(this.now())) throw new ChargeError('CHARGE_REISSUE_DATE_INVALID');
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(input.dueDate) || input.dueDate < businessToday(this.now(), installment.timeZone ?? DEFAULT_BUSINESS_TIME_ZONE)) throw new ChargeError('CHARGE_REISSUE_DATE_INVALID');
     if (charge.status === 'ativa') await this.cancelLoaded(context, scope, charge, `Reemitida com vencimento em ${input.dueDate}.`);
     return this.createAttempt(context, scope, attempt);
   }

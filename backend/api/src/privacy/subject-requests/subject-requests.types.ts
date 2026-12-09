@@ -1,5 +1,6 @@
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PartyDocument, PartyKind, PartyRole, PartyScope } from '../../parties/index.js';
+import type { RetentionPolicyClass } from '../retention/retention-policy.js';
 
 /**
  * F2-H3: LGPD do titular (cliente, fornecedor ou transportadora) — pedidos (LGPD art. 18), exportação
@@ -25,10 +26,12 @@ export const ANONYMIZING_REQUEST_TYPES: readonly SubjectRequestType[] = ['anonim
 export const SUBJECT_REQUEST_DUE_DAYS = 15;
 /** "Vencendo": em aberto com prazo em até 3 dias (inclui os já vencidos). */
 export const SUBJECT_REQUEST_DUE_SOON_DAYS = 3;
-/** Guarda fiscal e contábil (CTN art. 173 e 195, parágrafo único). */
-export const FISCAL_RETENTION_YEARS = 5;
-
-export const ANONYMIZATION_LEGAL_BASIS = 'LGPD art. 16, I — guarda para cumprimento de obrigação legal ou regulatória (fiscal e contábil, 5 anos)';
+/**
+ * F3-GUARDA: base legal do PEDIDO (privacy_subject_requests.legal_basis). O prazo e a base legal de cada registro guardado
+ * vêm da classe documental (`../retention/retention-policy.ts`, matriz de guarda); a constante de "5 anos para tudo"
+ * (FISCAL_RETENTION_YEARS) saiu.
+ */
+export const ANONYMIZATION_LEGAL_BASIS = 'LGPD art. 16, I — guarda para cumprimento de obrigação legal ou regulatória, pelo prazo de cada classe documental (matriz de guarda)';
 
 export type SubjectScope = PartyScope;
 
@@ -140,7 +143,8 @@ export interface ContractSnapshot {
 
 /**
  * F3-H1: fontes da guarda do financeiro novo (razão da F3). Cada título, linha de extrato e Pix Automático da
- * pessoa guarda o nome e o documento que saem das telas, até 31/12 do 5º ano depois do fato.
+ * pessoa guarda o nome e o documento que saem das telas, pelo prazo da classe (F3-GUARDA: título e extrato até 31/12
+ * do 5º ano depois do fato, no mínimo; extrato conciliado segue o título; Pix Automático pela classe do contrato).
  */
 export const FINANCE_RETENTION_SOURCES = ['fin_document', 'fin_bank_transaction', 'fin_pix_mandate'] as const;
 export type FinanceRetentionSource = (typeof FINANCE_RETENTION_SOURCES)[number];
@@ -154,12 +158,17 @@ export interface RetentionPlanItem {
   retainedDocument: PartyDocument | null;
   /** AAAA-MM-DD. */
   retentionUntil: string;
+  /** F3-GUARDA: classe da matriz de guarda (a do banco confere com a fonte). */
+  policyClass: RetentionPolicyClass;
+  /** F3-GUARDA: versão da política usada no cálculo. */
+  policyVersion: number;
+  /** F3-GUARDA: base legal DA CLASSE (vai para privacy_retention_records.legal_basis). */
+  legalBasis: string;
 }
 
 export interface RetentionRecord extends RetentionPlanItem {
   requestId: string;
   partyId: string;
-  legalBasis: string;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -189,6 +198,11 @@ export interface FinanceBankTransactionSnapshot {
   /** Como veio do banco (é o que sai das telas e fica na guarda). */
   counterpartyName: string | null;
   counterpartyDocument: string | null;
+  /**
+   * F3-GUARDA: fato (AAAA-MM-DD) de cada título conciliado com a linha (conciliação não desfeita). A linha conciliada
+   * segue a guarda do título (classe 3 → classe 1). Ausente = nenhum.
+   */
+  linkedFactDates?: string[];
 }
 
 /** O financeiro da pessoa lido na transação da anonimização (pessoa travada), antes de qualquer gravação. */
@@ -241,7 +255,7 @@ export interface FinanceAnonymizationCounts {
   importRows: number;
   /** Preferências da régua apagadas (E7; as mensagens não guardam destinatário nem texto). */
   dunningPreferences: number;
-  /** F3-FIX4 (H1): boletos do DDA da pessoa com nome e documento do beneficiário trocados pelo rótulo (guarda de 5 anos). */
+  /** F3-FIX4 (H1): boletos do DDA da pessoa com nome e documento do beneficiário trocados pelo rótulo (guarda da classe 1, F3-GUARDA). */
   ddaBoletos: number;
 }
 

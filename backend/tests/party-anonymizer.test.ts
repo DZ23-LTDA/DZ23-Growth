@@ -11,14 +11,14 @@ import {
   PrivacySubjectError,
   anonymizedPartyName,
   buildPartyPersonalDataExport,
-  fiscalRetentionUntil,
   formatSubjectProtocol,
   isOpenReceivableStatus,
   planPartyAnonymization,
   subjectRequestDueAt,
 } from '../api/src/privacy/subject-requests/index.js';
+import { retentionUntil } from '../api/src/privacy/retention/retention-policy.js';
 
-import type { AnonymizationInput, PartyPersonalDataSource } from '../api/src/privacy/subject-requests/index.js';
+import type { AnonymizationInput, PartyPersonalDataSource, RetentionPlanItem } from '../api/src/privacy/subject-requests/index.js';
 
 /*
  * F2-H3: regras puras da LGPD do titular — protocolo e prazo, plano de anonimização (o que apaga, o
@@ -27,6 +27,14 @@ import type { AnonymizationInput, PartyPersonalDataSource } from '../api/src/pri
  */
 const NOW = new Date('2026-12-10T15:00:00.000Z');
 const DOC = { kind: 'cpf' as const, value: '52998224725' };
+
+/**
+ * F3-GUARDA: o item de guarda ganhou a classe, a versão e a base legal da classe (conferidas à parte, em
+ * f3-guarda-anonymizer.test.ts); aqui fica o que este teste já conferia.
+ */
+const withoutPolicy = (item: RetentionPlanItem) => ({
+  source: item.source, sourceId: item.sourceId, retainedName: item.retainedName, retainedDocument: item.retainedDocument, retentionUntil: item.retentionUntil,
+});
 
 function input(overrides: Partial<AnonymizationInput> = {}): AnonymizationInput {
   return {
@@ -54,10 +62,12 @@ describe('protocolo e prazo do pedido', () => {
 });
 
 describe('guarda fiscal e contábil', () => {
-  it('5 anos contados do primeiro dia do exercício seguinte: vai até 31/12 do 5º ano', () => {
-    expect(fiscalRetentionUntil('2026-03-10')).toBe('2031-12-31');
-    expect(fiscalRetentionUntil('2026-12-31')).toBe('2031-12-31');
-    expect(fiscalRetentionUntil('2027-01-01')).toBe('2032-12-31');
+  // F3-GUARDA (Plano §18.8): o "5 anos para tudo" (fiscalRetentionUntil) saiu; o título (classe 1 da matriz) mantém
+  // 31/12 do 5º ano como mínimo legal. As outras classes estão em f3-guarda-retention-policy.test.ts.
+  it('título (classe 1): 5 anos contados do primeiro dia do exercício seguinte, até 31/12 do 5º ano', () => {
+    expect(retentionUntil('titulo', { factDate: '2026-03-10' }).until).toBe('2031-12-31');
+    expect(retentionUntil('titulo', { factDate: '2026-12-31' }).until).toBe('2031-12-31');
+    expect(retentionUntil('titulo', { factDate: '2027-01-01' }).until).toBe('2032-12-31');
   });
 
   it('título em aberto: tudo que não é pago nem cancelado (situação vazia ou desconhecida conta como aberto — falha fechada)', () => {
@@ -110,17 +120,19 @@ describe('planPartyAnonymization', () => {
         { id: 't-3', status: 'paga', dueDate: null, createdAt: null },
       ],
     }));
-    expect(plan.retention).toEqual([
+    expect(plan.retention.map(withoutPolicy)).toEqual([
       { source: 'sales_document', sourceId: 'v-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2030-12-31' },
       { source: 'sales_document', sourceId: 'v-2', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
       { source: 'sales_document', sourceId: 'pd-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2029-12-31' },
       { source: 'receivable', sourceId: 't-1', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2032-12-31' },
       { source: 'receivable', sourceId: 't-2', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
-      // Sem data no título: conta do dia da anonimização (falha para o lado de guardar mais).
+      // Sem data no título: conta do dia de negócio da anonimização (falha para o lado de guardar mais).
       { source: 'receivable', sourceId: 't-3', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
     ]);
     expect(plan.partyRetentionUntil).toBe('2032-12-31');
     expect(plan.retained.join(' ')).toMatch(/nome e documento/u);
+    // F3-GUARDA: venda/pedido e título antigo são da classe 1 (título).
+    expect(new Set(plan.retention.map((item) => item.policyClass))).toEqual(new Set(['titulo']));
   });
 
   it('pessoa sem documento: guarda só o nome', () => {
@@ -195,12 +207,14 @@ describe('F2-FIX11: contratos recorrentes na anonimização', () => {
         { id: 'c-sem-data', number: 5, status: 'encerrado', deleted: false, billings: 1, lastBillingDate: null },
       ],
     }));
-    expect(plan.retention).toEqual([
+    expect(plan.retention.map(withoutPolicy)).toEqual([
       { source: 'sales_contract', sourceId: 'c-ativo', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
       { source: 'sales_contract', sourceId: 'c-encerrado', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2029-12-31' },
       { source: 'sales_contract', sourceId: 'c-sem-data', retainedName: 'Maria da Silva', retainedDocument: DOC, retentionUntil: '2031-12-31' },
     ]);
     expect(plan.contracts).toEqual({ retainedIds: ['c-ativo', 'c-encerrado', 'c-sem-data'], erasedIds: ['c-rascunho', 'c-removido'] });
+    // F3-GUARDA: contrato com cobrança é da classe 6 (contrato).
+    expect(new Set(plan.retention.map((item) => item.policyClass))).toEqual(new Set(['contrato']));
     expect(plan.partyRetentionUntil).toBe('2031-12-31');
     expect(plan.retained.join(' ')).toMatch(/3 contrato\(s\) com cobrança/u);
   });

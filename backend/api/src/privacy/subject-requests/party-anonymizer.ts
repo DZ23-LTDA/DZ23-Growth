@@ -3,10 +3,11 @@ import {
   CRM_LOST_REASON_REMOVED,
   CRM_STANDARD_LOST_REASONS,
 } from '../../../../shared/src/privacy-anonymization.js';
+import { businessToday } from '../../../../shared/src/finance.js';
+import { RETENTION_SOURCE_CLASS, retentionUntil } from '../retention/retention-policy.js';
 import {
   ANONYMIZATION_LEGAL_BASIS,
   EMPTY_FINANCE_SNAPSHOT,
-  FISCAL_RETENTION_YEARS,
   privacyErrors,
 } from './subject-requests.types.js';
 
@@ -24,9 +25,11 @@ import type { ContractSnapshot, FinanceSnapshot, OpenFinanceSummary, ReceivableS
  * linhas brutas de planilha importada e o contato/observações das oportunidades do funil.
  *
  * O que a lei manda GUARDAR (LGPD art. 16, I): nome e documento ligados a cada venda/pedido e a cada
- * conta a receber da pessoa, pelo prazo fiscal e contábil de 5 anos contados do primeiro dia do
- * exercício seguinte ao do documento (CTN art. 173, I) — isto é, até 31/12 do 5º ano. Orçamento não é
- * documento fiscal: não guarda. Título sem data conta do dia da anonimização (guarda a mais, nunca a menos).
+ * conta a receber da pessoa, pelo prazo da CLASSE DOCUMENTAL (F3-GUARDA, `../retention/retention-policy.ts`): título
+ * (classe 1) até 31/12 do 5º ano depois do fato (CTN art. 173, I; mínimo legal, a validar); contrato e Pix Automático
+ * pela classe 6; linha de extrato pela classe 3, e conciliada segue o título. Cada registro leva a classe, a versão e a
+ * base legal da classe. Orçamento não é documento fiscal: não guarda. Sem data, conta do dia de negócio da
+ * anonimização (São Paulo; guarda a mais, nunca a menos).
  *
  * Com título em aberto (nem pago nem cancelado — situação vazia ou desconhecida conta como aberta,
  * falha fechada) a anonimização é recusada (409): a cobrança ainda precisa do titular.
@@ -50,7 +53,8 @@ import type { ContractSnapshot, FinanceSnapshot, OpenFinanceSummary, ReceivableS
  *     cobrança criando/ativa, Pix Automático vivo ou pagamento sem título pendente: alguém ainda precisa do
  *     titular para cobrar, pagar, devolver ou autorizar;
  *   - GUARDA cada título (com as baixas, o razão e as cobranças dele), cada linha de extrato e cada Pix
- *     Automático da pessoa até 31/12 do 5º ano depois do fato (a mesma regra da F2). O nome e o documento que
+ *     Automático da pessoa pelo prazo da classe (F3-GUARDA: título e extrato até 31/12 do 5º ano depois do fato, no
+ *     mínimo; extrato conciliado segue o título; Pix Automático pela classe do contrato). O nome e o documento que
  *     saem das telas ficam no registro de guarda; a linha de extrato guarda o nome e o documento da
  *     contraparte como vieram do banco (só CPF/CNPJ válido de formato entra como documento).
  */
@@ -99,11 +103,23 @@ export function anonymizedPartyName(protocol: string): string {
   return `Titular anonimizado ${protocol}`;
 }
 
-/** Até 31/12 do 5º ano depois do ano do documento (AAAA-MM-DD ou ISO). */
-export function fiscalRetentionUntil(date: string): string {
-  const year = Number.parseInt(date.slice(0, 4), 10);
-  if (!Number.isInteger(year) || year < 1900 || year > 9000) throw new Error('PRIVACY_RETENTION_DATE_INVALID');
-  return `${year + FISCAL_RETENTION_YEARS}-12-31`;
+/**
+ * F3-GUARDA: o item de guarda de uma fonte pela política da classe (o prazo nunca é calculado fora dela). A trava da
+ * guarda estendida não entra aqui: a anonimização já recusa pendência do financeiro (409) e o expurgo confere as travas
+ * no dia em que o prazo vence (`dz23_private.privacy_retention_record_holds`).
+ */
+function retentionItem(
+  source: RetentionPlanItem['source'], sourceId: string, retained: Pick<RetentionPlanItem, 'retainedName' | 'retainedDocument'>,
+  factDate: string, linkedFactDates: readonly string[] = [],
+): RetentionPlanItem {
+  const linkedUntil = linkedFactDates.map((date) => retentionUntil('titulo', { factDate: date }).until);
+  const decision = retentionUntil(RETENTION_SOURCE_CLASS[source], { factDate, linkedUntil });
+  return {
+    source, sourceId, ...retained,
+    // Sem trava aqui, o prazo sempre existe.
+    retentionUntil: decision.until!,
+    policyClass: decision.policyClass, policyVersion: decision.policyVersion, legalBasis: decision.legalBasis,
+  };
 }
 
 const SETTLED_RECEIVABLE_STATUSES: ReadonlySet<string> = new Set(['paga', 'pago', 'cancelada', 'cancelado']);
@@ -118,7 +134,7 @@ export function isOpenReceivableStatus(status: string): boolean {
 function receivableReferenceDate(receivable: ReceivableSnapshot, now: Date): string {
   if (receivable.dueDate && /^\d{4}-\d{2}-\d{2}/u.test(receivable.dueDate)) return receivable.dueDate;
   if (receivable.createdAt && /^\d{4}-\d{2}-\d{2}/u.test(receivable.createdAt)) return receivable.createdAt;
-  return now.toISOString();
+  return businessToday(now);
 }
 
 /** F3-H1: pendências do financeiro novo (todas, para a resposta dizer o que resolver). */
@@ -146,10 +162,13 @@ export function retentionDocumentOf(raw: string | null | undefined): PartyDocume
   return null;
 }
 
-/** F3-H1: o fato mais recente (AAAA-MM-DD) entre as datas dadas; nenhuma válida → o dia de `now` (guarda a mais). */
+/**
+ * F3-H1: o fato mais recente (AAAA-MM-DD) entre as datas dadas; nenhuma válida → o dia de negócio de `now` em São Paulo
+ * (F3-GUARDA, ADR-0002 §5: antes era o dia UTC; guarda a mais).
+ */
 export function financeFactDate(dates: ReadonlyArray<string | null | undefined>, now: Date = new Date()): string {
   const valid = dates.filter((date): date is string => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}/u.test(date)).map((date) => date.slice(0, 10));
-  return valid.length === 0 ? now.toISOString().slice(0, 10) : valid.reduce((latest, date) => (date > latest ? date : latest));
+  return valid.length === 0 ? businessToday(now) : valid.reduce((latest, date) => (date > latest ? date : latest));
 }
 
 export function planPartyAnonymization(input: AnonymizationInput): AnonymizationPlan {
@@ -165,13 +184,8 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   if (active.length > 0) throw privacyErrors.activeContracts(active.map((contract) => contract.number).sort((a, b) => a - b));
 
   const document = party.document ? { kind: party.document.kind, value: party.document.value } : null;
-  const retain = (source: RetentionPlanItem['source'], sourceId: string, date: string): RetentionPlanItem => ({
-    source,
-    sourceId,
-    retainedName: party.name,
-    retainedDocument: document ? { ...document } : null,
-    retentionUntil: fiscalRetentionUntil(date),
-  });
+  const retain = (source: RetentionPlanItem['source'], sourceId: string, date: string): RetentionPlanItem =>
+    retentionItem(source, sourceId, { retainedName: party.name, retainedDocument: document ? { ...document } : null }, date);
 
   const ambiguous = Math.max(0, Math.trunc(Number(finance.ambiguousBankTransactions ?? 0)) || 0);
   const billed = input.contracts.filter(hasBilling);
@@ -180,13 +194,11 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     ...legacyReceivables.map((receivable) => retain('receivable', receivable.id, receivableReferenceDate(receivable, now))),
     ...billed.map((contract) => retain('sales_contract', contract.id, contractReferenceDate(contract, now))),
     ...finance.documents.map((item) => retain('fin_document', item.id, financeFactDate([item.factDate], now))),
-    ...finance.bankTransactions.map((item) => ({
-      source: 'fin_bank_transaction' as const,
-      sourceId: item.id,
+    // F3-GUARDA: classe 3; conciliada com título, segue o título (o maior prazo).
+    ...finance.bankTransactions.map((item) => retentionItem('fin_bank_transaction', item.id, {
       retainedName: item.counterpartyName?.trim() ? item.counterpartyName.trim() : party.name,
       retainedDocument: retentionDocumentOf(item.counterpartyDocument),
-      retentionUntil: fiscalRetentionUntil(financeFactDate([item.postedOn], now)),
-    })),
+    }, financeFactDate([item.postedOn], now), (item.linkedFactDates ?? []).filter((date) => /^\d{4}-\d{2}-\d{2}/u.test(date)))),
     ...finance.pixMandates.map((item) => retain('fin_pix_mandate', item.id, financeFactDate([item.factDate], now))),
   ];
   const partyRetentionUntil = retention.reduce<string | null>((latest, item) => (latest === null || item.retentionUntil > latest ? item.retentionUntil : latest), null);
@@ -199,11 +211,11 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   const latest = (items: readonly RetentionPlanItem[]) => items.reduce<string | null>((max, item) => (max === null || item.retentionUntil > max ? item.retentionUntil : max), null);
   const retained = [
     ...(salesRetention.length === 0 ? [] : [
-      `nome e documento ligados a ${sales} venda(s)/pedido(s), ${receivables} conta(s) a receber e ${contracts} contrato(s) com cobrança, até ${latest(salesRetention)} (guarda fiscal e contábil de 5 anos)`,
+      `nome e documento ligados a ${sales} venda(s)/pedido(s), ${receivables} conta(s) a receber e ${contracts} contrato(s) com cobrança, até ${latest(salesRetention)} (guarda pela matriz por classe documental)`,
     ]),
     // F3-H1: o financeiro novo fica (com o nome e o documento só na guarda; as telas mostram o rótulo).
     ...(financeRetention.length === 0 ? [] : [
-      `nome e documento ligados a ${count('fin_document')} título(s) do financeiro (com baixas, razão e cobranças), ${count('fin_bank_transaction')} linha(s) de extrato e ${count('fin_pix_mandate')} Pix Automático(s), até ${latest(financeRetention)} (guarda fiscal e contábil de 5 anos)`,
+      `nome e documento ligados a ${count('fin_document')} título(s) do financeiro (com baixas, razão e cobranças), ${count('fin_bank_transaction')} linha(s) de extrato e ${count('fin_pix_mandate')} Pix Automático(s), até ${latest(financeRetention)} (guarda pela matriz por classe documental)`,
     ]),
   ];
 
@@ -234,9 +246,9 @@ function hasBilling(contract: ContractSnapshot): boolean {
   return contract.billings > 0;
 }
 
-/** Guarda do contrato conta da última cobrança; sem data, do dia (guarda a mais, nunca a menos). */
+/** Guarda do contrato conta da última cobrança; sem data, do dia de negócio (guarda a mais, nunca a menos). */
 function contractReferenceDate(contract: ContractSnapshot, now: Date): string {
-  return contract.lastBillingDate && /^\d{4}-\d{2}-\d{2}/u.test(contract.lastBillingDate) ? contract.lastBillingDate : now.toISOString();
+  return contract.lastBillingDate && /^\d{4}-\d{2}-\d{2}/u.test(contract.lastBillingDate) ? contract.lastBillingDate : businessToday(now);
 }
 
 /* ------------------------------------------------------------------------------------------------

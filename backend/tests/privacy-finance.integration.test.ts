@@ -10,6 +10,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { retentionPolicy } from '../api/src/privacy/retention/retention-policy.js';
 import { PrivacySubjectsService, drizzlePrivacySubjectsStore } from '../api/src/privacy/subject-requests/index.js';
 import { validEnv } from './helpers/env.js';
 import { apiActor } from './helpers/finance-ledger-service-contract.js';
@@ -433,7 +434,7 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
     expect(await pgError(asApp(scopeA, sql`SELECT dz23_private.f3_anonymize_party_finance(${tenantId}, ${companyA}, ${MARIA}::uuid, ${request.protocol})`)))
       .toBe('PRIVACY_REQUEST_NOT_OPEN');  });
 
-  it('F3-FIX4 (H1): boletos do DDA da pessoa (ligados a ela ou com o CPF dela) mascaram nome e documento, com guarda de 5 anos; o da Outra fica', async () => {
+  it('F3-FIX4 (H1): boletos do DDA da pessoa (ligados a ela ou com o CPF dela) mascaram nome e documento, com a guarda da classe 1 (F3-GUARDA); o da Outra fica', async () => {
     expect(anonymized).not.toBeNull();
     const label = `Titular anonimizado ${anonymized!.protocol}`;
     expect(anonymized!.ddaBoletos).toBe(2);
@@ -450,6 +451,10 @@ describeWithDatabase('F3-H1: LGPD do titular cobre o financeiro (PostgreSQL)', (
       { source_id: DDA_BY_PARTY, retained_name: 'MARIA DA SILVA ME', retained_document_value: MARIA_CPF, retention_until: '2031-12-31' },
       { source_id: DDA_BY_DOCUMENT, retained_name: 'Maria da Silva', retained_document_value: MARIA_CPF, retention_until: '2032-12-31' },
     ]);
+    // F3-GUARDA (001800): o DDA grava a classe 1 (título), a versão e a base legal da classe (antes: o texto genérico de 5 anos).
+    const policies = await asApp<{ policy_class: string; policy_version: number; legal_basis: string }>(scopeA, sql`
+      SELECT DISTINCT policy_class, policy_version, legal_basis FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid AND source = 'fin_dda_boleto'`);
+    expect(policies).toEqual([{ policy_class: 'titulo', policy_version: 1, legal_basis: retentionPolicy('titulo').legalBasis }]);
     // O app não muda nome/documento do boleto nem com a chave; o dono sem a chave segue barrado pela guarda do DDA.
     expect(await pgError(database.withTenantScope(scopeA, async (tx) => {
       await tx.execute(sql.raw("SELECT pg_catalog.set_config('dz23.privacy_finance_redaction', 'on', true)"));

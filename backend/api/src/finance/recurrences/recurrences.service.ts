@@ -4,6 +4,7 @@ import { sumCents } from '../../../../shared/src/money.js';
 import { RecurrenceError as SharedRecurrenceError, billingDates, isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceServiceError } from '../ledger/finance.errors.js';
 import { DrizzleFinanceLedgerRepository } from '../ledger/ledger.repository.js';
@@ -469,8 +470,9 @@ export class RecurrencesService<Tx = unknown> {
     return this.deps.backend;
   }
 
-  private today(): string {
-    return businessToday(this.now());
+  /** F3-FUSO: "hoje" da empresa (fuso de `public.companies.timezone`). */
+  private async today(scope: FinanceScope): Promise<string> {
+    return businessToday(this.now(), await this.backend.transaction(scope, (tx) => businessTimeZoneOf(this.backend.setup, tx, scope)));
   }
 
   /* ------------------------------------------- leitura ---------------------------------------- */
@@ -501,7 +503,7 @@ export class RecurrencesService<Tx = unknown> {
   /* ------------------------------------------- escrita ---------------------------------------- */
 
   async create(context: RecurrenceContext, input: RecurrenceCreateInput): Promise<{ recurrence: RecurrenceView; replayed: boolean }> {
-    const today = this.today();
+    const today = await this.today(context.scope);
     const key = requireKey(input?.idempotencyKey);
     const rule = normalizeCreate(input, today);
     // Perfil ANTES do replay: repetir a chave de outra pessoa não devolve regra fora do escopo.
@@ -601,7 +603,7 @@ export class RecurrencesService<Tx = unknown> {
   private async changeStatus(context: RecurrenceContext, id: string, action: 'pause' | 'resume' | 'end', input: { reason?: string }): Promise<RecurrenceView> {
     const reason = input?.reason;
     if (reason !== undefined && (typeof reason !== 'string' || reason.length > 500)) throw invalid('Motivo: até 500 caracteres.');
-    const today = this.today();
+    const today = await this.today(context.scope);
     const scope = context.scope;
     try {
       return await this.backend.transaction(scope, async (tx) => {
@@ -645,8 +647,10 @@ export class RecurrencesService<Tx = unknown> {
    * Gera os títulos vencidos da empresa. Cada recorrência numa transação própria (falha de uma não para as
    * outras); `checkpoint` (lease do worker) entre elas — lease perdido para a rodada.
    */
-  async generateDue(scope: FinanceScope, options: { now: Date; audit: RecurrenceSystemAudit; checkpoint?: () => Promise<void>; limit?: number }): Promise<RecurrenceGenerationReport> {
-    const today = businessToday(options.now);
+  async generateDue(scope: FinanceScope, options: { now: Date; timeZone?: string; audit: RecurrenceSystemAudit; checkpoint?: () => Promise<void>; limit?: number }): Promise<RecurrenceGenerationReport> {
+    // F3-FUSO: o fuso da rodada (worker) ou o da empresa lido no banco; padrão America/Sao_Paulo.
+    const timeZone = options.timeZone ?? await this.backend.transaction(scope, (tx) => businessTimeZoneOf(this.backend.setup, tx, scope));
+    const today = businessToday(options.now, timeZone);
     const ids = await this.backend.transaction(scope, (tx) => this.backend.repository.listDueIds(tx, scope, today, options.limit ?? MAX_DUE_PER_RUN));
     const report: RecurrenceGenerationReport = { processed: 0, failed: 0, errors: [] };
     for (const id of ids) {

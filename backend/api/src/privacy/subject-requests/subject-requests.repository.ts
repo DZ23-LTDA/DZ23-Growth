@@ -403,11 +403,9 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       SELECT d.id::text AS id, d.direction, d.status,
              (SELECT pg_catalog.count(*)::int FROM public.fin_installments i
                WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id AND i.status IN ('aberta', 'parcial')) AS open_installments,
-             GREATEST(d.competence_date,
-               (SELECT pg_catalog.max(i.due_date) FROM public.fin_installments i WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id),
-               (SELECT pg_catalog.max(s.paid_on) FROM public.fin_settlements s
-                  JOIN public.fin_installments i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
-                 WHERE i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id))::text AS fact_date
+             -- F3-GUARDA: o fato do título (competência, vencimentos, baixas, cancelamento e renegociação) num lugar só, o
+             -- mesmo que a anonimização no banco e o expurgo usam.
+             dz23_private.privacy_document_fact_date(d.tenant_id, d.company_id, d.id)::text AS fact_date
         FROM public.fin_documents d
        WHERE d.tenant_id = ${scope.tenantId} AND d.company_id = ${scope.companyId} AND d.party_id = ${id}
        ORDER BY d.competence_date, d.id
@@ -433,12 +431,16 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     const notRetained = sql`NOT EXISTS (SELECT 1 FROM public.privacy_retention_records r
                           WHERE r.tenant_id = t.tenant_id AND r.company_id = t.company_id AND r.source = 'fin_bank_transaction' AND r.source_id = t.id::text)`;
     const transactions = (await tx.execute(sql`
-      SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.counterparty_name, t.counterparty_document
+      SELECT t.id::text AS id, t.posted_on::text AS posted_on, t.counterparty_name, t.counterparty_document,
+             -- F3-GUARDA: fato de cada título conciliado com a linha (a linha conciliada segue a guarda do título).
+             ARRAY(SELECT dz23_private.privacy_document_fact_date(t.tenant_id, t.company_id, x.document_id)::text
+                     FROM pg_catalog.unnest(dz23_private.privacy_bank_transaction_documents(t.tenant_id, t.company_id, t.id)) AS x(document_id)
+                    ORDER BY 1) AS linked_fact_dates
         FROM public.fin_bank_transactions t
        WHERE ${partyBankTransactions(scope, partyId, party?.name ?? null, party?.document_value ?? null, 'anonymize')}
          AND ${notRetained}
        ORDER BY t.posted_on, t.id
-    `)).rows as Array<{ id: string; posted_on: string; counterparty_name: string | null; counterparty_document: string | null }>;
+    `)).rows as Array<{ id: string; posted_on: string; counterparty_name: string | null; counterparty_document: string | null; linked_fact_dates: string[] | string | null }>;
     // F3-FIX7a: linhas só com o nome dela, sem documento, que ficam de fora por haver homônimo na empresa (registradas).
     const ambiguous = (await tx.execute(sql`
       SELECT pg_catalog.count(*)::int AS total
@@ -449,7 +451,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
          AND ${notRetained}
     `)).rows[0] as { total: number };
     const mandates = (await tx.execute(sql`
-      SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, (m.authorized_at)::date, (m.cancelled_at)::date)::text AS fact_date
+      SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, (m.authorized_at AT TIME ZONE 'America/Sao_Paulo')::date,
+             (m.cancelled_at AT TIME ZONE 'America/Sao_Paulo')::date)::text AS fact_date
         FROM public.fin_pix_mandates m
        WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
        ORDER BY m.created_at, m.id
@@ -461,7 +464,10 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       activeCharges: Number(pending.charges),
       activePixMandates: Number(pending.mandates),
       pendingUnappliedPayments: Number(pending.unapplied),
-      bankTransactions: transactions.map((row) => ({ id: row.id, postedOn: row.posted_on, counterpartyName: row.counterparty_name, counterpartyDocument: row.counterparty_document })),
+      bankTransactions: transactions.map((row) => ({
+        id: row.id, postedOn: row.posted_on, counterpartyName: row.counterparty_name, counterpartyDocument: row.counterparty_document,
+        linkedFactDates: textArray(row.linked_fact_dates),
+      })),
       pixMandates: mandates.map((row) => ({ id: row.id, factDate: row.fact_date })),
       ambiguousBankTransactions: Number(ambiguous.total),
     };
@@ -563,7 +569,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     `);
     const finance = financeCountsOf((financeResult.rows[0] as { counts: unknown }).counts);
     // F3-FIX4 (H1): boletos do DDA (D6) em que a pessoa é a beneficiária (ligados a ela ou com o documento dela):
-    // guarda de 5 anos (nome e documento em privacy_retention_records) e o rótulo no lugar — pela função SECURITY
+    // guarda da classe 1 (F3-GUARDA; nome e documento em privacy_retention_records) e o rótulo no lugar — pela função SECURITY
     // DEFINER da 001750 (mesmas conferências da do financeiro).
     const ddaResult = await tx.execute(sql`
       SELECT dz23_private.f3_anonymize_party_dda(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol}, ${apply.previousDocument?.value ?? null}::text) AS count
@@ -668,6 +674,13 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       })),
     };
   }
+}
+
+/** F3-GUARDA: text[] do Postgres (o driver já devolve array; texto '{a,b}' por garantia). */
+function textArray(value: string[] | string | null): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === 'string');
+  if (typeof value !== 'string' || value.length < 2) return [];
+  return value.slice(1, -1).split(',').map((item) => item.replace(/^"|"$/gu, '')).filter((item) => item !== '' && item !== 'NULL');
 }
 
 function rowCount(result: unknown): number {
@@ -839,11 +852,11 @@ async function insertRetention(tx: DatabaseTransaction, scope: SubjectScope, rec
   await tx.execute(sql`
     INSERT INTO public.privacy_retention_records (
       tenant_id, company_id, request_id, party_id, source, source_id, retained_name,
-      retained_document_kind, retained_document_value, retention_until, legal_basis, created_by, updated_by
+      retained_document_kind, retained_document_value, retention_until, legal_basis, policy_class, policy_version, created_by, updated_by
     ) VALUES (
       ${scope.tenantId}, ${scope.companyId}, ${record.requestId}::uuid, ${record.partyId}::uuid, ${record.source}, ${record.sourceId},
       ${record.retainedName}, ${record.retainedDocument?.kind ?? null}, ${record.retainedDocument?.value ?? null},
-      ${record.retentionUntil}::date, ${record.legalBasis}, ${actorId}, ${actorId}
+      ${record.retentionUntil}::date, ${record.legalBasis}, ${record.policyClass}, ${record.policyVersion}, ${actorId}, ${actorId}
     )
   `);
 }

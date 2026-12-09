@@ -68,6 +68,7 @@ export function defaultDdaSyncRuntime(ctx: FinanceJobContext): DdaSyncRuntime {
     backend: postgresDdaBackend(ctx.database),
     partner: createDdaPartnerResolver({ env, connections }),
     now: () => ctx.now,
+    timeZone: ctx.timeZone,
   });
   return {
     service: service as unknown as Pick<DdaService<unknown>, 'sync'>,
@@ -83,6 +84,8 @@ export function createDdaSyncJob(build: (ctx: FinanceJobContext) => DdaSyncRunti
     name: DDA_SYNC_JOB,
     everyMs: DDA_SYNC_EVERY_MS,
     notBeforeHour: DDA_SYNC_NOT_BEFORE_HOUR,
+    // F3-FUSO: uma vez por dia de negócio da empresa, a partir das 7h LOCAIS dela.
+    oncePerBusinessDay: true,
     async run(ctx) {
       let runtime: DdaSyncRuntime;
       try {

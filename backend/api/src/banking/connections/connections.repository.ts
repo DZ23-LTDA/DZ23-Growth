@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { finBankAccounts } from '../../finance/setup/setup.schema.js';
 
 import type { BankAccountKind } from '../../finance/setup/setup.schema.js';
@@ -168,6 +169,8 @@ export class BankConnectionError extends Error {
 }
 
 export interface BankConnectionsRepository<Tx = unknown> {
+  /** F3-FUSO: fuso de negócio da empresa (dia do saldo, abertura da conta); opcional — sem ele, America/Sao_Paulo. */
+  businessTimeZone?(tx: Tx, scope: BankConnectionScope): Promise<string>;
   transaction<T>(scope: BankConnectionScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   databaseTransaction(tx: Tx): DatabaseTransaction | undefined;
   insertPending(tx: Tx, scope: BankConnectionScope, input: NewPendingConnection): Promise<void>;
@@ -263,6 +266,10 @@ function patchValues(patch: BankConnectionPatch, actorId: string): Partial<typeo
 }
 
 export class DrizzleBankConnectionsRepository implements BankConnectionsRepository<DatabaseTransaction> {
+  businessTimeZone(tx: DatabaseTransaction, scope: BankConnectionScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   constructor(private readonly database: DatabaseService) {}
 
   transaction<T>(scope: BankConnectionScope, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {

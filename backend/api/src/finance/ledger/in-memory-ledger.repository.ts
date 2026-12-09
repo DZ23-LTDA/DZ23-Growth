@@ -1,4 +1,5 @@
 import { LOCKED_ORIGINS, businessToday } from '../../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 
 import {
   FinanceLedgerError,
@@ -398,7 +399,7 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
 
   async listTitles(_tx: unknown, scope: FinanceScope, filter: TitleFilter, visibility: TitleVisibility): Promise<TitleList> {
     const { page, pageSize } = normalizeTitleFilter(filter);
-    const cutoff = overdueCutoff(filter.today ?? businessToday(this.options.now?.()));
+    const cutoff = overdueCutoff(filter.today ?? businessToday(this.options.now?.(), await businessTimeZoneOf(this.options.setup, undefined, scope)));
     const store = this.store(scope);
     const range = filter.competence ? competenceRange(filter.competence) : null;
     const query = filter.q !== undefined ? searchNormalize(filter.q) : '';

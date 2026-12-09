@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { FINANCE_DIRECTIONS } from '../../../../shared/src/finance.js';
+import { businessTimeZoneOf, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { sumCents } from '../../../../shared/src/money.js';
 import { isLedgerUuid } from '../ledger/ledger.types.js';
 import { MAX_TITLES_PAGE_SIZE } from '../ledger/ledger.types.js';
@@ -44,6 +45,8 @@ export type PeriodCash = { period: string; inCents: number; outCents: number };
 export type OpenByDueDate = { dueDate: string; direction: FinanceDirection; openCents: number };
 
 export interface CashFlowRepository<Tx = DatabaseTransaction> {
+  /** F3-FUSO: fuso de negócio da empresa (o "hoje" do previsto/vencido); opcional — sem ele, America/Sao_Paulo. */
+  businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   /** Todas as contas da empresa (ativas e inativas), por nome. */
   listAccounts(tx: Tx, scope: FinanceScope): Promise<CashFlowAccount[]>;
   /** Σ das linhas de caixa visíveis por conta até a data (inclusive); só contas com linha. */
@@ -107,6 +110,10 @@ const ENTRY_FROM = sql`public.fin_ledger_entries AS e
   LEFT JOIN public.fin_installments AS i ON i.tenant_id = e.tenant_id AND i.company_id = e.company_id AND i.id = e.installment_id`;
 
 export class PostgresCashFlowRepository implements CashFlowRepository<DatabaseTransaction> {
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   async listAccounts(tx: DatabaseTransaction, scope: FinanceScope): Promise<CashFlowAccount[]> {
     const rows = (await tx.execute(sql`
       SELECT account.id::text AS id, account.name, account.kind, account.opening_balance_cents::text AS opening, account.opening_date::text AS opening_date, account.active
@@ -209,6 +216,10 @@ type VisibleEntry = { entryDate: string; amountCents: number; transferId: string
  */
 export class LedgerCashFlowRepository<Tx> implements CashFlowRepository<Tx> {
   constructor(private readonly deps: { ledger: FinanceLedgerRepository<Tx>; setup: FinanceSetupRepository<Tx> }) {}
+
+  businessTimeZone(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessTimeZoneOf(this.deps.setup, tx, scope);
+  }
 
   async listAccounts(tx: Tx, scope: FinanceScope): Promise<CashFlowAccount[]> {
     const accounts = await this.deps.setup.listBankAccounts(tx, scope);

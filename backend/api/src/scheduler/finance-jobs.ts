@@ -19,6 +19,7 @@ import { ddaSyncFinanceJob } from '../banking/dda/dda-sync.job.js';
 import { reguaCobrancaFinanceJob } from '../dunning/dunning.job.js';
 
 import type { FinanceJob } from './finance-worker.runtime.js';
+import { PRIVACY_JOBS } from './privacy-jobs.js';
 
 export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
-  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, paymentRecheckFinanceJob];
+  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, paymentRecheckFinanceJob, ...PRIVACY_JOBS];
