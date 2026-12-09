@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "3a876a6da3d3b03c7352cb4117083cb1b28fda2b",
+  "commit": "c2c24b1175fbaa508e59b8a8d2e687f9164dc720",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 3911,
+  "file_count": 3918,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24130
+      "size": 24164
     },
     {
       "path": ".gitignore",
@@ -476,11 +476,15 @@
     },
     {
       "path": "backend/api/src/accounting-events/accounting-event.ts",
-      "size": 16391
+      "size": 17163
     },
     {
       "path": "backend/api/src/accounting-events/index.ts",
-      "size": 136
+      "size": 180
+    },
+    {
+      "path": "backend/api/src/accounting-events/opening-balance.event.ts",
+      "size": 3528
     },
     {
       "path": "backend/api/src/agent-executions/agent-commercial.ts",
@@ -2339,6 +2343,10 @@
       "size": 21315
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261203001797_f3_fix8_evento_contabil_e_guarda.sql",
+      "size": 35489
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2348,11 +2356,11 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261128130000_omnichannel_worker_role.sql",
-      "size": 2607
+      "size": 3275
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261128140000_omnichannel_outbound_dispatch.sql",
-      "size": 11118
+      "size": 11924
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261128160000_omnichannel_dispatch_at_most_once.sql",
@@ -2380,7 +2388,7 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261128220000_billing_webhook_claim_subscription_tombstone.sql",
-      "size": 2803
+      "size": 3955
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261128230000_omnichannel_settle_exhausted_while_paused.sql",
@@ -2644,7 +2652,7 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001500_f3_dda.sql",
-      "size": 1555
+      "size": 2539
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001600_f3_regua.sql",
@@ -2664,7 +2672,11 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001795_f3_fix7a_lgpd_guarda_ausente.sql",
-      "size": 18367
+      "size": 18641
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001797_f3_fix8_evento_contabil_e_guarda.sql",
+      "size": 26398
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -2996,7 +3008,7 @@
     },
     {
       "path": "backend/api/src/finance/setup/setup.service.ts",
-      "size": 28454
+      "size": 27077
     },
     {
       "path": "backend/api/src/fiscal-focus/catalog-fiscal-product-import.repository.ts",
@@ -3128,7 +3140,7 @@
     },
     {
       "path": "backend/api/src/imports/targets/bank-opening-balances.target.ts",
-      "size": 13135
+      "size": 15171
     },
     {
       "path": "backend/api/src/imports/targets/catalog.target.ts",
@@ -4312,7 +4324,7 @@
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.service.ts",
-      "size": 14716
+      "size": 15181
     },
     {
       "path": "backend/api/src/privacy/subject-requests/subject-requests.types.ts",
@@ -6156,7 +6168,7 @@
     },
     {
       "path": "backend/tests/accounting-event-contract.test.ts",
-      "size": 11814
+      "size": 12665
     },
     {
       "path": "backend/tests/accounting-events-emitters.test.ts",
@@ -6164,7 +6176,7 @@
     },
     {
       "path": "backend/tests/accounting-events-ledger.test.ts",
-      "size": 14370
+      "size": 14635
     },
     {
       "path": "backend/tests/agent-execution-security.test.ts",
@@ -6468,7 +6480,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 37859
+      "size": 37954
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7384,11 +7396,11 @@
     },
     {
       "path": "backend/tests/f3-accounting-events-migration.test.ts",
-      "size": 7034
+      "size": 7361
     },
     {
       "path": "backend/tests/f3-accounting-events.integration.test.ts",
-      "size": 30303
+      "size": 30746
     },
     {
       "path": "backend/tests/f3-cadastros-financeiros-migration.test.ts",
@@ -7473,6 +7485,18 @@
     {
       "path": "backend/tests/f3-fix7b.integration.test.ts",
       "size": 15794
+    },
+    {
+      "path": "backend/tests/f3-fix8-migration.test.ts",
+      "size": 7254
+    },
+    {
+      "path": "backend/tests/f3-fix8-saldo-inicial.test.ts",
+      "size": 7710
+    },
+    {
+      "path": "backend/tests/f3-fix8.integration.test.ts",
+      "size": 28306
     },
     {
       "path": "backend/tests/f3-importacao-financeira-migration.test.ts",
@@ -8228,11 +8252,11 @@
     },
     {
       "path": "backend/tests/migration-cycle.integration.test.ts",
-      "size": 27582
+      "size": 31317
     },
     {
       "path": "backend/tests/migration-downs-coverage.test.ts",
-      "size": 6057
+      "size": 6153
     },
     {
       "path": "backend/tests/migration-engine.test.ts",
@@ -8752,7 +8776,7 @@
     },
     {
       "path": "backend/tests/privacy-homonimos-fix7a.integration.test.ts",
-      "size": 15100
+      "size": 15652
     },
     {
       "path": "backend/tests/privacy-legacy-records.integration.test.ts",
@@ -9748,7 +9772,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 373803
+      "size": 374336
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -9768,7 +9792,7 @@
     },
     {
       "path": "docs/database/plano-downs-f0.md",
-      "size": 20855
+      "size": 21832
     },
     {
       "path": "docs/deploy-3980fa8-readiness-runbook.md",
@@ -10156,7 +10180,7 @@
     },
     {
       "path": "e2e/helpers/admin-master-host.ts",
-      "size": 1951
+      "size": 2310
     },
     {
       "path": "e2e/helpers/alvo-explicito.ts",
@@ -11391,6 +11415,10 @@
       "size": 436
     },
     {
+      "path": "src/app/admin-master-path.test.ts",
+      "size": 4325
+    },
+    {
       "path": "src/app/admin-separacao.test.tsx",
       "size": 9847
     },
@@ -12248,7 +12276,7 @@
     },
     {
       "path": "src/components/routing/AdminMasterHostRedirect.tsx",
-      "size": 3197
+      "size": 3308
     },
     {
       "path": "src/components/routing/LegacyRouteRedirects.test.tsx",
@@ -12260,7 +12288,7 @@
     },
     {
       "path": "src/components/routing/admin-master-path.ts",
-      "size": 2253
+      "size": 2916
     },
     {
       "path": "src/components/settings/ApiKeysSection.tsx",
@@ -12652,7 +12680,7 @@
     },
     {
       "path": "src/config/runtime.ts",
-      "size": 4032
+      "size": 4804
     },
     {
       "path": "src/constants/index.ts",

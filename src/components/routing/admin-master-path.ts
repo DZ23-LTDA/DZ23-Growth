@@ -44,3 +44,14 @@ export function adminMasterPathFor(pathname: string): string {
   }
   return HOME;
 }
+
+/**
+ * F3-FIX8: destino completo no host do admin — o caminho equivalente mais a consulta (`?…`) e a âncora (`#…`) do
+ * endereço antigo, para o link profundo não se perder na troca de host. Só entra consulta que começa com `?` e
+ * âncora que começa com `#` (o que vier de `useLocation()`/`window.location`).
+ */
+export function adminMasterTargetFor(location: { pathname: string; search?: string; hash?: string }): string {
+  const search = location.search?.startsWith("?") ? location.search : "";
+  const hash = location.hash?.startsWith("#") ? location.hash : "";
+  return `${adminMasterPathFor(location.pathname)}${search}${hash}`;
+}

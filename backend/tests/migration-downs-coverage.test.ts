@@ -54,7 +54,7 @@ const DATA_GUARD_DEBT = [
   '20261203001050_f3_recorrencias.sql',
   '20261203001100_f3_conciliacao.sql',
   '20261203001400_f3_lotes_e_alcadas.sql',
-  '20261203001500_f3_dda.sql',
+  // F3-FIX8 (D): o down da 20261203001500_f3_dda.sql passou a recusar com boleto guardado (DZ23_F3_DDA_DOWN_HAS_ROWS) e saiu.
 ];
 
 function dropsData(sql: string): boolean {

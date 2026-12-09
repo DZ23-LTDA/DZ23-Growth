@@ -79,6 +79,16 @@ describe('F3-AE: contrato AccountingEvent', () => {
       bankAccountId: null, ledgerEntryId: null }] }))).toThrow(AccountingEventError);
   });
 
+  it('F3-FIX8 (A): source, audit, correlation e ruleVersion só com as chaves do contrato (as mesmas que o gatilho do banco aceita)', () => {
+    const event = buildAccountingEvent(scope, draft());
+    const broken = (patch: Partial<AccountingEventPayload>) => () => validateAccountingEvent({ ...event, ...patch });
+    expect(broken({ source: { ...event.source, name: 'Maria' } as never })).toThrow(/source\.name/u);
+    expect(broken({ audit: { ...event.audit, email: 'maria@exemplo.test' } as never })).toThrow(/audit\.email/u);
+    expect(broken({ correlation: { ...event.correlation, document: '52998224725' } as never })).toThrow(/correlation\.document/u);
+    expect(broken({ ruleVersion: { ...event.ruleVersion, note: 'livre' } as never })).toThrow(/ruleVersion\.note/u);
+    expect(() => validateAccountingEvent(event)).not.toThrow();
+  });
+
   it('sem dado pessoal: chave de idempotência e id do provedor viram sha256 (uuid fica); só ids nas ligações', () => {
     expect(correlationRef('cliente-joao.silva@exemplo.test-123')).toMatch(/^sha256:[0-9a-f]{32}$/u);
     const uuid = randomUUID();

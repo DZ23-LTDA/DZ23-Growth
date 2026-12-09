@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
-import { AutoAccountingEventSink, buildAccountingEvent, competenceOf } from '../../accounting-events/index.js';
+import { AutoAccountingEventSink, openingBalanceAccountingEvent, openingBalanceChanged } from '../../accounting-events/index.js';
 import { InMemoryFinanceSetupRepository } from './in-memory-setup.repository.js';
 import { DrizzleFinanceSetupRepository, FinanceSetupError, isUuid, translateFinanceSetupError } from './setup.repository.js';
 
@@ -223,7 +223,6 @@ function assertPatch(patch: object): void {
   if (Object.values(patch).every((value) => value === undefined)) throw new FinanceSetupApiError('FINANCE_SETUP_PATCH_EMPTY');
 }
 
-const OPENING_BALANCE_FACT_INFO = 'dz23:acc-fact-opening-balance:v1';
 
 export class FinanceSetupService<Tx = unknown> {
   /** F3-AE: onde o saldo inicial definido ou alterado grava o evento contábil. */
@@ -330,7 +329,10 @@ export class FinanceSetupService<Tx = unknown> {
     const id = idempotentFinanceSetupId(context.scope, context.actorId, 'bank_account', idempotencyKey);
     return this.createOnce(context.scope, id, (tx) => this.optionalBankAccount(tx, context.scope, id), (tx) => this.write(context, tx, async () => {
       const created = await creatingId.run(id, () => this.backend.repository.saveBankAccount(tx, context.scope, { ...input }, context.actorId));
-      if (created.openingBalanceCents !== 0) await this.openingBalanceEvent(tx, context, created, null, created.id);
+      if (created.openingBalanceCents !== 0) {
+        await this.accountingEvents.record(tx, openingBalanceAccountingEvent(context.scope, { after: created, before: null, actorId: context.actorId,
+          auditAction: 'finance.bank_account.create' }));
+      }
       return { result: created, event: { action: 'finance.bank_account.create', resource: 'fin_bank_accounts', recordId: created.id,
         summary: `Conta criada: ${created.name}`, after: bankAccountAudit(created) } };
     }));
@@ -347,13 +349,11 @@ export class FinanceSetupService<Tx = unknown> {
       const deactivating = patch.active === false && before.active;
       await this.assertAccountChange(tx, context.scope, before, patch, deactivating);
       const after = await this.backend.repository.saveBankAccount(tx, context.scope, { ...patch, id: before.id }, context.actorId);
-      if (after.openingBalanceCents !== before.openingBalanceCents || after.openingDate !== before.openingDate) {
-        // F3-FIX7b (achado B, lote 7): semente ESTÁVEL — a conta, o antes/depois do saldo e da abertura e a versão da
-        // conta antes da mudança (`updated_at`, gravado pelo banco). Repetir a mesma mudança (transação que falhou e é
-        // refeita) dá o MESMO fato; uma mudança nova parte de outra versão e vira outro fato. Sem relógio de parede.
-        const fact = deterministicUuid(OPENING_BALANCE_FACT_INFO, [after.id, String(before.openingBalanceCents), String(after.openingBalanceCents), before.openingDate,
-          after.openingDate, before.updatedAt]);
-        await this.openingBalanceEvent(tx, context, after, before, fact);
+      if (openingBalanceChanged(before, after)) {
+        // F3-FIX7b (achado B, lote 7) / F3-FIX8: fato com semente ESTÁVEL (conta, antes/depois do saldo e da abertura,
+        // versão da conta antes da mudança) — gerador único compartilhado com a importação de saldo inicial.
+        await this.accountingEvents.record(tx, openingBalanceAccountingEvent(context.scope, { after, before, actorId: context.actorId,
+          auditAction: 'finance.bank_account.update' }));
       }
       return { result: after, event: { action: deactivating ? 'finance.bank_account.deactivate' : 'finance.bank_account.update', resource: 'fin_bank_accounts',
         recordId: after.id, summary: `Conta ${deactivating ? 'desativada' : 'alterada'}: ${after.name}`, before: bankAccountAudit(before), after: bankAccountAudit(after) } };
@@ -381,20 +381,6 @@ export class FinanceSetupService<Tx = unknown> {
   }
 
   /* ---------------------------------------- apoio --------------------------------------------- */
-
-  /**
-   * F3-AE: saldo inicial definido (criação) ou alterado: valor fora do razão (o saldo inicial é campo da conta),
-   * a diferença em relação ao anterior, na data de abertura. Sem dado bancário (agência/número) no evento.
-   */
-  private async openingBalanceEvent(tx: Tx, context: FinanceSetupContext, after: FinanceBankAccount, before: FinanceBankAccount | null, factId: string): Promise<void> {
-    const delta = after.openingBalanceCents - (before?.openingBalanceCents ?? 0);
-    await this.accountingEvents.record(tx, buildAccountingEvent(context.scope, {
-      type: 'finance.bank_account.opening_balance_set', occurredOn: after.openingDate, competence: competenceOf(after.openingDate),
-      source: { domain: 'finance', entity: 'fin_bank_accounts', entityId: after.id, eventId: factId }, direction: null,
-      lines: delta === 0 ? [] : [{ role: 'saldo_inicial', amountCents: delta, basis: null, categoryId: null, costCenterId: null, bankAccountId: after.id, ledgerEntryId: null }],
-      refs: {}, actor: { actorId: context.actorId, actorKind: 'user' }, auditAction: before ? 'finance.bank_account.update' : 'finance.bank_account.create',
-    }));
-  }
 
   /**
    * Antes de mexer na conta: com saldo ≠ 0 não desativa; a abertura não passa do primeiro lançamento

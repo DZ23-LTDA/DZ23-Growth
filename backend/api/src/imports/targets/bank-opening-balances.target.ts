@@ -1,9 +1,12 @@
 import { businessToday } from '../../../../shared/src/finance.js';
+import { AutoAccountingEventSink } from '../../accounting-events/accounting-event.repository.js';
+import { openingBalanceAccountingEvent, openingBalanceChanged } from '../../accounting-events/opening-balance.event.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { brDate, parseSheetDate, plainName } from './finance-titles.target.js';
 import { RowErrors, money, text } from './target.js';
 
 import type { EffectiveAccess } from '../../../../shared/src/access-control.js';
+import type { AccountingEventSink } from '../../accounting-events/accounting-event.repository.js';
 import type { FinanceBankAccount, FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { BankAccountLedgerProbe } from '../../finance/setup/setup.service.js';
 import type { ImportScope } from '../import.types.js';
@@ -18,6 +21,9 @@ import type { ExistingRecord, ImportContextRequest, ImportTargetDefinition, Impo
  *
  * Desfazer volta o saldo e a abertura de ANTES da importação (guardados na linha da prévia), se a conta
  * continua sem movimento e com os valores importados; senão fica, com o motivo.
+ *
+ * F3-FIX8 (C): importar e desfazer emitem `finance.bank_account.opening_balance_set` na mesma transação (ADR-0003), o
+ * mesmo evento da tela de contas (`accounting-events/opening-balance.event.ts`).
  */
 const KEY_LABEL = 'conta';
 
@@ -107,6 +113,11 @@ export interface BankBalancesImportDeps<Tx, FTx> {
   setup: FinanceSetupRepository<FTx>;
   probe: BankAccountLedgerProbe<FTx>;
   now?: () => Date;
+  /**
+   * F3-FIX8 (C): log de eventos contábeis. Padrão: o destino automático (transação do Postgres → accounting_events, na
+   * MESMA transação do saldo; memória no app de teste), como a tela de contas.
+   */
+  events?: AccountingEventSink<FTx>;
 }
 
 /** Erro de bloco com código (o lote fica `parcial`/`falhou` com ele; nada do bloco fica gravado). */
@@ -118,6 +129,19 @@ class BankBalanceImportError extends Error {
 }
 
 export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<Tx, FTx>): ImportTargetWriter<Tx> {
+  const events: AccountingEventSink<FTx> = deps.events ?? (new AutoAccountingEventSink(deps.now) as AccountingEventSink<FTx>);
+
+  /**
+   * F3-FIX8 (C, ADR-0003): saldo/abertura da conta mudou → `finance.bank_account.opening_balance_set` na MESMA transação,
+   * com o builder único da tela de contas (id do fato pela conta, antes/depois e a versão `updated_at` de antes — sem
+   * relógio). Sem mudança, nada.
+   */
+  async function openingBalanceEvent(tx: FTx, scope: FinanceScope, before: FinanceBankAccount, after: { openingBalanceCents: number; openingDate: string },
+    actorId: string, auditAction: string): Promise<void> {
+    if (!openingBalanceChanged(before, after)) return;
+    await events.record(tx, openingBalanceAccountingEvent(scope, { before, after: { id: before.id, ...after }, actorId, auditAction }));
+  }
+
   async function accountOf(tx: FTx, scope: FinanceScope, id: string): Promise<FinanceBankAccount | undefined> {
     return (await deps.setup.listBankAccounts(tx, scope)).find((account) => account.id === id.toLowerCase() || account.id === id);
   }
@@ -173,6 +197,8 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
           throw new BankBalanceImportError('IMPORT_PREVIEW_STALE', 'O saldo inicial da conta mudou depois da prévia. Envie a planilha de novo.');
         }
         await deps.setup.saveBankAccount(ftx, scope, { id: record.accountId, openingBalanceCents: record.openingBalanceCents, openingDate: record.openingDate }, actorId);
+        await openingBalanceEvent(ftx, scope, before, { openingBalanceCents: record.openingBalanceCents, openingDate: record.openingDate }, actorId,
+          'finance.bank_account.opening_import');
         await options.audit({
           action: 'finance.bank_account.opening_import', resource: 'fin_bank_accounts', recordId: record.accountId,
           summary: `Saldo inicial da conta "${before.name}" importado: ${brDate(record.openingDate)}.`,
@@ -216,6 +242,8 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
         throw new BankBalanceImportError('IMPORT_PREVIEW_STALE', 'O saldo inicial da conta mudou depois da importação. Ajuste pela tela da conta.');
       }
       await deps.setup.saveBankAccount(ftx, scope, { id: before.id, openingBalanceCents: record.previousOpeningBalanceCents, openingDate: record.previousOpeningDate }, actorId);
+      await openingBalanceEvent(ftx, scope, before, { openingBalanceCents: record.previousOpeningBalanceCents, openingDate: record.previousOpeningDate }, actorId,
+        'finance.bank_account.opening_import_undo');
       await options.audit({
         action: 'finance.bank_account.opening_import_undo', resource: 'fin_bank_accounts', recordId: before.id,
         summary: `Importação do saldo inicial da conta "${before.name}" desfeita.`,

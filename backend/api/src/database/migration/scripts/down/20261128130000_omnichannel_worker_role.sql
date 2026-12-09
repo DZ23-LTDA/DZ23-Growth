@@ -13,7 +13,9 @@
 --
 -- RECUSA (não muda nada) quando:
 --   - há item inbound_received em andamento (status processing), reclamado pelo worker: as funções que o
---     concluem sumiriam e o item ficaria preso.
+--     concluem sumiriam e o item ficaria preso;
+--   - (F3-FIX8) há item inbound_received pendente (status pending): ninguém mais o reclamaria (órfão).
+-- A conferência é à prova de RLS (trava exclusiva + NO FORCE + row_security off): "vazio" não mente.
 -- O que se perde: nada de dado; só as funções e a política.
 
 SET LOCAL lock_timeout = '5s';
@@ -39,6 +41,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.inbox_channel_outbox WHERE effect = 'inbound_received' AND status = 'processing') THEN
     RAISE EXCEPTION 'DZ23_F0_DOWN_HAS_ROWS:fila do worker em andamento'
       USING HINT = 'Pare o worker dedicado e espere os itens em processing vencerem o lease antes de desfazer.';
+  END IF;
+  -- F3-FIX8 (D): item recebido ainda na fila (pending) ficaria órfão: as funções que o reclamam e concluem saem.
+  IF EXISTS (SELECT 1 FROM public.inbox_channel_outbox WHERE effect = 'inbound_received' AND status = 'pending') THEN
+    RAISE EXCEPTION 'DZ23_F0_DOWN_HAS_ROWS:fila do worker com item pendente'
+      USING HINT = 'Deixe o worker dedicado drenar os itens inbound_received pendentes (ou conclua-os) antes de desfazer.';
   END IF;
 END
 $f0d8_down_empty$;

@@ -176,7 +176,7 @@ redigitado; o ciclo da §5.3 confere que o catálogo volta igual.
 | DW-01 | **fechada** | `migration-downs-coverage.test.ts` exige `down/` de toda migração (inclusive as futuras: a 001770 da F3-AE só passa com o seu `down/`). |
 | DW-02 | **fechada no código; falta a junção no CI** | ciclo automatizado no Postgres; o `ci.yml` é arquivo de junção (texto exato na §5.5). Até a junção, `integration-database-gate.test.ts` acusa a suíte nova fora do job do Postgres. |
 | DW-03 | aberta (BAIXO) | continua sem `db:migration:down`; o ciclo do teste faz o papel no banco descartável. |
-| DW-04 | **nova, MÉDIO** | 19 `down` da F1–F3 apagam tabela/coluna com dado **sem recusar** (só avisam no cabeçalho "ATENÇÃO: apaga ..."): `20261201100000`, `20261201140000`, `20261202000300`, `20261202000900`, `20261202001000`, `20261202001500`, `20261202001700`, `20261202001900`, `20261203000200`, `20261203000300`, `20261203000400`, `20261203000450`, `20261203000600`, `20261203000900`, `20261203001000`, `20261203001050`, `20261203001100`, `20261203001400`, `20261203001500`. Fora do escopo/lock da F3-DOWNS; a lista no teste só diminui. |
+| DW-04 | **nova, MÉDIO** | 18 `down` da F1–F3 (a `20261203001500` saiu na F3-FIX8) apagam tabela/coluna com dado **sem recusar** (só avisam no cabeçalho "ATENÇÃO: apaga ..."): `20261201100000`, `20261201140000`, `20261202000300`, `20261202000900`, `20261202001000`, `20261202001500`, `20261202001700`, `20261202001900`, `20261203000200`, `20261203000300`, `20261203000400`, `20261203000450`, `20261203000600`, `20261203000900`, `20261203001000`, `20261203001050`, `20261203001100`, `20261203001400`. Fora do escopo/lock da F3-DOWNS; a lista no teste só diminui. |
 
 ### 5.5 Junção do `.github/workflows/ci.yml` (job `postgres-integration`; o coordenador aplica)
 
@@ -204,3 +204,12 @@ redigitado; o ciclo da §5.3 confere que o catálogo volta igual.
    `MIGRATION_CYCLE_DATABASE_URL: postgresql://dz23_migrator@localhost:5432/dz23_migration_cycle`.
 
 Sem mudança em `FORWARD_MIGRATIONS` (nenhuma migração nova).
+
+### 5.6 Recusas acrescentadas pela F3-FIX8 (`c2c24b11` → FIX8)
+
+- `20261203001500` (DDA): recusa com boleto guardado — `DZ23_F3_DDA_DOWN_HAS_ROWS`, à prova de RLS (saiu da DW-04).
+- `20261128130000`: recusa também item `inbound_received` **pendente** (`DZ23_F0_DOWN_HAS_ROWS:fila do worker com item pendente`).
+- `20261128140000`: recusa também `outbound_send` **pendente** (`DZ23_F0_DOWN_HAS_ROWS:envio pendente na fila`); drenar a fila e parar o worker dedicado antes.
+- `20261128220000`: **ordem inversa obrigatória** — recusa enquanto `20261128240000_billing_webhook_claim_token_restrictive_marker.sql` está em `schema_migrations` (`DZ23_F0_DOWN_DEPENDENT_MIGRATION`).
+- `20261203001795`: o down tira o EXECUTE de `dz23_scheduler`/`dz23_rotation_verifier`/`dz23_omnichannel_worker` antes de conferir (antes abortava com `DZ23_F3_FIX7A_DOWN_FUNCTION_EXPOSED`).
+- Ciclo up → down → up com 83 migrações: 25/25 verde (evidencias/F03/FIX8).

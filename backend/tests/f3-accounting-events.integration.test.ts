@@ -310,8 +310,13 @@ describeWithDatabase('F3-AE: eventos contábeis no PostgreSQL', () => {
       description: 'Maria Consumidora CPF 123.456.789-00 maria@exemplo.test (11) 98888-7777', notes: 'Observação livre', documentNumber: 'NF 999' })));
     await run(fx.scope, (tx) => service.settle(tx, apiActor, fx.scope, { installmentId: view.installments[0]!.id, paidOn: '2027-03-10', bankAccountId: fx.accountX,
       method: 'pix', source: 'manual', idempotencyKey: 'chave maria@exemplo.test' }));
-    const payloads = await admin.query('SELECT payload::text AS text FROM accounting_events WHERE tenant_id = $1 AND company_id = $2', [fx.scope.tenantId, fx.scope.companyId]);
+    const payloads = await admin.query('SELECT event_type, payload::text AS text FROM accounting_events WHERE tenant_id = $1 AND company_id = $2 ORDER BY seq',
+      [fx.scope.tenantId, fx.scope.companyId]);
+    // F3-FIX8 (B): primeiro, os eventos EXISTEM (sem eles a varredura abaixo passaria no vazio).
+    expect(payloads.rows.map((row: { event_type: string }) => row.event_type)).toEqual(['finance.document.created', 'finance.settlement.created']);
     const text = payloads.rows.map((row: { text: string }) => row.text).join('\n');
+    // Sem conta contábil (F8) e sem débito/crédito no evento da F3.
+    expect(text).not.toMatch(/debit|credit|debito|credito|chart_of_accounts|account_code/iu);
     for (const leaked of ['Maria', '123.456.789', 'maria@', '98888', 'Observação', 'NF 999', 'Consultoria']) expect(text).not.toContain(leaked);
     expect(text).toContain(person); // só o id da pessoa
   });

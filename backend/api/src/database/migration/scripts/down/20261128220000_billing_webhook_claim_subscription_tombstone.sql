@@ -8,10 +8,16 @@
 --
 -- Apaga a tabela billing_subscription_tombstones e a coluna webhook_events.claimed_at.
 --
+-- ORDEM INVERSA OBRIGATÓRIA (F3-FIX8): a 20261128240000 põe política, privilégio por coluna e CHECK nessa mesma
+-- tabela. Desfaça ANTES a 20261128240000 (down/20261128240000_... e a linha dela em schema_migrations); com ela
+-- ainda aplicada este down recusa (DZ23_F0_DOWN_DEPENDENT_MIGRATION) — senão o DROP levaria junto o que a 240000
+-- criou e ela continuaria marcada como aplicada, sem nunca rodar de novo.
+--
 -- RECUSA (não muda nada) quando:
 --   - há evento Stripe reservado (claimed_at gravado): outro processo pode estar aplicando o evento;
 --   - há marcador de assinatura gravado: é o que faz a assinatura nascer encerrada quando o deleted da
---     Stripe chegou antes; sumiria com a tabela.
+--     Stripe chegou antes; sumiria com a tabela;
+--   - (F3-FIX8) a 20261128240000 ainda está registrada em schema_migrations (ordem inversa, acima).
 -- O que se perde: nada de dado (recusa antes).
 
 SET LOCAL lock_timeout = '5s';
@@ -42,6 +48,14 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.billing_subscription_tombstones) THEN
     RAISE EXCEPTION 'DZ23_F0_DOWN_HAS_ROWS:marcador de assinatura'
       USING HINT = 'Há marcadores de assinatura gravados; exporte billing_subscription_tombstones antes de desfazer.';
+  END IF;
+  -- F3-FIX8 (D): ordem inversa. O ledger do motor (public.schema_migrations) diz se a 240000 ainda está aplicada.
+  IF pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL THEN
+    PERFORM 1 FROM public.schema_migrations WHERE filename = '20261128240000_billing_webhook_claim_token_restrictive_marker.sql';
+    IF FOUND THEN
+      RAISE EXCEPTION 'DZ23_F0_DOWN_DEPENDENT_MIGRATION:20261128240000_billing_webhook_claim_token_restrictive_marker.sql'
+        USING HINT = 'Desfaça antes a 20261128240000 (down/ e a linha em schema_migrations): os downs vão em ordem inversa.';
+    END IF;
   END IF;
 END
 $f0d6f_down_empty$;

@@ -323,7 +323,8 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
 
   // 5. Com dado, os downs da F0 que recusam recusam mesmo. A linha entra com FORCE RLS ligado e sem política
   // que a mostre ao migrador (inbox_messages não tem), então a conferência do down não pode depender de RLS.
-  type RefusalCase = { down: string; reason: string; table: string; columns: Record<string, string>; object: string };
+  // `message`: o texto exato da recusa quando não é o padrão da F0 (DZ23_F0_DOWN_HAS_ROWS:<reason>).
+  type RefusalCase = { down: string; reason: string; table: string; columns: Record<string, string>; object: string; message?: string };
   const at = "pg_catalog.now()";
   const lease = { lease_owner: "'teste'", lease_token: `'${randomUUID()}'`, lease_expires_at: `${at} + interval '1 hour'` };
   const outbox = (effect: string, status: string, extra: Record<string, string> = {}) => ({
@@ -343,6 +344,12 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
   const REFUSALS: RefusalCase[] = [
     { down: '20261128130000_omnichannel_worker_role.sql', reason: 'fila do worker em andamento', table: 'public.inbox_channel_outbox',
       columns: outbox('inbound_received', 'processing'), object: "pg_catalog.to_regprocedure('public.claim_omnichannel_outbox(integer, integer)')" },
+    // F3-FIX8 (D): item recebido ainda na fila (pending) ficaria órfão sem as funções do worker.
+    { down: '20261128130000_omnichannel_worker_role.sql', reason: 'fila do worker com item pendente', table: 'public.inbox_channel_outbox',
+      columns: outbox('inbound_received', 'pending'), object: "pg_catalog.to_regprocedure('public.claim_omnichannel_outbox(integer, integer)')" },
+    // F3-FIX8 (D): envio ainda na fila (pending, sem marca de envio) ficaria órfão sem as funções de envio do worker.
+    { down: '20261128140000_omnichannel_outbound_dispatch.sql', reason: 'envio pendente na fila', table: 'public.inbox_channel_outbox',
+      columns: outbox('outbound_send', 'pending'), object: "pg_catalog.to_regprocedure('public.begin_omnichannel_outbox_dispatch(uuid, uuid)')" },
     { down: '20261128140000_omnichannel_outbound_dispatch.sql', reason: 'marca de envio na fila', table: 'public.inbox_channel_outbox',
       columns: outbox('outbound_send', 'completed', { provider_message_id: "'wamid.1'" }), object: "pg_catalog.to_regprocedure('public.begin_omnichannel_outbox_dispatch(uuid, uuid)')" },
     { down: '20261128140000_omnichannel_outbound_dispatch.sql', reason: 'envio em andamento', table: 'public.inbox_channel_outbox',
@@ -370,6 +377,12 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
       object: "(SELECT oid FROM pg_catalog.pg_policy WHERE polname = 'billing_subscription_tombstones_app_update')" },
     { down: '20261128240000_billing_webhook_claim_token_restrictive_marker.sql', reason: 'marcador com status restritivo', table: 'public.billing_subscription_tombstones',
       columns: tombstone('past_due'), object: "(SELECT oid FROM pg_catalog.pg_policy WHERE polname = 'billing_subscription_tombstones_app_update')" },
+    // F3-FIX8 (D, juncoes §6 da FIX7b): o down do DDA apagava os boletos de todas as empresas sem perguntar.
+    { down: '20261203001500_f3_dda.sql', reason: 'boletos do DDA', table: 'public.fin_dda_boletos', message: 'DZ23_F3_DDA_DOWN_HAS_ROWS',
+      columns: { id: `'${randomUUID()}'`, tenant_id: "'t-ciclo'", company_id: "'c-ciclo'", provider: "'parceiro_asaas'", provider_boleto_id: "'dda-ciclo'",
+        beneficiary_name: "'Beneficiário Ciclo'", beneficiary_document: "'52998224725'", amount_cents: '12345', due_date: "'2027-01-10'", linha_digitavel: "''",
+        linha_valida: 'false', created_by: "'teste'" },
+      object: "pg_catalog.to_regclass('public.fin_dda_boletos')" },
   ];
 
   /** Grava a linha como dono, sem FK nem gatilho (só nesta transação), e devolve o FORCE RLS. */
@@ -383,7 +396,7 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
     await client.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
   }
 
-  it.each(REFUSALS)('5. com dado, down/$down recusa ($reason) e não muda nada', async ({ down, reason, table, columns, object }) => {
+  it.each(REFUSALS)('5. com dado, down/$down recusa ($reason) e não muda nada', async ({ down, reason, table, columns, object, message: expected }) => {
     await client.query('BEGIN');
     try {
       if (table === 'public.inbox_messages' && columns.resend_of_message_id) {
@@ -394,7 +407,7 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
       await client.query('SAVEPOINT recusa');
       const refusal = await client.query(readDown(down)).then(() => null, (error: PgError) => error.message ?? String(error));
       await client.query('ROLLBACK TO SAVEPOINT recusa');
-      expect(refusal).toBe(`DZ23_F0_DOWN_HAS_ROWS:${reason}`);
+      expect(refusal).toBe(expected ?? `DZ23_F0_DOWN_HAS_ROWS:${reason}`);
       const { rows } = await client.query<{ kept: boolean }>(`SELECT ${object} IS NOT NULL AS kept`);
       expect(rows[0]!.kept, 'o objeto que o down tiraria continua').toBe(true);
     } finally {
@@ -411,6 +424,32 @@ describeWithDatabase('F3-DOWNS: ciclo up → down → up de todas as migrações
       await client.query(readDown(down));
     });
     expect(message).toMatch(/^DZ23_F0_DOWN_WEAKENS_SECURITY:/u);
+  }, STEP_TIMEOUT);
+
+  // F3-FIX8 (D): a 240000 mexe nos objetos que o down da 220000 apaga; com ela ainda aplicada (linha no ledger), o
+  // down da 220000 recusa — os downs são em ordem reversa (no passo 3 a linha da 240000 já saiu antes).
+  it('5. down/20261128220000 recusa enquanto a 20261128240000 está aplicada e não muda nada', async () => {
+    const message = await errorInRolledBackTransaction(async () => {
+      await client.query("SELECT pg_catalog.set_config('dz23.allow_weaker_security_down', 'on', true)");
+      await client.query(readDown('20261128220000_billing_webhook_claim_subscription_tombstone.sql'));
+    });
+    expect(message).toBe('DZ23_F0_DOWN_DEPENDENT_MIGRATION:20261128240000_billing_webhook_claim_token_restrictive_marker.sql');
+    const { rows } = await client.query<{ kept: boolean }>("SELECT pg_catalog.to_regclass('public.billing_subscription_tombstones') IS NOT NULL AS kept");
+    expect(rows[0]!.kept).toBe(true);
+  }, STEP_TIMEOUT);
+
+  // F3-FIX8 (D): EXECUTE que sobrou para outro papel não aborta o down da 001795 — o próprio down tira (antes só
+  // conferia e recusava com DZ23_F3_FIX7A_DOWN_FUNCTION_EXPOSED, sem restaurar a ACL).
+  it('5. down/20261203001795 tira o EXECUTE de papel que não é o app (não aborta) — transação desfeita', async () => {
+    const message = await errorInRolledBackTransaction(async () => {
+      await client.query('GRANT EXECUTE ON FUNCTION dz23_private.f3_anonymize_party_finance(text, text, uuid, text) TO dz23_scheduler');
+      await client.query(readDown('20261203001795_f3_fix7a_lgpd_guarda_ausente.sql'));
+      const { rows } = await client.query<{ scheduler: boolean; app: boolean }>(`SELECT
+        pg_catalog.has_function_privilege('dz23_scheduler', 'dz23_private.f3_anonymize_party_finance(text, text, uuid, text)', 'EXECUTE') AS scheduler,
+        pg_catalog.has_function_privilege('dz23_app', 'dz23_private.f3_anonymize_party_finance(text, text, uuid, text)', 'EXECUTE') AS app`);
+      expect(rows[0]).toEqual({ scheduler: false, app: true });
+    });
+    expect(message).toBeNull();
   }, STEP_TIMEOUT);
 
   it('5. depois das recusas o catálogo segue igual ao da primeira subida', async () => {

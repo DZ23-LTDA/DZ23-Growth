@@ -3,7 +3,7 @@ import { useLocation } from "react-router";
 import { ShieldCheck } from "lucide-react";
 
 import { configuredAdminMasterHost } from "@/config/runtime";
-import { adminMasterPathFor } from "./admin-master-path";
+import { adminMasterTargetFor } from "./admin-master-path";
 
 /**
  * ADM-SEP (pedido da dona em 08/12/2026): o Admin Master fica em domínio separado
@@ -42,7 +42,8 @@ export function AdminMasterHostRedirect({
 }: AdminMasterHostRedirectProps = {}) {
   const { pathname, search, hash } = useLocation();
   const host = configuredAdminMasterHost();
-  const url = `${adminMasterOrigin(production)}${adminMasterPathFor(pathname)}${search}${hash}`;
+  // Caminho equivalente + consulta + âncora (F3-FIX8: o helper puro monta e o teste cobre sem React).
+  const url = `${adminMasterOrigin(production)}${adminMasterTargetFor({ pathname, search, hash })}`;
 
   useEffect(() => {
     document.title = "Admin Master — endereço próprio — DZ23";

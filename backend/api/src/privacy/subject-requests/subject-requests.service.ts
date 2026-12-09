@@ -244,7 +244,11 @@ export class PrivacySubjectsService<Tx = unknown> {
         party: { id: locked.id, name: locked.name, document: locked.document, anonymizedAt: locked.anonymizedAt },
         protocol: request.protocol,
         sales: await this.store.salesOf(tx, scope, partyId),
-        // F3-FIX7a: os títulos a receber estão no razão (`finance`); a leitura antiga (workspace_records) saiu.
+        // F3-FIX8 (E): sem `receivables` aqui — a leitura antiga (workspace_records) saiu na F3-FIX7a. Quem BLOQUEIA a
+        // anonimização com título em aberto é `finance` (abaixo): `financeOf` conta, por título da pessoa, as parcelas
+        // `aberta`/`parcial` de fin_installments (`documents[].openInstallments`, a receber E a pagar), e
+        // `planPartyAnonymization` recusa com 409 PARTY_HAS_OPEN_FINANCE (`openFinanceSummary`), com ou sem cobrança viva.
+        // A função do banco (f3_anonymize_party_finance) confere de novo (defesa em profundidade).
         contracts: await this.store.contractsOf(tx, scope, partyId),
         // F3-H1: o financeiro novo, lido ANTES de qualquer gravação (o nome e o documento ainda estão no cadastro).
         finance: await this.store.financeOf(tx, scope, partyId),

@@ -180,7 +180,10 @@ describe('F3-AE: eventos contábeis do razão (memória)', () => {
       notes: 'observação livre' }));
     await service.settle('tx', apiActor, fx.scope, { installmentId: view.installments[0]!.id, paidOn: '2027-03-10', bankAccountId: fx.accountX, method: 'pix', source: 'manual',
       idempotencyKey: 'chave-com-maria@exemplo.test' });
+    // F3-FIX8 (B): primeiro, os eventos EXISTEM (sem eles a varredura abaixo passaria no vazio).
+    expect(of(fx.scope).map((event) => event.type)).toEqual(['finance.document.created', 'finance.settlement.created']);
     const text = JSON.stringify(of(fx.scope));
+    expect(text).toContain(view.document.id);
     for (const leaked of ['Maria', '123.456.789', 'maria@exemplo', '99999', 'observação', 'description', 'notes']) expect(text).not.toContain(leaked);
   });
 });

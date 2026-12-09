@@ -247,6 +247,8 @@ END;
 $anonymize$;
 ALTER FUNCTION dz23_private.f3_anonymize_party_finance(text, text, uuid, text) OWNER TO dz23_migrator;
 REVOKE ALL ON FUNCTION dz23_private.f3_anonymize_party_finance(text, text, uuid, text) FROM PUBLIC;
+-- F3-FIX8 (D): o down mesmo tira o EXECUTE que a conferência abaixo exige ausente (antes só conferia e abortava).
+REVOKE ALL ON FUNCTION dz23_private.f3_anonymize_party_finance(text, text, uuid, text) FROM dz23_scheduler, dz23_rotation_verifier, dz23_omnichannel_worker;
 GRANT EXECUTE ON FUNCTION dz23_private.f3_anonymize_party_finance(text, text, uuid, text) TO dz23_app;
 
 -- Conferência final: falha (e desfaz tudo) se a função não ficou como deve. --------------------------------------

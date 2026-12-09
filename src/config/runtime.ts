@@ -66,27 +66,43 @@ function normalizeApiUrl(raw: string | undefined): string {
 /** Host público do Admin Master em produção (constante única em ./admin-host, F0-B7). */
 export { DEFAULT_ADMIN_MASTER_HOST };
 
+/** Rótulo de hostname: letras, dígitos e hífen, sem hífen nas pontas, até 63 caracteres. */
+const HOSTNAME_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
+
 /**
- * Whether `hostname` serves the Admin Master shell. The host comes from
- * `VITE_ADMIN_HOST` (on the local machine `adm.dz23.localhost`) and falls back
- * to the production host when the setting is missing or blank.
+ * F3-FIX8: hostname PURO (sem esquema, porta, caminho, consulta, âncora, usuário nem espaço), em minúsculas e com
+ * pelo menos dois rótulos; qualquer outra coisa → `null`.
  */
+function pureHostname(raw: string | undefined): string | null {
+  const value = (raw ?? "").trim().toLowerCase();
+  if (value.length === 0 || value.length > 253) return null;
+  const labels = value.split(".");
+  if (labels.length < 2 || !labels.every((label) => HOSTNAME_LABEL.test(label))) return null;
+  return value;
+}
+
 /**
  * ADM-SEP: host do Admin Master configurado no build (`VITE_ADMIN_HOST`, no PC
- * `adm.dz23.localhost`), lido na hora da chamada; vazio ou ausente cai no de produção.
+ * `adm.dz23.localhost`), lido na hora da chamada; vazio, ausente ou INVÁLIDO (F3-FIX8: o redirect monta
+ * `https://<host>`, então "evil.example/x", "https://…" ou "host:porta" não passam) cai no de produção.
  */
 export function configuredAdminMasterHost(
   configured: string | undefined = import.meta.env.VITE_ADMIN_HOST,
 ): string {
-  return configured?.trim().toLowerCase() || DEFAULT_ADMIN_MASTER_HOST;
+  return pureHostname(configured) ?? DEFAULT_ADMIN_MASTER_HOST;
 }
 
+/**
+ * Whether `hostname` serves the Admin Master shell. The host comes from
+ * `VITE_ADMIN_HOST` (on the local machine `adm.dz23.localhost`) with the same
+ * validation as `configuredAdminMasterHost`: missing, blank or invalid falls
+ * back to the production host.
+ */
 export function isAdminMasterHost(
   hostname: string,
-  configured: string = import.meta.env.VITE_ADMIN_HOST ?? DEFAULT_ADMIN_MASTER_HOST,
+  configured: string | undefined = import.meta.env.VITE_ADMIN_HOST,
 ): boolean {
-  const expected = configured.trim().toLowerCase() || DEFAULT_ADMIN_MASTER_HOST;
-  return hostname.trim().toLowerCase() === expected;
+  return hostname.trim().toLowerCase() === configuredAdminMasterHost(configured);
 }
 
 export const API_MODE: ApiMode = resolveApiMode(import.meta.env);

@@ -34,6 +34,10 @@ describe(`F3-AE: migração ${name}`, () => {
     expect(sql).toContain('CREATE TRIGGER trg_accounting_events_append_only BEFORE UPDATE OR DELETE ON public.accounting_events FOR EACH ROW EXECUTE FUNCTION dz23_private.fin_reject_mutation();');
     expect(sql).toContain('CREATE TRIGGER trg_accounting_events_no_truncate BEFORE TRUNCATE ON public.accounting_events FOR EACH STATEMENT EXECUTE FUNCTION dz23_private.fin_reject_mutation();');
     const table = sql.slice(sql.indexOf('CREATE TABLE public.accounting_events ('), sql.indexOf('CREATE TABLE public.accounting_event_cursors'));
+    // F3-FIX8 (B): o recorte precisa ser a tabela (marcador sumido → recorte vazio → a ausência passaria no vazio).
+    expect(table.startsWith('CREATE TABLE public.accounting_events (')).toBe(true);
+    expect(table).toContain('total_cents bigint NOT NULL');
+    expect(table).toContain('accounting_events_source_key');
     expect(table).not.toMatch(/debit|credit|debito|credito|chart_of_accounts|plano_de_contas|account_code/iu);
   });
 

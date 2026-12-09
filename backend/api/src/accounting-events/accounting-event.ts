@@ -260,6 +260,14 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
   if (reversal !== (payload.reversalOf !== null)) throw invalid(reversal ? 'Estorno sem o evento original.' : 'Só estorno aponta para outro evento.');
   if (payload.reversalOf === payload.id) throw invalid('Evento não estorna a si mesmo.');
   if (!payload.ruleVersion || typeof payload.ruleVersion.money !== 'string' || typeof payload.ruleVersion.postings !== 'string') throw invalid('Versão das regras ausente.');
+  // F3-FIX8 (A): as mesmas chaves que o gatilho do banco aceita nos objetos do envelope (nada de texto livre ali).
+  for (const [label, value, keys] of [['source', payload.source, ['domain', 'entity', 'entityId', 'eventId']],
+    ['audit', payload.audit, ['actorId', 'actorKind', 'auditAction']], ['correlation', payload.correlation, ['correlationId', 'causationId', 'idempotencyKey']],
+    ['ruleVersion', payload.ruleVersion, ['money', 'postings']]] as const) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid(`${label}: objeto do contrato.`);
+    const extra = Object.keys(value).find((key) => !(keys as readonly string[]).includes(key));
+    if (extra !== undefined) throw invalid(`Campo fora do contrato: ${label}.${extra}.`);
+  }
   const correlation = payload.correlation;
   for (const value of [correlation?.correlationId, correlation?.causationId, correlation?.idempotencyKey]) {
     if (value !== null && (typeof value !== 'string' || value.length === 0 || value.length > 200)) throw invalid('Correlação: texto de até 200 caracteres.');

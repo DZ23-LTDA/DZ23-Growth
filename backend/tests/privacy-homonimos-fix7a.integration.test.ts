@@ -116,10 +116,15 @@ describeWithDatabase('F3-FIX7a: extrato por homônimo fora da exportação e da 
     await admin.query(`UPDATE public.fin_pix_mandates SET status = 'falhou', failure_code = 'PSP_FORA', failure_message = 'PSP fora do ar' WHERE id = $1`, [MANDATE]);
   }, 120_000);
 
+  // F3-FIX8 (E): limpeza sem `catch` silencioso — erro de limpeza (FK, gatilho, linha que sobrou) falha o teste em vez de
+  // ficar verde sujando o banco; a conexão fecha mesmo assim.
   afterAll(async () => {
-    await cleanup().catch(() => undefined);
-    await database?.shutdown().catch(() => undefined);
-    await admin.end();
+    try {
+      await cleanup();
+    } finally {
+      await database?.shutdown();
+      await admin.end();
+    }
   }, 120_000);
 
   async function cleanup(): Promise<void> {
@@ -135,12 +140,17 @@ describeWithDatabase('F3-FIX7a: extrato por homônimo fora da exportação e da 
       await admin.query('ROLLBACK');
       throw error;
     }
-    for (const table of ['audit_trail', 'privacy_retention_records', 'privacy_subject_requests', 'fin_reconciliation_rules', 'sales_contracts',
+    // Tabela que pode não existir nesta altura das migrações: confere antes (nada de engolir erro).
+    const exists = async (table: string) => (await admin.query('SELECT to_regclass($1) IS NOT NULL AS ok', [`public.${table}`])).rows[0].ok === true;
+    // A trilha deste teste fica no array `events` (o contexto não grava audit_trail): nada a apagar lá.
+    for (const table of ['privacy_retention_records', 'privacy_subject_requests', 'fin_reconciliation_rules', 'sales_contracts',
       'fin_dunning_dispatches', 'fin_party_dunning_prefs', 'fin_dunning_steps', 'fin_dunning_policies']) {
-      await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
+      if (await exists(table)) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     }
     await admin.query('DELETE FROM parties WHERE tenant_id = $1', [tenantId]);
-    for (const table of ['fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_dre_lines', 'fin_dre_layouts']) await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
+    for (const table of ['fin_settings', 'fin_bank_accounts', 'fin_cost_centers', 'fin_dre_lines', 'fin_dre_layouts']) {
+      if (await exists(table)) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+    }
     for (let round = 0; round < 4; round += 1) {
       await admin.query('DELETE FROM fin_categories AS c WHERE c.tenant_id = $1 AND NOT EXISTS (SELECT 1 FROM fin_categories AS child WHERE child.parent_id = c.id)', [tenantId]);
     }

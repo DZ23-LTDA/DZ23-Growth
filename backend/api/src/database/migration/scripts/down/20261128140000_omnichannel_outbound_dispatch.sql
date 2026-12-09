@@ -13,7 +13,10 @@
 -- RECUSA (não muda nada) quando:
 --   - alguma linha da fila tem marca de envio (provider_message_id, dispatch_token ou dispatch_started_at):
 --     é a prova de que a mensagem saiu (ou começou a sair) e sumiria com a coluna;
---   - há envio outbound_send em andamento (status processing) reclamado pelo worker dedicado.
+--   - há envio outbound_send em andamento (status processing) reclamado pelo worker dedicado;
+--   - (F3-FIX8) há envio outbound_send pendente (status pending): sem as funções de envio do worker, ficaria órfão.
+-- Antes de rodar: deixe o worker dedicado drenar os envios da fila e então pare-o (como no down da 20261128130000).
+-- A conferência é à prova de RLS (trava exclusiva + NO FORCE + row_security off).
 -- O que se perde: nada de dado (recusa antes); as funções do envio pelo worker.
 
 SET LOCAL lock_timeout = '5s';
@@ -43,6 +46,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.inbox_channel_outbox WHERE effect = 'outbound_send' AND status = 'processing') THEN
     RAISE EXCEPTION 'DZ23_F0_DOWN_HAS_ROWS:envio em andamento'
       USING HINT = 'Pare o worker dedicado e espere os envios em processing terminarem antes de desfazer.';
+  END IF;
+  -- F3-FIX8 (D): envio aceito e ainda na fila (pending, sem marca) ficaria órfão: as funções de envio saem e o claim
+  -- de volta só reclama inbound_received.
+  IF EXISTS (SELECT 1 FROM public.inbox_channel_outbox WHERE effect = 'outbound_send' AND status = 'pending') THEN
+    RAISE EXCEPTION 'DZ23_F0_DOWN_HAS_ROWS:envio pendente na fila'
+      USING HINT = 'Deixe o worker dedicado enviar (ou encerrar) os outbound_send pendentes antes de desfazer.';
   END IF;
 END
 $f0d8b_down_empty$;
