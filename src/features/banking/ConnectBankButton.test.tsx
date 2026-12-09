@@ -92,16 +92,62 @@ describe("Conectar banco (F3-I2, consome D3)", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Informe o CPF ou CNPJ do titular.");
   });
 
-  it("Reconectar: desliga a conexão vencida antes de abrir o banco de novo", async () => {
+  it("Reconectar: desliga a conexão vencida e abre o banco de novo", async () => {
     const { goTo } = renderButton({ label: "Reconectar", replacing: CONNECTION_EXPIRED, canDisconnect: true });
     await userEvent.click(screen.getByRole("button", { name: "Reconectar" }));
     const dialog = await screen.findByRole("dialog", { name: "Reconectar banco" });
-    expect(within(dialog).getByText(/A autorização vencida será desligada/u)).toBeInTheDocument();
+    expect(within(dialog).getByText(/a autorização vencida é desligada/u)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
     await waitFor(() => expect(goTo).toHaveBeenCalledWith(STARTED.url));
     expect(mocked.delete).toHaveBeenCalledWith(`/api/finance/bank-connections/${CONNECTION_EXPIRED.id}`, expect.anything());
-    const order = [mocked.delete.mock.invocationCallOrder[0]!, mocked.post.mock.invocationCallOrder[0]!];
-    expect(order[0]!).toBeLessThan(order[1]!);
+  });
+
+  it("FIX-TELAS1 item 9: Reconectar cria a nova conexão primeiro e só desliga a vencida depois", async () => {
+    const { goTo } = renderButton({ label: "Reconectar", replacing: CONNECTION_EXPIRED, canDisconnect: true });
+    await userEvent.click(screen.getByRole("button", { name: "Reconectar" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reconectar banco" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
+    await waitFor(() => expect(goTo).toHaveBeenCalledWith(STARTED.url));
+    expect(mocked.post.mock.invocationCallOrder[0]!).toBeLessThan(mocked.delete.mock.invocationCallOrder[0]!);
+  });
+
+  it("FIX-TELAS1 item 9: se a nova conexão não abre, a vencida continua como está (nada é desligado)", async () => {
+    mocked.post.mockImplementation(async () => {
+      throw apiError(422, "BANKING_INVALID_REQUEST", "Informe o CPF ou CNPJ do titular.");
+    });
+    const { goTo } = renderButton({ label: "Reconectar", replacing: CONNECTION_EXPIRED, canDisconnect: true });
+    await userEvent.click(screen.getByRole("button", { name: "Reconectar" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reconectar banco" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Informe o CPF ou CNPJ do titular.");
+    expect(mocked.delete).not.toHaveBeenCalled();
+    expect(goTo).not.toHaveBeenCalled();
+  });
+
+  it("FIX-TELAS1 item 9: se desligar a vencida falha, não vai ao banco e a nova tentativa não cria outra conexão", async () => {
+    mocked.delete.mockImplementationOnce(async () => {
+      throw apiError(500, "INTERNAL", "Falha passageira.");
+    });
+    const { goTo } = renderButton({ label: "Reconectar", replacing: CONNECTION_EXPIRED, canDisconnect: true });
+    await userEvent.click(screen.getByRole("button", { name: "Reconectar" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reconectar banco" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/desligar a autorização vencida/u);
+    expect(goTo).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
+    await waitFor(() => expect(goTo).toHaveBeenCalledWith(STARTED.url));
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+    expect(mocked.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it("FIX-TELAS1 item 10: endereço do banco em http (fora de localhost) é recusado", async () => {
+    mocked.post.mockImplementation(async () => ok({ ...STARTED, url: "http://banco.example/autorizar" }));
+    const { goTo } = renderButton();
+    await userEvent.click(screen.getByRole("button", { name: "Conectar banco" }));
+    const dialog = await screen.findByRole("dialog", { name: "Conectar banco" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ir para o banco" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/fora do formato esperado/u);
+    expect(goTo).not.toHaveBeenCalled();
   });
 
   it("Reconectar sem poder desligar a antiga: manda pedir a quem administra e não chama nada", async () => {

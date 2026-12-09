@@ -84,6 +84,8 @@ describe("registro único de módulos", () => {
       financeiro: "finance_receivables",
       bancos: "bank_accounts", // F3-I2
       conciliacao: "reconciliation", // F3-I3
+      cobrancas: "charges", // F3-I4
+      "fluxo-dre": "reports", // F3-I5
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",

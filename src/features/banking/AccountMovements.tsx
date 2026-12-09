@@ -18,7 +18,8 @@ const MINUS = "−";
 
 function MovementLine({ movement }: { movement: AccountMovement }) {
   const incoming = movement.direction === "receber";
-  const fee = movement.origin === PROVIDER_FEE_ORIGIN;
+  // Tarifa é despesa: um recebimento de origem "cobranca" é o valor pago pelo cliente, não tarifa.
+  const fee = movement.direction === "pagar" && movement.origin === PROVIDER_FEE_ORIGIN;
   return (
     <li className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-b-0">
       <div className="min-w-0 space-y-0.5">

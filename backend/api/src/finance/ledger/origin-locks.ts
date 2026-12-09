@@ -11,6 +11,8 @@ import type { FinanceOrigin, LockedOrigin } from '../../../../shared/src/finance
  * renegociado pela API: só pelo ator da própria origem (`via` igual à origem). Baixa, estorno e
  * descrição seguem livres; reprogramar também, menos o título da comissão, cujo vencimento acompanha o
  * pagamento de comissão (F2-FIX3).
+ * F3-FIX10: a tarifa do provedor (origem `cobranca`) também é travada — só o fluxo da cobrança (`via: 'cobranca'`)
+ * cancela ou devolve; a pessoa estorna a baixa (livre, como em toda origem), mas não cancela nem edita o título.
  */
 export type OriginChange =
   | 'valor'
@@ -35,6 +37,9 @@ const LABELS: Readonly<Record<LockedOrigin, { numbered: string; generic: string;
   contrato: { numbered: 'do Contrato nº', generic: 'de um contrato', action: 'Altere pelo contrato.' },
   pdv: { numbered: 'da Venda do PDV nº', generic: 'de uma venda do PDV', action: 'Altere pelo PDV (devolução ou cancelamento da venda).' },
   comissao: { numbered: 'do pagamento de comissão nº', generic: 'de um pagamento de comissão', action: 'Altere pelas Comissões.' },
+  // F3-FIX10: a tarifa que o provedor descontou na liquidação acompanha a cobrança e o extrato do provedor.
+  cobranca: { numbered: 'da tarifa do provedor de cobrança nº', generic: 'da tarifa do provedor de cobrança',
+    action: 'Ela acompanha a liquidação da cobrança no provedor; para corrigir, confira a cobrança e o extrato do provedor.' },
 });
 
 export function isLockedOrigin(origin: FinanceOrigin): origin is LockedOrigin {

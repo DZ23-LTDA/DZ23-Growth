@@ -95,7 +95,7 @@ function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
       toast.success("Conta fixa criada. O sistema lança a de cada período sozinho.");
       onOpenChange(false);
     } catch (error) {
-      setProblem(financeErrorInfo(error).message);
+      setProblem(financeErrorInfo(error, undefined, { idempotent: true }).message);
     } finally {
       busyRef.current = false;
       setBusy(false);

@@ -104,11 +104,11 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     expect(newRecordOrder).toHaveLength(NEW_RECORD_IDS.length);
   });
 
-  it("NEW_RECORD_IDS tem os 15 tipos de G3", () => {
+  it("NEW_RECORD_IDS tem os 15 tipos de G3 + Nova cobrança (F3-I4)", () => {
     expect([...NEW_RECORD_IDS].sort()).toEqual(
       [
         "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade",
-        "receita", "despesa", "compra", "contrato", "venda", "orcamento", "transferencia", "nota",
+        "receita", "despesa", "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "nota",
       ].sort(),
     );
   });

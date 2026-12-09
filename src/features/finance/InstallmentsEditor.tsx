@@ -102,9 +102,19 @@ export function InstallmentsEditor({ values, totalCents, plan, errors, disabled,
               </NativeSelect>
             </Field>
             {values.every === "dias" ? (
-              <Field label="Dias entre as parcelas">
-                <Input value={values.everyDays} inputMode="numeric" disabled={disabled || values.customInstallments} onChange={(event) => onChange({ everyDays: event.target.value })} />
-              </Field>
+              <div className="space-y-1">
+                <Field label="Dias entre as parcelas">
+                  <Input
+                    value={values.everyDays}
+                    inputMode="numeric"
+                    disabled={disabled || values.customInstallments}
+                    aria-invalid={errors.everyDays ? true : undefined}
+                    aria-describedby={describedBy(errors.everyDays && `${baseId}-dias-erro`)}
+                    onChange={(event) => onChange({ everyDays: event.target.value })}
+                  />
+                </Field>
+                <FieldError id={`${baseId}-dias-erro`} message={errors.everyDays} />
+              </div>
             ) : null}
           </>
         ) : null}

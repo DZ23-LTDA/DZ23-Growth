@@ -106,6 +106,8 @@ export type ReconciliationHandlerDeps = {
   backend: ReconciliationApiBackend<unknown>;
   contextOf(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): Promise<ReconciliationApiContext>;
   now?: () => Date;
+  /** F3-FIX10: nome de exibição de quem conciliou/desfez. Sem ele, `byName` sai null. */
+  actorNames?: (actorIds: readonly string[]) => Promise<ReadonlyMap<string, string | null>>;
 };
 
 type ApiErrorCode = 'FINANCE_BANK_ACCOUNT_NOT_FOUND' | 'FINANCE_SCOPE_DENIED' | 'RECONCILIATION_GLOBAL_RULE_DENIED';
@@ -195,11 +197,12 @@ function lineView(line: ReconciliationLine) {
 }
 
 /** O que foi feito, por quem e quando (e, se desfeita, o motivo, quem e quando). */
-function trailView(record: ReconciliationRecord) {
+function trailView(record: ReconciliationRecord, names: ReadonlyMap<string, string | null> = new Map()) {
   return {
     id: record.id, groupId: record.groupId, kind: record.kind, auto: record.auto, ruleId: record.ruleId, confidence: record.confidence, note: record.note,
-    by: record.createdBy, at: record.createdAt, items: record.items.map((item) => ({ ...item })),
-    undone: record.undone ? { reason: record.undone.reason, at: record.undone.undoneAt, by: record.undone.undoneBy } : null,
+    // F3-FIX10: `byName` = nome de exibição (null para o sistema ou sem nome).
+    by: record.createdBy, byName: names.get(record.createdBy) ?? null, at: record.createdAt, items: record.items.map((item) => ({ ...item })),
+    undone: record.undone ? { reason: record.undone.reason, at: record.undone.undoneAt, by: record.undone.undoneBy, byName: names.get(record.undone.undoneBy) ?? null } : null,
   };
 }
 
@@ -307,8 +310,10 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
           ? await serviceFor(context).suggestions(tx, context.scope, reconciliationVisibilityOf(actorOf(context)), pending)
           : new Map();
         const trails = await backend.reader.trails(tx, context.scope, page.items.map((line) => line.id));
+        const actorIds = [...trails.values()].flat().flatMap((record) => [record.createdBy, ...(record.undone ? [record.undone.undoneBy] : [])]);
+        const names = deps.actorNames && actorIds.length > 0 ? await deps.actorNames(actorIds) : new Map<string, string | null>();
         return {
-          items: page.items.map((line) => ({ ...lineView(line), suggestions: suggestions.get(line.id) ?? [], trail: (trails.get(line.id) ?? []).map(trailView) })),
+          items: page.items.map((line) => ({ ...lineView(line), suggestions: suggestions.get(line.id) ?? [], trail: (trails.get(line.id) ?? []).map((record) => trailView(record, names)) })),
           total: page.total, page: query.page, pageSize: query.pageSize,
         };
       });

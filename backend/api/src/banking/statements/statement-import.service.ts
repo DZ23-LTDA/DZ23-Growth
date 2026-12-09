@@ -70,6 +70,7 @@ export type StatementErrorCode =
   | 'STATEMENT_PDF_INVALID'
   | 'STATEMENT_PDF_LAYOUT_UNKNOWN'
   | 'STATEMENT_PDF_TIMEOUT'
+  | 'STATEMENT_PDF_TOO_HEAVY'
   | 'STATEMENT_PDF_BATCH_NOT_FOUND'
   | 'STATEMENT_PDF_BATCH_CLOSED'
   | 'STATEMENT_PDF_REVIEW_INVALID'
@@ -99,6 +100,7 @@ const ERRORS: Record<StatementErrorCode, { status: number; message: string }> = 
   STATEMENT_PDF_INVALID: { status: 422, message: 'O PDF não deu para abrir (arquivo incompleto, corrompido ou que não é PDF). Exporte o extrato de novo e tente outra vez.' },
   STATEMENT_PDF_LAYOUT_UNKNOWN: { status: 422, message: 'Não reconhecemos o leiaute deste extrato em PDF. Envie o arquivo OFX (no internet banking, "exportar extrato" em OFX) ou o CSV.' },
   STATEMENT_PDF_TIMEOUT: { status: 422, message: 'A leitura deste PDF demorou demais. Exporte um período menor ou envie o OFX.' },
+  STATEMENT_PDF_TOO_HEAVY: { status: 422, message: 'Este PDF é pesado demais para ler com segurança. Exporte um período menor ou envie o OFX.' },
   STATEMENT_PDF_BATCH_NOT_FOUND: { status: 404, message: 'Extrato em PDF não encontrado nesta conta. Atualize a lista e tente de novo.' },
   STATEMENT_PDF_BATCH_CLOSED: { status: 409, message: 'Este extrato em PDF já foi conferido ou descartado. Atualize a tela.' },
   STATEMENT_PDF_REVIEW_INVALID: { status: 422, message: 'Algumas linhas precisam da sua decisão ou de correção antes de importar. Confira as linhas indicadas.' },

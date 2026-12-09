@@ -246,7 +246,7 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
                 type="button"
                 onClick={() => setMoreOpen((value) => !value)}
                 aria-expanded={showMore}
-                aria-controls="menu-mais"
+                aria-controls={showMore ? "menu-mais" : undefined}
                 className={cn(
                   "mt-1 flex min-h-8 w-full items-center gap-2 rounded px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground",
                   isCollapsed ? "justify-center" : "justify-between",

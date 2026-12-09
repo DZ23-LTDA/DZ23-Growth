@@ -17,7 +17,7 @@ import type { PaymentImputation } from '../../finance/ledger/settlement-imputati
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { WebhookEventsRepository } from '../../integrations/webhook-events/index.js';
 import type { ChargeKind, PaymentProvider, PaymentWebhookEvent } from '../payment-provider.port.js';
-import type { ProviderFeePort } from './provider-fee.js';
+import type { ProviderFeePort, ProviderFeeRecord } from './provider-fee.js';
 import type {
   ChargeLookup,
   NewUnappliedPayment,
@@ -566,8 +566,9 @@ export class PaymentWebhookService<Tx = unknown> {
     if (!Number.isSafeInteger(paidCents) || paidCents < 1) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
     const { paidOn, paidAtIso } = paymentDay(paidAt);
     const feeCents = providerFeeCents(paidCents, netCents);
-    if (feeCents === null) this.warn({ event: 'payment_webhook.provider_fee_invalid', provider: context.key, code: 'NET_OUT_OF_RANGE' },
-      'aviso de pagamento: líquido informado pelo provedor fora de 0..bruto; a baixa segue pelo bruto, sem tarifa');
+    // F3-FIX10: líquido 0 (tarifa = bruto) também é inválido. O log leva só o provedor e o código (nada de valor, id ou pessoa).
+    if (feeCents === null) this.warn({ event: 'payment_webhook.provider_fee_invalid', provider: context.key, code: netCents === 0 ? 'NET_ZERO_OR_FULL_FEE' : 'NET_OUT_OF_RANGE' },
+      'aviso de pagamento: líquido informado pelo provedor fora de 1..bruto; a baixa segue pelo bruto, sem tarifa');
     const fee = { grossCents: paidCents, netCents: netCents ?? paidCents, feeCents: feeCents ?? 0 };
 
     return this.deps.transaction(scope, async (tx) => {
@@ -663,8 +664,25 @@ export class PaymentWebhookService<Tx = unknown> {
       }), tx);
       return;
     }
-    const recorded = await this.deps.ledger.recordProviderFee(tx, scope, { provider: context.key, providerChargeId, chargeId: charge.id, grossCents: fee.grossCents,
-      netCents: fee.netCents, feeCents: fee.feeCents, paidOn, bankAccountId, chargeSettlementId });
+    let recorded: ProviderFeeRecord;
+    try {
+      recorded = await this.deps.ledger.recordProviderFee(tx, scope, { provider: context.key, providerChargeId, chargeId: charge.id, grossCents: fee.grossCents,
+        netCents: fee.netCents, feeCents: fee.feeCents, paidOn, bankAccountId, chargeSettlementId });
+    } catch (error) {
+      // F3-FIX10: empresa sem a categoria de sistema "tarifas" (fora do seed). A procura da categoria é a 1ª coisa que a
+      // porta faz (nada foi gravado), então a transação segue: a baixa do cliente NÃO falha e a tarifa fica PENDENTE,
+      // registrada na trilha com o que falta. Qualquer outro erro continua derrubando a transação inteira.
+      if ((error as { code?: unknown } | null)?.code !== 'FINANCE_SYSTEM_CATEGORY_MISSING') throw error;
+      this.warn({ event: 'payment_webhook.provider_fee_pending', provider: context.key, code: 'FINANCE_SYSTEM_CATEGORY_MISSING' },
+        'tarifa do provedor pendente: a empresa não tem a categoria de sistema "tarifas"; a baixa seguiu pelo bruto');
+      await this.deps.audit(this.auditEvent(scope, {
+        action: 'charge.provider_fee.category_missing', resource: 'charges', recordId: charge.id,
+        summary: 'Tarifa do provedor PENDENTE: a categoria "Tarifas bancárias" não existe nesta empresa. A baixa do cliente foi feita pelo bruto; '
+          + 'recrie os padrões do financeiro (Financeiro > Configurações) e lance a tarifa à mão ou pela conciliação do extrato.',
+        after: { grossCents: fee.grossCents, netCents: fee.netCents, feeCents: fee.feeCents, paidOn, bankAccountId, chargeSettlementId, status: 'pendente' },
+      }), tx);
+      return;
+    }
     if (recorded.replayed) return;
     await this.deps.audit(this.auditEvent(scope, {
       action: 'charge.provider_fee', resource: 'fin_documents', recordId: recorded.documentId,

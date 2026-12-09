@@ -67,7 +67,7 @@ describe(`F3-TARIFA: migração ${name}`, () => {
     expect(down.indexOf('DZ23_F3_TARIFA_DOWN_NOT_IN_TRANSACTION')).toBeLessThan(down.indexOf('LOCK TABLE'));
     expect(down).toContain('LOCK TABLE public.fin_documents IN ACCESS EXCLUSIVE MODE;');
     expect(down).toContain('ALTER TABLE public.fin_documents NO FORCE ROW LEVEL SECURITY;');
-    expect(down).toContain("SELECT pg_catalog.set_config('row_security', 'off', true);");
+    expect(down).toContain("PERFORM pg_catalog.set_config('row_security', 'off', true);");
     expect(down).toContain('DZ23_F3_TARIFA_DOWN_HAS_ROWS');
     expect(down).toContain("WHERE d.origin = 'cobranca'");
     expect(down).toContain('ALTER TABLE public.fin_documents FORCE ROW LEVEL SECURITY;');

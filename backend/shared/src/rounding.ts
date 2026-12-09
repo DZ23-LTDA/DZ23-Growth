@@ -44,7 +44,13 @@ export function divideRoundHalfAwayLegacy(numerator: bigint, denominator: bigint
   return negative ? -quotient : quotient;
 }
 
-/** `numerator / denominator` pela regra citada no fato. */
+/**
+ * `numerator / denominator` pela regra citada no fato.
+ * F3-FIX10: regra desconhecida (texto do banco que não é de nenhuma versão) FALHA com `MONEY_ROUNDING_RULE_UNKNOWN` —
+ * nunca cai calada no meio-par: refazer a conta de um fato com a regra errada mudaria centavos sem ninguém ver.
+ */
 export function divideByRule(numerator: bigint, denominator: bigint, rule: MoneyRoundingRuleVersion): bigint {
-  return rule === LEGACY_ROUNDING_RULE_VERSION ? divideRoundHalfAwayLegacy(numerator, denominator) : divideRoundHalfEven(numerator, denominator);
+  if (rule === MONEY_ROUNDING_RULE_VERSION) return divideRoundHalfEven(numerator, denominator);
+  if (rule === LEGACY_ROUNDING_RULE_VERSION) return divideRoundHalfAwayLegacy(numerator, denominator);
+  throw new RangeError(`MONEY_ROUNDING_RULE_UNKNOWN: regra de arredondamento desconhecida (${String(rule).slice(0, 40)}).`);
 }

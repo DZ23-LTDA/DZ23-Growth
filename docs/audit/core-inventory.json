@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "6da78b932c598d18a7c85d0f02940f3f9572e023",
+  "commit": "6a7ea7241c997b9146301e39ad329e2882d6d8a2",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4068,
+  "file_count": 4144,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24372
+      "size": 24453
     },
     {
       "path": ".gitignore",
@@ -1404,19 +1404,19 @@
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation-engine.ts",
-      "size": 12483
+      "size": 12436
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.repository.ts",
-      "size": 48736
+      "size": 48178
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.service.ts",
-      "size": 52688
+      "size": 53880
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.types.ts",
-      "size": 10298
+      "size": 10693
     },
     {
       "path": "backend/api/src/banking/reconciliation/rule-matcher.ts",
@@ -1432,11 +1432,15 @@
     },
     {
       "path": "backend/api/src/banking/statements/pdf-statement.ts",
-      "size": 27390
+      "size": 29556
+    },
+    {
+      "path": "backend/api/src/banking/statements/pdf-statement.worker.ts",
+      "size": 4010
     },
     {
       "path": "backend/api/src/banking/statements/statement-import.service.ts",
-      "size": 30375
+      "size": 30037
     },
     {
       "path": "backend/api/src/banking/statements/statement-multipart.ts",
@@ -1808,11 +1812,11 @@
     },
     {
       "path": "backend/api/src/companies/settings/company-settings.repository.ts",
-      "size": 13369
+      "size": 13342
     },
     {
       "path": "backend/api/src/companies/settings/company-settings.schema.ts",
-      "size": 2431
+      "size": 2587
     },
     {
       "path": "backend/api/src/companies/settings/company-settings.service.ts",
@@ -1820,11 +1824,11 @@
     },
     {
       "path": "backend/api/src/companies/settings/company-settings.types.ts",
-      "size": 3490
+      "size": 3716
     },
     {
       "path": "backend/api/src/companies/settings/company-settings.validation.ts",
-      "size": 5323
+      "size": 5711
     },
     {
       "path": "backend/api/src/companies/settings/in-memory-company-settings.repository.ts",
@@ -2391,6 +2395,10 @@
       "size": 29683
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261203001804_f3_fix10_import_unico_e_menu_fixado.sql",
+      "size": 4329
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2740,11 +2748,15 @@
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001802_f3_tarifa_do_provedor.sql",
-      "size": 3576
+      "size": 4627
     },
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001803_f3_pdf_extratos_conferencia.sql",
-      "size": 4590
+      "size": 6202
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001804_f3_fix10_import_unico_e_menu_fixado.sql",
+      "size": 4144
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -3012,7 +3024,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/origin-locks.ts",
-      "size": 2983
+      "size": 3578
     },
     {
       "path": "backend/api/src/finance/ledger/settlement-imputation.ts",
@@ -3024,7 +3036,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/titles.service.ts",
-      "size": 44536
+      "size": 44721
     },
     {
       "path": "backend/api/src/finance/legacy/legacy-finance-mapping.md",
@@ -3788,7 +3800,7 @@
     },
     {
       "path": "backend/api/src/payments/payment-provider.port.ts",
-      "size": 5430
+      "size": 5799
     },
     {
       "path": "backend/api/src/payments/payment-router.ts",
@@ -3828,11 +3840,11 @@
     },
     {
       "path": "backend/api/src/payments/webhooks/payment-webhook.service.ts",
-      "size": 60514
+      "size": 62123
     },
     {
       "path": "backend/api/src/payments/webhooks/provider-fee.ts",
-      "size": 13436
+      "size": 13807
     },
     {
       "path": "backend/api/src/payments/webhooks/unapplied-payments.repository.ts",
@@ -3920,7 +3932,7 @@
     },
     {
       "path": "backend/api/src/plugins/banking-reconciliation.ts",
-      "size": 25702
+      "size": 26241
     },
     {
       "path": "backend/api/src/plugins/banking-statements.ts",
@@ -4576,7 +4588,7 @@
     },
     {
       "path": "backend/api/src/routes/catalog/price-adjustment.ts",
-      "size": 15364
+      "size": 15671
     },
     {
       "path": "backend/api/src/routes/commissions/commissions.handlers.ts",
@@ -4604,7 +4616,7 @@
     },
     {
       "path": "backend/api/src/routes/finance/reconciliation.handlers.ts",
-      "size": 29628
+      "size": 30350
     },
     {
       "path": "backend/api/src/routes/finance/reconciliation.schemas.ts",
@@ -6160,7 +6172,7 @@
     },
     {
       "path": "backend/shared/src/finance.ts",
-      "size": 8154
+      "size": 8539
     },
     {
       "path": "backend/shared/src/fiscal-codes.ts",
@@ -6173,6 +6185,10 @@
     {
       "path": "backend/shared/src/legal-versions.ts",
       "size": 340
+    },
+    {
+      "path": "backend/shared/src/menu-modules.ts",
+      "size": 1571
     },
     {
       "path": "backend/shared/src/money.ts",
@@ -6208,7 +6224,7 @@
     },
     {
       "path": "backend/shared/src/rounding.ts",
-      "size": 3041
+      "size": 3467
     },
     {
       "path": "backend/shared/src/sales.ts",
@@ -6580,7 +6596,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 38511
+      "size": 38682
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7563,6 +7579,42 @@
       "size": 11232
     },
     {
+      "path": "backend/tests/f3-fix10-conciliacao-nome.test.ts",
+      "size": 1671
+    },
+    {
+      "path": "backend/tests/f3-fix10-downs.integration.test.ts",
+      "size": 9187
+    },
+    {
+      "path": "backend/tests/f3-fix10-lote12.test.ts",
+      "size": 3224
+    },
+    {
+      "path": "backend/tests/f3-fix10-menu-fixado.test.ts",
+      "size": 2846
+    },
+    {
+      "path": "backend/tests/f3-fix10-menu.integration.test.ts",
+      "size": 3499
+    },
+    {
+      "path": "backend/tests/f3-fix10-migration.test.ts",
+      "size": 4461
+    },
+    {
+      "path": "backend/tests/f3-fix10-pdf.test.ts",
+      "size": 6436
+    },
+    {
+      "path": "backend/tests/f3-fix10-tarifa.test.ts",
+      "size": 7957
+    },
+    {
+      "path": "backend/tests/f3-fix10-telas.test.ts",
+      "size": 4879
+    },
+    {
       "path": "backend/tests/f3-fix2-cobrancas-concorrencia-migration.test.ts",
       "size": 6456
     },
@@ -7624,7 +7676,7 @@
     },
     {
       "path": "backend/tests/f3-fix9-migration.test.ts",
-      "size": 7615
+      "size": 7947
     },
     {
       "path": "backend/tests/f3-fix9.integration.test.ts",
@@ -7632,7 +7684,7 @@
     },
     {
       "path": "backend/tests/f3-fix9.test.ts",
-      "size": 18003
+      "size": 18596
     },
     {
       "path": "backend/tests/f3-fuso-business-date.test.ts",
@@ -7728,7 +7780,7 @@
     },
     {
       "path": "backend/tests/f3-pdf-migration.test.ts",
-      "size": 8002
+      "size": 8003
     },
     {
       "path": "backend/tests/f3-pdf.integration.test.ts",
@@ -7780,7 +7832,7 @@
     },
     {
       "path": "backend/tests/f3-tarifa-migration.test.ts",
-      "size": 5109
+      "size": 5110
     },
     {
       "path": "backend/tests/f3-tarifa.integration.test.ts",
@@ -7788,11 +7840,11 @@
     },
     {
       "path": "backend/tests/f3-tarifa.test.ts",
-      "size": 20574
+      "size": 20731
     },
     {
       "path": "backend/tests/f3-titulos-e-razao-migration.test.ts",
-      "size": 18743
+      "size": 18751
     },
     {
       "path": "backend/tests/f3-titulos-e-razao.integration.test.ts",
@@ -7812,7 +7864,7 @@
     },
     {
       "path": "backend/tests/finance-charges.test.ts",
-      "size": 8074
+      "size": 8179
     },
     {
       "path": "backend/tests/finance-ledger-postings.test.ts",
@@ -7987,6 +8039,14 @@
       "size": 1619
     },
     {
+      "path": "backend/tests/fixtures/pdf-worker/hang.mjs",
+      "size": 202
+    },
+    {
+      "path": "backend/tests/fixtures/pdf-worker/hog.mjs",
+      "size": 194
+    },
+    {
       "path": "backend/tests/fixtures/route-access-inventory-f1.json",
       "size": 17106
     },
@@ -8148,11 +8208,11 @@
     },
     {
       "path": "backend/tests/helpers/reconciliation-api-fixture.ts",
-      "size": 9722
+      "size": 9879
     },
     {
       "path": "backend/tests/helpers/reconciliation-service-contract.ts",
-      "size": 26317
+      "size": 28390
     },
     {
       "path": "backend/tests/helpers/sales-documents-cleanup.ts",
@@ -9932,7 +9992,7 @@
     },
     {
       "path": "docs/adr/ADR-0001-dinheiro.md",
-      "size": 23191
+      "size": 26234
     },
     {
       "path": "docs/adr/ADR-0002-datas.md",
@@ -9996,7 +10056,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 380891
+      "size": 389358
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10552,7 +10612,7 @@
     },
     {
       "path": "nginx.conf",
-      "size": 20241
+      "size": 21498
     },
     {
       "path": "ops/backup/dz23-backup-legacy137-capsule-restic",
@@ -11660,7 +11720,7 @@
     },
     {
       "path": "src/app/frontend-container-security-contract.test.ts",
-      "size": 3874
+      "size": 4245
     },
     {
       "path": "src/app/frontend-domain-boundary.test.ts",
@@ -11672,11 +11732,11 @@
     },
     {
       "path": "src/app/main.tsx",
-      "size": 2167
+      "size": 2515
     },
     {
       "path": "src/app/modules/branch-profiles.test.ts",
-      "size": 9455
+      "size": 9492
     },
     {
       "path": "src/app/modules/branch-profiles.ts",
@@ -11700,11 +11760,11 @@
     },
     {
       "path": "src/app/modules/registry.test.ts",
-      "size": 8454
+      "size": 8532
     },
     {
       "path": "src/app/modules/registry.ts",
-      "size": 12209
+      "size": 13074
     },
     {
       "path": "src/app/modules/routes-loading-fallback.test.tsx",
@@ -11720,15 +11780,15 @@
     },
     {
       "path": "src/app/modules/shortcuts.test.ts",
-      "size": 8215
+      "size": 8232
     },
     {
       "path": "src/app/modules/shortcuts.ts",
-      "size": 8284
+      "size": 8529
     },
     {
       "path": "src/app/modules/types.ts",
-      "size": 4470
+      "size": 4502
     },
     {
       "path": "src/app/production-route-audit-contract.test.ts",
@@ -12316,7 +12376,7 @@
     },
     {
       "path": "src/components/layout/Sidebar.menu-ramo.test.tsx",
-      "size": 9246
+      "size": 10018
     },
     {
       "path": "src/components/layout/Sidebar.test.tsx",
@@ -12324,7 +12384,7 @@
     },
     {
       "path": "src/components/layout/Sidebar.tsx",
-      "size": 16098
+      "size": 16123
     },
     {
       "path": "src/components/layout/SkipLink.tsx",
@@ -13048,19 +13108,19 @@
     },
     {
       "path": "src/features/banking/AccountMovements.test.tsx",
-      "size": 4821
+      "size": 5636
     },
     {
       "path": "src/features/banking/AccountMovements.tsx",
-      "size": 3397
+      "size": 3609
     },
     {
       "path": "src/features/banking/BankAccountForm.test.tsx",
-      "size": 11529
+      "size": 14484
     },
     {
       "path": "src/features/banking/BankAccountForm.tsx",
-      "size": 12649
+      "size": 13637
     },
     {
       "path": "src/features/banking/BankAccountsList.tsx",
@@ -13068,31 +13128,31 @@
     },
     {
       "path": "src/features/banking/BankAccountsView.test.tsx",
-      "size": 14418
+      "size": 15521
     },
     {
       "path": "src/features/banking/BankAccountsView.tsx",
-      "size": 12357
+      "size": 13038
     },
     {
       "path": "src/features/banking/BankPicker.tsx",
-      "size": 4133
+      "size": 5622
     },
     {
       "path": "src/features/banking/ConnectBankButton.test.tsx",
-      "size": 7354
+      "size": 10570
     },
     {
       "path": "src/features/banking/ConnectBankButton.tsx",
-      "size": 7854
+      "size": 8998
     },
     {
       "path": "src/features/banking/ConnectionLinkPanel.test.tsx",
-      "size": 7662
+      "size": 9701
     },
     {
       "path": "src/features/banking/ConnectionLinkPanel.tsx",
-      "size": 9947
+      "size": 11242
     },
     {
       "path": "src/features/banking/ConnectionStatus.tsx",
@@ -13104,11 +13164,11 @@
     },
     {
       "path": "src/features/banking/TransferDialog.test.tsx",
-      "size": 8457
+      "size": 9044
     },
     {
       "path": "src/features/banking/TransferDialog.tsx",
-      "size": 9605
+      "size": 9938
     },
     {
       "path": "src/features/banking/api.test.ts",
@@ -13323,6 +13383,114 @@
       "size": 1640
     },
     {
+      "path": "src/features/charges/ChargeDetail.test.tsx",
+      "size": 13137
+    },
+    {
+      "path": "src/features/charges/ChargeDetail.tsx",
+      "size": 14115
+    },
+    {
+      "path": "src/features/charges/ChargePublicRoot.tsx",
+      "size": 2077
+    },
+    {
+      "path": "src/features/charges/ChargeShare.tsx",
+      "size": 3010
+    },
+    {
+      "path": "src/features/charges/ChargesList.tsx",
+      "size": 4187
+    },
+    {
+      "path": "src/features/charges/ChargesView.tsx",
+      "size": 11224
+    },
+    {
+      "path": "src/features/charges/CopyField.tsx",
+      "size": 2402
+    },
+    {
+      "path": "src/features/charges/CreateChargeDialog.test.tsx",
+      "size": 14541
+    },
+    {
+      "path": "src/features/charges/CreateChargeDialog.tsx",
+      "size": 11422
+    },
+    {
+      "path": "src/features/charges/DunningTimeline.tsx",
+      "size": 3604
+    },
+    {
+      "path": "src/features/charges/PixMandateCard.test.tsx",
+      "size": 9431
+    },
+    {
+      "path": "src/features/charges/PixMandateCard.tsx",
+      "size": 12169
+    },
+    {
+      "path": "src/features/charges/PixQrCode.tsx",
+      "size": 1915
+    },
+    {
+      "path": "src/features/charges/StatusBadge.tsx",
+      "size": 1097
+    },
+    {
+      "path": "src/features/charges/UnappliedPayments.test.tsx",
+      "size": 8313
+    },
+    {
+      "path": "src/features/charges/UnappliedPayments.tsx",
+      "size": 9983
+    },
+    {
+      "path": "src/features/charges/api.ts",
+      "size": 12243
+    },
+    {
+      "path": "src/features/charges/format.ts",
+      "size": 8047
+    },
+    {
+      "path": "src/features/charges/hooks.ts",
+      "size": 10745
+    },
+    {
+      "path": "src/features/charges/keys.ts",
+      "size": 1156
+    },
+    {
+      "path": "src/features/charges/public-api.ts",
+      "size": 3856
+    },
+    {
+      "path": "src/features/charges/public-format.ts",
+      "size": 542
+    },
+    {
+      "path": "src/features/charges/public-path.ts",
+      "size": 744
+    },
+    {
+      "path": "src/features/charges/qr.test.ts",
+      "size": 2199
+    },
+    {
+      "path": "src/features/charges/qr.ts",
+      "size": 14702
+    },
+    {
+      "path": "src/features/charges/test-fixtures.ts",
+      "size": 12414
+    },
+    {
+      "path": "src/features/charges/toast-notify.ts",
+      "size": 340
+    },
+    {
       "path": "src/features/commissions/CommissionsTable.test.tsx",
       "size": 3158
     },
@@ -13455,8 +13623,112 @@
       "size": 10504
     },
     {
+      "path": "src/features/finance-reports/CashFlowChart.test.tsx",
+      "size": 1991
+    },
+    {
+      "path": "src/features/finance-reports/CashFlowChart.tsx",
+      "size": 6855
+    },
+    {
+      "path": "src/features/finance-reports/CashFlowView.test.tsx",
+      "size": 11785
+    },
+    {
+      "path": "src/features/finance-reports/CashFlowView.tsx",
+      "size": 15727
+    },
+    {
+      "path": "src/features/finance-reports/DreLayoutEditor.test.tsx",
+      "size": 10871
+    },
+    {
+      "path": "src/features/finance-reports/DreLayoutEditor.tsx",
+      "size": 26107
+    },
+    {
+      "path": "src/features/finance-reports/DreView.test.tsx",
+      "size": 11474
+    },
+    {
+      "path": "src/features/finance-reports/DreView.tsx",
+      "size": 17630
+    },
+    {
+      "path": "src/features/finance-reports/PartialNotice.tsx",
+      "size": 422
+    },
+    {
+      "path": "src/features/finance-reports/ReconcileBadge.test.tsx",
+      "size": 1182
+    },
+    {
+      "path": "src/features/finance-reports/ReconcileBadge.tsx",
+      "size": 1615
+    },
+    {
+      "path": "src/features/finance-reports/api.test.ts",
+      "size": 4688
+    },
+    {
+      "path": "src/features/finance-reports/api.ts",
+      "size": 9615
+    },
+    {
+      "path": "src/features/finance-reports/chart-points.ts",
+      "size": 1017
+    },
+    {
+      "path": "src/features/finance-reports/csv.ts",
+      "size": 1736
+    },
+    {
+      "path": "src/features/finance-reports/dre-layout.test.ts",
+      "size": 3798
+    },
+    {
+      "path": "src/features/finance-reports/dre-layout.ts",
+      "size": 5062
+    },
+    {
+      "path": "src/features/finance-reports/format.test.ts",
+      "size": 2591
+    },
+    {
+      "path": "src/features/finance-reports/format.ts",
+      "size": 2623
+    },
+    {
+      "path": "src/features/finance-reports/hooks.ts",
+      "size": 2927
+    },
+    {
+      "path": "src/features/finance-reports/keys.ts",
+      "size": 754
+    },
+    {
+      "path": "src/features/finance-reports/links.ts",
+      "size": 818
+    },
+    {
+      "path": "src/features/finance-reports/table-styles.ts",
+      "size": 347
+    },
+    {
+      "path": "src/features/finance-reports/test-fixtures.ts",
+      "size": 9997
+    },
+    {
+      "path": "src/features/finance-reports/test-utils.ts",
+      "size": 3614
+    },
+    {
+      "path": "src/features/finance-reports/use-chart-width.ts",
+      "size": 923
+    },
+    {
       "path": "src/features/finance/AllocationEditor.tsx",
-      "size": 9079
+      "size": 9688
     },
     {
       "path": "src/features/finance/AttachmentsField.tsx",
@@ -13468,7 +13740,7 @@
     },
     {
       "path": "src/features/finance/ChargeDialog.tsx",
-      "size": 4705
+      "size": 7193
     },
     {
       "path": "src/features/finance/ChargeTermsFields.tsx",
@@ -13476,27 +13748,27 @@
     },
     {
       "path": "src/features/finance/FinanceExtras.test.tsx",
-      "size": 8398
+      "size": 12626
     },
     {
       "path": "src/features/finance/InstallmentsEditor.tsx",
-      "size": 8347
+      "size": 8944
     },
     {
       "path": "src/features/finance/RecurrenceForm.tsx",
-      "size": 10486
+      "size": 10711
     },
     {
       "path": "src/features/finance/RecurrencesList.test.tsx",
-      "size": 5160
+      "size": 6139
     },
     {
       "path": "src/features/finance/RecurrencesList.tsx",
-      "size": 6643
+      "size": 7113
     },
     {
       "path": "src/features/finance/RenegotiateDialog.tsx",
-      "size": 8572
+      "size": 8772
     },
     {
       "path": "src/features/finance/RescheduleDialog.tsx",
@@ -13504,15 +13776,15 @@
     },
     {
       "path": "src/features/finance/ReverseSettlementDialog.tsx",
-      "size": 3883
+      "size": 4003
     },
     {
       "path": "src/features/finance/SettleDialog.test.tsx",
-      "size": 7645
+      "size": 9657
     },
     {
       "path": "src/features/finance/SettleDialog.tsx",
-      "size": 12210
+      "size": 13201
     },
     {
       "path": "src/features/finance/TitleDetail.test.tsx",
@@ -13524,11 +13796,11 @@
     },
     {
       "path": "src/features/finance/TitleForm.test.tsx",
-      "size": 12190
+      "size": 14272
     },
     {
       "path": "src/features/finance/TitleForm.tsx",
-      "size": 24515
+      "size": 25304
     },
     {
       "path": "src/features/finance/TitlesList.test.tsx",
@@ -13536,11 +13808,11 @@
     },
     {
       "path": "src/features/finance/TitlesList.tsx",
-      "size": 22350
+      "size": 23508
     },
     {
       "path": "src/features/finance/api.ts",
-      "size": 21372
+      "size": 22052
     },
     {
       "path": "src/features/finance/charge-notices.ts",
@@ -13551,8 +13823,12 @@
       "size": 5169
     },
     {
+      "path": "src/features/finance/hooks.company.test.tsx",
+      "size": 3904
+    },
+    {
       "path": "src/features/finance/hooks.ts",
-      "size": 9638
+      "size": 10223
     },
     {
       "path": "src/features/finance/keys.ts",
@@ -13564,11 +13840,11 @@
     },
     {
       "path": "src/features/finance/title-form.schema.test.ts",
-      "size": 7470
+      "size": 9604
     },
     {
       "path": "src/features/finance/title-form.schema.ts",
-      "size": 18773
+      "size": 19433
     },
     {
       "path": "src/features/health-score/healthScoreSettingsApi.test.ts",
@@ -13992,11 +14268,11 @@
     },
     {
       "path": "src/features/reconciliation/ReconciliationList.test.tsx",
-      "size": 17447
+      "size": 20450
     },
     {
       "path": "src/features/reconciliation/ReconciliationList.tsx",
-      "size": 9440
+      "size": 9943
     },
     {
       "path": "src/features/reconciliation/ReconciliationRow.tsx",
@@ -14043,8 +14319,12 @@
       "size": 1818
     },
     {
+      "path": "src/features/reconciliation/api.suggestion.test.ts",
+      "size": 2528
+    },
+    {
       "path": "src/features/reconciliation/api.ts",
-      "size": 20930
+      "size": 21641
     },
     {
       "path": "src/features/reconciliation/csv-preview.ts",
@@ -14064,11 +14344,11 @@
     },
     {
       "path": "src/features/reconciliation/format.ts",
-      "size": 9084
+      "size": 9648
     },
     {
       "path": "src/features/reconciliation/hooks.ts",
-      "size": 7597
+      "size": 7925
     },
     {
       "path": "src/features/reconciliation/keys.ts",
@@ -14076,7 +14356,7 @@
     },
     {
       "path": "src/features/reconciliation/panels.test.tsx",
-      "size": 18499
+      "size": 18500
     },
     {
       "path": "src/features/reconciliation/pdf-review-logic.ts",
@@ -14124,7 +14404,7 @@
     },
     {
       "path": "src/features/sales/ContractsList.tsx",
-      "size": 14555
+      "size": 14806
     },
     {
       "path": "src/features/sales/ConvertButton.test.tsx",
@@ -14643,6 +14923,30 @@
       "size": 30365
     },
     {
+      "path": "src/pages/CashFlowDrePage.test.tsx",
+      "size": 2964
+    },
+    {
+      "path": "src/pages/CashFlowDrePage.tsx",
+      "size": 1920
+    },
+    {
+      "path": "src/pages/ChargePublicPage.test.tsx",
+      "size": 10922
+    },
+    {
+      "path": "src/pages/ChargePublicPage.tsx",
+      "size": 11131
+    },
+    {
+      "path": "src/pages/ChargesPage.test.tsx",
+      "size": 10177
+    },
+    {
+      "path": "src/pages/ChargesPage.tsx",
+      "size": 591
+    },
+    {
       "path": "src/pages/CheckoutCancelPage.tsx",
       "size": 1169
     },
@@ -14756,7 +15060,7 @@
     },
     {
       "path": "src/pages/FinancePage.venda.test.tsx",
-      "size": 7348
+      "size": 8853
     },
     {
       "path": "src/pages/FinancialDocumentsPage.access.test.tsx",

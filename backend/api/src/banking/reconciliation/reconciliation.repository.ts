@@ -215,7 +215,7 @@ type TransactionDbRow = {
 
 type SettlementDbRow = {
   settlement_id: string; installment_id: string; document_id: string; direction: FinanceDirection; bank_account_id: string; paid_on: string; total_cents: string;
-  source: SettlementLookupRow['source']; kind: SettlementLookupRow['kind']; party_id: string | null; description: string; owner_id: string;
+  source: SettlementLookupRow['source']; kind: SettlementLookupRow['kind']; party_id: string | null; description: string; document_origin: SettlementLookupRow['documentOrigin']; owner_id: string;
   expected_bank_account_id: string | null; cost_center_ids: Array<string | null>; reversed: boolean; linked: boolean;
 };
 
@@ -281,7 +281,7 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
     const result = await tx.execute(sql`
       SELECT s.id::text AS settlement_id, s.installment_id::text AS installment_id, i.document_id::text AS document_id, d.direction,
              s.bank_account_id::text AS bank_account_id, s.paid_on::text AS paid_on, s.total_cents::text AS total_cents, s.source, s.kind,
-             d.party_id::text AS party_id, d.description, i.owner_id, i.expected_bank_account_id::text AS expected_bank_account_id,
+             d.party_id::text AS party_id, d.description, d.origin AS document_origin, i.owner_id, i.expected_bank_account_id::text AS expected_bank_account_id,
              ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
                     WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
              EXISTS (SELECT 1 FROM public.fin_settlements AS rev
@@ -298,7 +298,7 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
     `);
     return (result.rows as SettlementDbRow[]).map((row) => ({
       settlementId: row.settlement_id, installmentId: row.installment_id, documentId: row.document_id, direction: row.direction, bankAccountId: row.bank_account_id,
-      paidOn: row.paid_on, totalCents: Number(row.total_cents), source: row.source, kind: row.kind, partyId: row.party_id, description: row.description,
+      paidOn: row.paid_on, totalCents: Number(row.total_cents), source: row.source, kind: row.kind, partyId: row.party_id, description: row.description, documentOrigin: row.document_origin,
       ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id, costCenterIds: row.cost_center_ids ?? [], reversed: row.reversed, linked: row.linked,
     }));
   }
@@ -571,7 +571,7 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
         const installment = aggregate.installments.find((row) => row.id === settlement.installmentId)!;
         rows.push({ settlementId: settlement.id, installmentId: settlement.installmentId, documentId: aggregate.document.id, direction: aggregate.document.direction,
           bankAccountId: settlement.bankAccountId, paidOn: settlement.paidOn, totalCents: settlement.totalCents, source: settlement.source, kind: settlement.kind,
-          partyId: aggregate.document.partyId, description: aggregate.document.description, ownerId: installment.ownerId,
+          partyId: aggregate.document.partyId, description: aggregate.document.description, documentOrigin: aggregate.document.origin, ownerId: installment.ownerId,
           expectedBankAccountId: installment.expectedBankAccountId, costCenterIds: aggregate.allocations.map((row) => row.costCenterId),
           reversed: reversed.has(settlement.id), linked: linked.has(settlement.id) });
       }

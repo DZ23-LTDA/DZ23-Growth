@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Pencil, Search } from "lucide-react";
 
 import { MetricValue } from "@/components/ds/MetricValue";
@@ -54,6 +54,23 @@ const STATUS_OPTIONS: Array<[TitleStatusFilter | "", string]> = [
   ["", "Todas"], ["aberta", "Abertas"], ["vencida", "Vencidas"], ["parcial", "Pagas em parte"], ["paga", "Pagas"], ["cancelada", "Canceladas"], ["renegociada", "Renegociadas"],
 ];
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
+const STATUS_FROM_URL: Readonly<Record<string, TitleStatusFilter>> = { vencida: "vencida", vencido: "vencida", aberta: "aberta", aberto: "aberta" };
+
+/** Filtros que os links "de onde veio" (fluxo de caixa e DRE) mandam no endereço: `situacao`, `competencia`, `categoria`. Valor inválido é ignorado. */
+function filtersFromUrl(params: URLSearchParams): Filters {
+  const status = STATUS_FROM_URL[(params.get("situacao") ?? "").toLowerCase()];
+  const competence = params.get("competencia") ?? "";
+  const category = params.get("categoria") ?? "";
+  return {
+    ...NO_FILTERS,
+    ...(status ? { status } : {}),
+    ...(MONTH.test(competence) ? { competence } : {}),
+    ...(UUID.test(category) ? { categoryId: category } : {}),
+  };
+}
+
 const isOpen = (item: TitleListItem) => item.status === "aberta" || item.status === "parcial";
 const isLocked = (item: TitleListItem) => (LOCKED_ORIGINS as readonly string[]).includes(item.origin);
 const titleName = (item: TitleListItem) => item.description;
@@ -83,9 +100,12 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
   const canApprove = can(resource, "approve");
   const canCharge = direction === "receber" && can("charges", "create");
 
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  // Lidos uma vez ao montar (valor inicial): quem chega de um link do fluxo ou do DRE já vê a lista filtrada.
+  const [urlParams] = useSearchParams();
+  const [fromUrl] = useState(() => filtersFromUrl(urlParams));
+  const [filters, setFilters] = useState<Filters>(fromUrl);
   const [page, setPage] = useState(1);
-  const [moreFilters, setMoreFilters] = useState(false);
+  const [moreFilters, setMoreFilters] = useState(Boolean(fromUrl.competence || fromUrl.categoryId));
   const [selected, setSelected] = useState<Map<string, TitleListItem>>(new Map());
   const q = useDebounced(filters.q.trim(), 300);
 

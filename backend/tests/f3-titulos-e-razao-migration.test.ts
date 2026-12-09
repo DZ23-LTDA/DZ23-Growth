@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, INSTALLMENT_STATUSES, LOCKED_ORIGINS } from '../shared/src/finance.js';
+import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, INSTALLMENT_STATUSES, ORIGIN_KEY_ORIGINS } from '../shared/src/finance.js';
 import { SETTLEMENT_SOURCES } from '../api/src/finance/ledger/ledger.types.js';
 
 /*
@@ -155,7 +155,7 @@ describe(`F3-B2: migração ${name}`, () => {
   });
 
   it('únicos parciais: origem travada, fonte da baixa, idempotência; FK compostas para B1, pessoas e entre si', () => {
-    expect(sql).toContain(`CREATE UNIQUE INDEX fin_documents_origin_key ON public.fin_documents USING btree (tenant_id, company_id, origin, origin_ref) WHERE ((origin_ref IS NOT NULL) AND (origin = ANY (${list(LOCKED_ORIGINS)})));`);
+    expect(sql).toContain(`CREATE UNIQUE INDEX fin_documents_origin_key ON public.fin_documents USING btree (tenant_id, company_id, origin, origin_ref) WHERE ((origin_ref IS NOT NULL) AND (origin = ANY (${list(ORIGIN_KEY_ORIGINS)})));`);
     expect(sql).toContain("CREATE UNIQUE INDEX fin_settlements_source_key ON public.fin_settlements USING btree (tenant_id, company_id, source, source_ref) WHERE ((kind = 'baixa'::text) AND (source_ref IS NOT NULL) AND (source = ANY (ARRAY['cobranca'::text, 'lote'::text, 'pdv'::text, 'migracao'::text])));");
     for (const table of ['fin_documents', 'fin_settlements', 'fin_transfers', 'fin_renegotiations']) {
       expect(sql, table).toContain(`CREATE UNIQUE INDEX ${table}_idempotency_key ON public.${table} USING btree (tenant_id, company_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);`);

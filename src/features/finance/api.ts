@@ -421,8 +421,8 @@ export interface Recurrence {
   upcoming: string[];
 }
 
-export async function listRecurrences(): Promise<Recurrence[]> {
-  return itemsOf<Recurrence>(await api.get("/api/finance/recurrences", { skipGlobalErrorHandler: true }));
+export async function listRecurrences(direction?: FinanceDirection): Promise<Recurrence[]> {
+  return itemsOf<Recurrence>(await api.get("/api/finance/recurrences", { ...(direction ? { query: { direction } } : {}), skipGlobalErrorHandler: true }));
 }
 
 export interface CreateRecurrenceBody {
@@ -518,18 +518,26 @@ export interface FinanceErrorInfo {
   providerPending: boolean;
 }
 
-/** Texto para a pessoa: a mensagem do servidor quando existe; senão, uma frase curta e o que fazer. */
-export function financeErrorInfo(error: unknown, fallback = "Não foi possível concluir. Tente de novo em instantes."): FinanceErrorInfo {
+const NETWORK_DOWN = "Sem conexão com o servidor. Confira a internet e tente de novo.";
+
+/**
+ * Texto para a pessoa: a mensagem do servidor quando existe; senão, uma frase curta e o que fazer. A garantia
+ * "nada foi duplicado" só vale quando o pedido levou chave de idempotência (`idempotent: true`) e o erro foi de
+ * rede ou do servidor (5xx): repetir com a mesma chave devolve o que já foi gravado. Sem chave, o texto é neutro.
+ */
+export function financeErrorInfo(error: unknown, fallback = "Não foi possível concluir. Tente de novo em instantes.", options: { idempotent?: boolean } = {}): FinanceErrorInfo {
   if (error instanceof ApiError) {
     const code = serverCodeOf(error);
     const status = error.httpStatus;
-    const message = status === 0 || status === undefined
-      ? "Sem conexão com o servidor. Confira a internet e tente de novo; nada foi duplicado."
-      : error.message?.trim() || fallback;
+    const network = status === 0 || status === undefined;
+    const serverSide = typeof status === "number" && status >= 500;
+    let message = network ? NETWORK_DOWN : error.message?.trim() || fallback;
+    if (options.idempotent && network) message = `${NETWORK_DOWN} Pode repetir: nada foi duplicado.`;
+    else if (options.idempotent && serverSide) message = `${message} Pode repetir: nada será duplicado.`;
     return { message, ...(code ? { serverCode: code } : {}), ...(status ? { status } : {}), forbidden: status === 403, providerPending: code === "PAYMENT_PROVIDER_NOT_CONFIGURED" };
   }
   if (error instanceof Error && error.message) {
-    return { message: "Sem conexão com o servidor. Confira a internet e tente de novo; nada foi duplicado.", forbidden: false, providerPending: false };
+    return { message: options.idempotent ? `${NETWORK_DOWN} Pode repetir: nada foi duplicado.` : NETWORK_DOWN, forbidden: false, providerPending: false };
   }
   return { message: fallback, forbidden: false, providerPending: false };
 }

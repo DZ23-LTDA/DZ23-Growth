@@ -1,6 +1,8 @@
 import {
   Landmark,
   Scale,
+  HandCoins,
+  TrendingUp,
   BarChart3,
   Boxes,
   CalendarDays,
@@ -188,6 +190,22 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     id: "conciliacao", label: "Conciliação", path: "/dashboard/conciliacao", icon: Scale, section: "financas",
     access: { resource: "reconciliation", action: "view" },
     page: () => import("@/pages/ReconciliationPage"),
+    showInMenu: true, availableFrom: "F3",
+    menuBranches: ALL_MENU_BRANCHES,
+  },
+  {
+    // F3-I4: cobranças (boleto com Pix, Pix e link de cartão), pagamentos sem título e régua por parcela.
+    id: "cobrancas", label: "Cobranças", path: "/dashboard/cobrancas", icon: HandCoins, section: "financas",
+    access: { resource: "charges", action: "view" },
+    page: () => import("@/pages/ChargesPage"),
+    showInMenu: true, availableFrom: "F3",
+    menuBranches: ALL_MENU_BRANCHES,
+  },
+  {
+    // F3-I5: fluxo de caixa (previsto × realizado) e DRE gerencial, com a conferência com o razão à vista.
+    id: "fluxo-dre", label: "Fluxo de caixa e DRE", path: "/dashboard/fluxo-e-dre", icon: TrendingUp, section: "financas",
+    access: { resource: "reports", action: "view" },
+    page: () => import("@/pages/CashFlowDrePage"),
     showInMenu: true, availableFrom: "F3",
     menuBranches: ALL_MENU_BRANCHES,
   },

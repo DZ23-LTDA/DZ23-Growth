@@ -117,16 +117,26 @@ export function BankAccountForm({ open, onOpenChange, account, today, onSaved }:
   const update = useUpdateBankAccount();
   const busy = create.isPending || update.isPending;
 
-  // Cada abertura começa do zero (outra conta, outro dia).
+  // Cada abertura (ou outra conta) começa do zero. A data de hoje chegar depois (saldos carregaram) não apaga o que
+  // já foi digitado: só a conta nova ainda intocada ganha a data certa.
+  const startedWith = useRef(initial);
   useEffect(() => {
     if (!open) return;
+    startedWith.current = initial;
     setValues(initial);
     setErrors({});
     setProblem(null);
     setConfirmDiscard(false);
     submitting.current = false;
     keeper.current.reset();
-  }, [open, initial]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reinicia só ao abrir ou trocar de conta; `initial` muda com `today`
+  }, [open, account?.id]);
+
+  useEffect(() => {
+    if (!open || account || initial.openingDate === startedWith.current.openingDate) return;
+    setValues((current) => (current.openingDate === startedWith.current.openingDate ? { ...current, openingDate: initial.openingDate } : current));
+    startedWith.current = initial;
+  }, [open, account, initial]);
 
   const dirty = JSON.stringify(values) !== JSON.stringify(initial);
   const set = <K extends keyof Values>(key: K, value: Values[K]) => setValues((current) => ({ ...current, [key]: value }));

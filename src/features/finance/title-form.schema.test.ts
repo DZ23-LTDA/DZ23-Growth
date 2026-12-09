@@ -129,3 +129,39 @@ describe("validação e corpo do POST /api/finance/documents", () => {
     expect(toCreateBody(com, "chave-12345678").settleNow).toEqual({ paidOn: "2026-12-09", bankAccountId: "c1", method: "pix" });
   });
 });
+
+describe("FIX-TELAS1 itens 5 e 12: o que está em branco ou inválido vira erro na tela, nunca 0 nem 30 em silêncio", () => {
+  it("item 5: rateio por valor com linha vazia dá erro na linha ('Informe o valor ou remova a linha')", () => {
+    const values = base({ split: true, allocMode: "valor", lines: [
+      { key: "a", categoryId: CAT_ALUGUEL, costCenterId: "", amount: "350,00", percent: "" },
+      { key: "b", categoryId: CAT_ALUGUEL, costCenterId: "", amount: "", percent: "" },
+    ] });
+    const errors = validateTitleForm(values, { total: 35000 });
+    expect(errors["lines.1.amount"]).toBe("Informe o valor ou remova a linha.");
+    expect(errors["lines.0.amount"]).toBeUndefined();
+  });
+
+  it("item 5: valor zero e valor ilegível também são erro", () => {
+    const values = base({ split: true, allocMode: "valor", lines: [
+      { key: "a", categoryId: CAT_ALUGUEL, costCenterId: "", amount: "0,00", percent: "" },
+      { key: "b", categoryId: CAT_ALUGUEL, costCenterId: "", amount: "abc", percent: "" },
+    ] });
+    const errors = validateTitleForm(values, { total: 35000 });
+    expect(errors["lines.0.amount"]).toBeDefined();
+    expect(errors["lines.1.amount"]).toBeDefined();
+  });
+
+  it("item 12: 'a cada N dias' inválido (vazio, zero, texto, passando de 366) dá erro em everyDays", () => {
+    for (const bad of ["", "0", "abc", "1,5", "400"]) {
+      const values = base({ paymentMode: "parcelado", installmentCount: "3", every: "dias", everyDays: bad });
+      expect(validateTitleForm(values, { total: 35000 }).everyDays, `everyDays="${bad}"`).toBe("Informe de quantos em quantos dias (de 1 a 366).");
+    }
+  });
+
+  it("item 12: 'a cada N dias' válido não dá erro, e meses/semanas não exigem N", () => {
+    const ok = base({ paymentMode: "parcelado", installmentCount: "3", every: "dias", everyDays: "45" });
+    expect(validateTitleForm(ok, { total: 35000 }).everyDays).toBeUndefined();
+    const monthly = base({ paymentMode: "parcelado", installmentCount: "3", every: "mes", everyDays: "" });
+    expect(validateTitleForm(monthly, { total: 35000 }).everyDays).toBeUndefined();
+  });
+});

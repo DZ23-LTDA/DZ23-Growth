@@ -134,7 +134,8 @@ describe('F3-FIX9 item 3 (L-11): arredondamentos restantes pela NBR 5891', () =>
     expect(applyRounding(1150, 'inteiro')).toBe(1200);
     expect(applyRounding(1049, 'inteiro')).toBe(1000);
     expect(applyRounding(1051, 'inteiro')).toBe(1100);
-    expect(applyRounding(50, 'inteiro')).toBe(0);
+    // F3-FIX10 (decisão do coordenador): preço positivo nunca zera no `inteiro` — piso de R$ 1,00 (era 0).
+    expect(applyRounding(50, 'inteiro')).toBe(100);
   });
 
   it('reajuste do catálogo e lista percentual arredondam o preço FINAL e dão o mesmo valor em todo empate (0 centavo de diferença)', () => {
@@ -264,8 +265,13 @@ describe('F3-FIX9 item 14: modo real do expurgo só com a segunda chave de ratif
   it('a rotina avisa no log quando o real foi pedido sem a ratificação', async () => {
     const warn = vi.fn();
     const job = createPrivacyPurgeJob(() => ({ mode: 'simular', realRefused: true,
-      runtime: { transaction: async (_scope, work) => work('tx'), purgeBatch: async () => ({ remaining: 0 }) as never, audit: async () => undefined } as never }));
-    await job.run({ scope: { tenantId: 't', companyId: 'c' }, logger: { info: () => undefined, warn, error: () => undefined } } as never).catch(() => undefined);
+      runtime: { transaction: async (_scope, work) => work('tx'), purgeBatch: async () => ({ runId: 'r', remaining: 0, ledgerPendingDecision: 0,
+        retentionRecords: { expired: 0, eliminated: 0, held: 0 }, statementFiles: { expired: 0, eliminated: 0, held: 0 } }) as never, audit: async () => undefined } as never }));
+    // F3-FIX10 (lote 12): sem `.catch` — se a rotina falhar, o teste falha (antes a falha era engolida).
+    // (Ela engolia `TypeError: checkpoint is not a function`: o contexto do teste não tinha o `checkpoint` da rotina.)
+    const result = await job.run({ scope: { tenantId: 't', companyId: 'c' }, logger: { info: () => undefined, warn, error: () => undefined },
+      checkpoint: async () => undefined } as never);
+    expect(result).toEqual({ processed: 0, failed: 0 });
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ job: PRIVACY_PURGE_JOB, requested: 'real', mode: 'simular' }), expect.stringMatching(/RATIFIED/u));
   });
 });

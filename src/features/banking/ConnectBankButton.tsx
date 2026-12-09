@@ -14,7 +14,7 @@ export interface ConnectBankButtonProps {
   label?: string;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
-  /** Conexão vencida que esta nova vai substituir (Reconectar): ela é desligada antes. */
+  /** Conexão vencida que esta nova vai substituir (Reconectar): ela só é desligada depois que a nova estiver pronta. */
   replacing?: BankConnection;
   /** O perfil pode desligar conexões (`bank_accounts.delete`); sem isso, reconectar pede ajuda de quem administra. */
   canDisconnect?: boolean;
@@ -26,10 +26,13 @@ function openBank(url: string): void {
   window.location.assign(url);
 }
 
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** Só `https` leva a pessoa ao banco; `http` vale apenas em desenvolvimento (localhost). */
 function isWebUrl(url: string): boolean {
   try {
-    const protocol = new URL(url).protocol;
-    return protocol === "https:" || protocol === "http:";
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || (parsed.protocol === "http:" && LOCAL_HOSTS.has(parsed.hostname));
   } catch {
     return false;
   }
@@ -50,6 +53,8 @@ export function ConnectBankButton({ label = "Conectar banco", variant = "default
   const [problem, setProblem] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
   const submitting = useRef(false);
+  // Conexão já criada nesta abertura: se desligar a vencida falhar, tentar de novo não cria outra.
+  const started = useRef<{ url: string } | null>(null);
   const start = useStartBankConnection();
   const revoke = useRevokeBankConnection();
   const busy = start.isPending || revoke.isPending;
@@ -64,6 +69,7 @@ export function ConnectBankButton({ label = "Conectar banco", variant = "default
     setProblem(null);
     setWaiting(false);
     submitting.current = false;
+    started.current = null;
   }, [open]);
 
   const go = async () => {
@@ -79,13 +85,24 @@ export function ConnectBankButton({ label = "Conectar banco", variant = "default
     const holder: ConnectionHolder | null = cpf.trim() === "" ? null : { cpf: cpf.trim(), ...(cnpj.trim() === "" ? {} : { cnpj: cnpj.trim() }) };
     submitting.current = true;
     try {
-      if (replacing) await revoke.mutateAsync(replacing.id);
-      const started = await start.mutateAsync(holder ? { holder } : {});
-      if (!isWebUrl(started.url)) {
-        setProblem("O endereço do banco veio fora do formato esperado. Tente de novo; se continuar, avise o suporte.");
-        return;
+      // Primeiro a conexão nova: se ela falhar, a vencida continua como está e nada se perde.
+      if (!started.current) {
+        const created = await start.mutateAsync(holder ? { holder } : {});
+        if (!isWebUrl(created.url)) {
+          setProblem("O endereço do banco veio fora do formato esperado. Tente de novo; se continuar, avise o suporte.");
+          return;
+        }
+        started.current = { url: created.url };
       }
-      goTo(started.url);
+      if (replacing) {
+        try {
+          await revoke.mutateAsync(replacing.id);
+        } catch (error) {
+          setProblem(`A conexão nova está pronta, mas não deu para desligar a autorização vencida: ${bankingErrorInfo(error).message} Toque em “Ir para o banco” de novo; a conexão nova é reaproveitada.`);
+          return;
+        }
+      }
+      goTo(started.current.url);
     } catch (error) {
       const info = bankingErrorInfo(error);
       if (info.waitingCredential) setWaiting(true);
@@ -114,7 +131,7 @@ export function ConnectBankButton({ label = "Conectar banco", variant = "default
             <p className="rounded-md border border-border bg-muted/40 p-3 text-sm text-foreground">
               {blockedByProfile
                 ? "A conexão atual venceu e precisa ser desligada antes de conectar de novo. Peça a quem administra a empresa para desligá-la."
-                : "A autorização vencida será desligada antes de abrir o banco. O extrato já importado fica."}
+                : "Primeiro preparamos a conexão nova; só depois a autorização vencida é desligada. O extrato já importado fica."}
             </p>
           ) : null}
 

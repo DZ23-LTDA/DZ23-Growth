@@ -33,11 +33,12 @@ const MAX_REF = 200;
 
 /**
  * Tarifa em centavos = bruto − líquido, em BigInt (sem ponto flutuante). `undefined` (provedor não informa) → 0.
- * Líquido fora de 0..bruto, não inteiro ou fora do inteiro seguro → `null` (informação inválida: não registra tarifa).
+ * Líquido fora de 1..bruto, não inteiro ou fora do inteiro seguro → `null` (informação inválida: não registra tarifa).
+ * F3-FIX10: líquido 0 (tarifa = bruto, o provedor teria ficado com tudo) é tratado como informação inválida.
  */
 export function providerFeeCents(paidCents: number, netCents: number | undefined): number | null {
   if (netCents === undefined) return 0;
-  if (!Number.isSafeInteger(paidCents) || paidCents < 0 || !Number.isSafeInteger(netCents) || netCents < 0) return null;
+  if (!Number.isSafeInteger(paidCents) || paidCents < 0 || !Number.isSafeInteger(netCents) || netCents < 1) return null;
   const fee = BigInt(paidCents) - BigInt(netCents);
   if (fee < 0n) return null;
   return Number(fee);
@@ -135,7 +136,11 @@ async function findRecord<Tx>(deps: Deps<Tx>, tx: Tx, scope: FinanceScope, docum
     bankAccountId: settlement.bankAccountId, categoryId: aggregate.allocations[0]!.categoryId, refundSettlementId: reversal?.id ?? null, replayed: true };
 }
 
-/** Título a pagar da tarifa + baixa, idempotente pelas chaves dadas. */
+/**
+ * Título a pagar da tarifa + baixa, idempotente pelas chaves dadas.
+ * F3-FIX10: a categoria `tarifas` é procurada ANTES de qualquer gravação; sem ela, `FINANCE_SYSTEM_CATEGORY_MISSING` sai
+ * daqui com a transação intacta e quem chama (o webhook) deixa a tarifa pendente na trilha sem derrubar a baixa do cliente.
+ */
 async function postFee<Tx>(deps: Deps<Tx>, tx: Tx, scope: FinanceScope, input: {
   direction: 'pagar'; description: string; notes: string; originRef: string; documentKey: string; settlementKey: string; sourceRef: string;
   amountCents: number; on: string; bankAccountId: string;

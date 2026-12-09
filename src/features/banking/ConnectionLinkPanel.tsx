@@ -78,9 +78,21 @@ export function ConnectionLinkPanel({ open, onOpenChange, connection, accounts, 
   }, [allConnections, connection?.id]);
   const nameOf = (id: string) => accounts.find((account) => account.id === id)?.name ?? "conta do DZ23";
 
-  // Sugestão de cada conta do banco: a conta do DZ23 de mesmo banco e número; senão, criar nova.
+  // Cada abertura (ou outra conexão) começa do zero. Atualizar a lista depois de ligar NÃO volta a esta tela:
+  // "Contas ligadas" só sai ao fechar o painel ou ao abrir outra conexão.
+  const connectionId = connection?.id;
   useEffect(() => {
     if (!open) return;
+    setDone(false);
+    setProblem(null);
+    setNotice(null);
+    submitting.current = false;
+  }, [open, connectionId]);
+
+  // Sugestão de cada conta do banco: a conta do DZ23 de mesmo banco e número; senão, criar nova.
+  // Congelada depois de ligar (a conexão atualizada já não tem contas pendentes).
+  useEffect(() => {
+    if (!open || done) return;
     const taken = new Set<string>(takenElsewhere);
     const next: Record<string, string> = {};
     for (const provider of pending) {
@@ -95,11 +107,7 @@ export function ConnectionLinkPanel({ open, onOpenChange, connection, accounts, 
       }
     }
     setChoices(next);
-    setDone(false);
-    setProblem(null);
-    setNotice(null);
-    submitting.current = false;
-  }, [open, pending, accounts, takenElsewhere, canCreateAccounts]);
+  }, [open, done, pending, accounts, takenElsewhere, canCreateAccounts]);
 
   const links: AccountLink[] = pending.flatMap((provider) => {
     const choice = choices[provider.providerAccountId] ?? "";
@@ -130,6 +138,15 @@ export function ConnectionLinkPanel({ open, onOpenChange, connection, accounts, 
     } catch (error) {
       setProblem(bankingErrorInfo(error).message);
     }
+  };
+
+  // Uma conta do DZ23 não recebe o extrato de duas contas do banco: a escolhida em outra linha fica desabilitada.
+  const usedBy = (providerAccountId: string) => {
+    const ids = new Set<string>();
+    for (const [other, choice] of Object.entries(choices)) {
+      if (other !== providerAccountId && choice !== "" && choice !== NEW && choice !== SKIP) ids.add(choice);
+    }
+    return ids;
   };
 
   const busy = link.isPending || sync.isPending;
@@ -196,6 +213,7 @@ export function ConnectionLinkPanel({ open, onOpenChange, connection, accounts, 
 
           {pending.map((provider) => {
             const id = `${baseId}-${provider.providerAccountId}`;
+            const usedElsewhere = usedBy(provider.providerAccountId);
             return (
               <Field key={provider.providerAccountId} label={providerLabel(provider)} id={id}>
                 <NativeSelect
@@ -207,9 +225,10 @@ export function ConnectionLinkPanel({ open, onOpenChange, connection, accounts, 
                   {canCreateAccounts ? <option value={NEW}>Criar conta nova no DZ23</option> : null}
                   {accounts.map((account) => {
                     const taken = takenElsewhere.has(account.id);
+                    const chosenInOtherRow = usedElsewhere.has(account.id);
                     return (
-                      <option key={account.id} value={account.id} disabled={taken}>
-                        {taken ? `${account.name} (já recebe extrato de outro banco)` : account.name}
+                      <option key={account.id} value={account.id} disabled={taken || chosenInOtherRow}>
+                        {taken ? `${account.name} (já recebe extrato de outro banco)` : chosenInOtherRow ? `${account.name} (já escolhida para outra conta do banco)` : account.name}
                       </option>
                     );
                   })}

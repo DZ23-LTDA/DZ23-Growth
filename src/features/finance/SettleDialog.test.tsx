@@ -115,6 +115,38 @@ describe("SettleDialog — Marcar como pago (F3-I1)", () => {
     expect(new Set(keys).size).toBe(2);
   });
 
+  it("FIX-TELAS1 item 13: falha na 2ª parcela mantém o diálogo aberto com o resultado; repetir paga só a que faltou, com a mesma chave", async () => {
+    const user = userEvent.setup();
+    const outra: SettleTarget = { ...ALUGUEL, installmentId: PARC_2, description: "Mensalidade" };
+    server.amountDue = DUE_2_DAYS;
+    let second = 0;
+    server.overrides.set(`POST /api/finance/installments/${PARC_2}/settle`, () => {
+      second += 1;
+      if (second === 1) throw apiError(500, "INTERNAL", "Falha passageira.");
+      return { success: true, data: { settlement: { id: "s2" }, installment: { id: PARC_2 } } };
+    });
+    const { onDone, onOpenChange } = renderDialog([ALUGUEL, outra]);
+    await screen.findByText("2 parcelas · Total a pagar: R$ 816,54");
+    await user.selectOptions(screen.getByLabelText("Conta do pagamento"), CONTA_ITAU);
+    await user.click(screen.getByRole("button", { name: "Marcar como pago" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("1 de 2 parcelas foram pagas");
+    expect(alert).toHaveTextContent("Parou em \"Mensalidade\"");
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    const results = screen.getByRole("list", { name: "Resultado por parcela" });
+    expect(results).toHaveTextContent(/Aluguel do espaço.*paga/u);
+    expect(results).toHaveTextContent(/Mensalidade.*faltou/u);
+
+    await user.click(screen.getByRole("button", { name: "Repetir as que faltam (1)" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const settles = server.calls.filter((c) => c.path.endsWith("/settle"));
+    expect(settles.filter((c) => c.path.includes(PARC_1))).toHaveLength(1);
+    const again = settles.filter((c) => c.path.includes(PARC_2));
+    expect(again).toHaveLength(2);
+    expect((again[0]!.body as { idempotencyKey: string }).idempotencyKey).toBe((again[1]!.body as { idempotencyKey: string }).idempotencyKey);
+  });
+
   it("erro do servidor aparece e o diálogo continua aberto", async () => {
     const user = userEvent.setup();
     server.overrides.set("POST " + `/api/finance/installments/${PARC_1}/settle`, () => {

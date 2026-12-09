@@ -34,7 +34,7 @@ const TOTAL_SOURCE = "Soma dos saldos de hoje das contas que o seu perfil vê";
  * o perfil já não pode.
  */
 export function BankAccountsView() {
-  const { can } = useAccess();
+  const { can, status: accessStatus } = useAccess();
   const [params, setParams] = useSearchParams();
   const accounts = useBankAccounts();
   const balances = useBalances();
@@ -66,6 +66,9 @@ export function BankAccountsView() {
   const novo = params.get(NEW_PARAM);
   useEffect(() => {
     if (novo === null) return;
+    // Espera o acesso e (para a transferência) a lista de contas: o parâmetro só sai depois de tratado.
+    if (accessStatus !== "ready") return;
+    if (novo !== "conta" && !accounts.isSuccess && !accounts.isError) return;
     const next = new URLSearchParams(params);
     next.delete(NEW_PARAM);
     setParams(next, { replace: true });
@@ -73,11 +76,11 @@ export function BankAccountsView() {
     if (novo === "conta") {
       setFormAccount(null);
       setFormOpen(true);
-    } else {
+    } else if (active.length > 0) {
       setTransfer({ open: true });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reage só ao parâmetro; `perms` muda junto com o acesso
-  }, [novo]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reage ao parâmetro e ao fim do carregamento
+  }, [novo, accessStatus, accounts.isSuccess, accounts.isError]);
 
   const linkId = params.get(CONNECTION_PARAM);
   const linkConnection = linkId && connections.data ? connections.data.find((item) => item.id === linkId) ?? null : null;
@@ -134,6 +137,13 @@ export function BankAccountsView() {
     </>
   );
 
+  const waitingNotices = waitingConnections.map((connection) => (
+    <p key={connection.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm text-foreground">
+      <span>{connection.institutionName ?? "Banco"}: falta escolher as contas do DZ23 para começar a receber o extrato.</span>
+      {perms.edit ? <Button type="button" size="sm" onClick={() => openLink(connection.id)}>Escolher contas</Button> : null}
+    </p>
+  ));
+
   let content;
   if (listKind === "loading") {
     content = <ScreenState kind="loading" title="Carregando as contas…" />;
@@ -143,13 +153,16 @@ export function BankAccountsView() {
     content = <ScreenState kind={listKind} headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void accounts.refetch() }} />;
   } else if (listKind === "empty") {
     content = (
-      <ScreenState
+      <div className="space-y-4">
+        {waitingNotices}
+        <ScreenState
         kind="empty"
         headingLevel="h2"
         title="Nenhuma conta cadastrada"
         description="Cadastre a conta do banco ou o caixa da empresa para ver o saldo e registrar pagamentos e recebimentos."
         action={perms.create ? { label: "Cadastrar a primeira conta", onClick: openNewAccount } : undefined}
-      />
+        />
+      </div>
     );
   } else {
     content = (
@@ -182,12 +195,7 @@ export function BankAccountsView() {
           </p>
         ) : null}
 
-        {waitingConnections.map((connection) => (
-          <p key={connection.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm text-foreground">
-            <span>{connection.institutionName ?? "Banco"}: falta escolher as contas do DZ23 para começar a receber o extrato.</span>
-            {perms.edit ? <Button type="button" size="sm" onClick={() => openLink(connection.id)}>Escolher contas</Button> : null}
-          </p>
-        ))}
+        {waitingNotices}
 
         {linkId && !perms.edit ? (
           <p role="status" className="text-sm text-muted-foreground">Você não tem permissão para ligar as contas do banco. Peça a quem administra a empresa.</p>

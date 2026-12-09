@@ -24,9 +24,14 @@ const exists = (path: string) => {
 function functionBlock(text: string, fn: string): string {
   const start = text.search(new RegExp(`^CREATE (OR REPLACE )?FUNCTION dz23_private\\.${fn}\\(`, 'mu'));
   expect(start, fn).toBeGreaterThanOrEqual(0);
-  const tag = /AS (\$[a-z_]+\$)/u.exec(text.slice(start))![1]!;
+  // F3-FIX10 (lote 12): sem terminador o bloco não é cortado em silêncio — o teste falha dizendo qual função.
+  const tagMatch = /AS (\$[a-z_]*\$)/u.exec(text.slice(start));
+  expect(tagMatch, `${fn}: corpo $tag$ não encontrado`).not.toBeNull();
+  const tag = tagMatch![1]!;
   const first = text.indexOf(tag, start);
-  const end = text.indexOf(`${tag};\n`, first + tag.length) + tag.length + 2;
+  const close = text.indexOf(`${tag};\n`, first + tag.length);
+  expect(close, `${fn}: fim do corpo (${tag};) não encontrado`).toBeGreaterThan(first);
+  const end = close + tag.length + 2;
   return text.slice(start, end).replace(/^CREATE FUNCTION/u, 'CREATE OR REPLACE FUNCTION');
 }
 

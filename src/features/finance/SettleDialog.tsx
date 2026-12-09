@@ -57,11 +57,14 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const keepers = useRef(new Map<string, IdempotencyKeeper>());
+  // Parcelas já pagas neste lote: se uma falhar, o diálogo fica aberto e repetir paga só as que faltam (mesmas chaves).
+  const [paidIds, setPaidIds] = useState<ReadonlySet<string>>(new Set());
+  const remaining = targets.filter((target) => !paidIds.has(target.installmentId));
 
   const accounts = useBankAccounts();
   const settle = useSettle();
   const dueOne = useAmountDue(single?.installmentId ?? null, paidOn, Boolean(single));
-  const dueMany = useAmountDueMany(single ? [] : targets.map((target) => target.installmentId), paidOn);
+  const dueMany = useAmountDueMany(single ? [] : remaining.map((target) => target.installmentId), paidOn);
 
   const accountId = account ?? single?.expectedBankAccountId ?? targets[0]?.expectedBankAccountId ?? accounts.data?.find((item) => item.isDefault)?.id ?? "";
   const chosenMethod: FinancePaymentMethod = method ?? single?.paymentMethod ?? targets[0]?.paymentMethod ?? "pix";
@@ -116,9 +119,9 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
     setAccountError(undefined);
     busyRef.current = true;
     setBusy(true);
-    let done = 0;
+    const paid = new Set(paidIds);
     try {
-      for (const target of targets) {
+      for (const target of remaining) {
         const body: Omit<SettleBody, "idempotencyKey"> = { paidOn, bankAccountId: accountId, method: chosenMethod };
         if (single && parsed) {
           if (edits.principal !== undefined) body.principalCents = parsed.principal!;
@@ -129,15 +132,16 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
         const keeper = keeperOf(target.installmentId);
         await settle.mutateAsync({ installmentId: target.installmentId, body: { ...body, idempotencyKey: keeper.keyFor(JSON.stringify(body)) } });
         keeper.reset();
-        done += 1;
+        paid.add(target.installmentId);
+        setPaidIds(new Set(paid));
       }
       toast.success(targets.length === 1 ? "Marcada como paga." : `${targets.length} parcelas marcadas como pagas.`);
       onDone?.();
       onOpenChange(false);
     } catch (error) {
-      const info = financeErrorInfo(error);
-      setProblem(done > 0 ? `${done} de ${targets.length} parcelas foram pagas. Parou em "${targets[done]?.description ?? ""}": ${info.message}` : info.message);
-      if (done > 0) onDone?.();
+      const info = financeErrorInfo(error, undefined, { idempotent: true });
+      const stopped = targets.find((target) => !paid.has(target.installmentId));
+      setProblem(paid.size > 0 ? `${paid.size} de ${targets.length} parcelas foram pagas. Parou em "${stopped?.description ?? ""}": ${info.message}` : info.message);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -175,6 +179,16 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
         </DialogHeader>
 
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">{problem}</p> : null}
+
+        {paidIds.size > 0 ? (
+          <ul aria-label="Resultado por parcela" className="space-y-1 text-sm">
+            {targets.map((target) => (
+              <li key={target.installmentId} className={paidIds.has(target.installmentId) ? "text-foreground" : "text-danger"}>
+                <strong>{target.description}:</strong> {paidIds.has(target.installmentId) ? "paga" : "faltou"}
+              </li>
+            ))}
+          </ul>
+        ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Pago em">
@@ -216,14 +230,14 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
             <p aria-live="polite" className="text-base font-semibold tabular-nums">{`Total a pagar: ${brl(totalCents)}`}</p>
           </div>
         ) : (
-          <p aria-live="polite" className="text-base font-semibold tabular-nums">{`${targets.length} parcelas · Total a pagar: ${brl(totalCents)}`}</p>
+          <p aria-live="polite" className="text-base font-semibold tabular-nums">{`${remaining.length} parcelas · Total a pagar: ${brl(totalCents)}`}</p>
         )}
 
         <DialogFooter>
           <Button type="button" variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>Cancelar</Button>
           <Button type="button" disabled={busy || loading || !ready || Boolean(loadError)} onClick={() => void confirm()}>
             {busy ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
-            Marcar como pago
+            {paidIds.size > 0 ? `Repetir as que faltam (${remaining.length})` : "Marcar como pago"}
           </Button>
         </DialogFooter>
       </DialogContent>

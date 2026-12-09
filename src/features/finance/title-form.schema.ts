@@ -192,7 +192,9 @@ export function planInstallments(values: TitleFormValues, totalCents: number): P
   }
   const count = positiveInt(values.installmentCount, MAX_TITLE_INSTALLMENTS);
   if (count === null || !isValidIsoDate(values.firstDueDate) || totalCents <= 0) return [];
-  const days = positiveInt(values.everyDays, 366) ?? 30;
+  // Intervalo inválido: sem plano (a tela mostra o erro de everyDays); nunca 30 dias "no chute".
+  const days = values.every === "dias" ? positiveInt(values.everyDays, 366) : 1;
+  if (days === null) return [];
   const amounts = splitInstallments(totalCents, count);
   return amounts.map((amountCents, index) => withDiscount({ dueDate: stepDate(values.firstDueDate, index, values.every, days), amountCents }));
 }
@@ -247,6 +249,11 @@ export function validateTitleForm(values: TitleFormValues, context: ValidationCo
       if (values.lines.some((line) => percentToBp(line.percent) === null)) errors.allocations = "Confira os percentuais: use números de 0 a 100.";
       else if (bp !== 10_000) errors.allocations = bp < 10_000 ? `Faltam ${bpToInput(10_000 - bp)}% para fechar 100%.` : `Passou ${bpToInput(bp - 10_000)}% de 100%.`;
     } else if (total > 0) {
+      // Linha em branco ou ilegível nunca vira R$ 0,00 em silêncio.
+      values.lines.forEach((line, index) => {
+        const cents = parseMoneyCents(line.amount);
+        if (cents === null || cents <= 0) errors[`lines.${index}.amount`] = "Informe o valor ou remova a linha.";
+      });
       const gap = gapMessage(allocationGapCents(values, total));
       if (gap) errors.allocations = gap.replace("para fechar o total", "no rateio");
     }
@@ -259,6 +266,9 @@ export function validateTitleForm(values: TitleFormValues, context: ValidationCo
   }
   if (parcelado && !values.customInstallments && positiveInt(values.installmentCount, MAX_TITLE_INSTALLMENTS) === null) {
     errors.installmentCount = `Use de 1 a ${MAX_TITLE_INSTALLMENTS} parcelas.`;
+  }
+  if (parcelado && !values.customInstallments && values.every === "dias" && positiveInt(values.everyDays, 366) === null) {
+    errors.everyDays = "Informe de quantos em quantos dias (de 1 a 366).";
   }
   if (parcelado && values.customInstallments) {
     values.installments.forEach((line, index) => {

@@ -1,5 +1,6 @@
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
+import type { MenuModuleId } from '../../../../shared/src/menu-modules.js';
 
 export type BranchSource = 'cnae' | 'manual';
 
@@ -51,6 +52,11 @@ export type CompanySettings = {
    * Vale para "hoje", atraso e vencimento, janela da régua e hora do worker. Padrão America/Sao_Paulo.
    */
   businessTimezone?: string;
+  /**
+   * F3-FIX10: itens que a empresa fixou no menu principal (ids de módulo, `company_settings.menu_pinned`). Vale para
+   * todas as pessoas e aparelhos da empresa (antes ficava no localStorage do navegador).
+   */
+  menuPinned?: MenuModuleId[];
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -87,6 +93,7 @@ export type CompanySettingsPatch = Partial<Pick<
   | 'inboxMode'
   | 'serviceSettings'
   | 'businessTimezone'
+  | 'menuPinned'
 >> & {
   businessBranch?: BusinessBranch;
   /** null limpa o subtipo. */

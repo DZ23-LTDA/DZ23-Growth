@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -95,6 +96,45 @@ describe("Ligar as contas do banco (F3-I2, consome D3)", () => {
     expect(await within(dialog).findByText("Contas ligadas.")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Atualizar extrato agora" }));
     expect(await within(dialog).findByText("5 lançamentos novos no extrato.")).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS1 item 2: depois de ligar, o refetch da conexão não apaga a tela 'Contas ligadas'", async () => {
+    const LINKED = connection({
+      ...PENDING,
+      accounts: [{ providerAccountId: "p1", bankAccountId: ITAU_ID }, { providerAccountId: "p2", bankAccountId: CAIXA_ID }],
+    });
+    function Harness() {
+      const [current, setCurrent] = useState(PENDING);
+      return (
+        <ConnectionLinkPanel
+          open
+          onOpenChange={() => undefined}
+          connection={current}
+          accounts={ACCOUNTS}
+          allConnections={[current]}
+          canCreateAccounts
+          canSync
+          onLinked={() => setCurrent(LINKED)}
+        />
+      );
+    }
+    renderWithClient(<Harness />);
+    const dialog = await screen.findByRole("dialog", { name: "Ligar as contas do banco" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ligar contas" }));
+    expect(await within(dialog).findByText("Contas ligadas.")).toBeInTheDocument();
+    // a conexão já veio atualizada (nada pendente): a tela de conclusão continua
+    await waitFor(() => expect(within(dialog).getByText("Contas ligadas.")).toBeInTheDocument());
+    expect(within(dialog).getByRole("button", { name: "Atualizar extrato agora" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Atualizar extrato agora" }));
+    expect(await within(dialog).findByText("5 lançamentos novos no extrato.")).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS1 item 10: a mesma conta do DZ23 não pode ser escolhida para duas contas do banco", async () => {
+    renderPanel();
+    const dialog = await screen.findByRole("dialog", { name: "Ligar as contas do banco" });
+    // p1 já vem com a conta do Itaú: na linha da outra conta ela fica desabilitada
+    const other = within(dialog).getByLabelText(/Conta 11111-1/u);
+    expect(within(other).getByRole("option", { name: /Itaú Empresa/u })).toBeDisabled();
   });
 
   it("'Não ligar esta conta' tira a conta do envio; sem nenhuma ligação o botão fica desabilitado", async () => {

@@ -20,6 +20,8 @@ export type ModuleId =
   | "financeiro"
   | "bancos"
   | "conciliacao"
+  | "cobrancas"
+  | "fluxo-dre"
   | "notas"
   | "documentos"
   | "contratos"

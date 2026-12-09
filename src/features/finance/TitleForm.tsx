@@ -25,7 +25,7 @@ import { cloneDocument, financeErrorInfo, uploadAttachment, type FinanceDirectio
 import { AllocationEditor } from "./AllocationEditor";
 import { AttachmentsField } from "./AttachmentsField";
 import { ChargeTermsFields } from "./ChargeTermsFields";
-import { brl, originHref, originSeal, parseMoneyCents, PAYMENT_METHOD_LABELS, percentToBp } from "./format";
+import { bpToInput, brl, originHref, originSeal, parseMoneyCents, PAYMENT_METHOD_LABELS, percentToBp } from "./format";
 import {
   useBankAccounts,
   useCategories,
@@ -97,6 +97,20 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
     sensitiveFields: ["notes"],
   });
   const { values, setValues } = form;
+
+  // Cache frio: o formulário abriu com 2% de multa e 1% de juros ao mês (padrão de fábrica). Quando o padrão da
+  // empresa chega, troca só o que a pessoa ainda não mexeu.
+  const settingsSeeded = useRef(Boolean(settings.data));
+  useEffect(() => {
+    if (editing || settingsSeeded.current || !settings.data) return;
+    settingsSeeded.current = true;
+    const { defaultFineBp, defaultInterestMonthlyBp } = settings.data;
+    setValues((current) => ({
+      ...current,
+      fine: current.fine === bpToInput(200) ? bpToInput(defaultFineBp) : current.fine,
+      interest: current.interest === bpToInput(100) ? bpToInput(defaultInterestMonthlyBp) : current.interest,
+    }));
+  }, [editing, settings.data, setValues]);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -230,7 +244,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
       const detail = await create.mutateAsync(toCreateBody(values, keeper.current.keyFor(fingerprint)));
       await finish(detail, andNew);
     } catch (error) {
-      setProblem(financeErrorInfo(error).message);
+      setProblem(financeErrorInfo(error, undefined, { idempotent: true }).message);
       setFocusTick((tick) => tick + 1);
     } finally {
       busyRef.current = false;

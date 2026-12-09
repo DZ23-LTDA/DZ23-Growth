@@ -5,14 +5,17 @@ import { scheduleServiceWorkerRegistration } from "@/pwa/scheduleServiceWorkerRe
 import { applySearchIndexPolicy } from "@/app/search-index-policy";
 import { isAdminMasterHost } from "@/config/runtime";
 import { quoteTokenFromPath } from "@/app/quote-public-path";
+import { chargeTokenFromPath } from "@/features/charges/public-path";
 import "@/marketing.css";
 
 // F2-G9: o orçamento por link (/orcamento/<token>) tem raiz própria, sem o app autenticado
 // (nenhuma sessão, nenhum /api/auth/me) e sem instalar o service worker no aparelho do cliente.
 const isQuotePublicPage = quoteTokenFromPath(window.location.pathname) !== null;
+// F3-I4: a cobrança por link (/cobranca/<token>) também tem raiz própria, sem o app autenticado.
+const isChargePublicPage = chargeTokenFromPath(window.location.pathname) !== null;
 
 installGlobalErrorLogging();
-if (!isQuotePublicPage) scheduleServiceWorkerRegistration();
+if (!isQuotePublicPage && !isChargePublicPage) scheduleServiceWorkerRegistration();
 const isPrerenderCapture =
   (window as Window & { __DZ23_PRERENDER_CAPTURE__?: boolean }).__DZ23_PRERENDER_CAPTURE__ === true;
 applySearchIndexPolicy(document, window.location.hostname, window.location.pathname, {
@@ -29,6 +32,7 @@ const isAdminMaster = import.meta.env.DEV && isAdminMasterHost(window.location.h
 void (isAdminMaster
   ? import("./AdminMasterRoot")
   : isQuotePublicPage ? import("./QuotePublicRoot")
+  : isChargePublicPage ? import("@/features/charges/ChargePublicRoot")
   : isMarketingHome ? import("./MarketingRoot") : import("./ApplicationRoot"))
   .then((module: { default: ComponentType }) => {
     const Root = module.default;

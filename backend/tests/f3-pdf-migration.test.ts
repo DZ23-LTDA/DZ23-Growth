@@ -102,7 +102,7 @@ describe('F3-PDF: down/ da migração', () => {
       expect(sql).toContain(`LOCK TABLE public.${table} IN ACCESS EXCLUSIVE MODE;`);
       expect(sql).toContain(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY;`);
     }
-    expect(sql).toContain("SELECT pg_catalog.set_config('row_security', 'off', true);");
+    expect(sql).toContain("PERFORM pg_catalog.set_config('row_security', 'off', true);");
     expect(sql).toContain('DZ23_F3_PDF_DOWN_HAS_ROWS:fin_statement_pdf_batches');
     expect(sql).toContain('DZ23_F3_PDF_DOWN_HAS_ROWS:fin_statement_pdf_lines');
     expect(sql).toContain('DZ23_F3_PDF_DOWN_HAS_ROWS:fin_statement_imports.pdf');

@@ -273,6 +273,24 @@ export function reconciliationServiceContract(harness: () => ReconciliationHarne
     expect(doc!.settlements).toHaveLength(1);
   });
 
+  it('F3-FIX10 (item 9): lote com duplicata — quem só tem reconciliation.create NÃO ignora a linha (ACCESS_ACTION_DENIED por linha); com edit ignora', async () => {
+    const fx = await fixture(h());
+    const title = await receivable(h(), fx, { cents: 6_600, due: '2027-03-10' });
+    const fromFile = await h().addTransaction(fx.scope, { bankAccountId: fx.accountX, postedOn: '2027-03-10', amountCents: 6_600, description: 'PIX ACME' });
+    const fromProvider = await h().addTransaction(fx.scope, { bankAccountId: fx.accountX, postedOn: '2027-03-10', amountCents: 6_600, description: 'Pix recebido Acme', duplicateOf: fromFile });
+    await h().run(fx.scope, (tx) => h().service.confirm(tx, reconActor, fx.scope, { transactionId: fromFile, kind: 'baixa_nova',
+      installments: [{ installmentId: title.installments[0]!.id, principalCents: 6_600, fineCents: 0, interestCents: 0, discountCents: 0 }], idempotencyKey: `conc-${randomUUID()}` }));
+    const createOnly: ReconciliationActor = { actorId: 'usuario-so-create', access: { profileId: 'perfil-so-create', profileName: 'Só concilia', isOwner: false,
+      grants: [{ resource: 'reconciliation', actions: ['view', 'create'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } };
+    expect(await h().service.confirmBatch(createOnly, fx.scope, [{ transactionId: fromProvider, suggestionIndex: 0 }]))
+      .toEqual([{ transactionId: fromProvider, ok: false, code: 'ACCESS_ACTION_DENIED' }]);
+    expect(await h().transactionStatus(fx.scope, fromProvider)).toBe('pendente');
+    const withEdit: ReconciliationActor = { ...createOnly, access: { ...(createOnly.access as Exclude<ReconciliationActor['access'], 'system'>),
+      grants: [{ resource: 'reconciliation', actions: ['view', 'create', 'edit'], ownOnly: false }] } };
+    expect(await h().service.confirmBatch(withEdit, fx.scope, [{ transactionId: fromProvider, suggestionIndex: 0 }])).toEqual([{ transactionId: fromProvider, ok: true }]);
+    expect(await h().transactionStatus(fx.scope, fromProvider)).toBe('ignorada');
+  });
+
   it('lote: cada item na sua transação; o inválido volta com o código e os outros concluem', async () => {
     const fx = await fixture(h());
     const title = await receivable(h(), fx, { cents: 11_100, due: '2027-03-10' });

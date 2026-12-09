@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useWideLayout } from "@/components/ds/useWideLayout";
@@ -71,6 +71,19 @@ export function ReconciliationList({ bankAccountId, status, accounts, onImport }
   const selectable = lines.filter((line) => line.suggestions.length > 0);
   const sure = selectable.filter((line) => confidenceLevel(line.suggestions[0]!.confidence) === "quase_certo");
   const totalPages = Math.max(1, Math.ceil((query.data?.total ?? 0) / RECONCILIATION_PAGE_SIZE));
+
+  // A seleção vale só para a página que está na tela: o botão "Confirmar selecionadas (N)" nunca promete linhas de outra página.
+  const goToPage = (next: number) => {
+    setSelected(new Set());
+    setPage(next);
+  };
+  // Se o total encolheu (linhas conciliadas por outra pessoa) e a página deixou de existir, volta para a última.
+  useEffect(() => {
+    if (query.data && page > totalPages) {
+      setSelected(new Set());
+      setPage(totalPages);
+    }
+  }, [query.data, page, totalPages]);
 
   function toggle(id: string, on: boolean) {
     setSelected((current) => {
@@ -169,9 +182,9 @@ export function ReconciliationList({ bankAccountId, status, accounts, onImport }
         </ul>
         {totalPages > 1 ? (
           <nav className="flex items-center justify-between gap-2" aria-label="Páginas da lista">
-            <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Anterior</Button>
+            <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => goToPage(page - 1)}>Anterior</Button>
             <p className="text-sm text-muted-foreground" aria-live="polite">Página {page} de {totalPages} · {query.data?.total ?? 0} linhas</p>
-            <Button type="button" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => setPage((current) => current + 1)}>Próxima</Button>
+            <Button type="button" size="sm" variant="outline" disabled={page >= totalPages} onClick={() => goToPage(page + 1)}>Próxima</Button>
           </nav>
         ) : null}
         {pending && lines.length > 0 ? <p className="text-xs text-muted-foreground">Total na página: {formatCents(lines.reduce((sum, line) => sum + line.amountCents, 0))}</p> : null}

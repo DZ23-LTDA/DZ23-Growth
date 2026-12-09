@@ -118,7 +118,7 @@ describe("ReconciliationList (F3-I3)", () => {
     await waitFor(() => expect(posts("/api/finance/reconciliation/confirm")).toHaveLength(1));
     const [body] = posts("/api/finance/reconciliation/confirm");
     expect(body).toMatchObject({ transactionId: "aaaaaaaa-0000-4000-8000-000000000001", kind: "baixa_existente", settlementIds: ["bbbbbbbb-0000-4000-8000-000000000001"] });
-    expect(String(body!.idempotencyKey).length).toBeGreaterThanOrEqual(8);
+    expect(body!.idempotencyKey).toMatch(/^concil_[0-9a-f-]{36}$/u);
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Linha conciliada."));
   });
 
@@ -180,6 +180,45 @@ describe("ReconciliationList (F3-I3)", () => {
     const painel = resultado.closest("[role=status]") as HTMLElement;
     expect(within(painel).getByText(/PIX DOIS:/u)).toBeInTheDocument();
     expect(within(painel).getByText(/já está ligada a outro lançamento|foi estornada ou já está ligada/u)).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS1 item 3: trocar de página limpa a seleção (o botão nunca promete linhas de outra página)", async () => {
+    const one = makeLine({ id: "aaaaaaaa-0000-4000-8000-000000000011", description: "PIX UM", suggestions: [existingSuggestion()] });
+    const two = makeLine({ id: "aaaaaaaa-0000-4000-8000-000000000012", description: "PIX DOIS", suggestions: [existingSuggestion()] });
+    mockedApi.get.mockImplementation(async (path: string, options?: unknown) => {
+      if (path !== "/api/finance/reconciliation") throw new Error(`GET inesperado ${path}`);
+      const pageNumber = (options as { query?: { page?: number } }).query?.page ?? 1;
+      return ok({ items: [pageNumber === 1 ? one : two], total: 120, page: pageNumber, pageSize: 50 });
+    });
+    const user = userEvent.setup();
+    renderList();
+    await user.click(await screen.findByRole("button", { name: /Selecionar as “Quase certo” \(1\)/u }));
+    expect(screen.getByRole("button", { name: "Confirmar selecionadas (1)" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Próxima" }));
+    expect(await screen.findByText("PIX DOIS")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirmar selecionadas (0)" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Anterior" }));
+    expect(await screen.findByText("PIX UM")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirmar selecionadas (0)" })).toBeDisabled();
+  });
+
+  it("FIX-TELAS1 item 13/permissão: lote com 403 numa linha mostra a mensagem de permissão por linha", async () => {
+    const one = makeLine({ id: "aaaaaaaa-0000-4000-8000-000000000011", description: "PIX UM", suggestions: [existingSuggestion()] });
+    state.lines = [one];
+    mockedApi.post.mockImplementation(async (path: string) => {
+      if (path === "/api/finance/reconciliation/batch") {
+        return ok({ okCount: 0, failedCount: 1, results: [{ transactionId: one.id, ok: false, code: "ACCESS_FORBIDDEN" }] });
+      }
+      throw new Error(`POST inesperado ${path}`);
+    });
+    const user = userEvent.setup();
+    renderList();
+    await user.click(await screen.findByRole("button", { name: /Selecionar as “Quase certo” \(1\)/u }));
+    await user.click(screen.getByRole("button", { name: "Confirmar selecionadas (1)" }));
+    const resultado = await screen.findByText(/0 conciliadas · 1 com problema/u);
+    const painel = resultado.closest("[role=status]") as HTMLElement;
+    expect(within(painel).getByText(/PIX UM:/u)).toBeInTheDocument();
+    expect(within(painel).getByText(/seu perfil não tem permissão/u)).toBeInTheDocument();
   });
 
   it("sem 'Conciliação: criar' a lista só mostra: nada de Confirmar, lote ou outras ações", async () => {

@@ -219,6 +219,22 @@ describe("Contas bancárias (F3-I2): cartões, saldos e conexão", () => {
     expect(await screen.findByRole("dialog", { name: "Transferir entre contas" })).toBeInTheDocument();
   });
 
+  it("FIX-TELAS1 item 10: ?novo=1 sem nenhuma conta ativa não abre uma transferência inutilizável", async () => {
+    serve({ accounts: [], balances: { ...BALANCES, accounts: [] } });
+    renderView("/dashboard/bancos?novo=1");
+    expect(await screen.findByText("Cadastrar a primeira conta", { selector: "button" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Transferir entre contas" })).not.toBeInTheDocument();
+  });
+
+  it("FIX-TELAS1 item 15: sem contas cadastradas, a conexão que espera escolha de contas aparece com 'Escolher contas'", async () => {
+    const waiting = connection({ id: "c0000000-0000-4000-8000-000000000008", accounts: [], institutionName: "Bradesco" });
+    serve({ accounts: [], balances: { ...BALANCES, accounts: [] }, connections: [waiting] });
+    renderView();
+    expect(await screen.findByText("Nenhuma conta cadastrada")).toBeInTheDocument();
+    expect(screen.getByText(/Bradesco: falta escolher as contas/u)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Escolher contas" })).toBeEnabled();
+  });
+
   it("?conexao=<id> abre o passo 'Escolha a conta do DZ23 para cada conta do banco'", async () => {
     const pending = connection({
       id: "c0000000-0000-4000-8000-000000000009", accounts: [],

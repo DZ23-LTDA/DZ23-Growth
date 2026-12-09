@@ -15,7 +15,8 @@ import type { CatalogItemType, KitPricing } from '../../catalog/catalog.types.js
  *   - definir: centavos, maior que zero.
  * Arredondamento depois da conta: `final_90`/`final_99` mantêm os reais e trocam os centavos
  * (R$ 10,89 → R$ 10,90; R$ 10,95 → R$ 10,90); `inteiro` vai ao real mais próximo, NBR 5891 (F3-FIX9, L-11: empate → real
- * par; R$ 10,50 → R$ 10,00; R$ 11,50 → R$ 12,00).
+ * par; R$ 10,50 → R$ 10,00; R$ 11,50 → R$ 12,00). F3-FIX10: preço positivo nunca vira R$ 0,00 no `inteiro` — piso de
+ * R$ 1,00 (R$ 0,50 → R$ 1,00; R$ 0,00 continua R$ 0,00).
  *
  * A prévia devolve um token assinado (HMAC-SHA-256) que guarda o filtro, o reajuste e o hash dos
  * preços atuais, vale 10 minutos e só serve para a mesma empresa e a mesma pessoa. Sem estado no
@@ -161,7 +162,9 @@ export function applyRounding(cents: number, rounding: PriceAdjustmentRounding):
   const reais = Math.floor(cents / 100);
   if (rounding === 'final_90') return reais * 100 + 90;
   if (rounding === 'final_99') return reais * 100 + 99;
-  return Number(divideRoundHalfEven(BigInt(cents), 100n)) * 100;
+  const rounded = Number(divideRoundHalfEven(BigInt(cents), 100n)) * 100;
+  // F3-FIX10 (decisão do coordenador; ADR-0001 L-11): preço positivo nunca vira R$ 0,00 — piso de R$ 1,00.
+  return cents > 0 && rounded === 0 ? 100 : rounded;
 }
 
 /** Preço novo de um item. Lança PRICE_ADJUSTMENT_NEGATIVE ou _OUT_OF_RANGE. */

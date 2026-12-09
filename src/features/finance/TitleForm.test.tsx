@@ -68,6 +68,42 @@ describe("TitleForm — conta a receber e a pagar (F3-I1)", () => {
     expect(screen.getByLabelText("Fornecedor")).toBeInTheDocument();
   });
 
+  it("FIX-TELAS1 item 14: com o padrão da empresa ainda a caminho, multa e juros trocam para o padrão dela quando chega (se a pessoa não mexeu)", async () => {
+    const original = mockedApi.get.getMockImplementation()!;
+    let release: () => void = () => undefined;
+    mockedApi.get.mockImplementation(async (path: string, arg?: unknown) => {
+      if (path === "/api/finance/settings") {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { success: true, data: { settings: { defaultFineBp: 300, defaultInterestMonthlyBp: 150 } } };
+      }
+      return original(path, arg);
+    });
+    open("pagar");
+    const fine = await screen.findByLabelText("Multa (%)");
+    expect(fine).toHaveValue("2");
+    release();
+    await waitFor(() => expect(screen.getByLabelText("Multa (%)")).toHaveValue("3"));
+    expect(screen.getByLabelText("Juros ao mês (%)")).toHaveValue("1,5");
+  });
+
+  it("FIX-TELAS1 item 14: se a pessoa já mexeu na multa, o padrão que chega depois não a sobrescreve", async () => {
+    const original = mockedApi.get.getMockImplementation()!;
+    let release: () => void = () => undefined;
+    mockedApi.get.mockImplementation(async (path: string, arg?: unknown) => {
+      if (path === "/api/finance/settings") {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { success: true, data: { settings: { defaultFineBp: 300, defaultInterestMonthlyBp: 150 } } };
+      }
+      return original(path, arg);
+    });
+    const user = userEvent.setup();
+    open("pagar");
+    await preencher(user, await screen.findByLabelText("Multa (%)"), "5");
+    release();
+    await waitFor(() => expect(screen.getByLabelText("Juros ao mês (%)")).toHaveValue("1,5"));
+    expect(screen.getByLabelText("Multa (%)")).toHaveValue("5");
+  });
+
   it("parcelas que não somam desabilitam 'Salvar' e mostram a diferença em reais", async () => {
     const user = userEvent.setup();
     open("pagar");

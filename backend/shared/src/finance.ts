@@ -23,8 +23,15 @@ export const FINANCE_ORIGINS = ['manual', 'venda', 'contrato', 'pdv', 'comissao'
   'importacao', 'migracao', 'renegociacao', 'recorrencia', 'agente', 'cobranca'] as const;
 export type FinanceOrigin = (typeof FINANCE_ORIGINS)[number];
 
-/** Títulos destas origens só são alterados pela própria origem (venda, contrato, PDV, comissão). */
-export const LOCKED_ORIGINS = ['venda', 'contrato', 'pdv', 'comissao'] as const;
+/** Origens com referência única pelo índice `fin_documents_origin_key` (migração 000300). */
+export const ORIGIN_KEY_ORIGINS = ['venda', 'contrato', 'pdv', 'comissao'] as const;
+
+/**
+ * Títulos destas origens só são alterados pela própria origem (venda, contrato, PDV, comissão).
+ * F3-FIX10: + `cobranca` — o título da tarifa do provedor só muda pelo fluxo da cobrança (a referência dele é única por
+ * outro índice, `fin_documents_provider_fee_key`, migração 001802).
+ */
+export const LOCKED_ORIGINS = [...ORIGIN_KEY_ORIGINS, 'cobranca'] as const;
 export type LockedOrigin = (typeof LOCKED_ORIGINS)[number];
 
 /** 22 formas de pagamento (paridade com a Conta Azul). */

@@ -41,6 +41,16 @@ describe("Movimentos da conta (F3-I2, F3-TARIFA)", () => {
     expect(within(items[1]!).getByText("− R$ 1.500,00")).toBeInTheDocument();
   });
 
+  it("FIX-TELAS1 item 10: recebimento de origem 'cobranca' não leva o selo de tarifa", async () => {
+    routeApi(mocked, {
+      get: () => ok({ items: [title({ installmentId: "i9", direction: "receber", origin: "cobranca", originLabel: "Cobrança", description: "Boleto pago pelo cliente" })], total: 1, page: 1, pageSize: 30 }),
+    });
+    renderWithClient(<AccountMovements open onOpenChange={() => undefined} account={ASAAS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Movimentos de Cobranças Asaas" });
+    expect(await within(dialog).findByText("Boleto pago pelo cliente")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Tarifa do provedor")).not.toBeInTheDocument();
+  });
+
   it("a tarifa do provedor de cobrança aparece como 'Tarifa do provedor'", async () => {
     routeApi(mocked, {
       get: () => ok({

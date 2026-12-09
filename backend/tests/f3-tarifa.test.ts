@@ -68,7 +68,9 @@ describe('F3-TARIFA: cálculo da tarifa (centavos inteiros, sem ponto flutuante)
     expect(providerFee.providerFeeCents(40_000, 39_651)).toBe(349);
     expect(providerFee.providerFeeCents(40_000, 40_000)).toBe(0);
     expect(providerFee.providerFeeCents(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 349)).toBe(349);
-    expect(providerFee.providerFeeCents(Number.MAX_SAFE_INTEGER, 0)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(providerFee.providerFeeCents(Number.MAX_SAFE_INTEGER, 1)).toBe(Number.MAX_SAFE_INTEGER - 1);
+    // F3-FIX10: líquido 0 (tarifa = bruto) é informação inválida.
+    expect(providerFee.providerFeeCents(Number.MAX_SAFE_INTEGER, 0)).toBeNull();
     for (const net of [40_001, -1, 39_650.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) expect(providerFee.providerFeeCents(40_000, net), String(net)).toBeNull();
     expect(providerFee.providerFeeCents(40_000, undefined)).toBe(0);
   });

@@ -161,7 +161,10 @@ export const CODE_MESSAGES: Record<string, string> = {
   AUDIT_WRITE_FAILED: "O registro de quem fez não foi gravado, então nada foi feito. Tente de novo.",
 };
 
+const FORBIDDEN_LINE = "O seu perfil não tem permissão para esta ação nesta linha (por exemplo, ignorar duplicata pede “Conciliação: editar”). Peça a quem administra a empresa ou faça esta linha por outro caminho.";
+
 export function messageForCode(code: string | undefined): string {
+  if (code && !CODE_MESSAGES[code] && /^(ACCESS_|FORBIDDEN|.*(_FORBIDDEN|_PERMISSION_DENIED|_SCOPE_DENIED)$)/u.test(code)) return FORBIDDEN_LINE;
   return (code && CODE_MESSAGES[code]) || "Não foi possível conciliar esta linha. Tente de novo.";
 }
 

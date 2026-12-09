@@ -65,6 +65,9 @@ export type PaymentWebhookEvent =
    * `chargeId`: id do DZ23 quando o provedor o devolve (metadata); a E5 casa por ele antes do `providerChargeId`.
    * `providerFeeRefundedCents` (F3-TARIFA, só em `charge.refunded`): tarifa que o provedor DEVOLVEU junto com o estorno, quando
    * ele informa; ausente = a tarifa fica com o provedor (o DZ23 mantém a tarifa e registra na trilha).
+   * F3-FIX10: HOJE NENHUM ADAPTADOR PREENCHE este campo (o Asaas não manda a tarifa devolvida no aviso de estorno; o
+   * simulador também não). O ramo da devolução existe e é testado com o evento montado à mão (tests/f3-tarifa.test.ts,
+   * "estorno do pagamento"); quando um provedor passar a informar, basta o adaptador preencher — nada muda no serviço.
    */
   | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string;
     providerFeeRefundedCents?: number }

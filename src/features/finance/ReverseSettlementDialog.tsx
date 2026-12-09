@@ -53,7 +53,7 @@ export function ReverseSettlementDialog({ open, onOpenChange, settlement, onDone
       onDone?.();
       onOpenChange(false);
     } catch (error) {
-      setProblem(financeErrorInfo(error).message);
+      setProblem(financeErrorInfo(error, undefined, { idempotent: true }).message);
     } finally {
       busyRef.current = false;
       setBusy(false);

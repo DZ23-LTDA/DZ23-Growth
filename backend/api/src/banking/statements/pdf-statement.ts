@@ -1,8 +1,9 @@
-import { getDocumentProxy } from 'unpdf';
+import { Worker } from 'node:worker_threads';
 
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { STATEMENT_LIMITS, StatementError, isPdfContent } from './statement-import.service.js';
+import type { PdfWorkerInput, PdfWorkerOutput } from './pdf-statement.worker.js';
 
 /**
  * F3-PDF (REQ-F3-012, Plano §18.17): leitura DETERMINÍSTICA do extrato bancário em PDF de TEXTO.
@@ -11,15 +12,17 @@ import { STATEMENT_LIMITS, StatementError, isPdfContent } from './statement-impo
  * entrar no extrato (statement-pdf.service.ts). Nada de OCR (PDF escaneado é recusado) e nada de serviço externo.
  *
  * Leitura (biblioteca `unpdf` 3.0.0, MIT, sem dependência nativa; embute o pdf.js da Mozilla, Apache-2.0):
- *   - limites ANTES de abrir: até 5 MB e começar com `%PDF-`; depois de abrir: até 30 páginas, até 50 mil pedaços de
- *     texto e até 20 s no total (conferido a cada página);
- *   - nada do PDF é executado: o pdf.js embutido não tem `eval` nem `new Function` (conferido no pacote: 0 ocorrências),
+ *   - limites ANTES de abrir: até 5 MB e começar com `%PDF-`; depois de abrir: até 30 páginas e até 50 mil pedaços de
+ *     texto. F3-FIX10: a leitura roda num worker_thread (pdf-statement.worker.ts) com prazo DURO de 20 s (o worker é
+ *     terminado, mesmo preso num laço) e teto de memória (`maxWorkerHeapMb`); o event loop da API nunca roda o pdf.js;
+ *   - nada do PDF é executado: `isEvalSupported: false` explícito e o pdf.js embutido não tem `eval` nem `new Function`,
  *     sem XFA, sem fontes do sistema nem do documento, sem decodificar imagem (só texto e posição), e o pdf.js não roda
  *     JavaScript de documento fora de um visualizador (o teste prova com uma ação de abertura em JavaScript);
  *   - mudo: verbosidade 0 (sem aviso no console com pedaço do extrato); o buffer recebido é copiado (o hash do
  *     arquivo continua valendo) e o documento é destruído no fim;
  *   - protegido por senha → STATEMENT_PDF_ENCRYPTED; sem texto (escaneado/foto) → STATEMENT_PDF_NO_TEXT; quebrado →
- *     STATEMENT_PDF_INVALID; páginas demais → STATEMENT_PDF_TOO_MANY_PAGES.
+ *     STATEMENT_PDF_INVALID; páginas demais → STATEMENT_PDF_TOO_MANY_PAGES; prazo → STATEMENT_PDF_TIMEOUT; memória →
+ *     STATEMENT_PDF_TOO_HEAVY.
  *
  * Tabela: os pedaços de texto viram LINHAS (mesma altura, tolerância 2 pt) e CÉLULAS (pedaços colados juntam). Três
  * leiautes comuns no Brasil (sem marca de banco; cada um cobre vários bancos que exportam assim):
@@ -34,13 +37,16 @@ import { STATEMENT_LIMITS, StatementError, isPdfContent } from './statement-impo
  *   - `sinal_incerto`: valor sem C/D, sem "+/-" e fora das colunas de crédito/débito (tomado como positivo);
  *   - `data_fora_do_periodo`: data fora do período que o próprio PDF declara;
  *   - `saldo_da_linha_nao_bate`: o saldo impresso na linha ≠ saldo anterior + lançamentos;
- *   - `valor_ilegivel` (valor fica null), `data_ilegivel` (data fica null), `sem_descricao`.
+ *   - `valor_ilegivel` (valor fica null; F3-FIX10: sempre que a célula do VALOR é ilegível, mesmo com o saldo legível),
+ *     `data_ilegivel` (data fica null), `sem_descricao`.
  */
 export const PDF_STATEMENT_LIMITS = Object.freeze({
   maxFileBytes: STATEMENT_LIMITS.maxFileBytes,
   maxPages: 30,
   maxTextItems: 50_000,
   maxMillis: 20_000,
+  /** Teto de memória do worker que lê o PDF (heap \"old\" do V8, em MB). */
+  maxWorkerHeapMb: 256,
   maxLines: 5_000,
 });
 
@@ -102,11 +108,11 @@ export function summarizePdfLines(
 }
 
 /** Lê o PDF e devolve o extrato extraído (rascunho). Lança `StatementError` com a mensagem para a pessoa. */
-export async function extractPdfStatement(content: Buffer): Promise<PdfExtractedStatement> {
+export async function extractPdfStatement(content: Buffer, options: PdfExtractOptions = {}): Promise<PdfExtractedStatement> {
   if (!Buffer.isBuffer(content) || content.length === 0) throw new StatementError('STATEMENT_FILE_REQUIRED');
   if (content.length > PDF_STATEMENT_LIMITS.maxFileBytes) throw new StatementError('STATEMENT_FILE_TOO_LARGE');
   if (!isPdfContent(content)) throw new StatementError('STATEMENT_PDF_INVALID');
-  const { pageCount, rows } = await readPdfRows(content);
+  const { pageCount, rows } = await readPdfRows(content, options);
   return parsePdfStatementRows(rows, pageCount);
 }
 
@@ -114,60 +120,62 @@ export async function extractPdfStatement(content: Buffer): Promise<PdfExtracted
 // Leitura do PDF (texto e posição).
 // ------------------------------------------------------------------------------------------------------------
 
-type PdfDocument = Awaited<ReturnType<typeof getDocumentProxy>>;
 type TextItem = { str?: unknown; transform?: unknown; width?: unknown };
 
-async function readPdfRows(content: Buffer): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
-  let document: PdfDocument;
-  try {
-    // Cópia: o pdf.js toma posse do buffer que recebe.
-    document = await getDocumentProxy(new Uint8Array(content), {
-      verbosity: 0,
-      enableXfa: false,
-      isImageDecoderSupported: false,
-      disableFontFace: true,
-      useSystemFonts: false,
-      stopAtErrors: true,
-      disableAutoFetch: true,
-      disableStream: true,
+/** Opções internas (testes): prazo, memória e outro script de worker. */
+export interface PdfExtractOptions {
+  maxMillis?: number;
+  maxHeapMb?: number;
+  workerUrl?: URL;
+}
+
+/** O worker roda do .js compilado (dist) e, nos testes, do próprio .ts (Node remove os tipos). */
+function defaultWorkerUrl(): URL {
+  const extension = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
+  return new URL(`./pdf-statement.worker.${extension}`, import.meta.url);
+}
+
+/**
+ * F3-FIX10: a leitura acontece num worker_thread (pdf-statement.worker.ts). O prazo é DURO: no fim dele o worker é
+ * terminado (mata até um laço sem fim dentro do pdf.js) e a resposta é STATEMENT_PDF_TIMEOUT. A memória do worker tem
+ * teto (`resourceLimits`): estourou → STATEMENT_PDF_TOO_HEAVY. O event loop da API nunca roda o pdf.js.
+ */
+async function readPdfRows(content: Buffer, options: PdfExtractOptions): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
+  const maxMillis = options.maxMillis ?? PDF_STATEMENT_LIMITS.maxMillis;
+  const maxHeapMb = options.maxHeapMb ?? PDF_STATEMENT_LIMITS.maxWorkerHeapMb;
+  // Cópia: o pdf.js toma posse do buffer que recebe (o hash do arquivo original continua valendo).
+  const input: PdfWorkerInput = { dz23PdfWorker: true, content: new Uint8Array(content), maxPages: PDF_STATEMENT_LIMITS.maxPages, maxTextItems: PDF_STATEMENT_LIMITS.maxTextItems };
+  const output = await new Promise<PdfWorkerOutput>((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(options.workerUrl ?? defaultWorkerUrl(), {
+      workerData: input,
+      resourceLimits: { maxOldGenerationSizeMb: maxHeapMb, maxYoungGenerationSizeMb: Math.max(4, Math.floor(maxHeapMb / 8)), stackSizeMb: 4 },
+      stdout: true,
+      stderr: true,
     });
-  } catch (error) {
-    throw openError(error);
-  }
-  try {
-    if (document.numPages > PDF_STATEMENT_LIMITS.maxPages) throw new StatementError('STATEMENT_PDF_TOO_MANY_PAGES');
-    const deadline = Date.now() + PDF_STATEMENT_LIMITS.maxMillis;
-    const rows: PdfTextRow[] = [];
-    let items = 0;
-    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
-      if (Date.now() > deadline) throw new StatementError('STATEMENT_PDF_TIMEOUT');
-      let pageItems: TextItem[];
-      try {
-        const page = await document.getPage(pageNumber);
-        const text = await page.getTextContent();
-        pageItems = text.items as TextItem[];
-        page.cleanup();
-      } catch (error) {
-        throw openError(error);
-      }
-      items += pageItems.length;
-      if (items > PDF_STATEMENT_LIMITS.maxTextItems) throw new StatementError('STATEMENT_TOO_MANY_LINES');
-      rows.push(...groupRows(pageNumber, pageItems));
-    }
-    if (rows.length === 0) throw new StatementError('STATEMENT_PDF_NO_TEXT');
-    return { pageCount: document.numPages, rows };
-  } finally {
-    await document.loadingTask.destroy().catch(() => undefined);
-  }
+    // Mudo: nada que o worker escreva (pdf.js, Node) chega ao log da API.
+    worker.stdout.resume();
+    worker.stderr.resume();
+    const finish = (action: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate().catch(() => undefined);
+      action();
+    };
+    const timer = setTimeout(() => finish(() => reject(new StatementError('STATEMENT_PDF_TIMEOUT'))), maxMillis);
+    worker.once('message', (message: PdfWorkerOutput) => finish(() => resolve(message)));
+    worker.once('error', (error: unknown) => {
+      const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+      finish(() => reject(new StatementError(code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'STATEMENT_PDF_TOO_HEAVY' : 'STATEMENT_PDF_INVALID')));
+    });
+    worker.once('exit', () => finish(() => reject(new StatementError('STATEMENT_PDF_INVALID'))));
+  });
+  if (!output.ok) throw new StatementError(output.code);
+  const rows = output.pages.flatMap((pieces, index) => groupRows(index + 1, pieces.map(([str, x, y, width]) => ({ str, transform: [0, 0, 0, 0, x, y], width }))));
+  if (rows.length === 0) throw new StatementError('STATEMENT_PDF_NO_TEXT');
+  return { pageCount: output.pageCount, rows };
 }
-
-function openError(error: unknown): StatementError {
-  if (error instanceof StatementError) return error;
-  const name = typeof error === 'object' && error !== null ? (error as { name?: unknown }).name : undefined;
-  if (name === 'PasswordException') return new StatementError('STATEMENT_PDF_ENCRYPTED');
-  return new StatementError('STATEMENT_PDF_INVALID');
-}
-
 /** Pedaços de texto de uma página → linhas (de cima para baixo) com células (da esquerda para a direita). */
 function groupRows(page: number, items: readonly TextItem[]): PdfTextRow[] {
   const pieces = items.flatMap((item) => {
@@ -405,21 +413,32 @@ function parseTable(layout: 'valor-cd' | 'credito-debito', rows: readonly PdfTex
     const docText = texts.find((text, index) => index > 0 && DOCUMENT.test(text));
     line.document = docText ?? null;
     line.descriptionParts.push(...texts.filter((text) => text !== docText));
+    // F3-FIX10: células de dinheiro LEGÍVEIS e ILEGÍVEIS, da esquerda para a direita. Célula de valor ilegível deixa o
+    // valor null (valor_ilegivel); o saldo legível nunca toma o lugar do valor.
+    const amountCells = rest.filter((cell): cell is Exclude<MoneyCell, { kind: 'text' }> => cell.kind !== 'text');
     if (layout === 'valor-cd') {
-      const [value, balance] = moneys;
-      if (value) {
+      const [value, balance] = amountCells;
+      if (value?.kind === 'money') {
         line.amountCents = signed(value.money);
         if (value.money.sign === null) line.reasons.add('sinal_incerto');
       } else {
         line.reasons.add('valor_ilegivel');
       }
-      if (balance) line.balanceAfterCents = signed(balance.money);
+      if (balance?.kind === 'money') line.balanceAfterCents = signed(balance.money);
     } else {
-      for (const money of moneys) {
-        const center = (money.cell.x + money.cell.right) / 2;
+      const hasBalanceColumn = sideColumns.some((column) => column.side === 'saldo');
+      let valueIllegible = false;
+      for (const amountCell of amountCells) {
+        const center = (amountCell.cell.x + amountCell.cell.right) / 2;
         const ranked = [...sideColumns].sort((left, right) => Math.abs(left.center - center) - Math.abs(right.center - center));
         const best = ranked[0];
         const ambiguous = ranked[1] !== undefined && best !== undefined && Math.abs(Math.abs(ranked[1].center - center) - Math.abs(best.center - center)) < 2;
+        if (amountCell.kind === 'illegible') {
+          // Ilegível na coluna do saldo só perde o saldo; em qualquer outro lugar (ou sem coluna de saldo) é o valor.
+          if (!hasBalanceColumn || best?.side !== 'saldo' || ambiguous) valueIllegible = true;
+          continue;
+        }
+        const money = amountCell;
         if (best?.side === 'saldo' && !ambiguous) {
           line.balanceAfterCents = signed(money.money);
           continue;
@@ -437,6 +456,7 @@ function parseTable(layout: 'valor-cd' | 'credito-debito', rows: readonly PdfTex
         if ((money.money.sign === 1 && columnSign < 0n) || (money.money.sign === -1 && columnSign > 0n)) line.reasons.add('sinal_incerto');
         line.amountCents = columnSign * money.money.cents;
       }
+      if (valueIllegible) line.amountCents = null;
       if (line.amountCents === null) line.reasons.add('valor_ilegivel');
     }
     if (illegible && line.amountCents === null) line.reasons.add('valor_ilegivel');
@@ -480,11 +500,13 @@ function parseByDay(rows: readonly PdfTextRow[]) {
     const line = newLine(row.page, currentDate);
     if (currentDate === null) line.reasons.add('data_ilegivel');
     line.descriptionParts.push(...texts);
-    const [value, ...others] = moneys;
-    if (value) {
+    // F3-FIX10: o primeiro número da linha é o valor; ilegível → valor null, o saldo legível não toma o lugar dele.
+    const [value, ...others] = cells.filter((cell): cell is Exclude<MoneyCell, { kind: 'text' }> => cell.kind !== 'text');
+    if (value?.kind === 'money') {
       line.amountCents = signed(value.money);
       if (value.money.sign === null) line.reasons.add('sinal_incerto');
-      if (others.length > 0) line.balanceAfterCents = signed(others.at(-1)!.money);
+      const balance = others.at(-1);
+      if (balance?.kind === 'money') line.balanceAfterCents = signed(balance.money);
     } else {
       line.reasons.add('valor_ilegivel');
     }

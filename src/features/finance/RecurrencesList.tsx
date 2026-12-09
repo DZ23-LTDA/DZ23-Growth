@@ -31,7 +31,9 @@ function endText(item: Recurrence): string {
  */
 export function RecurrencesList() {
   const { can } = useAccess();
-  const query = useRecurrences();
+  const canSeeReceivables = can("finance_receivables", "view");
+  const canSeePayables = can("finance_payables", "view");
+  const query = useRecurrences(true, canSeeReceivables && !canSeePayables ? "receber" : canSeePayables && !canSeeReceivables ? "pagar" : undefined);
   const change = useChangeRecurrence();
   const [ending, setEnding] = useState<Recurrence | null>(null);
   const [creating, setCreating] = useState(false);
@@ -53,6 +55,9 @@ export function RecurrencesList() {
     </div>
   );
 
+  // Só as contas fixas das direções que o perfil vê (o servidor já filtra; a tela não depende disso).
+  const visible = (query.data ?? []).filter((item) => (item.direction === "receber" ? canSeeReceivables : canSeePayables));
+
   let content;
   if (query.isPending) {
     content = <ScreenState kind="loading" title="Carregando as contas fixas…" />;
@@ -61,7 +66,7 @@ export function RecurrencesList() {
     content = info.forbidden
       ? <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as contas fixas." />
       : <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar as contas fixas" description={info.message} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
-  } else if (query.data.length === 0) {
+  } else if (visible.length === 0) {
     content = (
       <ScreenState
         kind="empty"
@@ -74,7 +79,7 @@ export function RecurrencesList() {
   } else {
     content = (
       <ul aria-label="Contas fixas" className="space-y-3">
-        {query.data.map((item) => {
+        {visible.map((item) => {
           const resource = item.direction === "receber" ? "finance_receivables" : "finance_payables";
           const canEdit = can(resource, "edit");
           return (

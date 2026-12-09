@@ -52,6 +52,17 @@ describe("RecurrencesList — contas fixas (F3-I1)", () => {
     expect(row).toHaveTextContent("Sem data para terminar");
   });
 
+  it("FIX-TELAS1 item 7: perfil que só vê 'A pagar' não vê conta fixa a receber nem pede a direção que não vê", async () => {
+    const receber = { ...RECURRENCE, id: "12121212-0000-4000-8000-000000000002", direction: "receber", description: "Mensalidade do cliente" };
+    server.overrides.set("GET /api/finance/recurrences", () => ({ success: true, data: { items: [RECURRENCE, receber], partial: false } }));
+    mocks.access.options = { denyActions: [["finance_receivables", "view"]] };
+    renderFinance(<RecurrencesList />);
+    expect(await screen.findByText("Aluguel da loja")).toBeInTheDocument();
+    expect(screen.queryByText("Mensalidade do cliente")).not.toBeInTheDocument();
+    const call = server.calls.find((c) => c.method === "GET" && c.path === "/api/finance/recurrences")!;
+    expect(call.query).toMatchObject({ direction: "pagar" });
+  });
+
   it("'Pausar' manda a pausa; depois a lista é atualizada", async () => {
     const user = userEvent.setup();
     renderFinance(<RecurrencesList />);

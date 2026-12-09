@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
@@ -44,12 +44,17 @@ export function useFinanceCompanyId(): string {
   return useContext(TenantContext)?.tenant?.company?.id ?? "";
 }
 
+/** Mantém a página anterior só dentro da MESMA empresa (a chave leva a empresa na 2ª posição): ao trocar de empresa não aparece dado da outra. */
+const keepWithinCompany = (companyId: string) =>
+  (previousData: unknown, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
+    (previousQuery?.queryKey[1] === companyId ? previousData : undefined);
+
 export function useTitles(params: TitleListParams, enabled = true) {
   const companyId = useFinanceCompanyId();
   return useQuery({
     queryKey: financeKeys.titlesList(companyId, params),
     queryFn: () => listTitles(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId) as never,
     enabled,
   });
 }
@@ -134,9 +139,10 @@ export function useCategorySuggestion(direction: FinanceDirection, partyId: stri
   });
 }
 
-export function useRecurrences(enabled = true) {
+/** `direction`: pede só a direção que o perfil vê (o servidor também filtra; aqui o pedido já sai certo). */
+export function useRecurrences(enabled = true, direction?: FinanceDirection) {
   const companyId = useFinanceCompanyId();
-  return useQuery({ queryKey: financeKeys.recurrences(companyId), queryFn: listRecurrences, enabled });
+  return useQuery({ queryKey: [...financeKeys.recurrences(companyId), direction ?? "todas"], queryFn: () => listRecurrences(direction), enabled });
 }
 
 export function useInstallmentCharges(installmentId: string, enabled: boolean) {

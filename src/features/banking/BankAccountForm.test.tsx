@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -80,6 +81,61 @@ describe("Formulário de conta (F3-I2)", () => {
     await user.type(bank, "bradesco");
     await user.keyboard("{ArrowDown}{Enter}");
     expect(bank).toHaveValue("237 · Bradesco");
+  });
+
+  it("FIX-TELAS1 item 1: código digitado + Enter grava o código e o envio vem depois, com o código certo", async () => {
+    renderForm();
+    const dialog = await screen.findByRole("dialog", { name: "Nova conta" });
+    const user = userEvent.setup();
+    await user.type(within(dialog).getByLabelText("Nome da conta"), "Itaú Empresa");
+    const bank = within(dialog).getByRole("combobox", { name: "Banco" });
+    await user.type(bank, "341{Enter}");
+    // o primeiro Enter só resolve o banco: nada foi enviado com o código antigo
+    expect(mocked.post).not.toHaveBeenCalled();
+    expect(bank).toHaveValue("341 · Itaú Unibanco");
+    await user.click(within(dialog).getByRole("button", { name: "Salvar conta" }));
+    await waitFor(() => expect(mocked.post).toHaveBeenCalledTimes(1));
+    expect(mocked.post.mock.calls[0]![1]).toMatchObject({ bankCode: "341" });
+  });
+
+  it("FIX-TELAS1 item 1: nome digitado que identifica um banco só + Enter também resolve", async () => {
+    renderForm();
+    const dialog = await screen.findByRole("dialog", { name: "Nova conta" });
+    const user = userEvent.setup();
+    const bank = within(dialog).getByRole("combobox", { name: "Banco" });
+    await user.type(bank, "bradesco{Enter}");
+    expect(bank).toHaveValue("237 · Bradesco");
+    expect(mocked.post).not.toHaveBeenCalled();
+  });
+
+  it("FIX-TELAS1 item 1: texto que não vira banco + Enter mostra o erro e não envia a conta", async () => {
+    renderForm();
+    const dialog = await screen.findByRole("dialog", { name: "Nova conta" });
+    const user = userEvent.setup();
+    await user.type(within(dialog).getByLabelText("Nome da conta"), "Conta X");
+    const bank = within(dialog).getByRole("combobox", { name: "Banco" });
+    await user.type(bank, "zzzz{Enter}");
+    expect(await within(dialog).findByText(/Escolha um banco da lista ou digite o código de 3 dígitos/u)).toBeInTheDocument();
+    expect(bank).toHaveAttribute("aria-invalid", "true");
+    expect(mocked.post).not.toHaveBeenCalled();
+  });
+
+  it("FIX-TELAS1 item 10: a data de hoje chegando depois (saldos carregaram) não apaga o que já foi digitado", async () => {
+    function Harness() {
+      const [today, setToday] = useState("2026-12-08");
+      return (
+        <>
+          <button type="button" onClick={() => setToday(TODAY)}>virar o dia</button>
+          <BankAccountForm open onOpenChange={() => undefined} account={null} today={today} />
+        </>
+      );
+    }
+    renderWithClient(<Harness />);
+    const dialog = await screen.findByRole("dialog", { name: "Nova conta" });
+    const user = userEvent.setup();
+    await user.type(within(dialog).getByLabelText("Nome da conta"), "Conta do João");
+    fireEvent.click(screen.getByText("virar o dia"));
+    expect(within(dialog).getByLabelText("Nome da conta")).toHaveValue("Conta do João");
   });
 
   it("Caixa (dinheiro) não pede banco, agência nem número", async () => {

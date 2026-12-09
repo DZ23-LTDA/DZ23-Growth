@@ -29,6 +29,7 @@ export const NEW_RECORD_IDS = [
   "venda",
   "orcamento",
   "transferencia",
+  "cobranca",
   "nota",
 ] as const;
 
@@ -122,6 +123,10 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   transferencia: {
     label: "Nova transferência", keys: ["n", "t"], access: { resource: "bank_accounts", action: "create" },
     availableFrom: "F3", moduleId: "bancos", keywords: ["conta bancaria"],
+  },
+  cobranca: {
+    label: "Nova cobrança", keys: ["n", "b"], access: { resource: "charges", action: "create" },
+    availableFrom: "F3", moduleId: "cobrancas", keywords: ["boleto", "pix", "link de pagamento", "receber"],
   },
   nota: {
     label: "Nova nota fiscal", keys: ["n", "n"], access: { resource: "fiscal", action: "create" },

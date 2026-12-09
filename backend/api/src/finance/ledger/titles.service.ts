@@ -130,6 +130,8 @@ export type TitleListItem = {
   status: TitleRow['status'];
   overdue: boolean;
   origin: FinanceOrigin;
+  /** F3-FIX10: referência da origem (id da venda, contrato…) — o selo "Veio da Venda nº 123" da lista vira link. */
+  originRef: string | null;
   originLabel: string;
   documentStatus: TitleRow['documentStatus'];
   categoryIds: string[];
@@ -683,7 +685,7 @@ function listItem(row: TitleRow, names: { categories: Map<string, string>; costC
     installmentId: row.installmentId, documentId: row.documentId, direction: row.direction, number: row.number, installments: row.installmentsCount,
     partyId: row.partyId, partyName: row.partyName, description: row.description, documentNumber: row.documentNumber, competenceDate: row.competenceDate,
     dueDate: row.dueDate, amountCents: row.amountCents, paidCents: row.paidCents, openCents: row.openCents, status: row.status, overdue: row.overdue,
-    origin: row.origin, originLabel: ORIGIN_LABELS[row.origin], documentStatus: row.documentStatus,
+    origin: row.origin, originRef: row.originRef ?? null, originLabel: ORIGIN_LABELS[row.origin], documentStatus: row.documentStatus,
     categoryIds: row.categoryIds, categoryNames: row.categoryIds.map((id) => names.categories.get(id) ?? 'Categoria removida'),
     costCenterIds: row.costCenterIds, costCenterNames: row.costCenterIds.map((id) => names.costCenters.get(id) ?? 'Centro removido'),
     ownerId: row.ownerId, expectedBankAccountId: row.expectedBankAccountId, paymentMethod: row.paymentMethod, dunningPaused: row.dunningPaused,

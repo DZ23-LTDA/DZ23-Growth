@@ -3,7 +3,9 @@
 - **Status:** aceito. Formaliza o que está implementado e registra as lacunas (09/12/2026, F3-PRE). Atualizado na
   F3-ARRED (09/12/2026): arredondamento pela NBR 5891 (L-01) e imputação juros → multa → principal (L-02), §7. Atualizado
   na F3-FIX9 (09/12/2026): L-11 resolvida (todo arredondamento pela NBR 5891), retrato dos encargos por baixa e parte da
-  porção no crédito (§7.2), conciliação com o crédito, §5 e lacunas revistas.
+  porção no crédito (§7.2), conciliação com o crédito, §5 e lacunas revistas. Atualizado na F3-FIX10 (09/12/2026):
+  §8 — tarifa do provedor (pendência sem título, trava da origem, líquido 0, categoria ausente) e piso de R$ 1,00 no
+  arredondamento `inteiro` do catálogo (L-11).
 - **Base:** HEAD `89ae438c` (`dz23/f3-financeiro-bancos-cobranca`).
 - **Normas de referência:** GOAL V3.2 §5 itens 11 e 12; Plano Mestre V3.1 §4.1 item 11 e §18.9.
 - **Escopo:** domínios novos da F3 (`finance/`, `banking/`, `payments/`, `dunning/`) e a ponte com as tabelas da F2.
@@ -211,3 +213,38 @@ empate exato.
   vira pagamento a mais (pendência "sem título") para uma pessoa resolver — registrado como PEND-22; (d) cada baixa
   arredonda os encargos próprios e a parte da porção (NBR 5891), então o crédito pode diferir em 1 centavo por baixa do
   cálculo contínuo.
+
+## 8. Decisões da F3-FIX10 (09/12/2026)
+
+### 8.1 Tarifa do provedor (L-10, complemento)
+
+- **Tarifa baixada mesmo quando o principal vira pendência sem título.** Quando o pagamento chega numa cobrança
+  encerrada (ou com o título cancelado) o dinheiro vira pagamento sem título (pendência, pelo BRUTO) — e a tarifa é
+  registrada e baixada assim mesmo, na conta das cobranças. Motivo: o provedor descontou a tarifa de verdade; o saldo da
+  conta do provedor no DZ23 só bate com o extrato dele se a tarifa sair. A pendência resolve o principal (aplicar em
+  outra parcela ou devolver); a tarifa não depende dela. (Ruling do coordenador, auditoria Qwen do lote 13.)
+- **Título da tarifa travado pela origem.** `cobranca` entrou em `LOCKED_ORIGINS`: a pessoa não edita nem cancela o
+  título da tarifa (409 `FINANCE_TITLE_LOCKED_BY_ORIGIN`); só o fluxo da cobrança (`via: 'cobranca'`) cancela/devolve.
+  Estorno da baixa segue livre, como em toda origem travada. O índice `fin_documents_origin_key` (000300) continua com
+  as 4 origens de antes (`ORIGIN_KEY_ORIGINS`); a referência da tarifa é única pelo índice próprio da 001802.
+- **Líquido 0 é inválido.** Líquido informado igual a 0 (tarifa = bruto) é tratado como informação inválida: a baixa
+  segue pelo bruto, sem tarifa, e o log de aviso leva só o provedor e o código (`NET_ZERO_OR_FULL_FEE`), nenhum valor,
+  id ou dado de pessoa.
+- **Categoria `tarifas` ausente** (empresa fora do seed): a baixa do cliente NÃO falha; a tarifa fica PENDENTE,
+  registrada na trilha (`charge.provider_fee.category_missing`, com bruto, líquido, tarifa e conta) e no log
+  (`payment_webhook.provider_fee_pending`). A procura da categoria vem antes de qualquer gravação da tarifa.
+- **Devolução da tarifa (`providerFeeRefundedCents`)**: nenhum adaptador informa hoje (documentado na porta); o ramo
+  existe e é testado com o evento montado à mão.
+
+### 8.2 L-11 complemento: piso de R$ 1,00 no arredondamento `inteiro` do catálogo
+
+- Arredondamento `inteiro` (NBR 5891) de preço POSITIVO nunca vira R$ 0,00: se o resultado for zero, vale R$ 1,00
+  (R$ 0,50 → R$ 1,00; R$ 0,49 → R$ 1,00; R$ 0,00 continua R$ 0,00). Acima de R$ 1,00 a regra não muda (R$ 1,50 → R$ 2,00;
+  R$ 2,50 → R$ 2,00). Decisão de produto do coordenador (auditoria do lote 12): produto com preço não pode zerar por
+  arredondamento. Código: `applyRounding` em `backend/api/src/routes/catalog/price-adjustment.ts`; testes em
+  `tests/f3-fix10-lote12.test.ts`. Custo se errado: uma regra a remover.
+
+### 8.3 Regra de arredondamento desconhecida
+
+- `divideByRule` só aceita as versões gravadas (`nbr5891-half-even-v1`, `half-away-v1`); qualquer outro texto falha com
+  `MONEY_ROUNDING_RULE_UNKNOWN` (antes caía calado no meio-par).

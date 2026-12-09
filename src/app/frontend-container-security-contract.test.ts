@@ -63,7 +63,11 @@ describe("frontend container security contract", () => {
     // token na URL; só ela tem no-referrer. O resto do app mantém a política do Google Identity.
     const publicQuote = /location \^~ \/orcamento\/ \{[\s\S]*?\n {2}\}/u.exec(nginxConfig)?.[0] ?? "";
     expect(publicQuote).toContain('Referrer-Policy "no-referrer"');
-    const rest = nginxConfig.replace(publicQuote, "");
+    // F3-I4: a cobrança por link (/cobranca/<token>) segue a mesma regra do orçamento.
+    const publicCharge = /location \^~ \/cobranca\/ \{[\s\S]*?\n {2}\}/u.exec(nginxConfig)?.[0] ?? "";
+    expect(publicCharge).toContain('Referrer-Policy "no-referrer"');
+    expect(publicCharge).toContain('X-Robots-Tag "noindex, nofollow, noarchive"');
+    const rest = nginxConfig.replace(publicQuote, "").replace(publicCharge, "");
     const policies = [...rest.matchAll(/Referrer-Policy\s+"([^"]+)"/gu)]
       .map((match) => match[1]);
 

@@ -46,6 +46,20 @@ describe("api do Financeiro (F3-I1)", () => {
   });
 });
 
+describe("FIX-TELAS1 item 6: 'nada foi duplicado' só quando a chave de idempotência garante", () => {
+  it("sem chave (padrão): erro de rede não promete nada sobre duplicação", () => {
+    expect(financeErrorInfo(apiError(0, "NETWORK", "x")).message).not.toMatch(/duplicad/u);
+    expect(financeErrorInfo(new Error("Failed to fetch")).message).not.toMatch(/duplicad/u);
+    expect(financeErrorInfo(new Error("Failed to fetch")).message).toMatch(/Sem conexão/u);
+  });
+
+  it("com chave (idempotent): rede e 5xx afirmam que repetir não duplica; 4xx não", () => {
+    expect(financeErrorInfo(new Error("Failed to fetch"), undefined, { idempotent: true }).message).toMatch(/nada foi duplicado/u);
+    expect(financeErrorInfo(apiError(503, "INTERNAL", "Servidor fora do ar."), undefined, { idempotent: true }).message).toMatch(/nada será duplicado/u);
+    expect(financeErrorInfo(apiError(422, "INVALID", "Valor inválido."), undefined, { idempotent: true }).message).toBe("Valor inválido.");
+  });
+});
+
 describe("ChargeDialog — Cobrar", () => {
   it("gera uma cobrança por parcela, cada uma com a sua chave", async () => {
     const user = userEvent.setup();
@@ -60,6 +74,51 @@ describe("ChargeDialog — Cobrar", () => {
     expect(posts).toHaveLength(2);
     expect(posts.every((c) => (c.body as { kind: string }).kind === "pix")).toBe(true);
     expect(new Set(posts.map((c) => (c.body as { idempotencyKey: string }).idempotencyKey)).size).toBe(2);
+  });
+
+  const TWO = [{ installmentId: PARC_1, description: "A", openCents: 1000 }, { installmentId: PARC_2, description: "B", openCents: 2000 }];
+
+  it("FIX-TELAS1 itens 4 e 13: falha na 2ª parcela mantém o diálogo aberto com o resultado, e repetir só cobra a que faltou com a MESMA chave", async () => {
+    const user = userEvent.setup();
+    const onDone = vi.fn();
+    const onOpenChange = vi.fn();
+    let second = 0;
+    server.overrides.set(`POST /api/finance/installments/${PARC_1}/charges`, () => ({ success: true, data: { charge: { id: "c1" } } }));
+    server.overrides.set(`POST /api/finance/installments/${PARC_2}/charges`, () => {
+      second += 1;
+      if (second === 1) throw apiError(500, "INTERNAL", "Falha passageira do provedor.");
+      return { success: true, data: { charge: { id: "c2" } } };
+    });
+    renderFinance(<ChargeDialog open onOpenChange={onOpenChange} onDone={onDone} targets={TWO} />);
+    await user.click(screen.getByRole("button", { name: "Gerar cobrança" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("1 de 2 cobranças foram geradas");
+    expect(alert).toHaveTextContent("Falha passageira do provedor.");
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    const results = screen.getByRole("list", { name: "Resultado por parcela" });
+    expect(results).toHaveTextContent(/A.*cobrança gerada/u);
+    expect(results).toHaveTextContent(/B.*faltou/u);
+
+    await user.click(screen.getByRole("button", { name: "Repetir as que faltam (1)" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const to1 = server.calls.filter((c) => c.method === "POST" && c.path === `/api/finance/installments/${PARC_1}/charges`);
+    const to2 = server.calls.filter((c) => c.method === "POST" && c.path === `/api/finance/installments/${PARC_2}/charges`);
+    expect(to1).toHaveLength(1);
+    expect(to2).toHaveLength(2);
+    expect((to2[0]!.body as { idempotencyKey: string }).idempotencyKey).toBe((to2[1]!.body as { idempotencyKey: string }).idempotencyKey);
+  });
+
+  it("FIX-TELAS1 item 4: 409 CHARGE_ALREADY_ACTIVE vira 'já cobrada' e o lote segue", async () => {
+    const user = userEvent.setup();
+    const onDone = vi.fn();
+    server.overrides.set(`POST /api/finance/installments/${PARC_1}/charges`, () => { throw apiError(409, "CHARGE_ALREADY_ACTIVE", "Esta parcela já tem uma cobrança ativa."); });
+    server.overrides.set(`POST /api/finance/installments/${PARC_2}/charges`, () => ({ success: true, data: { charge: { id: "c2" } } }));
+    renderFinance(<ChargeDialog open onOpenChange={vi.fn()} onDone={onDone} targets={TWO} />);
+    await user.click(screen.getByRole("button", { name: "Gerar cobrança" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(server.calls.filter((c) => c.method === "POST" && c.path === `/api/finance/installments/${PARC_2}/charges`)).toHaveLength(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("provedor sem credencial: 'Pronto, aguardando credencial' e nada é gerado", async () => {

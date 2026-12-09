@@ -43,7 +43,7 @@ const ALL_ACTIONS: AccessGrant['actions'] = ['view', 'create', 'edit', 'delete',
 
 export type ApiBody = { data: any; error: { code: string; message: string; details?: any } | null }; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre no teste
 
-export async function buildReconciliationFixture(options: { audit?: AuditSink } = {}) {
+export async function buildReconciliationFixture(options: { audit?: AuditSink; actorNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>> } = {}) {
   const setup = new InMemoryFinanceSetupRepository({ now: NOW });
   await setup.provisionDefaults(scopeA);
   const accountA = await setup.saveBankAccount(null, scopeA, { name: 'Banco A', kind: 'corrente', openingDate: '2027-01-01', openingBalanceCents: 100_000 }, 'u');
@@ -105,7 +105,8 @@ export async function buildReconciliationFixture(options: { audit?: AuditSink } 
     for (const method of [route.method].flat()) if (method !== 'HEAD') routes.push(`${method} ${route.url}`);
   });
   await registerErrorHandlerPlugin(app);
-  await registerBankingReconciliationRoutes(app, { backend, audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }), now: NOW });
+  await registerBankingReconciliationRoutes(app, { backend, audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }), now: NOW,
+    ...(options.actorNames ? { actorNames: options.actorNames } : {}) });
   await app.ready();
 
   const categories = async (kind: 'receita' | 'despesa') => setup.listCategories(null, scopeA, { kind });

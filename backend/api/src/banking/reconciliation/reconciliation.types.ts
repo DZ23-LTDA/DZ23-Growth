@@ -1,4 +1,4 @@
-import type { FinanceDirection } from '../../../../shared/src/finance.js';
+import type { FinanceDirection, FinanceOrigin } from '../../../../shared/src/finance.js';
 import type { SettlementSource, TitleVisibility } from '../../finance/ledger/ledger.types.js';
 
 /**
@@ -40,6 +40,8 @@ export interface SettlementCandidate extends TitleVisibilityFields {
   source: SettlementSource;
   partyId: string | null;
   description: string;
+  /** F3-FIX10: origem do TÍTULO da baixa (venda, cobranca = tarifa do provedor…), para a sugestão trazer em campo. */
+  documentOrigin: FinanceOrigin;
 }
 
 /** Linha da consulta de baixas: com o que impede ligar (estornada ou já ligada a outra linha ativa). */
@@ -136,6 +138,12 @@ export interface ReconciliationSuggestion {
   counterpartTransactionId?: string;
   ruleId?: string;
   proposedDocument?: { direction: FinanceDirection; partyId?: string; categoryId: string; costCenterId?: string; description: string };
+  /**
+   * F3-FIX10 (pendência da I3): de onde vem a baixa que já existe, em CAMPO (só em `baixa_existente`). A tela não
+   * depende mais do texto de `reasons`: `source` (cobranca = paga pelo aviso do provedor, manual, pdv…), origem do título
+   * (`documentOrigin`) e `providerFee` (a baixa é a tarifa que o provedor descontou).
+   */
+  origin?: { source: SettlementSource; documentOrigin: FinanceOrigin; providerFee: boolean; paidOn: string; documentId: string };
   reasons: string[];
 }
 

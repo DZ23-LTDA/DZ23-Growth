@@ -145,6 +145,7 @@ export function suggest(line: BankTransactionView, candidates: Candidates, rules
         kind: 'baixa_existente' as const,
         confidence: clamp(90 + (distance === 0 ? 8 : distance <= 1 ? 5 : 2) - ambiguity),
         settlementIds: [row.settlementId],
+        origin: { source: row.source, documentOrigin: row.documentOrigin, providerFee: row.documentOrigin === 'cobranca', paidOn: row.paidOn, documentId: row.documentId },
         reasons: [`Dinheiro já baixado em ${brDate(row.paidOn)} (${SOURCE_LABEL[row.source]}): ${row.description}.`, 'Mesmo valor e mesma conta: ligue a linha a essa baixa (nada é baixado de novo).'],
       }));
   }

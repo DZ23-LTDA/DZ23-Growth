@@ -73,6 +73,18 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
     expect(screen.queryByRole("group", { name: "Mais itens" })).toBeNull();
   });
 
+  it("FIX-TELAS1 item 8: 'Mais' recolhido não aponta para um grupo que não existe (aria-controls só com o grupo no DOM)", async () => {
+    const user = userEvent.setup();
+    renderMenu("servicos");
+    expect(maisButton()).not.toHaveAttribute("aria-controls");
+    await user.click(maisButton());
+    const controls = maisButton().getAttribute("aria-controls");
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls!)).toBe(maisGroup());
+    await user.click(maisButton());
+    expect(maisButton()).not.toHaveAttribute("aria-controls");
+  });
+
   it("'Mais' aberto lista exatamente o resto, e sempre que o menu tem itens fora do ramo", async () => {
     const user = userEvent.setup();
     renderMenu("servicos");

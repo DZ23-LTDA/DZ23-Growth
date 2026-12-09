@@ -127,7 +127,7 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
 
           <div className="space-y-1">
             <Field label="Sai da conta" id={ids.from}>
-              <NativeSelect id={ids.from} value={from} aria-invalid={errors.from ? true : undefined} onChange={(event) => setFrom(event.target.value)}>
+              <NativeSelect id={ids.from} value={from} aria-invalid={errors.from ? true : undefined} aria-describedby={errors.from ? `${ids.from}-erro` : undefined} onChange={(event) => setFrom(event.target.value)}>
                 <option value="">Escolha a conta</option>
                 {accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
               </NativeSelect>
@@ -138,7 +138,7 @@ export function TransferDialog({ open, onOpenChange, accounts, balances = [], to
 
           <div className="space-y-1">
             <Field label="Entra na conta" id={ids.to}>
-              <NativeSelect id={ids.to} value={to} aria-invalid={errors.to ? true : undefined} onChange={(event) => setTo(event.target.value)}>
+              <NativeSelect id={ids.to} value={to} aria-invalid={errors.to ? true : undefined} aria-describedby={errors.to ? `${ids.to}-erro` : undefined} onChange={(event) => setTo(event.target.value)}>
                 <option value="">Escolha a conta</option>
                 {accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
               </NativeSelect>

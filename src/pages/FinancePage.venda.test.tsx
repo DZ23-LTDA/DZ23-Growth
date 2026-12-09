@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiMock, routeApi, setViewport } from "@/test/parties";
 import {
-  DOC_ID, financeRoutes, makeDetail, makeItem, makeSaleDetail, newFake, renderFinance, type FakeFinance,
+  CAT_VENDAS, DOC_ID, financeRoutes, makeDetail, makeItem, makeSaleDetail, newFake, renderFinance, type FakeFinance,
 } from "@/features/finance/test-utils";
 
 import { FinancePage } from "./FinancePage";
@@ -112,6 +112,26 @@ describe("Financeiro ↔ venda (F2-G8, migrado na F3-I1)", () => {
     expect(await screen.findByRole("tab", { name: "A receber" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "A pagar" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Recorrentes" })).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS1 item 19: ?aba=receber&situacao=vencido&competencia=2026-11&categoria=<id> abre a lista já filtrada, com os filtros preenchidos", async () => {
+    renderFinance(<FinancePage />, `/dashboard/financeiro?aba=receber&situacao=vencido&competencia=2026-11&categoria=${CAT_VENDAS}`);
+    await waitFor(() => {
+      const call = [...server.calls].reverse().find((c) => c.method === "GET" && c.path === "/api/finance/titles");
+      expect(call?.query).toMatchObject({ direction: "receber", status: "vencida", competence: "2026-11", categoryId: CAT_VENDAS });
+    });
+    expect(screen.getByLabelText("Situação")).toHaveValue("vencida");
+    expect(await screen.findByLabelText("Competência")).toHaveValue("2026-11");
+    await waitFor(() => expect(screen.getByLabelText("Categoria")).toHaveValue(CAT_VENDAS));
+  });
+
+  it("FIX-TELAS1 item 19: valores inválidos no endereço são ignorados (nada de filtro quebrado)", async () => {
+    renderFinance(<FinancePage />, "/dashboard/financeiro?aba=pagar&situacao=qualquer&competencia=hoje&categoria=nao-e-uuid");
+    await waitFor(() => expect(server.calls.some((c) => c.method === "GET" && c.path === "/api/finance/titles")).toBe(true));
+    const call = server.calls.find((c) => c.method === "GET" && c.path === "/api/finance/titles")!;
+    expect(call.query).not.toHaveProperty("status");
+    expect(call.query).not.toHaveProperty("competence");
+    expect(call.query).not.toHaveProperty("categoryId");
   });
 
   it("acessibilidade (axe) da lista e do formulário travado", async () => {

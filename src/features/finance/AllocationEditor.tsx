@@ -100,6 +100,7 @@ export function AllocationEditor({ values, totalCents, categories, costCenters, 
             {values.lines.map((line, index) => {
               const amount = computed[index]?.amountCents ?? 0;
               const catError = errors[`lines.${index}.categoryId`];
+              const amountError = errors[`lines.${index}.amount`];
               return (
                 <li key={line.key} className="space-y-2 rounded-md border border-border p-2">
                   <div className="flex items-center justify-between">
@@ -138,9 +139,20 @@ export function AllocationEditor({ values, totalCents, categories, costCenters, 
                         <p className="text-sm font-medium tabular-nums">{brl(amount)}</p>
                       </div>
                     ) : (
-                      <Field label={`Valor da linha ${index + 1}`} labelClassName="text-xs">
-                        <Input value={line.amount} inputMode="decimal" disabled={disabled} placeholder="0,00" onChange={(event) => patchLine(line.key, { amount: event.target.value })} />
-                      </Field>
+                      <div className="space-y-1">
+                        <Field label={`Valor da linha ${index + 1}`} labelClassName="text-xs">
+                          <Input
+                            value={line.amount}
+                            inputMode="decimal"
+                            disabled={disabled}
+                            placeholder="0,00"
+                            aria-invalid={amountError ? true : undefined}
+                            aria-describedby={amountError ? `${baseId}-l${index}-valor-erro` : undefined}
+                            onChange={(event) => patchLine(line.key, { amount: event.target.value })}
+                          />
+                        </Field>
+                        <FieldError id={`${baseId}-l${index}-valor-erro`} message={amountError} />
+                      </div>
                     )}
                   </div>
                 </li>

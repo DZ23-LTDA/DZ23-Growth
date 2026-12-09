@@ -33,7 +33,7 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     expect(table).toEqual({
       cliente: "n c", fornecedor: "n f", produto: "n p", servico: "n s", tarefa: "n a", compromisso: "n e",
       oportunidade: "n l", receita: "n r", despesa: "n d", compra: "n m", contrato: "n k", venda: "n v",
-      orcamento: "n o", transferencia: "n t", nota: "n n",
+      orcamento: "n o", transferencia: "n t", cobranca: "n b", nota: "n n",
     });
   });
 

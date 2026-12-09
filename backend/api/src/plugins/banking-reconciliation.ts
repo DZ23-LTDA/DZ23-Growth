@@ -11,12 +11,14 @@ import { LedgerCashFlowRepository, PostgresCashFlowRepository } from '../finance
 import { postgresFinanceTitlesBackend } from '../finance/ledger/titles.service.js';
 import { reconciliationHandlers } from '../routes/finance/reconciliation.handlers.js';
 import { reconciliationSchemas } from '../routes/finance/reconciliation.schemas.js';
+import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { AuditActorNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import type { BankTransactionStatus, InMemoryBankTransaction, ReconciliationRecord, ReconciliationRepository } from '../banking/reconciliation/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { FinanceTitlesBackend } from '../finance/ledger/titles.service.js';
@@ -61,6 +63,8 @@ export type BankingReconciliationPluginDependencies = {
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   now?: () => Date;
+  /** F3-FIX10: nome de exibição de quem conciliou/desfez (trilha). Padrão: perfil do usuário (`app.users`), nunca o e-mail. */
+  actorNames?: AuditActorNameResolver;
 };
 
 type DataPermission = 'workspace:data:read' | 'workspace:data:write';
@@ -115,7 +119,9 @@ export async function registerBankingReconciliationRoutes(app: FastifyInstance, 
     };
   };
 
-  const h = reconciliationHandlers({ backend, contextOf, ...(dependencies.now ? { now: dependencies.now } : {}) });
+  const actorNames: AuditActorNameResolver = dependencies.actorNames
+    ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
+  const h = reconciliationHandlers({ backend, contextOf, actorNames, ...(dependencies.now ? { now: dependencies.now } : {}) });
   const s = reconciliationSchemas;
 
   app.get('/api/finance/reconciliation', { schema: s.list, preValidation: accessFirst('view') }, h.list);

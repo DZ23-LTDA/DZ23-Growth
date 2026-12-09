@@ -58,6 +58,15 @@ describe("Transferência entre contas (F3-I2)", () => {
     expect(within(dialog).queryByText("Escolha contas diferentes.")).not.toBeInTheDocument();
   });
 
+  it("FIX-TELAS1 item 10: os selects Sai/Entra ligam a mensagem de erro por aria-describedby", async () => {
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Transferir entre contas" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Transferir" }));
+    const from = within(dialog).getByLabelText("Sai da conta");
+    expect(from).toHaveAccessibleDescription(/Escolha a conta de origem\./u);
+    expect(within(dialog).getByLabelText("Entra na conta")).toHaveAccessibleDescription(/Escolha a conta de destino\./u);
+  });
+
   it("contas de origem pré-escolhida (vindo do cartão)", async () => {
     renderDialog({ fromAccountId: CAIXA_ID });
     const dialog = await screen.findByRole("dialog", { name: "Transferir entre contas" });

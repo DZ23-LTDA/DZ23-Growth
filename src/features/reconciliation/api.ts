@@ -27,9 +27,17 @@ export function serverCodeOf(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** Erro que a própria tela detectou, com a mensagem já em português para a pessoa (nada foi enviado). */
+export class ScreenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScreenError";
+  }
+}
+
 /** Mensagem do servidor (já em português, com a próxima ação) ou uma genérica. */
 export function errorMessage(error: unknown, fallback = "Não foi possível concluir. Confira a internet e tente de novo."): string {
-  if (error instanceof ApiError && error.message) return error.message;
+  if ((error instanceof ApiError || error instanceof ScreenError) && error.message) return error.message;
   return fallback;
 }
 
@@ -485,18 +493,23 @@ export function differenceOf(error: unknown): number | null {
 
 export const DUPLICATE_IGNORE_REASON = "Duplicata: a mesma transação já foi conciliada pela linha irmã.";
 
+const STALE_SUGGESTION = "A sugestão veio incompleta e nada foi enviado. Atualize a tela e tente de novo.";
+
 export async function applySuggestionRequest(line: Pick<ReconciliationLine, "id">, suggestion: Suggestion, idempotencyKey: string): Promise<unknown> {
   switch (suggestion.kind) {
     case "baixa_existente":
-      return confirmReconciliation({ transactionId: line.id, kind: "baixa_existente", settlementIds: suggestion.settlementIds ?? [], idempotencyKey });
+      if (!suggestion.settlementIds || suggestion.settlementIds.length === 0) throw new ScreenError(STALE_SUGGESTION);
+      return confirmReconciliation({ transactionId: line.id, kind: "baixa_existente", settlementIds: suggestion.settlementIds, idempotencyKey });
     case "baixa_nova":
     case "baixa_multipla":
-      return confirmReconciliation({ transactionId: line.id, kind: "baixa_nova", installments: suggestion.installments ?? [], idempotencyKey });
+      if (!suggestion.installments || suggestion.installments.length === 0) throw new ScreenError(STALE_SUGGESTION);
+      return confirmReconciliation({ transactionId: line.id, kind: "baixa_nova", installments: suggestion.installments, idempotencyKey });
     case "transferencia":
-      return reconcileTransfer({ transactionId: line.id, counterpartTransactionId: suggestion.counterpartTransactionId ?? "", idempotencyKey });
+      if (!suggestion.counterpartTransactionId) throw new ScreenError(STALE_SUGGESTION);
+      return reconcileTransfer({ transactionId: line.id, counterpartTransactionId: suggestion.counterpartTransactionId, idempotencyKey });
     case "titulo_novo_por_regra": {
       const document = suggestion.proposedDocument;
-      if (!document) throw new Error("A sugestão não trouxe o lançamento a criar. Atualize a tela.");
+      if (!document) throw new ScreenError("A sugestão não trouxe o lançamento a criar. Atualize a tela.");
       return createTitleFromLine({
         transactionId: line.id,
         categoryId: document.categoryId,

@@ -1,6 +1,8 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 
 import { accountingEventId, competenceOf, infoLines } from '../../accounting-events/index.js';
+import { decideAccess } from '../../access-control/access-policy.js';
+import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 
 import { installmentVisible, isAccountVisible, titleVisibilities } from '../../finance/ledger/title-visibility.js';
 import { existingSettlementWindow, suggest, suggestedTotal } from './reconciliation-engine.js';
@@ -383,6 +385,10 @@ export class ReconciliationService<Tx = unknown> {
           ...(proposed.costCenterId ? { costCenterId: proposed.costCenterId } : {}) }, { ...MANUAL, ruleId: chosen.ruleId ?? null, confidence: chosen.confidence });
       }
       case 'duplicata':
+        // F3-FIX10 (item 9, auditoria lote 14): ignorar exige a MESMA permissão da rota própria (/ignore →
+        // reconciliation.edit). O lote só exige `create` na entrada; sem `edit`, esta linha volta 403 por linha
+        // (ACCESS_ACTION_DENIED) e as outras seguem — o contrato "resultado por linha" fica igual.
+        requireReconciliationAction(actor, 'edit');
         return this.ignore(tx, actor, scope, { transactionId: line.id, reason: 'Duplicata da linha irmã (arquivo × Open Finance)' });
     }
   }
@@ -718,6 +724,18 @@ export class ReconciliationService<Tx = unknown> {
     } catch (error) {
       throw translateReconciliationError(error);
     }
+  }
+}
+
+/**
+ * F3-FIX10 (item 9): a ação que o lote vai fazer numa linha exige a mesma permissão da rota individual. Ator do sistema
+ * (conciliação automática) passa; dono passa; perfil sem a ação → 403 ACCESS_ACTION_DENIED (por linha, no lote).
+ */
+function requireReconciliationAction(actor: ReconciliationActor, action: 'create' | 'edit'): void {
+  if (actor.access === 'system') return;
+  const target = { resource: 'reconciliation' as const, action };
+  if (!decideAccess(actor.actorId, actor.access, target).allowed) {
+    throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', target));
   }
 }
 

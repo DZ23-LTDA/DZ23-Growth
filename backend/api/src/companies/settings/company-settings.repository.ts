@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 
 import { isBusinessBranch, isBusinessSubtype } from '../../../../shared/src/business-branch.js';
+import { normalizeMenuPinned } from '../../../../shared/src/menu-modules.js';
 import { companies } from '../../membership/repositories/index.js';
 import { companyTypeForBranch } from '../services/companies.service.js';
 import { companySettings } from './company-settings.schema.js';
@@ -216,6 +217,7 @@ function toCompanySettings(row: CompanySettingsRow): CompanySettings {
     ...(row.branchConfirmedAt ? { branchConfirmedAt: row.branchConfirmedAt.toISOString() } : {}),
     cnaeSecondary: Array.isArray(row.cnaeSecondary) ? row.cnaeSecondary.filter((code) => typeof code === 'string') : [],
     onboardingState: toOnboardingState(row.onboardingState),
+    menuPinned: normalizeMenuPinned(Array.isArray(row.menuPinned) ? row.menuPinned : []),
     ...(row.createdBy ? { createdBy: row.createdBy } : {}),
     ...(row.updatedBy ? { updatedBy: row.updatedBy } : {}),
     createdAt: row.createdAt.toISOString(),
@@ -256,6 +258,7 @@ function toDatabasePatch(patch: CompanySettingsUpsertInput['patch']) {
     ...(patch.businessSubtype !== undefined ? { businessSubtype: patch.businessSubtype } : {}),
     ...(patch.branchSource !== undefined ? { branchSource: patch.branchSource } : {}),
     ...(patch.branchConfirmedAt !== undefined ? { branchConfirmedAt: new Date(patch.branchConfirmedAt) } : {}),
+    ...(patch.menuPinned !== undefined ? { menuPinned: [...patch.menuPinned] } : {}),
   };
 }
 

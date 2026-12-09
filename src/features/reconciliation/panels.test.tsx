@@ -78,7 +78,7 @@ describe("CreateTitleFromLine (F3-I3)", () => {
     expect(body).toMatchObject({
       transactionId: line.id, categoryId: "c1000000-0000-4000-8000-000000000001", description: "TARIFA PACOTE SERVICOS", learnRule: true,
     });
-    expect(String(body!.idempotencyKey).length).toBeGreaterThanOrEqual(8);
+    expect(body!.idempotencyKey).toMatch(/^concil-titulo_[0-9a-f-]{36}$/u);
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(toast.success).toHaveBeenCalledWith("Lançamento criado e conciliado.");
   });
