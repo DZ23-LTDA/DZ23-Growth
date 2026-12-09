@@ -60,7 +60,7 @@
     {
       "ruleId": "js/insufficient-password-hash",
       "uri": "backend/api/src/accounting-events/accounting-event.ts",
-      "primaryLocationLineHash": "68e7e1b118800f6a:1",
+      "primaryLocationLineHash": "1777321ee26356d1:1",
       "maxOccurrences": 1,
       "messageIncludes": "hashed insecurely",
       "rationale": "SHA-256 is the integrity digest of the canonical AccountingEvent payload (ADR-0003), recomputed by the database trigger; the payload carries only ids, amounts and dates (the actor is a user uuid), never a password or authentication secret."

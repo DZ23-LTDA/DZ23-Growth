@@ -209,8 +209,9 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
 
   it('só venda confirmada entra e o relatório reconcilia com as contas a receber vinculadas (differenceCents 0)', async () => {
     const report = await reports.summary(scopeA, { ...DECEMBER, groupBy: 'dia' }, { canSeeReceivables: true });
+    // F3-FIX9 (L-11): ticket médio pela NBR 5891 — 14501 / 2 = 7250,5 → empate vai ao par: 7250 (antes 7251).
     expect(report.totals).toEqual({
-      count: 2, grossCents: 15501, discountCents: 1000, netCents: 14501, averageTicketCents: 7251, receivableOpenCents: 9751, receivedCents: 4750,
+      count: 2, grossCents: 15501, discountCents: 1000, netCents: 14501, averageTicketCents: 7250, receivableOpenCents: 9751, receivedCents: 4750,
     });
     expect(report.reconciliation).toEqual({ salesNetCents: 14501, receivablesCents: 14501, differenceCents: 0 });
     expect(report.groups).toEqual([

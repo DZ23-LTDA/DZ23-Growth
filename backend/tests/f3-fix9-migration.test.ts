@@ -58,6 +58,9 @@ describe(`F3-FIX9: migração ${name}`, () => {
     for (const column of ['own_fine_cents bigint', 'own_interest_cents bigint', 'charges_rounding_rule text']) expect(code).toContain(`ADD COLUMN ${column}`);
     expect(code).toMatch(/fin_settlements_charges_snapshot_check CHECK \(\s*\(own_fine_cents IS NULL AND own_interest_cents IS NULL AND charges_rounding_rule IS NULL\)/u);
     expect(code).toContain("ARRAY['nbr5891-half-even-v1'::text, 'half-away-v1'::text]");
+    // FIX10 (auditorias DeepSeek + Qwen, lote 12, ALTO): no ramo preenchido, as três colunas têm de ser NOT NULL — senão
+    // BETWEEN/ANY com NULL viram NULL e o CHECK aceita um retrato parcial.
+    expect(code).toMatch(/kind = 'baixa'\s+AND own_fine_cents IS NOT NULL AND own_interest_cents IS NOT NULL AND charges_rounding_rule IS NOT NULL/u);
     expect(code).toContain('ADD COLUMN insert_seq bigint');
     expect(code).toContain('ADD GENERATED ALWAYS AS IDENTITY');
   });

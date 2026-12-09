@@ -20,7 +20,9 @@ test("Admin Master uses a dedicated host entry and keeps login outside the prote
   assert.match(runtime, /import\.meta\.env\.VITE_ADMIN_HOST/);
   // F0-B7: o host padrão mora numa constante única (src/config/admin-host.ts), usada pelo app e pelo build.
   assert.match(read("src/config/admin-host.ts"), /DEFAULT_ADMIN_MASTER_HOST = "adm\.dz23\.com\.br"/);
-  assert.match(runtime, /import \{ DEFAULT_ADMIN_MASTER_HOST \} from "\.\/admin-host";/);
+  // F3-FIX9: a validação do host também mora em ./admin-host (mesma do build), importada junto da constante.
+  assert.match(runtime, /import \{ DEFAULT_ADMIN_MASTER_HOST(, resolveAdminMasterHost)? \} from "\.\/admin-host";/);
+  assert.match(read("vite.config.ts"), /resolveAdminMasterHost/);
   assert.match(main, /import\("\.\/AdminMasterRoot"\)/);
   assert.match(adminRoot, /path: "\/auth\/login", element: <LoginPage \/>/);
   assert.match(adminRoot, /ForgotPasswordPage/);

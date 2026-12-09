@@ -58,6 +58,7 @@ ALTER TABLE public.fin_settlements ADD COLUMN charges_rounding_rule text;
 ALTER TABLE public.fin_settlements ADD CONSTRAINT fin_settlements_charges_snapshot_check CHECK (
   (own_fine_cents IS NULL AND own_interest_cents IS NULL AND charges_rounding_rule IS NULL)
   OR (kind = 'baixa'
+      AND own_fine_cents IS NOT NULL AND own_interest_cents IS NOT NULL AND charges_rounding_rule IS NOT NULL
       AND own_fine_cents BETWEEN 0 AND 9007199254740991 AND own_interest_cents BETWEEN 0 AND 9007199254740991
       AND charges_rounding_rule = ANY (ARRAY['nbr5891-half-even-v1'::text, 'half-away-v1'::text]))
 );

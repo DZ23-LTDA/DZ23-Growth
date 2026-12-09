@@ -58,7 +58,7 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F3_FIX9_DOWN_HAS_ROWS:accounting_events.timezone'
       USING HINT = 'Há evento contábil com o fuso de uma empresa fora de São Paulo; a restrição antiga não o aceita.';
   END IF;
-  IF EXISTS (SELECT 1 FROM public.fin_settlements AS s WHERE s.own_fine_cents IS NOT NULL OR s.charges_rounding_rule IS NOT NULL) THEN
+  IF EXISTS (SELECT 1 FROM public.fin_settlements AS s WHERE s.own_fine_cents IS NOT NULL OR s.own_interest_cents IS NOT NULL OR s.charges_rounding_rule IS NOT NULL) THEN
     RAISE EXCEPTION 'DZ23_F3_FIX9_DOWN_HAS_ROWS:fin_settlements.own_charges'
       USING HINT = 'Há baixa com o retrato dos encargos; ele se perderia e o crédito de encargos mudaria.';
   END IF;
