@@ -7,12 +7,12 @@ import { useMenuPins } from "@/features/modules/menu-pins";
  * ficam em "Mais" até serem fixados. Nada é escondido: o item continua acessível pelo "Mais", pela
  * busca e por link, e a permissão do servidor continua decidindo quem abre cada tela.
  *
- * A escolha vale por empresa, guardada neste navegador por enquanto (pendência de backend em
- * evidencias/F03/MENU-RAMO/juncoes.md).
+ * A escolha vale por empresa e fica no servidor (F3-FIX10): vale em todos os aparelhos e para todas as pessoas.
+ * Só quem edita as configurações da empresa (settings.edit) muda; as demais pessoas veem a lista, desabilitada, com a dica.
  */
 export function ModulesSettings() {
   const menu = useShellMenu();
-  const { pinned, pin, unpin } = useMenuPins();
+  const { pinned, pin, unpin, canEdit, editHint } = useMenuPins();
   const fixaveis = [...menu.more, ...menu.main.filter((item) => pinned.has(item.entry.id))];
   const doRamo = menu.main.filter((item) => !pinned.has(item.entry.id));
 
@@ -29,8 +29,13 @@ export function ModulesSettings() {
       </div>
 
       {fixaveis.length > 0 ? (
-        <fieldset className="space-y-2">
+        <fieldset className="space-y-2" aria-describedby={canEdit ? undefined : "menu-fixar-dica"}>
           <legend className="text-sm font-medium">Itens fora do seu ramo</legend>
+          {!canEdit && (
+            <p id="menu-fixar-dica" className="text-sm text-muted-foreground">
+              {editHint}
+            </p>
+          )}
           {fixaveis.map(({ entry }) => {
             const id = `menu-fixar-${entry.id}`;
             const marcado = pinned.has(entry.id);
@@ -40,6 +45,7 @@ export function ModulesSettings() {
                   id={id}
                   type="checkbox"
                   checked={marcado}
+                  disabled={!canEdit}
                   onChange={() => (marcado ? unpin(entry.id) : pin(entry.id))}
                   className="h-4 w-4"
                 />

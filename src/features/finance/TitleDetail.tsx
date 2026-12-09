@@ -129,9 +129,10 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
           <p className="text-lg font-semibold tabular-nums">{brl(doc.totalCents)}</p>
         </div>
         <p className="flex flex-wrap items-center gap-2 text-sm">
-          {seal ? <span className="inline-flex rounded-full border border-border px-2 py-0.5 text-xs font-medium">{seal}</span> : null}
-          {sealLink && doc.documentNumber ? (
-            <Link to={sealLink} className="text-primary underline underline-offset-4">{`${doc.origin === "contrato" ? "Contrato" : "Venda"} nº ${doc.documentNumber}`}</Link>
+          {seal ? (
+            sealLink
+              ? <Link to={sealLink} className="inline-flex rounded-full border border-border px-2 py-0.5 text-xs font-medium text-primary underline underline-offset-4">{seal}</Link>
+              : <span className="inline-flex rounded-full border border-border px-2 py-0.5 text-xs font-medium">{seal}</span>
           ) : null}
           {doc.status !== "ativo" ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium">{doc.status === "cancelado" ? "Cancelado" : "Renegociado"}</span> : null}
         </p>

@@ -14,8 +14,8 @@ import { FinancePage } from "./FinancePage";
 /**
  * F2-G8 (migrado na F3-I1 para o domínio novo de títulos, `/api/finance/titles`) — título a receber que
  * nasceu da venda (`origin: 'venda'`): mostra "Venda nº 123", trava valor e pessoa ("Altere pela venda.") e
- * não oferece excluir (o servidor responde 409 FINANCE_TITLE_LOCKED_BY_ORIGIN). O selo da lista vira link quando o
- * servidor entrega `originRef` (hoje só no detalhe: ver juncoes.md); o detalhe e a edição sempre têm o link.
+ * não oferece excluir (o servidor responde 409 FINANCE_TITLE_LOCKED_BY_ORIGIN). O selo da lista vira link (o servidor entrega
+ * `originRef` na lista desde a F3-FIX10); no detalhe e na edição o próprio selo "Veio da Venda nº 123" é o link.
  */
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/features/access/useAccess", async () => {
@@ -88,7 +88,8 @@ describe("Financeiro ↔ venda (F2-G8, migrado na F3-I1)", () => {
     expect(within(dialog).getByLabelText("Valor (R$)")).toBeDisabled();
     expect(within(dialog).getByLabelText("Cliente")).toBeDisabled();
     expect(dialog).toHaveTextContent("Este título veio da Venda nº 123. Altere pela venda.");
-    expect(within(dialog).getByRole("link", { name: "Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+    // FIX-TELAS2 item 2: o próprio selo é o link.
+    expect(within(dialog).getByRole("link", { name: "Veio da Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
     expect(within(dialog).getByLabelText("Valor (R$)")).toHaveAccessibleDescription(/Altere pela venda/u);
     await user.click(within(dialog).getByRole("button", { name: "Salvar" }));
     await waitFor(() => expect(server.calls.some((c) => c.method === "PATCH")).toBe(true));

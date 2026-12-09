@@ -39,6 +39,8 @@ export interface SettingsPageLink {
   access: { resource: AccessResource; action: AccessAction };
 }
 
+/** Configurações › Menu: itens fixados no menu principal (F3-FIX-TELAS2). Seção da própria página de Configurações. */
+export const MENU_SETTINGS_PATH = "/dashboard/configuracoes?section=menu";
 export const ACCESS_PROFILES_PATH = "/dashboard/configuracoes/usuarios-e-perfis";
 export const AUDIT_PATH = "/dashboard/configuracoes/auditoria";
 export const SALES_SETTINGS_PATH = "/dashboard/configuracoes/vendas";

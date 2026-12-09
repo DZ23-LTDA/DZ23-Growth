@@ -75,6 +75,22 @@ describe("TitlesList — lista com filtros, totais e seleção (F3-I1)", () => {
     expect(onDelete).toHaveBeenCalledWith([expect.objectContaining({ description: "Aluguel do espaço" })]);
   });
 
+  it("FIX-TELAS2 item 2: com originRef do servidor, o selo da venda vira link para /dashboard/vendas?documento=<originRef>", async () => {
+    server.titles = [{ ...VENDA, originRef: "venda-123" }, ATRASADA];
+    renderList();
+    await screen.findByText("Mensalidade de novembro");
+    const table = screen.getByTestId("finance-desktop-table");
+    expect(within(table).getByRole("link", { name: "Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+  });
+
+  it("FIX-TELAS2 item 2: sem originRef o selo continua texto (sem link quebrado)", async () => {
+    renderList();
+    await screen.findByText("Mensalidade de novembro");
+    const table = screen.getByTestId("finance-desktop-table");
+    expect(within(table).getByText("Venda nº 123")).toBeInTheDocument();
+    expect(within(table).queryByRole("link", { name: "Venda nº 123" })).toBeNull();
+  });
+
   it("estado vazio mostra a próxima ação", async () => {
     server.titles = [];
     const { onNew } = renderList();

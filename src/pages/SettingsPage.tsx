@@ -6,7 +6,7 @@ import {
   CreditCard,
   KeyRound,
   MessageCircle,
-  
+  PanelLeft,
   Shield,
   FileLock2,
   SlidersHorizontal,
@@ -106,6 +106,8 @@ import { normalizeCnpj } from "../../backend/shared/src/cnpj";
 import { BrandingApiClient } from "@/services/branding.service";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { roleLabel } from "@/lib/role-label";
+import { BusinessTimezoneField } from "./settings/BusinessTimezoneField";
+import { ModulesSettings } from "./settings/ModulesSettings";
 import { ACCESS_PROFILES_PATH, normalizeSettingsSection, visibleSettingsPageLinks } from "./settings/settings-navigation";
 
 /*
@@ -113,10 +115,14 @@ import { ACCESS_PROFILES_PATH, normalizeSettingsSection, visibleSettingsPageLink
  * o servidor decide por usuário: perfil, senha, 2FA, sessões, passkeys, alertas do dispositivo).
  * As demais são da EMPRESA e exigem settings.view (o mesmo que o servidor pede para ver configurações).
  */
+/** Fuso padrão até o servidor responder (o mesmo que a empresa nova recebe). */
+const DEFAULT_BUSINESS_TIMEZONE = "America/Sao_Paulo";
+
 const SECTIONS = [
   { id: "perfil", label: "Minha conta", icon: User, personal: true },
   { id: "empresa", label: "Dados da empresa", icon: Building2 },
   { id: "equipe", label: "Equipe", icon: Users },
+  { id: "menu", label: "Menu", icon: PanelLeft },
   { id: "preferencias", label: "Preferências", icon: SlidersHorizontal, personal: true },
   { id: "notificacoes", label: "Notificações", icon: Bell, personal: true },
   { id: "atendimento", label: "Atendimento", icon: Wand2 },
@@ -138,7 +144,7 @@ const RELATED_SETTINGS = [
 
 const SETTINGS_GROUPS = [
   { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa"] },
-  { label: "Conta e empresa", sections: ["empresa", "equipe"] },
+  { label: "Conta e empresa", sections: ["empresa", "equipe", "menu"] },
   { label: "Atendimento e canais", sections: ["atendimento", "whatsapp"] },
   { label: "Sofia e automações", links: [
     { label: "Configurar Sofia", to: "/dashboard/sofia", icon: Bot },
@@ -269,6 +275,7 @@ export function SettingsPage() {
           {active === "perfil" && <PerfilSection />}
           {active === "empresa" && <EmpresaSection />}
           {active === "equipe" && <EquipeSection />}
+          {active === "menu" && <ModulesSettings />}
           {active === "preferencias" && <PreferenciasSection />}
           {active === "notificacoes" && <NotificacoesSection />}
           {active === "atendimento" && <AtendimentoSection />}
@@ -539,6 +546,9 @@ function EmpresaSection() {
   const [saving, setSaving] = useState(false);
   const [logoAssetId, setLogoAssetId] = useState<string>();
   const [logoUrl, setLogoUrl] = useState<string>();
+  // F3-FIX-TELAS2 item 5: fuso de negócio da empresa. `loadedTimezone` é o que o servidor tem; só vai no PATCH se mudar.
+  const [timezone, setTimezone] = useState(DEFAULT_BUSINESS_TIMEZONE);
+  const [loadedTimezone, setLoadedTimezone] = useState<string>();
   const logoInput = useRef<HTMLInputElement>(null);
   const canUseApi = runtime.USE_REST_API && !!tenant.company.id;
   const cnpjLookup = useCnpjLookup((data) => setForm((current) => ({
@@ -577,6 +587,8 @@ function EmpresaSection() {
         const next = mergeCompanySettings(tenant.company.name, company, settings);
         company.update(next);
         setForm(next);
+        setTimezone(settings.businessTimezone ?? DEFAULT_BUSINESS_TIMEZONE);
+        setLoadedTimezone(settings.businessTimezone);
       })
       .catch(() => {
         if (!active) return;
@@ -647,7 +659,12 @@ function EmpresaSection() {
       const savedCompany = await CompanySettingsApiClient.updateCompany(tenant.company.id, {
         name: form.name.trim(),
       });
-      const saved = await CompanySettingsApiClient.update(tenant.company.id, toCompanySettingsPatch(form));
+      const saved = await CompanySettingsApiClient.update(tenant.company.id, {
+        ...toCompanySettingsPatch(form),
+        ...(timezone !== (loadedTimezone ?? DEFAULT_BUSINESS_TIMEZONE) ? { businessTimezone: timezone } : {}),
+      });
+      setLoadedTimezone(saved.businessTimezone ?? timezone);
+      setTimezone(saved.businessTimezone ?? timezone);
       const next = mergeCompanySettings(savedCompany.name, form, saved);
       const auth = useAuthStore.getState();
       const currentTenant = auth.tenant;
@@ -751,6 +768,7 @@ function EmpresaSection() {
             <SelectContent><SelectItem value="mei">MEI</SelectItem><SelectItem value="simples_nacional">Simples Nacional</SelectItem><SelectItem value="lucro_presumido">Lucro Presumido</SelectItem><SelectItem value="lucro_real">Lucro Real</SelectItem><SelectItem value="imune_isenta">Imune / Isenta</SelectItem></SelectContent>
           </Select>
         </Field>
+        {canUseApi ? <BusinessTimezoneField value={timezone} disabled={saving || loading} onChange={setTimezone} /> : null}
       </div>
       <div className="flex justify-end gap-2 border-t border-border pt-4">
         <Button

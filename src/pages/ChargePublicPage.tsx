@@ -7,6 +7,7 @@ import { CopyField, type Notify } from "@/features/charges/CopyField";
 import { PixQrCode } from "@/features/charges/PixQrCode";
 import { dateBrPublic, moneyBr } from "@/features/charges/public-format";
 import { chargeTokenFromPath } from "@/features/charges/public-path";
+import { safeCheckoutUrl } from "@/features/charges/safe-url";
 import { PublicChargeError, fetchPublicCharge, type PublicChargeView } from "@/features/charges/public-api";
 import { cn } from "@/lib/utils";
 
@@ -40,16 +41,23 @@ export function ChargePublicPage({ token: given }: ChargePublicPageProps) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState<{ message: string; tone: "success" | "error" } | null>(null);
+  // Falha passageira ao reconferir (rede, 5xx) com a tela já pronta: mantém a última tela boa e só avisa.
+  const [checkFailed, setCheckFailed] = useState(false);
   const alive = useRef(true);
+  const readyRef = useRef(false);
 
   const load = useCallback(async (): Promise<PublicChargeView | null> => {
     try {
       const view = await fetchPublicCharge(token);
-      if (alive.current) setState({ kind: "ready", view });
+      if (alive.current) {
+        setState({ kind: "ready", view });
+        setCheckFailed(false);
+      }
       return view;
     } catch (error) {
       if (!alive.current) return null;
       if (error instanceof PublicChargeError && error.status === 404) setState({ kind: "gone" });
+      else if (readyRef.current) setCheckFailed(true);
       else setState({ kind: "error", message: error instanceof PublicChargeError ? error.message : "Não foi possível abrir a cobrança. Tente de novo em instantes." });
       return null;
     }
@@ -80,6 +88,10 @@ export function ChargePublicPage({ token: given }: ChargePublicPageProps) {
     if (state.kind === "ready") document.title = `Pagamento — ${state.view.companyName}`;
     else if (state.kind === "gone") document.title = "Link de pagamento indisponível";
   }, [state]);
+
+  useEffect(() => {
+    readyRef.current = state.kind === "ready";
+  }, [state.kind]);
 
   const waiting = state.kind === "ready" && state.view.status === "ativa";
   useEffect(() => {
@@ -116,7 +128,7 @@ export function ChargePublicPage({ token: given }: ChargePublicPageProps) {
           />
         ) : null}
         {state.kind === "ready" ? (
-          <ChargeCard view={state.view} checking={checking} onConfirm={() => void confirmPaid()} notify={notify} notice={notice} />
+          <ChargeCard view={state.view} checking={checking} onConfirm={() => void confirmPaid()} notify={notify} notice={notice} checkFailed={checkFailed} />
         ) : null}
       </main>
       <footer className="mx-auto max-w-lg px-4 pb-8 text-center text-xs text-muted-foreground">
@@ -157,11 +169,13 @@ interface ChargeCardProps {
   onConfirm: () => void;
   notify: Notify;
   notice: { message: string; tone: "success" | "error" } | null;
+  checkFailed: boolean;
 }
 
-function ChargeCard({ view, checking, onConfirm, notify, notice }: ChargeCardProps) {
+function ChargeCard({ view, checking, onConfirm, notify, notice, checkFailed }: ChargeCardProps) {
   const open = view.status === "ativa";
-  const hasMeans = Boolean(view.pixCopiaECola || view.linhaDigitavel || view.checkoutUrl);
+  const checkoutUrl = safeCheckoutUrl(view.checkoutUrl);
+  const hasMeans = Boolean(view.pixCopiaECola || view.linhaDigitavel || checkoutUrl);
   return (
     <article className="space-y-5 rounded-2xl border bg-card p-5 shadow-sm sm:p-8">
       <header className="space-y-1">
@@ -201,15 +215,16 @@ function ChargeCard({ view, checking, onConfirm, notify, notice }: ChargeCardPro
               <CopyField label="Linha digitável" value={view.linhaDigitavel} copyName="Copiar linha digitável" copiedMessage="Linha digitável copiada." notify={notify} rows={2} />
             </div>
           ) : null}
-          {view.checkoutUrl ? (
+          {checkoutUrl ? (
             <div className="space-y-2">
               <h2 className="text-sm font-semibold">Pagar no cartão</h2>
-              <a href={view.checkoutUrl} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ size: "lg" }), "w-full justify-center")}>
+              <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ size: "lg" }), "w-full justify-center")}>
                 <CreditCard aria-hidden="true" />
                 Pagar com cartão
               </a>
             </div>
           ) : null}
+          {checkFailed ? <p role="status" className="text-xs text-muted-foreground">Não deu para conferir agora. Tente de novo em instantes.</p> : null}
           {notice ? <p role="status" className={cn("text-sm", notice.tone === "error" ? "text-danger" : "text-foreground")}>{notice.message}</p> : null}
           <Button type="button" variant="outline" className="w-full" disabled={checking} onClick={onConfirm}>
             {checking ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}

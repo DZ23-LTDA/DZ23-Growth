@@ -1,7 +1,8 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import { financeKeys } from "@/features/finance/keys";
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { useTenant } from "@/hooks/useTenant";
 
 import {
@@ -39,7 +40,7 @@ export function useCharges(params: ChargeListParams, enabled = true) {
   return useQuery({
     queryKey: chargeKeys.list(companyId, params),
     queryFn: () => listCharges(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId),
     enabled,
   });
 }
@@ -237,7 +238,7 @@ export function useCancelMandate(contractId: string) {
 
 export function useChargeableInstallments(q: string, enabled = true) {
   const companyId = useChargesCompanyId();
-  return useQuery({ queryKey: chargeKeys.chargeable(companyId, q), queryFn: () => listChargeableInstallments(q), enabled, placeholderData: keepPreviousData });
+  return useQuery({ queryKey: chargeKeys.chargeable(companyId, q), queryFn: () => listChargeableInstallments(q), enabled, placeholderData: keepWithinCompany(companyId) });
 }
 
 /**

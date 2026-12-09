@@ -2,6 +2,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { keepWithinCompany } from "@/features/keep-within-company";
 
 import {
   cancelInstallments,
@@ -44,17 +45,13 @@ export function useFinanceCompanyId(): string {
   return useContext(TenantContext)?.tenant?.company?.id ?? "";
 }
 
-/** Mantém a página anterior só dentro da MESMA empresa (a chave leva a empresa na 2ª posição): ao trocar de empresa não aparece dado da outra. */
-const keepWithinCompany = (companyId: string) =>
-  (previousData: unknown, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
-    (previousQuery?.queryKey[1] === companyId ? previousData : undefined);
 
 export function useTitles(params: TitleListParams, enabled = true) {
   const companyId = useFinanceCompanyId();
   return useQuery({
     queryKey: financeKeys.titlesList(companyId, params),
     queryFn: () => listTitles(params),
-    placeholderData: keepWithinCompany(companyId) as never,
+    placeholderData: keepWithinCompany(companyId),
     enabled,
   });
 }

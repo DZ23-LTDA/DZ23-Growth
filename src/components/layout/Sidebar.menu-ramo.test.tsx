@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,7 @@ import type { User } from "@/types/auth";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
 
-const state = vi.hoisted(() => ({ branch: "nao_definido" as string, access: null as unknown }));
+const state = vi.hoisted(() => ({ branch: "nao_definido" as string, access: null as unknown, pinned: {} as Record<string, string[]>, update: vi.fn() }));
 
 vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
@@ -28,6 +29,14 @@ vi.mock("@/hooks/useAuth", () => ({
 vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({ tenant: { company: { id: "empresa-a", name: "Empresa A", plan: "growth" } }, tenants: [], switchTenant: vi.fn() }),
 }));
+// FIX-TELAS2 item 1: os itens fixados vêm do servidor (menuPinned das configurações da empresa).
+vi.mock("@/services/company-settings.service", () => ({
+  CompanySettingsApiClient: {
+    get: async (companyId: string) => ({ tenantId: "t", companyId, menuPinned: state.pinned[companyId] ?? [] }),
+    update: state.update,
+  },
+}));
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn() }) }));
 vi.mock("@/features/branch/useBranchProfile", async () => {
   const { BRANCH_PROFILES: profiles } = await import("@/app/modules/branch-profiles");
   return { useBranchProfile: () => profiles[state.branch as keyof typeof profiles] };
@@ -42,9 +51,11 @@ function renderMenu(branch: BranchProfileKey, access = fakeAccess()) {
   state.branch = branch;
   state.access = access;
   return render(
-    <MemoryRouter initialEntries={["/dashboard"]}>
-      <Sidebar />
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}>
+      <MemoryRouter initialEntries={["/dashboard"]}>
+        <Sidebar />
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -63,7 +74,15 @@ const PRINCIPAL = {
 } as const;
 
 describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    state.pinned = {};
+    state.update.mockReset();
+    state.update.mockImplementation(async (companyId: string, patch: { menuPinned: string[] }) => {
+      state.pinned[companyId] = patch.menuPinned;
+      return { tenantId: "t", companyId, menuPinned: patch.menuPinned };
+    });
+  });
 
   it.each(Object.keys(PRINCIPAL) as BranchProfileKey[])("ramo %s: o menu principal mostra só os itens do ramo; 'Mais' começa recolhido", (key) => {
     renderMenu(key);
@@ -123,19 +142,30 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
     expect(hrefs()).not.toContain("/dashboard/estoque");
     await user.click(maisButton());
     await user.click(within(maisGroup()).getByRole("button", { name: "Fixar Estoque no menu principal" }));
+    await waitFor(() => expect(state.update).toHaveBeenCalledWith("empresa-a", { menuPinned: ["estoque"] }));
     expect(hrefs()).toContain("/dashboard/estoque");
     expect(within(nav()).queryByRole("group", { name: "Mais itens" })?.querySelector('a[href="/dashboard/estoque"]') ?? null).toBeNull();
 
     await user.click(within(nav()).getByRole("button", { name: "Tirar Estoque do menu principal" }));
     expect(within(maisGroup()).getByRole("link", { name: /Estoque/u })).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("dz23.menu.pins.v1:empresa-a") ?? "[]")).toEqual([]);
+    await waitFor(() => expect(state.update).toHaveBeenLastCalledWith("empresa-a", { menuPinned: [] }));
   });
 
-  it("o que a empresa fixou vale na próxima visita (por empresa)", () => {
-    localStorage.setItem("dz23.menu.pins.v1:empresa-a", JSON.stringify(["estoque"]));
-    localStorage.setItem("dz23.menu.pins.v1:empresa-b", JSON.stringify(["caixa"]));
+  it("sem settings.edit o alfinete fica desabilitado com a dica e não chama o servidor (FIX-TELAS2 J1)", async () => {
+    const user = userEvent.setup();
+    renderMenu("servicos", fakeAccess({ denyActions: [["settings", "edit"]] }));
+    await user.click(maisButton());
+    const pin = within(maisGroup()).getByRole("button", { name: /^Fixar Estoque no menu principal/u });
+    expect(pin).toBeDisabled();
+    expect(pin).toHaveAccessibleName(/Só quem edita as configurações da empresa/u);
+    await user.click(pin);
+    expect(state.update).not.toHaveBeenCalled();
+  });
+
+  it("o que a empresa fixou vale na próxima visita e em qualquer aparelho (vem do servidor, por empresa)", async () => {
+    state.pinned = { "empresa-a": ["estoque"], "empresa-b": ["caixa"] };
     renderMenu("servicos");
-    expect(hrefs()).toContain("/dashboard/estoque");
+    await waitFor(() => expect(hrefs()).toContain("/dashboard/estoque"));
     expect(hrefs()).not.toContain("/dashboard/caixa");
   });
 

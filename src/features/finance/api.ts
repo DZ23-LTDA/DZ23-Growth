@@ -33,7 +33,7 @@ export interface TitleListItem {
   /** Quem diz que está atrasada é o servidor (fuso da empresa). */
   overdue: boolean;
   origin: FinanceOrigin;
-  /** Id da venda/contrato de origem. O servidor ainda não manda na lista (só no detalhe): quando mandar, o selo vira link. */
+  /** Id da venda/contrato de origem (a lista passou a mandar na F3-FIX10): o selo vira link para a venda/contrato. */
   originRef?: string | null;
   originLabel: string;
   documentStatus: "ativo" | "cancelado" | "renegociado";

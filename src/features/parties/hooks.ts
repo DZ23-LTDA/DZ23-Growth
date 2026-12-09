@@ -1,7 +1,8 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { keepWithinCompany } from "@/features/keep-within-company";
 
 import {
   createParty,
@@ -36,7 +37,7 @@ export function useParties(params: PartyListParams) {
   return useQuery({
     queryKey: partiesKeys.list(companyId, params),
     queryFn: () => listParties(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId),
   });
 }
 

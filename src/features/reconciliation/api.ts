@@ -76,6 +76,12 @@ export interface Suggestion {
   counterpartTransactionId?: string;
   ruleId?: string;
   proposedDocument?: { direction: Direction; partyId?: string; categoryId: string; costCenterId?: string; description: string };
+  /**
+   * Só em `baixa_existente` (F3-FIX10): de onde veio a baixa, estruturado (a tela não precisa ler o texto de `reasons`).
+   * `source` = como a baixa nasceu (cobranca, manual, pdv, lote…); `documentOrigin` = origem do título;
+   * `providerFee` = é a tarifa que o provedor descontou; `paidOn` = data do pagamento (AAAA-MM-DD).
+   */
+  origin?: { source: string; documentOrigin: string; providerFee: boolean; paidOn: string; documentId: string };
   reasons: string[];
 }
 
@@ -88,9 +94,11 @@ export interface TrailEntry {
   confidence: number;
   note: string | null;
   by: string;
+  /** Nome de exibição de quem conciliou (F3-FIX10). `null` para o sistema ou pessoa sem nome. */
+  byName?: string | null;
   at: string;
   items: Array<{ line: number; settlementId: string | null; transferId: string | null; documentId: string | null }>;
-  undone: { reason: string; at: string; by: string } | null;
+  undone: { reason: string; at: string; by: string; byName?: string | null } | null;
 }
 
 export interface ReconciliationLine {

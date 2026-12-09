@@ -20,9 +20,6 @@ const VIEW = {
   checkoutUrl: "https://pagar.exemplo.test/checkout/abc",
 };
 
-const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
-vi.mock("sonner", () => ({ toast: toasts }));
-
 function respond(status: number, body: unknown, headers: Record<string, string> = {}) {
   return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } }));
 }
@@ -31,7 +28,6 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   setViewport(1280);
-  for (const fn of Object.values(toasts)) fn.mockReset();
   fetchMock = vi.fn(() => respond(200, { success: true, data: VIEW }));
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -60,13 +56,47 @@ describe("Página pública de pagamento (F3-I4)", () => {
     expect(screen.getByRole("link", { name: /Pagar com cartão/u })).toHaveAttribute("rel", expect.stringContaining("noopener"));
   });
 
-  it("não mostra CPF, CNPJ, e-mail nem telefone (a API também não manda)", async () => {
+  it("não mostra CPF, CNPJ, e-mail, telefone nem endereço, mesmo que venham no payload (FIX-TELAS2 item 7)", async () => {
+    // Fixture com dado pessoal em campos extras: prova que a tela só mostra o que o contrato público prevê.
+    const comDadosPessoais = {
+      ...VIEW,
+      payerDocument: "123.456.789-09",
+      payerCpf: "12345678909",
+      payerEmail: "maria.pessoal@exemplo.test",
+      payerPhone: "(11) 98888-7777",
+      payerAddress: "Rua das Flores, 123 - Bairro Secreto",
+      payerLastName: "Sobrenome-Reservado",
+    };
+    fetchMock.mockImplementation(() => respond(200, { success: true, data: comDadosPessoais }));
     render(<ChargePublicPage token={TOKEN} />);
     await screen.findByRole("heading", { name: /Olá, Maria/u });
     const text = document.body.textContent ?? "";
+    for (const segredo of ["123.456.789-09", "12345678909", "maria.pessoal@exemplo.test", "98888-7777", "Rua das Flores", "Bairro Secreto", "Sobrenome-Reservado"]) {
+      expect(text, segredo).not.toContain(segredo);
+    }
     expect(text).not.toMatch(/CPF|CNPJ/u);
-    expect(text).not.toMatch(/\d{3}\.\d{3}\.\d{3}-\d{2}/u);
     expect(text).not.toMatch(/@/u);
+    expect(document.body.innerHTML).not.toContain("maria.pessoal");
+  });
+
+  describe("FIX-TELAS2 item 8: o link do cartão só vale com https (http só em localhost)", () => {
+    const withCheckout = async (checkoutUrl: string) => {
+      fetchMock.mockImplementation(() => respond(200, { success: true, data: { ...VIEW, checkoutUrl } }));
+      render(<ChargePublicPage token={TOKEN} />);
+      await screen.findByRole("heading", { name: /Olá, Maria/u });
+    };
+
+    it.each(["javascript:alert(1)", "data:text/html,<b>x</b>", "http://pagar.exemplo.test/checkout", "//pagar.exemplo.test/x", "ftp://pagar.exemplo.test/x", "não é url"])("%s: esconde o botão do cartão", async (url) => {
+      await withCheckout(url);
+      expect(screen.queryByRole("link", { name: /Pagar com cartão/u })).toBeNull();
+      expect(screen.queryByText("Pagar no cartão")).toBeNull();
+      expect(screen.getByLabelText("Pix copia e cola")).toBeInTheDocument();
+    });
+
+    it.each(["https://pagar.exemplo.test/checkout/abc", "http://localhost:5173/checkout/abc", "http://127.0.0.1/checkout"])("%s: mostra o botão", async (url) => {
+      await withCheckout(url);
+      expect(screen.getByRole("link", { name: /Pagar com cartão/u })).toHaveAttribute("href", url);
+    });
   });
 
   it("busca só a rota pública, sem cookie, sem referência e sem cache (não usa o cliente do app)", async () => {
@@ -156,6 +186,40 @@ describe("Página pública de pagamento (F3-I4)", () => {
     const calls = fetchMock.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+
+  it("FIX-TELAS2 item 9: falha de rede no 'Já paguei' mantém a tela pronta (QR e meios) e só avisa que não deu para conferir", async () => {
+    render(<ChargePublicPage token={TOKEN} />);
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: /Olá, Maria/u });
+    fetchMock.mockImplementation(() => Promise.reject(new TypeError("offline")));
+    await user.click(screen.getByRole("button", { name: "Já paguei: conferir" }));
+    expect(await screen.findByText("Não deu para conferir agora. Tente de novo em instantes.")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /QR Code do Pix/u })).toBeInTheDocument();
+    expect(screen.getByLabelText("Pix copia e cola")).toHaveValue(PIX);
+    expect(screen.getByRole("button", { name: "Já paguei: conferir" })).toBeEnabled();
+  });
+
+  it("FIX-TELAS2 item 9: a conferência automática que falha não derruba a tela; quando volta, o aviso some", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<ChargePublicPage token={TOKEN} />);
+    await screen.findByRole("heading", { name: /Olá, Maria/u });
+    fetchMock.mockImplementation(() => respond(503, { error: { code: "X", message: "Indisponível" } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(await screen.findByText("Não deu para conferir agora. Tente de novo em instantes.")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /QR Code do Pix/u })).toBeInTheDocument();
+    fetchMock.mockImplementation(() => respond(200, { success: true, data: VIEW }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await waitFor(() => expect(screen.queryByText("Não deu para conferir agora. Tente de novo em instantes.")).toBeNull());
+  });
+
+  it("FIX-TELAS2 item 9: se o link deixou de existir (404), a tela muda para 'não está disponível'", async () => {
+    render(<ChargePublicPage token={TOKEN} />);
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: /Olá, Maria/u });
+    fetchMock.mockImplementation(() => respond(404, { error: { code: "CHARGE_NOT_FOUND" } }));
+    await user.click(screen.getByRole("button", { name: "Já paguei: conferir" }));
+    expect(await screen.findByText("Este link não está disponível")).toBeInTheDocument();
   });
 
   it("sem login: não há menu do app, nem link para dentro do sistema; avisa que o link é só do cliente", async () => {

@@ -36,8 +36,10 @@ function defaultRange(granularity: CashGranularity, today: string): Range {
     : { from: `${month}-01`, to: lastDayOfMonth(month) };
 }
 
+/** "Vazio" só se nada foi lançado E não há o que avisar: parcial e diferença do razão nunca somem. */
 const isBlank = (report: CashFlowReport) =>
-  report.overdue.inCents === 0 && report.overdue.outCents === 0
+  !report.partial && report.ledgerCheck.differenceCents === 0
+  && report.overdue.inCents === 0 && report.overdue.outCents === 0
   && report.rows.every((row) => [row.openingCents, row.realizedInCents, row.realizedOutCents, row.plannedInCents, row.plannedOutCents, row.closingRealizedCents, row.closingProjectedCents].every((value) => value === 0));
 
 const HEADERS = ["Saldo inicial", "Entradas realizadas", "Saídas realizadas", "Entradas previstas", "Saídas previstas", "Saldo realizado", "Saldo projetado"] as const;
@@ -114,6 +116,9 @@ export function CashFlowView() {
         <Skeleton className="h-72 w-full" />
       </div>
     );
+  } else if (today.isError && range === null) {
+    // Sem o "hoje" da empresa não há período padrão: estado de erro padrão, com nova tentativa (nunca a tela vazia).
+    content = <ScreenState kind="error" headingLevel="h2" description="Não deu para saber a data de hoje da empresa. Tente de novo em instantes." action={{ label: "Tentar de novo", onClick: () => void today.refetch() }} />;
   } else if (showFiltersHint) {
     content = <p className="text-sm text-muted-foreground">Escolha o começo e o fim do período para ver o fluxo de caixa.</p>;
   } else if (kind === "forbidden") {

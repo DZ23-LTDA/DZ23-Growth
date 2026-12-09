@@ -1,6 +1,5 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Download } from "lucide-react";
-import { useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
@@ -9,7 +8,6 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { TenantContext } from "@/contexts/tenant-context";
 import { ApiError } from "@/lib/http/ApiError";
 import { formatBRL, fromCents } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -22,14 +20,13 @@ import {
   SALES_REPORT_GROUPS,
   SALES_REPORT_SOURCE_LABEL,
   downloadSalesReportCsv,
-  getSalesReport,
   monthToDate,
-  salesReportKeys,
   type SalesReport,
   type SalesReportGroup,
   type SalesReportGroupBy,
   type SalesReportParams,
 } from "./api";
+import { useSalesReportQuery } from "./hooks";
 
 const brl = (cents: number) => formatBRL(fromCents(cents));
 const INT = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
@@ -233,7 +230,6 @@ export function SalesReportSection({ initialPeriod }: { initialPeriod?: { from: 
   const fromId = useId();
   const toId = useId();
   const groupId = useId();
-  const companyId = useContext(TenantContext)?.tenant?.company?.id ?? "";
   const [defaults] = useState(() => initialPeriod ?? monthToDate());
   const [from, setFrom] = useState(defaults.from);
   const [to, setTo] = useState(defaults.to);
@@ -244,12 +240,7 @@ export function SalesReportSection({ initialPeriod }: { initialPeriod?: { from: 
   const valid = !errors.from && !errors.to;
   const params = useMemo<SalesReportParams>(() => ({ from, to, groupBy }), [from, to, groupBy]);
 
-  const query = useQuery({
-    queryKey: salesReportKeys.summary(companyId, params),
-    queryFn: () => getSalesReport(params),
-    placeholderData: keepPreviousData,
-    enabled: valid,
-  });
+  const query = useSalesReportQuery(params, valid);
 
   const exportCsv = async () => {
     setDownloading(true);

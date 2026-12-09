@@ -90,7 +90,7 @@ export interface SidebarProps {
 export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
   const { user, setRole } = useAuth();
   const menu = useShellMenu();
-  const { pin, unpin } = useMenuPins();
+  const { pin, unpin, canEdit, editHint } = useMenuPins();
   const counters = useCounters();
 
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
@@ -229,7 +229,7 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
                         onNavigate={onNavigate}
                         pinAction={
                           menu.pinned.has(item.entry.id) && !isCollapsed
-                            ? { kind: "unpin", run: () => unpin(item.entry.id) }
+                            ? { kind: "unpin", run: () => unpin(item.entry.id), disabled: !canEdit, hint: editHint }
                             : undefined
                         }
                       />
@@ -273,7 +273,7 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
                       collapsed={isCollapsed}
                       counter={counterFor(item.entry.id)}
                       onNavigate={onNavigate}
-                      pinAction={isCollapsed ? undefined : { kind: "pin", run: () => pin(item.entry.id) }}
+                      pinAction={isCollapsed ? undefined : { kind: "pin", run: () => pin(item.entry.id), disabled: !canEdit, hint: editHint }}
                     />
                   ))}
                 </div>
@@ -336,7 +336,7 @@ function MenuRow({
   collapsed: boolean;
   counter?: number;
   onNavigate?: () => void;
-  pinAction?: { kind: "pin" | "unpin"; run: () => void };
+  pinAction?: { kind: "pin" | "unpin"; run: () => void; disabled?: boolean; hint?: string };
 }) {
   if (!pinAction) return <MenuLink item={item} collapsed={collapsed} counter={counter} onNavigate={onNavigate} />;
   const label = item.entry.label;
@@ -350,9 +350,10 @@ function MenuRow({
       <button
         type="button"
         onClick={pinAction.run}
-        aria-label={pinning ? `Fixar ${label} no menu principal` : `Tirar ${label} do menu principal`}
-        title={pinning ? "Fixar no menu principal" : "Tirar do menu principal"}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+        disabled={pinAction.disabled}
+        aria-label={`${pinning ? `Fixar ${label} no menu principal` : `Tirar ${label} do menu principal`}${pinAction.disabled && pinAction.hint ? ` (${pinAction.hint})` : ""}`}
+        title={pinAction.disabled ? pinAction.hint : (pinning ? "Fixar no menu principal" : "Tirar do menu principal")}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Icon className="h-3.5 w-3.5" aria-hidden="true" />
       </button>

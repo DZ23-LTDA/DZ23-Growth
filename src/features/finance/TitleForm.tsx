@@ -268,7 +268,6 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   const partyLabel = direction === "receber" ? "Cliente" : "Fornecedor";
   const title = editing ? "Editar lançamento" : direction === "receber" ? "Nova conta a receber" : "Nova conta a pagar";
   const methodOptions = (Object.keys(PAYMENT_METHOD_LABELS) as FinancePaymentMethod[]).map((method) => <option key={method} value={method}>{PAYMENT_METHOD_LABELS[method]}</option>);
-  const linkLabel = editing ? `${editing.document.origin === "contrato" ? "Contrato" : "Venda"} nº ${editing.document.documentNumber ?? ""}`.trim() : "";
 
   const onEditInstallments = () => patch({ customInstallments: true, installments: installmentLinesFrom(plan) });
   const onLineChange = (key: string, next: Partial<InstallmentLine>) => setValues((current) => ({ ...current, installments: current.installments.map((line) => (line.key === key ? { ...line, ...next } : line)) }));
@@ -297,8 +296,11 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
           {editing && (seal || editing.lockedMessage) ? (
             <div className="space-y-1 rounded-md border border-border bg-muted/40 p-3 text-sm">
               <p className="flex flex-wrap items-center gap-2">
-                {seal ? <span className="inline-flex rounded-full border border-border bg-background px-2 py-0.5 text-xs font-medium">{seal}</span> : null}
-                {sealLink && editing.document.documentNumber ? <Link to={sealLink} className="text-primary underline underline-offset-4">{linkLabel}</Link> : null}
+                {seal ? (
+                  sealLink
+                    ? <Link to={sealLink} className="inline-flex rounded-full border border-border bg-background px-2 py-0.5 text-xs font-medium text-primary underline underline-offset-4">{seal}</Link>
+                    : <span className="inline-flex rounded-full border border-border bg-background px-2 py-0.5 text-xs font-medium">{seal}</span>
+                ) : null}
               </p>
               {editing.lockedMessage ? <p>{editing.lockedMessage}</p> : null}
             </div>

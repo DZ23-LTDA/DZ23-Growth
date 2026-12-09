@@ -32,6 +32,8 @@ function postsTo(suffix: string) {
   return server.calls.filter((call) => call.method === "POST" && call.path.endsWith(suffix));
 }
 
+const chamadasCom = (sufixo: string) => mockedApi.post.mock.calls.filter((call) => String(call[0]).endsWith(sufixo)) as unknown as Array<[string, { idempotencyKey: string }, { idempotencyKey?: string }]>;
+
 function renderDetail(props: Partial<Parameters<typeof TitleDetail>[0]> = {}) {
   const onEdit = vi.fn();
   const onClose = vi.fn();
@@ -77,6 +79,29 @@ describe("TitleDetail — parcelas, pagamentos e desfazer pagamento (F3-I1)", ()
     expect(postsTo("/reverse")[0]!.body).toMatchObject({ reason: "Valor lançado na conta errada", idempotencyKey: expect.stringMatching(/.{8,}/u) });
   });
 
+  it("FIX-TELAS2 item 12: o estorno manda a MESMA chave no corpo e no pedido HTTP, e o reenvio depois de erro de rede reaproveita a chave", async () => {
+    const user = userEvent.setup();
+    let falhar = true;
+    server.overrides.set(`POST /api/finance/settlements/${BAIXA_1}/reverse`, () => {
+      if (falhar) { falhar = false; throw apiError(0, "network", "Sem conexão"); }
+      return { success: true, data: { settlement: paidDetail().settlements[0], installment: paidDetail().installments[0] } };
+    });
+    renderDetail();
+    await user.click(await screen.findByRole("button", { name: "Desfazer pagamento" }));
+    const dialog = await screen.findByRole("dialog", { name: "Desfazer pagamento" });
+    await preencher(user, within(dialog).getByLabelText("Motivo"), "Valor lançado na conta errada");
+    await user.click(within(dialog).getByRole("button", { name: "Desfazer pagamento" }));
+    await waitFor(() => expect(chamadasCom("/reverse")).toHaveLength(1));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Desfazer pagamento" }));
+    await waitFor(() => expect(chamadasCom("/reverse")).toHaveLength(2));
+    const [primeira, segunda] = chamadasCom("/reverse");
+    expect(primeira![1].idempotencyKey).toMatch(/^estorno_/u);
+    expect(primeira![2]).toMatchObject({ idempotencyKey: primeira![1].idempotencyKey });
+    expect(segunda![1].idempotencyKey).toBe(primeira![1].idempotencyKey);
+    expect(segunda![2]).toMatchObject({ idempotencyKey: primeira![1].idempotencyKey });
+  });
+
   it("vendedor (sem 'aprovar') não vê o botão 'Desfazer pagamento'", async () => {
     mocks.access.options = { denyActions: [["finance_receivables", "approve"]] };
     renderDetail();
@@ -112,7 +137,9 @@ describe("TitleDetail — parcelas, pagamentos e desfazer pagamento (F3-I1)", ()
     const { onEdit } = renderDetail();
     const dialog = await screen.findByRole("dialog", { name: "Detalhes do lançamento" });
     expect(await within(dialog).findByText("Veio da Venda nº 123")).toBeInTheDocument();
-    expect(within(dialog).getByRole("link", { name: "Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+    // FIX-TELAS2 item 2: o próprio selo é o link (um só, sem repetir o destino).
+    expect(within(dialog).getByRole("link", { name: "Veio da Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+    expect(within(dialog).queryByRole("link", { name: "Venda nº 123" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: /Excluir/u })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Editar" }));
     expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ locked: true }));
@@ -202,5 +229,27 @@ describe("Reprogramar e cancelar com cobrança viva: o aviso certo para cada sit
     expect(body.installmentIds).toEqual([PARC_1]);
     expect(body.installments.map((p) => p.amountCents)).toEqual([13000, 13000, 13000]);
     expect(mocks.toast.warning).toHaveBeenCalledWith(expect.stringMatching(/cancele.*em Cobranças/iu), expect.anything());
+  });
+
+  it("FIX-TELAS2 item 12: a renegociação manda a chave no corpo e no pedido HTTP, e o reenvio depois de falha de rede usa a MESMA chave", async () => {
+    const user = userEvent.setup();
+    let falhar = true;
+    server.overrides.set("POST /api/finance/renegotiations", () => {
+      if (falhar) { falhar = false; throw apiError(0, "network", "Sem conexão"); }
+      return { success: true, data: { document: server.detail, charges: [] } };
+    });
+    const onDone = vi.fn();
+    renderFinance(<RenegotiateDialog open onOpenChange={vi.fn()} onDone={onDone} items={[{ installmentId: PARC_1, description: "Aluguel", dueDate: "2026-12-10", openCents: 40000, partyId: "p", direction: "receber" }]} />);
+    await preencher(user, screen.getByLabelText("Motivo"), "Acordo de 3 vezes");
+    await user.click(screen.getByRole("button", { name: "Renegociar" }));
+    await waitFor(() => expect(chamadasCom("/renegotiations")).toHaveLength(1));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Renegociar" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    const [primeira, segunda] = chamadasCom("/renegotiations");
+    expect(primeira![1].idempotencyKey).toMatch(/^renegociacao_/u);
+    expect(primeira![2]).toMatchObject({ idempotencyKey: primeira![1].idempotencyKey });
+    expect(segunda![1].idempotencyKey).toBe(primeira![1].idempotencyKey);
+    expect(segunda![2]).toMatchObject({ idempotencyKey: primeira![1].idempotencyKey });
   });
 });

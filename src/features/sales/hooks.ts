@@ -1,7 +1,8 @@
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { useCatalogCompanyId } from "@/features/catalog/hooks";
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { getParty } from "@/features/parties/api";
 
 import {
@@ -145,7 +146,7 @@ export function useSalesDocuments(params: SalesListParams, options: { enabled?: 
   return useQuery({
     queryKey: salesKeys.documentList(companyId, params),
     queryFn: () => listSalesDocuments(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId),
     enabled: options.enabled ?? true,
   });
 }
@@ -239,7 +240,7 @@ export function useContracts(params: { status?: ContractStatus; q?: string } = {
   return useQuery({
     queryKey: salesKeys.contractList(companyId, params),
     queryFn: () => listContracts(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId),
     enabled: options.enabled ?? true,
   });
 }

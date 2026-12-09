@@ -7,6 +7,7 @@ import type { ChargeView } from "./api";
 import { CopyField } from "./CopyField";
 import { KIND_LABEL, mailHref, shareText, whatsappHref } from "./format";
 import { PixQrCode } from "./PixQrCode";
+import { safeCheckoutUrl } from "./safe-url";
 import { toastNotify } from "./toast-notify";
 
 export interface ChargeShareProps {
@@ -31,8 +32,8 @@ export function ChargeShare({ charge }: ChargeShareProps) {
       ) : null}
       {charge.pixCopiaECola ? <CopyField notify={toastNotify} label="Pix copia e cola" value={charge.pixCopiaECola} copyName="Copiar Pix copia e cola" copiedMessage="Pix copia e cola copiado." rows={4} /> : null}
       {charge.linhaDigitavel ? <CopyField notify={toastNotify} label="Linha digitável" value={charge.linhaDigitavel} copyName="Copiar linha digitável" copiedMessage="Linha digitável copiada." rows={2} /> : null}
-      {charge.checkoutUrl ? (
-        <a href={charge.checkoutUrl} target="_blank" rel="noopener noreferrer" className={linkClass}>
+      {safeCheckoutUrl(charge.checkoutUrl) ? (
+        <a href={safeCheckoutUrl(charge.checkoutUrl) ?? undefined} target="_blank" rel="noopener noreferrer" className={linkClass}>
           <CreditCard aria-hidden="true" />
           Abrir o pagamento no cartão
         </a>

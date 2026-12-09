@@ -33,11 +33,11 @@ export function describeSuggestion(suggestion: Suggestion, lookups: SuggestionLo
   const base = { breakdown: [] as SuggestionDescription["breakdown"], providerFee: false };
   switch (suggestion.kind) {
     case "baixa_existente": {
-      const info = existingSettlementInfo(suggestion.reasons);
+      const info = existingSettlementInfo(suggestion.reasons, suggestion.origin);
       return {
         ...base,
         title: existingSettlementHeadline(info),
-        detail: info ? (info.providerFee ? "Lançada junto com a cobrança paga; falta só ligar à linha do extrato." : info.description) : null,
+        detail: info ? (info.providerFee ? "Lançada junto com a cobrança paga; falta só ligar à linha do extrato." : info.description || null) : null,
         reasons: suggestion.reasons.slice(1),
         providerFee: info?.providerFee ?? false,
       };
@@ -131,9 +131,14 @@ export function explainDifference(summary: ReconciliationSummaryData): { tone: "
   };
 }
 
-/** Quem fez: o servidor manda o id (ou "sistema:…" nas automáticas). */
-export function whoLabel(by: string): string {
-  if (by.startsWith("sistema")) return "o DZ23, sozinho";
+/**
+ * Quem fez: o nome de exibição que o servidor manda (`byName`); sem nome, "o DZ23, sozinho" nas automáticas
+ * (`auto` ou id "sistema:…") e, para pessoa sem nome cadastrado, o começo do id.
+ */
+export function whoLabel(by: string, byName?: string | null, auto = false): string {
+  const name = byName?.trim();
+  if (name) return name;
+  if (auto || by.startsWith("sistema")) return "o DZ23, sozinho";
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-/iu.test(by)) return `usuário ${by.slice(0, 8)}`;
   return by;
 }

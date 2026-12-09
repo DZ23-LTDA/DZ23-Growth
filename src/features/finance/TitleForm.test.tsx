@@ -187,7 +187,9 @@ describe("TitleForm — conta a receber e a pagar (F3-I1)", () => {
     expect(valor).toBeDisabled();
     expect(valor).toHaveAccessibleDescription(/Altere pela venda/u);
     expect(dialog).toHaveTextContent("Este título veio da Venda nº 123. Altere pela venda.");
-    expect(within(dialog).getByRole("link", { name: "Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+    // FIX-TELAS2 item 2: o próprio selo é o link (um só, sem repetir o destino).
+    expect(within(dialog).getByRole("link", { name: "Veio da Venda nº 123" })).toHaveAttribute("href", "/dashboard/vendas?documento=venda-123");
+    expect(within(dialog).queryByRole("link", { name: "Venda nº 123" })).toBeNull();
     expect(within(dialog).getByLabelText("Competência")).toBeDisabled();
     await user.click(within(dialog).getByRole("button", { name: "Salvar" }));
     await waitFor(() => expect(server.calls.some((call) => call.method === "PATCH")).toBe(true));

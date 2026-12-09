@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "6a7ea7241c997b9146301e39ad329e2882d6d8a2",
+  "commit": "96cb77e9e203b7af8bcae3f8e27eb29bcc15fb9e",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4144,
+  "file_count": 4157,
   "excluded_count": 0,
   "files": [
     {
@@ -10056,7 +10056,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 389358
+      "size": 396309
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -11747,6 +11747,10 @@
       "size": 3000
     },
     {
+      "path": "src/app/modules/menu-modules-sync.test.ts",
+      "size": 844
+    },
+    {
       "path": "src/app/modules/menu-ramo.test.ts",
       "size": 6695
     },
@@ -12376,7 +12380,7 @@
     },
     {
       "path": "src/components/layout/Sidebar.menu-ramo.test.tsx",
-      "size": 10018
+      "size": 11540
     },
     {
       "path": "src/components/layout/Sidebar.test.tsx",
@@ -12384,7 +12388,7 @@
     },
     {
       "path": "src/components/layout/Sidebar.tsx",
-      "size": 16123
+      "size": 16449
     },
     {
       "path": "src/components/layout/SkipLink.tsx",
@@ -13396,7 +13400,7 @@
     },
     {
       "path": "src/features/charges/ChargeShare.tsx",
-      "size": 3010
+      "size": 3049
     },
     {
       "path": "src/features/charges/ChargesList.tsx",
@@ -13456,7 +13460,7 @@
     },
     {
       "path": "src/features/charges/hooks.ts",
-      "size": 10745
+      "size": 10553
     },
     {
       "path": "src/features/charges/keys.ts",
@@ -13481,6 +13485,14 @@
     {
       "path": "src/features/charges/qr.ts",
       "size": 14702
+    },
+    {
+      "path": "src/features/charges/safe-url.test.ts",
+      "size": 778
+    },
+    {
+      "path": "src/features/charges/safe-url.ts",
+      "size": 635
     },
     {
       "path": "src/features/charges/test-fixtures.ts",
@@ -13632,11 +13644,15 @@
     },
     {
       "path": "src/features/finance-reports/CashFlowView.test.tsx",
-      "size": 11785
+      "size": 12954
+    },
+    {
+      "path": "src/features/finance-reports/CashFlowView.today-erro.test.tsx",
+      "size": 1747
     },
     {
       "path": "src/features/finance-reports/CashFlowView.tsx",
-      "size": 15727
+      "size": 16019
     },
     {
       "path": "src/features/finance-reports/DreLayoutEditor.test.tsx",
@@ -13788,23 +13804,23 @@
     },
     {
       "path": "src/features/finance/TitleDetail.test.tsx",
-      "size": 12012
+      "size": 15259
     },
     {
       "path": "src/features/finance/TitleDetail.tsx",
-      "size": 17930
+      "size": 17922
     },
     {
       "path": "src/features/finance/TitleForm.test.tsx",
-      "size": 14272
+      "size": 14184
     },
     {
       "path": "src/features/finance/TitleForm.tsx",
-      "size": 25304
+      "size": 24786
     },
     {
       "path": "src/features/finance/TitlesList.test.tsx",
-      "size": 10917
+      "size": 11613
     },
     {
       "path": "src/features/finance/TitlesList.tsx",
@@ -13812,7 +13828,7 @@
     },
     {
       "path": "src/features/finance/api.ts",
-      "size": 22052
+      "size": 21499
     },
     {
       "path": "src/features/finance/charge-notices.ts",
@@ -13828,7 +13844,7 @@
     },
     {
       "path": "src/features/finance/hooks.ts",
-      "size": 10223
+      "size": 9670
     },
     {
       "path": "src/features/finance/keys.ts",
@@ -13951,6 +13967,14 @@
       "size": 223
     },
     {
+      "path": "src/features/keep-within-company.test.tsx",
+      "size": 4041
+    },
+    {
+      "path": "src/features/keep-within-company.ts",
+      "size": 574
+    },
+    {
       "path": "src/features/missions/DemoDataBanner.test.tsx",
       "size": 4439
     },
@@ -13987,12 +14011,12 @@
       "size": 937
     },
     {
-      "path": "src/features/modules/menu-pins.test.ts",
-      "size": 989
+      "path": "src/features/modules/menu-pins.test.tsx",
+      "size": 8302
     },
     {
       "path": "src/features/modules/menu-pins.ts",
-      "size": 3550
+      "size": 6625
     },
     {
       "path": "src/features/modules/workspaceModulesApi.test.ts",
@@ -14080,7 +14104,7 @@
     },
     {
       "path": "src/features/parties/hooks.ts",
-      "size": 5247
+      "size": 5158
     },
     {
       "path": "src/features/parties/keys.ts",
@@ -14208,7 +14232,7 @@
     },
     {
       "path": "src/features/privacy/hooks.ts",
-      "size": 2113
+      "size": 2175
     },
     {
       "path": "src/features/privacy/keys.ts",
@@ -14268,7 +14292,7 @@
     },
     {
       "path": "src/features/reconciliation/ReconciliationList.test.tsx",
-      "size": 20450
+      "size": 22370
     },
     {
       "path": "src/features/reconciliation/ReconciliationList.tsx",
@@ -14276,7 +14300,7 @@
     },
     {
       "path": "src/features/reconciliation/ReconciliationRow.tsx",
-      "size": 10599
+      "size": 10419
     },
     {
       "path": "src/features/reconciliation/ReconciliationSummary.tsx",
@@ -14300,7 +14324,7 @@
     },
     {
       "path": "src/features/reconciliation/StatementUpload.test.tsx",
-      "size": 8431
+      "size": 9199
     },
     {
       "path": "src/features/reconciliation/StatementUpload.tsx",
@@ -14324,15 +14348,19 @@
     },
     {
       "path": "src/features/reconciliation/api.ts",
-      "size": 21641
+      "size": 21724
     },
     {
       "path": "src/features/reconciliation/csv-preview.ts",
       "size": 7030
     },
     {
+      "path": "src/features/reconciliation/explain.test.ts",
+      "size": 1745
+    },
+    {
       "path": "src/features/reconciliation/explain.ts",
-      "size": 7862
+      "size": 7972
     },
     {
       "path": "src/features/reconciliation/fields.tsx",
@@ -14340,15 +14368,15 @@
     },
     {
       "path": "src/features/reconciliation/format.test.ts",
-      "size": 5277
+      "size": 7161
     },
     {
       "path": "src/features/reconciliation/format.ts",
-      "size": 9648
+      "size": 10735
     },
     {
       "path": "src/features/reconciliation/hooks.ts",
-      "size": 7925
+      "size": 7486
     },
     {
       "path": "src/features/reconciliation/keys.ts",
@@ -14388,7 +14416,7 @@
     },
     {
       "path": "src/features/sales-reports/SalesReportSection.tsx",
-      "size": 15954
+      "size": 15274
     },
     {
       "path": "src/features/sales-reports/api.test.ts",
@@ -14397,6 +14425,10 @@
     {
       "path": "src/features/sales-reports/api.ts",
       "size": 8302
+    },
+    {
+      "path": "src/features/sales-reports/hooks.ts",
+      "size": 733
     },
     {
       "path": "src/features/sales/ContractsList.test.tsx",
@@ -14492,7 +14524,7 @@
     },
     {
       "path": "src/features/sales/hooks.ts",
-      "size": 9776
+      "size": 9850
     },
     {
       "path": "src/features/sales/keys.ts",
@@ -14932,11 +14964,11 @@
     },
     {
       "path": "src/pages/ChargePublicPage.test.tsx",
-      "size": 10922
+      "size": 14880
     },
     {
       "path": "src/pages/ChargePublicPage.tsx",
-      "size": 11131
+      "size": 11623
     },
     {
       "path": "src/pages/ChargesPage.test.tsx",
@@ -14984,7 +15016,7 @@
     },
     {
       "path": "src/pages/CommissionsPage.tsx",
-      "size": 16600
+      "size": 16674
     },
     {
       "path": "src/pages/ContactsPage.historico.test.tsx",
@@ -15060,7 +15092,7 @@
     },
     {
       "path": "src/pages/FinancePage.venda.test.tsx",
-      "size": 8853
+      "size": 8786
     },
     {
       "path": "src/pages/FinancialDocumentsPage.access.test.tsx",
@@ -15255,8 +15287,12 @@
       "size": 3952
     },
     {
+      "path": "src/pages/SettingsPage.empresa-menu.test.tsx",
+      "size": 6598
+    },
+    {
       "path": "src/pages/SettingsPage.navigation.test.ts",
-      "size": 1594
+      "size": 1894
     },
     {
       "path": "src/pages/SettingsPage.personal.test.tsx",
@@ -15264,7 +15300,7 @@
     },
     {
       "path": "src/pages/SettingsPage.tsx",
-      "size": 80660
+      "size": 81822
     },
     {
       "path": "src/pages/SofiaAiPage.access.test.tsx",
@@ -15523,6 +15559,14 @@
       "size": 15932
     },
     {
+      "path": "src/pages/settings/BusinessTimezoneField.test.tsx",
+      "size": 2144
+    },
+    {
+      "path": "src/pages/settings/BusinessTimezoneField.tsx",
+      "size": 1267
+    },
+    {
       "path": "src/pages/settings/ImportDataPage.navigation.test.ts",
       "size": 921
     },
@@ -15556,11 +15600,11 @@
     },
     {
       "path": "src/pages/settings/ModulesSettings.test.tsx",
-      "size": 2751
+      "size": 4406
     },
     {
       "path": "src/pages/settings/ModulesSettings.tsx",
-      "size": 2849
+      "size": 3229
     },
     {
       "path": "src/pages/settings/PrivacyRequestsPage.navigation.test.ts",
@@ -15603,6 +15647,14 @@
       "size": 11713
     },
     {
+      "path": "src/pages/settings/business-timezones.test.ts",
+      "size": 1879
+    },
+    {
+      "path": "src/pages/settings/business-timezones.ts",
+      "size": 1680
+    },
+    {
       "path": "src/pages/settings/integration-status.test.ts",
       "size": 15504
     },
@@ -15612,7 +15664,7 @@
     },
     {
       "path": "src/pages/settings/settings-navigation.ts",
-      "size": 3802
+      "size": 4007
     },
     {
       "path": "src/pages/tasks-page.helpers.test.ts",
@@ -15800,7 +15852,7 @@
     },
     {
       "path": "src/services/company-settings.service.ts",
-      "size": 4164
+      "size": 4633
     },
     {
       "path": "src/services/dashboard-availability.test.ts",

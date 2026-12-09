@@ -103,6 +103,18 @@ describe("StatementUpload (F3-I3)", () => {
     expect(screen.queryByText("foto.pdf")).not.toBeInTheDocument();
   });
 
+  it("FIX-TELAS2 item 3: STATEMENT_PDF_TOO_HEAVY mostra a mensagem do servidor e sugere o OFX", async () => {
+    mockedApi.post.mockImplementation(async () => {
+      throw apiError(422, "STATEMENT_PDF_TOO_HEAVY", "Este PDF é pesado demais para ler com segurança. Exporte um extrato menor (por período) ou envie o OFX.");
+    });
+    const { user, choose } = setup();
+    await choose(file("gigante.pdf", "%PDF-1.4", "application/pdf"));
+    await user.click(screen.getByRole("button", { name: "Ler o PDF" }));
+    const alerta = await screen.findByRole("alert");
+    expect(alerta).toHaveTextContent("Este PDF é pesado demais para ler com segurança");
+    expect(within(alerta).getByRole("button", { name: "Prefiro enviar o OFX" })).toBeInTheDocument();
+  });
+
   it("PDF já importado antes não abre a conferência de novo", async () => {
     mockedApi.post.mockImplementation(async () => ok({ batchId: "b1", status: "importado", reused: true, createdAt: "2026-12-05T14:00:00.000Z", concludedAt: "2026-12-06T14:00:00.000Z" }));
     const { user, choose, onPdfDraft } = setup();

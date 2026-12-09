@@ -1,5 +1,6 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { partiesKeys } from "@/features/parties/keys";
 import { usePartiesCompanyId } from "@/features/parties/hooks";
 
@@ -19,7 +20,7 @@ export function useSubjectRequests(params: SubjectRequestListParams, enabled = t
   return useQuery({
     queryKey: privacyKeys.list(companyId, params),
     queryFn: () => listSubjectRequests(params),
-    placeholderData: keepPreviousData,
+    placeholderData: keepWithinCompany(companyId),
     enabled,
   });
 }

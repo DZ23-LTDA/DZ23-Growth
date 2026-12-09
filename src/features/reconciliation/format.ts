@@ -3,6 +3,8 @@
  * mostradas como DD/MM/AAAA, "confiança" em palavras e os textos em português simples das sugestões.
  */
 
+import type { Suggestion } from "./api";
+
 const THOUSANDS = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
 const MINUS = "−";
 
@@ -109,6 +111,9 @@ const EXISTING_REASON = /^Dinheiro já baixado em (\d{2}\/\d{2})\/\d{4} \((.+?)\
 /** O que a tarifa do provedor (F3-TARIFA) traz no nome do lançamento. */
 export const PROVIDER_FEE_MARK = "Tarifa do provedor";
 
+/** O `origin` da sugestão `baixa_existente` (ver `Suggestion.origin`). */
+export type ExistingOrigin = NonNullable<Suggestion["origin"]>;
+
 export interface ExistingSettlementInfo {
   /** "05/12". */
   dayMonth: string;
@@ -118,10 +123,40 @@ export interface ExistingSettlementInfo {
   providerFee: boolean;
 }
 
-export function existingSettlementInfo(reasons: readonly string[]): ExistingSettlementInfo | null {
+/** Como o servidor escreve cada `origin.source` (as chaves de `existingSettlementHeadline`). */
+const SOURCE_TEXT: Record<string, string> = {
+  manual: "baixa manual",
+  conciliacao: "conciliação",
+  cobranca: "cobrança paga",
+  pdv: "PDV",
+  lote: "pagamento em lote",
+  migracao: "migração",
+  renegociacao: "renegociação",
+};
+
+/** "2026-12-05" → "05/12". */
+function dayMonthOf(isoDate: string): string | null {
+  const match = /^\d{4}-(\d{2})-(\d{2})/u.exec(isoDate);
+  return match ? `${match[2]}/${match[1]}` : null;
+}
+
+/**
+ * Lê o `origin` estruturado da sugestão (F3-FIX10); sem ele (servidor antigo) lê o texto de `reasons[0]`.
+ * Com os dois, o estruturado manda: o texto do servidor pode mudar sem a tela errar.
+ */
+export function existingSettlementInfo(reasons: readonly string[], origin?: ExistingOrigin): ExistingSettlementInfo | null {
   const match = EXISTING_REASON.exec(reasons[0] ?? "");
+  const description = match?.[3] ?? "";
+  const dayMonth = origin ? dayMonthOf(origin.paidOn) : null;
+  if (origin && dayMonth) {
+    return {
+      dayMonth,
+      source: SOURCE_TEXT[origin.source] ?? origin.source,
+      description,
+      providerFee: origin.providerFee,
+    };
+  }
   if (!match) return null;
-  const description = match[3] ?? "";
   return { dayMonth: match[1] ?? "", source: match[2] ?? "", description, providerFee: description.includes(PROVIDER_FEE_MARK) };
 }
 
@@ -156,6 +191,7 @@ export const CODE_MESSAGES: Record<string, string> = {
   RECONCILIATION_DIRECTION_MISMATCH: "Entrada no extrato liga só a conta a receber; saída, só a conta a pagar.",
   RECONCILIATION_TRANSFER_INVALID: "Transferência: escolha uma saída e uma entrada do mesmo valor, em contas diferentes e ainda sem conciliar.",
   RECONCILIATION_SUGGESTION_NOT_FOUND: "A sugestão não existe mais para este lançamento. Atualize a tela e escolha de novo.",
+  ACCESS_ACTION_DENIED: "Você não tem permissão para ignorar lançamentos",
   RECONCILIATION_ITEM_FAILED: "Não foi possível conciliar esta linha. Tente de novo ou confirme uma por uma.",
   FINANCE_BANK_ACCOUNT_INACTIVE: "A conta bancária está desativada.",
   AUDIT_WRITE_FAILED: "O registro de quem fez não foi gravado, então nada foi feito. Tente de novo.",

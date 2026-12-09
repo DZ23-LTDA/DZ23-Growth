@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { createIdempotencyKeeper, type IdempotencyKeeper } from "@/lib/idempotency";
 
 import {
@@ -50,10 +51,6 @@ export function useCategoryOptions(enabled = true) {
   return useQuery({ queryKey: reconciliationKeys.categories(companyId), queryFn: listCategoryOptions, enabled, staleTime: 60_000 });
 }
 
-/** Mantém a página anterior só dentro da MESMA empresa (a chave leva a empresa na 2ª posição). */
-const keepWithinCompany = (companyId: string) =>
-  (previousData: unknown, previousQuery: { queryKey: readonly unknown[] } | undefined) =>
-    (previousQuery?.queryKey[1] === companyId ? previousData : undefined);
 
 export function useReconciliationLines(bankAccountId: string, status: LineStatus, page: number) {
   const companyId = useReconciliationCompanyId();
@@ -61,7 +58,7 @@ export function useReconciliationLines(bankAccountId: string, status: LineStatus
     queryKey: reconciliationKeys.lines(companyId, bankAccountId, status, page),
     queryFn: () => listReconciliationLines({ bankAccountId, status, page, pageSize: RECONCILIATION_PAGE_SIZE }),
     enabled: Boolean(bankAccountId),
-    placeholderData: keepWithinCompany(companyId) as never,
+    placeholderData: keepWithinCompany(companyId),
   });
 }
 

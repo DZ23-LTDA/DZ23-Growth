@@ -221,6 +221,43 @@ describe("ReconciliationList (F3-I3)", () => {
     expect(within(painel).getByText(/seu perfil não tem permissão/u)).toBeInTheDocument();
   });
 
+  it("FIX-TELAS2 item 3: ACCESS_ACTION_DENIED na linha do lote diz que falta permissão para ignorar lançamentos", async () => {
+    const one = makeLine({ id: "aaaaaaaa-0000-4000-8000-000000000012", description: "PIX DUPLICADO", suggestions: [existingSuggestion()] });
+    state.lines = [one];
+    mockedApi.post.mockImplementation(async (path: string) => {
+      if (path === "/api/finance/reconciliation/batch") {
+        return ok({ okCount: 0, failedCount: 1, results: [{ transactionId: one.id, ok: false, code: "ACCESS_ACTION_DENIED" }] });
+      }
+      throw new Error(`POST inesperado ${path}`);
+    });
+    const user = userEvent.setup();
+    renderList();
+    await user.click(await screen.findByRole("button", { name: /Selecionar as “Quase certo” \(1\)/u }));
+    await user.click(screen.getByRole("button", { name: "Confirmar selecionadas (1)" }));
+    const resultado = await screen.findByText(/0 conciliadas · 1 com problema/u);
+    const painel = resultado.closest("[role=status]") as HTMLElement;
+    expect(within(painel).getByText("PIX DUPLICADO:")).toBeInTheDocument();
+    expect(within(painel).getByText(/Você não tem permissão para ignorar lançamentos/u)).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS2 item 3: a trilha mostra o NOME de quem conciliou e de quem desfez; automática sem nome é 'o DZ23, sozinho'", async () => {
+    state.lines = [
+      makeLine({
+        id: "aaaaaaaa-0000-4000-8000-000000000021",
+        description: "PIX MANUAL",
+        status: "conciliada",
+        trail: [
+          makeTrail({ id: "dddddddd-0000-4000-8000-000000000021", by: "11111111-aaaa-4bbb-8ccc-000000000001", byName: "Maria Souza" }),
+          makeTrail({ id: "dddddddd-0000-4000-8000-000000000022", by: "11111111-aaaa-4bbb-8ccc-000000000002", byName: "Maria Souza", undone: { reason: "Linha errada", at: "2026-12-07T12:00:00.000Z", by: "22222222-aaaa-4bbb-8ccc-000000000002", byName: "João Lima" } }),
+        ],
+      }),
+    ];
+    renderList({ status: "conciliada" });
+    expect(await screen.findByText(/Feita por Maria Souza em/u)).toBeInTheDocument();
+    expect(screen.queryByText(/usuário 11111111/u)).not.toBeInTheDocument();
+    expect(screen.getByText(/desfeita por João Lima em/u)).toBeInTheDocument();
+  });
+
   it("sem 'Conciliação: criar' a lista só mostra: nada de Confirmar, lote ou outras ações", async () => {
     accessState.options = { allow: ["reconciliation"], denyActions: [["reconciliation", "create"], ["reconciliation", "edit"], ["reconciliation", "approve"]] };
     state.lines = [makeLine({ suggestions: [existingSuggestion()] })];

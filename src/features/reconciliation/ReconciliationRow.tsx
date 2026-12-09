@@ -180,7 +180,7 @@ export function DoneRow({ line, wide, permissions }: DoneRowProps) {
           <p className="font-medium text-foreground">{KIND_LABEL[active.kind]}</p>
           {active.kind === "ignorada" && active.note ? <p className="break-words text-sm text-muted-foreground">Motivo: {active.note}</p> : null}
           <p className="text-sm text-muted-foreground">
-            {active.auto ? "Conciliada automaticamente, por regra" : `Feita por ${whoLabel(active.by)}`} em {formatDateTimeBr(active.at)}.
+            {active.auto ? "Conciliada automaticamente, por regra" : `Feita por ${whoLabel(active.by, active.byName)}`} em {formatDateTimeBr(active.at)}.
           </p>
           {active.auto ? <p className="text-xs text-muted-foreground">Foi o DZ23 que ligou esta linha, sem ninguém clicar. Se estiver errada, desfaça e o motivo fica registrado.</p> : null}
           {permissions.approve ? (
@@ -195,7 +195,7 @@ export function DoneRow({ line, wide, permissions }: DoneRowProps) {
           <summary className="cursor-pointer">Já foi desfeita {history.length} {history.length === 1 ? "vez" : "vezes"}</summary>
           <ul className="mt-1 list-disc space-y-1 pl-5">
             {history.map((entry) => (
-              <li key={entry.id}>{KIND_LABEL[entry.kind]}, desfeita por {whoLabel(entry.undone!.by)} em {formatDateTimeBr(entry.undone!.at)}: {entry.undone!.reason}</li>
+              <li key={entry.id}>{KIND_LABEL[entry.kind]}, desfeita por {whoLabel(entry.undone!.by, entry.undone!.byName)} em {formatDateTimeBr(entry.undone!.at)}: {entry.undone!.reason}</li>
             ))}
           </ul>
         </details>

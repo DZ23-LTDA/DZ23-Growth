@@ -98,6 +98,22 @@ describe("Fluxo de caixa — o que o dono vê", () => {
     expect(await screen.findByText("Você vê só parte da empresa")).toBeInTheDocument();
   });
 
+  const ZERADO = { rows: [{ period: "2026-12", openingCents: 0, realizedInCents: 0, realizedOutCents: 0, plannedInCents: 0, plannedOutCents: 0, closingRealizedCents: 0, closingProjectedCents: 0 }], overdue: { inCents: 0, outCents: 0 } };
+
+  it("FIX-TELAS2 item 11: período zerado mas parcial mantém o aviso 'Você vê só parte da empresa' (não vira 'Nada lançado')", async () => {
+    calls = serve(api, { cashFlow: cashFlow({ ...ZERADO, partial: true }) });
+    renderWithClient(<CashFlowView />);
+    expect(await screen.findByText("Você vê só parte da empresa")).toBeInTheDocument();
+    expect(screen.queryByText("Nada lançado neste período")).toBeNull();
+  });
+
+  it("FIX-TELAS2 item 11: período zerado mas com diferença do razão mostra a diferença", async () => {
+    calls = serve(api, { cashFlow: cashFlow({ ...ZERADO, ledgerCheck: { ledgerCashCents: 1_000, differenceCents: 1_000 } }) });
+    renderWithClient(<CashFlowView />);
+    expect(await screen.findByRole("alert", { name: /diferença/i })).toHaveTextContent("Diferença de R$ 10,00 — avise o suporte");
+    expect(screen.queryByText("Nada lançado neste período")).toBeNull();
+  });
+
   it("a tabela do gráfico tem os mesmos números do gráfico (e o gráfico aponta para ela)", async () => {
     calls = serve(api);
     renderWithClient(<CashFlowView />);

@@ -77,6 +77,32 @@ describe("sugestão de baixa que já existe", () => {
     expect(existingSettlementHeadline(info)).toBe("Tarifa do provedor (registrada automaticamente)");
   });
 
+  it("FIX-TELAS2 item 3: usa o `origin` estruturado da sugestão, mesmo que o texto do servidor mude", () => {
+    const origin = { source: "cobranca", documentOrigin: "venda", providerFee: false, paidOn: "2026-12-05", documentId: "d1" };
+    const info = existingSettlementInfo(["texto novo do servidor"], origin);
+    expect(existingSettlementHeadline(info)).toBe("Já foi pago por cobrança em 05/12 — só ligar");
+    expect(info?.providerFee).toBe(false);
+  });
+
+  it("FIX-TELAS2 item 3: `origin` manda mais que o texto (fonte, data e tarifa)", () => {
+    const reasons = ["Dinheiro já baixado em 02/12/2026 (baixa manual): Tarifa do provedor de cobrança."];
+    const pdv = existingSettlementInfo(reasons, { source: "pdv", documentOrigin: "pdv", providerFee: false, paidOn: "2026-12-07", documentId: "d1" });
+    expect(existingSettlementHeadline(pdv)).toBe("Já foi recebido no PDV em 07/12 — só ligar");
+    expect(pdv?.providerFee).toBe(false);
+    const fee = existingSettlementInfo(["texto novo do servidor"], { source: "cobranca", documentOrigin: "cobranca", providerFee: true, paidOn: "2026-12-05", documentId: "d2" });
+    expect(existingSettlementHeadline(fee)).toBe("Tarifa do provedor (registrada automaticamente)");
+  });
+
+  it("FIX-TELAS2 item 3: sem `origin` (servidor antigo) continua lendo o texto", () => {
+    const info = existingSettlementInfo(["Dinheiro já baixado em 05/12/2026 (cobrança paga): Mensalidade dezembro."], undefined);
+    expect(existingSettlementHeadline(info)).toBe("Já foi pago por cobrança em 05/12 — só ligar");
+  });
+
+  it("FIX-TELAS2 item 3: ACCESS_ACTION_DENIED por linha do lote diz que falta permissão para ignorar", () => {
+    expect(messageForCode("ACCESS_ACTION_DENIED")).toBe("Você não tem permissão para ignorar lançamentos");
+    expect(messageForCode("ACCESS_FORBIDDEN")).toContain("permissão");
+  });
+
   it("sem o texto esperado, a frase continua verdadeira", () => {
     expect(existingSettlementHeadline(existingSettlementInfo(["texto novo do servidor"]))).toBe("Este dinheiro já tem baixa — só ligar");
   });
