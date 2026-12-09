@@ -313,7 +313,7 @@ export async function registerPaymentWebhookRoutes(app: FastifyInstance, depende
     });
     return new PaymentWebhookService<unknown>({
       repository: backend.repository, owners: backend.owners, transaction: (scope, work) => backend.transaction(scope, work), events, ledger, providers,
-      audit: record, simulatorRoute,
+      audit: record, simulatorRoute, logger: app.log,
       ...(dependencies.mandates ? { mandates: dependencies.mandates } : {}),
       ...(dependencies.executions ? { executions: dependencies.executions } : {}),
       ...(dependencies.now ? { now: dependencies.now } : {}),

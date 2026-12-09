@@ -330,7 +330,7 @@ export class DdaService<Tx = unknown> {
   /* ------------------------------------------- listar ----------------------------------------- */
 
   async list(context: DdaContext, filter: { status?: DdaStatus; page: number; pageSize: number }): Promise<{
-    items: DdaBoletoView[]; total: number; page: number; pageSize: number; partial: boolean;
+    items: DdaBoletoView[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
   }> {
     await this.partner(context.scope);
     const { centers, accounts } = scopesOf(context.access);
@@ -340,22 +340,29 @@ export class DdaService<Tx = unknown> {
         const list = await this.repo.list(tx, context.scope, filter);
         const items: DdaBoletoView[] = [];
         for (const row of list.items) items.push(await this.view(tx, context, row, true));
-        return { items, total: list.total, page: filter.page, pageSize: filter.pageSize, partial: false };
+        return { items, total: list.total, page: filter.page, pageSize: filter.pageSize, partial: false, truncated: false };
       }
       // F3-FIX5: com escopo restrito, filtra ANTES de contar e paginar (o total não revela boleto fora do escopo e
       // a página vem cheia). Percorre em blocos até DDA_SCOPED_SCAN_MAX boletos da empresa.
+      // F3-FIX7b (14): parou no teto com mais por ler → `truncated: true` (a tela avisa "há mais: filtre pela
+      // situação") em vez de cortar em silêncio; o `total` é só o que foi lido.
       const visible: DdaBoletoRow[] = [];
-      for (let page = 1; (page - 1) * DDA_SCOPED_SCAN_PAGE < DDA_SCOPED_SCAN_MAX; page += 1) {
+      let truncated = false;
+      for (let page = 1; ; page += 1) {
+        if ((page - 1) * DDA_SCOPED_SCAN_PAGE >= DDA_SCOPED_SCAN_MAX) {
+          truncated = true;
+          break;
+        }
         const chunk = await this.repo.list(tx, context.scope, { ...(filter.status ? { status: filter.status } : {}), page, pageSize: DDA_SCOPED_SCAN_PAGE });
         for (const row of chunk.items) {
           if (!row.installmentId || (await this.installmentVisible(tx, context, row.installmentId))) visible.push(row);
         }
-        if (chunk.items.length < DDA_SCOPED_SCAN_PAGE) break;
+        if (chunk.items.length < DDA_SCOPED_SCAN_PAGE || page * DDA_SCOPED_SCAN_PAGE >= chunk.total) break;
       }
       const slice = visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize);
       const items: DdaBoletoView[] = [];
       for (const row of slice) items.push(await this.view(tx, context, row, true));
-      return { items, total: visible.length, page: filter.page, pageSize: filter.pageSize, partial: true };
+      return { items, total: visible.length, page: filter.page, pageSize: filter.pageSize, partial: true, truncated };
     });
   }
 

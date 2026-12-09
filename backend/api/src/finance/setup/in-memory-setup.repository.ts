@@ -150,6 +150,9 @@ export class InMemoryFinanceSetupRepository implements FinanceSetupRepository<un
       .map((account) => ({ ...account }));
   }
 
+  /** F3-FIX7b (3): a trava é obrigatória no contrato; em memória não há concorrência (nada a travar). */
+  async lockBankAccount(_tx: unknown, _scope: FinanceScope, _accountId: string, _mode: 'update' | 'share' = 'update'): Promise<void> {}
+
   async saveBankAccount(_tx: unknown, scope: FinanceScope, input: BankAccountInput, actorId: string): Promise<FinanceBankAccount> {
     const store = this.store(scope);
     const current = input.id === undefined ? null : store.bankAccounts.get(input.id.toLowerCase()) ?? null;

@@ -230,24 +230,33 @@ export class PaymentBatchesService<Tx = unknown> {
 
   /* ------------------------------------------- leitura ---------------------------------------- */
 
-  async list(context: BatchesContext, filter: { status?: BatchStatus; page: number; pageSize: number }): Promise<{ items: BatchRow[]; total: number; page: number; pageSize: number; partial: boolean }> {
+  async list(context: BatchesContext, filter: { status?: BatchStatus; page: number; pageSize: number }): Promise<{
+    items: BatchRow[]; total: number; page: number; pageSize: number; partial: boolean; truncated: boolean;
+  }> {
     const { accounts, centers } = scopesOf(context.access);
     return this.backend.transaction(context.scope, async (tx) => {
       const bankAccountIds = accounts === 'all' ? 'all' as const : [...accounts];
       if (centers === 'all') {
         const list = await this.repo.listBatches(tx, context.scope, { ...filter, bankAccountIds });
-        return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all' };
+        return { ...list, page: filter.page, pageSize: filter.pageSize, partial: accounts !== 'all', truncated: false };
       }
       // F3-FIX5: com escopo de centro, filtra ANTES de contar e paginar (o total não revela lote fora do escopo e a
       // página vem cheia). As contas já são filtradas no banco.
+      // F3-FIX7b (14): a varredura para em SCOPED_SCAN_MAX lotes; se parou com mais por ler, `truncated: true` (a tela
+      // avisa "há mais lotes: filtre pela situação") em vez de cortar em silêncio — o `total` é só o que foi lido.
       const visible: BatchRow[] = [];
-      for (let page = 1; (page - 1) * SCOPED_SCAN_PAGE < SCOPED_SCAN_MAX; page += 1) {
+      let truncated = false;
+      for (let page = 1; ; page += 1) {
+        if ((page - 1) * SCOPED_SCAN_PAGE >= SCOPED_SCAN_MAX) {
+          truncated = true;
+          break;
+        }
         const chunk = await this.repo.listBatches(tx, context.scope, { ...(filter.status ? { status: filter.status } : {}), page, pageSize: SCOPED_SCAN_PAGE, bankAccountIds });
         for (const batch of chunk.items) if (await this.centersVisible(tx, context, batch)) visible.push(batch);
-        if (chunk.items.length < SCOPED_SCAN_PAGE) break;
+        if (chunk.items.length < SCOPED_SCAN_PAGE || page * SCOPED_SCAN_PAGE >= chunk.total) break;
       }
       return { items: visible.slice((filter.page - 1) * filter.pageSize, filter.page * filter.pageSize), total: visible.length, page: filter.page,
-        pageSize: filter.pageSize, partial: true };
+        pageSize: filter.pageSize, partial: true, truncated };
     });
   }
 
@@ -910,7 +919,8 @@ function auditItem(item: { line?: number; installmentId: string; amountCents: nu
 export function maskPixKey(key: string): string {
   const value = String(key ?? '').trim();
   const at = value.lastIndexOf('@');
-  if (at > 0) return `${value.slice(0, Math.min(2, at))}…${value.slice(at)}`;
+  // F3-FIX7b (15): a parte local nunca aparece inteira (com 1 ou 2 letras, mostra uma a menos).
+  if (at > 0) return `${value.slice(0, Math.min(2, at - 1))}…${value.slice(at)}`;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value)) return `${value.slice(0, 4)}…${value.slice(-4)}`;
   const digits = value.replace(/\D/gu, '');
   return digits.length >= 4 ? `…${digits.slice(-4)}` : '…';

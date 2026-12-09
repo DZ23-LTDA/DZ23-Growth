@@ -283,6 +283,8 @@ export class PostgresPosFinanceStore implements PosFinanceStore<ScopedDatabaseCl
         AND company_id = ${scope.companyId}
         AND id = ${clientId}::uuid
         AND deleted_at IS NULL
+        -- F3-FIX7b (7): titular anonimizado (LGPD) não vira cliente do lançamento novo ("Cliente não localizado").
+        AND anonymized_at IS NULL
       LIMIT 1
     `);
     const row = result.rows[0];

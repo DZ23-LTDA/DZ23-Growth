@@ -138,25 +138,31 @@ export class MandateChargesScheduler<Tx = unknown> {
     const report: MandateChargesReport = { processed: 0, failed: 0, scheduled: 0, notices: 0 };
     const mandates = await this.tx(scope, (tx) => this.deps.mandates.listActive(tx, scope));
     if (mandates.length === 0) return report;
-    let automatico: PixAutomaticoProvider;
+    let automatico: PixAutomaticoProvider | null;
     try {
       automatico = await this.deps.router.pixAutomatico(scope);
     } catch (error) {
-      // PSP desligado depois de autorizar: nada é agendado; a parcela que sair da janela vira aviso na volta.
-      if (error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED') return report;
-      throw error;
+      // PSP desligado depois de autorizar: nada é agendado nesta rodada. F3-FIX7b (8): a parte de quem SAIU da
+      // janela continua (antes a rodada voltava aqui): a cobrança que ficou 'criando' com PSP_INDISPONIVEL é
+      // encerrada como 'falhou' e a parcela ganha o aviso "fora da janela" — nada fica preso esperando um PSP
+      // que não vai voltar a tempo.
+      if (!(error instanceof PaymentProviderError && error.code === 'PAYMENT_PROVIDER_NOT_CONFIGURED')) throw error;
+      automatico = null;
     }
     const today = businessToday(this.deps.now());
     for (const mandate of mandates) {
       await checkpoint();
-      const due = await this.tx(scope, (tx) => this.deps.mandates.contractInstallments(tx, scope, mandate.contractId,
-        addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS), addDays(today, PIX_AUTOMATICO_WINDOW_MAX_DAYS)));
-      for (const installment of due) {
-        try {
-          await this.schedule(scope, mandate, installment, automatico, report);
-          report.processed += 1;
-        } catch {
-          report.failed += 1;
+      if (automatico !== null) {
+        const provider = automatico;
+        const due = await this.tx(scope, (tx) => this.deps.mandates.contractInstallments(tx, scope, mandate.contractId,
+          addDays(today, PIX_AUTOMATICO_WINDOW_MIN_DAYS), addDays(today, PIX_AUTOMATICO_WINDOW_MAX_DAYS)));
+        for (const installment of due) {
+          try {
+            await this.schedule(scope, mandate, installment, provider, report);
+            report.processed += 1;
+          } catch {
+            report.failed += 1;
+          }
         }
       }
       const missed = await this.tx(scope, (tx) => this.deps.mandates.contractInstallments(tx, scope, mandate.contractId, today,
@@ -266,8 +272,12 @@ export class MandateChargesScheduler<Tx = unknown> {
   private async dispatch(scope: FinanceScope, mandate: PixMandateRecord, charge: ChargeRecord, automatico: PixAutomaticoProvider,
     report: MandateChargesReport): Promise<void> {
     const attemptedAt = this.deps.now().toISOString();
+    // F3-FIX7b (achado A, lote 7): a tentativa nova LIMPA a marca PSP_INDISPONIVEL da anterior. Esta pode chegar ao
+    // PSP; se ficar sem resposta, a cobrança segue 'criando' sem a marca (dúvida: nunca encerrada como 'falhou' sem
+    // prova de que não chegou lá). A marca só volta se TODAS as tentativas pararam na conexão (ver abaixo: a
+    // condição usa o registro de ANTES desta tentativa).
     const reserved = await this.tx(scope, (tx) => this.deps.charges.update(tx, scope, charge.id, 'criando',
-      { attemptedAt, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }, { attemptedAt: charge.attemptedAt }));
+      { attemptedAt, failureCode: null, failureMessage: null, updatedBy: PIX_MANDATE_SYSTEM_ACTOR }, { attemptedAt: charge.attemptedAt }));
     if (!reserved) return;
     let result: ProviderCharge | null = null;
     let failure: PaymentProviderError | null = null;

@@ -87052,7 +87052,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Corpo { dueDate, reason }. Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit; se o provedor falhar, a resposta traz charges[].status = \"falhou\" (a parcela fica alterada). Exige editar em contas a receber OU a pagar; depois, editar na direção do título (403) e a visibilidade do perfil (fora → 404).",
+        "description": "Corpo { dueDate, reason }. Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit. charges[].status: \"cancelada\" (cancelada/expirada), \"encerrada\" (era uma tentativa sem resposta do provedor, já resolvida: não havia cobrança viva) ou \"falhou\" (a cobrança continua viva no provedor; a parcela fica alterada — cancele em Cobranças). Exige editar em contas a receber OU a pagar; depois, editar na direção do título (403) e a visibilidade do perfil (fora → 404).",
         "parameters": [
           {
             "schema": {
@@ -87542,7 +87542,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Corpo { installmentIds, reason }. Com baixa → 409 (estorne antes). Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit; se o provedor falhar, a resposta traz charges[].status = \"falhou\" (a parcela fica alterada). Exige excluir em contas a receber OU a pagar; depois, excluir na direção do título (403) e a visibilidade do perfil (fora → 404).",
+        "description": "Corpo { installmentIds, reason }. Com baixa → 409 (estorne antes). Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit. charges[].status: \"cancelada\" (cancelada/expirada), \"encerrada\" (era uma tentativa sem resposta do provedor, já resolvida: não havia cobrança viva) ou \"falhou\" (a cobrança continua viva no provedor; a parcela fica alterada — cancele em Cobranças). Exige excluir em contas a receber OU a pagar; depois, excluir na direção do título (403) e a visibilidade do perfil (fora → 404).",
         "security": [
           {
             "bearerAuth": []
@@ -88511,7 +88511,7 @@
         "tags": [
           "Finance"
         ],
-        "description": "Corpo { installmentIds, adjustmentCents (pode ser negativo), reason, installments, idempotencyKey }. Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit; se o provedor falhar, a resposta traz charges[].status = \"falhou\" (a parcela fica alterada). Exige aprovar em contas a receber OU a pagar; depois, aprovar na direção do título (403) e a visibilidade do perfil (fora → 404).",
+        "description": "Corpo { installmentIds, adjustmentCents (pode ser negativo), reason, installments, idempotencyKey }. Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit. charges[].status: \"cancelada\" (cancelada/expirada), \"encerrada\" (era uma tentativa sem resposta do provedor, já resolvida: não havia cobrança viva) ou \"falhou\" (a cobrança continua viva no provedor; a parcela fica alterada — cancele em Cobranças). Exige aprovar em contas a receber OU a pagar; depois, aprovar na direção do título (403) e a visibilidade do perfil (fora → 404).",
         "security": [
           {
             "bearerAuth": []

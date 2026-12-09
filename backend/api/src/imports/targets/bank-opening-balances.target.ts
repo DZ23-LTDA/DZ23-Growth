@@ -128,7 +128,7 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
    * depois da importação") em vez de sobrescrever — o saldo, a trilha e o desfazer ficam coerentes.
    */
   async function lockAccount(tx: FTx, scope: FinanceScope, id: string): Promise<void> {
-    await deps.setup.lockBankAccount?.(tx, scope, id);
+    await deps.setup.lockBankAccount(tx, scope, id, 'update');
   }
 
   async function changedSinceImport(tx: FTx, scope: FinanceScope, id: string, record: BankBalanceRecord | undefined): Promise<boolean> {

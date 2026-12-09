@@ -352,12 +352,13 @@ export class FinanceLedgerService<Tx = unknown> {
       await this.deps.ledger.updateInstallment(tx, scope, installment.id, { dueDate, updatedBy: actor.actorId });
       await this.audit(tx, actor, scope, { action: 'finance.installment.reschedule', resource: 'fin_installments', recordId: installment.id,
         summary: `Parcela ${installment.number} reprogramada: ${reason}`.slice(0, 500), before: { dueDate: installment.dueDate }, after: { dueDate, reason } });
-      // F3-AE: sem valor (informa a F8 e a F4); reprogramar não é idempotente, então o fato leva o instante.
-      const recordedAt = (this.deps.now?.() ?? new Date()).toISOString();
+      // F3-AE: sem valor (informa a F8 e a F4). F3-FIX7b (lote 7): o fato sai do estado da parcela ANTES da mudança
+      // (vencimento e versão `updated_at`) e do vencimento novo — sem o instante: a transação que falhou e é refeita
+      // grava o MESMO evento; outra reprogramação parte de outra versão e vira outro fato.
       await this.emit(tx, actor, scope, 'finance.installment.reschedule', {
         type: 'finance.installment.rescheduled', occurredOn: this.today(), competence: competenceOf(aggregate.document.competenceDate),
         source: { domain: 'finance', entity: 'fin_installments', entityId: installment.id,
-          eventId: deterministicUuid(ACCOUNTING_ID_INFO.reschedule, [installment.id, installment.dueDate, dueDate, recordedAt]) },
+          eventId: deterministicUuid(ACCOUNTING_ID_INFO.reschedule, [installment.id, installment.dueDate, dueDate, installment.updatedAt]) },
         direction: aggregate.document.direction, lines: [],
         refs: { documentId: aggregate.document.id, installmentIds: [installment.id], previousDueDate: installment.dueDate, newDueDate: dueDate },
       });
@@ -608,6 +609,7 @@ export class FinanceLedgerService<Tx = unknown> {
       && (Object.keys(explicit) as Array<keyof typeof explicit>).every((field) => explicit[field] === undefined || row[field] === explicit[field]));
 
     if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
+    await this.lockAccounts(tx, scope, [input.bankAccountId]);
     this.usableAccount(await this.accounts(tx, scope), input.bankAccountId);
 
     const open = installment.amountCents - installment.paidCents;
@@ -671,6 +673,7 @@ export class FinanceLedgerService<Tx = unknown> {
 
     if (aggregate.settlements.some((row) => row.reversalOf === original.id)) throw new FinanceLedgerError('SETTLEMENT_ALREADY_REVERSED');
     if (installment.status === 'cancelada' || installment.status === 'renegociada') throw new FinanceLedgerError('INSTALLMENT_STATUS_INVALID');
+    await this.lockAccounts(tx, scope, [original.bankAccountId]);
 
     const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, key]);
     const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: original.paidOn,
@@ -892,6 +895,7 @@ export class FinanceLedgerService<Tx = unknown> {
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'transfer', key);
     if (existing) return this.replayTransfer(tx, scope, existing, matches);
     assertAccounts(actor, [input.fromAccountId, input.toAccountId]);
+    await this.lockAccounts(tx, scope, [input.fromAccountId, input.toAccountId]);
     const accounts = await this.accounts(tx, scope);
     this.usableAccount(accounts, input.fromAccountId);
     this.usableAccount(accounts, input.toAccountId);
@@ -927,6 +931,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (!original) throw new FinanceServiceError('FINANCE_TRANSFER_NOT_FOUND');
     if (original.reversalOf !== null) throw new FinanceServiceError('FINANCE_REVERSAL_OF_REVERSAL');
     assertAccounts(actor, [original.fromAccountId, original.toAccountId]);
+    await this.lockAccounts(tx, scope, [original.fromAccountId, original.toAccountId]);
     const lines = await this.deps.ledger.listEntries(tx, scope, { transferId: original.id });
     if (lines.some((line) => line.reversalOf !== null)) throw new FinanceLedgerError('FINANCE_TRANSFER_ALREADY_REVERSED');
     const id = deterministicUuid(ID_INFO.transferReversal, [original.id]);
@@ -984,6 +989,16 @@ export class FinanceLedgerService<Tx = unknown> {
 
   private async accounts(tx: Tx, scope: FinanceScope): Promise<Map<string, FinanceBankAccount>> {
     return new Map((await this.deps.setup.listBankAccounts(tx, scope)).map((account) => [account.id, account]));
+  }
+
+  /**
+   * F3-FIX7b (3): trava compartilhada (FOR SHARE) das contas cujo caixa vai mudar, ANTES de conferir que estão
+   * ativas e de lançar. Todo caminho do razão que grava caixa passa aqui (baixa, "já pago", estorno da baixa,
+   * transferência e estorno; conciliação, lote, cobrança, PDV e DDA baixam por este serviço). Ordem fixa (id) para
+   * duas transferências opostas não se travarem.
+   */
+  private async lockAccounts(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<void> {
+    for (const id of [...new Set(ids.filter(isLedgerUuid).map(lower))].sort()) await this.deps.setup.lockBankAccount(tx, scope, id, 'share');
   }
 
   private usableAccount(accounts: Map<string, FinanceBankAccount>, id: string): FinanceBankAccount {
@@ -1090,6 +1105,10 @@ function documentAudit(aggregate: DocumentAggregate): Record<string, unknown> {
 /**
  * Pessoa da empresa (`parties`, F2), sem as excluídas e (F3-FIX5) sem as anonimizadas pela LGPD: título, regra
  * e recorrência novos não apontam para titular anonimizado. O RLS confere a empresa de novo.
+ * F3-FIX7b (13): a leitura TRAVA a pessoa (FOR SHARE) até o fim da transação. A guarda de exclusão do banco (001480)
+ * sobe para FOR UPDATE e a anonimização faz UPDATE: quem chegar primeiro espera o outro e a conferência roda com a
+ * foto nova — título novo não nasce para pessoa que está sendo excluída/anonimizada, e a guarda vê o título que
+ * acabou de nascer.
  */
 export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTransaction> {
   async find(tx: DatabaseTransaction, scope: FinanceScope, partyId: string): Promise<FinanceParty | null> {
@@ -1100,6 +1119,7 @@ export class PostgresFinancePartyReader implements FinancePartyReader<DatabaseTr
        WHERE party.tenant_id = ${scope.tenantId} AND party.company_id = ${scope.companyId} AND party.id = ${partyId}::uuid AND party.deleted_at IS NULL
          AND party.anonymized_at IS NULL
        LIMIT 1
+       FOR SHARE
     `);
     const row = result.rows[0] as { id: string; kind: FinanceParty['kind']; document_kind: FinanceParty['documentKind'] } | undefined;
     return row ? { id: row.id, kind: row.kind, documentKind: row.document_kind } : null;

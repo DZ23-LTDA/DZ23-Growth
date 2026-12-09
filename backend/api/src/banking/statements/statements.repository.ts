@@ -167,6 +167,11 @@ export interface StatementsRepository<Tx = unknown> {
   /** F3-FIX4 (D5): já existe a importação com este id nesta empresa? */
   hasImport(tx: Tx, scope: StatementScope, id: string): Promise<boolean>;
   /**
+   * F3-FIX7b (2): o saldo do Open Finance gravado por último nesta conta (o mais recente; `null` sem nenhum). A
+   * sincronização só grava outro quando o saldo (dia ou valor) mudou.
+   */
+  latestProviderBalance(tx: Tx, scope: StatementScope, bankAccountId: string): Promise<{ id: string; cents: number; on: string } | null>;
+  /**
    * F3-D3: linhas da OUTRA origem (`file` = vieram de arquivo; `provider` = do Open Finance) nas datas
    * pedidas, na ordem de gravação.
    */
@@ -341,6 +346,16 @@ export class DrizzleStatementsRepository implements StatementsRepository<Databas
     return rows.length > 0;
   }
 
+  async latestProviderBalance(tx: DatabaseTransaction, scope: StatementScope, bankAccountId: string): Promise<{ id: string; cents: number; on: string } | null> {
+    if (!isStatementUuid(bankAccountId)) return null;
+    const [row] = await tx.select({ id: finStatementImports.id, cents: finStatementImports.statementBalanceCents, on: finStatementImports.statementBalanceOn })
+      .from(finStatementImports).where(and(
+        eq(finStatementImports.tenantId, scope.tenantId), eq(finStatementImports.companyId, scope.companyId), eq(finStatementImports.bankAccountId, bankAccountId),
+        eq(finStatementImports.source, 'open_finance'), isNotNull(finStatementImports.statementBalanceCents), isNotNull(finStatementImports.statementBalanceOn),
+      )).orderBy(desc(finStatementImports.createdAt), desc(finStatementImports.id)).limit(1);
+    return row && row.cents !== null && row.on !== null ? { id: row.id, cents: row.cents, on: row.on } : null;
+  }
+
   async insertTransactions(tx: DatabaseTransaction, scope: StatementScope, rows: readonly NewBankTransaction[]): Promise<string[]> {
     const inserted: string[] = [];
     for (const part of chunks(rows, INSERT_CHUNK)) {
@@ -468,6 +483,12 @@ export class InMemoryStatementsRepository implements StatementsRepository<unknow
 
   async hasImport(_tx: unknown, scope: StatementScope, id: string): Promise<boolean> {
     return this.state.imports.some((row) => sameScope(row, scope) && row.id === id);
+  }
+
+  async latestProviderBalance(_tx: unknown, scope: StatementScope, bankAccountId: string): Promise<{ id: string; cents: number; on: string } | null> {
+    const found = this.state.imports.filter((row) => sameScope(row, scope) && row.bankAccountId === bankAccountId && row.source === 'open_finance'
+      && row.statementBalanceCents !== null && row.statementBalanceOn !== null).at(-1);
+    return found ? { id: found.id, cents: found.statementBalanceCents!, on: found.statementBalanceOn! } : null;
   }
 
   async insertImport(_tx: unknown, scope: StatementScope, record: NewStatementImport): Promise<void> {

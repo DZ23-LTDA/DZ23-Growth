@@ -178,7 +178,7 @@ const attachmentParamsDoc = { type: 'object', properties: { id: { type: 'string'
 
 const VIEW = 'Exige contas a receber: ver OU contas a pagar: ver; depois, ver a direção do título e a visibilidade do perfil (fora → 404).';
 const ACTION = (action: string) => `Exige ${action} em contas a receber OU a pagar; depois, ${action} na direção do título (403) e a visibilidade do perfil (fora → 404).`;
-const CHARGES = 'Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit; se o provedor falhar, a resposta traz charges[].status = "falhou" (a parcela fica alterada).';
+const CHARGES = 'Parcela a receber com cobrança viva: a cobrança é cancelada depois do commit. charges[].status: "cancelada" (cancelada/expirada), "encerrada" (era uma tentativa sem resposta do provedor, já resolvida: não havia cobrança viva) ou "falhou" (a cobrança continua viva no provedor; a parcela fica alterada — cancele em Cobranças).';
 
 export const titleSchemas = {
   list: {

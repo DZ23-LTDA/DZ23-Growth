@@ -6,7 +6,9 @@
  * em `fin_charge_payment_rechecks` (migração 001750). Esta rotina, a cada 15 min, pergunta de novo ao provedor
  * as reconsultas vencidas da empresa (`PaymentWebhookService.recheckPending`): confirmado → a MESMA baixa do
  * aviso (chave `cobranca:<id>`, sem baixa dupla); encerrada → fecha; ainda "ativa" → mais tarde (15 min dobrando
- * até 6 h), até 30 dias do primeiro aviso (depois, trilha `charge.payment_recheck_expired`).
+ * até 6 h), até 30 dias do primeiro aviso (depois, trilha `charge.payment_recheck_expired`). F3-FIX7b: o mesmo prazo
+ * vale quando o provedor FALHA em toda rodada — a reconsulta encerra como `prazo_esgotado` (`last_provider_status`
+ * 'sem_resposta'), com a mesma trilha, e para de tentar.
  *
  * Dados pelo papel dz23_app (DATABASE_URL, RLS da empresa da rodada); nenhum privilégio novo para
  * dz23_scheduler. Sem nenhum provedor de cobrança ligado: não faz nada.
@@ -90,6 +92,7 @@ export function defaultPaymentRecheckRuntime(ctx: FinanceJobContext): PaymentRec
     providers: routerWebhookProviders(env, createPaymentProviderRouter({ env, connections })),
     audit: (event, tx) => record(event, tx),
     now: () => ctx.now,
+    logger: ctx.logger,
   });
   return { service: service as unknown as PaymentRecheckRuntime['service'] };
 }

@@ -219,7 +219,9 @@ export class DrizzlePixMandatesRepository implements PixMandatesRepository<Datab
              p.name AS party_name, p.document_kind, p.document_value, p.email, COALESCE(p.mobile, p.phone) AS phone,
              addr.street, addr.number AS address_number, addr.district, addr.city, addr.state, addr.postal_code
         FROM public.sales_contracts AS c
+        -- F3-FIX7b (7): pessoa anonimizada (LGPD) não é pagador de mandato novo.
         LEFT JOIN public.parties AS p ON p.tenant_id = c.tenant_id AND p.company_id = c.company_id AND p.id = c.party_id AND p.deleted_at IS NULL
+                                     AND p.anonymized_at IS NULL
         LEFT JOIN LATERAL (
           SELECT pa.street, pa.number, pa.district, pa.city, pa.state, pa.postal_code
             FROM public.party_addresses AS pa

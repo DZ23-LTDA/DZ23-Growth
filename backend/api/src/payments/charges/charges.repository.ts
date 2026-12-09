@@ -256,7 +256,9 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
              addr.street, addr.number AS address_number, addr.district, addr.city, addr.state, addr.postal_code
         FROM public.fin_installments AS i
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+        -- F3-FIX7b (7): pessoa anonimizada (LGPD) não é pagador de cobrança nova (fica sem pagador: o boleto pede o cadastro).
         LEFT JOIN public.parties AS p ON p.tenant_id = d.tenant_id AND p.company_id = d.company_id AND p.id = d.party_id AND p.deleted_at IS NULL
+                                     AND p.anonymized_at IS NULL
         LEFT JOIN LATERAL (
           SELECT pa.street, pa.number, pa.district, pa.city, pa.state, pa.postal_code
             FROM public.party_addresses AS pa

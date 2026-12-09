@@ -93,7 +93,23 @@ export interface TitlesContext {
   warn?: (message: string, details: Record<string, unknown>) => void;
 }
 
-export type ChargeCancellation = { installmentId: string; status: 'cancelada' | 'falhou'; chargeId?: string; code?: string; message?: string };
+/**
+ * Resultado de cada cobrança da parcela alterada. `cancelada`: a cobrança viva foi cancelada (ou já estava
+ * cancelada/expirada); `encerrada` (F3-FIX7b): era uma tentativa sem resposta do provedor, resolvida como 'falhou'
+ * (não havia cobrança viva a cancelar); `falhou`: a cobrança continua viva no provedor — cancele em Cobranças.
+ */
+export type ChargeCancellation = { installmentId: string; status: 'cancelada' | 'encerrada' | 'falhou'; chargeId?: string; code?: string; message?: string };
+
+/** F3-FIX7b (10): o rótulo pela situação da cobrança que o cancelamento devolveu. */
+export function cancellationOf(installmentId: string, chargeId: string, status: string | undefined): ChargeCancellation {
+  if (status === 'cancelada' || status === 'expirada') return { installmentId, status: 'cancelada', chargeId };
+  if (status === 'falhou') {
+    return { installmentId, status: 'encerrada', chargeId,
+      message: 'A tentativa de cobrança anterior não estava viva no provedor (ficou encerrada): não havia cobrança para cancelar.' };
+  }
+  return { installmentId, status: 'falhou', chargeId, code: 'CHARGE_NOT_CANCELLED',
+    message: 'A parcela foi alterada, mas a cobrança continua ativa no provedor. Cancele a cobrança em Cobranças.' };
+}
 
 export type TitleListItem = {
   installmentId: string;
@@ -621,8 +637,9 @@ export class FinanceTitlesService<Tx = unknown> {
     const results: ChargeCancellation[] = [];
     for (const installmentId of installmentIds) {
       try {
-        const cancelled = await charges.cancelForInstallment(chargeContext, context.scope, { installmentId, reason: reason.slice(0, 500) }) as { id?: string } | null;
-        if (cancelled && typeof cancelled.id === 'string') results.push({ installmentId, status: 'cancelada', chargeId: cancelled.id });
+        const cancelled = await charges.cancelForInstallment(chargeContext, context.scope, { installmentId, reason: reason.slice(0, 500) }) as { id?: string; status?: string } | null;
+        // F3-FIX7b (10): o rótulo sai da situação REAL da cobrança devolvida (antes: tudo virava "cancelada").
+        if (cancelled && typeof cancelled.id === 'string') results.push(cancellationOf(installmentId, cancelled.id, cancelled.status));
       } catch (error) {
         const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'CHARGE_CANCEL_FAILED';
         const detail = error instanceof Error && (error as { expose?: boolean }).expose ? ` ${error.message}` : '';

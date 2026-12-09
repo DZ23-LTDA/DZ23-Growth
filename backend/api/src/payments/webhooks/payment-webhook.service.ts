@@ -141,6 +141,18 @@ export interface PaymentWebhookServiceDeps<Tx> {
   /** Aceita a rota `/api/webhooks/payments/simulador` (só fora de produção, com o parceiro no simulador). */
   simulatorRoute?: boolean;
   now?: () => Date;
+  /** F3-FIX7b (9): log estruturado das falhas que não derrubam o aviso (só campos fixos; nunca id, corpo ou mensagem). */
+  logger?: PaymentWebhookLogger;
+}
+
+export interface PaymentWebhookLogger {
+  warn(fields: Record<string, string>, message: string): void;
+}
+
+/** Código seguro para o log: SQLSTATE/código da aplicação; o resto (mensagem com SQL ou dado) vira `UNKNOWN`. */
+function safeErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'UNKNOWN';
 }
 
 export type PaymentWebhookErrorCode =
@@ -320,11 +332,22 @@ export class PaymentWebhookService<Tx = unknown> {
     const idOf = (value: unknown) => (isRecord(value) && typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 255 ? value.id : null);
     const paymentId = idOf(body.payment);
     // F3-FIX6: falha na busca não derruba o aviso (cai na conexão da plataforma, como `ownerOf` abaixo).
-    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId).catch(() => null);
+    // F3-FIX7b (9): mas fica no log estruturado (provedor, tipo da busca e código; sem o id nem a mensagem).
+    if (paymentId) return this.deps.owners.chargeOwner(key, paymentId).catch((error: unknown) => this.ownerLookupFailed(key, 'charge', error));
     const billId = idOf(body.bill);
     const transferId = idOf(body.transfer);
     const ref = billId ? `bill:${billId}` : transferId ? `transfer:${transferId}` : null;
-    if (ref && this.deps.executions) return this.deps.executions.ownerOf(key, ref).catch(() => null);
+    if (ref && this.deps.executions) return this.deps.executions.ownerOf(key, ref).catch((error: unknown) => this.ownerLookupFailed(key, 'execution', error));
+    return null;
+  }
+
+  private ownerLookupFailed(provider: string, lookup: 'charge' | 'execution', error: unknown): null {
+    try {
+      this.deps.logger?.warn({ event: 'payment_webhook.owner_lookup_failed', provider, lookup, code: safeErrorCode(error) },
+        'aviso de pagamento: falha ao achar a empresa do recurso; segue pela conexão da plataforma');
+    } catch {
+      // O log nunca derruba o aviso.
+    }
     return null;
   }
 
@@ -452,12 +475,35 @@ export class PaymentWebhookService<Tx = unknown> {
         report.failed += 1;
         const code = (error as { code?: unknown }).code;
         report.errors.push(typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'PAYMENT_RECHECK_FAILED');
-        await this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
-          attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
-        })).catch(() => undefined);
+        // F3-FIX7b (1): o provedor falhando SEMPRE não pode deixar a reconsulta viva para sempre. Passado o prazo
+        // (30 dias do primeiro aviso) ela encerra como `prazo_esgotado` (estado final, com trilha), como quando o
+        // provedor responde "ativa" até o fim; antes do prazo, tenta de novo mais tarde.
+        const expired = now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS;
+        await this.deps.transaction(scope, async (tx) => {
+          if (expired) {
+            await this.expireRecheck(tx, scope, item, now, 'sem_resposta');
+            return;
+          }
+          await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
+            attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
+          });
+        }).catch(() => undefined);
       }
     }
     return report;
+  }
+
+  /** Encerra a reconsulta como `prazo_esgotado` e grava a trilha, na mesma transação. */
+  private async expireRecheck(tx: Tx, scope: FinanceScope, item: PaymentRecheck, now: Date, lastProviderStatus: string): Promise<void> {
+    await this.deps.repository.updateRecheck(tx, scope, item.chargeId, { resolvedAt: now.toISOString(), resolution: 'prazo_esgotado', lastProviderStatus,
+      actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+    await this.deps.audit(this.auditEvent(scope, {
+      action: 'charge.payment_recheck_expired', resource: 'charges', recordId: item.chargeId,
+      summary: lastProviderStatus === 'sem_resposta'
+        ? 'Aviso de pagamento sem confirmação: o provedor não respondeu às reconsultas em 30 dias. Confira a cobrança no provedor.'
+        : 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
+      after: { attempts: item.attempts + 1, firstNoticeAt: item.firstNoticeAt, lastProviderStatus },
+    }), tx);
   }
 
   private async recheckOne(scope: FinanceScope, item: PaymentRecheck, now: Date): Promise<boolean> {
@@ -487,15 +533,7 @@ export class PaymentWebhookService<Tx = unknown> {
       return false;
     }
     if (now.getTime() - Date.parse(item.firstNoticeAt) >= PAYMENT_RECHECK_MAX_AGE_MS) {
-      await this.deps.transaction(scope, async (tx) => {
-        await this.deps.repository.updateRecheck(tx, scope, item.chargeId, { resolvedAt: now.toISOString(), resolution: 'prazo_esgotado', lastProviderStatus: found.status,
-          actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
-        await this.deps.audit(this.auditEvent(scope, {
-          action: 'charge.payment_recheck_expired', resource: 'charges', recordId: charge.id,
-          summary: 'Aviso de pagamento não confirmado pelo provedor em 30 dias: confira a cobrança no provedor.',
-          after: { attempts: item.attempts + 1, firstNoticeAt: item.firstNoticeAt },
-        }), tx);
-      });
+      await this.deps.transaction(scope, (tx) => this.expireRecheck(tx, scope, item, now, found.status));
       return false;
     }
     await this.deps.transaction(scope, (tx) => this.deps.repository.updateRecheck(tx, scope, item.chargeId, {

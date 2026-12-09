@@ -134,10 +134,15 @@ export interface FinanceSetupRepository<Tx = DatabaseTransaction> {
   listBankAccounts(tx: Tx, scope: FinanceScope, filter?: { active?: boolean }): Promise<FinanceBankAccount[]>;
   saveBankAccount(tx: Tx, scope: FinanceScope, input: BankAccountInput, actorId: string): Promise<FinanceBankAccount>;
   /**
-   * F3-FIX4 (3.1): trava a linha da conta (`FOR UPDATE`) até o fim da transação, para quem lê e regrava o saldo
-   * inicial (importação e desfazer) não sobrescrever outra gravação simultânea. Em memória não há concorrência.
+   * F3-FIX4 (3.1): trava a linha da conta até o fim da transação, para quem lê e regrava o saldo inicial
+   * (importação e desfazer) não sobrescrever outra gravação simultânea. Em memória não há concorrência.
+   * F3-FIX7b (3): OBRIGATÓRIA (não é mais opcional). `update` (padrão, `FOR UPDATE`): quem muda a conta (saldo
+   * inicial, abertura, desativar). `share` (`FOR SHARE`): quem lança no caixa da conta (baixa, estorno,
+   * transferência — o razão a toma em todo caminho): lançamentos simultâneos não se bloqueiam, mas esperam (e
+   * são esperados por) quem muda a conta, então desativar com saldo ou mover a abertura para depois de um
+   * lançamento não escapa por corrida.
    */
-  lockBankAccount?(tx: Tx, scope: FinanceScope, accountId: string): Promise<void>;
+  lockBankAccount(tx: Tx, scope: FinanceScope, accountId: string, mode?: 'update' | 'share'): Promise<void>;
   getSettings(tx: Tx, scope: FinanceScope): Promise<FinanceSettings>;
   saveSettings(tx: Tx, scope: FinanceScope, patch: FinanceSettingsPatch, actorId: string): Promise<FinanceSettings>;
   /** Ids que NÃO são desta empresa (ou nem são uuid), na ordem: categorias, centros, contas. Desativado conta como existente. */
@@ -553,10 +558,11 @@ export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<Dat
     return rows.map(toBankAccount);
   }
 
-  async lockBankAccount(tx: DatabaseTransaction, scope: FinanceScope, accountId: string): Promise<void> {
+  async lockBankAccount(tx: DatabaseTransaction, scope: FinanceScope, accountId: string, mode: 'update' | 'share' = 'update'): Promise<void> {
     if (!isUuid(accountId)) return;
+    const strength = mode === 'share' ? sql`FOR SHARE` : sql`FOR UPDATE`;
     await tx.execute(sql`SELECT 1 FROM public.fin_bank_accounts
-      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${accountId}::uuid FOR UPDATE`);
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${accountId}::uuid ${strength}`);
   }
 
   async saveBankAccount(tx: DatabaseTransaction, scope: FinanceScope, input: BankAccountInput, actorId: string): Promise<FinanceBankAccount> {

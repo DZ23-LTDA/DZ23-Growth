@@ -339,13 +339,20 @@ export class FinanceSetupService<Tx = unknown> {
   updateBankAccount(context: FinanceSetupContext, visibility: ScopeVisibility, id: string, patch: BankAccountPatch): Promise<FinanceBankAccount> {
     assertPatch(patch);
     return this.transaction(context, async (tx) => {
+      // F3-FIX7b (3/6): trava a conta ANTES de ler (FOR UPDATE): a baixa/transferência que estiver lançando no caixa
+      // dela (FOR SHARE) termina antes, e a próxima espera esta mudança — o saldo e o primeiro lançamento conferidos
+      // abaixo não mudam por baixo (desativar com saldo, abertura depois de um lançamento).
+      await this.backend.repository.lockBankAccount(tx, context.scope, id, 'update');
       const before = await this.findBankAccount(tx, context.scope, visibility, id);
       const deactivating = patch.active === false && before.active;
       await this.assertAccountChange(tx, context.scope, before, patch, deactivating);
       const after = await this.backend.repository.saveBankAccount(tx, context.scope, { ...patch, id: before.id }, context.actorId);
       if (after.openingBalanceCents !== before.openingBalanceCents || after.openingDate !== before.openingDate) {
+        // F3-FIX7b (achado B, lote 7): semente ESTÁVEL — a conta, o antes/depois do saldo e da abertura e a versão da
+        // conta antes da mudança (`updated_at`, gravado pelo banco). Repetir a mesma mudança (transação que falhou e é
+        // refeita) dá o MESMO fato; uma mudança nova parte de outra versão e vira outro fato. Sem relógio de parede.
         const fact = deterministicUuid(OPENING_BALANCE_FACT_INFO, [after.id, String(before.openingBalanceCents), String(after.openingBalanceCents), before.openingDate,
-          after.openingDate, new Date().toISOString()]);
+          after.openingDate, before.updatedAt]);
         await this.openingBalanceEvent(tx, context, after, before, fact);
       }
       return { result: after, event: { action: deactivating ? 'finance.bank_account.deactivate' : 'finance.bank_account.update', resource: 'fin_bank_accounts',
