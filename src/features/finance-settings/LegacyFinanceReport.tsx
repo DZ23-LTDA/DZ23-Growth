@@ -30,6 +30,21 @@ function reasonText(reason: string): string {
   return CODES[reason] ?? reason;
 }
 
+/** F3-J2: aviso da migração ("Migrado, confira: …"): o registro VEIO para o sistema novo. */
+function cameWithWarning(item: LegacyItem): boolean {
+  return item.code === "aviso" || (item.code === undefined && item.reason.startsWith("Migrado, confira"));
+}
+
+function CheckedItem({ item }: { item: LegacyItem }) {
+  return (
+    <li className="space-y-1 rounded-lg border border-border bg-card p-3 text-sm">
+      <p className="break-words font-medium">{item.label ?? `Registro ${item.id.slice(0, 8)}`}</p>
+      <p><span className="text-muted-foreground">O que conferir: </span>{item.reason.replace(/^Migrado, confira:\s*/u, "")}</p>
+      {item.resource === "finance" ? <Link to="/dashboard/financeiro" className="font-medium underline underline-offset-2">Conferir no Financeiro</Link> : null}
+    </li>
+  );
+}
+
 function Item({ item }: { item: LegacyItem }) {
   const info = RESOURCE[item.resource];
   return (
@@ -65,9 +80,12 @@ export function LegacyFinanceReport() {
       {(() => {
         const report = query.data;
         if (!report) return null;
-        const finance = report.items.filter((item) => item.resource.startsWith("finance"));
+        const financeAll = report.items.filter((item) => item.resource.startsWith("finance"));
+        // Os avisos ("Migrado, confira") vieram: ficam numa lista à parte, sem "lance de novo" (evita título em dobro).
+        const checked = financeAll.filter(cameWithWarning);
+        const finance = financeAll.filter((item) => !cameWithWarning(item));
         const financeCount = finance.length;
-        const others = report.items.length - financeCount;
+        const others = report.items.length - financeAll.length;
         const hidden = Math.max(0, report.notMigratedCount - report.items.length);
         const groups = Object.keys(RESOURCE).map((resource) => ({ resource, items: finance.filter((i) => i.resource === resource) })).filter((g) => g.items.length > 0);
         const unknown = finance.filter((i) => !(i.resource in RESOURCE));
@@ -92,6 +110,13 @@ export function LegacyFinanceReport() {
               </section>
             ))}
             {unknown.length > 0 ? <ul className="space-y-2">{unknown.map((item) => <Item key={`${item.resource}:${item.id}`} item={item} />)}</ul> : null}
+            {checked.length > 0 ? (
+              <section aria-label="Vieram, mas confira" className="space-y-2">
+                <h3 className="text-sm font-semibold">Vieram, mas confira ({checked.length})</h3>
+                <p className="text-sm text-muted-foreground">Estes registros já estão no DZ23. Não lance de novo: só confira o que o aviso diz.</p>
+                <ul className="space-y-2">{checked.map((item) => <CheckedItem key={`${item.resource}:${item.id}`} item={item} />)}</ul>
+              </section>
+            ) : null}
             {hidden > 0 ? <p className="text-sm text-muted-foreground">E mais {hidden.toLocaleString("pt-BR")} que não cabem nesta lista.</p> : null}
             {others > 0 ? (
               <p className="text-sm text-muted-foreground">

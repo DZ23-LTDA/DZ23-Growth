@@ -239,6 +239,8 @@ export interface LegacyItem {
   id: string;
   reason: string;
   label: string | null;
+  /** Código do motivo, quando o servidor manda (F3-J2): 'aviso' = veio para o sistema novo, mas confira. */
+  code?: string;
 }
 
 export interface LegacyReport {
@@ -254,7 +256,10 @@ export async function getLegacyReport(): Promise<LegacyReport> {
     notMigratedCount: typeof data?.notMigratedCount === "number" ? data.notMigratedCount : items.length,
     items: items
       .filter((i): i is LegacyItem => Boolean(i) && typeof i.id === "string" && typeof i.resource === "string" && typeof i.reason === "string")
-      .map((i) => ({ resource: i.resource, id: i.id, reason: i.reason, label: typeof i.label === "string" && i.label.trim() ? i.label : null })),
+      .map((i) => ({
+        resource: i.resource, id: i.id, reason: i.reason, label: typeof i.label === "string" && i.label.trim() ? i.label : null,
+        ...(typeof i.code === "string" && i.code ? { code: i.code } : {}),
+      })),
     generatedAt: typeof data?.generatedAt === "string" ? data.generatedAt : null,
   };
 }

@@ -21,6 +21,8 @@ export type LegacyNotMigratedItem = {
   id: string;
   reason: string;
   label: string | null;
+  /** Código do motivo, quando a migração gravou (ex.: 'aviso' = migrado, mas confira; 'valor_zero'). */
+  code?: string;
 };
 
 export type LegacyMigrationReport = {
@@ -53,10 +55,12 @@ export function summarizeLegacyReports(rows: ReadonlyArray<{ notMigrated: unknow
     const list = Array.isArray(row.notMigrated) ? row.notMigrated : [];
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
-      const { resource, id, reason } = entry as Record<string, unknown>;
+      const { resource, id, reason, code } = entry as Record<string, unknown>;
       if (typeof resource !== 'string' || typeof id !== 'string' || typeof reason !== 'string' || !UUID.test(id)) continue;
       const key = `${resource}:${id.toLowerCase()}`;
-      byKey.set(key, { resource, id: id.toLowerCase(), reason, label: labels.get(id.toLowerCase()) ?? null });
+      // F3-J2: o código vai junto quando existe. A C3 grava na mesma lista os avisos ("Migrado, confira: …", code
+      // 'aviso'), que VIERAM para o sistema novo; a tela precisa separá-los do que não veio.
+      byKey.set(key, { resource, id: id.toLowerCase(), reason, label: labels.get(id.toLowerCase()) ?? null, ...(typeof code === 'string' && code ? { code } : {}) });
     }
   }
   const all = [...byKey.values()].sort((a, b) => a.resource.localeCompare(b.resource) || (a.label ?? '').localeCompare(b.label ?? '') || a.id.localeCompare(b.id));

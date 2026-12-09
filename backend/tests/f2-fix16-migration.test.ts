@@ -124,6 +124,16 @@ describe('F2-FIX16: resumo do relatório do legado', () => {
     });
   });
 
+  it('F3-J2: o código do motivo vai junto (o aviso "Migrado, confira" se distingue do que não veio)', () => {
+    const report = summarizeLegacyReports([
+      { notMigrated: [
+        { resource: 'finance', id: A, code: 'valor_zero', reason: 'Título com valor zero: não foi copiado.' },
+        { resource: 'finance', id: B, code: 'aviso', reason: 'Migrado, confira: título sem categoria; ficou em Importadas › Sem categoria.' },
+      ], updatedAt: '2026-12-09T10:00:00.000Z' },
+    ], new Map());
+    expect(report.items.map((item) => [item.id, item.code])).toEqual([[A, 'valor_zero'], [B, 'aviso']]);
+  });
+
   it('sem relatório: zero e sem data; a lista é cortada no teto, a contagem não', async () => {
     expect(await inMemoryLegacyMigrationReportReader().read({ tenantId: 't', companyId: 'c' })).toEqual({ notMigratedCount: 0, items: [], generatedAt: null });
     const many = Array.from({ length: LEGACY_REPORT_MAX_ITEMS + 5 }, (_, index) => ({

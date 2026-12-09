@@ -215,6 +215,31 @@ describe("Contas bancárias (F3-I2): cartões, saldos e conexão", () => {
     expect(await screen.findByText("3 lançamentos novos no extrato.")).toBeInTheDocument();
   });
 
+  it("F3-J2: 'Atualizar agora' que falha por autorização vencida troca o cartão para 'Conexão expirada' e 'Reconectar'", async () => {
+    let expired = false;
+    routeApi(mocked, {
+      get: (path) => {
+        if (path === "/api/finance/bank-accounts") return ok({ items: ACCOUNTS });
+        if (path === "/api/finance/balances") return ok(BALANCES);
+        if (path === "/api/finance/transfers") return ok({ items: [], total: 0, page: 1, pageSize: 50, partial: false });
+        if (path === "/api/finance/bank-connections") {
+          return ok({ items: [expired ? { ...CONNECTED_ASAAS, status: "expirada", nextAction: CONNECTION_EXPIRED.nextAction } : CONNECTED_ASAAS] });
+        }
+        throw new Error(`GET inesperado ${path}`);
+      },
+      post: () => {
+        expired = true;
+        throw apiError(409, "BANKING_CONSENT_EXPIRED", "A autorização do banco venceu. Reconecte o banco para voltar a receber o extrato.");
+      },
+    });
+    renderView();
+    const card = await screen.findByRole("region", { name: "Cobranças Asaas" });
+    await userEvent.setup({ advanceTimers: () => undefined }).click(within(card).getByRole("button", { name: "Atualizar agora" }));
+    expect(await within(card).findByText("Conexão expirada")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Reconectar" })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Atualizar agora" })).not.toBeInTheDocument();
+  });
+
   it("?novo=1 (atalho N T) abre a transferência", async () => {
     renderView("/dashboard/bancos?novo=1");
     expect(await screen.findByRole("dialog", { name: "Transferir entre contas" })).toBeInTheDocument();

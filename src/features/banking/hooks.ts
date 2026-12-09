@@ -127,7 +127,9 @@ export function useLinkConnectionAccounts() {
 
 export function useSyncBankConnection() {
   const refresh = useRefreshBanking();
-  return useMutation({ mutationFn: syncBankConnection, onSuccess: refresh });
+  // F3-J2: também na falha — o servidor grava a conexão como vencida (ou com erro) e o cartão precisa mostrar
+  // "Conexão expirada — Reconectar" em vez de seguir "Conectado · Atualizado agora há pouco".
+  return useMutation({ mutationFn: syncBankConnection, onSettled: refresh });
 }
 
 export function useRevokeBankConnection() {

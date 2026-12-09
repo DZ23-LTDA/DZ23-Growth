@@ -54,6 +54,26 @@ describe("O que não veio do financeiro antigo (F3-I7)", () => {
     expect(screen.getByText(/Relatório de 02\/12\/2026/u)).toBeInTheDocument();
   });
 
+  it("F3-J2: título que veio com aviso (\"Migrado, confira\") não conta como \"não veio\" nem manda lançar de novo", async () => {
+    server.legacy = {
+      notMigratedCount: 2,
+      generatedAt: "2026-12-09T12:00:00.000Z",
+      items: [
+        { resource: "finance", id: ID(6), reason: "Título com valor zero: não foi copiado.", label: "Valor zero legado", code: "valor_zero" },
+        { resource: "finance", id: ID(7), reason: "Migrado, confira: título sem categoria; ficou em Importadas › Sem categoria.", label: "Consultoria antiga legado", code: "aviso" },
+      ],
+    };
+    renderSettings(<LegacyFinanceReport />);
+    expect(await screen.findByText("1 registro do financeiro antigo não veio.")).toBeInTheDocument();
+    const missing = screen.getByRole("region", { name: "Título (conta a receber ou a pagar)" });
+    expect(within(missing).getByText("Valor zero legado")).toBeInTheDocument();
+    expect(within(missing).queryByText("Consultoria antiga legado")).toBeNull();
+    const came = screen.getByRole("region", { name: "Vieram, mas confira" });
+    expect(within(came).getByText("Consultoria antiga legado")).toBeInTheDocument();
+    expect(within(came).queryByText(/Lance o título de novo/u)).toBeNull();
+    expect(within(came).getByRole("link", { name: "Conferir no Financeiro" })).toHaveAttribute("href", "/dashboard/financeiro");
+  });
+
   it("sem pendências: diz que nada ficou para trás", async () => {
     renderSettings(<LegacyFinanceReport />);
     expect(await screen.findByText(/Nada ficou para trás/u)).toBeInTheDocument();

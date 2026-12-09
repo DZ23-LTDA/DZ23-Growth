@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "889eb8be9d5d8ba4050550f6a9d65965dfe84e4b",
+  "commit": "0543a1f8575e59ff30770d0cc41a3a274a59bc2c",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4228,
+  "file_count": 4238,
   "excluded_count": 0,
   "files": [
     {
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 13818
+      "size": 14450
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -3468,7 +3468,7 @@
     },
     {
       "path": "backend/api/src/legacy-migration-report/legacy-migration-report.ts",
-      "size": 5864
+      "size": 6379
     },
     {
       "path": "backend/api/src/main.ts",
@@ -7348,7 +7348,7 @@
     },
     {
       "path": "backend/tests/f2-fix16-migration.test.ts",
-      "size": 9112
+      "size": 9741
     },
     {
       "path": "backend/tests/f2-fix16-sales.test.ts",
@@ -10104,7 +10104,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 404489
+      "size": 404503
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10503,6 +10503,30 @@
       "size": 16721
     },
     {
+      "path": "e2e/f3-acesso.spec.ts",
+      "size": 13790
+    },
+    {
+      "path": "e2e/f3-cobranca-baixa.spec.ts",
+      "size": 22312
+    },
+    {
+      "path": "e2e/f3-conciliacao-estorno.spec.ts",
+      "size": 17365
+    },
+    {
+      "path": "e2e/f3-dre-fluxo-saldo.spec.ts",
+      "size": 13666
+    },
+    {
+      "path": "e2e/f3-lote-alcada.spec.ts",
+      "size": 11348
+    },
+    {
+      "path": "e2e/f3-migracao-legado.spec.ts",
+      "size": 5786
+    },
+    {
       "path": "e2e/first-use.spec.ts",
       "size": 19653
     },
@@ -10521,6 +10545,10 @@
     {
       "path": "e2e/helpers/f2-aceite.ts",
       "size": 12153
+    },
+    {
+      "path": "e2e/helpers/f3-aceite.ts",
+      "size": 11311
     },
     {
       "path": "e2e/helpers/main-routes.ts",
@@ -10593,6 +10621,10 @@
     {
       "path": "e2e/stubs/f2-stack.mjs",
       "size": 16609
+    },
+    {
+      "path": "e2e/stubs/f3-stack.mjs",
+      "size": 32224
     },
     {
       "path": "e2e/stubs/first-use-stack.mjs",
@@ -10816,7 +10848,7 @@
     },
     {
       "path": "package.json",
-      "size": 8187
+      "size": 8408
     },
     {
       "path": "packages/api-client/package.json",
@@ -10857,6 +10889,10 @@
     {
       "path": "playwright.f2.config.ts",
       "size": 2906
+    },
+    {
+      "path": "playwright.f3.config.ts",
+      "size": 3341
     },
     {
       "path": "playwright.first-use.config.ts",
@@ -13836,15 +13872,15 @@
     },
     {
       "path": "src/features/finance-settings/LegacyFinanceReport.test.tsx",
-      "size": 4805
+      "size": 6282
     },
     {
       "path": "src/features/finance-settings/LegacyFinanceReport.tsx",
-      "size": 5751
+      "size": 7515
     },
     {
       "path": "src/features/finance-settings/api.ts",
-      "size": 10514
+      "size": 10996
     },
     {
       "path": "src/features/finance-settings/approval-ranges.test.ts",
@@ -14653,6 +14689,10 @@
     {
       "path": "src/features/reconciliation/format.ts",
       "size": 10735
+    },
+    {
+      "path": "src/features/reconciliation/hooks.refetch.test.tsx",
+      "size": 2497
     },
     {
       "path": "src/features/reconciliation/hooks.ts",
@@ -16920,7 +16960,7 @@
     }
   ],
   "atomic_snapshot": false,
-  "dirty_state": "DIRTY_WORKING_TREE",
+  "dirty_state": "CLEAN",
   "content_read": false,
   "partial": false,
   "limits": {

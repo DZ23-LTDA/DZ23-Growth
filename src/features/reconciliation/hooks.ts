@@ -144,13 +144,17 @@ export function useStatementPdf(bankAccountId: string, batchId: string) {
   });
 }
 
-/** Mutação que, ao dar certo, refaz as listas, o resumo e as regras da empresa. */
+/**
+ * Mutação que, ao dar certo, refaz as listas, o resumo e as regras da empresa. F3-J2: `refetchType: "all"` também
+ * refaz as listas das abas fechadas — o app desliga `refetchOnMount`, então só marcar como velha deixava "A conciliar"
+ * sem a linha desfeita ao voltar da aba "Conciliadas".
+ */
 function useReconciliationMutation<TVars, TData>(run: (vars: TVars) => Promise<TData>) {
   const client = useQueryClient();
   const companyId = useReconciliationCompanyId();
   return useMutation({
     mutationFn: run,
-    onSuccess: () => client.invalidateQueries({ queryKey: reconciliationKeys.all(companyId) }),
+    onSuccess: () => client.invalidateQueries({ queryKey: reconciliationKeys.all(companyId), refetchType: "all" }),
   });
 }
 
