@@ -22,7 +22,7 @@ import type { MissionContext, MissionFacts, MissionsRepository } from '../api/sr
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';
 
 /*
- * F3-I8: as quatro missões do financeiro. Valem a partir da F3 (a virada é a J1; a fase atual continua F2):
+ * F3-I8: as quatro missões do financeiro. Valem a partir da F3 (F3-J1: a virada aconteceu, a fase atual é F3):
  *   - conta_bancaria     "Cadastre sua conta do banco"
  *   - extrato_importado  "Traga o extrato (OFX ou conectando o banco)"
  *   - primeiras_conciliadas "Concilie as primeiras linhas"
@@ -57,13 +57,13 @@ describe('missões do financeiro (F3-I8)', () => {
     expect(MISSION_AVAILABLE_FROM.empresa).toBe('F1');
   });
 
-  it('a fase atual das missões continua F2: a virada é da J1, não desta tarefa', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F2');
+  it('F3-J1: a fase atual das missões é F3', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F3');
   });
 
-  it('antes da virada nenhuma das quatro aparece, em nenhum ramo (nada anunciado sem funcionar)', () => {
+  it('na fase F2 (antes da virada) nenhuma das quatro aparece, em nenhum ramo; na fase atual (F3) todas aparecem', () => {
     for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) {
-      for (const id of F3_MISSIONS) expect(missionSetFor(branch), `${branch}/${id} na fase atual`).not.toContain(id);
+      for (const id of F3_MISSIONS) expect(missionSetFor(branch), `${branch}/${id} na fase atual`).toContain(id);
       for (const id of F3_MISSIONS) expect(missionSetFor(branch, 'F2'), `${branch}/${id}`).not.toContain(id);
       expect(ids(computeMissions(context({ branch }), F2)), branch).toEqual(expect.not.arrayContaining([...F3_MISSIONS]));
     }
@@ -92,9 +92,9 @@ describe('missões do financeiro (F3-I8)', () => {
   });
 
   it('dispensar missão da F3 antes da virada é recusado (404), como missão desconhecida', async () => {
-    const before = new OnboardingMissionsService({ repository });
+    const before = new OnboardingMissionsService({ repository, phase: 'F2' });
     for (const id of F3_MISSIONS) expect(() => before.assertKnownMission(id), id).toThrow(MissionNotFoundError);
-    const after = new OnboardingMissionsService({ repository, phase: 'F3' });
+    const after = new OnboardingMissionsService({ repository });
     for (const id of F3_MISSIONS) expect(after.assertKnownMission(id)).toBe(id);
   });
 

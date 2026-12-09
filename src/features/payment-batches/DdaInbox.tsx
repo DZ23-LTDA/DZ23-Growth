@@ -244,7 +244,7 @@ export function DdaInbox() {
   if (state === "loading") {
     content = <ScreenState kind="loading" headingLevel="h2" title="Carregando os boletos do DDA…" />;
   } else if (state === "forbidden") {
-    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê os pagamentos em lote. Peça a quem administra a empresa." />;
+    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê os pagamentos em lote. Peça acesso a quem administra a empresa." />;
   } else if (state === "error" || state === "offline") {
     content = <ScreenState kind={state} headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
   } else if (items.length === 0 && partnerOff) {

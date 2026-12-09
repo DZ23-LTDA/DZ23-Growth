@@ -46,15 +46,15 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     }
   });
 
-  it("todo tipo disponível na F2 abre um formulário existente: tela do registro com ?novo=1", () => {
+  it("todo tipo disponível na F3 abre um formulário existente: tela do registro com ?novo=1", () => {
     const visible = new Map(menuEntries().map((entry) => [entry.id, entry]));
     const available = NEW_RECORD_TYPES.filter((type) => isAvailable(type.availableFrom));
     expect(available.map((type) => type.id)).toEqual([
       "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa",
-      "compra", "contrato", "venda", "orcamento",
+      "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "extrato",
     ]);
-    // Venda, orçamento e contrato abrem o formulário único de vendas (teste próprio abaixo).
-    const salesForm = new Set(["venda", "orcamento", "contrato"]);
+    // Venda, orçamento e contrato abrem o formulário único de vendas e o extrato vai à aba "A conciliar" (testes próprios).
+    const salesForm = new Set(["venda", "orcamento", "contrato", "extrato"]);
     for (const type of available) {
       const entry = visible.get(type.moduleId);
       expect(entry, type.id).toBeDefined();
@@ -109,13 +109,23 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     expect(newRecordHref("venda", "/dashboard/vendas")).toBe("/dashboard/vendas/novo?novo=venda");
   });
 
-  it("transferência, cobrança, extrato e nota ainda não aparecem (a virada da F3 é a J1)", () => {
-    for (const id of ["transferencia", "cobranca", "extrato", "nota"] as const) {
+  it("F3-J1: depois da virada, transferência, cobrança e extrato aparecem (N T, N B, N I); a nota fiscal só na F4", () => {
+    for (const id of ["transferencia", "cobranca", "extrato"] as const) {
       const type = NEW_RECORD_TYPES.find((item) => item.id === id)!;
-      expect(isAvailable(type.availableFrom), id).toBe(false);
+      expect(isAvailable(type.availableFrom), id).toBe(true);
     }
-    const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true).map((type) => type.id);
-    for (const id of ["transferencia", "cobranca", "extrato", "nota"]) expect(listed).not.toContain(id);
+    expect(isAvailable(NEW_RECORD_TYPES.find((item) => item.id === "nota")!.availableFrom)).toBe(false);
+    const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true);
+    const byId = new Map(listed.map((type) => [type.id, type]));
+    expect(byId.get("transferencia")).toMatchObject({ label: "Nova transferência", keys: ["n", "t"] });
+    expect(byId.get("cobranca")).toMatchObject({ label: "Nova cobrança", keys: ["n", "b"] });
+    expect(byId.get("extrato")).toMatchObject({ label: "Importar extrato", keys: ["n", "i"] });
+    expect(byId.has("nota")).toBe(false);
+  });
+
+  it("F3-J1: quem não tem a ação não vê os três atalhos novos", () => {
+    const sem = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, (resource) => resource !== "bank_accounts" && resource !== "charges" && resource !== "reconciliation").map((type) => type.id);
+    for (const id of ["transferencia", "cobranca", "extrato"]) expect(sem).not.toContain(id);
   });
 
   it("F3-I8: Importar extrato é N I — N E já é Novo compromisso desde a F1, então a letra E não pode ser reaproveitada", () => {

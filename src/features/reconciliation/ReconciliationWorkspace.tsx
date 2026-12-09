@@ -76,11 +76,11 @@ export function ReconciliationWorkspace() {
   }
 
   if (accounts.isPending) {
-    return <div aria-busy="true" className="space-y-3"><Skeleton className="h-10 w-72" /><Skeleton className="h-24" /><Skeleton className="h-40" /></div>;
+    return <div role="status" aria-busy="true" className="space-y-3"><span className="sr-only">Carregando as contas…</span><Skeleton className="h-10 w-72" /><Skeleton className="h-24" /><Skeleton className="h-40" /></div>;
   }
   if (accounts.isError) {
     if (isForbiddenError(accounts.error)) {
-      return <ScreenState kind="forbidden" title="Sem acesso às contas bancárias" description="Para conciliar é preciso ver as contas bancárias. Peça a quem administra a empresa para liberar “Contas bancárias: ver”." />;
+      return <ScreenState kind="forbidden" title="Sem acesso às contas bancárias" description="Para conciliar é preciso ver as contas bancárias. Peça acesso a quem administra a empresa para liberar “Contas bancárias: ver”." />;
     }
     return (
       <ScreenState

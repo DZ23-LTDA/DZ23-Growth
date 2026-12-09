@@ -11,19 +11,19 @@ import { ALL_MENU_BRANCHES, type ModuleEntry, type ModuleId } from "./types";
  */
 const MENU_PRINCIPAL: Record<BranchProfileKey, ModuleId[]> = {
   comercio: [
-    "inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas",
+    "inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas",
     "atendimento", "clientes", "comissoes", "relatorios", "sofia", "configuracoes",
   ],
   servicos: [
-    "inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas",
+    "inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas",
     "tarefas", "documentos", "relatorios", "sofia", "configuracoes",
   ],
   industria: [
-    "inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas",
+    "inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas",
     "clientes", "relatorios", "sofia", "configuracoes",
   ],
   misto: [
-    "inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas",
+    "inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas",
     "atendimento", "clientes", "estoque", "compras", "fornecedores", "relatorios", "sofia", "configuracoes",
   ],
   // Sem ramo: só o que vale para todos.
@@ -118,18 +118,18 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
     expect(ids(more)).not.toContain("caixa");
   });
 
-  it("entrada nova do financeiro da F3 com ramos = todos aparece em todos os ramos e some enquanto a fase não chega", () => {
+  it("entrada nova com ramos = todos aparece em todos os ramos e some enquanto a fase não chega", () => {
     const base = MODULE_REGISTRY.find((entry) => entry.id === "financeiro")!;
     const novo: ModuleEntry = {
-      ...base, id: "bancos" as ModuleId, path: "/dashboard/bancos", label: "Bancos", menuBranches: BUSINESS_BRANCHES, availableFrom: "F3",
+      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F4",
     };
     const registro = [...MODULE_REGISTRY, novo];
-    expect(menuEntries(registro).map((entry) => entry.id)).not.toContain("bancos");
+    expect(menuEntries(registro).map((entry) => entry.id)).not.toContain("modulo_novo");
     const liberado = [...MODULE_REGISTRY, { ...novo, availableFrom: "F1" as const }];
     for (const key of ALL_KEYS) {
       const entradas = menuEntries(liberado);
       const { main } = splitMenu(entradas, BRANCH_PROFILES[key], []);
-      expect(ids(main), key).toContain("bancos");
+      expect(ids(main), key).toContain("modulo_novo");
     }
   });
 });

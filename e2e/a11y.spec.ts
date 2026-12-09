@@ -36,6 +36,8 @@ test.describe("F1-I2 acessibilidade AA (axe) nas rotas principais", () => {
         const context = await browser.newContext({ ...opcoesDeContextoDaBarreira(), serviceWorkers: "block" });
         const external = await prepareOwnerSession(context, apiUrl, branch, theme);
         const page = await context.newPage();
+        // F3-J1: a página pública da cobrança segue o tema do aparelho (não o do app): o tema pedido vira a preferência do sistema.
+        if (route.path.startsWith("/cobranca/")) await page.emulateMedia({ colorScheme: theme === "escuro" ? "dark" : "light" });
         await openRoute(page, route.path);
         expect(new URL(page.url()).pathname, "a rota não pode cair em login nem em outra tela").toBe(route.path);
         // Tela quebrada (fronteira de erro com "Detalhes técnicos") não conta como tela auditada.

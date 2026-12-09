@@ -18,7 +18,7 @@ describe("BranchPreview (prévia do que muda ao escolher o ramo)", () => {
 
     const destaques = screen.getByRole("list", { name: "Em destaque para o seu ramo" });
     expect(destaques).toHaveTextContent("Agenda");
-    expect(destaques).toHaveTextContent("Atendimento");
+    expect(destaques).toHaveTextContent("Cobranças");
     expect(destaques).toHaveTextContent("Clientes");
   });
 

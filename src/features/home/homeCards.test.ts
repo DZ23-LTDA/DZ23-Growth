@@ -39,9 +39,15 @@ const ok = (data: DashboardSummaryDto) => ({ isError: false, isLoading: false, d
 
 describe("cartões do Início (F1-F4)", () => {
   it("segue a ordem do ramo: serviços mostra agenda_hoje antes de caixa_hoje", () => {
-    const ids = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set()).map((card) => card.id);
-    expect(ids.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
-    expect(ids.indexOf("agenda_hoje")).toBeLessThan(ids.indexOf("caixa_hoje"));
+    // Na F3 o cartão "Caixa" sai (o Saldo de hoje o substitui, F3-I8): a ordem do ramo é conferida na F2 e a agenda
+    // continua na frente dos cartões de dinheiro na F3.
+    const f2 = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set(), "F2").map((card) => card.id);
+    expect(f2.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
+    expect(f2.indexOf("agenda_hoje")).toBeLessThan(f2.indexOf("caixa_hoje"));
+    const f3 = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set()).map((card) => card.id);
+    expect(f3).not.toContain("caixa_hoje");
+    expect(f3.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
+    expect(f3.indexOf("agenda_hoje")).toBeLessThan(f3.indexOf("a_receber"));
   });
 
   it("sem view no recurso o cartão não aparece (vendedor sem finance_*)", () => {

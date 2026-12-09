@@ -38,9 +38,11 @@ function defaultRange(granularity: CashGranularity, today: string): Range {
 
 /** "Vazio" só se nada foi lançado E não há o que avisar: parcial e diferença do razão nunca somem. */
 const isBlank = (report: CashFlowReport) =>
-  !report.partial && report.ledgerCheck.differenceCents === 0
-  && report.overdue.inCents === 0 && report.overdue.outCents === 0
-  && report.rows.every((row) => [row.openingCents, row.realizedInCents, row.realizedOutCents, row.plannedInCents, row.plannedOutCents, row.closingRealizedCents, row.closingProjectedCents].every((value) => value === 0));
+  // Resposta sem o corpo do relatório (empresa nova, lista vazia): não há nada a mostrar além do aviso de vazio.
+  !report.ledgerCheck || !report.overdue || !Array.isArray(report.rows)
+  || (!report.partial && report.ledgerCheck.differenceCents === 0
+    && report.overdue.inCents === 0 && report.overdue.outCents === 0
+    && report.rows.every((row) => [row.openingCents, row.realizedInCents, row.realizedOutCents, row.plannedInCents, row.plannedOutCents, row.closingRealizedCents, row.closingProjectedCents].every((value) => value === 0)));
 
 const HEADERS = ["Saldo inicial", "Entradas realizadas", "Saídas realizadas", "Entradas previstas", "Saídas previstas", "Saldo realizado", "Saldo projetado"] as const;
 
@@ -112,6 +114,7 @@ export function CashFlowView() {
   if (today.isPending || (params !== null && kind === "loading")) {
     content = (
       <div role="status" aria-busy="true" aria-label="Carregando o fluxo de caixa" className="space-y-3">
+        <span className="sr-only">Carregando o fluxo de caixa…</span>
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-72 w-full" />
       </div>
@@ -122,7 +125,7 @@ export function CashFlowView() {
   } else if (showFiltersHint) {
     content = <p className="text-sm text-muted-foreground">Escolha o começo e o fim do período para ver o fluxo de caixa.</p>;
   } else if (kind === "forbidden") {
-    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê o fluxo de caixa. Peça a quem administra a empresa." />;
+    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê o fluxo de caixa. Peça acesso a quem administra a empresa." />;
   } else if ((kind === "error" || kind === "offline") && !report) {
     const serverMessage = info && info.serverCode ? info.message : undefined;
     content = <ScreenState kind={kind} headingLevel="h2" {...(serverMessage ? { description: serverMessage } : {})} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;

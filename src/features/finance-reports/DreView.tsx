@@ -123,6 +123,7 @@ export function DreView() {
   if (today.isPending || (params !== null && kind === "loading")) {
     content = (
       <div role="status" aria-busy="true" aria-label="Carregando o DRE" className="space-y-3">
+        <span className="sr-only">Carregando o DRE…</span>
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-72 w-full" />
       </div>
@@ -130,7 +131,7 @@ export function DreView() {
   } else if (!valid) {
     content = <p className="text-sm text-muted-foreground">Escolha o mês inicial e o final para ver o DRE.</p>;
   } else if (kind === "forbidden") {
-    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê o DRE. Ele soma a empresa inteira e pede acesso a relatórios e às contas a receber e a pagar. Peça a quem administra a empresa." />;
+    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê o DRE. Ele soma a empresa inteira e pede acesso a relatórios e às contas a receber e a pagar. Peça acesso a quem administra a empresa." />;
   } else if ((kind === "error" || kind === "offline") && !report) {
     const serverMessage = info && info.serverCode ? info.message : undefined;
     content = <ScreenState kind={kind} headingLevel="h2" {...(serverMessage ? { description: serverMessage } : {})} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;

@@ -184,7 +184,7 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     access: { resource: "bank_accounts", action: "view" },
     page: () => import("@/pages/BankAccountsPage"),
     showInMenu: true, availableFrom: "F3",
-    menuBranches: ALL_MENU_BRANCHES,
+    menuBranches: ["comercio", "industria", "misto"],
   },
   {
     // F3-I3: conciliação bancária (OFX, CSV e PDF conferido).
@@ -192,7 +192,7 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     access: { resource: "reconciliation", action: "view" },
     page: () => import("@/pages/ReconciliationPage"),
     showInMenu: true, availableFrom: "F3",
-    menuBranches: ALL_MENU_BRANCHES,
+    menuBranches: [],
   },
   {
     // F3-I4: cobranças (boleto com Pix, Pix e link de cartão), pagamentos sem título e régua por parcela.
@@ -200,7 +200,7 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     access: { resource: "charges", action: "view" },
     page: () => import("@/pages/ChargesPage"),
     showInMenu: true, availableFrom: "F3",
-    menuBranches: ALL_MENU_BRANCHES,
+    menuBranches: ["comercio", "servicos", "misto"],
   },
   {
     // F3-I5: fluxo de caixa (previsto × realizado) e DRE gerencial, com a conferência com o razão à vista.
@@ -208,7 +208,7 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     access: { resource: "reports", action: "view" },
     page: () => import("@/pages/CashFlowDrePage"),
     showInMenu: true, availableFrom: "F3",
-    menuBranches: ALL_MENU_BRANCHES,
+    menuBranches: ["servicos", "industria"],
   },
   {
     // F3-I6: pagamentos em lote com aprovação por alçada (aprovar no celular) e DDA (boletos contra a empresa).
@@ -216,7 +216,7 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     access: { resource: "payment_batches", action: "view" },
     page: () => import("@/pages/PaymentBatchesPage"),
     showInMenu: true, availableFrom: "F3",
-    menuBranches: ALL_MENU_BRANCHES,
+    menuBranches: ["industria"],
   },
   {
     id: "notas", label: "Notas fiscais", path: "/dashboard/fiscal", icon: Receipt, section: "financas",

@@ -29,10 +29,11 @@ const F1 = { phase: 'F1' as const };
 const F2 = { phase: 'F2' as const };
 
 describe('missões novas da F2 (F2-I1)', () => {
-  it('F2-J1: a fase atual das missões é F2 (orçamento e venda valem sem passar a fase)', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F2');
-    // F3-I8: as missões do financeiro (F3) estão no conjunto, mas só aparecem depois da virada.
-    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
+  it('F3-J1: a fase atual das missões é F3; as da F2 (orçamento e venda) continuam valendo e as do financeiro entram', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F3');
+    // Na virada da F3 (J1) o conjunto do ramo é o conjunto inteiro; na fase F2 as do financeiro ficam de fora.
+    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio);
+    expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
 
@@ -85,13 +86,13 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
     const response = computeMissions(context({ disabledModules: ['pos'] }));
     expect(ids(response)).not.toContain('primeira_venda_caixa');
     // F2-J1: comércio na F2 tem 8; sem o caixa, 7.
-    expect(response).toMatchObject({ done: 0, total: 7 });
+    expect(response).toMatchObject({ done: 0, total: 11 });
   });
 
   it('módulo desligado vale mesmo com a missão feita (sai da conta)', () => {
     const response = computeMissions(context({ branch: 'servicos', facts: facts({ hasCalendarEvent: true }), disabledModules: ['calendar'] }));
     expect(ids(response)).not.toContain('primeiro_compromisso');
-    expect(response).toMatchObject({ done: 0, total: 7 });
+    expect(response).toMatchObject({ done: 0, total: 11 });
   });
 
   it('dependência desligada desliga quem depende dela (estoque desligado → compras fora)', () => {
@@ -110,6 +111,6 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
 
   it('missão sem módulo (empresa, equipe) nunca sai; nada desligado = lista inteira', () => {
     expect(missionModuleDisabled('empresa', new Set(['pos', 'calendar']))).toBe(false);
-    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 8 });
+    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 12 });
   });
 });

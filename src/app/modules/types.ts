@@ -40,8 +40,8 @@ export type NavSection = "trabalho" | "vender" | "operar" | "financas" | "inteli
 /** Fases do plano mestre. Um item só aparece a partir da fase em que funciona. */
 export type Phase = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11";
 
-/** F2-J1: virada para a F2 (cadastros e vendas no menu, atalhos, missões e busca). */
-export const CURRENT_PHASE: Phase = "F2";
+/** F3-J1: virada para a F3 (bancos, conciliação, cobranças, fluxo e DRE, pagamentos no menu; atalhos e missões do financeiro). */
+export const CURRENT_PHASE: Phase = "F3";
 
 function phaseNumber(phase: Phase): number {
   return Number(phase.slice(1));

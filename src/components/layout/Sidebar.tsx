@@ -388,7 +388,7 @@ function MenuLink({
         <>
           <span className="min-w-0 flex-1 truncate">{entry.label}</span>
           {highlighted && (
-            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
+            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-sidebar-foreground ring-1 ring-primary/40">
               {BRANCH_HIGHLIGHT_LABEL}
             </span>
           )}

@@ -27,8 +27,8 @@ describe("catálogo de missões (F1-F2)", () => {
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
-    // F2-J1: as duas viram juntas.
-    expect(MISSIONS_CURRENT_PHASE).toBe("F2");
+    // F2-J1 e F3-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F3");
   });
 
   it("F2-J1: orçamento e venda já valem", () => {
@@ -100,11 +100,12 @@ describe("missão desconhecida (F1-FIX7)", () => {
 });
 
 describe("missões do financeiro (F3-I8)", () => {
-  it("quatro missões novas, todas da F3: nada anunciado antes de a tela de destino abrir", () => {
+  it("quatro missões novas, todas da F3: com a virada (J1) elas aparecem, e a tela de destino já abriu", () => {
     for (const id of F3_MISSIONS) {
       expect(MISSION_IDS, id).toContain(id);
       expect(MISSION_AVAILABLE_FROM[id], id).toBe("F3");
-      expect(isAvailable(MISSION_AVAILABLE_FROM[id]), `${id} ainda não vale na F2`).toBe(false);
+      expect(isAvailable(MISSION_AVAILABLE_FROM[id]), `${id} vale na F3`).toBe(true);
+      expect(isAvailable(MISSION_AVAILABLE_FROM[id], "F2"), `${id} não valia na F2`).toBe(false);
     }
   });
 

@@ -102,8 +102,8 @@ const TERMS_MISTO: Record<TermKey, string> = {
 const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile, "mainMenu">>> = {
   comercio: {
     branch: "comercio",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas"]),
-    highlighted: ["caixa", "vendas", "produtos", "estoque"],
+    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"]),
+    highlighted: ["caixa", "vendas", "financeiro", "cobrancas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
@@ -115,8 +115,8 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   servicos: {
     branch: "servicos",
     // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque.
-    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas"]),
-    highlighted: ["agenda", "vendas", "clientes", "atendimento"],
+    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"]),
+    highlighted: ["agenda", "vendas", "cobrancas", "clientes"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),
@@ -127,7 +127,7 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   },
   industria: {
     branch: "industria",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas"]),
     highlighted: ["produtos", "estoque", "compras", "vendas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "produto", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
@@ -139,7 +139,7 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   },
   misto: {
     branch: "misto",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"]),
     highlighted: ["vendas", "caixa", "agenda", "produtos"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "cliente", "compromisso", "produto", "servico", "orcamento", "receita", "despesa", "nota",

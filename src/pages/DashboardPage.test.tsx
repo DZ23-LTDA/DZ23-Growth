@@ -206,7 +206,7 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
   });
 
   describe("Início por ramo (F1-F4)", () => {
-    it("serviços mostra agenda_hoje antes de caixa_hoje", async () => {
+    it("serviços mostra agenda_hoje antes do dinheiro (na F3 o 'Caixa' deu lugar ao Saldo de hoje)", async () => {
       state.allow = ["tasks", "finance_receivables", "finance_payables", "inbox", "sales"];
       state.branch = "servicos";
       renderPage();
@@ -214,9 +214,10 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
       const cards = await screen.findByRole("region", { name: "Visão geral" });
       const titles = within(cards).getAllByRole("heading", { level: 3 }).map((node) => node.textContent);
       const agenda = titles.findIndex((title) => title?.startsWith("Para fazer hoje"));
-      const caixa = titles.findIndex((title) => title?.startsWith("Caixa"));
+      const dinheiro = titles.findIndex((title) => title?.startsWith("A receber"));
+      expect(titles.some((title) => title?.startsWith("Caixa"))).toBe(false);
       expect(agenda).toBeGreaterThanOrEqual(0);
-      expect(caixa).toBeGreaterThan(agenda);
+      expect(dinheiro).toBeGreaterThan(agenda);
     });
 
     it("vendedor sem finance_* não vê a_receber nem a_pagar", async () => {
@@ -316,13 +317,13 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
 });
 
 describe("F3-I8: as quatro respostas do financeiro no Início", () => {
-  it("antes da virada para a F3 a seção não aparece (nada anunciado sem funcionar)", async () => {
+  it("com a virada para a F3 a seção aparece (antes dela, `visibleFinanceAnswers` e `FinanceAnswers phase=F2` não mostram nada)", async () => {
     state.result = summary();
     state.error = null;
     state.allow = ["tasks", "bank_accounts", "finance_receivables"];
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><MemoryRouter><DashboardPage /></MemoryRouter></QueryClientProvider>);
     await screen.findByRole("heading", { name: "Visão geral" });
-    expect(screen.queryByRole("heading", { name: "O financeiro hoje" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "O financeiro hoje" })).toBeInTheDocument();
   });
 });

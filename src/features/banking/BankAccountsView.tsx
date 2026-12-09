@@ -157,7 +157,7 @@ export function BankAccountsView() {
   if (listKind === "loading") {
     content = <ScreenState kind="loading" title="Carregando as contas…" />;
   } else if (listKind === "forbidden") {
-    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê as contas bancárias. Peça a quem administra a empresa." />;
+    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê as contas bancárias. Peça acesso a quem administra a empresa." />;
   } else if (listKind === "error" || listKind === "offline") {
     content = <ScreenState kind={listKind} headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void accounts.refetch() }} />;
   } else if (listKind === "empty") {

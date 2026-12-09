@@ -1,6 +1,6 @@
 {
   "repo": "dz23-ia",
-  "commit": "f64d9ed870c4ca958d1e03d814502330e8ae4e67",
+  "commit": "7ce381be987f95e61beb0136a08c5feb3c296990",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
   "file_count": 4228,
@@ -5040,7 +5040,7 @@
     },
     {
       "path": "backend/api/src/search/search-text.ts",
-      "size": 5399
+      "size": 5551
     },
     {
       "path": "backend/api/src/search/search.repository.ts",
@@ -8732,11 +8732,11 @@
     },
     {
       "path": "backend/tests/onboarding-missions-f2.test.ts",
-      "size": 6859
+      "size": 7097
     },
     {
       "path": "backend/tests/onboarding-missions-f3.test.ts",
-      "size": 6257
+      "size": 6359
     },
     {
       "path": "backend/tests/onboarding-missions.integration.test.ts",
@@ -8744,7 +8744,7 @@
     },
     {
       "path": "backend/tests/onboarding-missions.test.ts",
-      "size": 19971
+      "size": 20420
     },
     {
       "path": "backend/tests/open-finance-http-instant.test.ts",
@@ -9504,7 +9504,7 @@
     },
     {
       "path": "backend/tests/search-f2-sources.test.ts",
-      "size": 13045
+      "size": 13286
     },
     {
       "path": "backend/tests/search-f2.integration.test.ts",
@@ -10104,7 +10104,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 403897
+      "size": 404487
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10412,7 +10412,7 @@
     },
     {
       "path": "e2e/a11y.spec.ts",
-      "size": 4598
+      "size": 4950
     },
     {
       "path": "e2e/authenticated-users.spec.ts",
@@ -10524,11 +10524,11 @@
     },
     {
       "path": "e2e/helpers/main-routes.ts",
-      "size": 2506
+      "size": 2988
     },
     {
       "path": "e2e/helpers/owner-session.ts",
-      "size": 7893
+      "size": 9424
     },
     {
       "path": "e2e/helpers/real-contract.ts",
@@ -10544,7 +10544,7 @@
     },
     {
       "path": "e2e/keyboard.spec.ts",
-      "size": 11471
+      "size": 13273
     },
     {
       "path": "e2e/menu-links.spec.ts",
@@ -11784,11 +11784,11 @@
     },
     {
       "path": "src/app/modules/branch-profiles.test.ts",
-      "size": 9719
+      "size": 11745
     },
     {
       "path": "src/app/modules/branch-profiles.ts",
-      "size": 9927
+      "size": 10266
     },
     {
       "path": "src/app/modules/finance-menu-access.test.tsx",
@@ -11800,11 +11800,11 @@
     },
     {
       "path": "src/app/modules/menu-ramo.test.ts",
-      "size": 6695
+      "size": 6945
     },
     {
       "path": "src/app/modules/missions.test.ts",
-      "size": 7533
+      "size": 7792
     },
     {
       "path": "src/app/modules/missions.ts",
@@ -11812,11 +11812,11 @@
     },
     {
       "path": "src/app/modules/registry.test.ts",
-      "size": 8579
+      "size": 9822
     },
     {
       "path": "src/app/modules/registry.ts",
-      "size": 13525
+      "size": 13815
     },
     {
       "path": "src/app/modules/routes-loading-fallback.test.tsx",
@@ -11832,7 +11832,7 @@
     },
     {
       "path": "src/app/modules/shortcuts.test.ts",
-      "size": 11005
+      "size": 11880
     },
     {
       "path": "src/app/modules/shortcuts.ts",
@@ -11840,7 +11840,7 @@
     },
     {
       "path": "src/app/modules/types.ts",
-      "size": 4519
+      "size": 4687
     },
     {
       "path": "src/app/production-route-audit-contract.test.ts",
@@ -12420,15 +12420,15 @@
     },
     {
       "path": "src/components/layout/Sidebar.menu-ramo.test.tsx",
-      "size": 12097
+      "size": 12451
     },
     {
       "path": "src/components/layout/Sidebar.test.tsx",
-      "size": 6643
+      "size": 7298
     },
     {
       "path": "src/components/layout/Sidebar.tsx",
-      "size": 16449
+      "size": 16483
     },
     {
       "path": "src/components/layout/SkipLink.tsx",
@@ -13176,7 +13176,7 @@
     },
     {
       "path": "src/features/banking/BankAccountsView.tsx",
-      "size": 13544
+      "size": 13261
     },
     {
       "path": "src/features/banking/BankPicker.tsx",
@@ -13320,7 +13320,7 @@
     },
     {
       "path": "src/features/branch/BranchPreview.test.tsx",
-      "size": 2015
+      "size": 2054
     },
     {
       "path": "src/features/branch/BranchPreview.tsx",
@@ -13456,7 +13456,7 @@
     },
     {
       "path": "src/features/charges/ChargesView.tsx",
-      "size": 11224
+      "size": 11231
     },
     {
       "path": "src/features/charges/CopyField.tsx",
@@ -13700,7 +13700,7 @@
     },
     {
       "path": "src/features/finance-reports/CashFlowView.tsx",
-      "size": 16019
+      "size": 16583
     },
     {
       "path": "src/features/finance-reports/DreLayoutEditor.test.tsx",
@@ -13716,7 +13716,7 @@
     },
     {
       "path": "src/features/finance-reports/DreView.tsx",
-      "size": 17630
+      "size": 17699
     },
     {
       "path": "src/features/finance-reports/PartialNotice.tsx",
@@ -14076,7 +14076,7 @@
     },
     {
       "path": "src/features/home/homeCards.test.ts",
-      "size": 8296
+      "size": 8788
     },
     {
       "path": "src/features/home/homeCards.ts",
@@ -14240,7 +14240,7 @@
     },
     {
       "path": "src/features/new-record/NewRecordMenu.test.tsx",
-      "size": 4649
+      "size": 4798
     },
     {
       "path": "src/features/new-record/NewRecordMenu.tsx",
@@ -14264,7 +14264,7 @@
     },
     {
       "path": "src/features/new-record/useShortcuts.test.tsx",
-      "size": 8355
+      "size": 8771
     },
     {
       "path": "src/features/new-record/useShortcuts.ts",
@@ -14356,11 +14356,11 @@
     },
     {
       "path": "src/features/payment-batches/BatchesView.tsx",
-      "size": 8626
+      "size": 8633
     },
     {
       "path": "src/features/payment-batches/DdaInbox.tsx",
-      "size": 18887
+      "size": 18894
     },
     {
       "path": "src/features/payment-batches/StatusBadge.tsx",
@@ -14588,7 +14588,7 @@
     },
     {
       "path": "src/features/reconciliation/ReconciliationWorkspace.tsx",
-      "size": 7772
+      "size": 8017
     },
     {
       "path": "src/features/reconciliation/RulesPanel.tsx",
@@ -15332,7 +15332,7 @@
     },
     {
       "path": "src/pages/DashboardPage.test.tsx",
-      "size": 15541
+      "size": 16060
     },
     {
       "path": "src/pages/DashboardPage.tsx",

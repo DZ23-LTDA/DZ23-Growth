@@ -18,14 +18,16 @@ const ALL_KEYS: readonly BranchProfileKey[] = [...BUSINESS_BRANCHES, "nao_defini
 
 /**
  * Conjuntos de missões, escritos à mão para o teste não copiar o código. F2-J1: com a fase em F2,
- * orçamento e venda (F2-I1) entram nos ramos que vendem.
+ * orçamento e venda (F2-I1) entram nos ramos que vendem. F3-J1: com a fase em F3, entram também as
+ * quatro missões do financeiro (conta, extrato, conciliação e primeira cobrança) em todo ramo definido.
  */
 const COMUM = ["empresa", "equipe", "primeiro_cliente", "whatsapp"];
+const F3_FINANCEIRO = ["conta_bancaria", "extrato_importado", "primeiras_conciliadas", "primeira_cobranca"];
 const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
-  comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"],
-  servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso", "primeiro_orcamento", "primeira_venda"],
-  industria: [...COMUM, "primeiro_produto", "primeira_compra", "primeira_venda"],
-  misto: [...COMUM, "primeiro_produto", "primeiro_servico", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda"],
+  comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_FINANCEIRO],
+  servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso", "primeiro_orcamento", "primeira_venda", ...F3_FINANCEIRO],
+  industria: [...COMUM, "primeiro_produto", "primeira_compra", "primeira_venda", ...F3_FINANCEIRO],
+  misto: [...COMUM, "primeiro_produto", "primeiro_servico", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_FINANCEIRO],
   // Sem ramo confirmado só sobram as missões comuns (a missão "empresa" pede o ramo).
   nao_definido: [...COMUM],
 };
@@ -35,17 +37,18 @@ const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
  * depois de Compras; em serviços e no misto o Funil entra depois de Vendas (Contratos virou aba de Vendas).
  */
 const MENU_START: Record<BusinessBranchOnly, string[]> = {
-  comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas"],
-  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas"],
-  industria: ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas"],
-  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas"],
+  comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"],
+  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"],
+  industria: ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas"],
+  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"],
 };
 
 /** Destaques ("Para o seu ramo") combinados no plano F2, tarefa J1. */
 const HIGHLIGHTS: Record<BusinessBranchOnly, string[]> = {
-  comercio: ["caixa", "vendas", "produtos", "estoque"],
-  // O plano pedia Contratos; Contratos virou aba de Vendas e saiu do menu, então Atendimento fica.
-  servicos: ["agenda", "vendas", "clientes", "atendimento"],
+  // F3-J1: comércio destaca Caixa/Vendas/Financeiro/Cobranças; serviços, Agenda/Vendas/Clientes/Cobranças
+  // (o plano dizia Contratos, que virou aba de Vendas e saiu do menu na F2-J1).
+  comercio: ["caixa", "vendas", "financeiro", "cobrancas"],
+  servicos: ["agenda", "vendas", "cobrancas", "clientes"],
   industria: ["produtos", "estoque", "compras", "vendas"],
   misto: ["vendas", "caixa", "agenda", "produtos"],
 };
@@ -113,7 +116,7 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     );
   });
 
-  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F2", (key) => {
+  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F3 (F2 + financeiro)", (key) => {
     const { missionSet } = BRANCH_PROFILES[key];
     expect(new Set(missionSet)).toEqual(new Set(F2_MISSION_SETS[key]));
     expect(missionSet).toHaveLength(F2_MISSION_SETS[key].length);
@@ -155,6 +158,34 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     expect(resolveBranchProfile(null)).toBe(BRANCH_PROFILES.nao_definido);
     expect(resolveBranchProfile("padaria")).toBe(BRANCH_PROFILES.nao_definido);
     expect(resolveBranchProfile("servicos")).toBe(BRANCH_PROFILES.servicos);
+  });
+});
+
+describe("F3-J1: as cinco telas do financeiro por ramo (principal x 'Mais')", () => {
+  const NOVAS = ["bancos", "conciliacao", "cobrancas", "fluxo-dre", "pagamentos"] as const;
+  const PRINCIPAL_POR_RAMO: Record<BusinessBranchOnly, string[]> = {
+    comercio: ["cobrancas", "bancos"],
+    servicos: ["cobrancas", "fluxo-dre"],
+    industria: ["bancos", "pagamentos", "fluxo-dre"],
+    misto: ["cobrancas", "bancos"],
+  };
+
+  it.each(Object.keys(PRINCIPAL_POR_RAMO) as BusinessBranchOnly[])("ramo %s: só as novas combinadas vão ao principal; as outras ficam em 'Mais'", (branch) => {
+    const { mainMenu } = BRANCH_PROFILES[branch];
+    expect(NOVAS.filter((id) => mainMenu.includes(id))).toEqual(
+      NOVAS.filter((id) => PRINCIPAL_POR_RAMO[branch].includes(id)),
+    );
+    // Nada some: todas continuam no menu completo do ramo.
+    for (const id of NOVAS) expect(BRANCH_PROFILES[branch].menuOrder).toContain(id);
+  });
+
+  it("sem ramo definido, nenhuma das novas vai ao principal (só 'Mais')", () => {
+    for (const id of NOVAS) expect(BRANCH_PROFILES.nao_definido.mainMenu).not.toContain(id);
+    for (const id of NOVAS) expect(BRANCH_PROFILES.nao_definido.menuOrder).toContain(id);
+  });
+
+  it("Conciliação não está no principal de nenhum ramo (entra por Contas bancárias, pelo atalho N I e por 'Mais')", () => {
+    for (const key of ALL_KEYS) expect(BRANCH_PROFILES[key].mainMenu).not.toContain("conciliacao");
   });
 });
 

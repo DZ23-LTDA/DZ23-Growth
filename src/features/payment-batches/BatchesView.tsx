@@ -90,7 +90,7 @@ export function BatchesView() {
 
   let lotes;
   if (state === "loading") lotes = <ScreenState kind="loading" headingLevel="h2" title="Carregando os lotes…" />;
-  else if (state === "forbidden") lotes = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê os pagamentos em lote. Peça a quem administra a empresa." />;
+  else if (state === "forbidden") lotes = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê os pagamentos em lote. Peça acesso a quem administra a empresa." />;
   else if (state === "error" || state === "offline") lotes = <ScreenState kind={state} headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void list.refetch() }} />;
   else if (state === "empty") {
     lotes = (

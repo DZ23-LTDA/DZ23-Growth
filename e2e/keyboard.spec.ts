@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { opcoesDeContextoDaBarreira } from "./helpers/alvo-explicito";
+import { BRANCH_PROFILES, splitMenu } from "../src/app/modules/branch-profiles";
 import { menuEntries } from "../src/app/modules/registry";
 import { openRoute, prepareOwnerSession } from "./helpers/owner-session";
 
@@ -70,15 +71,39 @@ test.describe("F1-I2 navegação por teclado", () => {
     await context.close();
   });
 
-  test("todo item do menu é alcançável por Tab e abre com Enter", async ({ browser }) => {
+  // Menu por ramo (decisão da dona, 08/12/2026): o dono de comércio vê o principal e o grupo "Mais" recolhido.
+  const { main, more } = splitMenu(menuEntries(), BRANCH_PROFILES.comercio, []);
+
+  test("todo item do menu principal é alcançável por Tab e abre com Enter", async ({ browser }) => {
     const { context, page: first } = await ownerPage(browser);
     await first.close();
-    for (const entry of menuEntries()) {
+    for (const { entry } of main) {
       // Aba nova a cada item: o Firefox aborta um goto feito logo depois da navegação da SPA.
       const page = await context.newPage();
       await openRoute(page, "/dashboard");
       const hit = await tabUntil(page, (info) => info.tag === "a" && info.href === entry.path && !info.inMain);
       expect(hit, `item "${entry.label}" (${entry.path}) não foi alcançado por Tab`).not.toBeNull();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => new URL(page.url()).pathname, { message: `Enter em "${entry.label}"` }).toBe(entry.path);
+      await page.close();
+    }
+    await context.close();
+  });
+
+  test("F3-J1: o grupo 'Mais' abre por Tab + Enter e todo item dele é alcançável por Tab e abre com Enter", async ({ browser }) => {
+    const { context, page: first } = await ownerPage(browser);
+    await first.close();
+    expect(more.map((item) => item.entry.id), "o 'Mais' de comércio guarda as telas do financeiro que não são do ramo").toEqual(
+      expect.arrayContaining(["conciliacao", "pagamentos", "fluxo-dre"]),
+    );
+    for (const { entry } of more) {
+      const page = await context.newPage();
+      await openRoute(page, "/dashboard");
+      const botao = await tabUntil(page, (info) => info.tag === "button" && /^Mais/u.test(info.text) && !info.inMain);
+      expect(botao, "o botão 'Mais' não foi alcançado por Tab").not.toBeNull();
+      await page.keyboard.press("Enter");
+      const hit = await tabUntil(page, (info) => info.tag === "a" && info.href === entry.path && !info.inMain);
+      expect(hit, `item "${entry.label}" (${entry.path}) de 'Mais' não foi alcançado por Tab`).not.toBeNull();
       await page.keyboard.press("Enter");
       await expect.poll(() => new URL(page.url()).pathname, { message: `Enter em "${entry.label}"` }).toBe(entry.path);
       await page.close();

@@ -63,6 +63,20 @@ const DEFAULT_PIPELINE = {
   })),
 };
 
+/** Token (43 caracteres, formato da E1) e cobrança fictícia da página pública `/cobranca/<token>` (F3-J1). */
+export const PUBLIC_CHARGE_TOKEN = "cobranca-publica-de-teste-0123456789-abcdef";
+const PUBLIC_CHARGE = {
+  companyName: "Empresa A Teste",
+  payerFirstName: "Maria",
+  description: "Parcela 2/3 · Prestação de serviços",
+  amountCents: 40000,
+  dueDate: "2026-12-20",
+  status: "ativa",
+  pixCopiaECola: "00020126580014br.gov.bcb.pix0136a11y-teste-pix-copia-e-cola5204000053039865406400.005802BR5911EmpresaTeste6009SaoPaulo62070503***6304ABCD",
+  linhaDigitavel: "23793.38128 60000.000003 00000.000400 1 99990000040000",
+  checkoutUrl: null,
+};
+
 /**
  * Endpoints que devolvem objeto (e não lista): a tela quebra se receber `[]`. Valores de uma
  * empresa recém-criada: primeira missão feita, caixa fechado, perfil do dono.
@@ -120,6 +134,15 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   if (url.pathname === "/api/auth/me") return json(200, meBody(branch));
   if (UNAVAILABLE.has(url.pathname)) {
     return json(503, { success: false, error: { code: "SERVICE_UNAVAILABLE", message: "Serviço indisponível no ambiente de teste." } });
+  }
+  // Menu por ramo (decisão de 08/12/2026): `useBranchProfile` lê o ramo das configurações da empresa; sem esta resposta o menu
+  // cairia em "ramo não definido" e o teste conferiria o menu errado.
+  if (url.pathname === `/api/companies/${COMPANY_A.id}/settings`) {
+    return json(200, { success: true, data: { tenantId: "tenant-a", companyId: COMPANY_A.id, businessBranch: branch, branchSource: "manual" } });
+  }
+  // F3-J1: página pública da cobrança (sem sessão): boleto com Pix de uma parcela, sem documento nem contato da pessoa.
+  if (url.pathname.startsWith("/api/public/charges/")) {
+    return json(200, { success: true, data: PUBLIC_CHARGE });
   }
   const fixture = OBJECT_FIXTURES[url.pathname];
   if (fixture) return json(200, { success: true, data: fixture(branch) });

@@ -99,8 +99,18 @@ describe("Sidebar (F1-B4)", () => {
       .filter((link) => within(link).queryByText("Para o seu ramo"))
       .map((link) => link.getAttribute("href"));
     expect(comSelo.sort()).toEqual(
-      ["/dashboard/caixa", "/dashboard/estoque", "/dashboard/produtos", "/dashboard/vendas"].sort(),
+      ["/dashboard/caixa", "/dashboard/cobrancas", "/dashboard/financeiro", "/dashboard/vendas"].sort(),
     );
+  });
+
+  it("F3-J1: o selo 'Para o seu ramo' usa a cor do texto do menu (a cor de destaque dava contraste 4,2:1 no escuro e no claro, abaixo dos 4,5:1 do AA)", () => {
+    renderSidebar("comercio");
+    const selos = screen.getAllByText("Para o seu ramo");
+    expect(selos.length).toBeGreaterThan(0);
+    for (const selo of selos) {
+      expect(selo.className).toContain("text-sidebar-foreground");
+      expect(selo.className).not.toMatch(/(^|\s)text-primary(\s|$)/u);
+    }
   });
 
   it("sem ramo definido não há selo", () => {
