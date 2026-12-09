@@ -5,13 +5,16 @@
  *   a de `numeric(14,2)`: ±999.999.999.999,99 (`MAX_MONEY_CENTS`).
  * - Percentual: pontos-base inteiros (`Bp`; 525 = 5,25 %).
  * - Quantidade: string decimal com até 4 casas (`numeric(14,4)`), sempre com ponto.
- * - Toda conta usa BigInt: nenhum float entra no resultado. "Meio para cima" = o meio se afasta do
- *   zero (0,5 → 1; −0,5 → −1), o mesmo para positivo e negativo.
+ * - Toda conta usa BigInt: nenhum float entra no resultado. Arredondamento pela ABNT NBR 5891
+ *   (F3-ARRED, `rounding.ts`): no empate exato o último algarismo fica par (0,5 → 0; 1,5 → 2; −2,5 → −2);
+ *   fora do empate, o mais próximo. O mesmo para positivo e negativo.
  * - Valor que perderia centavo NÃO é arredondado em silêncio: `MONEY_PRECISION`.
  *
  * Rateio e arredondamento de documento (desconto, frete, parcelas, comissão, reajuste) só por
  * estas funções (regra global da F2).
  */
+
+import { divideRoundHalfEven } from './rounding.js';
 
 export const MAX_MONEY_CENTS = 99_999_999_999_999;
 export const MAX_INSTALLMENTS = 1000;
@@ -114,7 +117,7 @@ export function formatBRL(cents: number): string {
   return `${negative ? '-' : ''}R$ ${integer},${decimal}`;
 }
 
-/** Preço unitário em centavos × quantidade decimal (até 4 casas, ponto), meio para cima. */
+/** Preço unitário em centavos × quantidade decimal (até 4 casas, ponto), NBR 5891 (empate → par). */
 export function multiplyQuantity(unitCents: number, quantity: string): number {
   const unit = toBigCents(unitCents);
   const match = typeof quantity === 'string' ? QUANTITY_PATTERN.exec(quantity) : null;
@@ -122,19 +125,19 @@ export function multiplyQuantity(unitCents: number, quantity: string): number {
   const decimals = match[3] ?? '';
   if (decimals.length > 4) throw new MoneyError('QUANTITY_PRECISION');
   const scaled = BigInt(match[2]!) * QUANTITY_SCALE + BigInt(decimals.padEnd(4, '0'));
-  return fromBig(divideHalfAwayFromZero(unit * (match[1] === '-' ? -scaled : scaled), QUANTITY_SCALE));
+  return fromBig(divideRoundHalfEven(unit * (match[1] === '-' ? -scaled : scaled), QUANTITY_SCALE));
 }
 
-/** Percentual em pontos-base sobre um valor em centavos (525 bp de R$ 100,00 = R$ 5,25), meio para cima. */
+/** Percentual em pontos-base sobre um valor em centavos (525 bp de R$ 100,00 = R$ 5,25), NBR 5891 (empate → par). */
 export function applyBp(cents: number, bp: number): number {
   const value = toBigCents(cents);
   if (!Number.isSafeInteger(bp)) throw new MoneyError('PERCENT_INVALID');
-  return fromBig(divideHalfAwayFromZero(value * BigInt(bp), BP_SCALE));
+  return fromBig(divideRoundHalfEven(value * BigInt(bp), BP_SCALE));
 }
 
 /**
  * F2-D1: valor reajustado por um percentual decimal (até 6 casas, ponto; "4.832100" = 4,8321 %):
- * `cents × (1 + p/100)`, meio para cima afastando do zero. Para reajuste de contrato pelo
+ * `cents × (1 + p/100)`, NBR 5891 (empate → par). Para reajuste de contrato pelo
  * acumulado do índice, que não cabe em pontos-base inteiros. Percentual de −100 % para baixo
  * zeraria ou inverteria o valor: `PERCENT_INVALID`.
  */
@@ -145,7 +148,7 @@ export function applyPercentDecimal(cents: number, percent: string): number {
   const scaled = BigInt(match[2]!) * PERCENT_DECIMAL_SCALE + BigInt((match[3] ?? '').padEnd(6, '0'));
   const factor = HUNDRED_PERCENT + (match[1] === '-' ? -scaled : scaled);
   if (factor <= 0n) throw new MoneyError('PERCENT_INVALID');
-  return fromBig(divideHalfAwayFromZero(value * factor, HUNDRED_PERCENT));
+  return fromBig(divideRoundHalfEven(value * factor, HUNDRED_PERCENT));
 }
 
 /**
@@ -228,14 +231,14 @@ export function numericToCents(value: string | null): number | null {
 }
 
 /**
- * Juros simples pro rata: `base × bp × dias / (10000 × 30)`, meio para cima (mês comercial de 30
- * dias). `monthlyBp` e `days` são inteiros ≥ 0.
+ * Juros simples pro rata: `base × bp × dias / (10000 × 30)`, NBR 5891 (empate → par; mês comercial
+ * de 30 dias). `monthlyBp` e `days` são inteiros ≥ 0.
  */
 export function proRataInterest(baseCents: number, monthlyBp: number, days: number): number {
   const base = BigInt(assertSafeCents(baseCents, 'baseCents'));
   if (typeof monthlyBp !== 'number' || !Number.isSafeInteger(monthlyBp) || monthlyBp < 0) throw new MoneyError('PERCENT_INVALID');
   if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 0) throw new MoneyError('DAYS_INVALID');
-  return fromSafeBig(divideHalfAwayFromZero(base * BigInt(monthlyBp) * BigInt(days), BP_SCALE * DAYS_PER_INTEREST_MONTH));
+  return fromSafeBig(divideRoundHalfEven(base * BigInt(monthlyBp) * BigInt(days), BP_SCALE * DAYS_PER_INTEREST_MONTH));
 }
 
 function fromSafeBig(value: bigint): number {
@@ -273,11 +276,4 @@ function fromBig(value: bigint): number {
   if (value > MAX_CENTS_BIG || value < -MAX_CENTS_BIG) throw new MoneyError('MONEY_OUT_OF_RANGE');
   // Evita -0 no resultado.
   return value === 0n ? 0 : Number(value);
-}
-
-function divideHalfAwayFromZero(numerator: bigint, denominator: bigint): bigint {
-  const negative = numerator < 0n;
-  const absolute = negative ? -numerator : numerator;
-  const quotient = (absolute + denominator / 2n) / denominator;
-  return negative ? -quotient : quotient;
 }

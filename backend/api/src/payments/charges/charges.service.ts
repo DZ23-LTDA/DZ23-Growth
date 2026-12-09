@@ -1,6 +1,7 @@
 import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { MAX_CONSUMER_FINE_BP, businessToday, computeAmountDue } from '../../../../shared/src/finance.js';
+import { applyChargesCredit, chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { chargePublicToken, chargePublicUrl, chargeTokenHash, CHARGE_PUBLIC_TOKEN_PATTERN, toPublicChargeView } from './public-charge.js';
 
@@ -497,8 +498,10 @@ export class ChargesService<Tx = unknown> {
     const consumer = installment.payer?.document?.kind === 'cpf' || installment.payer?.document === null || installment.payer === null;
     const fineBp = consumer ? Math.min(installment.fineBp, MAX_CONSUMER_FINE_BP) : installment.fineBp;
     const overdue = today > nextBankingDay(installment.dueDate);
-    const dueToday = computeAmountDue({ openCents, dueDate: installment.dueDate, payDate: today,
-      terms: { fineBp, interestMonthlyBp: installment.interestMonthlyBp, discountCents: installment.discountCents, discountUntil: installment.discountUntil, graceDays: 0 } });
+    // F3-ARRED: menos a multa e os juros que baixas anteriores já pagaram adiantado (imputação juros → multa → principal).
+    const dueToday = applyChargesCredit(computeAmountDue({ openCents, dueDate: installment.dueDate, payDate: today,
+      terms: { fineBp, interestMonthlyBp: installment.interestMonthlyBp, discountCents: installment.discountCents, discountUntil: installment.discountUntil, graceDays: 0 } }),
+    chargesCredit(installment.settlements ?? [], installment, { fineBp, interestMonthlyBp: installment.interestMonthlyBp }));
     const description = `${installment.description} — parcela ${installment.number}/${installment.installmentsCount}`.replace(/\s+/gu, ' ').trim().slice(0, 140);
     const payer: ChargePayer = installment.payer ?? { name: 'Cliente', document: null, email: null, phone: null, address: null };
 

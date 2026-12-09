@@ -14,7 +14,7 @@ export type UnitPriceSource = 'lista_item' | 'lista_percentual' | 'variacao' | '
  *   1. item da lista com a variação pedida;
  *   2. item da lista sem variação;
  *   3. percentual da lista (só na lista percentual) sobre o preço da variação, ou do item quando a
- *      variação não tem preço próprio — meio para cima, por `applyBp` (money.ts);
+ *      variação não tem preço próprio — NBR 5891 (empate → par), por `applyBp` (money.ts);
  *   4. preço da variação;
  *   5. preço do item.
  * A lista inteira é ignorada quando está inativa, fora da validade (inclusiva) em `on`, ou não

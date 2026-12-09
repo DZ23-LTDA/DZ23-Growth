@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
+import { MONEY_ROUNDING_RULE_VERSION } from '../../../shared/src/rounding.js';
 
 /**
  * F3-AE (ADR-0003): contrato `AccountingEvent` — o fato financeiro versionado e imutável que a F3 grava na
@@ -22,8 +23,12 @@ import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 export const ACCOUNTING_EVENT_SCHEMA_VERSION = 1 as const;
 export const ACCOUNTING_EVENT_ID_INFO = 'dz23:acc-event:v1';
 export const ACCOUNTING_EVENT_TIMEZONE = 'America/Sao_Paulo';
-/** Regras que produziram os valores (ADR-0001 §5): arredondamento e lançamentos do razão. */
-export const ACCOUNTING_RULE_VERSION = { money: 'half-away-v1', postings: 'fin-entry:v1' } as const;
+/**
+ * Regras que produziram os valores (ADR-0001 §5): arredondamento e lançamentos do razão. F3-ARRED: o dinheiro passou
+ * a arredondar pela NBR 5891 (`nbr5891-half-even-v1`); eventos gravados antes (e o preenchimento da 001770) ficam com
+ * `half-away-v1`, a regra que gerou os valores deles.
+ */
+export const ACCOUNTING_RULE_VERSION = { money: MONEY_ROUNDING_RULE_VERSION, postings: 'fin-entry:v1' } as const;
 
 export const ACCOUNTING_EVENT_TYPES = [
   'finance.document.created',

@@ -1,6 +1,7 @@
 # ADR-0001 — Dinheiro: representação, escala, arredondamento e resíduo
 
-- **Status:** aceito. Formaliza o que está implementado e registra as lacunas (09/12/2026, F3-PRE).
+- **Status:** aceito. Formaliza o que está implementado e registra as lacunas (09/12/2026, F3-PRE). Atualizado na
+  F3-ARRED (09/12/2026): arredondamento pela NBR 5891 (L-01) e imputação juros → multa → principal (L-02), §7.
 - **Base:** HEAD `89ae438c` (`dz23/f3-financeiro-bancos-cobranca`).
 - **Normas de referência:** GOAL V3.2 §5 itens 11 e 12; Plano Mestre V3.1 §4.1 item 11 e §18.9.
 - **Escopo:** domínios novos da F3 (`finance/`, `banking/`, `payments/`, `dunning/`) e a ponte com as tabelas da F2.
@@ -44,21 +45,24 @@ Moeda: só BRL, implícita. Nenhuma tabela da F3 tem coluna de moeda (ver lacuna
 Não há escala universal única (Plano §18.9: "não fixar uma única escala universal"): cada grandeza tem a sua, e a
 mudança de escala só acontece nas funções de `money.ts`.
 
-### 2.3 Arredondamento (como está)
+### 2.3 Arredondamento (F3-ARRED: ABNT NBR 5891)
 
-Uma regra só no código novo: **"meio para cima" afastando do zero** (0,5 → 1; −0,5 → −1), em `BigInt`:
-`divideHalfAwayFromZero` (`backend/shared/src/money.ts:278-283`), usada por `multiplyQuantity`, `applyBp`,
-`applyPercentDecimal` e `proRataInterest` (`money.ts:125`, `:132`, `:148`, `:238`). Valor que perderia centavo na
-entrada não é arredondado: `MONEY_PRECISION` (`money.ts:102`, `:225`, `:252`).
+Uma regra só: **ABNT NBR 5891** — no empate exato (o descartado é 5 seguido só de zeros) o último algarismo mantido
+fica **par** (0,5 → 0; 1,5 → 2; 2,5 → 2; −2,5 → −2); fora do empate, o mais próximo. Em `BigInt`, numa função só:
+`divideRoundHalfEven` (`backend/shared/src/rounding.ts`), usada por `multiplyQuantity`, `applyBp`,
+`applyPercentDecimal` e `proRataInterest` (`money.ts`). Até a F3-ARRED era "meio para cima afastando do zero"
+(`divideHalfAwayFromZero`, removida). Valor que perderia centavo na entrada não é arredondado: `MONEY_PRECISION`.
+Valor fixado pelo provedor (boleto/Pix emitido pelo PSP, multa e juros que o PSP calcula sobre o boleto vencido)
+**prevalece**: o DZ23 não recalcula; a diferença, se houver, aparece como pago a mais/a menor na baixa.
 
 Onde o arredondamento entra hoje:
 
 | Cálculo | Regra | Arquivo:linha |
 |---|---|---|
-| Multa (uma vez, sobre o aberto) | `applyBp`, meio para cima | `backend/shared/src/finance.ts:107` |
-| Juros pro rata (mês de 30 dias) | `proRataInterest`, meio para cima | `finance.ts:108`; `money.ts:234-239` |
-| Total devido | soma exata, piso 0 | `finance.ts:112` |
-| Valor pago a menor | imputado **principal → multa → juros** | `backend/api/src/payments/webhooks/payment-webhook.service.ts:206-217` |
+| Multa (uma vez, sobre o aberto) | `applyBp`, NBR 5891 | `backend/shared/src/finance.ts:107` |
+| Juros pro rata (mês de 30 dias) | `proRataInterest`, NBR 5891 | `finance.ts:108`; `money.ts` |
+| Total devido | soma exata, piso 0, menos o crédito de encargos já pagos (§7.2) | `finance.ts:112`; `backend/api/src/finance/ledger/settlement-imputation.ts` (`applyChargesCredit`) |
+| Valor pago a menor | imputado **juros → multa → principal** (CC art. 354; F3-ARRED) | `settlement-imputation.ts` (`imputePayment`); `payment-webhook.service.ts` (`splitPayment` delega) |
 | Rateio por categoria/centro | maior resto (abaixo) | `backend/api/src/finance/ledger/ledger-postings.ts:58-70`, `:126-133`, `:191-196`, `:227`, `:251` |
 | Parcelas | divisão inteira, resto na 1ª parcela | `money.ts:182-190`; uso em `backend/api/src/finance/ledger/ledger.service.ts:207-230` |
 | Venda → produtos × serviços | `allocateProportionally` | `backend/api/src/finance/ledger-receivables.adapter.ts:463` |
@@ -91,7 +95,7 @@ Onde o arredondamento entra hoje:
 |---|---|---|
 | Sem float para dinheiro (GOAL §5.11) | **Conforme** no código novo da F3, com exceções de exibição e no adaptador legado (L-04, L-06) | `money.ts`, migrações `*_cents` |
 | Inteiros em centavos (`bigint`) | **Conforme** | `20261203000300_f3_titulos_e_razao.sql:97,120,318` |
-| Arredondamento ABNT NBR 5891 | **Divergente** (L-01) | `money.ts:278-283`; teste que fixa o empate: `backend/tests/money-f3.test.ts:96` (`proRataInterest(1500, 100, 1)` → `1`; "0,5 → 1") |
+| Arredondamento ABNT NBR 5891 | **Conforme** desde a F3-ARRED (L-01 resolvida; texto oficial da norma não lido — risco aceito, §7.1) | `backend/shared/src/rounding.ts`; `backend/tests/rounding-nbr5891.test.ts`, `backend/tests/f3-arred-rounding.test.ts`; `money-f3.test.ts` (`proRataInterest(1500, 100, 1)` → `0`) |
 | Resíduo explícito em rateio e parcela | **Conforme** (regra determinística e testada) | `money.ts:151-190`; `tests/money.test.ts:215-230`; `tests/finance-ledger-postings.test.ts:93-106` |
 | Serialização exata | **Conforme** dentro da faixa do inteiro seguro; somas sem conferência (L-05) | `titles.schemas.ts:17-18` |
 
@@ -101,18 +105,19 @@ A NBR 5891 (regras de arredondamento na numeração decimal) difere do "meio par
 algarismo descartado é 5 seguido só de zeros, o último algarismo mantido fica como está se for par e sobe uma unidade
 se for ímpar (resultado par). Nos demais casos (descartado < 5 → mantém; > 5, ou 5 seguido de algo diferente de zero
 → sobe) as duas regras dão o mesmo resultado. O texto da norma é pago e não foi lido nesta tarefa: a regra acima
-precisa ser conferida com o texto oficial antes da implementação (PEND-12 em `PENDENCIAS.md`).
+precisava ser conferida com o texto oficial (PEND-12). Na F3-ARRED a regra foi adotada em autonomia (§7.1), com a
+leitura acima — a mesma do arredondamento bancário (half-even) —, e PEND-12 aguarda ratificação.
 
-Exemplo do próprio código: juros de 1 % ao mês por 1 dia sobre R$ 15,00 = 0,5 centavo. Hoje dá **1 centavo**
-(`tests/money-f3.test.ts:96`). Pela NBR 5891 daria **0 centavo** (0 é par). Diferença máxima: R$ 0,01 por cálculo e só
-em empate exato.
+Exemplo do próprio código: juros de 1 % ao mês por 1 dia sobre R$ 15,00 = 0,5 centavo. Antes dava **1 centavo**;
+pela NBR 5891 dá **0 centavo** (0 é par) — `tests/money-f3.test.ts`. Diferença máxima: R$ 0,01 por cálculo e só em
+empate exato.
 
 ## 4. Lacunas
 
 | ID | Severidade | Lacuna | Prova | Encaminhamento |
 |---|---|---|---|---|
-| L-01 | MÉDIO | Arredondamento é "meio para cima afastando do zero", e não a NBR 5891 exigida pelo GOAL §5.11. Afeta multa, juros, percentuais e quantidade. Impacto ≤ R$ 0,01 por cálculo, só em empate exato; mas contraria regra explícita do GOAL. | `money.ts:278-283`; `tests/money-f3.test.ts:92-96` | Tarefa **F3-ARRED**: `divideHalfEven` (NBR 5891) em `money.ts`, troca nas 4 funções, testes de empate positivos e negativos, nova linha de base dos valores esperados. Precisa conferir o texto da norma (PEND-12) e decidir se juros e multa do contrato seguem a norma ou a regra do provedor. Fazer antes das telas (ondas 7–8). |
-| L-02 | MÉDIO | Pagamento a menor é imputado **principal → multa → juros**. O Código Civil, art. 354, manda imputar primeiro nos juros vencidos e depois no capital, salvo estipulação em contrário. A ordem atual pode estar certa se o contrato disser isso, mas o DZ23 não registra a estipulação. | `payment-webhook.service.ts:206-217` | Validar com contador/jurídico (PEND-13). Se a regra legal prevalecer, a ordem passa a ser configurável por empresa, com padrão juros → multa → principal. Entra na F3-ARRED. |
+| L-01 | **RESOLVIDA (F3-ARRED)** — era MÉDIO | Arredondamento era "meio para cima afastando do zero", e não a NBR 5891 exigida pelo GOAL §5.11. Afeta multa, juros, percentuais e quantidade. Impacto ≤ R$ 0,01 por cálculo, só em empate exato; mas contraria regra explícita do GOAL. | `money.ts:278-283`; `tests/money-f3.test.ts:92-96` | Tarefa **F3-ARRED**: `divideHalfEven` (NBR 5891) em `money.ts`, troca nas 4 funções, testes de empate positivos e negativos, nova linha de base dos valores esperados. Precisa conferir o texto da norma (PEND-12) e decidir se juros e multa do contrato seguem a norma ou a regra do provedor. Fazer antes das telas (ondas 7–8). |
+| L-02 | **RESOLVIDA (F3-ARRED)** — era MÉDIO | Pagamento a menor era imputado **principal → multa → juros**. O Código Civil, art. 354, manda imputar primeiro nos juros vencidos e depois no capital, salvo estipulação em contrário. A ordem atual pode estar certa se o contrato disser isso, mas o DZ23 não registra a estipulação. | `payment-webhook.service.ts:206-217` | Validar com contador/jurídico (PEND-13). Se a regra legal prevalecer, a ordem passa a ser configurável por empresa, com padrão juros → multa → principal. Entra na F3-ARRED. |
 | L-03 | BAIXO | O resto das parcelas vai sempre para a 1ª parcela. É explícito e testado, mas não é configurável (há quem prefira a última). | `money.ts:182-190` | Manter. Registrar na tela de parcelamento (I1) que a 1ª parcela leva o resto. |
 | L-04 | BAIXO | O adaptador legado da F2 arredonda valores antigos com mais de 2 casas por `Number(...).toFixed(2)` (float; `1.005.toFixed(2)` = `"1.00"`). | `backend/api/src/finance/sales-receivables.adapter.ts:441-445` | Sai com a C5 (corte do legado). Até lá, só lê dado legado. |
 | L-05 | BAIXO | Somas feitas no SQL voltam como texto e viram `Number(...)` sem conferir o inteiro seguro. Uma linha não passa de 2⁵³−1 (`CHECK`), mas a soma pode passar. O caso é improvável (R$ 90 trilhões). | `backend/api/src/finance/ledger/ledger.repository.ts:366-367`, `:394-404` | Criar `bigintTextToCents` em `money.ts` (texto → `BigInt` → `fromSafeBig`) e usar em todo `::text` somado. Pode entrar na F3-ARRED. |
@@ -121,6 +126,7 @@ em empate exato.
 | L-08 | INFORMATIVO | Moeda implícita (BRL) e sem coluna `currency`. Correto para a F3; o `AccountingEvent` já leva `currency: 'BRL'` (ADR-0003) para não precisar migrar depois. | migrações `2026120300*` | Nada a fazer na F3. |
 | L-09 | INFORMATIVO | A API limita a `MAX_MONEY_CENTS` (≈ R$ 999 bilhões, faixa do `numeric(14,2)` da F2), e o banco da F3 aceita até 2⁵³−1. O limite efetivo é o menor dos dois, o que é seguro. | `money.ts:16`; `titles.schemas.ts:17-18`; `20261203000300_f3_titulos_e_razao.sql:120` | Documentado. |
 | L-10 | MÉDIO | Tarifa do provedor (valor líquido × bruto) não é registrada. A baixa usa o valor bruto pago; a tarifa só aparece se alguém conciliar a linha do extrato com uma regra de "Tarifas bancárias". O saldo da conta do provedor no DZ23 diverge do real até a conciliação. | `payment-webhook.service.ts` (usa o valor pago); categoria de sistema `tarifas` em `backend/api/src/finance/setup/default-chart.ts:45` | Tarefa **F3-TARIFA** (onda 7 ou antes): gravar a tarifa como fato próprio (lançamento de despesa financeira vinculado à baixa) quando o provedor informar o líquido. Gera `AccountingEvent` `payment.provider_fee.recorded` (ADR-0003). |
+| L-11 | BAIXO | Três arredondamentos fora do `money.ts` continuam "meio para cima" (achados na F3-ARRED, fora da trava dela): (a) preço do catálogo com arredondamento `inteiro` (estilo comercial que a pessoa escolhe: R$ 10,50 → R$ 11,00); (b) ticket médio do relatório de vendas (só exibição); (c) acumulado do índice de reajuste na 6ª casa do percentual (não é dinheiro; o valor reajustado em si já passa por `applyPercentDecimal`, NBR 5891). | `backend/api/src/routes/catalog/price-adjustment.ts` (`applyRounding`); `backend/api/src/sales-reports/sales-report.service.ts` (`divideHalfUp`); `backend/api/src/recurring-contracts/adjustment.ts` (`accumulate`) | Decidir com a dona se (a) é estilo comercial (fica) ou cálculo (passa à NBR 5891); (b) e (c) podem passar a usar `divideRoundHalfEven` numa tarefa da F2/F3 com trava nesses arquivos. |
 
 ## 5. Consequências
 
@@ -138,3 +144,57 @@ em empate exato.
 `backend/tests/csv-statement.test.ts`, `backend/tests/pix-formats.test.ts`, `backend/tests/partner-payments.contract.test.ts`,
 `backend/tests/f3-titulos-e-razao-migration.test.ts`. Última execução registrada: F3-FIX5, `test:rapido` 667 arquivos /
 7003 testes verdes (`evidencias/F03/FIX5/48-backend-test-rapido.txt`).
+
+## 7. Decisões da F3-ARRED (09/12/2026, em autonomia; aguardam ratificação da dona)
+
+### 7.1 Arredondamento: ABNT NBR 5891 (PEND-12)
+
+- **Decisão:** todo arredondamento de dinheiro do DZ23 segue a NBR 5891 — empate exato vai para o par; fora do
+  empate, o mais próximo. Vale para multa, juros pro rata, percentuais em pontos-base (comissão, desconto, regra de
+  preço), reajuste por percentual decimal e preço × quantidade. Uma função só (`divideRoundHalfEven`,
+  `backend/shared/src/rounding.ts`); `money.ts` não tem mais outra regra.
+- **Rateio e parcelas não arredondam:** alocam o resíduo de centavos, de forma determinística — rateio pelo maior
+  resto (empate de restos → menor índice; soma sempre exata), parcelas com o resto na 1ª (§2.4, L-03). Provado em
+  `backend/tests/f3-arred-rounding.test.ts`.
+- **Valor do provedor prevalece:** boleto/Pix emitido pelo PSP (valor, multa e juros que o PSP aplica no vencido) não
+  é recalculado. O DZ23 só reparte o que o provedor informou como pago.
+- **Versão da regra no evento contábil:** `AccountingEvent.ruleVersion.money` = `nbr5891-half-even-v1` nos fatos novos;
+  os gravados antes (e o preenchimento da 001770) ficam com `half-away-v1`, a regra que gerou os valores deles. O
+  razão é só inserção: nada já gravado muda.
+- **Banco:** juros e multa não são calculados no SQL (as tabelas só conferem `total = principal + multa + juros −
+  desconto`), então não há conta SQL para manter igual. As migrações antigas de cópia do legado (`round(...)` do
+  Postgres, meio para cima) já rodaram e não são refeitas.
+- **Risco aceito:** o texto oficial da NBR 5891 (norma paga) não foi lido; a regra adotada é a leitura usual (e a do
+  próprio GOAL §5.11). Diferença em relação ao antigo: no máximo R$ 0,01 por cálculo, só em empate exato, em favor de
+  quem paga ou de quem recebe conforme o dígito. Se o texto oficial disser outra coisa, a troca é só em
+  `rounding.ts` e nos testes de empate.
+
+### 7.2 Imputação do pagamento a menor: Código Civil art. 354 (PEND-13)
+
+- **Decisão:** o pagamento a menor (aviso do provedor e "aplicar em outra parcela" de pagamento sem título) é imputado
+  na ordem **juros → multa → principal** (`PAYMENT_IMPUTATION_ORDER`, `imputePayment` em
+  `backend/api/src/finance/ledger/settlement-imputation.ts`). O desconto só vale no pagamento integral.
+- **Sem configuração "principal primeiro":** não existe onde a empresa ou o contrato registre a estipulação em
+  contrário (nem coluna nem tela). Por decisão do coordenador, não se cria tela agora; a ordem padrão é fixa e
+  documentada aqui. A baixa manual com valores explícitos continua sendo escolha de quem baixa.
+- **Baixa só de encargos:** se o pago não cobre os encargos, a baixa grava principal 0 com juros e/ou multa (migração
+  `20261203001798_f3_arred_baixa_de_encargos.sql`: `fin_settlements_amounts_check` aceita principal 0 se principal +
+  multa + juros ≥ 1). A parcela segue aberta. A API de baixa manual continua exigindo principal ≥ 1 (OpenAPI igual).
+- **Crédito de encargos:** o devido é "multa e juros do principal aberto desde o vencimento". Depois de uma imputação
+  juros-primeiro, parte desses encargos já foi paga; sem crédito, seria cobrada de novo. `chargesCredit` percorre as
+  baixas ativas da parcela (estornadas saem) e acumula o que cada uma pagou de multa e de juros **acima** dos encargos
+  do próprio principal que quitou; o que pagou **abaixo** consome o crédito (nunca abaixo de zero — dispensa ou baixa
+  antiga sem encargos não ressuscita cobrança). Usado no devido do serviço do razão (`amountDue`, padrão da baixa) e
+  no valor da cobrança nova (`charges.service.ts`). Exemplo provado (`tests/f3-arred-contract.ts`): R$ 100,00 vencido
+  em 10/03, pago R$ 50,00 em 25/03 → juros 0,50, multa 2,00, principal 47,50; em 09/04 o resto deve R$ 52,50 + juros
+  0,26 (sem multa de novo); multa total = 2 % de R$ 100,00.
+- **Razão e evento:** a baixa só de encargos lança juros/multa em caixa e competência como qualquer baixa; o
+  `AccountingEvent` tem as mesmas linhas do razão (differenceCents = 0, provado em memória e no Postgres).
+- **Riscos aceitos:** (a) a escolha juros → multa entre os encargos é leitura do art. 354 (juros de mora antes da
+  multa) e precisa do jurídico; (b) o crédito usa as condições atuais do título — se multa/juros do título forem
+  alterados depois de uma baixa parcial, o crédito é aproximado; (c) dispensa manual de encargos depois de uma
+  imputação juros-primeiro consome o crédito; (d) a sugestão da conciliação (`reconciliation-engine.ts`) ainda compara
+  com o devido sem crédito — só deixa de sugerir, não grava valor errado; (e) o boleto já emitido com multa/juros do
+  PSP pode cobrar de novo a multa paga adiantada: vale o valor do provedor, e a diferença vira pagamento a mais
+  (pendência "sem título") para uma pessoa resolver; (f) cada baixa arredonda os encargos próprios (NBR 5891), então o
+  crédito pode diferir em 1 centavo por baixa do cálculo contínuo.

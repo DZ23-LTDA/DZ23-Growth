@@ -43,9 +43,10 @@ describe('F2-B4: preço reajustado', () => {
     expect(adjustedPriceCents(990, { mode: 'percentual', value: 1000, rounding: 'final_90' })).toBe(1090);
   });
 
-  it('percentual sem arredondamento usa meio para cima (A3): +5,25 % de R$ 100,00 = R$ 105,25; -10 % de R$ 0,05 = R$ 0,05', () => {
+  // F3-ARRED: NBR 5891 — −10 % de 5 centavos = −0,5 → 0 (par): o preço fica R$ 0,05.
+  it('percentual sem arredondamento usa a NBR 5891 (A3): +5,25 % de R$ 100,00 = R$ 105,25; -10 % de R$ 0,05 = R$ 0,05', () => {
     expect(adjustedPriceCents(10000, { mode: 'percentual', value: 525, rounding: 'nenhum' })).toBe(10525);
-    expect(adjustedPriceCents(5, { mode: 'percentual', value: -1000, rounding: 'nenhum' })).toBe(4);
+    expect(adjustedPriceCents(5, { mode: 'percentual', value: -1000, rounding: 'nenhum' })).toBe(5);
   });
 
   it('somar soma centavos (negativo reduz); resultado negativo → PRICE_ADJUSTMENT_NEGATIVE', () => {

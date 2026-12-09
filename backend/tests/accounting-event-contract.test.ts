@@ -61,7 +61,7 @@ describe('F3-AE: contrato AccountingEvent', () => {
     expect(buildAccountingEvent(scope, draft()).id).not.toBe(event.id);
     expect(buildAccountingEvent({ ...scope, companyId: randomUUID() }, first).id).not.toBe(event.id);
     expect(event).toMatchObject({ schemaVersion: 1, typeVersion: 1, totalCents: 40_133, currency: 'BRL', timezone: 'America/Sao_Paulo', establishmentId: null,
-      reversalOf: null, ruleVersion: { money: 'half-away-v1', postings: 'fin-entry:v1' } });
+      reversalOf: null, ruleVersion: { money: 'nbr5891-half-even-v1', postings: 'fin-entry:v1' } }); // F3-ARRED: NBR 5891
   });
 
   it('falha fechada: total adulterado, linha com zero, ligação fora do contrato, estorno sem original ou não-estorno com original', () => {

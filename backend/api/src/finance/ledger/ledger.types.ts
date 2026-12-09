@@ -570,9 +570,11 @@ export function validateSettlement(row: NewSettlement): void {
   optionalUuid(row.reversalOf, 'Baixa estornada');
   date(row.paidOn, 'Data da baixa');
   uuid(row.bankAccountId, 'Conta');
-  positiveCents(row.principalCents, 'Principal');
+  // F3-ARRED (001798): principal 0 só em baixa de encargos (pagamento a menor imputado em juros e multa).
+  cents(row.principalCents, 'Principal');
   cents(row.fineCents, 'Multa');
   cents(row.interestCents, 'Juros');
+  if (BigInt(row.principalCents) + BigInt(row.fineCents) + BigInt(row.interestCents) < 1n) throw invalid('Principal: valor maior que zero.');
   cents(row.discountCents, 'Desconto');
   cents(row.totalCents, 'Total');
   const total = BigInt(row.principalCents) + BigInt(row.fineCents) + BigInt(row.interestCents) - BigInt(row.discountCents);

@@ -255,6 +255,22 @@ describe('ChargesService (F3-E1)', () => {
     expect(charge.terms).toMatchObject({ fineBp: 0, interestMonthlyBp: 100, discountCents: 0 });
   });
 
+  it('F3-ARRED: parcela vencida com juros já pagos adiantado (baixa só de encargos) → cobra só o que falta; estornada, volta o cheio', async () => {
+    const { repository, service, context } = setup();
+    const paidInterest = { id: '77777777-7777-4777-8777-777777777777', kind: 'baixa' as const, reversalOf: null, paidOn: '2026-11-20',
+      createdAt: '2026-11-20T15:00:00.000000Z', principalCents: 0, fineCents: 0, interestCents: 300 };
+    const credited = '88888888-8888-4888-8888-888888888888';
+    const reversed = '99999999-9999-4999-8999-999999999999';
+    repository.seedInstallment(scope, installment({ installmentId: credited, dueDate: '2026-11-03', discountUntil: null, discountCents: 0, settlements: [paidInterest] }));
+    repository.seedInstallment(scope, installment({ installmentId: reversed, dueDate: '2026-11-03', discountUntil: null, discountCents: 0, settlements: [paidInterest,
+      { ...paidInterest, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'estorno', reversalOf: paidInterest.id, createdAt: '2026-11-21T15:00:00.000000Z' }] }));
+    // 400,00 + multa 8,00 + juros 4,00 − 3,00 já pagos.
+    expect((await service.create(context(), scope, { installmentId: credited, kind: 'boleto_pix', idempotencyKey: 'cobranca-arred-1' })).charge)
+      .toMatchObject({ amountCents: 40_900 });
+    expect((await service.create(context(), scope, { installmentId: reversed, kind: 'boleto_pix', idempotencyKey: 'cobranca-arred-2' })).charge)
+      .toMatchObject({ amountCents: 41_200 });
+  });
+
   it('cartão: validade fixada (23 h) e gravada; a nova tentativa da MESMA cobrança manda o mesmo expiresAt', async () => {
     const { service, provider, advance, context } = setup();
     provider.failNext('PAYMENT_PROVIDER_TIMEOUT', 504);

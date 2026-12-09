@@ -45,12 +45,13 @@ requisitos:
     descricao: "Juros pro rata, multa (teto de 2 % para pessoa física), desconto até data e carência calculados no servidor."
     obrigatorio: true
     risco: ALTO
-    testes: [money-f3.test.ts, finance-ledger-service.test.ts, charges-service.test.ts, payment-webhook-service.test.ts]
-    evidencias: [A2/, B3/]
-    estado: PARTIAL
+    testes: [money-f3.test.ts, finance-ledger-service.test.ts, charges-service.test.ts, payment-webhook-service.test.ts, f3-arred-rounding.test.ts, f3-arred-imputacao.test.ts, f3-arred.integration.test.ts]
+    evidencias: [A2/, B3/, ARRED/]
+    estado: PASS
     nota: >-
-      Cálculo e teto provados. Falta a conformidade com a NBR 5891 no empate (REQ-F3-050) e a ordem de imputação do
-      pagamento a menor a validar com o Código Civil art. 354 (docs/adr/ADR-0001-dinheiro.md L-02).
+      Cálculo e teto provados. F3-ARRED: NBR 5891 no empate (REQ-F3-050) e imputação do pagamento a menor juros → multa
+      → principal (CC art. 354), com baixa só de encargos e crédito de encargos já pagos (ADR-0001 §7). Decisões em
+      autonomia: PEND-12 e PEND-13 aguardam ratificação da dona (e do jurídico na PEND-13).
 
   - id: REQ-F3-003
     tipo: entrega
@@ -416,7 +417,7 @@ requisitos:
     testes: [money.test.ts, money-f3.test.ts]
     evidencias: ["../../dz23-ia/docs/adr/ADR-0001-dinheiro.md", PRE/README.md]
     estado: PARTIAL
-    nota: "ADR escrita e baseada no código; divergência NBR 5891 aberta (REQ-F3-050); falta revisão independente."
+    nota: "ADR escrita e baseada no código; NBR 5891 e imputação resolvidas na F3-ARRED (ADR-0001 §7); falta revisão independente."
 
   - id: REQ-F3-038
     tipo: pre-requisito
@@ -557,10 +558,10 @@ requisitos:
     obrigatorio: true
     risco: MÉDIO
     origem: ["GOAL §5.11", "ADR-0001 L-01"]
-    testes: [money-f3.test.ts]
-    evidencias: []
-    estado: FAIL
-    nota: "Hoje \"meio para cima afastando do zero\" (backend/shared/src/money.ts:278-283). Tarefa F3-ARRED; conferir o texto da norma (PEND-12)."
+    testes: [money-f3.test.ts, rounding-nbr5891.test.ts, f3-arred-rounding.test.ts]
+    evidencias: [ARRED/]
+    estado: PASS
+    nota: "F3-ARRED: divideRoundHalfEven (backend/shared/src/rounding.ts) em applyBp, proRataInterest, applyPercentDecimal e multiplyQuantity; ruleVersion.money nbr5891-half-even-v1. Texto oficial da norma não lido: decisão em autonomia, PEND-12 aguarda ratificação."
 
   - id: REQ-F3-051
     tipo: entrega

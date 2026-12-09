@@ -35,7 +35,7 @@ export interface AgentParties {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const MAX_NOTES = 5000;
 
-/** Valor com desconto: `valor − valor × pontos-base`, arredondado só pelo `money.ts` (meio para cima). */
+/** Valor com desconto: `valor − valor × pontos-base`, arredondado só pelo `money.ts` (NBR 5891, empate → par). */
 export function discountedCents(valueCents: number, discountPercent: number): number {
   const bp = Math.round(discountPercent * 100);
   return valueCents - applyBp(valueCents, bp);

@@ -5,4 +5,5 @@ export * from './in-memory-ledger.repository.js';
 export * from './finance.errors.js';
 export * from './origin-locks.js';
 export * from './ledger-postings.js';
+export * from './settlement-imputation.js';
 export * from './ledger.service.js';

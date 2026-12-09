@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
+import { imputePayment } from '../../finance/ledger/settlement-imputation.js';
 import { isWebhookUuid } from './unapplied-payments.repository.js';
 
 import type { AmountDue, FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
@@ -11,6 +12,7 @@ import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { AccountingEventRequest, FinanceActor, FinanceLedgerService, SettleInput } from '../../finance/ledger/ledger.service.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
+import type { PaymentImputation } from '../../finance/ledger/settlement-imputation.js';
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { WebhookEventsRepository } from '../../integrations/webhook-events/index.js';
 import type { ChargeKind, PaymentProvider, PaymentWebhookEvent } from '../payment-provider.port.js';
@@ -49,8 +51,9 @@ import type {
  *   5. Numa transação da empresa: trava a parcela; cobrança 'paga' (compare-and-set); baixa pelo serviço do
  *      razão (B3) com `source: 'cobranca'`, `sourceRef` = id do provedor (único no banco: a segunda
  *      tentativa não cria outra), `paidOn` = dia do pagamento em Brasília, conta = `charges_account_id` (ou a
- *      padrão, com aviso), o valor pago repartido em principal até o aberto e o resto em multa/juros pela
- *      `computeAmountDue` do dia; pago a menor → baixa parcial (a parcela fica 'parcial'). O dinheiro
+ *      padrão, com aviso), o valor pago repartido contra o devido do dia (`amountDue`); pago a menor →
+ *      juros, depois multa, depois principal (F3-ARRED, CC art. 354) — a parcela fica 'parcial', ou segue
+ *      'aberta' se o pago nem cobriu os encargos (baixa só de encargos). O dinheiro
  *      NUNCA some: parcela já paga, cancelada ou renegociada, cobrança já encerrada (falhou, cancelada,
  *      expirada — o gatilho da 000600 recusa 'paga' nelas) e o excedente acima do devido viram
  *      `fin_unapplied_payments` (pendente, com trilha) para uma pessoa resolver. Trilha `charge.paid`,
@@ -218,17 +221,12 @@ export function paymentDay(paidAt: string): { paidOn: string; paidAtIso: string 
   return { paidOn: businessToday(instant), paidAtIso: instant.toISOString() };
 }
 
-/** Repartição do valor pago: principal até o aberto, o resto em multa e depois juros (pela `computeAmountDue` do dia). */
-export function splitPayment(paidCents: number, openCents: number, due: AmountDue): { principalCents: number; fineCents: number; interestCents: number; discountCents: number; excessCents: number } {
-  if (paidCents >= due.totalCents) {
-    return { principalCents: openCents, fineCents: due.fineCents, interestCents: due.interestCents, discountCents: due.discountCents, excessCents: paidCents - due.totalCents };
-  }
-  const principalCents = Math.min(paidCents, openCents);
-  let rest = paidCents - principalCents;
-  const fineCents = Math.min(rest, due.fineCents);
-  rest -= fineCents;
-  const interestCents = Math.min(rest, due.interestCents);
-  return { principalCents, fineCents, interestCents, discountCents: 0, excessCents: rest - interestCents };
+/**
+ * Repartição do valor pago contra o devido do dia (`amountDue`, já sem os encargos pagos adiantado). F3-ARRED
+ * (CC art. 354; PEND-13): pago a menor → juros, depois multa, depois principal (`imputePayment`).
+ */
+export function splitPayment(paidCents: number, openCents: number, due: AmountDue): PaymentImputation {
+  return imputePayment(paidCents, openCents, due);
 }
 
 function blockedReason(installment: WebhookInstallmentState): UnappliedReason | null {

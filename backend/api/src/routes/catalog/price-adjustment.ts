@@ -8,7 +8,7 @@ import type { CatalogItemType, KitPricing } from '../../catalog/catalog.types.js
  * F2-B4: reajuste de preço em lote — regras puras (sem banco nem rota).
  *
  * Valor do reajuste (inteiro, regra global de dinheiro da F2):
- *   - percentual: pontos-base (1000 = +10 %; -1000 = -10 %), de -99,99 % a +1000 %; meio para cima (A3);
+ *   - percentual: pontos-base (1000 = +10 %; -1000 = -10 %), de -99,99 % a +1000 %; NBR 5891, empate → par (A3; F3-ARRED);
  *   - somar: centavos (negativo reduz); preço que ficaria negativo → PRICE_ADJUSTMENT_NEGATIVE;
  *   - definir: centavos, maior que zero.
  * Arredondamento depois da conta: `final_90`/`final_99` mantêm os reais e trocam os centavos

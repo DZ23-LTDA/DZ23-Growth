@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { ImputationSettlement } from '../../finance/ledger/settlement-imputation.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type { ChargeTerms, FinanceDirection, InstallmentStatus } from '../../../../shared/src/finance.js';
 import type { ChargeKind, ChargePayer } from '../payment-provider.port.js';
@@ -97,6 +98,8 @@ export interface ChargeInstallmentContext {
   costCenterIds: Array<string | null>;
   /** Pagador do cadastro de pessoas (endereço de cobrança, senão o primeiro); `null` sem pessoa. */
   payer: ChargePayer | null;
+  /** F3-ARRED: baixas e estornos da parcela (só valores e datas), para não cobrar de novo encargo já pago adiantado. */
+  settlements?: ImputationSettlement[];
 }
 
 export type ChargeVisibility = { ownerId?: string; costCenterIds: readonly string[] | 'all'; bankAccountIds: readonly string[] | 'all' };
@@ -250,6 +253,11 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
              i.paid_cents::text AS paid_cents, i.discount_cents::text AS discount_cents, i.discount_until::text AS discount_until, i.status,
              i.owner_id, i.expected_bank_account_id, d.direction, d.status AS document_status, d.description, d.document_number,
              d.fine_bp, d.interest_monthly_bp, d.party_id,
+             (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', s.id::text, 'kind', s.kind, 'reversalOf', s.reversal_of::text,
+                       'paidOn', s.paid_on::text, 'createdAt', pg_catalog.to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                       'principalCents', s.principal_cents, 'fineCents', s.fine_cents, 'interestCents', s.interest_cents) ORDER BY s.paid_on, s.created_at, s.id), '[]'::jsonb)
+                FROM public.fin_settlements AS s
+               WHERE s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id) AS settlements,
              ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
                     WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
              p.name AS party_name, p.document_kind, p.document_value, p.email, COALESCE(p.mobile, p.phone) AS phone,
@@ -290,6 +298,8 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
       documentStatus: row.document_status as ChargeInstallmentContext['documentStatus'], description: String(row.description),
       documentNumber: (row.document_number as string | null) ?? null, fineBp: Number(row.fine_bp), interestMonthlyBp: Number(row.interest_monthly_bp),
       costCenterIds: (row.cost_center_ids as Array<string | null>) ?? [], payer,
+      settlements: ((row.settlements as ImputationSettlement[] | null) ?? []).map((item) => ({ ...item,
+        principalCents: Number(item.principalCents), fineCents: Number(item.fineCents), interestCents: Number(item.interestCents) })),
     };
   }
 

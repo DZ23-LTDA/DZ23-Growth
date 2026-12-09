@@ -9,7 +9,7 @@ import type { CommissionEntry, CommissionEntryDraft, CommissionPayoutLine } from
 
 /**
  * F2-C6: motor de comissão. Funções puras (sem banco, sem relógio); toda conta de dinheiro passa
- * por `money.ts` (centavos inteiros, meio para cima, rateio pelo maior resto).
+ * por `money.ts` (centavos inteiros, NBR 5891 — empate → par —, rateio pelo maior resto).
  */
 
 export type CommissionContext = {

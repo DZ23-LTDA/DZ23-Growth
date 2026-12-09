@@ -28,6 +28,7 @@ import {
   transferEntries,
 } from './ledger-postings.js';
 import { DrizzleFinanceLedgerRepository } from './ledger.repository.js';
+import { applyChargesCredit, chargesCredit } from './settlement-imputation.js';
 import { FinanceLedgerError, SETTLEMENT_SOURCES, isLedgerUuid, openCentsOf } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
@@ -61,7 +62,10 @@ import type {
  * (`tx`, já no escopo da empresa), com o evento da trilha na mesma transação — se a trilha falhar, nada
  * fica. O repositório (B2) e o banco conferem as invariantes; aqui ficam as regras de negócio:
  *
- * - juros e multa pelo calendário bancário (`computeAmountDue`, A2) quando a baixa não traz os valores;
+ * - juros e multa pelo calendário bancário (`computeAmountDue`, A2) quando a baixa não traz os valores, menos o
+ *   que baixas anteriores da parcela já pagaram adiantado de multa e juros (F3-ARRED, `chargesCredit`);
+ * - baixa sem principal só com multa ou juros explícitos (imputação juros → multa → principal do pagamento a
+ *   menor, CC art. 354; F3-ARRED): a parcela segue aberta;
  * - multa acima de 2 % em título a receber de pessoa física → 422 `FINANCE_CONSUMER_FINE_LIMIT` (CDC
  *   art. 52 § 1º); o padrão da empresa acima de 2 % vira 2 % para ela;
  * - escopo do ator (conta bancária e centro de custo do perfil) falha fechado → 403 `FINANCE_SCOPE_DENIED`
@@ -614,11 +618,13 @@ export class FinanceLedgerService<Tx = unknown> {
 
     const open = installment.amountCents - installment.paidCents;
     const principalCents = explicit.principalCents ?? open;
-    if (principalCents <= 0) throw invalid('Principal: valor maior que zero.');
+    if (principalCents < 0) throw invalid('Principal: valor maior que zero.');
     if (principalCents > open) throw new FinanceLedgerError('SETTLEMENT_EXCEEDS_OPEN');
     const computed = this.computeDue(aggregate, installment, principalCents, paidOn);
     const fineCents = explicit.fineCents ?? computed.fineCents;
     const interestCents = explicit.interestCents ?? computed.interestCents;
+    // F3-ARRED: principal 0 só quando o pagamento a menor foi imputado em multa ou juros (CC art. 354).
+    if (principalCents === 0 && fineCents + interestCents <= 0) throw invalid('Principal: valor maior que zero.');
     const discountCents = explicit.discountCents ?? computed.discountCents;
     const totalCents = sumCents([principalCents, fineCents, interestCents, -discountCents]);
     if (totalCents < 0) throw invalid('Desconto: não pode passar do valor pago.');
@@ -963,10 +969,13 @@ export class FinanceLedgerService<Tx = unknown> {
 
   private computeDue(aggregate: DocumentAggregate, installment: InstallmentRow, baseCents: number, payDate: string): AmountDue {
     const fullPayment = baseCents === installment.amountCents - installment.paidCents;
-    return computeAmountDue({ openCents: baseCents, dueDate: installment.dueDate, payDate, terms: {
-      fineBp: aggregate.document.fineBp, interestMonthlyBp: aggregate.document.interestMonthlyBp,
-      discountCents: fullPayment ? installment.discountCents : 0, discountUntil: installment.discountUntil, graceDays: 0,
+    const terms = { fineBp: aggregate.document.fineBp, interestMonthlyBp: aggregate.document.interestMonthlyBp };
+    const due = computeAmountDue({ openCents: baseCents, dueDate: installment.dueDate, payDate, terms: {
+      ...terms, discountCents: fullPayment ? installment.discountCents : 0, discountUntil: installment.discountUntil, graceDays: 0,
     } });
+    // F3-ARRED: multa e juros que baixas anteriores já pagaram por este principal aberto não são cobrados de novo.
+    const id = installment.id.toLowerCase();
+    return applyChargesCredit(due, chargesCredit(aggregate.settlements.filter((row) => row.installmentId.toLowerCase() === id), installment, terms));
   }
 
   private async lockInstallment(tx: Tx, scope: FinanceScope, id: string): Promise<InstallmentRow> {

@@ -433,12 +433,32 @@ describe('F3-E5: pagamentos sem título — resolver na tela', () => {
       .rejects.toMatchObject({ code: 'UNAPPLIED_REFUND_NOT_APPLICABLE' });
   });
 
-  it('repartição do pagamento: principal até o aberto, depois multa e juros; acima do devido sobra o excedente', () => {
+  // F3-ARRED (PEND-13, CC art. 354): antes principal → multa → juros; agora juros → multa → principal.
+  it('repartição do pagamento: juros, depois multa, depois principal; acima do devido sobra o excedente', () => {
     const due = { principalCents: 40_000, fineCents: 800, interestCents: 400, discountCents: 0, totalCents: 41_200, lateDays: 30 };
     expect(splitPayment(41_200, 40_000, due)).toEqual({ principalCents: 40_000, fineCents: 800, interestCents: 400, discountCents: 0, excessCents: 0 });
-    expect(splitPayment(40_500, 40_000, due)).toEqual({ principalCents: 40_000, fineCents: 500, interestCents: 0, discountCents: 0, excessCents: 0 });
-    expect(splitPayment(30_000, 40_000, due)).toEqual({ principalCents: 30_000, fineCents: 0, interestCents: 0, discountCents: 0, excessCents: 0 });
+    expect(splitPayment(40_500, 40_000, due)).toEqual({ principalCents: 39_300, fineCents: 800, interestCents: 400, discountCents: 0, excessCents: 0 });
+    expect(splitPayment(30_000, 40_000, due)).toEqual({ principalCents: 28_800, fineCents: 800, interestCents: 400, discountCents: 0, excessCents: 0 });
+    expect(splitPayment(1000, 40_000, due)).toEqual({ principalCents: 0, fineCents: 600, interestCents: 400, discountCents: 0, excessCents: 0 });
     expect(splitPayment(42_000, 40_000, due)).toMatchObject({ excessCents: 800 });
+  });
+
+  it('F3-ARRED: pago a menor com atraso → juros, multa e o resto no principal; se nem cobre os encargos, baixa só de encargos', async () => {
+    const h = await buildWebhookHarness();
+    const [first, second] = await h.receivable(h.scopes.a, [{ dueDate: '2026-11-03', amountCents: 40_000 }, { dueDate: '2026-11-03', amountCents: 40_000 }]);
+    // 30 dias de atraso: multa 800 + juros 400.
+    const partial = h.charge(h.scopes.a, first!);
+    remotePaid(h, partial.providerChargeId, 30_000);
+    await h.service.handle('parceiro', webhookBody([paidEvent(partial.providerChargeId)], { payment: { id: partial.providerChargeId } }), goodHeaders);
+    expect((await h.settlements(h.scopes.a, first!))[0]).toMatchObject({ principalCents: 28_800, fineCents: 800, interestCents: 400, totalCents: 30_000 });
+    expect(await h.installment(h.scopes.a, first!)).toMatchObject({ status: 'parcial', paidCents: 28_800 });
+
+    const tiny = h.charge(h.scopes.a, second!);
+    remotePaid(h, tiny.providerChargeId, 1000);
+    await h.service.handle('parceiro', webhookBody([paidEvent(tiny.providerChargeId)], { payment: { id: tiny.providerChargeId } }), goodHeaders);
+    expect((await h.settlements(h.scopes.a, second!))[0]).toMatchObject({ principalCents: 0, fineCents: 600, interestCents: 400, totalCents: 1000 });
+    expect(await h.installment(h.scopes.a, second!)).toMatchObject({ status: 'aberta', paidCents: 0 });
+    expect(h.repository.allUnapplied()).toEqual([]);
   });
 });
 

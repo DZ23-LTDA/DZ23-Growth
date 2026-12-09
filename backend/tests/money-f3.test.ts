@@ -89,11 +89,13 @@ describe('numericToCents (ponte com numeric(14,2) da F2)', () => {
 });
 
 describe('proRataInterest', () => {
-  it('base × bp × dias / (10000 × 30), meio para cima', () => {
+  // F3-ARRED (PEND-12): NBR 5891 — empate exato vai para o par (antes "meio para cima": 0,5 → 1).
+  it('base × bp × dias / (10000 × 30), NBR 5891 (empate → par)', () => {
     expect(proRataInterest(100, 100, 1)).toBe(0);
     expect(proRataInterest(40000, 100, 2)).toBe(27); // 26,67
     expect(proRataInterest(30000, 100, 30)).toBe(300);
-    expect(proRataInterest(1500, 100, 1)).toBe(1); // 0,5 → 1
+    expect(proRataInterest(1500, 100, 1)).toBe(0); // 0,5 → 0 (0 é par)
+    expect(proRataInterest(4500, 100, 1)).toBe(2); // 1,5 → 2
     expect(proRataInterest(1499, 100, 1)).toBe(0); // 0,4997 → 0
     expect(proRataInterest(40000, 0, 10)).toBe(0);
     expect(proRataInterest(40000, 100, 0)).toBe(0);
