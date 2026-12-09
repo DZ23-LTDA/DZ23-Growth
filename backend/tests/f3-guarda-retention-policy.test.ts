@@ -102,11 +102,11 @@ describe('F3-GUARDA: prazo por classe', () => {
     expect(retentionUntil('log_tecnico', { factDate: '2027-08-31' }).until).toBe('2028-02-29');
   });
 
-  it('contrato e nota fiscal: 31/12 do 5º ano; cadastro e auditoria: o maior prazo ligado (sem ligado: a data do fato)', () => {
+  it('contrato e nota fiscal: 31/12 do 5º ano; cadastro e auditoria: o maior prazo ligado (sem ligado: não vence — F3-FIX9 item 13)', () => {
     expect(retentionUntil('contrato', { factDate: '2026-11-30' }).until).toBe('2031-12-31');
     expect(retentionUntil('nota_fiscal', { factDate: '2027-01-01' }).until).toBe('2032-12-31');
     expect(retentionUntil('cadastro', { factDate: '2026-12-10', linkedUntil: ['2030-12-31', '2032-12-31'] }).until).toBe('2032-12-31');
-    expect(retentionUntil('cadastro', { factDate: '2026-12-10' }).until).toBe('2026-12-10');
+    expect(retentionUntil('cadastro', { factDate: '2026-12-10' }).until).toBeNull();
     expect(retentionUntil('auditoria', { factDate: '2026-12-10', linkedUntil: [null] })).toMatchObject({ until: null, held: true });
   });
 

@@ -71,7 +71,9 @@ Regras:
   é sempre passado por quem chama (injetável nos testes). Fuso desconhecido → `BUSINESS_TIME_ZONE_INVALID` (falha
   fechada; nunca cai em São Paulo em silêncio).
 - **Quem usa o fuso da empresa:** títulos (lista de vencidos, devido hoje, sugestão de categoria), razão (`occurredOn`
-  dos eventos contábeis e competência da renegociação), repositórios do razão (corte de vencidos sem "hoje" dado),
+  e, desde a F3-FIX9, o `timezone` dos eventos contábeis; competência da renegociação), guarda LGPD e expurgo (F3-FIX9,
+  migração 001801: `dz23_private.privacy_business_date` no fato de referência, no prazo do Pix Automático/DDA e no "hoje"
+  do expurgo), rotina `lgpd-expurgo-guarda` (uma vez por dia de negócio), repositórios do razão (corte de vencidos sem "hoje" dado),
   cobranças (devido hoje, reemissão, filtro por dia), régua (planejamento, janela, dia do despacho, filtro por dia),
   fluxo de caixa (vencido/previsto), recorrências, lotes de pagamento (data mínima, dia da baixa), Pix Automático,
   DDA, conexões bancárias (dia do saldo, abertura da conta), conciliação (evento de desfazer), PDV no razão, recebíveis

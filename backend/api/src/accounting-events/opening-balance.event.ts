@@ -40,6 +40,8 @@ export function openingBalanceAccountingEvent(scope: AccountingScope, input: {
   auditAction: string;
   /** Padrão: o derivado de antes/depois (ou o id da conta, na criação). */
   factId?: string;
+  /** F3-FIX9: fuso de negócio da empresa; sem ele, America/Sao_Paulo. */
+  timeZone?: string;
 }): AccountingEventPayload {
   const { after, before } = input;
   const delta = after.openingBalanceCents - (before?.openingBalanceCents ?? 0);
@@ -49,5 +51,6 @@ export function openingBalanceAccountingEvent(scope: AccountingScope, input: {
     source: { domain: 'finance', entity: 'fin_bank_accounts', entityId: after.id, eventId: factId }, direction: null,
     lines: delta === 0 ? [] : [{ role: 'saldo_inicial', amountCents: delta, basis: null, categoryId: null, costCenterId: null, bankAccountId: after.id, ledgerEntryId: null }],
     refs: {}, actor: { actorId: input.actorId, actorKind: 'user' }, auditAction: input.auditAction,
+    ...(input.timeZone ? { timeZone: input.timeZone } : {}),
   });
 }

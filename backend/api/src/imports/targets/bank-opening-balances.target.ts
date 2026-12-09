@@ -10,6 +10,7 @@ import type { AccountingEventSink } from '../../accounting-events/accounting-eve
 import type { FinanceBankAccount, FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { BankAccountLedgerProbe } from '../../finance/setup/setup.service.js';
 import type { ImportScope } from '../import.types.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import type { ExistingRecord, ImportContextRequest, ImportTargetDefinition, ImportTargetWriter, ImportWriteOptions, NormalizeOutcome, RowValues } from './target.js';
 
 /**
@@ -139,7 +140,8 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
   async function openingBalanceEvent(tx: FTx, scope: FinanceScope, before: FinanceBankAccount, after: { openingBalanceCents: number; openingDate: string },
     actorId: string, auditAction: string): Promise<void> {
     if (!openingBalanceChanged(before, after)) return;
-    await events.record(tx, openingBalanceAccountingEvent(scope, { before, after: { id: before.id, ...after }, actorId, auditAction }));
+    await events.record(tx, openingBalanceAccountingEvent(scope, { before, after: { id: before.id, ...after }, actorId, auditAction,
+      timeZone: await businessTimeZoneOf(deps.setup, tx, scope) }));
   }
 
   async function accountOf(tx: FTx, scope: FinanceScope, id: string): Promise<FinanceBankAccount | undefined> {

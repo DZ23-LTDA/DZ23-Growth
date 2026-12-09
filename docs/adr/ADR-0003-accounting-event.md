@@ -97,7 +97,7 @@ export interface AccountingEvent {
   occurredOn: string;                // data de negócio do fato, AAAA-MM-DD (ADR-0002)
   competence: string | null;         // AAAA-MM quando o fato tem competência
   recordedAt: string;                // instante UTC ISO-8601 (created_at)
-  timezone: string;                  // fuso usado para occurredOn ('America/Sao_Paulo' até a F3-FUSO)
+  timezone: string;                  // fuso de negócio DA EMPRESA usado para occurredOn (F3-FIX9; antes: 'America/Sao_Paulo')
   source: {
     domain: AccountingSourceDomain;
     entity: string;                  // tabela de origem: 'fin_settlements', 'fin_documents', 'fin_unapplied_payments'…
@@ -151,7 +151,7 @@ CREATE TABLE public.accounting_events (
     occurred_on     date NOT NULL,
     competence      text,                             -- 'AAAA-MM'
     recorded_at     timestamp with time zone NOT NULL DEFAULT now(),
-    timezone        text NOT NULL DEFAULT 'America/Sao_Paulo',
+    timezone        text NOT NULL DEFAULT 'America/Sao_Paulo', -- F3-FIX9 (001801): CHECK is_business_time_zone(timezone)
     source_domain   text NOT NULL,
     source_entity   text NOT NULL,
     source_entity_id text NOT NULL,
@@ -286,8 +286,10 @@ houver cota; senão BLOCKED_BY_EXTERNAL_DEPENDENCY no LEDGER e auditoria complem
 | `backend/tests/f3-eventos-contabeis.integration.test.ts` (novo) | Postgres: invariantes 1–8 da §2.5, concorrência (duas baixas), webhook repetido, empresa A × B, backfill reconcilia com o razão, ciclo up → down (vazio) → up |
 | Junções (coordenador) | `backend/tests/baseline-schema.test.ts` (`FORWARD_MIGRATIONS` + 001770), `.github/workflows/ci.yml` (+ `tests/f3-eventos-contabeis.integration.test.ts`), `backend/api/src/app.ts` (ligar o sink), `backend/tests/helpers/app.ts` |
 
-**Fora da F3-AE:** rota de leitura dos eventos (F8), consumidores, regras contábeis, tarifa (F3-TARIFA), fuso por
-empresa (F3-FUSO).
+**Fora da F3-AE:** rota de leitura dos eventos (F8), consumidores, regras contábeis, tarifa (F3-TARIFA). Fuso por
+empresa: feito na F3-FUSO (`occurredOn`) e na F3-FIX9 (`timezone` = fuso da empresa; o banco confere com
+`dz23_private.is_business_time_zone`, migração 001801; eventos antigos ficam `America/Sao_Paulo`; repetir um fato depois
+de a empresa trocar de fuso não é conflito — `accountingFactKey` não compara o fuso, vale o evento gravado).
 
 **Critérios de aceite (testáveis):** invariantes 1–8 verdes no Postgres; `db:migration:validate` com 81 migrações;
 backend `test:rapido`, lint, typecheck e build verdes; integrações F3 do `ci.yml` verdes em série; backfill com

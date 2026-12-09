@@ -39,6 +39,8 @@ export interface AccountingEventDraft {
   correlation?: { correlationId?: string | null; causationId?: string | null; idempotencyKey?: string | null };
   actor: { actorId: string; actorKind: AccountingActorKind };
   auditAction: string;
+  /** F3-FIX9: fuso de negócio da empresa (`businessTimeZoneOf`); sem ele, o padrão America/Sao_Paulo. */
+  timeZone?: string;
 }
 
 const lower = (value: string) => value.toLowerCase();
@@ -89,7 +91,7 @@ export function buildAccountingEvent(scope: AccountingScope, draft: AccountingEv
     establishmentId: null,
     occurredOn: draft.occurredOn,
     competence: draft.competence ?? null,
-    timezone: ACCOUNTING_EVENT_TIMEZONE,
+    timezone: draft.timeZone ?? ACCOUNTING_EVENT_TIMEZONE,
     source,
     direction: draft.direction ?? null,
     currency: 'BRL',

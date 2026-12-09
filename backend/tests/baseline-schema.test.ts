@@ -111,6 +111,7 @@ const FORWARD_MIGRATIONS = [
   '20261203001798_f3_arred_baixa_de_encargos.sql', // F3-ARRED: f3-arred.integration.test.ts
   '20261203001799_f3_fuso_empresa.sql', // F3-FUSO: f3-fuso-migration.test.ts
   '20261203001800_f3_guarda_por_classe.sql', // F3-GUARDA: f3-guarda-migration.test.ts
+  '20261203001801_f3_fix9_fuso_snapshot_e_guarda.sql', // F3-FIX9: f3-fix9.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

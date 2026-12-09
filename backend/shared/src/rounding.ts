@@ -14,6 +14,16 @@
 /** Versão da regra gravada no `AccountingEvent` (`ruleVersion.money`, ADR-0003); fatos anteriores: `half-away-v1`. */
 export const MONEY_ROUNDING_RULE_VERSION = 'nbr5891-half-even-v1';
 
+/**
+ * F3-FIX9: a regra de ANTES da F3-ARRED ("meio para cima, afastando do zero"). Só para refazer a conta de fato antigo
+ * gravado com ela (baixa sem o retrato dos encargos): nunca para valor novo.
+ */
+export const LEGACY_ROUNDING_RULE_VERSION = 'half-away-v1';
+
+/** As regras que um fato gravado pode citar. */
+export const MONEY_ROUNDING_RULE_VERSIONS = [MONEY_ROUNDING_RULE_VERSION, LEGACY_ROUNDING_RULE_VERSION] as const;
+export type MoneyRoundingRuleVersion = (typeof MONEY_ROUNDING_RULE_VERSIONS)[number];
+
 /** `numerator / denominator` arredondado pela NBR 5891 (empate → par). `denominator` precisa ser > 0. */
 export function divideRoundHalfEven(numerator: bigint, denominator: bigint): bigint {
   if (denominator <= 0n) throw new RangeError('divideRoundHalfEven: denominador precisa ser maior que zero.');
@@ -23,4 +33,18 @@ export function divideRoundHalfEven(numerator: bigint, denominator: bigint): big
   const twiceRemainder = (absolute % denominator) * 2n;
   if (twiceRemainder > denominator || (twiceRemainder === denominator && quotient % 2n === 1n)) quotient += 1n;
   return negative ? -quotient : quotient;
+}
+
+/** Regra antiga (`half-away-v1`): empate exato afasta do zero (0,5 → 1; −0,5 → −1). Só para refazer conta de fato legado. */
+export function divideRoundHalfAwayLegacy(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) throw new RangeError('divideRoundHalfAwayLegacy: denominador precisa ser maior que zero.');
+  const negative = numerator < 0n;
+  const absolute = negative ? -numerator : numerator;
+  const quotient = (absolute * 2n + denominator) / (denominator * 2n);
+  return negative ? -quotient : quotient;
+}
+
+/** `numerator / denominator` pela regra citada no fato. */
+export function divideByRule(numerator: bigint, denominator: bigint, rule: MoneyRoundingRuleVersion): bigint {
+  return rule === LEGACY_ROUNDING_RULE_VERSION ? divideRoundHalfAwayLegacy(numerator, denominator) : divideRoundHalfEven(numerator, denominator);
 }

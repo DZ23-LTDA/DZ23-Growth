@@ -46,7 +46,10 @@ describe('F3-FIX7b item 1: reconsulta do pagamento com o provedor sempre falhand
 
     clock = new Date(WEBHOOK_NOW.getTime() + PAYMENT_RECHECK_MAX_AGE_MS + 3600_000);
     const expired = await h.service.recheckPending(h.scopes.a);
-    expect(expired).toMatchObject({ settled: 0 });
+    // F3-FIX9 (item 9): o resultado exato da rodada (a falha do provedor conta como falha da rodada) e o ESTADO FINAL
+    // gravado — `prazo_esgotado`, sem resposta do provedor, com as tentativas que a trilha diz.
+    expect(expired).toEqual({ checked: 0, settled: 0, failed: 1, errors: ['PAYMENT_PROVIDER_UNAVAILABLE'] });
+    expect(h.repository.recheckState(h.scopes.a, charge.id)).toMatchObject({ resolution: 'prazo_esgotado', lastProviderStatus: 'sem_resposta', attempts: 2 });
     expect(h.audits.filter((audit) => audit.action === 'charge.payment_recheck_expired' && audit.recordId === charge.id)).toHaveLength(1);
     // Estado final observável: nenhuma rodada seguinte pergunta de novo ao provedor.
     const calls = h.provider.getChargeCalls.length;

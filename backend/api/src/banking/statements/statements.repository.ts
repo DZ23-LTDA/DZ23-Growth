@@ -352,7 +352,10 @@ export class DrizzleStatementsRepository implements StatementsRepository<Databas
       .from(finStatementImports).where(and(
         eq(finStatementImports.tenantId, scope.tenantId), eq(finStatementImports.companyId, scope.companyId), eq(finStatementImports.bankAccountId, bankAccountId),
         eq(finStatementImports.source, 'open_finance'), isNotNull(finStatementImports.statementBalanceCents), isNotNull(finStatementImports.statementBalanceOn),
-      )).orderBy(desc(finStatementImports.createdAt), desc(finStatementImports.id)).limit(1);
+      // F3-FIX9 (5): "o mais recente" = o último GRAVADO, pela sequência de inserção (001801, identidade: cresce em toda
+      // gravação, mesmo duas na mesma transação). created_at é o início da transação e empata; o id não diz ordem.
+      // A memória usa a mesma regra (a ordem da lista é a de inserção).
+      )).orderBy(sql`insert_seq DESC`).limit(1);
     return row && row.cents !== null && row.on !== null ? { id: row.id, cents: row.cents, on: row.on } : null;
   }
 

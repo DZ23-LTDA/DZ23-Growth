@@ -25,7 +25,8 @@ export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
 /**
  * - `fim_do_ano`: 31/12 do ano do fato + `amount` anos (CTN art. 173, I: conta do 1º dia do exercício seguinte);
  * - `dias` / `meses`: data do fato + `amount` dias / meses (mês curto: último dia, 31/01 + 1 mês = 28/02 ou 29/02);
- * - `maior_ligado`: o maior prazo entre os registros ligados (sem nenhum ligado: a própria data do fato).
+ * - `maior_ligado`: o maior prazo entre os registros ligados. F3-FIX9 (item 13): sem nenhum ligado o prazo é NULO (não
+ *   vence; falha fechada) até existir o prazo de inatividade da classe 7 (PEND-07) — antes vencia no dia seguinte ao fato.
  */
 export type RetentionRule = 'fim_do_ano' | 'dias' | 'meses' | 'maior_ligado';
 export type RetentionAfterPeriod = 'anonimizar' | 'nao_apagar' | 'eliminar_arquivo' | 'eliminar_corpo' | 'a_definir' | 'eliminar';
@@ -246,7 +247,10 @@ export function retentionUntil(policyClass: RetentionPolicyClass, input: Retenti
     case 'fim_do_ano': until = isoOf(Number(fact.slice(0, 4)) + amount, 12, 31); break;
     case 'dias': until = addDays(fact, amount); break;
     case 'meses': until = addMonths(fact, amount); break;
-    case 'maior_ligado': until = latest([fact, ...linkedDates])!; break;
+    case 'maior_ligado':
+      if (linkedDates.length === 0) return decision(null);
+      until = latest([fact, ...linkedDates])!;
+      break;
   }
   if (policy.followsLinked) until = latest([until, ...linkedDates])!;
   return decision(until);

@@ -181,7 +181,8 @@ function toSettlement(row: FinSettlementDbRow): SettlementRow {
   return { id: row.id, installmentId: row.installmentId, kind: row.kind, reversalOf: row.reversalOf, paidOn: row.paidOn, bankAccountId: row.bankAccountId,
     principalCents: row.principalCents, fineCents: row.fineCents, interestCents: row.interestCents, discountCents: row.discountCents,
     totalCents: row.totalCents, method: row.method, source: row.source, sourceRef: row.sourceRef, idempotencyKey: row.idempotencyKey, reason: row.reason,
-    createdAt: iso(row.createdAt), createdBy: row.createdBy };
+    createdAt: iso(row.createdAt), createdBy: row.createdBy, ownFineCents: row.ownFineCents ?? null, ownInterestCents: row.ownInterestCents ?? null,
+    chargesRoundingRule: row.chargesRoundingRule ?? null };
 }
 
 function toTransfer(row: FinTransferDbRow): TransferRow {

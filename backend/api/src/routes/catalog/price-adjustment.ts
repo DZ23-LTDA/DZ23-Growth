@@ -1,6 +1,7 @@
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
-import { MAX_MONEY_CENTS, MoneyError, applyBp } from '../../../../shared/src/money.js';
+import { MAX_MONEY_CENTS, MoneyError, adjustByBp } from '../../../../shared/src/money.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 
 import type { CatalogItemType, KitPricing } from '../../catalog/catalog.types.js';
 
@@ -8,11 +9,13 @@ import type { CatalogItemType, KitPricing } from '../../catalog/catalog.types.js
  * F2-B4: reajuste de preço em lote — regras puras (sem banco nem rota).
  *
  * Valor do reajuste (inteiro, regra global de dinheiro da F2):
- *   - percentual: pontos-base (1000 = +10 %; -1000 = -10 %), de -99,99 % a +1000 %; NBR 5891, empate → par (A3; F3-ARRED);
+ *   - percentual: pontos-base (1000 = +10 %; -1000 = -10 %), de -99,99 % a +1000 %; NBR 5891 sobre o preço FINAL, empate → par
+ *     (A3; F3-ARRED; F3-FIX9: o mesmo `adjustByBp` da lista percentual — os dois dão o mesmo preço em todo empate);
  *   - somar: centavos (negativo reduz); preço que ficaria negativo → PRICE_ADJUSTMENT_NEGATIVE;
  *   - definir: centavos, maior que zero.
  * Arredondamento depois da conta: `final_90`/`final_99` mantêm os reais e trocam os centavos
- * (R$ 10,89 → R$ 10,90; R$ 10,95 → R$ 10,90); `inteiro` vai ao real mais próximo (meio para cima).
+ * (R$ 10,89 → R$ 10,90; R$ 10,95 → R$ 10,90); `inteiro` vai ao real mais próximo, NBR 5891 (F3-FIX9, L-11: empate → real
+ * par; R$ 10,50 → R$ 10,00; R$ 11,50 → R$ 12,00).
  *
  * A prévia devolve um token assinado (HMAC-SHA-256) que guarda o filtro, o reajuste e o hash dos
  * preços atuais, vale 10 minutos e só serve para a mesma empresa e a mesma pessoa. Sem estado no
@@ -158,7 +161,7 @@ export function applyRounding(cents: number, rounding: PriceAdjustmentRounding):
   const reais = Math.floor(cents / 100);
   if (rounding === 'final_90') return reais * 100 + 90;
   if (rounding === 'final_99') return reais * 100 + 99;
-  return Math.floor((cents + 50) / 100) * 100;
+  return Number(divideRoundHalfEven(BigInt(cents), 100n)) * 100;
 }
 
 /** Preço novo de um item. Lança PRICE_ADJUSTMENT_NEGATIVE ou _OUT_OF_RANGE. */
@@ -168,7 +171,7 @@ export function adjustedPriceCents(beforeCents: number, rule: PriceAdjustmentRul
   else if (rule.mode === 'somar') raw = beforeCents + rule.value;
   else {
     try {
-      raw = beforeCents + applyBp(beforeCents, rule.value);
+      raw = adjustByBp(beforeCents, rule.value);
     } catch (error) {
       if (error instanceof MoneyError) throw new PriceAdjustmentError('PRICE_ADJUSTMENT_OUT_OF_RANGE');
       throw error;

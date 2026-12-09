@@ -1,4 +1,4 @@
-import { DEFAULT_ADMIN_MASTER_HOST } from "./admin-host";
+import { DEFAULT_ADMIN_MASTER_HOST, resolveAdminMasterHost } from "./admin-host";
 
 /**
  * Runtime configuration for the DZ23 frontend.
@@ -66,30 +66,19 @@ function normalizeApiUrl(raw: string | undefined): string {
 /** Host público do Admin Master em produção (constante única em ./admin-host, F0-B7). */
 export { DEFAULT_ADMIN_MASTER_HOST };
 
-/** Rótulo de hostname: letras, dígitos e hífen, sem hífen nas pontas, até 63 caracteres. */
-const HOSTNAME_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
-
-/**
- * F3-FIX8: hostname PURO (sem esquema, porta, caminho, consulta, âncora, usuário nem espaço), em minúsculas e com
- * pelo menos dois rótulos; qualquer outra coisa → `null`.
- */
-function pureHostname(raw: string | undefined): string | null {
-  const value = (raw ?? "").trim().toLowerCase();
-  if (value.length === 0 || value.length > 253) return null;
-  const labels = value.split(".");
-  if (labels.length < 2 || !labels.every((label) => HOSTNAME_LABEL.test(label))) return null;
-  return value;
-}
-
 /**
  * ADM-SEP: host do Admin Master configurado no build (`VITE_ADMIN_HOST`, no PC
  * `adm.dz23.localhost`), lido na hora da chamada; vazio, ausente ou INVÁLIDO (F3-FIX8: o redirect monta
- * `https://<host>`, então "evil.example/x", "https://…" ou "host:porta" não passam) cai no de produção.
+ * `https://<host>`, então "evil.example/x", "https://…" ou "host:porta" não passam) cai no de produção — e, se
+ * inválido, avisa no console (F3-FIX9; a validação mora em ./admin-host, a mesma do build). Na suíte de testes
+ * (MODE "test") o aviso fica calado: os testes que passam valor inválido de propósito não sujam a saída.
  */
 export function configuredAdminMasterHost(
   configured: string | undefined = import.meta.env.VITE_ADMIN_HOST,
 ): string {
-  return pureHostname(configured) ?? DEFAULT_ADMIN_MASTER_HOST;
+  return resolveAdminMasterHost(configured, (message) => {
+    if (import.meta.env.MODE !== "test") console.warn(message);
+  });
 }
 
 /**

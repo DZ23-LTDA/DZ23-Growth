@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 
 import { splitPayment } from '../api/src/payments/webhooks/index.js';
+import { MONEY_ROUNDING_RULE_VERSION } from '../shared/src/rounding.js';
 import { apiActor, receivable, serviceFixture } from './helpers/finance-ledger-service-contract.js';
 
 import type { AccountingEvent, AccountingEventReader } from '../api/src/accounting-events/index.js';
@@ -68,7 +69,7 @@ export function f3ArredImputationContract(harness: () => F3ArredHarness): void {
     expect(cash.filter((row) => row.sourceKind === 'baixa_principal').reduce((total, row) => total + row.amountCents, 0)).toBe(settlement.principalCents);
     const event = await eventOf(scope, settlement.id);
     expect(event.type).toBe('finance.settlement.created');
-    expect(event.ruleVersion.money).toBe('nbr5891-half-even-v1');
+    expect(event.ruleVersion.money).toBe(MONEY_ROUNDING_RULE_VERSION);
     expect(sum(event.lines.map((line) => line.amountCents)) - sum(mine.map((row) => row.amountCents)), 'differenceCents evento × razão').toBe(0);
     expect(event.totalCents).toBe(sum(event.lines.map((line) => line.amountCents)));
     expect(new Set(event.lines.map((line) => line.ledgerEntryId))).toEqual(new Set(mine.map((row) => row.id)));

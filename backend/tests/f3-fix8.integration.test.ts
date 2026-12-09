@@ -272,10 +272,9 @@ describeWithDatabase('F3-FIX8: evento contábil endurecido, saldo inicial import
       const failure = await admin.query('SELECT dz23_private.f3_accounting_events_backfill($1, $2)', [scope.tenantId, scope.companyId])
         .then(() => 'GRAVOU', (error: { message?: string }) => error.message ?? 'erro');
       await admin.query('ROLLBACK TO SAVEPOINT backfill');
-      expect(failure).toMatch(/DZ23_F3_EVENTOS_CONTABEIS_BACKFILL_ROLE|ACCOUNTING_EVENT_INVALID/u);
-      const nullRoles = await admin.query(`SELECT count(*)::int AS n FROM public.accounting_events e, jsonb_array_elements(e.payload -> 'lines') AS line
-        WHERE e.tenant_id = $1 AND e.company_id = $2 AND (line ->> 'role') IS NULL`, [scope.tenantId, scope.companyId]);
-      expect(nullRoles.rows[0].n).toBe(0);
+      // F3-FIX9 (item 9): a prova é a RECUSA do próprio preenchimento (papel/role desconhecido → BACKFILL_ROLE), como dono.
+      // Contar papéis nulos depois do ROLLBACK TO SAVEPOINT não provava nada (o savepoint já desfez tudo) e saiu.
+      expect(failure).toMatch(/^DZ23_F3_EVENTOS_CONTABEIS_BACKFILL_ROLE:/u);
     } finally {
       await admin.query('ROLLBACK');
     }

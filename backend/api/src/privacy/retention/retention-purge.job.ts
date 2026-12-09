@@ -44,9 +44,22 @@ export type PrivacyPurgeMode = 'simular' | 'real';
 /** Decisão F3-GUARDA-D1: simular até a dona ratificar a matriz de guarda (PEND-07). */
 export const PRIVACY_PURGE_DEFAULT_MODE: PrivacyPurgeMode = 'simular';
 
-/** Só o texto exato `real` liga a eliminação; qualquer outra coisa (ausente, vazio, maiúsculas) é simular. */
-export function privacyPurgeModeFrom(value: unknown): PrivacyPurgeMode {
-  return value === 'real' ? 'real' : PRIVACY_PURGE_DEFAULT_MODE;
+/**
+ * Só o texto exato `real` liga a eliminação, e só com a SEGUNDA chave explícita de ratificação da matriz de guarda
+ * (`PRIVACY_RETENTION_MATRIX_RATIFIED=true`, F3-FIX9 item 14; PEND-07). Qualquer outra coisa (ausente, vazio, maiúsculas,
+ * `real` sem a ratificação) falha fechado para simular.
+ */
+export function privacyPurgeModeFrom(value: unknown, ratified: unknown = false): PrivacyPurgeMode {
+  return value === 'real' && (ratified === true || ratified === 'true') ? 'real' : PRIVACY_PURGE_DEFAULT_MODE;
+}
+
+/** O que a configuração validada traz para o expurgo (F3-FIX9: as duas chaves entram no esquema de `env.ts`, junção). */
+export type PrivacyPurgeConfig = { PRIVACY_PURGE_MODE?: unknown; PRIVACY_RETENTION_MATRIX_RATIFIED?: unknown };
+
+/** Modo pedido × modo efetivo: `real` pedido sem a ratificação vira simular e avisa (`realRefused`). */
+export function privacyPurgeModeOf(env: PrivacyPurgeConfig): { mode: PrivacyPurgeMode; realRefused: boolean } {
+  const mode = privacyPurgeModeFrom(env.PRIVACY_PURGE_MODE, env.PRIVACY_RETENTION_MATRIX_RATIFIED);
+  return { mode, realRefused: env.PRIVACY_PURGE_MODE === 'real' && mode !== 'real' };
 }
 
 export type PrivacyPurgeScope = { tenantId: string; companyId: string };
@@ -147,22 +160,32 @@ export function postgresPrivacyPurgeRuntime(database: DatabaseService,
 }
 
 /** Monta a rotina com o ambiente do processo (modo pela configuração; sem a variável na configuração, simular). */
-export function defaultPrivacyPurgeRuntime(ctx: FinanceJobContext): { runtime: PrivacyPurgeRuntime<DatabaseTransaction>; mode: PrivacyPurgeMode } {
+export function defaultPrivacyPurgeRuntime(ctx: FinanceJobContext): { runtime: PrivacyPurgeRuntime<DatabaseTransaction>; mode: PrivacyPurgeMode;
+  realRefused?: boolean } {
   const config = ConfigService.fromEnv();
   const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
   // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
   const systemRequest = { id: `worker:${PRIVACY_PURGE_JOB}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
   const runtime = postgresPrivacyPurgeRuntime(ctx.database,
     (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx));
-  return { runtime, mode: privacyPurgeModeFrom((config.env as unknown as Record<string, unknown>).PRIVACY_PURGE_MODE) };
+  // F3-FIX9 (14): o modo vem da configuração validada (env.ts: PRIVACY_PURGE_MODE e PRIVACY_RETENTION_MATRIX_RATIFIED,
+  // junção FIX9 §2); enquanto a junção não entra, as duas chaves ainda chegam sem esquema e o padrão continua simular.
+  return { runtime, ...privacyPurgeModeOf(config.env as PrivacyPurgeConfig) };
 }
 
-export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { runtime: PrivacyPurgeRuntime<Tx>; mode: PrivacyPurgeMode }): FinanceJob {
+export function createPrivacyPurgeJob<Tx>(build: (ctx: FinanceJobContext) => { runtime: PrivacyPurgeRuntime<Tx>; mode: PrivacyPurgeMode;
+  realRefused?: boolean }): FinanceJob {
   return {
     name: PRIVACY_PURGE_JOB,
     everyMs: PRIVACY_PURGE_EVERY_MS,
+    // F3-FIX9 (11): uma vez por DIA DE NEGÓCIO da empresa (fuso dela), como dda-sync e mandate-charges.
+    oncePerBusinessDay: true,
     async run(ctx) {
-      const { runtime, mode } = build(ctx);
+      const { runtime, mode, realRefused } = build(ctx);
+      if (realRefused) {
+        ctx.logger.warn({ job: PRIVACY_PURGE_JOB, requested: 'real', mode },
+          'expurgo: modo real pedido sem PRIVACY_RETENTION_MATRIX_RATIFIED=true (matriz de guarda não ratificada); rodando em simulação');
+      }
       const report = await runPrivacyPurge(runtime, ctx.scope, mode, ctx.checkpoint);
       ctx.logger.info({
         job: PRIVACY_PURGE_JOB, mode: report.mode, batches: report.batches, eliminated: report.eliminated, wouldEliminate: report.wouldEliminate,

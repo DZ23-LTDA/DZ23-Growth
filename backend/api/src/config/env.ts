@@ -259,6 +259,10 @@ export const envSchema = z.object({
   // F1-D1: sal do hash do IP na trilha de auditoria. Opcional aqui; o AuditTrailService recusa
   // subir em produção sem ele (AUDIT_IP_SALT_REQUIRED).
   AUDIT_IP_SALT: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  // F3-FIX9 (item 14; PEND-07): expurgo ao fim da guarda. 'simular' (padrão) só conta; 'real' elimina e SÓ vale com a
+  // segunda chave PRIVACY_RETENTION_MATRIX_RATIFIED=true (matriz de guarda ratificada pela dona). Sem ela, simula.
+  PRIVACY_PURGE_MODE: z.enum(['simular', 'real']).default('simular'),
+  PRIVACY_RETENTION_MATRIX_RATIFIED: booleanString.default(() => false),
   ROTATION_VERIFIER_PUBLIC_KEYS_JSON: optionalVerifierKeyring,
   INTERNAL_SERVICE_NAME: z.string().min(1).default('dz23-internal'),
   INTERNAL_SERVICE_ALLOWED_NAMES: z.string().min(1).default('dz23-internal')

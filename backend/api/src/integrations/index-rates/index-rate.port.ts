@@ -1,3 +1,5 @@
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+
 /**
  * F2-D2: porta dos índices de reajuste (IPCA, IGP-M e INPC) e as contas que não dependem de
  * provedor. Regra de dinheiro da F2: percentual trafega como TEXTO decimal e é calculado em inteiro
@@ -113,13 +115,9 @@ function percentToUnits(percent: string): bigint {
   return negative ? -units : units;
 }
 
-/** Divide arredondando meio para longe do zero. */
-function divideRoundHalfAwayFromZero(numerator: bigint, denominator: bigint): bigint {
-  const negative = (numerator < 0n) !== (denominator < 0n);
-  const n = numerator < 0n ? -numerator : numerator;
-  const d = denominator < 0n ? -denominator : denominator;
-  const quotient = (2n * n + d) / (2n * d);
-  return negative ? -quotient : quotient;
+/** F3-FIX9 (L-11): divide pela NBR 5891 (empate → par), simétrico no sinal. O denominador aqui é sempre positivo. */
+function divideNbr5891(numerator: bigint, denominator: bigint): bigint {
+  return divideRoundHalfEven(numerator, denominator);
 }
 
 function formatUnits(units: bigint): string {
@@ -132,8 +130,8 @@ function formatUnits(units: bigint): string {
 
 /**
  * Acumulado Π(1 + p/100) − 1, em percentual com 6 casas ("6.167781"), sem float: cada fator é
- * inteiro na escala 10^8, o produto é exato em BigInt e só o resultado final é arredondado (meio
- * para longe do zero). Lista vazia → "0.000000".
+ * inteiro na escala 10^8, o produto é exato em BigInt e só o resultado final é arredondado (NBR 5891,
+ * empate → par; F3-FIX9, L-11). Lista vazia → "0.000000".
  */
 export function accumulatePercents(monthlyPercents: readonly string[]): string {
   let numerator = 1n;
@@ -142,5 +140,5 @@ export function accumulatePercents(monthlyPercents: readonly string[]): string {
     numerator *= ONE_HUNDRED_PERCENT + percentToUnits(percent);
     denominator *= ONE_HUNDRED_PERCENT;
   }
-  return formatUnits(divideRoundHalfAwayFromZero((numerator - denominator) * ONE_HUNDRED_PERCENT, denominator));
+  return formatUnits(divideNbr5891((numerator - denominator) * ONE_HUNDRED_PERCENT, denominator));
 }

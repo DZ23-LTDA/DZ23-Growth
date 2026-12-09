@@ -133,6 +133,8 @@ describeWithDatabase('F3-FUSO: fuso de negócio por empresa no PostgreSQL', () =
     await admin.query('BEGIN');
     try {
       await admin.query('DROP POLICY companies_migrator ON public.companies');
+      // F3-FIX9: com a 001801 aplicada o down recusa antes, por ordem inversa; aqui só se testa a recusa por dado.
+      await admin.query("DELETE FROM public.schema_migrations WHERE filename = '20261203001801_f3_fix9_fuso_snapshot_e_guarda.sql'");
       await admin.query('SAVEPOINT recusa');
       const refusal = await admin.query(down).then(() => null, (error: { message?: string }) => error.message ?? String(error));
       await admin.query('ROLLBACK TO SAVEPOINT recusa');
@@ -144,16 +146,15 @@ describeWithDatabase('F3-FUSO: fuso de negócio por empresa no PostgreSQL', () =
     }
   });
 
-  it('down roda quando todas as empresas estão no padrão (transação desfeita no fim)', async () => {
+  it('down com a 001801 aplicada recusa por ordem inversa (F3-FIX9) e não muda nada; o down completo roda no ciclo (migration-cycle)', async () => {
     await admin.query('BEGIN');
     try {
-      await admin.query("ALTER TABLE public.companies DISABLE TRIGGER USER");
-      await admin.query("UPDATE public.companies SET timezone = 'America/Sao_Paulo' WHERE timezone <> 'America/Sao_Paulo'");
-      await admin.query("ALTER TABLE public.companies ENABLE TRIGGER USER");
-      await admin.query(down);
+      await admin.query('SAVEPOINT recusa');
+      const refusal = await admin.query(down).then(() => null, (error: { message?: string }) => error.message ?? String(error));
+      await admin.query('ROLLBACK TO SAVEPOINT recusa');
+      expect(refusal).toBe('DZ23_F3_FUSO_DOWN_DEPENDENT_MIGRATION:20261203001801_f3_fix9_fuso_snapshot_e_guarda.sql');
       const column = (await admin.query("SELECT pg_catalog.count(*)::int AS n FROM pg_catalog.pg_attribute WHERE attrelid = 'public.companies'::regclass AND attname = 'timezone' AND NOT attisdropped")).rows[0];
-      expect(column).toEqual({ n: 0 });
-      expect((await admin.query("SELECT pg_catalog.to_regprocedure('dz23_private.finance_worker_company_zones()') AS f")).rows[0].f).toBeNull();
+      expect(column).toEqual({ n: 1 });
     } finally {
       await admin.query('ROLLBACK');
     }

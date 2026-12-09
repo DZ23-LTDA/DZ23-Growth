@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryAccountingEventStore } from '../api/src/accounting-events/index.js';
 import { openingBalanceAccountingEvent, openingBalanceFactId } from '../api/src/accounting-events/opening-balance.event.js';
@@ -71,24 +71,33 @@ describe('F3-FIX8 (C): importação de saldo inicial emite o evento contábil', 
   });
 
   it('mesmo evento da tela de contas para a mesma mudança (builder único) e id que não muda com o relógio', async () => {
-    const ids: string[] = [];
+    // F3-FIX9 (item 9): o relógio que a importação recebe (writer, evento e repositório) MUDA de verdade entre as duas
+    // rodadas — o instante gravado no evento prova que ele chegou ao código —, e o id do fato continua o derivado só de
+    // antes/depois (mesma conta, mesmos valores, mesma versão da conta).
+    const runs: Array<{ fact: string; expected: string; recordedAt: string }> = [];
     for (const clock of ['2026-12-09T10:00:00.000Z', '2031-05-01T23:59:59.000Z']) {
-      const fx = fixture(() => new Date('2026-12-09T10:00:00.000Z'));
+      let now = new Date('2026-12-09T10:00:00.000Z');
+      const fx = fixture(() => now);
       const before = await account(fx, 500);
-      // O relógio de parede muda; o fato não (só a versão da conta e os valores entram).
-      const realNow = Date.now;
-      Date.now = () => new Date(clock).getTime();
-      try {
-        await fx.writer.createMany(undefined, scope, [{ accountId: before.id, openingDate: '2026-09-01', openingBalanceCents: 700, previousOpeningDate: before.openingDate,
-          previousOpeningBalanceCents: 500 } as unknown as Record<string, unknown>], 'dona', 'lote', fx.options());
-      } finally {
-        Date.now = realNow;
-      }
-      const fact = fx.events.all(scope)[0]!.source.eventId;
-      expect(fact).toBe(openingBalanceFactId(before, { id: before.id, openingBalanceCents: 700, openingDate: '2026-09-01' }));
-      ids.push(fact);
+      now = new Date(clock);
+      await fx.writer.createMany(undefined, scope, [{ accountId: before.id, openingDate: '2026-09-01', openingBalanceCents: 700, previousOpeningDate: before.openingDate,
+        previousOpeningBalanceCents: 500 } as unknown as Record<string, unknown>], 'dona', 'lote', fx.options());
+      const event = fx.events.all(scope)[0]!;
+      runs.push({ fact: event.source.eventId, expected: openingBalanceFactId(before, { id: before.id, openingBalanceCents: 700, openingDate: '2026-09-01' }),
+        recordedAt: event.recordedAt });
     }
-    expect(ids).toHaveLength(2);
+    expect(runs.map((run) => run.recordedAt)).toEqual(['2026-12-09T10:00:00.000Z', '2031-05-01T23:59:59.000Z']);
+    for (const run of runs) expect(run.fact).toBe(run.expected);
+    // A função do id não lê relógio: os mesmos antes/depois dão o mesmo id em qualquer instante.
+    const sample = { id: '0b6f7f2e-2a51-4f4f-9c69-3d6c2f6a0a01', openingBalanceCents: 500, openingDate: '2026-01-01', updatedAt: '2026-12-09T10:00:00.000Z' };
+    const after = { id: sample.id, openingBalanceCents: 700, openingDate: '2026-09-01' };
+    const first = openingBalanceFactId(sample as never, after);
+    vi.useFakeTimers({ now: new Date('2031-05-01T23:59:59.000Z') });
+    try {
+      expect(openingBalanceFactId(sample as never, after)).toBe(first);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // A tela de contas (FinanceSetupService) e o builder único dão o mesmo payload para a mesma mudança.
     const twin = fixture();

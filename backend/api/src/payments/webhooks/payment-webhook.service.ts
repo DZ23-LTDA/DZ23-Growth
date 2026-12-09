@@ -485,16 +485,24 @@ export class PaymentWebhookService<Tx = unknown> {
           await this.deps.repository.updateRecheck(tx, scope, item.chargeId, {
             attempts: item.attempts + 1, nextCheckAt: new Date(now.getTime() + recheckDelayMs(item.attempts + 1)).toISOString(), actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR,
           });
-        }).catch(() => undefined);
+        }).catch((failure: unknown) => {
+          // F3-FIX9 (6): a gravação falhou (o item segue na fila e volta na próxima rodada); fica o sinal no log, só com
+          // campos fixos (nunca id da cobrança, corpo ou mensagem do erro).
+          this.deps.logger?.warn({ event: 'payment_webhook.recheck_update_failed', step: expired ? 'expirar' : 'reagendar', code: safeErrorCode(failure) },
+            'reconsulta do pagamento: não deu para gravar o resultado da rodada');
+        });
       }
     }
     return report;
   }
 
-  /** Encerra a reconsulta como `prazo_esgotado` e grava a trilha, na mesma transação. */
+  /**
+   * Encerra a reconsulta como `prazo_esgotado` e grava a trilha, na mesma transação. F3-FIX9 (6): a tentativa desta
+   * rodada é gravada no registro (`attempts + 1`), o mesmo número que a trilha mostra.
+   */
   private async expireRecheck(tx: Tx, scope: FinanceScope, item: PaymentRecheck, now: Date, lastProviderStatus: string): Promise<void> {
     await this.deps.repository.updateRecheck(tx, scope, item.chargeId, { resolvedAt: now.toISOString(), resolution: 'prazo_esgotado', lastProviderStatus,
-      actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
+      attempts: item.attempts + 1, actorId: PAYMENT_WEBHOOK_SYSTEM_ACTOR });
     await this.deps.audit(this.auditEvent(scope, {
       action: 'charge.payment_recheck_expired', resource: 'charges', recordId: item.chargeId,
       summary: lastProviderStatus === 'sem_resposta'

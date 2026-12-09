@@ -70,16 +70,16 @@ describe('meses e percentuais', () => {
     expect(accumulatePercents(Array(12).fill('0.5'))).toBe('6.167781');
   });
 
-  it('acumulado com mês negativo e arredondamento meio para longe do zero, 6 casas', () => {
+  it('acumulado com mês negativo e arredondamento pela NBR 5891 (F3-FIX9, L-11: empate → par), 6 casas', () => {
     expect(accumulatePercents(['0.42', '-0.02'])).toBe('0.399916');
     expect(accumulatePercents(['1'])).toBe('1.000000');
     expect(accumulatePercents(['-1', '-1'])).toBe('-1.990000');
     expect(accumulatePercents([])).toBe('0.000000');
     // 1.000001 × 1.000001 − 1 = 0.000002000001 % → 6 casas: 0.000002
     expect(accumulatePercents(['0.000001', '0.000001'])).toBe('0.000002');
-    // 0,01 % e 0,005 % → 0.0150005 % exatos: o meio arredonda para longe do zero
-    expect(accumulatePercents(['0.01', '0.005'])).toBe('0.015001');
-    expect(accumulatePercents(['-0.01', '0.005'])).toBe('-0.005001');
+    // 0,01 % e 0,005 % → 0.0150005 % exatos: empate → par (0,015000; antes, longe do zero, 0,015001)
+    expect(accumulatePercents(['0.01', '0.005'])).toBe('0.015000');
+    expect(accumulatePercents(['-0.01', '0.005'])).toBe('-0.005000');
   });
 });
 

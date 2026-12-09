@@ -564,6 +564,13 @@ export class InMemoryPaymentWebhookRepository implements PaymentWebhookRepositor
       .map(({ chargeId, provider, providerChargeId, firstNoticeAt, nextCheckAt, attempts }) => ({ chargeId, provider, providerChargeId, firstNoticeAt, nextCheckAt, attempts }));
   }
 
+  /** Testes: o estado da reconsulta de uma cobrança (tentativas, resolução, último status), sem o escopo. */
+  recheckState(scope: FinanceScope, chargeId: string): { attempts: number; resolution: PaymentRecheckResolution | null; lastProviderStatus: string | null;
+    resolvedAt: string | null } | null {
+    const found = this.rechecks.get(`${scope.tenantId}|${scope.companyId}|${chargeId.toLowerCase()}`);
+    return found ? { attempts: found.attempts, resolution: found.resolution, lastProviderStatus: found.lastProviderStatus, resolvedAt: found.resolvedAt } : null;
+  }
+
   async updateRecheck(_tx: unknown, scope: FinanceScope, chargeId: string, patch: PaymentRecheckPatch): Promise<void> {
     const found = this.rechecks.get(`${scope.tenantId}|${scope.companyId}|${chargeId.toLowerCase()}`);
     if (!found || found.resolvedAt !== null) return;

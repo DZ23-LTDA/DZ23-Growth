@@ -12,6 +12,7 @@ import {
 } from '../../../../shared/src/finance.js';
 import { splitInstallments, sumCents } from '../../../../shared/src/money.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
+import { MONEY_ROUNDING_RULE_VERSION } from '../../../../shared/src/rounding.js';
 
 import { accountingEventId, actorKindOf, AutoAccountingEventSink, buildAccountingEvent, competenceOf, linesFromLedgerEntries, PostgresAccountingEventRepository }
   from '../../accounting-events/index.js';
@@ -29,7 +30,7 @@ import {
   transferEntries,
 } from './ledger-postings.js';
 import { DrizzleFinanceLedgerRepository } from './ledger.repository.js';
-import { applyChargesCredit, chargesCredit } from './settlement-imputation.js';
+import { applyChargesCredit, chargesCredit, chargesCreditShare, ownCharges } from './settlement-imputation.js';
 import { FinanceLedgerError, SETTLEMENT_SOURCES, isLedgerUuid, openCentsOf } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
@@ -302,9 +303,9 @@ export class FinanceLedgerService<Tx = unknown> {
    * F3-AE: grava o evento contábil de um fato de outro módulo (conciliação, pagamento sem título, lote,
    * saldo inicial) na transação dele, pelo mesmo log do razão. Repetir o mesmo fato não cria outro evento.
    */
-  recordAccountingEvent(tx: Tx, scope: FinanceScope, request: AccountingEventRequest): Promise<AccountingEventRecordResult> {
+  async recordAccountingEvent(tx: Tx, scope: FinanceScope, request: AccountingEventRequest): Promise<AccountingEventRecordResult> {
     const actor = 'actorKind' in request.actor ? request.actor : { actorId: request.actor.actorId, actorKind: actorKindOf(request.actor) };
-    return this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...request, actor }));
+    return this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...request, actor, timeZone: await this.timeZone(tx, scope) }));
   }
 
   /* ------------------------------------------- títulos ---------------------------------------- */
@@ -631,9 +632,12 @@ export class FinanceLedgerService<Tx = unknown> {
     if (totalCents < 0) throw invalid('Desconto: não pode passar do valor pago.');
 
     const settlementId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, key]);
+    // F3-FIX9: retrato dos encargos do PRÓPRIO principal quitado (condições e regra de hoje) — o crédito de encargos das
+    // baixas seguintes sai daqui, não das condições que o título tiver depois.
+    const own = ownCharges(principalCents, installment, paidOn, { fineBp: aggregate.document.fineBp, interestMonthlyBp: aggregate.document.interestMonthlyBp });
     const row: NewSettlement = { id: settlementId, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId: lower(input.bankAccountId),
       principalCents, fineCents, interestCents, discountCents, totalCents, method, source, sourceRef: input.sourceRef ?? null, idempotencyKey: key, reason: null,
-      createdBy: actor.actorId };
+      createdBy: actor.actorId, ownFineCents: own.fineCents, ownInterestCents: own.interestCents, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
     const categories = fineCents + interestCents + discountCents > 0 ? await this.systemCategories(tx, scope, aggregate.document.direction) : null;
     const existingEntries = await this.deps.ledger.listEntries(tx, scope, { documentId: aggregate.document.id });
     const entries = settlementEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: installment.id,
@@ -976,8 +980,10 @@ export class FinanceLedgerService<Tx = unknown> {
       ...terms, discountCents: fullPayment ? installment.discountCents : 0, discountUntil: installment.discountUntil, graceDays: 0,
     } });
     // F3-ARRED: multa e juros que baixas anteriores já pagaram por este principal aberto não são cobrados de novo.
+    // F3-FIX9: a porção baixada agora usa só a PARTE dela no crédito (proporcional ao aberto; o aberto inteiro leva tudo).
     const id = installment.id.toLowerCase();
-    return applyChargesCredit(due, chargesCredit(aggregate.settlements.filter((row) => row.installmentId.toLowerCase() === id), installment, terms));
+    const credit = chargesCredit(aggregate.settlements.filter((row) => row.installmentId.toLowerCase() === id), installment, terms);
+    return applyChargesCredit(due, chargesCreditShare(credit, baseCents, installment.amountCents - installment.paidCents));
   }
 
   private async lockInstallment(tx: Tx, scope: FinanceScope, id: string): Promise<InstallmentRow> {
@@ -1065,12 +1071,18 @@ export class FinanceLedgerService<Tx = unknown> {
 
   /** F3-FUSO: "hoje" da empresa — o instante do relógio no fuso dela (`public.companies.timezone`). */
   private async today(tx: Tx, scope: FinanceScope): Promise<string> {
-    return businessToday(this.deps.now?.() ?? new Date(), await businessTimeZoneOf(this.deps.setup, tx, scope));
+    return businessToday(this.deps.now?.() ?? new Date(), await this.timeZone(tx, scope));
+  }
+
+  /** F3-FUSO/F3-FIX9: fuso de negócio da empresa (o mesmo do "hoje" e do `AccountingEvent.timezone`). */
+  private timeZone(tx: Tx, scope: FinanceScope): Promise<string> {
+    return businessTimeZoneOf(this.deps.setup, tx, scope);
   }
 
   /** Grava o evento do fato na transação do fato (falhou → o fato é desfeito por quem chama). */
   private async emit(tx: Tx, actor: FinanceActor, scope: FinanceScope, auditAction: string, draft: Omit<AccountingEventDraft, 'actor' | 'auditAction'>): Promise<void> {
-    await this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...draft, auditAction, actor: { actorId: actor.actorId, actorKind: actorKindOf(actor) } }));
+    await this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...draft, auditAction, actor: { actorId: actor.actorId, actorKind: actorKindOf(actor) },
+      timeZone: await this.timeZone(tx, scope) }));
   }
 
   /**
@@ -1081,7 +1093,7 @@ export class FinanceLedgerService<Tx = unknown> {
     const found = await this.accountingEvents.findBySource(tx, scope, draft.source.domain, draft.source.eventId);
     if (found) return;
     await this.accountingEvents.record(tx, buildAccountingEvent(scope, { ...draft, auditAction: 'accounting.event.backfill',
-      actor: { actorId: 'sistema:eventos-contabeis', actorKind: 'migration' } }));
+      actor: { actorId: 'sistema:eventos-contabeis', actorKind: 'migration' }, timeZone: await this.timeZone(tx, scope) }));
   }
 
   private async ensureSettlementEvent(tx: Tx, scope: FinanceScope, aggregate: DocumentAggregate, original: SettlementRow, entries: readonly LedgerEntryRow[]): Promise<void> {

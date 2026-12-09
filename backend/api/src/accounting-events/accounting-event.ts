@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { isBusinessTimeZone } from '../../../shared/src/business-date.js';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { MONEY_ROUNDING_RULE_VERSION } from '../../../shared/src/rounding.js';
 
@@ -22,6 +23,11 @@ import { MONEY_ROUNDING_RULE_VERSION } from '../../../shared/src/rounding.js';
 
 export const ACCOUNTING_EVENT_SCHEMA_VERSION = 1 as const;
 export const ACCOUNTING_EVENT_ID_INFO = 'dz23:acc-event:v1';
+/**
+ * Fuso padrão do evento: o da empresa que não escolheu outro (F3-FUSO). F3-FIX9: o evento leva o fuso de negócio DA
+ * EMPRESA (`public.companies.timezone`, nome IANA); o banco confere com `dz23_private.is_business_time_zone` (001801).
+ * Eventos gravados antes ficam com `America/Sao_Paulo` (verdade para todos: até a 001799 toda empresa estava no padrão).
+ */
 export const ACCOUNTING_EVENT_TIMEZONE = 'America/Sao_Paulo';
 /**
  * Regras que produziram os valores (ADR-0001 §5): arredondamento e lançamentos do razão. F3-ARRED: o dinheiro passou
@@ -190,9 +196,13 @@ export function accountingPayloadSha256(payload: AccountingEventPayload): string
   return createHash('sha256').update(canonicalJsonb(payload), 'utf8').digest('hex');
 }
 
-/** O que o fato tem de seu: payload sem correlação e sem o autor (uma repetição por outro caminho é o mesmo fato). */
+/**
+ * O que o fato tem de seu: payload sem correlação e sem o autor (uma repetição por outro caminho é o mesmo fato).
+ * F3-FIX9: sem o fuso também — a empresa que troca de fuso e repete um fato antigo (aviso reenviado) não gera conflito;
+ * vale o evento gravado, com o fuso da época (a data do fato continua conferida).
+ */
 export function accountingFactKey(payload: AccountingEventPayload | AccountingEvent): string {
-  const { correlation: _correlation, audit: _audit, ...rest } = payload;
+  const { correlation: _correlation, audit: _audit, timezone: _timezone, ...rest } = payload;
   const { seq: _seq, recordedAt: _recordedAt, payloadSha256: _sha, ...fact } = rest as Partial<AccountingEvent> & typeof rest;
   return canonicalJsonb(fact);
 }
@@ -239,7 +249,7 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
   if (payload.establishmentId !== null) throw invalid('Estabelecimento ainda não existe (ADR-0002 D-02).');
   if (typeof payload.occurredOn !== 'string' || !DATE.test(payload.occurredOn)) throw invalid('Data do fato: AAAA-MM-DD.');
   if (payload.competence !== null && (typeof payload.competence !== 'string' || !COMPETENCE.test(payload.competence))) throw invalid('Competência: AAAA-MM.');
-  if (payload.timezone !== ACCOUNTING_EVENT_TIMEZONE) throw invalid('Fuso do evento desconhecido.');
+  if (!isBusinessTimeZone(payload.timezone)) throw invalid('Fuso do evento desconhecido (nome IANA, ex.: America/Sao_Paulo).');
   if (payload.direction !== null) oneOf(payload.direction, ['receber', 'pagar'] as const, 'Direção');
   if (payload.currency !== 'BRL') throw invalid('Moeda: só BRL.');
   if (!Array.isArray(payload.lines) || payload.lines.length > 2000) throw invalid('Linhas do evento: lista de até 2000.');

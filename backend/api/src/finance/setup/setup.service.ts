@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { AutoAccountingEventSink, openingBalanceAccountingEvent, openingBalanceChanged } from '../../accounting-events/index.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { InMemoryFinanceSetupRepository } from './in-memory-setup.repository.js';
 import { DrizzleFinanceSetupRepository, FinanceSetupError, isUuid, translateFinanceSetupError } from './setup.repository.js';
 
@@ -223,7 +224,6 @@ function assertPatch(patch: object): void {
   if (Object.values(patch).every((value) => value === undefined)) throw new FinanceSetupApiError('FINANCE_SETUP_PATCH_EMPTY');
 }
 
-
 export class FinanceSetupService<Tx = unknown> {
   /** F3-AE: onde o saldo inicial definido ou alterado grava o evento contábil. */
   readonly accountingEvents: AccountingEventSink<Tx>;
@@ -331,7 +331,7 @@ export class FinanceSetupService<Tx = unknown> {
       const created = await creatingId.run(id, () => this.backend.repository.saveBankAccount(tx, context.scope, { ...input }, context.actorId));
       if (created.openingBalanceCents !== 0) {
         await this.accountingEvents.record(tx, openingBalanceAccountingEvent(context.scope, { after: created, before: null, actorId: context.actorId,
-          auditAction: 'finance.bank_account.create' }));
+          auditAction: 'finance.bank_account.create', timeZone: await businessTimeZoneOf(this.backend.repository, tx, context.scope) }));
       }
       return { result: created, event: { action: 'finance.bank_account.create', resource: 'fin_bank_accounts', recordId: created.id,
         summary: `Conta criada: ${created.name}`, after: bankAccountAudit(created) } };
@@ -353,7 +353,7 @@ export class FinanceSetupService<Tx = unknown> {
         // F3-FIX7b (achado B, lote 7) / F3-FIX8: fato com semente ESTÁVEL (conta, antes/depois do saldo e da abertura,
         // versão da conta antes da mudança) — gerador único compartilhado com a importação de saldo inicial.
         await this.accountingEvents.record(tx, openingBalanceAccountingEvent(context.scope, { after, before, actorId: context.actorId,
-          auditAction: 'finance.bank_account.update' }));
+          auditAction: 'finance.bank_account.update', timeZone: await businessTimeZoneOf(this.backend.repository, tx, context.scope) }));
       }
       return { result: after, event: { action: deactivating ? 'finance.bank_account.deactivate' : 'finance.bank_account.update', resource: 'fin_bank_accounts',
         recordId: after.id, summary: `Conta ${deactivating ? 'desativada' : 'alterada'}: ${after.name}`, before: bankAccountAudit(before), after: bankAccountAudit(after) } };

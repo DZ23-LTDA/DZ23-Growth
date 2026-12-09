@@ -11,7 +11,7 @@ import { InMemoryPaymentWebhookRepository, PaymentWebhookService, ledgerSettleme
 import type { AuditEvent } from '../../api/src/audit-trail/index.js';
 import type { FinanceScope } from '../../api/src/finance/setup/index.js';
 import type { ChargeKind, CreateChargeInput, PaymentProvider, PaymentWebhookEvent, ProviderCharge } from '../../api/src/payments/payment-provider.port.js';
-import type { MandateEventsPort, PaymentExecutionEventsPort, PaymentWebhookProviders, WebhookProviderHandle } from '../../api/src/payments/webhooks/index.js';
+import type { MandateEventsPort, PaymentExecutionEventsPort, PaymentWebhookLogger, PaymentWebhookProviders, WebhookProviderHandle } from '../../api/src/payments/webhooks/index.js';
 
 /*
  * F3-E5: fixtures dos webhooks de pagamento sem banco e sem rede — razão (B3) real em memória, eventos de
@@ -67,7 +67,8 @@ export function webhookBody(events: PaymentWebhookEvent[], extra: Record<string,
 
 export const goodHeaders = { 'x-fake-token': FAKE_WEBHOOK_TOKEN };
 
-export async function buildWebhookHarness(options: { mandates?: MandateEventsPort; executions?: PaymentExecutionEventsPort; now?: () => Date } = {}) {
+export async function buildWebhookHarness(options: { mandates?: MandateEventsPort; executions?: PaymentExecutionEventsPort; now?: () => Date;
+  logger?: PaymentWebhookLogger } = {}) {
   const now = options.now ?? (() => WEBHOOK_NOW);
   const setup = new InMemoryFinanceSetupRepository({ now });
   const ledgerRepository = new InMemoryFinanceLedgerRepository({ setup, now });
@@ -96,6 +97,7 @@ export async function buildWebhookHarness(options: { mandates?: MandateEventsPor
     },
     ...(options.mandates ? { mandates: options.mandates } : {}),
     ...(options.executions ? { executions: options.executions } : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
     simulatorRoute: true,
     now,
   });

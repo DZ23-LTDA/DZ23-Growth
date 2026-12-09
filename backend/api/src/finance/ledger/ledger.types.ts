@@ -1,6 +1,7 @@
 import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { FINANCE_DIRECTIONS, FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, INSTALLMENT_STATUSES } from '../../../../shared/src/finance.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
+import { MONEY_ROUNDING_RULE_VERSIONS } from '../../../../shared/src/rounding.js';
 
 import type { FinanceDirection, FinanceOrigin, FinancePaymentMethod, InstallmentStatus } from '../../../../shared/src/finance.js';
 import type { FinanceScope } from '../setup/setup.repository.js';
@@ -108,6 +109,13 @@ export interface NewSettlement {
   /** Obrigatório no estorno. */
   reason: string | null;
   createdBy: string;
+  /**
+   * F3-FIX9 (001801) — retrato da baixa: multa e juros do PRÓPRIO principal quitado, pelas condições do título e pela
+   * regra de arredondamento do dia (`chargesRoundingRule`). Os três juntos, só na baixa; estorno e baixa legada: `null`.
+   */
+  ownFineCents?: number | null;
+  ownInterestCents?: number | null;
+  chargesRoundingRule?: string | null;
 }
 
 export interface NewLedgerEntry {
@@ -586,6 +594,14 @@ export function validateSettlement(row: NewSettlement): void {
   if (row.kind === 'estorno') text(row.reason, 'Motivo do estorno', 500);
   else optionalText(row.reason, 'Motivo', 500);
   text(row.createdBy, 'Autor', 200);
+  // F3-FIX9 (001801): o retrato dos encargos vem inteiro (multa, juros e regra) e só na baixa.
+  const snapshot = [row.ownFineCents, row.ownInterestCents, row.chargesRoundingRule].map((value) => value !== null && value !== undefined);
+  if (snapshot.some(Boolean)) {
+    if (!snapshot.every(Boolean) || row.kind !== 'baixa') throw invalid('Retrato dos encargos: multa, juros e regra juntos, só na baixa.');
+    cents(row.ownFineCents!, 'Multa própria');
+    cents(row.ownInterestCents!, 'Juros próprios');
+    oneOf(row.chargesRoundingRule!, MONEY_ROUNDING_RULE_VERSIONS, 'Regra de arredondamento');
+  }
 }
 
 const SOURCE_KIND = /^[a-z][a-z0-9_]{0,39}$/u;

@@ -50,13 +50,14 @@ function fakeRuntime(script: PrivacyPurgeCounts[]) {
 }
 
 describe('F3-EXPURGO: modo', () => {
-  it('padrão é simular; só "real" (exato) liga a eliminação', () => {
+  it('padrão é simular; só "real" (exato) COM a ratificação da matriz liga a eliminação (F3-FIX9 item 14)', () => {
     expect(PRIVACY_PURGE_DEFAULT_MODE).toBe('simular');
     expect(privacyPurgeModeFrom(undefined)).toBe('simular');
     expect(privacyPurgeModeFrom('')).toBe('simular');
     expect(privacyPurgeModeFrom('REAL')).toBe('simular');
     expect(privacyPurgeModeFrom('sim')).toBe('simular');
-    expect(privacyPurgeModeFrom('real')).toBe('real');
+    expect(privacyPurgeModeFrom('real')).toBe('simular');
+    expect(privacyPurgeModeFrom('real', 'true')).toBe('real');
   });
 
   it('a rotina está registrada para a junção do worker (nome em kebab-case, 1 vez por dia)', () => {

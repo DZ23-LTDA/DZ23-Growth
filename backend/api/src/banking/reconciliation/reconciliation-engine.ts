@@ -1,5 +1,6 @@
 import { isBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { computeAmountDue } from '../../../../shared/src/finance.js';
+import { applyChargesCredit } from '../../finance/ledger/settlement-imputation.js';
 
 import { directionOfAmount, normalizeMatchText, rankRules, ruleMatches } from './rule-matcher.js';
 
@@ -75,9 +76,10 @@ const SOURCE_LABEL: Record<SettlementCandidate['source'], string> = {
 
 /** O que pagar da parcela na data da linha: o devido (multa, juros, desconto) ou só o aberto. */
 function installmentPayment(line: BankTransactionView, installment: InstallmentCandidate, amount: number): SuggestedInstallment | null {
-  const due = computeAmountDue({ openCents: installment.openCents, dueDate: installment.dueDate, payDate: line.postedOn, terms: {
+  // F3-FIX9 (4b): o devido é o mesmo da baixa e da cobrança — menos a multa e os juros já pagos adiantado.
+  const due = applyChargesCredit(computeAmountDue({ openCents: installment.openCents, dueDate: installment.dueDate, payDate: line.postedOn, terms: {
     fineBp: installment.fineBp, interestMonthlyBp: installment.interestMonthlyBp, discountCents: installment.discountCents, discountUntil: installment.discountUntil, graceDays: 0,
-  } });
+  } }), installment.chargesCredit ?? { fineCents: 0, interestCents: 0 });
   if (due.totalCents === amount) {
     return { installmentId: installment.installmentId, principalCents: due.principalCents, fineCents: due.fineCents, interestCents: due.interestCents, discountCents: due.discountCents };
   }

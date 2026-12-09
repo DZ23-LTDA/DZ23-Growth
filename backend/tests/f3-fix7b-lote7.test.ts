@@ -42,11 +42,17 @@ describe('F3-FIX7b achado A: conexão falhou e depois a tentativa ficou SEM RESP
     w.advance(3 * 60_000);
     await w.scheduler.run(MANDATE_SCOPE);
     expect(automatico.scheduled).toHaveLength(2);
-    expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null });
+    // F3-FIX9 (item 9): a dúvida da tentativa sem resposta é a AUSÊNCIA da marca PSP_INDISPONIVEL (o job do Pix
+    // Automático não usa outcomeUncertain: fica false em toda gravação dele — conferido aqui para não mudar calado).
+    expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null, outcomeUncertain: false });
     w.advance(8 * 24 * 3600_000); // vence amanhã: fora da janela
+    // A mesma falha da última tentativa enfileirada, como no caso "todas AUTH": a diferença de desfecho vem da marca.
+    automatico.failNextSchedule('PAYMENT_PROVIDER_TIMEOUT', 504, 'sem resposta');
     await w.scheduler.run(MANDATE_SCOPE);
+    // Fora da janela não há nova tentativa (a falha enfileirada fica sem uso): o desfecho vem só da marca.
+    expect(automatico.scheduled).toHaveLength(2);
     expect(w.charges.all()[0]!.status).not.toBe('falhou');
-    expect(w.charges.all()[0]).toMatchObject({ status: 'criando' });
+    expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null });
   });
 
   it('todas as tentativas pararam na conexão (AUTH → AUTH): continua marcada e, fora da janela, é encerrada (sem dúvida) como antes', async () => {
@@ -61,6 +67,7 @@ describe('F3-FIX7b achado A: conexão falhou e depois a tentativa ficou SEM RESP
     w.advance(8 * 24 * 3600_000);
     automatico.failNextSchedule('PAYMENT_PROVIDER_AUTH', 502, 'chave recusada');
     await w.scheduler.run(MANDATE_SCOPE);
+    expect(automatico.scheduled).toHaveLength(2);
     expect(w.charges.all()[0]).toMatchObject({ status: 'falhou', outcomeUncertain: false, failureCode: 'PSP_INDISPONIVEL' });
   });
 
@@ -72,9 +79,13 @@ describe('F3-FIX7b achado A: conexão falhou e depois a tentativa ficou SEM RESP
     await w.scheduler.run(MANDATE_SCOPE);
     w.advance(3 * 60_000);
     await w.scheduler.run(MANDATE_SCOPE);
-    expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null });
+    expect(w.charges.all()[0]).toMatchObject({ status: 'criando', failureCode: null, outcomeUncertain: false });
     w.advance(8 * 24 * 3600_000);
+    automatico.failNextSchedule('PAYMENT_PROVIDER_AUTH', 502, 'chave recusada');
     await w.scheduler.run(MANDATE_SCOPE);
+    // Fora da janela não há nova tentativa (a falha enfileirada fica sem uso): o desfecho vem só da marca.
+    expect(automatico.scheduled).toHaveLength(2);
     expect(w.charges.all()[0]).toMatchObject({ status: 'criando' });
+    expect(w.charges.all()[0]!.status).not.toBe('falhou');
   });
 });

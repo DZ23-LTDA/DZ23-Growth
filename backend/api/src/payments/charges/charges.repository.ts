@@ -258,7 +258,9 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
              d.fine_bp, d.interest_monthly_bp, d.party_id,
              (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', s.id::text, 'kind', s.kind, 'reversalOf', s.reversal_of::text,
                        'paidOn', s.paid_on::text, 'createdAt', pg_catalog.to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                       'principalCents', s.principal_cents, 'fineCents', s.fine_cents, 'interestCents', s.interest_cents) ORDER BY s.paid_on, s.created_at, s.id), '[]'::jsonb)
+                       'principalCents', s.principal_cents, 'fineCents', s.fine_cents, 'interestCents', s.interest_cents,
+                       'ownFineCents', s.own_fine_cents, 'ownInterestCents', s.own_interest_cents, 'chargesRoundingRule', s.charges_rounding_rule)
+                       ORDER BY s.paid_on, s.created_at, s.id), '[]'::jsonb)
                 FROM public.fin_settlements AS s
                WHERE s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id) AS settlements,
              ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
@@ -303,7 +305,10 @@ export class DrizzleChargesRepository implements ChargesRepository<DatabaseTrans
       documentNumber: (row.document_number as string | null) ?? null, fineBp: Number(row.fine_bp), interestMonthlyBp: Number(row.interest_monthly_bp),
       costCenterIds: (row.cost_center_ids as Array<string | null>) ?? [], payer,
       settlements: ((row.settlements as ImputationSettlement[] | null) ?? []).map((item) => ({ ...item,
-        principalCents: Number(item.principalCents), fineCents: Number(item.fineCents), interestCents: Number(item.interestCents) })),
+        principalCents: Number(item.principalCents), fineCents: Number(item.fineCents), interestCents: Number(item.interestCents),
+        ownFineCents: item.ownFineCents === null || item.ownFineCents === undefined ? null : Number(item.ownFineCents),
+        ownInterestCents: item.ownInterestCents === null || item.ownInterestCents === undefined ? null : Number(item.ownInterestCents),
+        chargesRoundingRule: item.chargesRoundingRule ?? null })),
       timeZone: checkedTimeZone(row.company_timezone),
     };
   }

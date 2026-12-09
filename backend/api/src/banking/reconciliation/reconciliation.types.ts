@@ -68,6 +68,8 @@ export interface InstallmentCandidate extends TitleVisibilityFields {
   discountUntil: string | null;
   fineBp: number;
   interestMonthlyBp: number;
+  /** F3-FIX9 (item 4b): multa e juros já pagos adiantados por baixas anteriores da parcela (`chargesCredit`); ausente = 0. */
+  chargesCredit?: { fineCents: number; interestCents: number };
 }
 
 /** Linha pendente de outra conta da empresa (sinal oposto), candidata a `transferencia`. */

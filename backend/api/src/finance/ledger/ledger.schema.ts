@@ -123,6 +123,10 @@ export const finSettlements = pgTable('fin_settlements', {
   reason: text('reason'),
   createdAt: createdAt(),
   createdBy: text('created_by').notNull(),
+  // F3-FIX9 (001801): retrato dos encargos do próprio principal quitado (só na baixa; legado e estorno: null).
+  ownFineCents: money('own_fine_cents'),
+  ownInterestCents: money('own_interest_cents'),
+  chargesRoundingRule: text('charges_rounding_rule'),
 });
 
 export const finTransfers = pgTable('fin_transfers', {

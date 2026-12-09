@@ -1,12 +1,14 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { boolean, bigint, integer, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
+import { chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { ReconciliationError, RECONCILIATION_ERRORS } from './reconciliation.types.js';
 
 import type { FinanceDirection } from '../../../../shared/src/finance.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { FinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
 import type { DocumentAggregate } from '../../finance/ledger/ledger.types.js';
+import type { ImputationSettlement } from '../../finance/ledger/settlement-imputation.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
 import type {
   BankTransactionStatus,
@@ -217,11 +219,19 @@ type SettlementDbRow = {
   expected_bank_account_id: string | null; cost_center_ids: Array<string | null>; reversed: boolean; linked: boolean;
 };
 
+/** Baixa lida do `jsonb` (bigint chega como número ou texto). */
+function numericSettlement(item: ImputationSettlement): ImputationSettlement {
+  const optional = (value: unknown) => (value === null || value === undefined ? null : Number(value));
+  return { ...item, principalCents: Number(item.principalCents), fineCents: Number(item.fineCents), interestCents: Number(item.interestCents),
+    ownFineCents: optional(item.ownFineCents), ownInterestCents: optional(item.ownInterestCents), chargesRoundingRule: item.chargesRoundingRule ?? null };
+}
+
 type InstallmentDbRow = {
   installment_id: string; document_id: string; direction: FinanceDirection; party_id: string | null; party_document: string | null; party_name: string | null;
   description: string; document_number: string | null; due_date: string; amount_cents: string; paid_cents: string; discount_cents: string;
   discount_until: string | null; fine_bp: number; interest_monthly_bp: number; owner_id: string; expected_bank_account_id: string | null;
   cost_center_ids: Array<string | null>;
+  settlements: ImputationSettlement[] | null;
 };
 
 const ACTIVE = (alias: string) => sql.raw(`NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos AS u
@@ -301,7 +311,14 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
              i.paid_cents::text AS paid_cents, i.discount_cents::text AS discount_cents, i.discount_until::text AS discount_until, d.fine_bp,
              d.interest_monthly_bp, i.owner_id, i.expected_bank_account_id::text AS expected_bank_account_id,
              ARRAY(SELECT a.cost_center_id::text FROM public.fin_allocations AS a
-                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids
+                    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id ORDER BY a.line) AS cost_center_ids,
+             (SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', s.id::text, 'kind', s.kind, 'reversalOf', s.reversal_of::text,
+                       'paidOn', s.paid_on::text, 'createdAt', pg_catalog.to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                       'principalCents', s.principal_cents, 'fineCents', s.fine_cents, 'interestCents', s.interest_cents,
+                       'ownFineCents', s.own_fine_cents, 'ownInterestCents', s.own_interest_cents, 'chargesRoundingRule', s.charges_rounding_rule)
+                       ORDER BY s.paid_on, s.created_at, s.id), '[]'::jsonb)
+                FROM public.fin_settlements AS s
+               WHERE s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id) AS settlements
         FROM public.fin_installments AS i
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
         LEFT JOIN public.parties AS p ON p.tenant_id = d.tenant_id AND p.company_id = d.company_id AND p.id = d.party_id
@@ -321,6 +338,9 @@ export class DrizzleReconciliationRepository implements ReconciliationRepository
         openCents: amountCents - paidCents, discountCents: Number(row.discount_cents), discountUntil: row.discount_until, fineBp: Number(row.fine_bp),
         interestMonthlyBp: Number(row.interest_monthly_bp), ownerId: row.owner_id, expectedBankAccountId: row.expected_bank_account_id,
         costCenterIds: row.cost_center_ids ?? [],
+        // F3-FIX9 (4b): o devido da sugestão desconta o que baixas anteriores já pagaram de multa e juros.
+        chargesCredit: chargesCredit((row.settlements ?? []).map(numericSettlement), { dueDate: row.due_date, amountCents },
+          { fineBp: Number(row.fine_bp), interestMonthlyBp: Number(row.interest_monthly_bp) }),
       };
     });
   }
@@ -575,7 +595,9 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
           partyName: party?.name ?? null, description: doc.description, documentNumber: doc.documentNumber, dueDate: installment.dueDate,
           amountCents: installment.amountCents, paidCents: installment.paidCents, openCents: open, discountCents: installment.discountCents,
           discountUntil: installment.discountUntil, fineBp: doc.fineBp, interestMonthlyBp: doc.interestMonthlyBp, ownerId: installment.ownerId,
-          expectedBankAccountId: installment.expectedBankAccountId, costCenterIds: aggregate.allocations.map((row) => row.costCenterId) });
+          expectedBankAccountId: installment.expectedBankAccountId, costCenterIds: aggregate.allocations.map((row) => row.costCenterId),
+          chargesCredit: chargesCredit(aggregate.settlements.filter((row) => row.installmentId === installment.id), installment,
+            { fineBp: doc.fineBp, interestMonthlyBp: doc.interestMonthlyBp }) });
       }
     }
     const distance = (date: string) => Math.abs(Date.parse(`${date}T00:00:00Z`) - Date.parse(`${query.around}T00:00:00Z`));

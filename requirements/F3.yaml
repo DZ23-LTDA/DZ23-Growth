@@ -549,7 +549,7 @@ requisitos:
     origem: ["Plano §18.9", "ADR-0002 D-01"]
     testes: [f3-fuso-business-date.test.ts, f3-fuso-titulos.test.ts, f3-fuso-cobranca.test.ts, f3-fuso-regua.test.ts, f3-fuso-worker.test.ts, f3-fuso-configuracao.test.ts, f3-fuso-migration.test.ts, f3-fuso.integration.test.ts]
     evidencias: [FUSO/]
-    estado: PASS
+    estado: PARTIAL
     nota: "F3-FUSO: public.companies.timezone (IANA, padrão America/Sao_Paulo, CHECK) + função única businessToday(now, fuso); hoje/atraso/cobrança/régua/worker por empresa. Fora: extrato com hora (OFX/Open Finance), AccountingEvent.timezone (FUSO/juncoes §5 → FIX9), automações/painel/importações."
 
   - id: REQ-F3-050

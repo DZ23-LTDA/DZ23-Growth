@@ -136,6 +136,17 @@ export function applyBp(cents: number, bp: number): number {
 }
 
 /**
+ * F3-FIX9 (L-11): valor reajustado por pontos-base, arredondando o valor FINAL (`cents × (10000 + bp) / 10000`, NBR 5891).
+ * É o que o reajuste do catálogo e a lista percentual usam, para darem o mesmo preço em todo empate (arredondar só o
+ * acréscimo e somar daria outro valor no empate: 3 + 50 % → 3 + 2 = 5, e não 4,5 → 4). Pode dar negativo (quem chama decide).
+ */
+export function adjustByBp(cents: number, bp: number): number {
+  const value = toBigCents(cents);
+  if (!Number.isSafeInteger(bp)) throw new MoneyError('PERCENT_INVALID');
+  return fromBig(divideRoundHalfEven(value * (BP_SCALE + BigInt(bp)), BP_SCALE));
+}
+
+/**
  * F2-D1: valor reajustado por um percentual decimal (até 6 casas, ponto; "4.832100" = 4,8321 %):
  * `cents × (1 + p/100)`, NBR 5891 (empate → par). Para reajuste de contrato pelo
  * acumulado do índice, que não cabe em pontos-base inteiros. Percentual de −100 % para baixo
