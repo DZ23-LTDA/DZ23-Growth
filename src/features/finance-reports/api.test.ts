@@ -30,6 +30,16 @@ describe("fluxo de caixa", () => {
     const query = (mocked.get.mock.calls[0]![1] as { query: Record<string, unknown> }).query;
     expect(query).toEqual({ from: "2026-12-01", to: "2026-12-31", granularity: "dia" });
   });
+
+  it("lote 18 (Codex MÉDIO): resposta sem o corpo do relatório é erro, nunca \"sem dados\"", async () => {
+    mocked.get.mockResolvedValue(ok([]));
+    await expect(getCashFlow({ from: "2026-12-01", to: "2026-12-31", granularity: "dia" })).rejects.toMatchObject({ code: "server" });
+    const { ledgerCheck: _ignored, ...semConferencia } = cashFlow();
+    mocked.get.mockResolvedValue(ok(semConferencia));
+    await expect(getCashFlow({ from: "2026-12-01", to: "2026-12-31", granularity: "dia" })).rejects.toMatchObject({ code: "server" });
+    mocked.get.mockResolvedValue(ok({ ...cashFlow(), rows: "x" }));
+    await expect(getCashFlow({ from: "2026-12-01", to: "2026-12-31", granularity: "dia" })).rejects.toMatchObject({ code: "server" });
+  });
 });
 
 describe("DRE e modelos", () => {

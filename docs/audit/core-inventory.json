@@ -1,6 +1,6 @@
 {
   "repo": "dz23-ia",
-  "commit": "7ce381be987f95e61beb0136a08c5feb3c296990",
+  "commit": "889eb8be9d5d8ba4050550f6a9d65965dfe84e4b",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
   "file_count": 4228,
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 13692
+      "size": 13818
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -8732,7 +8732,7 @@
     },
     {
       "path": "backend/tests/onboarding-missions-f2.test.ts",
-      "size": 7097
+      "size": 7127
     },
     {
       "path": "backend/tests/onboarding-missions-f3.test.ts",
@@ -10104,7 +10104,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 404487
+      "size": 404489
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10528,7 +10528,7 @@
     },
     {
       "path": "e2e/helpers/owner-session.ts",
-      "size": 9424
+      "size": 9780
     },
     {
       "path": "e2e/helpers/real-contract.ts",
@@ -11828,7 +11828,7 @@
     },
     {
       "path": "src/app/modules/screen-state-coverage.test.ts",
-      "size": 11206
+      "size": 11564
     },
     {
       "path": "src/app/modules/shortcuts.test.ts",
@@ -13172,7 +13172,7 @@
     },
     {
       "path": "src/features/banking/BankAccountsView.test.tsx",
-      "size": 16793
+      "size": 18293
     },
     {
       "path": "src/features/banking/BankAccountsView.tsx",
@@ -13240,7 +13240,7 @@
     },
     {
       "path": "src/features/banking/hooks.ts",
-      "size": 4835
+      "size": 5053
     },
     {
       "path": "src/features/banking/keys.ts",
@@ -13700,7 +13700,7 @@
     },
     {
       "path": "src/features/finance-reports/CashFlowView.tsx",
-      "size": 16583
+      "size": 16382
     },
     {
       "path": "src/features/finance-reports/DreLayoutEditor.test.tsx",
@@ -13732,11 +13732,11 @@
     },
     {
       "path": "src/features/finance-reports/api.test.ts",
-      "size": 4688
+      "size": 5443
     },
     {
       "path": "src/features/finance-reports/api.ts",
-      "size": 9615
+      "size": 10010
     },
     {
       "path": "src/features/finance-reports/chart-points.ts",
@@ -14656,7 +14656,7 @@
     },
     {
       "path": "src/features/reconciliation/hooks.ts",
-      "size": 7486
+      "size": 7726
     },
     {
       "path": "src/features/reconciliation/keys.ts",
@@ -15824,11 +15824,11 @@
     },
     {
       "path": "src/pages/settings/AccessProfilesPage.test.tsx",
-      "size": 11891
+      "size": 13389
     },
     {
       "path": "src/pages/settings/AccessProfilesPage.tsx",
-      "size": 27255
+      "size": 28855
     },
     {
       "path": "src/pages/settings/AuditPage.navigation.test.ts",
@@ -16920,7 +16920,7 @@
     }
   ],
   "atomic_snapshot": false,
-  "dirty_state": "CLEAN",
+  "dirty_state": "DIRTY_WORKING_TREE",
   "content_read": false,
   "partial": false,
   "limits": {

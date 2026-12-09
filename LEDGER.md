@@ -70,7 +70,7 @@ PENDÊNCIAS, RTM, required-checks, plano de `down/`) vêm **antes das telas** (o
 | 10 | Onda 7 | I1 títulos, I2 contas/saldos, I3 conciliação, I4 cobranças/página pública/régua, I5 fluxo e DRE | 1–4 | Claude Sonnet (telas) | FEITA (lotes 13–15, CI verde) | plano F3 §Parte I |
 | 11 | Onda 8 | I6 lotes/DDA, I7 configurações, I8 início/busca, H2 matriz de acesso | onda 7 | Sonnet (telas) / Opus (H2) | FEITA em 09/12 (I6+I7+I8+H2+FIX11), commit da onda 8; auditoria tripla a seguir | `evidencias/F03/FIX11/README.md` |
 | 12 | Onda 9 | C5 corte do legado no backend (migração `001800`), C6 corte no front | ondas 7–8 | Opus / Sonnet | FEITA em 09/12 (C5 migração 001900 + C6), commit da onda 9 | `evidencias/F03/C5/README.md`, `evidencias/F03/C6/README.md` |
-| 13 | Onda 10 | J1 virada de fase (`CURRENT_PHASE = F3`) | tudo | coordenador | NOT_STARTED | plano F3 §Parte J |
+| 13 | Onda 10 | J1 virada de fase (`CURRENT_PHASE = F3`) | tudo | coordenador | FEITA em 09/12 (commit 7ce381be; menu por ramo, N I, missões; e2e menu/a11y/responsive verdes); auditoria do lote 18 a seguir | `evidencias/F03/J1/README.md` |
 | 14 | Onda 11 | J2 critério de pronto em navegador real | J1 | Sonnet + coordenador | NOT_STARTED | idem |
 | 15 | Onda 12 | J3 gates, relatório, auditoria tripla/complementar, publicação (retrato em `main` + tag `fase-3`) | J2, PEND-09 | coordenador | NOT_STARTED | idem; GOAL §33 |
 | — | F3-EXPURGO | eliminação ao fim da guarda (irreversível) | F3-GUARDA + validação jurídica + aprovação da dona | a definir | NOT_READY | matriz de guarda §4 item 6 |

@@ -164,7 +164,11 @@ export async function getCashFlow(params: CashFlowParams): Promise<CashFlowRepor
   if (params.bankAccountIds && params.bankAccountIds.length > 0) query.bankAccountIds = params.bankAccountIds.join(",");
   const data = unwrap<CashFlowReport & { report?: CashFlowReport }>(await api.get("/api/finance/cash-flow", { query, ...QUIET }));
   const report = data.report ?? data;
-  return { ...report, rows: asList(report.rows), overdue: report.overdue ?? { inCents: 0, outCents: 0 }, partial: report.partial === true };
+  // Lote 18 (Codex): resposta sem o corpo do relatório é contrato quebrado — vira erro na tela, nunca "sem dados".
+  if (!report || Array.isArray(report) || !Array.isArray(report.rows) || typeof report.ledgerCheck?.differenceCents !== "number") {
+    throw new ApiError({ code: "server", httpStatus: 502, message: "O fluxo de caixa veio incompleto do servidor. Tente de novo em instantes." });
+  }
+  return { ...report, rows: report.rows, overdue: report.overdue ?? { inCents: 0, outCents: 0 }, partial: report.partial === true };
 }
 
 /* ------------------------------------------------------------------------------------------------

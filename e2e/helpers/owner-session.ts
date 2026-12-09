@@ -88,6 +88,11 @@ const OBJECT_FIXTURES: Record<string, (branch: OwnerBranch) => unknown> = {
     return { missions, done: 1, total: missions.length };
   },
   "/api/pos/register/current": () => null,
+  // F3 (lote 18): empresa nova — fluxo de caixa sem movimento e conferido com o razão (o app recusa relatório sem corpo).
+  "/api/finance/cash-flow": () => ({
+    granularity: "mes", from: "2026-12", to: "2026-12", rows: [], partial: false,
+    overdue: { inCents: 0, outCents: 0 }, ledgerCheck: { ledgerCashCents: 0, differenceCents: 0 },
+  }),
   // F2-J1: a empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7).
   "/api/crm/pipelines": () => ({ items: [DEFAULT_PIPELINE] }),
   "/api/profile": () => ({

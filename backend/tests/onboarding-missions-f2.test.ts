@@ -85,7 +85,7 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
   it('caixa desligado: comércio fica sem primeira_venda_caixa na lista e no total', () => {
     const response = computeMissions(context({ disabledModules: ['pos'] }));
     expect(ids(response)).not.toContain('primeira_venda_caixa');
-    // F2-J1: comércio na F2 tem 8; sem o caixa, 7.
+    // F3-J1: comércio na F3 tem 12 (8 da F2 + 4 do financeiro); sem o caixa, 11.
     expect(response).toMatchObject({ done: 0, total: 11 });
   });
 

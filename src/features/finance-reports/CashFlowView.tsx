@@ -38,11 +38,9 @@ function defaultRange(granularity: CashGranularity, today: string): Range {
 
 /** "Vazio" só se nada foi lançado E não há o que avisar: parcial e diferença do razão nunca somem. */
 const isBlank = (report: CashFlowReport) =>
-  // Resposta sem o corpo do relatório (empresa nova, lista vazia): não há nada a mostrar além do aviso de vazio.
-  !report.ledgerCheck || !report.overdue || !Array.isArray(report.rows)
-  || (!report.partial && report.ledgerCheck.differenceCents === 0
-    && report.overdue.inCents === 0 && report.overdue.outCents === 0
-    && report.rows.every((row) => [row.openingCents, row.realizedInCents, row.realizedOutCents, row.plannedInCents, row.plannedOutCents, row.closingRealizedCents, row.closingProjectedCents].every((value) => value === 0)));
+  !report.partial && report.ledgerCheck.differenceCents === 0
+  && report.overdue.inCents === 0 && report.overdue.outCents === 0
+  && report.rows.every((row) => [row.openingCents, row.realizedInCents, row.realizedOutCents, row.plannedInCents, row.plannedOutCents, row.closingRealizedCents, row.closingProjectedCents].every((value) => value === 0));
 
 const HEADERS = ["Saldo inicial", "Entradas realizadas", "Saídas realizadas", "Entradas previstas", "Saídas previstas", "Saldo realizado", "Saldo projetado"] as const;
 
