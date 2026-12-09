@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "18e371fe918db2a90f6cd95342159717719440bc",
+  "commit": "f64d9ed870c4ca958d1e03d814502330e8ae4e67",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4223,
+  "file_count": 4228,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24554
+      "size": 24589
     },
     {
       "path": ".gitignore",
@@ -2407,6 +2407,10 @@
       "size": 33268
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261203001901_f3_fix14_titulo_recusa_pessoa_excluida.sql",
+      "size": 10914
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2773,6 +2777,10 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001900_f3_corte_financeiro_legado.sql",
       "size": 7850
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001901_f3_fix14_titulo_recusa_pessoa_excluida.sql",
+      "size": 3306
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -6600,7 +6608,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 39007
+      "size": 39140
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7629,6 +7637,18 @@
     {
       "path": "backend/tests/f3-fix11-migration.test.ts",
       "size": 4364
+    },
+    {
+      "path": "backend/tests/f3-fix14-migration.test.ts",
+      "size": 6510
+    },
+    {
+      "path": "backend/tests/f3-fix14-rota-pessoa-recusada.test.ts",
+      "size": 6432
+    },
+    {
+      "path": "backend/tests/f3-fix14.integration.test.ts",
+      "size": 17878
     },
     {
       "path": "backend/tests/f3-fix2-cobrancas-concorrencia-migration.test.ts",
@@ -10084,7 +10104,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 403617
+      "size": 403897
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
