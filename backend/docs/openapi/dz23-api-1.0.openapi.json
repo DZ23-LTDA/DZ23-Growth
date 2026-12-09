@@ -75058,6 +75058,1948 @@
         }
       }
     },
+    "/api/finance/bank-accounts/{id}/statements/pdf": {
+      "post": {
+        "summary": "Lê o extrato em PDF da conta num rascunho para conferência (nada entra no extrato ainda)",
+        "tags": [
+          "finance"
+        ],
+        "description": "multipart/form-data: file (PDF de texto até 5 MB e 30 páginas; escaneado, com senha ou de leiaute desconhecido é recusado). Leiautes: valor-cd, credito-debito, agrupado-por-dia. Devolve o rascunho com as linhas, os motivos de dúvida de cada uma, a soma, os saldos do PDF e differenceCents = (saldo final − inicial) − soma. O mesmo PDF na mesma conta devolve o lote que já existe (200 reused: true). O PDF não é guardado (só o hash). Exige reconciliation.create e a conta no escopo do perfil.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta bancária"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Mesmo PDF: o lote que já existe, reused: true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Mesmo PDF: o lote que já existe, reused: true",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Rascunho { batchId, status: extraido, layout, totais, differenceCents, lines[] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Rascunho { batchId, status: extraido, layout, totais, differenceCents, lines[] }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "STATEMENT_MULTIPART_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conta inexistente, de outra empresa ou fora do escopo de contas do perfil (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta inexistente, de outra empresa ou fora do escopo de contas do perfil (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_BANK_ACCOUNT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_BANK_ACCOUNT_INACTIVE",
+                            "STATEMENT_CONCURRENT_IMPORT",
+                            "STATEMENT_PDF_BATCH_CLOSED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "PDF acima de 5 MB ou de 30 páginas (HTTP 413).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "PDF acima de 5 MB ou de 30 páginas (HTTP 413).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_FILE_TOO_LARGE",
+                            "STATEMENT_PDF_TOO_MANY_PAGES"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "O arquivo não é PDF (HTTP 415).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O arquivo não é PDF (HTTP 415).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_PDF_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "PDF escaneado (sem texto), com senha, quebrado, de leiaute desconhecido ou sem lançamentos (HTTP 422).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "PDF escaneado (sem texto), com senha, quebrado, de leiaute desconhecido ou sem lançamentos (HTTP 422).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_FILE_REQUIRED",
+                            "STATEMENT_PDF_NO_TEXT",
+                            "STATEMENT_PDF_ENCRYPTED",
+                            "STATEMENT_PDF_INVALID",
+                            "STATEMENT_PDF_LAYOUT_UNKNOWN",
+                            "STATEMENT_PDF_TIMEOUT",
+                            "STATEMENT_EMPTY",
+                            "STATEMENT_TOO_MANY_LINES"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Extratos em PDF da conta (rascunhos e conferidos), sem as linhas",
+        "tags": [
+          "finance"
+        ],
+        "description": "Exige reconciliation.view e a conta no escopo do perfil. ?page (1…) e ?pageSize (1–200, padrão 50).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "page",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "companyId",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta bancária"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items, total, page, pageSize }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ items, total, page, pageSize }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "STATEMENT_MULTIPART_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conta inexistente, de outra empresa ou fora do escopo de contas do perfil (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta inexistente, de outra empresa ou fora do escopo de contas do perfil (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_BANK_ACCOUNT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/bank-accounts/{id}/statements/pdf/{batchId}": {
+      "get": {
+        "summary": "Extrato em PDF: o rascunho com as linhas (ou só os números, depois de conferido ou descartado)",
+        "tags": [
+          "finance"
+        ],
+        "description": "Exige reconciliation.view e a conta no escopo do perfil. Lote de outra conta ou inexistente → 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta bancária"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "batchId",
+            "required": true,
+            "description": "UUID do lote do PDF"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ batchId, status, totais, differenceCents, lines[] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ batchId, status, totais, differenceCents, lines[] }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "STATEMENT_MULTIPART_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_BANK_ACCOUNT_NOT_FOUND",
+                            "STATEMENT_PDF_BATCH_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/bank-accounts/{id}/statements/pdf/{batchId}/review": {
+      "post": {
+        "summary": "Conferir o extrato em PDF: aplica correções e decisões e importa (segue para a conciliação)",
+        "tags": [
+          "finance"
+        ],
+        "description": "JSON: { lines?: [{ id, decision?: importar|excluir, postedOn?, amountCents? (centavos, ≠ 0), description? }], acceptDifference?: boolean }. Linha duvidosa precisa de decisão explícita; linha a importar precisa de data e valor; soma que não bate só com acceptDifference: true. Importa pelo mesmo caminho do OFX (sem duplicar: chave por conta, data, valor, descrição lida e ordem) e chama a conciliação automática. Exige reconciliation.create e a conta no escopo do perfil.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta bancária"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "batchId",
+            "required": true,
+            "description": "UUID do lote do PDF"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ batchId, status: importado, importId, newLines, duplicateLines, excludedLines, differenceCents, differenceAccepted }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ batchId, status: importado, importId, newLines, duplicateLines, excludedLines, differenceCents, differenceAccepted }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "STATEMENT_MULTIPART_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_BANK_ACCOUNT_NOT_FOUND",
+                            "STATEMENT_PDF_BATCH_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_BANK_ACCOUNT_INACTIVE",
+                            "STATEMENT_CONCURRENT_IMPORT",
+                            "STATEMENT_PDF_BATCH_CLOSED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Linha duvidosa sem decisão, linha sem data/valor (details.lines), soma que não bate sem acceptDifference (details.differenceCents) ou nada a importar (HTTP 422).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Linha duvidosa sem decisão, linha sem data/valor (details.lines), soma que não bate sem acceptDifference (details.differenceCents) ou nada a importar (HTTP 422).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_PDF_REVIEW_INVALID",
+                            "STATEMENT_PDF_DIFFERENCE_NOT_ACCEPTED",
+                            "STATEMENT_PDF_NOTHING_TO_IMPORT",
+                            "STATEMENT_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/bank-accounts/{id}/statements/pdf/{batchId}/discard": {
+      "post": {
+        "summary": "Descartar o rascunho do extrato em PDF (nada é importado)",
+        "tags": [
+          "finance"
+        ],
+        "description": "Só lote `extraido`. As linhas lidas são apagadas; o mesmo PDF pode ser enviado de novo. Exige reconciliation.create e a conta no escopo do perfil.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID da conta bancária"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "batchId",
+            "required": true,
+            "description": "UUID do lote do PDF"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ batchId, status: descartado }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ batchId, status: descartado }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Pedido inválido (filtros, csvMapping que não é JSON) ou corpo que não é multipart (HTTP 400).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "STATEMENT_MULTIPART_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão (HTTP 401).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Sem sessão (HTTP 401).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil não tem reconciliation (create para importar, view para ler) (HTTP 403).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta inexistente/fora do escopo, ou lote de PDF que não é desta conta (HTTP 404).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FINANCE_BANK_ACCOUNT_NOT_FOUND",
+                            "STATEMENT_PDF_BATCH_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Conta desativada, importação ao mesmo tempo ou lote já conferido/descartado (HTTP 409).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "STATEMENT_BANK_ACCOUNT_INACTIVE",
+                            "STATEMENT_CONCURRENT_IMPORT",
+                            "STATEMENT_PDF_BATCH_CLOSED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A auditoria não gravou; nada foi importado (HTTP 503).",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/finance/bank-connections": {
       "get": {
         "summary": "Conexões de Open Finance da empresa (situação, última atualização e próxima ação)",

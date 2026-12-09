@@ -424,7 +424,9 @@ export class FinanceLedgerService<Tx = unknown> {
     const key = requireKey(input.idempotencyKey);
     const direction = requireOneOf(input.direction, FINANCE_DIRECTIONS, 'Direção');
     const origin = requireOneOf(input.origin, FINANCE_ORIGINS, 'Origem');
-    if ((isLockedOrigin(origin) && actor.via !== origin) || origin === 'renegociacao' || (origin === 'migracao' && actor.via !== 'migracao')) {
+    // F3-TARIFA: o título da tarifa do provedor (e da devolução dela) só nasce da liquidação da cobrança (`via: 'cobranca'`).
+    if ((isLockedOrigin(origin) && actor.via !== origin) || origin === 'renegociacao' || (origin === 'migracao' && actor.via !== 'migracao')
+      || (origin === 'cobranca' && actor.via !== 'cobranca')) {
       throw new FinanceServiceError('FINANCE_ORIGIN_RESERVED');
     }
     if (!Array.isArray(input.allocations) || input.allocations.length === 0) throw invalid('Rateio: informe ao menos uma categoria com valor.');

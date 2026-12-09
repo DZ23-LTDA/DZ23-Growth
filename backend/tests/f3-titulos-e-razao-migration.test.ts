@@ -129,7 +129,9 @@ describe(`F3-B2: migração ${name}`, () => {
 
   it('listas iguais às de shared/finance.ts: origens, situações da parcela, formas de pagamento e fontes da baixa', () => {
     const documents = block(sql, 'CREATE TABLE public.fin_documents (', '\n);');
-    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS)})`);
+    // F3-TARIFA: a 001802 acrescentou 'cobranca' no fim da lista (f3-tarifa-migration.test.ts confere a lista inteira lá);
+    // aqui, a 000300 tem a lista de antes.
+    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => origin !== 'cobranca'))})`);
     expect(documents).toContain(`direction = ANY (${list(['receber', 'pagar'])})`);
     expect(documents).toContain(`status = ANY (${list(['ativo', 'cancelado', 'renegociado'])})`);
     expect(documents).toContain('installments_count BETWEEN 1 AND 360');

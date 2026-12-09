@@ -16,6 +16,7 @@
  *
  * Rotas só do simulador (nunca existem no Asaas):
  *   POST /__sim/boletos/:id/pagar            marca a cobrança RECEIVED e dispara PAYMENT_RECEIVED
+ *                                            corpo opcional { tarifaCentavos } (F3-TARIFA): netValue = valor − tarifa
  *   POST /__sim/pagamentos/:id/executar      pague-contas PAID / transferência DONE (BILL_PAID / TRANSFER_DONE)
  *   POST /__sim/pagamentos/:id/falhar        FAILED (BILL_FAILED / TRANSFER_FAILED)
  *   POST /__sim/dda { cnpj, quantidade?, desde?, comLinhaInvalida? }  boletos sintéticos contra o CNPJ
@@ -87,7 +88,8 @@ export interface PartnerSimulator {
   transferByReference(externalReference: string): Json | null;
   /** Linha digitável de cobrança válida (sintética) com valor e vencimento embutidos. */
   sampleLinhaDigitavel(input: { amountCents: number; dueDate: string }): string;
-  payBoleto(paymentId: string): Promise<WebhookDelivery>;
+  /** F3-TARIFA: `feeCents` = tarifa do provedor; o `netValue` da cobrança paga vira valor − tarifa (sem ela, líquido = bruto). */
+  payBoleto(paymentId: string, options?: { feeCents?: number }): Promise<WebhookDelivery>;
   executePayment(id: string): Promise<WebhookDelivery>;
   failPayment(id: string): Promise<WebhookDelivery>;
   createDdaBoletos(input: { cnpj: string; quantity?: number; since?: string; withInvalidLine?: boolean }): Json[];
@@ -262,11 +264,14 @@ export async function startPartnerSimulator(options: {
     return delivery;
   };
 
-  const payBoleto = (id: string) => {
+  const payBoleto = (id: string, options: { feeCents?: number } = {}) => {
     const payment = payments.get(id);
     if (!payment || payment.deleted === true) throw new Error('cobrança não encontrada no simulador');
     const today = businessToday();
-    Object.assign(payment, { status: 'RECEIVED', paymentDate: today, clientPaymentDate: today });
+    const valueCents = toCents(payment.value as number);
+    const feeCents = options.feeCents ?? 0;
+    if (!Number.isSafeInteger(feeCents) || feeCents < 0 || feeCents > valueCents) throw new Error('tarifa inválida no simulador');
+    Object.assign(payment, { status: 'RECEIVED', paymentDate: today, clientPaymentDate: today, netValue: toDecimal(valueCents - feeCents) });
     return deliver('PAYMENT_RECEIVED', 'payment', payment);
   };
 
@@ -323,7 +328,8 @@ export async function startPartnerSimulator(options: {
     const parts = url.pathname.split('/').filter(Boolean); // ['__sim', ...]
     try {
       if (method === 'POST' && parts[1] === 'boletos' && parts[3] === 'pagar' && parts[2]) {
-        return send(response, 200, { webhook: await payBoleto(parts[2]) });
+        const fee = (body as Json | null)?.tarifaCentavos;
+        return send(response, 200, { webhook: await payBoleto(parts[2], typeof fee === 'number' ? { feeCents: fee } : {}) });
       }
       if (method === 'POST' && parts[1] === 'pagamentos' && parts[2] && (parts[3] === 'executar' || parts[3] === 'falhar')) {
         return send(response, 200, { webhook: await settlePayment(parts[2], parts[3]) });

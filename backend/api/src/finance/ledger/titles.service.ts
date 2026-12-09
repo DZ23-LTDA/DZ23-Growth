@@ -233,6 +233,7 @@ export class FinanceTitlesError extends Error {
 export const ORIGIN_LABELS: Readonly<Record<FinanceOrigin, string>> = Object.freeze({
   manual: 'Lançamento manual', venda: 'Venda', contrato: 'Contrato', pdv: 'PDV', comissao: 'Comissão', conciliacao: 'Conciliação bancária',
   dda: 'DDA', importacao: 'Importação', migracao: 'Migração do sistema antigo', renegociacao: 'Renegociação', recorrencia: 'Recorrência', agente: 'Assistente',
+  cobranca: 'Tarifa do provedor de cobrança',
 });
 
 /** Tipo do anexo pelos primeiros bytes (a extensão e o Content-Type do envio não contam). */

@@ -36,7 +36,8 @@ describe('constantes do financeiro', () => {
   it('listas fechadas do plano', () => {
     expect(FINANCE_DIRECTIONS).toEqual(['receber', 'pagar']);
     expect(INSTALLMENT_STATUSES).toEqual(['aberta', 'parcial', 'paga', 'cancelada', 'renegociada']);
-    expect(FINANCE_ORIGINS).toHaveLength(12);
+    // F3-TARIFA (migração 001802): + 'cobranca' (tarifa do provedor e a devolução dela) — eram 12.
+    expect(FINANCE_ORIGINS).toHaveLength(13);
     expect(LOCKED_ORIGINS).toEqual(['venda', 'contrato', 'pdv', 'comissao']);
     for (const origin of LOCKED_ORIGINS) expect(FINANCE_ORIGINS).toContain(origin);
     expect(FINANCE_PAYMENT_METHODS).toHaveLength(22);

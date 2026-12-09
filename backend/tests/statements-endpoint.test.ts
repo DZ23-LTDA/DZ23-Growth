@@ -8,7 +8,8 @@ import { bankStatementsRouteAccess } from '../api/src/access-control/route-inven
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { InMemoryStatementsRepository } from '../api/src/banking/statements/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
-import { registerBankingStatementsRoutes } from '../api/src/plugins/banking-statements.js';
+import { registerBankingStatementPdfRoutes, registerBankingStatementsRoutes } from '../api/src/plugins/banking-statements.js';
+import { InMemoryStatementPdfRepository } from '../api/src/banking/statements/statement-pdf.repository.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
@@ -102,6 +103,8 @@ async function buildFixture(options: { audit?: AuditSink } = {}) {
   });
   await registerErrorHandlerPlugin(app);
   await registerBankingStatementsRoutes(app, { repository, audit: options.audit ?? new AuditTrailService({ repository: auditStore, nodeEnv: 'test' }) });
+  // F3-PDF: as rotas do PDF moram no mesmo plugin e no mesmo fragmento f3-extratos.
+  await registerBankingStatementPdfRoutes(app, { repository, pdfRepository: new InMemoryStatementPdfRepository(repository) });
   await app.ready();
   return { app, repository, auditStore, routes };
 }
@@ -186,7 +189,9 @@ describe('F3-D1: importar extrato', () => {
       const response = await upload(app, 'dono', ACCOUNT_A, file);
       expect(response.status, file.name).toBe(415);
       expect(response.body.error?.code).toBe('STATEMENT_PDF_NOT_SUPPORTED');
-      expect(response.body.error?.message).toBe("Envie o arquivo OFX (no internet banking, 'exportar extrato' em OFX ou Money). A leitura de PDF chega com a leitura de documentos.");
+      // F3-PDF (reescrito, Plano §18.8): o PDF não entra por esta rota (415, mesmo código), mas a mensagem agora aponta a
+      // importação de PDF com conferência (POST .../statements/pdf), em vez de "chega com a leitura de documentos".
+      expect(response.body.error?.message).toBe('Extrato em PDF passa por conferência antes de entrar: use "Importar PDF" (as linhas lidas só entram no extrato depois que você conferir) ou envie o arquivo OFX.');
     }
   });
 

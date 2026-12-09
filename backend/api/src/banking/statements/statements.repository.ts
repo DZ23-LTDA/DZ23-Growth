@@ -15,7 +15,8 @@ import type { DatabaseService, DatabaseTransaction } from '../../database/index.
  * (modo `number`: o CHECK do banco limita ao inteiro seguro do JavaScript).
  */
 export type StatementScope = { tenantId: string; companyId: string };
-export const STATEMENT_SOURCES = ['ofx', 'csv', 'open_finance'] as const;
+/** F3-PDF: `pdf` = extrato em PDF importado depois da conferência humana (rascunho em statement-pdf.repository.ts). */
+export const STATEMENT_SOURCES = ['ofx', 'csv', 'open_finance', 'pdf'] as const;
 export type StatementSource = (typeof STATEMENT_SOURCES)[number];
 export const BANK_TRANSACTION_STATUSES = ['pendente', 'conciliada', 'ignorada'] as const;
 export type BankTransactionStatus = (typeof BANK_TRANSACTION_STATUSES)[number];

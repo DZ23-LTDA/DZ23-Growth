@@ -28,7 +28,8 @@ import type { PartnerSimulator } from '../scripts/simuladores/parceiro-simulador
  *   - cobrança liquidada por webhook (repetido 3×: uma baixa, um evento), excedente → pagamento sem título,
  *     estorno no provedor, pendência resolvida;
  *   - lote pago (aviso repetido: um evento), DDA lançado, recorrência gerada e saldo inicial da conta.
- * Tarifa do provedor (`payment.provider_fee.recorded`) ainda não existe como fato (F3-TARIFA, ADR-0001 L-10).
+ * Tarifa do provedor (`payment.provider_fee.recorded`): emitida desde a F3-TARIFA (ADR-0001 L-10) — provas em f3-tarifa.test.ts
+ * e f3-tarifa.integration.test.ts.
  */
 const memoryOf = (sink: AccountingEventSink<unknown>): InMemoryAccountingEventStore => {
   if (sink instanceof AutoAccountingEventSink) return sink.memory;

@@ -4,6 +4,7 @@ import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { imputePayment } from '../../finance/ledger/settlement-imputation.js';
+import { ledgerProviderFeePort, providerFeeCents } from './provider-fee.js';
 import { isWebhookUuid } from './unapplied-payments.repository.js';
 
 import type { AmountDue, FinanceDirection, FinancePaymentMethod } from '../../../../shared/src/finance.js';
@@ -16,6 +17,7 @@ import type { PaymentImputation } from '../../finance/ledger/settlement-imputati
 import type { FinanceScope, FinanceSetupRepository } from '../../finance/setup/setup.repository.js';
 import type { WebhookEventsRepository } from '../../integrations/webhook-events/index.js';
 import type { ChargeKind, PaymentProvider, PaymentWebhookEvent } from '../payment-provider.port.js';
+import type { ProviderFeePort } from './provider-fee.js';
 import type {
   ChargeLookup,
   NewUnappliedPayment,
@@ -64,6 +66,11 @@ import type {
  *      pagamento). `refunded` não estorna sozinho: cria a pendência "Estorne a baixa no Financeiro".
  *   7. Eventos `mandate.*` (E6) e `payment.*` (E8) seguem pelas portas `MandateEventsPort` e
  *      `PaymentExecutionEventsPort`; sem porta ligada → `ignorado`, guardado.
+ *   8. F3-TARIFA (ADR-0001 L-10): o provedor informou o LÍQUIDO (`netCents`, da reconsulta quando houver) → a tarifa
+ *      (bruto − líquido) vira título a pagar em "tarifas" baixado na conta da baixa, com o evento
+ *      `payment.provider_fee.recorded`, na MESMA transação (`provider-fee.ts`). A baixa segue pelo bruto. Sem líquido,
+ *      nada muda; líquido inválido não derruba a baixa (só o log). No estorno, a tarifa só volta se o provedor informar
+ *      a devolução (`providerFeeRefundedCents`); senão fica, com trilha.
  *
  * A conciliação (D4) liga a linha do extrato à baixa que já existe (nunca baixa de novo).
  */
@@ -119,8 +126,8 @@ export interface WebhookInstallmentState {
   documentStatus: 'ativo' | 'cancelado' | 'renegociado';
 }
 
-/** O que a baixa usa do razão (B3). */
-export interface SettlementPort<Tx> {
+/** O que a baixa usa do razão (B3). F3-TARIFA: e a tarifa do provedor (`ProviderFeePort`). */
+export interface SettlementPort<Tx> extends ProviderFeePort<Tx> {
   installment(tx: Tx, scope: FinanceScope, installmentId: string): Promise<WebhookInstallmentState | null>;
   amountDue(tx: Tx, scope: FinanceScope, installmentId: string, payDate: string): Promise<AmountDue>;
   settle(tx: Tx, scope: FinanceScope, actor: FinanceActor, input: SettleInput): Promise<{ settlementId: string; installmentStatus: string }>;
@@ -417,6 +424,7 @@ export class PaymentWebhookService<Tx = unknown> {
 
     let paidCents = event.paidCents;
     let paidAt = event.paidAt;
+    let netCents = event.netCents;
     if (context.reconsult || event.providerChargeId.startsWith('cs_')) {
       const handle = await this.deps.providers.forCompany(scope, context.key);
       if (!handle) throw new PaymentWebhookError('PAYMENT_PROVIDER_NOT_CONFIGURED');
@@ -433,10 +441,12 @@ export class PaymentWebhookService<Tx = unknown> {
         if (found.status === 'ativa') return this.scheduleRecheck(scope, event, context);
         return this.ignore(context, event.eventId, 'PAYMENT_NOT_CONFIRMED', scope);
       }
+      // F3-TARIFA: o líquido anda junto com o bruto: valor da reconsulta → líquido da reconsulta (ausente = não informado).
+      netCents = found.paidCents !== undefined ? found.netCents : found.netCents ?? netCents;
       paidCents = found.paidCents ?? paidCents;
       paidAt = found.paidAt ?? paidAt;
     }
-    return this.settleConfirmed(scope, event, context, paidCents, paidAt);
+    return this.settleConfirmed(scope, event, context, paidCents, paidAt, netCents);
   }
 
   /** F3-FIX4 (5.1): grava a reconsulta (cobrança 'criando'/'ativa' desta empresa) e fecha o aviso como `ignorado`. */
@@ -530,7 +540,8 @@ export class PaymentWebhookService<Tx = unknown> {
     }
     if (found.status === 'paga') {
       await this.settleConfirmed(scope, { eventId: `recheck:${charge.id}`, providerChargeId: charge.providerChargeId ?? item.providerChargeId, chargeId: charge.id },
-        { key: item.provider, sha: '', reconsult: true, paymentRef: null }, found.paidCents ?? charge.amountCents, found.paidAt ?? now.toISOString());
+        { key: item.provider, sha: '', reconsult: true, paymentRef: null }, found.paidCents ?? charge.amountCents, found.paidAt ?? now.toISOString(),
+        found.paidCents !== undefined ? found.netCents : undefined);
       await resolve('paga', 'paga');
       return true;
     }
@@ -551,9 +562,13 @@ export class PaymentWebhookService<Tx = unknown> {
 
   /** A baixa de um pagamento que o provedor confirmou (aviso ou reconsulta da rotina). */
   private async settleConfirmed(scope: FinanceScope, event: { eventId: string; providerChargeId: string; chargeId?: string }, context: EventContext,
-    paidCents: number, paidAt: string): Promise<PaymentWebhookOutcome> {
+    paidCents: number, paidAt: string, netCents?: number): Promise<PaymentWebhookOutcome> {
     if (!Number.isSafeInteger(paidCents) || paidCents < 1) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
     const { paidOn, paidAtIso } = paymentDay(paidAt);
+    const feeCents = providerFeeCents(paidCents, netCents);
+    if (feeCents === null) this.warn({ event: 'payment_webhook.provider_fee_invalid', provider: context.key, code: 'NET_OUT_OF_RANGE' },
+      'aviso de pagamento: líquido informado pelo provedor fora de 0..bruto; a baixa segue pelo bruto, sem tarifa');
+    const fee = { grossCents: paidCents, netCents: netCents ?? paidCents, feeCents: feeCents ?? 0 };
 
     return this.deps.transaction(scope, async (tx) => {
       const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
@@ -575,6 +590,7 @@ export class PaymentWebhookService<Tx = unknown> {
         // falhou/cancelada/expirada: o gatilho recusa 'paga'; o dinheiro vira pendência.
         const reason = (installment ? blockedReason(installment) : null) ?? 'cobranca_encerrada';
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason }, charge);
+        await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
         return 'processado';
       }
@@ -591,6 +607,7 @@ export class PaymentWebhookService<Tx = unknown> {
       const blocked = installment ? blockedReason(installment) : 'titulo_cancelado';
       if (blocked || !installment) {
         await this.unapplied(tx, scope, { ...base, amountCents: paidCents, reason: blocked ?? 'titulo_cancelado' }, charge);
+        await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, null, null);
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
         return 'processado';
       }
@@ -615,9 +632,77 @@ export class PaymentWebhookService<Tx = unknown> {
       if (split.excessCents > 0) {
         await this.unapplied(tx, scope, { ...base, amountCents: split.excessCents, reason: 'valor_maior' }, charge);
       }
+      await this.providerFee(tx, scope, charge, providerChargeId, context, paidOn, fee, settled.settlementId, account.accountId);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
       return 'processado';
     });
+  }
+
+  private warn(fields: Record<string, string>, message: string): void {
+    try {
+      this.deps.logger?.warn(fields, message);
+    } catch {
+      // O log nunca derruba o aviso.
+    }
+  }
+
+  /**
+   * F3-TARIFA: a tarifa da liquidação (bruto − líquido > 0) como fato próprio, na transação da baixa: título a pagar em
+   * "tarifas" baixado na conta da baixa (ou na conta das cobranças, quando o dinheiro virou pagamento sem título), evento
+   * `payment.provider_fee.recorded` e trilha. Sem tarifa, não faz nada. Repetição devolve o que existe (sem trilha nova).
+   */
+  private async providerFee(tx: Tx, scope: FinanceScope, charge: WebhookCharge, providerChargeId: string, context: EventContext, paidOn: string,
+    fee: { grossCents: number; netCents: number; feeCents: number }, chargeSettlementId: string | null, accountId: string | null): Promise<void> {
+    if (fee.feeCents <= 0) return;
+    const bankAccountId = accountId ?? (await this.deps.ledger.chargesAccount(tx, scope))?.accountId ?? null;
+    if (!bankAccountId) {
+      await this.deps.audit(this.auditEvent(scope, {
+        action: 'charge.provider_fee.no_account', resource: 'charges', recordId: charge.id,
+        summary: 'Tarifa do provedor não registrada: a empresa não tem conta bancária ativa. Lance a tarifa à mão ou pela conciliação do extrato.',
+        after: { grossCents: fee.grossCents, netCents: fee.netCents, feeCents: fee.feeCents, paidOn },
+      }), tx);
+      return;
+    }
+    const recorded = await this.deps.ledger.recordProviderFee(tx, scope, { provider: context.key, providerChargeId, chargeId: charge.id, grossCents: fee.grossCents,
+      netCents: fee.netCents, feeCents: fee.feeCents, paidOn, bankAccountId, chargeSettlementId });
+    if (recorded.replayed) return;
+    await this.deps.audit(this.auditEvent(scope, {
+      action: 'charge.provider_fee', resource: 'fin_documents', recordId: recorded.documentId,
+      summary: `Tarifa do provedor registrada (${context.key}): ${(fee.feeCents / 100).toFixed(2).replace('.', ',')} descontados do valor recebido.`,
+      after: { chargeId: charge.id, grossCents: fee.grossCents, netCents: fee.netCents, feeCents: fee.feeCents, paidOn, bankAccountId,
+        settlementId: recorded.settlementId, chargeSettlementId },
+    }), tx);
+  }
+
+  /** F3-TARIFA: no estorno, a tarifa só volta se o provedor informar a devolução; senão fica e a trilha registra. */
+  private async providerFeeOnRefund(tx: Tx, scope: FinanceScope, charge: WebhookCharge, providerChargeId: string, context: EventContext,
+    event: ChargeEndEvent, refundedOn: string): Promise<void> {
+    const fee = await this.deps.ledger.findProviderFee(tx, scope, context.key, providerChargeId);
+    if (!fee || fee.refundSettlementId) return;
+    const informed = event.providerFeeRefundedCents;
+    if (informed === undefined || informed === 0) {
+      await this.deps.audit(this.auditEvent(scope, {
+        action: 'charge.provider_fee.kept', resource: 'fin_documents', recordId: fee.documentId,
+        summary: 'Pagamento estornado no provedor: a tarifa foi mantida (o provedor não informou devolução da tarifa).',
+        after: { chargeId: charge.id, feeCents: fee.feeCents, settlementId: fee.settlementId },
+      }), tx);
+      return;
+    }
+    const result = await this.deps.ledger.refundProviderFee(tx, scope, { provider: context.key, providerChargeId, chargeId: charge.id, refundedCents: informed, refundedOn });
+    if (result.status === 'diferente_da_tarifa') {
+      await this.deps.audit(this.auditEvent(scope, {
+        action: 'charge.provider_fee.refund_rejected', resource: 'fin_documents', recordId: fee.documentId,
+        summary: 'Estorno com devolução de tarifa diferente da tarifa registrada (parcial, maior ou inválida): a tarifa foi mantida. Confira no provedor e ajuste à mão.',
+        after: { chargeId: charge.id, feeCents: fee.feeCents, informedCents: Number.isSafeInteger(informed) ? informed : null },
+      }), tx);
+      return;
+    }
+    if (result.replayed) return;
+    await this.deps.audit(this.auditEvent(scope, {
+      action: 'charge.provider_fee.refunded', resource: 'fin_documents', recordId: fee.documentId,
+      summary: 'Tarifa devolvida pelo provedor junto com o estorno do pagamento: a baixa da tarifa foi estornada e a parcela cancelada.',
+      after: { chargeId: charge.id, feeCents: fee.feeCents, refundedOn, settlementId: fee.settlementId, reversalId: result.refundSettlementId },
+    }), tx);
   }
 
   private async unapplied(tx: Tx, scope: FinanceScope, row: Omit<NewUnappliedPayment, 'id' | 'createdBy'>, charge: WebhookCharge): Promise<void> {
@@ -684,6 +769,7 @@ export class PaymentWebhookService<Tx = unknown> {
         chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
         amountCents: charge.paidCents ?? charge.amountCents, paidAt: paidAtIso, paidOn, reason: 'estorno_no_provedor',
       }, charge);
+      await this.providerFeeOnRefund(tx, scope, charge, charge.providerChargeId ?? event.providerChargeId, context, event, paidOn);
       await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'processado', undefined, scope);
       return 'processado';
     });
@@ -827,6 +913,7 @@ function stripePaymentIntentOf(rawBody: Buffer): string | null {
 
 export function ledgerSettlementPort<Tx>(deps: { service: FinanceLedgerService<Tx>; ledger: FinanceLedgerRepository<Tx>; setup: FinanceSetupRepository<Tx> }): SettlementPort<Tx> {
   return {
+    ...ledgerProviderFeePort(deps),
     async installment(tx, scope, installmentId) {
       if (!isWebhookUuid(installmentId)) return null;
       const [row] = await deps.ledger.lockInstallments(tx, scope, [installmentId.toLowerCase()]);

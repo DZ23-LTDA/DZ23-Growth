@@ -165,7 +165,9 @@ describe('F3-D1: StatementImportService', () => {
     const { importFile, repository } = setup();
     const error = await errorOf(importFile({ bankAccountId: ACCOUNT, fileName: 'extrato.ofx', content: Buffer.from('%PDF-1.7\n%âãÏÓ\n1 0 obj\n'), format: 'ofx' }));
     expect(error).toMatchObject({ code: 'STATEMENT_PDF_NOT_SUPPORTED', statusCode: 415 });
-    expect(error.message).toContain("Envie o arquivo OFX (no internet banking, 'exportar extrato' em OFX ou Money). A leitura de PDF chega com a leitura de documentos.");
+    // F3-PDF (reescrito, Plano §18.8): a mensagem antiga dizia que o PDF "chega com a leitura de documentos"; agora o
+    // PDF tem importação própria com conferência, e a resposta aponta para ela (o código e o 415 continuam).
+    expect(error.message).toBe('Extrato em PDF passa por conferência antes de entrar: use "Importar PDF" (as linhas lidas só entram no extrato depois que você conferir) ou envie o arquivo OFX.');
     const lines = await repository.transaction(scope, (tx) => repository.listTransactions(tx, scope, { bankAccountIds: 'all', page: 1, pageSize: 50 }));
     expect(lines.total).toBe(0);
   });

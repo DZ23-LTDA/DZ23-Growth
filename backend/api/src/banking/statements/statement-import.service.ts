@@ -28,7 +28,9 @@ import type { NewBankTransaction, StatementBankAccount, StatementScope, Statemen
  *    falhar, nada fica. Depois, o gancho `onNewTransactions(tx, scope, ids)` com os ids novos (a D4
  *    liga a conciliação automática: `reconciliationStatementHooks`, banking/reconciliation).
  * 6. Lançamento de valor zero (informativo) é pulado e contado em `skippedZeroLines`.
- * 7. Extrato em PDF fica para a F7 (leitura de documentos): 415 com a próxima ação.
+ * 7. Extrato em PDF NÃO entra por aqui (415 com a próxima ação): F3-PDF lê o PDF num rascunho que uma pessoa confere
+ *    (statement-pdf.service.ts) e só então chama `importReviewedLines` — o MESMO caminho (hash do arquivo, chave de
+ *    repetição, trava da conta, auditoria e gancho da conciliação).
  * 8. F3-D3 (achado Codex da onda 2): a mesma transação pode vir do arquivo E do Open Finance. Na mesma
  *    conta, data e valor: se o FITID do arquivo é o id do provedor, é a MESMA linha (a segunda não é
  *    gravada e conta como repetida); senão a segunda é gravada como PROVÁVEL DUPLICATA (`duplicateOf`
@@ -42,7 +44,7 @@ export const STATEMENT_LIMITS = Object.freeze({
   maxLines: 20_000,
 });
 
-export const STATEMENT_PDF_MESSAGE = "Envie o arquivo OFX (no internet banking, 'exportar extrato' em OFX ou Money). A leitura de PDF chega com a leitura de documentos.";
+export const STATEMENT_PDF_MESSAGE = 'Extrato em PDF passa por conferência antes de entrar: use "Importar PDF" (as linhas lidas só entram no extrato depois que você conferir) ou envie o arquivo OFX.';
 
 export type StatementErrorCode =
   | 'STATEMENT_PDF_NOT_SUPPORTED'
@@ -59,7 +61,20 @@ export type StatementErrorCode =
   | 'STATEMENT_PROVIDER_LINE_INVALID'
   | 'STATEMENT_BANK_ACCOUNT_INACTIVE'
   | 'STATEMENT_CONCURRENT_IMPORT'
-  | 'FINANCE_BANK_ACCOUNT_NOT_FOUND';
+  | 'FINANCE_BANK_ACCOUNT_NOT_FOUND'
+  // F3-PDF: leitura do PDF e conferência do rascunho.
+  | 'STATEMENT_PDF_REQUIRED'
+  | 'STATEMENT_PDF_NO_TEXT'
+  | 'STATEMENT_PDF_ENCRYPTED'
+  | 'STATEMENT_PDF_TOO_MANY_PAGES'
+  | 'STATEMENT_PDF_INVALID'
+  | 'STATEMENT_PDF_LAYOUT_UNKNOWN'
+  | 'STATEMENT_PDF_TIMEOUT'
+  | 'STATEMENT_PDF_BATCH_NOT_FOUND'
+  | 'STATEMENT_PDF_BATCH_CLOSED'
+  | 'STATEMENT_PDF_REVIEW_INVALID'
+  | 'STATEMENT_PDF_DIFFERENCE_NOT_ACCEPTED'
+  | 'STATEMENT_PDF_NOTHING_TO_IMPORT';
 
 const ERRORS: Record<StatementErrorCode, { status: number; message: string }> = {
   STATEMENT_PDF_NOT_SUPPORTED: { status: 415, message: STATEMENT_PDF_MESSAGE },
@@ -77,6 +92,21 @@ const ERRORS: Record<StatementErrorCode, { status: number; message: string }> = 
   STATEMENT_BANK_ACCOUNT_INACTIVE: { status: 409, message: 'Esta conta está desativada. Reative a conta antes de importar o extrato.' },
   STATEMENT_CONCURRENT_IMPORT: { status: 409, message: 'Outro extrato desta conta foi importado ao mesmo tempo. Tente de novo.' },
   FINANCE_BANK_ACCOUNT_NOT_FOUND: { status: 404, message: 'Conta não encontrada nesta empresa. Atualize a lista e tente de novo.' },
+  STATEMENT_PDF_REQUIRED: { status: 415, message: 'Envie o extrato em PDF (o arquivo .pdf exportado do internet banking). Para OFX ou CSV, use a importação de extrato.' },
+  STATEMENT_PDF_NO_TEXT: { status: 422, message: 'Este PDF não tem texto para ler (parece escaneado ou foto). Exporte o extrato direto do internet banking (PDF com texto) ou envie o OFX. A leitura de PDF escaneado ainda não existe.' },
+  STATEMENT_PDF_ENCRYPTED: { status: 422, message: 'Este PDF está protegido por senha. Exporte o extrato de novo sem senha (ou envie o OFX) e tente outra vez.' },
+  STATEMENT_PDF_TOO_MANY_PAGES: { status: 413, message: 'O PDF passa de 30 páginas. Exporte um período menor (um mês, por exemplo) e envie de novo.' },
+  STATEMENT_PDF_INVALID: { status: 422, message: 'O PDF não deu para abrir (arquivo incompleto, corrompido ou que não é PDF). Exporte o extrato de novo e tente outra vez.' },
+  STATEMENT_PDF_LAYOUT_UNKNOWN: { status: 422, message: 'Não reconhecemos o leiaute deste extrato em PDF. Envie o arquivo OFX (no internet banking, "exportar extrato" em OFX) ou o CSV.' },
+  STATEMENT_PDF_TIMEOUT: { status: 422, message: 'A leitura deste PDF demorou demais. Exporte um período menor ou envie o OFX.' },
+  STATEMENT_PDF_BATCH_NOT_FOUND: { status: 404, message: 'Extrato em PDF não encontrado nesta conta. Atualize a lista e tente de novo.' },
+  STATEMENT_PDF_BATCH_CLOSED: { status: 409, message: 'Este extrato em PDF já foi conferido ou descartado. Atualize a tela.' },
+  STATEMENT_PDF_REVIEW_INVALID: { status: 422, message: 'Algumas linhas precisam da sua decisão ou de correção antes de importar. Confira as linhas indicadas.' },
+  STATEMENT_PDF_DIFFERENCE_NOT_ACCEPTED: {
+    status: 422,
+    message: 'A soma das linhas não bate com a diferença entre o saldo final e o inicial do PDF. Confira as linhas ou confirme que quer importar mesmo assim.',
+  },
+  STATEMENT_PDF_NOTHING_TO_IMPORT: { status: 422, message: 'Nenhuma linha ficou para importar. Se o extrato não serve, use Descartar.' },
 };
 
 export class StatementError extends Error {
@@ -157,33 +187,104 @@ export class StatementImportService<Tx = unknown> {
 
     const period = statementPeriod(parsed, lines);
     if (!period) throw new StatementError('STATEMENT_EMPTY');
-    const keys = statementDedupeKeys(lines);
-    const known = await this.repository.existingDedupeKeys(tx, scope, account.id, keys);
-    const importId = deterministicUuid(IMPORT_ID_INFO, [scope.tenantId, scope.companyId, account.id, fileSha256]);
+    return this.persistFileLines(tx, actor, scope, account.id, {
+      source: input.format,
+      fileName: cleanFileName(input.fileName),
+      fileSha256,
+      period,
+      lines,
+      keys: statementDedupeKeys(lines),
+      balanceCents: parsed.ledgerBalanceCents,
+      balanceOn: parsed.ledgerBalanceCents === null ? null : (parsed.ledgerBalanceOn ?? period.to),
+      skippedZeroLines,
+      accountMismatch,
+    });
+  }
+
+  /**
+   * F3-PDF: importa as linhas de um extrato em PDF JÁ CONFERIDAS por uma pessoa, pelo MESMO caminho do arquivo OFX/CSV
+   * (importação `pdf` com o hash do PDF e o rótulo como nome, chave de repetição, irmã do Open Finance, auditoria
+   * `bank.statement_imported` e o gancho da conciliação). A chave de cada linha é a da linha sem FITID
+   * (`hash:` + data|valor|descrição normalizada|ordem) calculada com a descrição LIDA do PDF (`keyDescription`): corrigir o
+   * texto na conferência não muda a chave, então outro PDF do mesmo período não traz a linha de novo. Quem chama já
+   * travou a conta nesta transação; o mesmo PDF já importado nesta conta → STATEMENT_CONCURRENT_IMPORT (não reaproveita:
+   * o lote do PDF é que diz se já foi importado).
+   */
+  async importReviewedLines(tx: Tx, actor: StatementActor<Tx>, scope: StatementScope, input: {
+    bankAccountId: string;
+    fileName: string;
+    fileSha256: string;
+    periodFrom: string | null;
+    periodTo: string | null;
+    balanceCents: number | null;
+    balanceOn: string | null;
+    lines: ReadonlyArray<ParsedStatementLine & { keyDescription: string }>;
+  }): Promise<StatementImportResult> {
+    const account = await this.requireAccount(tx, scope, input.bankAccountId);
+    const lines = input.lines.filter((line) => line.amountCents !== 0);
+    if (lines.length === 0) throw new StatementError('STATEMENT_EMPTY');
+    if (lines.length > STATEMENT_LIMITS.maxLines) throw new StatementError('STATEMENT_TOO_MANY_LINES');
+    for (const line of lines) {
+      if (!isValidIsoDate(line.postedOn) || !Number.isSafeInteger(line.amountCents)) throw new StatementError('STATEMENT_PROVIDER_LINE_INVALID', 'Linha conferida sem data ou valor válido.');
+    }
+    await this.repository.lockBankAccount(tx, scope, account.id);
+    if (await this.repository.findImportByFile(tx, scope, account.id, input.fileSha256)) throw new StatementError('STATEMENT_CONCURRENT_IMPORT');
+    const dates = [input.periodFrom, input.periodTo, ...lines.map((line) => line.postedOn)].filter((value): value is string => value !== null).sort();
+    const keys = statementDedupeKeys(lines.map((line) => ({ ...line, description: line.keyDescription })));
+    return this.persistFileLines(tx, actor, scope, account.id, {
+      source: 'pdf',
+      fileName: cleanFileName(input.fileName),
+      fileSha256: input.fileSha256,
+      period: { from: dates[0]!, to: dates.at(-1)! },
+      lines: lines.map(({ keyDescription: _keyDescription, ...line }) => line),
+      keys,
+      balanceCents: input.balanceCents,
+      balanceOn: input.balanceCents === null ? null : input.balanceOn,
+      skippedZeroLines: input.lines.length - lines.length,
+      accountMismatch: false,
+    });
+  }
+
+  /** Grava a importação de ARQUIVO e as linhas novas (a conta já está travada nesta transação). */
+  private async persistFileLines(tx: Tx, actor: StatementActor<Tx>, scope: StatementScope, accountId: string, input: {
+    source: 'ofx' | 'csv' | 'pdf';
+    fileName: string;
+    fileSha256: string;
+    period: { from: string; to: string };
+    lines: readonly ParsedStatementLine[];
+    keys: readonly string[];
+    balanceCents: number | null;
+    balanceOn: string | null;
+    skippedZeroLines: number;
+    accountMismatch: boolean;
+  }): Promise<StatementImportResult> {
+    const { lines, keys, period, skippedZeroLines, accountMismatch } = input;
+    const known = await this.repository.existingDedupeKeys(tx, scope, accountId, keys);
+    const importId = deterministicUuid(IMPORT_ID_INFO, [scope.tenantId, scope.companyId, accountId, input.fileSha256]);
     const fresh: NewBankTransaction[] = [];
-    const twins = new TwinMatcher(await this.repository.twinCandidates(tx, scope, account.id, 'provider', lines.map((line) => line.postedOn)));
+    const twins = new TwinMatcher(await this.repository.twinCandidates(tx, scope, accountId, 'provider', lines.map((line) => line.postedOn)));
     lines.forEach((line, index) => {
       const dedupeKey = keys[index]!;
       if (known.has(dedupeKey)) return;
       const twin = twins.match(line.postedOn, line.amountCents, line.fitid?.trim() || null, 'providerTxId');
       if (twin.same) return;
-      fresh.push(newTransaction(scope, account.id, line, dedupeKey, { importId, connectionId: null, providerTxId: null, createdBy: actor.actorId, duplicateOf: twin.duplicateOf }));
+      fresh.push(newTransaction(scope, accountId, line, dedupeKey, { importId, connectionId: null, providerTxId: null, createdBy: actor.actorId, duplicateOf: twin.duplicateOf }));
     });
     const probableDuplicateLines = fresh.filter((row) => row.duplicateOf !== null).length;
     const duplicateLines = lines.length - fresh.length;
     await this.repository.insertImport(tx, scope, {
       id: importId,
-      bankAccountId: account.id,
-      source: input.format,
-      fileName: cleanFileName(input.fileName),
-      fileSha256,
+      bankAccountId: accountId,
+      source: input.source,
+      fileName: input.fileName,
+      fileSha256: input.fileSha256,
       periodFrom: period.from,
       periodTo: period.to,
       totalLines: lines.length,
       newLines: fresh.length,
       duplicateLines,
-      statementBalanceCents: parsed.ledgerBalanceCents === null ? null : parsed.ledgerBalanceCents,
-      statementBalanceOn: parsed.ledgerBalanceCents === null ? null : (parsed.ledgerBalanceOn ?? period.to),
+      statementBalanceCents: input.balanceCents,
+      statementBalanceOn: input.balanceCents === null ? null : (input.balanceOn ?? period.to),
       createdBy: actor.actorId,
     });
     const inserted = await this.repository.insertTransactions(tx, scope, fresh);
@@ -194,10 +295,10 @@ export class StatementImportService<Tx = unknown> {
       action: 'bank.statement_imported',
       resource: 'reconciliation',
       recordId: importId,
-      summary: `Extrato ${input.format.toUpperCase()} importado: ${fresh.length} lançamento(s) novo(s), ${duplicateLines} repetido(s).`,
+      summary: `Extrato ${input.source.toUpperCase()} importado: ${fresh.length} lançamento(s) novo(s), ${duplicateLines} repetido(s).`,
       after: {
-        bankAccountId: account.id,
-        source: input.format,
+        bankAccountId: accountId,
+        source: input.source,
         periodFrom: period.from,
         periodTo: period.to,
         totalLines: lines.length,

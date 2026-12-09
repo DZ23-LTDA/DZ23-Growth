@@ -147,14 +147,13 @@ requisitos:
     descricao: "Importação de extrato em PDF com validação, conferência humana e reconciliação."
     obrigatorio: true
     risco: ALTO
-    testes: []
-    evidencias: []
-    estado: FAIL
+    testes: [f3-pdf-extraction.test.ts, f3-pdf-endpoint.test.ts, f3-pdf-migration.test.ts, f3-pdf.integration.test.ts]
+    evidencias: [PDF/]
+    estado: PARTIAL
     nota: >-
-      Não implementado. O plano da F3 adiou para a F7 (planos/2026-12-03-F3-financeiro-bancos-cobranca.md:230-231),
-      o que contraria o GOAL §9 e o adendo §33. O código recusa PDF de propósito
-      (backend/api/src/plugins/banking-statements.ts:146-150, STATEMENT_PDF_NOT_SUPPORTED). Tarefa a criar (F3-PDF)
-      nas ondas 7+; o Plano §18.17 manda não tratar PDF como dado confiável sem extração e conferência.
+      Backend pronto (F3-PDF): PDF de texto em 3 leiautes → rascunho → conferência humana → importação pelo pipeline do OFX
+      → conciliação. PARTIAL até a tela de conferência (onda de telas), a jornada E2E e PDFs reais por banco; OCR de PDF
+      escaneado fora (PENDENCIAS).
 
   - id: REQ-F3-013
     tipo: entrega
@@ -366,8 +365,9 @@ requisitos:
     evidencias: [B6/, B7/, D5/, FIX4/23-GREEN-itemD5.txt]
     estado: PARTIAL
     nota: >-
-      Contra o razão: provado. Contra extratos: resumo D5 (extrato − razão) provado no simulador; tarifa do provedor
-      não registrada (REQ-F3-048); prova completa em navegador é da J2.
+      Contra o razão: provado. Contra extratos: resumo D5 (extrato − razão) provado no simulador, inclusive com a tarifa do
+      provedor registrada pela liquidação (REQ-F3-048, f3-tarifa.integration.test.ts: differenceCents = 0); prova completa em
+      navegador é da J2.
 
   - id: REQ-F3-033
     tipo: aceite
@@ -536,10 +536,15 @@ requisitos:
     obrigatorio: true
     risco: MÉDIO
     origem: [REQ-F3-032, "ADR-0001 L-10"]
-    testes: []
-    evidencias: []
-    estado: FAIL
-    nota: "Tarefa F3-TARIFA."
+    testes: [f3-tarifa.test.ts, f3-tarifa-migration.test.ts, f3-tarifa.integration.test.ts]
+    evidencias: [TARIFA/]
+    estado: PARTIAL
+    nota: >-
+      F3-TARIFA: líquido informado (Asaas netValue; simuladores) → título a pagar origem 'cobranca' na categoria de sistema
+      'tarifas', baixado na conta da baixa, mesma transação, evento payment.provider_fee.recorded; único por (provedor, id do
+      pagamento) (migração 001802); D5 differenceCents = 0 no Postgres com o extrato simulado. Falta: prova com o Asaas real
+      (credencial, BLOCKED_BY_EXTERNAL_DEPENDENCY); Stripe e Pix (PSP) não informam a tarifa na API usada hoje (a tarifa deles
+      continua vindo pela conciliação do extrato).
 
   - id: REQ-F3-049
     tipo: derivado

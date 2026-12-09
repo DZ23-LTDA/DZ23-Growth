@@ -83,8 +83,8 @@ describe('F3-B4: inventário de acesso', () => {
     const { app } = await buildFixture();
     const declared = Object.keys(financeSetupRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      // Os extratos da D1 (/bank-accounts/:id/statements) são do fragmento f3-extratos.
-      .filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(categories|cost-centers|bank-accounts|settings)/u.test(route.path) && !route.path.endsWith('/statements'))
+      // Os extratos da D1 (/bank-accounts/:id/statements) e do PDF (F3-PDF: .../statements/pdf...) são do fragmento f3-extratos.
+      .filter((route) => route.method !== 'HEAD' && /^\/api\/finance\/(categories|cost-centers|bank-accounts|settings)/u.test(route.path) && !/\/statements(\/|$)/u.test(route.path))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
     expect(declared).toHaveLength(17);

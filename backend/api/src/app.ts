@@ -143,7 +143,7 @@ import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
 import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
 import type { FinanceSetupPluginDependencies } from './plugins/finance-setup.js';
-import { registerBankingStatementsRoutes } from './plugins/banking-statements.js';
+import { registerBankingStatementPdfRoutes, registerBankingStatementsRoutes } from './plugins/banking-statements.js';
 import type { BankingStatementsPluginDependencies } from './plugins/banking-statements.js';
 import { registerIntegrationHealthRoutes } from './plugins/integration-health.js';
 import type { IntegrationHealthPluginDependencies } from './plugins/integration-health.js';
@@ -464,6 +464,8 @@ export async function buildApp(
   }))) as Pick<BankingStatementsPluginDependencies, 'onNewTransactions'>;
   // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
   await registerBankingStatementsRoutes(app, bankingStatements.repository || bankingStatements.onNewTransactions ? bankingStatements : { ...reconciliationHooks, ...bankingStatements });
+  // F3-PDF: extrato em PDF com conferência humana (rascunho → conferir → importa pelo mesmo caminho do OFX → conciliação).
+  await registerBankingStatementPdfRoutes(app, bankingStatements.repository || bankingStatements.onNewTransactions ? bankingStatements : { ...reconciliationHooks, ...bankingStatements });
   // F3-D3: conexões de Open Finance (consentimento, contas ligadas, sincronização) e aviso do provedor.
   const connectionsWithHook = bankingConnections.statementsRepository || bankingConnections.onNewTransactions ? bankingConnections : { ...reconciliationHooks, ...bankingConnections };
   await registerBankingConnectionsRoutes(app, connectionsWithHook);

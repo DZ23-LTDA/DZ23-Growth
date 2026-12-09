@@ -98,6 +98,7 @@ import type { SalesQuoteSharePluginDependencies } from '../../api/src/plugins/sa
 import { inMemoryFinanceSetupBackend } from '../../api/src/finance/setup/setup.service.js';
 import type { FinanceSetupPluginDependencies } from '../../api/src/plugins/finance-setup.js';
 import { InMemoryStatementsRepository } from '../../api/src/banking/statements/index.js';
+import { InMemoryStatementPdfRepository } from '../../api/src/banking/statements/statement-pdf.repository.js';
 import type { BankingStatementsPluginDependencies } from '../../api/src/plugins/banking-statements.js';
 import { FINANCE_WORKER_HEALTH_PREFIX, ProviderHealthRegistry, createProviderHealthEntries, inMemoryProviderHealthStore } from '../../api/src/integrations/health/index.js';
 import type { IntegrationHealthPluginDependencies } from '../../api/src/plugins/integration-health.js';
@@ -335,7 +336,9 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
   };
   // F3-D3: as conexões de Open Finance gravam no MESMO extrato da importação de arquivo (D1).
-  const bankingStatements = options.bankingStatements ?? { repository: new InMemoryStatementsRepository() };
+  const statementsDefault = new InMemoryStatementsRepository();
+  // F3-PDF: com extrato em memória, o rascunho do PDF também fica em memória (sem isso o padrão é o Drizzle).
+  const bankingStatements = options.bankingStatements ?? { repository: statementsDefault, pdfRepository: new InMemoryStatementPdfRepository(statementsDefault) };
   // F3-B5: os títulos usam os MESMOS cadastros em memória dos cadastros financeiros.
   const financeSetup = options.financeSetup ?? { backend: inMemoryFinanceSetupBackend() };
   const financeTitles = options.financeTitles ?? {

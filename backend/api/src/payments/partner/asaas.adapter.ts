@@ -642,6 +642,10 @@ export class AsaasAdapter implements PartnerPaymentProvider {
       const paidCents = decimalToCents(payment.value);
       if (paidCents === null) throw invalidResponse();
       charge.paidCents = paidCents;
+      // F3-TARIFA: `netValue` = valor líquido depois da tarifa do Asaas. Ausente ou inválido → sem líquido (nada de tarifa
+      // inventada); o serviço do aviso confere de novo (0 ≤ líquido ≤ bruto).
+      const netCents = payment.netValue === undefined || payment.netValue === null ? null : decimalToCents(payment.netValue);
+      if (netCents !== null) charge.netCents = netCents;
       const paidAt = [payment.clientPaymentDate, payment.paymentDate].find((value) => typeof value === 'string' && value.length > 0);
       if (typeof paidAt === 'string') charge.paidAt = paidAt;
     }

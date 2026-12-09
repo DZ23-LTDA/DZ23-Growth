@@ -50,13 +50,24 @@ export interface ProviderCharge {
   expiresAt?: string;
   paidAt?: string;
   paidCents?: number;
+  /**
+   * F3-TARIFA: valor LÍQUIDO que o provedor creditou ao recebedor (bruto − tarifa dele), só quando ele informa (Asaas
+   * `netValue`). Ausente = o provedor não informa a tarifa (ela só aparece no extrato). Centavos inteiros.
+   */
+  netCents?: number;
   endToEndId?: string;
 }
 
 export type PaymentWebhookEvent =
-  | { eventId: string; type: 'charge.paid'; providerChargeId: string; paidCents: number; paidAt: string; endToEndId?: string }
-  /** `chargeId`: id do DZ23 quando o provedor o devolve (metadata); a E5 casa por ele antes do `providerChargeId`. */
-  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string }
+  /** `netCents` (F3-TARIFA): líquido informado no próprio aviso; com reconsulta vale o da reconsulta (`ProviderCharge.netCents`). */
+  | { eventId: string; type: 'charge.paid'; providerChargeId: string; paidCents: number; paidAt: string; endToEndId?: string; netCents?: number }
+  /**
+   * `chargeId`: id do DZ23 quando o provedor o devolve (metadata); a E5 casa por ele antes do `providerChargeId`.
+   * `providerFeeRefundedCents` (F3-TARIFA, só em `charge.refunded`): tarifa que o provedor DEVOLVEU junto com o estorno, quando
+   * ele informa; ausente = a tarifa fica com o provedor (o DZ23 mantém a tarifa e registra na trilha).
+   */
+  | { eventId: string; type: 'charge.cancelled' | 'charge.expired' | 'charge.refunded'; providerChargeId: string; chargeId?: string; occurredAt: string;
+    providerFeeRefundedCents?: number }
   | { eventId: string; type: 'mandate.authorized' | 'mandate.rejected' | 'mandate.cancelled'; providerMandateId: string; occurredAt: string }
   | { eventId: string; type: 'payment.executed' | 'payment.failed'; providerPaymentId: string; occurredAt: string; failureReason?: string };
 
