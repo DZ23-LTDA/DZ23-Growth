@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientContext, useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientContext, useMutation } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
@@ -7,13 +7,15 @@ import type { ModuleId } from "@/app/modules/types";
 import { useAccess } from "@/features/access/useAccess";
 import { useTenant } from "@/hooks/useTenant";
 import { CompanySettingsApiClient, type CompanySettingsDto } from "@/services/company-settings.service";
+import { useAuthStore } from "@/stores/authStore";
 
 /**
  * Itens fixados no menu principal pela empresa (decisão da dona, 08/12/2026).
  *
- * A escolha vale por EMPRESA e mora no servidor (`menuPinned` em `GET/PATCH /api/companies/:id/settings`, F3-FIX10):
- * vale em todos os aparelhos e para todas as pessoas. Gravar exige `settings.edit`. Até a FIX-TELAS2 a escolha ficava
- * no `localStorage`; a primeira visita de quem pode editar leva o que estava lá para o servidor e apaga a chave local.
+ * A escolha vale por EMPRESA e mora no servidor: vale em todos os aparelhos e para todas as pessoas. A leitura vem da
+ * sessão (`GET /api/auth/me` → `company.menuPinned`, para qualquer membro, sem pedir as configurações); a gravação
+ * continua por `PATCH /api/companies/:id/settings` e exige `settings.edit`. Até a FIX-TELAS2 a escolha ficava no
+ * `localStorage`; a primeira visita de quem pode editar leva o que estava lá para o servidor e apaga a chave local.
  */
 
 /** Chave antiga (só do navegador). Usada apenas na migração única. */
@@ -25,6 +27,20 @@ const SAVE_ERROR = "Não deu para fixar agora";
 
 /** Mesma chave que o resto do app usa para as configurações da empresa (ramo, fiscal…): um cache só. */
 const settingsKey = (companyId: string) => ["company-settings", companyId] as const;
+
+/** Lista de fixados da empresa na sessão (`undefined` = a sessão ainda não trouxe a empresa). */
+function sessionPins(companyId: string): string[] | undefined {
+  const state = useAuthStore.getState();
+  return state.companies.find((company) => company.id === companyId)?.menuPinned ?? (state.tenant?.company.id === companyId ? state.tenant.company.menuPinned : undefined);
+}
+
+/** Grava a lista na sessão (otimista): a empresa da lista e a do tenant ativo. O próximo `/me` traz a verdade do servidor. */
+function setSessionPins(companyId: string, ids: readonly string[] | undefined): void {
+  useAuthStore.setState((state) => ({
+    companies: state.companies.map((company) => (company.id === companyId ? { ...company, menuPinned: ids ? [...ids] : [] } : company)),
+    tenant: state.tenant && state.tenant.company.id === companyId ? { ...state.tenant, company: { ...state.tenant.company, menuPinned: ids ? [...ids] : [] } } : state.tenant,
+  }));
+}
 
 /** Descarta lixo, repetidos e ids que o registro do front não conhece. */
 export function parsePins(value: unknown): ModuleId[] {
@@ -73,17 +89,10 @@ export function useMenuPins(): MenuPins {
   const providedClient = useContext(QueryClientContext);
   const client = providedClient ?? FALLBACK_CLIENT;
 
-  const settings = useQuery(
-    {
-      queryKey: settingsKey(companyId),
-      queryFn: () => CompanySettingsApiClient.get(companyId),
-      enabled: Boolean(companyId && providedClient),
-      retry: false,
-      staleTime: 5 * 60_000,
-    },
-    client,
-  );
-  const serverPins = settings.data?.menuPinned;
+  // A lista vem da sessão (`/me`). Sem a empresa na sessão (testes isolados) vale a do contexto da empresa.
+  const storePins = useAuthStore((state) => state.companies.find((company) => company.id === companyId)?.menuPinned);
+  const serverPins = storePins ?? tenant?.company?.menuPinned;
+  const loaded = serverPins !== undefined;
   const pinned = useMemo(() => new Set(parsePins(serverPins)), [serverPins]);
 
   const save = useMutation(
@@ -91,31 +100,31 @@ export function useMenuPins(): MenuPins {
       mutationFn: (variables: { companyId: string; ids: ModuleId[] }) =>
         CompanySettingsApiClient.update(variables.companyId, { menuPinned: variables.ids }),
       onMutate: async ({ companyId: id, ids }) => {
-        await client.cancelQueries({ queryKey: settingsKey(id) });
-        const previous = client.getQueryData<CompanySettingsDto>(settingsKey(id));
-        client.setQueryData<CompanySettingsDto | undefined>(settingsKey(id), (old) => (old ? { ...old, menuPinned: ids } : old));
+        const previous = sessionPins(id);
+        setSessionPins(id, ids);
         return { previous };
       },
       onError: (_error, { companyId: id, ids }, context) => {
-        const now = client.getQueryData<CompanySettingsDto>(settingsKey(id))?.menuPinned ?? [];
+        const now = sessionPins(id) ?? [];
         const stillMine = now.length === ids.length && now.every((value, index) => value === ids[index]);
-        // Se outra escolha já veio por cima, não desfaz por cima dela: relê do servidor.
-        if (stillMine && context?.previous) client.setQueryData(settingsKey(id), context.previous);
-        else void client.invalidateQueries({ queryKey: settingsKey(id) });
+        // Se outra escolha já veio por cima, não desfaz por cima dela: relê a sessão do servidor.
+        if (stillMine && context?.previous) setSessionPins(id, context.previous);
+        else void client.invalidateQueries({ queryKey: ["auth", "me"] });
         toast.error(SAVE_ERROR);
       },
       onSuccess: (saved, { companyId: id, ids }) => {
-        client.setQueryData<CompanySettingsDto | undefined>(settingsKey(id), (old) =>
-          old ? { ...old, ...(saved ?? {}), menuPinned: Array.isArray(saved?.menuPinned) ? saved.menuPinned : ids } : old,
-        );
+        const confirmed = Array.isArray(saved?.menuPinned) ? saved.menuPinned : ids;
+        setSessionPins(id, confirmed);
+        // A tela de Configurações guarda as mesmas configurações em cache: acompanha, se já foram lidas.
+        client.setQueryData<CompanySettingsDto | undefined>(settingsKey(id), (old) => (old ? { ...old, ...(saved ?? {}), menuPinned: confirmed } : old));
       },
     },
     client,
   );
 
   const current = useCallback(
-    (): ModuleId[] => parsePins(client.getQueryData<CompanySettingsDto>(settingsKey(companyId))?.menuPinned),
-    [client, companyId],
+    (): ModuleId[] => parsePins(sessionPins(companyId) ?? tenant?.company?.menuPinned),
+    [companyId, tenant],
   );
   const write = useCallback(
     (ids: ModuleId[]) => {
@@ -135,7 +144,7 @@ export function useMenuPins(): MenuPins {
   const migrated = useRef<string | null>(null);
   const { mutate: migrate } = save;
   useEffect(() => {
-    if (!companyId || !settings.isSuccess || !canEdit || migrated.current === companyId) return;
+    if (!companyId || !loaded || !canEdit || migrated.current === companyId) return;
     const legacy = readLegacy(companyId);
     migrated.current = companyId;
     if (legacy.length === 0) {
@@ -148,7 +157,7 @@ export function useMenuPins(): MenuPins {
       return;
     }
     migrate({ companyId, ids: legacy }, { onSuccess: () => dropLegacy(companyId) });
-  }, [canEdit, companyId, migrate, serverPins, settings.isSuccess]);
+  }, [canEdit, companyId, loaded, migrate, serverPins]);
 
   return { pinned, pin, unpin, canEdit, editHint: canEdit ? undefined : MENU_EDIT_HINT };
 }

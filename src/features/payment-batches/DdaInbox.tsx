@@ -16,12 +16,11 @@ import { useCategories } from "@/features/finance/hooks";
 import { InlineError } from "@/features/reconciliation/fields";
 import { ReasonDialog } from "@/features/reconciliation/ReasonDialog";
 
-import { DDA_STATUSES, financeErrorInfo, serverCodeOf, type DdaBoleto, type DdaStatus } from "./api";
+import { DDA_STATUSES, financeErrorInfo, type DdaBoleto, type DdaStatus } from "./api";
 import { brl, dayBr, DDA_STATUS_LABEL, maskDocument } from "./format";
 import { useDda, useIgnoreDda, useLaunchDda, useLinkDda, usePayables, useSyncDda } from "./hooks";
 
 const TRUNCATED_TEXT = "Há mais itens do que a lista mostra: filtre pela situação";
-const NOT_CONFIGURED = "PAYMENT_PARTNER_NOT_CONFIGURED";
 
 function ddaNote(boleto: DdaBoleto): string | null {
   switch (boleto.status) {
@@ -187,7 +186,7 @@ export function DdaInbox() {
   const linkBusy = useRef(false);
 
   const canCreate = can("payment_batches", "create");
-  const unavailable = query.isError && serverCodeOf(query.error) === NOT_CONFIGURED;
+  const partnerOff = query.data?.partner.configured === false;
   const state = useScreenState(query, { isEmpty: (data) => (data as { items: unknown[] }).items.length === 0 });
   const items = query.data?.items ?? [];
 
@@ -242,14 +241,15 @@ export function DdaInbox() {
   );
 
   let content: ReactNode;
-  if (unavailable) {
-    content = <ScreenState kind="empty" headingLevel="h2" title="Pronto, aguardando credencial" description={financeErrorInfo(query.error).message} />;
-  } else if (state === "loading") {
+  if (state === "loading") {
     content = <ScreenState kind="loading" headingLevel="h2" title="Carregando os boletos do DDA…" />;
   } else if (state === "forbidden") {
     content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê os pagamentos em lote. Peça a quem administra a empresa." />;
   } else if (state === "error" || state === "offline") {
     content = <ScreenState kind={state} headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
+  } else if (items.length === 0 && partnerOff) {
+    // Sem parceiro e nada guardado: a caixa de cima já diz o que falta; nada de "tudo resolvido".
+    content = null;
   } else if (items.length === 0) {
     content = status === "novo" ? (
       <ScreenState kind="empty" headingLevel="h2" title="Nenhum boleto novo no DDA" description="Tudo o que chegou já foi lançado, ligado ou ignorado. Use “Sincronizar agora” para buscar de novo." />
@@ -314,7 +314,7 @@ export function DdaInbox() {
               <option value="">Todos</option>
             </NativeSelect>
           </Field>
-          {canCreate && !unavailable ? (
+          {canCreate ? (
             <Button type="button" variant="outline" disabled={sync.isPending} onClick={() => void runSync()}>
               {sync.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
               Sincronizar agora
@@ -323,6 +323,12 @@ export function DdaInbox() {
         </div>
       </div>
 
+      {partnerOff ? (
+        <section role="status" aria-label="Parceiro do DDA" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+          <h2 className="font-semibold">Pronto, aguardando credencial</h2>
+          {query.data?.partner.message ? <p className="mt-1 break-words text-muted-foreground">{query.data.partner.message}</p> : null}
+        </section>
+      ) : null}
       {state === "stale" ? <ScreenState kind="stale" action={{ label: "Atualizar", onClick: () => void query.refetch() }} /> : null}
       {query.data?.truncated ? <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">{TRUNCATED_TEXT}</p> : null}
       {query.data && query.data.total > items.length && !query.data.truncated ? (

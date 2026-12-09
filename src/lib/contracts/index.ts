@@ -62,6 +62,8 @@ export const CompanySchema = z.object({
   createdAt: IsoDateSchema.nullable(),
   /** F1-E2: ramo da empresa vindo do `/me` (null enquanto não definido). */
   businessBranch: z.string().nullable().optional(),
+  /** FIX-TELAS3: itens fixados no menu pela empresa (ids, na ordem gravada). */
+  menuPinned: z.array(z.string()).optional(),
 });
 export type CompanyContract = z.infer<typeof CompanySchema>;
 

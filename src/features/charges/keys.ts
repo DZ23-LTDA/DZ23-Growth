@@ -11,7 +11,7 @@ export const chargeKeys = {
   dunning: (companyId: string, installmentId: string) => ["charges", companyId, "dunning", installmentId] as const,
   unapplied: (companyId: string) => ["charges", companyId, "unapplied"] as const,
   mandate: (companyId: string, contractId: string) => ["charges", companyId, "mandate", contractId] as const,
-  providers: (companyId: string) => ["charges", companyId, "providers"] as const,
+  availability: (companyId: string) => ["charges", companyId, "availability"] as const,
   pendingKinds: (companyId: string) => ["charges-pending-kinds", companyId] as const,
   chargeable: (companyId: string, q: string) => ["charges", companyId, "chargeable", q] as const,
 };

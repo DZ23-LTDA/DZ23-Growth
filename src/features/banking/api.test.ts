@@ -10,7 +10,9 @@ import {
   createTransfer,
   getBalances,
   linkConnectionAccounts,
-  listAccountMovements,
+  getAccountLedger,
+  listTransfers,
+  reverseTransfer,
   listBankAccounts,
   listBankConnections,
   revokeBankConnection,
@@ -99,11 +101,23 @@ describe("api de contas bancárias (F3-I2, consome B4/B5/B6/D3)", () => {
     expect(mocked.delete).toHaveBeenCalledWith("/api/finance/bank-connections/c1", expect.objectContaining({ skipGlobalErrorHandler: true }));
   });
 
-  it("movimentos da conta: títulos pagos nela, com a origem", async () => {
-    routeApi(mocked, { get: () => ok({ items: [{ installmentId: "i1", origin: "cobranca" }], total: 1 }) });
-    const list = await listAccountMovements("a1");
-    expect(list).toHaveLength(1);
-    expect(mocked.get).toHaveBeenCalledWith("/api/finance/titles", expect.objectContaining({ query: expect.objectContaining({ bankAccountId: "a1", status: "paga" }) }));
+  it("FIX-TELAS3: razão da conta pede /ledger com período e página, sem período quando não escolhido", async () => {
+    routeApi(mocked, { get: () => ok({ items: [], total: 0, page: 1, pageSize: 50, openingBalanceCents: 10, closingBalanceCents: 10, periodCents: 0, from: "2026-12-01", to: "2026-12-09" }) });
+    const page = await getAccountLedger("a1", { page: 1, pageSize: 50 });
+    expect(page.openingBalanceCents).toBe(10);
+    expect(mocked.get).toHaveBeenLastCalledWith("/api/finance/bank-accounts/a1/ledger", expect.objectContaining({ query: { page: 1, pageSize: 50 } }));
+    await getAccountLedger("a1", { from: "2026-11-01", to: "2026-11-30", page: 2, pageSize: 50 });
+    expect(mocked.get).toHaveBeenLastCalledWith("/api/finance/bank-accounts/a1/ledger", expect.objectContaining({ query: { from: "2026-11-01", to: "2026-11-30", page: 2, pageSize: 50 } }));
+  });
+
+  it("FIX-TELAS3: lista as transferências por situação e desfaz mandando o motivo", async () => {
+    routeApi(mocked, { get: () => ok({ items: [{ id: "t1" }], total: 1, page: 1, pageSize: 50, partial: true }), post: () => ok({ transfer: { id: "t1" } }) });
+    const list = await listTransfers({ status: "ativa", page: 1, pageSize: 50 });
+    expect(list.items).toHaveLength(1);
+    expect(list.partial).toBe(true);
+    expect(mocked.get).toHaveBeenCalledWith("/api/finance/transfers", expect.objectContaining({ query: { status: "ativa", page: 1, pageSize: 50 } }));
+    await reverseTransfer("t1", "Valor errado");
+    expect(mocked.post).toHaveBeenCalledWith("/api/finance/transfers/t1/reverse", { reason: "Valor errado" }, expect.anything());
   });
 });
 

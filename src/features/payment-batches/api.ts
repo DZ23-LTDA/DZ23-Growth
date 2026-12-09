@@ -7,8 +7,9 @@
  *   PATCH /api/finance/payment-batches/:id/items                       (criar: nova revisão, aprovações antigas sem valor)
  *   POST  /api/finance/payment-batches/:id/{submit,approve,reject,send,cancel}
  *   POST  /api/finance/payment-batches/:id/items/:line/resolve         (aprovar: item "a conferir")
- *   GET   /api/finance/approval-policies                               (finance_setup.view; só para dizer "Precisa de N aprovações")
+ *   GET   /api/finance/payment-batches/approval-policies               (payment_batches.create; só para dizer "Precisa de N aprovações")
  *   GET   /api/finance/dda, POST /dda/sync, /dda/:id/{launch,link,ignore}   (F3-D6)
+ *                                                                      (a lista responde 200 com `partner: { configured, message }` mesmo sem parceiro; só o "sincronizar" responde 503)
  *
  * Só leitura e escrita HTTP: quem decide o acesso, a alçada e quem pode aprovar é o servidor. Dinheiro sempre em
  * centavos inteiros (`*Cents`), datas `AAAA-MM-DD`. A lista de lotes e a do DDA devolvem `truncated: true` quando a
@@ -64,6 +65,11 @@ export interface PaymentBatch {
   updatedAt: string;
   createdBy: string;
   updatedBy: string | null;
+  /** Nome de exibição de quem criou e de quem mexeu nos itens (nunca e-mail); `null` = sem nome. */
+  createdByName?: string | null;
+  itemsUpdatedByName?: string | null;
+  /** Só na lista: quantas aprovações a revisão atual já tem (o detalhe traz `approvalsCount` ao lado). */
+  approvalsCount?: number;
 }
 
 export interface PaymentBatchItem {
@@ -90,12 +96,16 @@ export interface PaymentBatchItem {
   documentId: string | null;
   description: string | null;
   partyId: string | null;
+  /** Fornecedor (`null` sem pessoa ou pessoa apagada). */
+  partyName?: string | null;
 }
 
 export interface ApprovalRow {
   batchId: string;
   revision: number;
   approverId: string;
+  /** Nome de exibição de quem decidiu; `null` = sem nome (a tela diz "outra pessoa"). */
+  approverName?: string | null;
   decision: "aprovado" | "recusado";
   reason: string | null;
   itemsHash: string;
@@ -225,7 +235,7 @@ export interface ApprovalPolicy {
 }
 
 export async function listApprovalPolicies(): Promise<ApprovalPolicy[]> {
-  const data = unwrap<{ policies?: ApprovalPolicy[] }>(await api.get("/api/finance/approval-policies", SKIP));
+  const data = unwrap<{ policies?: ApprovalPolicy[] }>(await api.get("/api/finance/payment-batches/approval-policies", SKIP));
   return Array.isArray(data?.policies) ? data.policies : [];
 }
 
@@ -279,8 +289,23 @@ export interface DdaBoleto {
   suggestion: DdaSuggestion | null;
 }
 
-export async function listDda(status: DdaStatus | ""): Promise<ListPage<DdaBoleto>> {
-  return pageOf<DdaBoleto>(await api.get("/api/finance/dda", { query: { page: 1, pageSize: LIST_PAGE_SIZE, ...(status ? { status } : {}) }, ...SKIP }));
+/** Situação do parceiro do DDA: sem credencial a lista continua valendo e o servidor explica o que falta. */
+export interface DdaPartner {
+  configured: boolean;
+  message: string | null;
+}
+
+export interface DdaPage extends ListPage<DdaBoleto> {
+  partner: DdaPartner;
+}
+
+export async function listDda(status: DdaStatus | ""): Promise<DdaPage> {
+  const raw = await api.get("/api/finance/dda", { query: { page: 1, pageSize: LIST_PAGE_SIZE, ...(status ? { status } : {}) }, ...SKIP });
+  const partner = unwrap<{ partner?: Partial<DdaPartner> }>(raw)?.partner;
+  return {
+    ...pageOf<DdaBoleto>(raw),
+    partner: { configured: partner?.configured !== false, message: typeof partner?.message === "string" ? partner.message : null },
+  };
 }
 
 export interface DdaSyncReport {

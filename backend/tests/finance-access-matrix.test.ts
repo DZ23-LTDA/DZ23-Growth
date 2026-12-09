@@ -67,6 +67,8 @@ async function probeAll() {
         observed.set(`${key}|${route}`, { status: response.statusCode, code: errorCode(response.body) ?? '' });
       }
     }
+    // Lote 16 (DeepSeek BAIXO): o perfil falso sai antes das rotas públicas (elas rodam com o portão real).
+    forRequest.mockRestore();
     // Rotas públicas: sem sessão nenhuma (token/assinatura falsos) — nunca 401 nem 403 do perfil.
     for (const route of publicRoutes) {
       const [method, path] = route.split(' ') as [HttpMethod, string];

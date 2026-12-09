@@ -74,7 +74,7 @@ function CreateChargeDialogBody({ onOpenChange, installmentId: fixedInstallment,
 
   const installmentId = fixedInstallment ?? picked;
   const options = useChargeableInstallments(search, fixedInstallment === undefined);
-  const { pending, declared, markPending } = usePendingKinds(can("settings", "view"));
+  const { pending, declared, markPending } = usePendingKinds(can("charges", "view"));
 
   // Quando as Integrações dizem que o provedor da opção padrão está sem credencial, a primeira que funciona já vem marcada.
   useEffect(() => {

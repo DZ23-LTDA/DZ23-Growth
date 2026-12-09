@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BRANCH_PROFILES } from "@/app/modules/branch-profiles";
+import { useAuthStore } from "@/stores/authStore";
 import { fakeAccess } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 
@@ -45,6 +46,11 @@ describe("Configurações > Menu principal", () => {
   beforeEach(() => {
     localStorage.clear();
     state.pinned = [];
+    // FIX-TELAS3 item 4: a lista fixada vem da sessão (`/api/auth/me` → `company.menuPinned`).
+    useAuthStore.setState({
+      companies: [{ id: "empresa-a", name: "A", slug: "a", plan: "growth", branding: { brandName: "A", accent: "#2563eb" }, createdAt: null, businessBranch: null, menuPinned: [] }],
+      tenant: null,
+    } as never);
     state.get.mockReset();
     state.update.mockReset();
     state.get.mockImplementation(async () => ({ tenantId: "t", companyId: "empresa-a", menuPinned: state.pinned }));
@@ -58,7 +64,7 @@ describe("Configurações > Menu principal", () => {
     const user = userEvent.setup();
     renderIt();
     expect(screen.queryByLabelText("Mostrar Agenda no menu principal")).toBeNull();
-    await waitFor(() => expect(state.get).toHaveBeenCalledWith("empresa-a"));
+    expect(state.get).not.toHaveBeenCalled();
     await user.click(screen.getByLabelText("Mostrar Caixa no menu principal"));
     await waitFor(() => expect(state.update).toHaveBeenCalledWith("empresa-a", { menuPinned: ["caixa"] }));
     expect(screen.getByLabelText("Mostrar Caixa no menu principal")).toBeChecked();

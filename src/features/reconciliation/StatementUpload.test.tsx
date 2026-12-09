@@ -115,6 +115,26 @@ describe("StatementUpload (F3-I3)", () => {
     expect(within(alerta).getByRole("button", { name: "Prefiro enviar o OFX" })).toBeInTheDocument();
   });
 
+  it("FIX-TELAS3: 503 STATEMENT_PDF_BUSY mostra o aviso de fila cheia e deixa tentar de novo (sem trocar de arquivo)", async () => {
+    let attempts = 0;
+    mockedApi.post.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw apiError(503, "STATEMENT_PDF_BUSY", "mensagem técnica do servidor");
+      return ok({ batchId: "99999999-0000-4000-8000-000000000002", status: "extraido", reused: false });
+    });
+    const { user, choose, onPdfDraft } = setup();
+    await choose(file("extrato.pdf", "%PDF-1.4", "application/pdf"));
+    await user.click(screen.getByRole("button", { name: "Ler o PDF" }));
+    const alerta = await screen.findByRole("alert");
+    expect(alerta).toHaveTextContent("Muitos extratos em PDF sendo lidos agora. Aguarde alguns segundos e tente de novo.");
+    expect(alerta).not.toHaveTextContent("mensagem técnica");
+    expect(within(alerta).queryByRole("button", { name: "Prefiro enviar o OFX" })).not.toBeInTheDocument();
+    expect(screen.getByText("extrato.pdf")).toBeInTheDocument();
+    await user.click(within(alerta).getByRole("button", { name: "Tentar de novo" }));
+    await waitFor(() => expect(onPdfDraft).toHaveBeenCalledWith("99999999-0000-4000-8000-000000000002"));
+    expect(mockedApi.post).toHaveBeenCalledTimes(2);
+  });
+
   it("PDF já importado antes não abre a conferência de novo", async () => {
     mockedApi.post.mockImplementation(async () => ok({ batchId: "b1", status: "importado", reused: true, createdAt: "2026-12-05T14:00:00.000Z", concludedAt: "2026-12-06T14:00:00.000Z" }));
     const { user, choose, onPdfDraft } = setup();

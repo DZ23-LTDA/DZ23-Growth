@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "83462d2149fc157db1fa4e668e7981e6e538ba09",
+  "commit": "aa99f74b07daeff6176cae312e66dd237e698ce6",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4221,
+  "file_count": 4223,
   "excluded_count": 0,
   "files": [
     {
@@ -1432,7 +1432,7 @@
     },
     {
       "path": "backend/api/src/banking/statements/pdf-statement.ts",
-      "size": 31983
+      "size": 32791
     },
     {
       "path": "backend/api/src/banking/statements/pdf-statement.worker.ts",
@@ -7612,7 +7612,7 @@
     },
     {
       "path": "backend/tests/f3-fix10-pdf.test.ts",
-      "size": 8620
+      "size": 9642
     },
     {
       "path": "backend/tests/f3-fix10-tarifa.test.ts",
@@ -7880,7 +7880,7 @@
     },
     {
       "path": "backend/tests/finance-access-matrix.integration.test.ts",
-      "size": 46591
+      "size": 46755
     },
     {
       "path": "backend/tests/finance-access-matrix.rules.ts",
@@ -7888,7 +7888,7 @@
     },
     {
       "path": "backend/tests/finance-access-matrix.test.ts",
-      "size": 13093
+      "size": 13234
     },
     {
       "path": "backend/tests/finance-catalog-records.validation.test.ts",
@@ -10092,7 +10092,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 397503
+      "size": 403623
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -12416,7 +12416,7 @@
     },
     {
       "path": "src/components/layout/Sidebar.menu-ramo.test.tsx",
-      "size": 11540
+      "size": 12097
     },
     {
       "path": "src/components/layout/Sidebar.test.tsx",
@@ -13148,11 +13148,11 @@
     },
     {
       "path": "src/features/banking/AccountMovements.test.tsx",
-      "size": 5636
+      "size": 6465
     },
     {
       "path": "src/features/banking/AccountMovements.tsx",
-      "size": 3609
+      "size": 5989
     },
     {
       "path": "src/features/banking/BankAccountForm.test.tsx",
@@ -13168,11 +13168,11 @@
     },
     {
       "path": "src/features/banking/BankAccountsView.test.tsx",
-      "size": 15521
+      "size": 16793
     },
     {
       "path": "src/features/banking/BankAccountsView.tsx",
-      "size": 13038
+      "size": 13544
     },
     {
       "path": "src/features/banking/BankPicker.tsx",
@@ -13211,12 +13211,20 @@
       "size": 9938
     },
     {
+      "path": "src/features/banking/TransfersPanel.test.tsx",
+      "size": 7057
+    },
+    {
+      "path": "src/features/banking/TransfersPanel.tsx",
+      "size": 5152
+    },
+    {
       "path": "src/features/banking/api.test.ts",
-      "size": 7759
+      "size": 8984
     },
     {
       "path": "src/features/banking/api.ts",
-      "size": 13051
+      "size": 16025
     },
     {
       "path": "src/features/banking/format.test.ts",
@@ -13228,15 +13236,15 @@
     },
     {
       "path": "src/features/banking/hooks.ts",
-      "size": 4091
+      "size": 4835
     },
     {
       "path": "src/features/banking/keys.ts",
-      "size": 641
+      "size": 741
     },
     {
       "path": "src/features/banking/test-fixtures.ts",
-      "size": 3001
+      "size": 5270
     },
     {
       "path": "src/features/billing/BillingUnavailableNotice.tsx",
@@ -13424,11 +13432,11 @@
     },
     {
       "path": "src/features/charges/ChargeDetail.test.tsx",
-      "size": 13137
+      "size": 15303
     },
     {
       "path": "src/features/charges/ChargeDetail.tsx",
-      "size": 14115
+      "size": 14055
     },
     {
       "path": "src/features/charges/ChargePublicRoot.tsx",
@@ -13440,7 +13448,7 @@
     },
     {
       "path": "src/features/charges/ChargesList.tsx",
-      "size": 4187
+      "size": 4944
     },
     {
       "path": "src/features/charges/ChargesView.tsx",
@@ -13452,11 +13460,11 @@
     },
     {
       "path": "src/features/charges/CreateChargeDialog.test.tsx",
-      "size": 14541
+      "size": 15899
     },
     {
       "path": "src/features/charges/CreateChargeDialog.tsx",
-      "size": 11422
+      "size": 11421
     },
     {
       "path": "src/features/charges/DunningTimeline.tsx",
@@ -13488,7 +13496,7 @@
     },
     {
       "path": "src/features/charges/api.ts",
-      "size": 12243
+      "size": 12504
     },
     {
       "path": "src/features/charges/format.ts",
@@ -13496,11 +13504,11 @@
     },
     {
       "path": "src/features/charges/hooks.ts",
-      "size": 10553
+      "size": 10524
     },
     {
       "path": "src/features/charges/keys.ts",
-      "size": 1156
+      "size": 1162
     },
     {
       "path": "src/features/charges/public-api.ts",
@@ -13532,7 +13540,7 @@
     },
     {
       "path": "src/features/charges/test-fixtures.ts",
-      "size": 12414
+      "size": 12578
     },
     {
       "path": "src/features/charges/toast-notify.ts",
@@ -14184,11 +14192,11 @@
     },
     {
       "path": "src/features/modules/menu-pins.test.tsx",
-      "size": 8302
+      "size": 9419
     },
     {
       "path": "src/features/modules/menu-pins.ts",
-      "size": 6625
+      "size": 7619
     },
     {
       "path": "src/features/modules/workspaceModulesApi.test.ts",
@@ -14300,19 +14308,19 @@
     },
     {
       "path": "src/features/payment-batches/BatchApproval.tsx",
-      "size": 21216
+      "size": 21717
     },
     {
       "path": "src/features/payment-batches/BatchForm.test.tsx",
-      "size": 14717
+      "size": 18406
     },
     {
       "path": "src/features/payment-batches/BatchForm.tsx",
-      "size": 17986
+      "size": 18873
     },
     {
       "path": "src/features/payment-batches/BatchesList.tsx",
-      "size": 4847
+      "size": 5069
     },
     {
       "path": "src/features/payment-batches/BatchesView.tsx",
@@ -14320,7 +14328,7 @@
     },
     {
       "path": "src/features/payment-batches/DdaInbox.tsx",
-      "size": 18961
+      "size": 18887
     },
     {
       "path": "src/features/payment-batches/StatusBadge.tsx",
@@ -14332,7 +14340,7 @@
     },
     {
       "path": "src/features/payment-batches/api.ts",
-      "size": 11740
+      "size": 13314
     },
     {
       "path": "src/features/payment-batches/format.test.ts",
@@ -14348,7 +14356,7 @@
     },
     {
       "path": "src/features/payment-batches/hooks.ts",
-      "size": 6867
+      "size": 6894
     },
     {
       "path": "src/features/payment-batches/keys.ts",
@@ -14364,7 +14372,7 @@
     },
     {
       "path": "src/features/payment-batches/test-fixtures.ts",
-      "size": 22900
+      "size": 23285
     },
     {
       "path": "src/features/platform-admin/PlatformAdminRepository.test.ts",
@@ -14564,11 +14572,11 @@
     },
     {
       "path": "src/features/reconciliation/StatementUpload.test.tsx",
-      "size": 9199
+      "size": 10500
     },
     {
       "path": "src/features/reconciliation/StatementUpload.tsx",
-      "size": 15275
+      "size": 15941
     },
     {
       "path": "src/features/reconciliation/SuggestionCard.tsx",
@@ -14912,7 +14920,7 @@
     },
     {
       "path": "src/lib/contracts/index.ts",
-      "size": 7491
+      "size": 7620
     },
     {
       "path": "src/lib/createCrudStore.ts",
@@ -15212,7 +15220,7 @@
     },
     {
       "path": "src/pages/ChargesPage.test.tsx",
-      "size": 10177
+      "size": 10905
     },
     {
       "path": "src/pages/ChargesPage.tsx",
@@ -15444,7 +15452,7 @@
     },
     {
       "path": "src/pages/PaymentBatchesPage.test.tsx",
-      "size": 36317
+      "size": 43939
     },
     {
       "path": "src/pages/PaymentBatchesPage.tsx",
@@ -15856,7 +15864,7 @@
     },
     {
       "path": "src/pages/settings/ModulesSettings.test.tsx",
-      "size": 4406
+      "size": 4771
     },
     {
       "path": "src/pages/settings/ModulesSettings.tsx",
@@ -16028,11 +16036,11 @@
     },
     {
       "path": "src/services/auth/auth-mappers.test.ts",
-      "size": 6427
+      "size": 7408
     },
     {
       "path": "src/services/auth/auth-mappers.ts",
-      "size": 8139
+      "size": 8187
     },
     {
       "path": "src/services/auth/company-session-api-client.test.ts",
@@ -16852,7 +16860,7 @@
     },
     {
       "path": "src/types/tenant.ts",
-      "size": 1015
+      "size": 1175
     },
     {
       "path": "src/types/whatsapp-provider.ts",

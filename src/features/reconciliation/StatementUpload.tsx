@@ -11,6 +11,7 @@ import {
   checkStatementFile,
   errorMessage,
   listStatementImports,
+  serverCodeOf,
   statementKindOf,
   uploadStatement,
   uploadStatementPdf,
@@ -37,7 +38,10 @@ function readText(file: File): Promise<string> {
 type Outcome =
   | { kind: "importado"; message: string; warning?: string }
   | { kind: "ja_importado"; message: string }
-  | { kind: "erro"; message: string; offerOfx: boolean };
+  | { kind: "erro"; message: string; offerOfx: boolean; retry?: boolean };
+
+/** 503 `STATEMENT_PDF_BUSY`: o servidor já lê vários PDFs e a fila encheu; nada foi lido nem gravado. */
+const PDF_BUSY_TEXT = "Muitos extratos em PDF sendo lidos agora. Aguarde alguns segundos e tente de novo.";
 
 export interface StatementUploadProps {
   open: boolean;
@@ -218,6 +222,10 @@ export function StatementUpload({ open, onOpenChange, bankAccountId, bankAccount
         ...(result.accountMismatch ? { warning: "O arquivo parece ser de outra conta. Confira se escolheu a conta certa; o que entrou já está em " + bankAccountName + "." } : {}),
       });
     } catch (error) {
+      if (kind === "pdf" && serverCodeOf(error) === "STATEMENT_PDF_BUSY") {
+        setOutcome({ kind: "erro", message: PDF_BUSY_TEXT, offerOfx: false, retry: true });
+        return;
+      }
       setOutcome({ kind: "erro", message: errorMessage(error, "Não foi possível enviar o extrato. Confira a internet e tente de novo."), offerOfx: kind === "pdf" });
     } finally {
       setBusy(false);
@@ -277,6 +285,9 @@ export function StatementUpload({ open, onOpenChange, bankAccountId, bankAccount
           <div role={outcome.kind === "erro" ? "alert" : "status"} className="space-y-2 rounded-md border border-border bg-card p-3 text-sm">
             <p className={outcome.kind === "erro" ? "font-medium text-danger" : "font-medium text-foreground"}>{outcome.message}</p>
             {outcome.kind === "importado" && outcome.warning ? <p className="text-warning">{outcome.warning}</p> : null}
+            {outcome.kind === "erro" && outcome.retry ? (
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void send()}>Tentar de novo</Button>
+            ) : null}
             {outcome.kind === "erro" && outcome.offerOfx ? (
               <Button type="button" size="sm" variant="outline" onClick={() => { reset(); fileRef.current?.focus(); }}>Prefiro enviar o OFX</Button>
             ) : null}

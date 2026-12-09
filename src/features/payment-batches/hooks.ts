@@ -55,7 +55,7 @@ export function usePaymentBatch(id: string | null) {
   });
 }
 
-/** Alçadas (finance_setup.view): só para dizer "Precisa de N aprovações" antes de enviar. Sem acesso, a tela não inventa. */
+/** Alçadas (payment_batches.create, rota própria do lote): só para dizer "Precisa de N aprovações" antes de enviar. Sem acesso, a tela não inventa. */
 export function useApprovalPolicies(enabled: boolean) {
   const companyId = useBatchesCompanyId();
   return useQuery({ queryKey: batchKeys.policies(companyId), queryFn: listApprovalPolicies, enabled, staleTime: 60_000, retry: false });

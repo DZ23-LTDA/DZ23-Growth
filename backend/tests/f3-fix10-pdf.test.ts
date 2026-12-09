@@ -157,4 +157,20 @@ describe('F3-FIX11: leitura do PDF com limite de workers simultâneos', () => {
     }
     expect(pool.stats()).toEqual({ running: 0, queued: 0 });
   });
+  it('lote 16 (Codex MÉDIO): a espera na fila tem prazo próprio; venceu → STATEMENT_PDF_BUSY e sai da fila', async () => {
+    const pool = createPdfWorkerPool({ maxConcurrent: 1, maxQueued: 2, maxWaitMillis: 150 });
+    const first = errorOf(extractPdfStatement(layoutAPdf(), { maxMillis: 800, workerUrl: HANG_WORKER, pool }));
+    const started = Date.now();
+    const waited = await errorOf(extractPdfStatement(layoutAPdf(), { pool }));
+    expect(Date.now() - started).toBeLessThan(600);
+    expect(waited).toMatchObject({ code: 'STATEMENT_PDF_BUSY', statusCode: 503 });
+    expect(pool.stats()).toEqual({ running: 1, queued: 0 });
+    expect((await first).code).toBe('STATEMENT_PDF_TIMEOUT');
+    expect(pool.stats()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('o prazo padrão da fila cabe no prazo de uma leitura', () => {
+    expect(PDF_STATEMENT_LIMITS.maxQueueWaitMillis).toBeGreaterThan(0);
+    expect(PDF_STATEMENT_LIMITS.maxQueueWaitMillis).toBeLessThanOrEqual(PDF_STATEMENT_LIMITS.maxMillis);
+  });
 });

@@ -15,9 +15,12 @@ export interface BatchesListProps {
   onOpen: (batch: PaymentBatch) => void;
 }
 
-/** O que a alçada pede ("2 aprovações"). A lista não traz as decisões: quantas já foram dadas só aparece no painel do lote. */
+/** O que a alçada pede ("2 aprovações") e, depois de enviado para aprovação, quantas já foram dadas ("1 de 2 aprovações"). */
 function alcadaOf(batch: PaymentBatch): string | null {
   if (batch.status !== "rascunho" && batch.status !== "aguardando_aprovacao" && batch.status !== "aprovado") return null;
+  if (batch.status !== "rascunho" && typeof batch.approvalsCount === "number") {
+    return `${batch.approvalsCount} de ${batch.requiredApprovals} ${batch.requiredApprovals === 1 ? "aprovação" : "aprovações"}`;
+  }
   return batch.requiredApprovals === 1 ? "1 aprovação" : `${batch.requiredApprovals} aprovações`;
 }
 

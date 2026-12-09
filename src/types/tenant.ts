@@ -20,6 +20,8 @@ export interface Company {
   createdAt: string | null;
   /** F1-E2: ramo da empresa (`comercio`, `servicos`...) como o `/me` devolve; null se não definido. */
   businessBranch?: string | null;
+  /** FIX-TELAS3: ids dos itens fixados no menu, na ordem gravada (`/api/auth/me` → `company.menuPinned`); `[]` sem gravação. */
+  menuPinned?: string[];
 }
 
 export interface Workspace {

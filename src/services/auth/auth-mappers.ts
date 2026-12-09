@@ -86,6 +86,7 @@ function buildCompany(raw: UnknownRecord, index: number): Company {
     },
     createdAt: asString(raw.createdAt) || null,
     businessBranch: asString(raw.businessBranch, "") || null,
+    menuPinned: asStringArray(raw.menuPinned),
   };
 }
 

@@ -68,7 +68,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
   const { can } = useAccess();
   const editing = mode.kind === "edit" ? mode.detail : null;
   const accounts = useBankAccounts();
-  const policies = useApprovalPolicies(can("finance_setup", "view"));
+  const policies = useApprovalPolicies(can("payment_batches", "create"));
   const createMutation = useCreateBatch();
   const editMutation = useEditBatchItems();
   const submitMutation = useSubmitBatch();
@@ -92,6 +92,8 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
   const [notFound, setNotFound] = useState(0);
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
+  /** Lote que já nasceu como rascunho neste formulário: nova tentativa mexe nele, nunca cria um segundo. */
+  const [draft, setDraft] = useState<{ id: string; fingerprint: string; detail: PaymentBatchDetail } | null>(null);
 
   const payables = usePayables(search);
   const preselect = mode.kind === "new" ? mode.installmentIds : undefined;
@@ -168,11 +170,20 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
     const items = lines.map((line) => ({ installmentId: line.installmentId, method: line.method, target: line.target.trim() }));
     let saved: PaymentBatchDetail | null = null;
     try {
+      const linesPrint = JSON.stringify({ scheduledFor, items });
       if (editing) {
         saved = await editMutation.mutateAsync({ id: editing.batch.id, items, scheduledFor });
+      } else if (draft && draft.fingerprint === linesPrint) {
+        // O rascunho já está gravado com estas mesmas linhas: só falta (de novo) mandar para aprovação.
+        saved = draft.detail;
+      } else if (draft) {
+        // Mudou as linhas depois do rascunho: altera os itens do mesmo lote em vez de criar outro.
+        saved = await editMutation.mutateAsync({ id: draft.id, items, scheduledFor });
+        setDraft({ id: draft.id, fingerprint: linesPrint, detail: saved });
       } else {
         const fingerprint = JSON.stringify({ bankAccountId, scheduledFor, description, items });
         saved = await createMutation.mutateAsync({ bankAccountId, scheduledFor, ...(description.trim() ? { description: description.trim() } : {}), items, idempotencyKey: keeper.current.keyFor(fingerprint) });
+        setDraft({ id: saved.batch.id, fingerprint: linesPrint, detail: saved });
       }
       if (submit) saved = await submitMutation.mutateAsync(saved.batch.id);
       keeper.current.reset();
@@ -181,7 +192,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
       const found = serverLineErrors(error);
       if (found.size > 0) setServerErrors(found);
       const info = financeErrorInfo(error, undefined, { idempotent: !editing });
-      setProblem(saved && submit ? `O lote ficou salvo como rascunho, mas não foi enviado para aprovação: ${info.message}` : info.message);
+      setProblem(saved && submit ? `O lote foi salvo como rascunho; tente mandar de novo. ${info.message}` : info.message);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -224,7 +235,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Conta de saída">
-            <NativeSelect value={bankAccountId} disabled={editing !== null || busy} onChange={(event) => setBankAccountId(event.target.value)}>
+            <NativeSelect value={bankAccountId} disabled={editing !== null || draft !== null || busy} onChange={(event) => setBankAccountId(event.target.value)}>
               {accountOptions.length === 0 ? <option value="">Carregando contas…</option> : null}
               {accountOptions.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
             </NativeSelect>
@@ -235,7 +246,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
         </div>
         {editing ? null : (
           <Field label="Descrição (opcional)">
-            <Textarea rows={2} maxLength={250} value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
+            <Textarea rows={2} maxLength={250} value={description} disabled={draft !== null || busy} onChange={(event) => setDescription(event.target.value)} />
           </Field>
         )}
 

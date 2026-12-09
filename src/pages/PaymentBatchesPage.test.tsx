@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithClient } from "@/features/catalog/test-utils";
 import {
   B_AGUARDANDO, B_ENVIADO, DDA_1, DDA_2, DETAIL_APROVADO, HASH_1, ME, PAG_ALUGUEL, PAG_ENERGIA, PAG_FRETE,
-  PIX_KEY, batchesRoutes, makeApproval, makeBatchItem, makeDetail, newFake, type FakeBatches,
+  PIX_KEY, PARTNER_OFF_TEXT, batchesRoutes, makeApproval, makeBatchItem, makeDetail, newFake, type FakeBatches,
 } from "@/features/payment-batches/test-fixtures";
 import { api } from "@/lib/api";
 import { PaymentBatchesPage } from "@/pages/PaymentBatchesPage";
@@ -58,7 +58,7 @@ describe("Pagamentos em lote — lista (F3-I6)", () => {
     expect(within(row).getByText("12/12/2026")).toBeInTheDocument();
     expect(within(row).getByText(/R\$\s*8\.000,00/u)).toBeInTheDocument();
     expect(within(row).getByText("Aguardando aprovação")).toBeInTheDocument();
-    expect(within(row).getByText("2 aprovações")).toBeInTheDocument();
+    expect(within(row).getByText("0 de 2 aprovações")).toBeInTheDocument();
     expect(document.title).toBe("Pagamentos em lote — DZ23");
     expect(screen.getByRole("heading", { level: 1, name: "Pagamentos em lote" })).toBeInTheDocument();
   });
@@ -557,12 +557,29 @@ describe("Pagamentos em lote — DDA (F3-I6)", () => {
     expect(toasts.success).toHaveBeenCalledWith("Buscamos no banco: 1 boleto novo.");
   });
 
-  it("sem parceiro: 'Pronto, aguardando credencial' no lugar da lista", async () => {
+  it("FIX-TELAS3: sem parceiro, a lista responde 200 com partner: mostra a caixa com a mensagem do servidor e os boletos guardados", async () => {
     setup({ noPartner: true });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
     expect(await screen.findByText("Pronto, aguardando credencial")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Sincronizar agora" })).not.toBeInTheDocument();
+    expect(screen.getByText(PARTNER_OFF_TEXT)).toBeInTheDocument();
+    expect(await screen.findByRole("row", { name: /Distribuidora Aurora/u })).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS3: sem parceiro, o botão de sincronizar continua e o 503 vira aviso (só ali)", async () => {
+    setup({ noPartner: true });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
+    await user.click(await screen.findByRole("button", { name: "Sincronizar agora" }));
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(PARTNER_OFF_TEXT));
+  });
+
+  it("FIX-TELAS3: com parceiro conectado não aparece a caixa de credencial", async () => {
+    setup();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
+    await screen.findByRole("row", { name: /Distribuidora Aurora/u });
+    expect(screen.queryByText("Pronto, aguardando credencial")).not.toBeInTheDocument();
   });
 
   it("FIX7b: DDA truncado mostra a mesma faixa", async () => {
@@ -615,5 +632,105 @@ describe("Pagamentos em lote — DDA (F3-I6)", () => {
     await user.click(await screen.findByRole("tab", { name: "Boletos contra a empresa (DDA)" }));
     await screen.findByRole("list", { name: "Boletos do DDA" });
     await expectNoAxeViolations(narrow.container);
+  });
+});
+
+describe("FIX-TELAS3 — lotes: conferência, nomes e lista", () => {
+  const dois = () => makeDetail({
+    batch: { id: B_ENVIADO, number: 9, status: "interrompido", attentionReason: "Há itens para conferir.", description: "Pago na sexta" },
+    items: [
+      makeBatchItem({ batchId: B_ENVIADO, status: "verificar" }),
+      makeBatchItem({ id: "c2000000-0000-4000-8000-000000000002", batchId: B_ENVIADO, line: 2, installmentId: PAG_ENERGIA, amountCents: 500_000, method: "pix_chave", target: PIX_KEY, description: "Energia elétrica de novembro", status: "verificar" }),
+    ],
+    approvals: [makeApproval({ batchId: B_ENVIADO }), makeApproval({ batchId: B_ENVIADO, approverId: "usuario-4" })],
+  });
+
+  it("1a: salvar a conferência do item 1 e abrir o item 2 traz os campos vazios", async () => {
+    setup({ details: [dois()] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Pago na sexta/u);
+    await user.click(within(panel).getByRole("button", { name: /Conferir item 1/u }));
+    let dialog = await screen.findByRole("dialog", { name: "Conferir o item 1" });
+    await user.click(within(dialog).getByRole("radio", { name: "Foi pago" }));
+    await user.type(within(dialog).getByLabelText("Código do pagamento no banco"), "pay_999");
+    await user.type(within(dialog).getByLabelText("Motivo"), "Conferi no extrato");
+    await user.click(within(dialog).getByRole("button", { name: "Salvar conferência" }));
+    await waitFor(() => expect(calls("POST", /items\/1\/resolve$/u)).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Conferir o item 1" })).not.toBeInTheDocument());
+    await user.click(within(await screen.findByRole("dialog", { name: "Lote nº 9" })).getByRole("button", { name: /Conferir item 2/u }));
+    dialog = await screen.findByRole("dialog", { name: "Conferir o item 2" });
+    expect(within(dialog).getByRole("radio", { name: "Foi pago" })).not.toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Não foi pago" })).not.toBeChecked();
+    expect(within(dialog).queryByLabelText("Código do pagamento no banco")).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Motivo")).toHaveValue("");
+  });
+
+  it("1a: preencher, fechar sem salvar e abrir de novo (o mesmo ou outro item) começa limpo", async () => {
+    setup({ details: [dois()] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Pago na sexta/u);
+    await user.click(within(panel).getByRole("button", { name: /Conferir item 1/u }));
+    let dialog = await screen.findByRole("dialog", { name: "Conferir o item 1" });
+    await user.click(within(dialog).getByRole("radio", { name: "Não foi pago" }));
+    await user.type(within(dialog).getByLabelText("Motivo"), "Rascunho de motivo");
+    await user.click(within(dialog).getByRole("button", { name: "Voltar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Conferir o item 1" })).not.toBeInTheDocument());
+    await user.click(within(await screen.findByRole("dialog", { name: "Lote nº 9" })).getByRole("button", { name: /Conferir item 1/u }));
+    dialog = await screen.findByRole("dialog", { name: "Conferir o item 1" });
+    expect(within(dialog).getByRole("radio", { name: "Não foi pago" })).not.toBeChecked();
+    expect(within(dialog).getByLabelText("Motivo")).toHaveValue("");
+  });
+
+  it("1d: decisões mostram o nome de quem decidiu; sem nome, 'outra pessoa'; a própria, 'você'", async () => {
+    setup({ details: [makeDetail({ approvals: [
+      makeApproval({ approverId: "usuario-3", approverName: "Carla Souza" }),
+      makeApproval({ approverId: "usuario-4", approverName: null, decidedAt: "2026-12-08T16:00:00.000Z" }),
+      makeApproval({ approverId: ME, approverName: "Eu mesma", decision: "recusado", reason: "Valor errado", decidedAt: "2026-12-08T17:00:00.000Z" }),
+    ] })] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Fornecedores da semana/u);
+    expect(within(panel).getByText(/Aprovado por Carla Souza em/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/Aprovado por outra pessoa em/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/Recusado por você em .*: Valor errado/u)).toBeInTheDocument();
+  });
+
+  it("1d: o detalhe mostra quem criou e quem mexeu nos itens", async () => {
+    setup({ details: [makeDetail({ batch: { createdByName: "Ana Lima", itemsUpdatedByName: "Bruno Dias" } })] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Fornecedores da semana/u);
+    expect(within(panel).getByText("Criado por")).toBeInTheDocument();
+    expect(within(panel).getByText("Ana Lima")).toBeInTheDocument();
+    expect(within(panel).getByText("Itens alterados por")).toBeInTheDocument();
+    expect(within(panel).getByText("Bruno Dias")).toBeInTheDocument();
+  });
+
+  it("1d: sem nome (null), as linhas de 'Criado por' nem aparecem", async () => {
+    setup();
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Fornecedores da semana/u);
+    expect(within(panel).queryByText("Criado por")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("Itens alterados por")).not.toBeInTheDocument();
+  });
+
+  it("1d: o item mostra o fornecedor (partyName) quando houver", async () => {
+    setup({ details: [makeDetail({ items: [makeBatchItem({ partyName: "Imobiliária Central" })] })] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Fornecedores da semana/u);
+    const items = within(panel).getByRole("list", { name: "Itens do lote" });
+    expect(within(items).getByText("Imobiliária Central")).toBeInTheDocument();
+    expect(within(items).getByText(/Aluguel do galpão/u)).toBeInTheDocument();
+  });
+
+  it("1d: a lista mostra '1 de 2 aprovações' (approvalsCount / requiredApprovals)", async () => {
+    setup({ details: [makeDetail({ approvals: [makeApproval()] })] });
+    const row = await screen.findByRole("row", { name: /Fornecedores da semana/u });
+    expect(within(row).getByText("1 de 2 aprovações")).toBeInTheDocument();
+  });
+
+  it("1d: no celular o cartão da lista também diz '1 de 2 aprovações'", async () => {
+    setViewport(390);
+    setup({ details: [makeDetail({ approvals: [makeApproval()] })] });
+    const list = await screen.findByRole("list", { name: "Lotes de pagamento" });
+    expect(within(list).getByText(/1 de 2 aprovações/u)).toBeInTheDocument();
   });
 });

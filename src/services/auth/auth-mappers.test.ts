@@ -168,4 +168,21 @@ describe("normalizeAuthSession — acesso efetivo do /me (F1-C5)", () => {
     expect(session.permissions).toEqual(["platform.read"]);
     expect(session.user.permissions).toEqual(["platform.read"]);
   });
+
+  it("FIX-TELAS3 item 4: company.menuPinned do /me chega em cada empresa (lista de ids; ausente = vazia) e passa no contrato", () => {
+    const session = normalizeAuthSession({
+      effectiveRole: "tenant_owner",
+      user: { id: "user_9", email: "owner@example.com" },
+      companies: [
+        { id: "empresa-a", companyId: "empresa-a", name: "Alfa", menuPinned: ["estoque", "caixa", 7, null] },
+        { id: "empresa-b", companyId: "empresa-b", name: "Beta" },
+      ],
+    });
+    expect(session.companies[0]?.menuPinned).toEqual(["estoque", "caixa"]);
+    expect(session.companies[1]?.menuPinned).toEqual([]);
+    expect(session.tenant?.company.menuPinned).toEqual(["estoque", "caixa"]);
+    const parsed = MePayloadSchema.parse(session);
+    expect(parsed.companies[0]?.menuPinned).toEqual(["estoque", "caixa"]);
+    expect(parsed.tenant?.company.menuPinned).toEqual(["estoque", "caixa"]);
+  });
 });

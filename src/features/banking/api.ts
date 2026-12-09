@@ -5,8 +5,9 @@
  *   GET|POST /api/finance/bank-accounts, PATCH /api/finance/bank-accounts/:id          (F3-B4)
  *   GET /api/finance/balances                                                         (F3-B6)
  *   POST /api/finance/transfers                                                        (F3-B5)
+ *   GET  /api/finance/transfers, POST /api/finance/transfers/:id/reverse                (desfazer; bank_accounts.view / .approve)
+ *   GET  /api/finance/bank-accounts/:id/ledger                                          (movimentos da conta, com saldo corrido)
  *   GET|POST /api/finance/bank-connections, /callback, /:id/accounts, /:id/sync, DELETE /:id (F3-D3)
- *   GET /api/finance/titles?bankAccountId=… (movimentos da conta, com a tarifa do provedor)   (F3-B5)
  *
  * Só leitura e escrita HTTP: quem decide o acesso é o servidor. Dinheiro sempre em centavos
  * inteiros (`*Cents`) e datas `AAAA-MM-DD`, como a API devolve.
@@ -127,19 +128,78 @@ export interface TransferInput {
   description: string;
 }
 
-/** Linha de movimento da conta (título pago ou recebido nela). */
-export interface AccountMovement {
-  installmentId: string;
-  documentId: string;
-  direction: "receber" | "pagar";
-  description: string;
-  partyName: string | null;
-  dueDate: string;
-  paidCents: number;
+/** Transferência entre contas como a lista de "desfazer" a mostra. */
+export interface TransferRow {
+  id: string;
+  fromAccountId: string;
+  toAccountId: string;
   amountCents: number;
-  status: string;
-  origin: string;
-  originLabel: string;
+  /** AAAA-MM-DD. */
+  on: string;
+  description: string;
+  status: "ativa" | "desfeita";
+  createdAt: string;
+  createdBy: string;
+  /** Nome de exibição de quem fez; `null` = sem nome. */
+  byName: string | null;
+  reversal: { id: string; on: string; reason: string; at: string; by: string; byName: string | null } | null;
+}
+
+export interface TransfersPage {
+  items: TransferRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  /** O perfil vê só as transferências com as duas contas no escopo dele. */
+  partial: boolean;
+}
+
+export interface TransferListParams {
+  bankAccountId?: string;
+  from?: string;
+  to?: string;
+  status?: "ativa" | "desfeita";
+  page?: number;
+  pageSize?: number;
+}
+
+/** Linha do razão da conta, já com o saldo depois dela. `amountCents` tem sinal (entrada +, saída −). */
+export interface LedgerLine {
+  entryId: string;
+  /** AAAA-MM-DD. */
+  on: string;
+  amountCents: number;
+  /** Do razão: `baixa`, `baixa_juros`, `baixa_multa`, `estorno…`, `transferencia`… */
+  kind: string;
+  description: string;
+  documentId: string | null;
+  installmentId: string | null;
+  settlementId: string | null;
+  transferId: string | null;
+  createdAt: string;
+  runningBalanceCents: number;
+}
+
+export interface AccountLedger {
+  account: { id: string; name: string };
+  from: string;
+  to: string;
+  openingBalanceCents: number;
+  accountOpening: { date: string; cents: number } | null;
+  items: LedgerLine[];
+  total: number;
+  page: number;
+  pageSize: number;
+  periodCents: number;
+  closingBalanceCents: number;
+  partial: boolean;
+}
+
+export interface LedgerParams {
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 /** O servidor responde `{ success, data }`; aqui sai só o `data`. */
@@ -209,6 +269,25 @@ export async function createTransfer(input: TransferInput, idempotencyKey: strin
   return { transferId: data?.transfer?.id ?? null };
 }
 
+export async function listTransfers(params: TransferListParams = {}): Promise<TransfersPage> {
+  const query: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(params) as Array<[string, string | number | undefined]>) if (value !== undefined && value !== "") query[key] = value;
+  const data = unwrap<Partial<TransfersPage>>(await api.get("/api/finance/transfers", { query, ...QUIET }));
+  const items = asList<TransferRow>(data?.items);
+  return {
+    items,
+    total: typeof data?.total === "number" ? data.total : items.length,
+    page: data?.page ?? 1,
+    pageSize: data?.pageSize ?? items.length,
+    partial: data?.partial === true,
+  };
+}
+
+/** Desfaz a transferência (estorna a saída e a entrada juntas). Pede `bank_accounts.approve` e o motivo. */
+export async function reverseTransfer(id: string, reason: string): Promise<void> {
+  await api.post(`/api/finance/transfers/${enc(id)}/reverse`, { reason }, { ...QUIET });
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Conexões do banco (Open Finance)
  * ---------------------------------------------------------------------------------------------- */
@@ -248,14 +327,14 @@ export async function revokeBankConnection(connectionId: string): Promise<void> 
  * ---------------------------------------------------------------------------------------------- */
 
 /**
- * Títulos já pagos ou recebidos na conta (inclui a tarifa do provedor de cobrança, origem `cobranca`).
- * O servidor ainda não tem extrato do razão por conta: esta é a leitura que existe hoje.
+ * Razão da conta no período (padrão do servidor: do dia 1º do mês até hoje; até 400 dias): saldo inicial, as linhas com
+ * saldo corrido, o movimento do período e o saldo final. Sem `from`/`to` o servidor escolhe o período.
  */
-export async function listAccountMovements(bankAccountId: string): Promise<AccountMovement[]> {
-  const data = unwrap<{ items?: unknown }>(
-    await api.get("/api/finance/titles", { query: { bankAccountId, status: "paga", pageSize: 30 }, ...QUIET }),
-  );
-  return asList<AccountMovement>(data?.items);
+export async function getAccountLedger(bankAccountId: string, params: LedgerParams = {}): Promise<AccountLedger> {
+  const query: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(params) as Array<[string, string | number | undefined]>) if (value !== undefined && value !== "") query[key] = value;
+  const data = unwrap<AccountLedger>(await api.get(`/api/finance/bank-accounts/${enc(bankAccountId)}/ledger`, { query, ...QUIET }));
+  return { ...data, items: asList<LedgerLine>(data?.items) };
 }
 
 /* ------------------------------------------------------------------------------------------------

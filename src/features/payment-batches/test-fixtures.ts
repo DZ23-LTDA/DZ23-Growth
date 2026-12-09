@@ -106,6 +106,9 @@ export function makeBatch(overrides: Partial<PaymentBatch> = {}): PaymentBatch {
     updatedAt: "2026-12-08T13:00:00.000Z",
     createdBy: OTHER,
     updatedBy: OTHER,
+    createdByName: null,
+    itemsUpdatedByName: null,
+    approvalsCount: 0,
     ...overrides,
   };
 }
@@ -134,11 +137,13 @@ export function makeBatchItem(overrides: Partial<PaymentBatchItem> = {}): Paymen
     documentId: "e2000000-0000-4000-8000-000000000001",
     description: "Aluguel do galpão",
     partyId: "d2000000-0000-4000-8000-0000000000f1",
+    partyName: null,
     ...overrides,
   };
 }
 
 export const PIX_KEY = "fornecedor@exemplo.test";
+export const PARTNER_OFF_TEXT = "Pronto, aguardando credencial: o DDA chega pelo parceiro de pagamentos.";
 
 export function defaultItems(batchId: string, status: BatchItemStatus = "pendente"): PaymentBatchItem[] {
   return [
@@ -151,7 +156,7 @@ export function defaultItems(batchId: string, status: BatchItemStatus = "pendent
 }
 
 export function makeApproval(overrides: Partial<ApprovalRow> = {}): ApprovalRow {
-  return { batchId: B_AGUARDANDO, revision: 1, approverId: THIRD, decision: "aprovado", reason: null, itemsHash: HASH_1, decidedAt: "2026-12-08T15:00:00.000Z", ...overrides };
+  return { batchId: B_AGUARDANDO, revision: 1, approverId: THIRD, approverName: null, decision: "aprovado", reason: null, itemsHash: HASH_1, decidedAt: "2026-12-08T15:00:00.000Z", ...overrides };
 }
 
 export function makeDetail(overrides: { batch?: Partial<PaymentBatch>; items?: PaymentBatchItem[]; approvals?: ApprovalRow[]; previousApprovals?: ApprovalRow[] } = {}): PaymentBatchDetail {
@@ -245,7 +250,7 @@ export interface FakeBatches {
   policies: Array<{ minCents: number; maxCents: number | null; requiredApprovals: number }> | "forbidden";
   truncatedBatches: boolean;
   truncatedDda: boolean;
-  /** Parceiro sem credencial: o DDA responde 503 e o envio do lote também. */
+  /** Parceiro sem credencial: a lista do DDA responde 200 com `partner.configured=false`; sincronizar e enviar o lote respondem 503. */
   noPartner: boolean;
   calls: Array<{ method: string; path: string; body?: unknown; query?: Record<string, unknown> }>;
   overrides: Map<string, (body: unknown) => unknown>;
@@ -284,7 +289,7 @@ export function batchesRoutes(server: FakeBatches, me: string = ME): ApiRoutes {
     return detail;
   };
   const save = (detail: PaymentBatchDetail) => { server.details.set(detail.batch.id, detail); return ok(structuredClone(detail)); };
-  const partnerOff = () => apiError(503, "PAYMENT_PARTNER_NOT_CONFIGURED", "Pronto, aguardando credencial: o DDA chega pelo parceiro de pagamentos.");
+  const partnerOff = () => apiError(503, "PAYMENT_PARTNER_NOT_CONFIGURED", PARTNER_OFF_TEXT);
 
   return {
     get: (path, arg) => {
@@ -293,19 +298,19 @@ export function batchesRoutes(server: FakeBatches, me: string = ME): ApiRoutes {
       const f = forced("GET", path, undefined);
       if (f.hit) return f.value;
       if (path === "/api/finance/payment-batches") {
-        const all = [...server.details.values()].map((detail) => detail.batch);
+        const all = [...server.details.values()].map((detail) => ({ ...detail.batch, approvalsCount: detail.approvalsCount }));
         const items = query?.status ? all.filter((batch) => batch.status === query.status) : all;
         return ok({ items: structuredClone(items), total: items.length, page: 1, pageSize: 200, partial: false, truncated: server.truncatedBatches });
       }
-      if (/^\/api\/finance\/payment-batches\/[^/]+$/u.test(path)) return ok(structuredClone(detailOf(path)));
-      if (path === "/api/finance/approval-policies") {
+      if (path === "/api/finance/payment-batches/approval-policies") {
         if (server.policies === "forbidden") throw apiError(403, "ACCESS_ACTION_DENIED", "Seu perfil não permite ver as alçadas.");
         return ok({ policies: server.policies, isDefault: false });
       }
+      if (/^\/api\/finance\/payment-batches\/[^/]+$/u.test(path)) return ok(structuredClone(detailOf(path)));
       if (path === "/api/finance/dda") {
-        if (server.noPartner) throw partnerOff();
         const items = query?.status ? server.dda.filter((boleto) => boleto.status === query.status) : server.dda;
-        return ok({ items: structuredClone(items), total: items.length, page: 1, pageSize: 200, partial: false, truncated: server.truncatedDda });
+        const partner = server.noPartner ? { configured: false, message: PARTNER_OFF_TEXT } : { configured: true, message: null };
+        return ok({ items: structuredClone(items), total: items.length, page: 1, pageSize: 200, partial: false, truncated: server.truncatedDda, partner });
       }
       if (path === "/api/finance/titles") {
         const status = query?.status as string | undefined;

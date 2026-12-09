@@ -93,7 +93,7 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
 
   const paidCents = charge.paidCents ?? charge.amountCents;
   const fee = charge.providerFeeCents ?? null;
-  const net = charge.netCents ?? (fee !== null && fee > 0 ? paidCents - fee : null);
+  const net = charge.netCents ?? null;
 
   return (
     <>
@@ -123,8 +123,8 @@ export function ChargeDetail({ charge, onClose }: ChargeDetailProps) {
               <div role="group" aria-label="Valores recebidos" className="rounded-md border border-border p-3">
                 <dl className="space-y-2">
                   <Row label="Valor pago">{brl(paidCents)}</Row>
-                  {fee !== null && fee > 0 ? <Row label="Tarifa do provedor">− {brl(fee)}</Row> : null}
-                  {fee !== null && fee > 0 && net !== null ? <Row label="Líquido na conta">{brl(net)}</Row> : null}
+                  {fee !== null ? <Row label="Tarifa do provedor">{fee > 0 ? `− ${brl(fee)}` : brl(0)}</Row> : null}
+                  {net !== null ? <Row label="Líquido na conta">{brl(net)}</Row> : null}
                 </dl>
               </div>
               {fee !== null && fee > 0 ? <p className="text-xs text-muted-foreground">A tarifa vira uma despesa automática na conta que recebeu.</p> : null}

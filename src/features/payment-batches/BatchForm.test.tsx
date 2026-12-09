@@ -10,7 +10,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
 
 import { BatchForm, type BatchFormMode } from "./BatchForm";
-import { ME, PAG_ALUGUEL, PAG_ENERGIA, PIX_KEY, batchesRoutes, linhaDe, newFake, type FakeBatches, DETAIL_APROVADO } from "./test-fixtures";
+import { B_NOVO, ME, PAG_ALUGUEL, PAG_ENERGIA, PIX_KEY, batchesRoutes, linhaDe, newFake, type FakeBatches, DETAIL_APROVADO } from "./test-fixtures";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
@@ -257,5 +257,65 @@ describe("BatchForm — montar o lote (F3-I6)", () => {
     await user.click(screen.getByRole("button", { name: "Salvar rascunho" }));
     await screen.findByText("Linha digitável inválida. Confira os números do boleto.");
     await expectNoAxeViolations(view.container);
+  });
+
+  it("FIX-TELAS3 1c: a alçada vem da rota nova (payment_batches.create) e nunca da antiga", async () => {
+    setup();
+    const form = await screen.findByRole("dialog", { name: "Novo lote de pagamento" });
+    expect(await within(form).findByText("Precisa de 2 aprovações")).toBeInTheDocument();
+    expect(server.calls.some((call) => call.path === "/api/finance/payment-batches/approval-policies")).toBe(true);
+    expect(server.calls.some((call) => call.path === "/api/finance/approval-policies")).toBe(false);
+  });
+
+  it("FIX-TELAS3 1c: sem payment_batches.create a alçada nem é pedida", async () => {
+    accessState.options = { denyActions: [["payment_batches", "create"]] };
+    setup();
+    const form = await screen.findByRole("dialog", { name: "Novo lote de pagamento" });
+    await within(form).findByRole("group", { name: /Aluguel do galpão/u });
+    expect(server.calls.some((call) => /approval-policies/u.test(call.path))).toBe(false);
+  });
+
+  it("FIX-TELAS3 1b: criou, 'enviar para aprovação' falhou e as linhas não mudaram: repete só o envio do MESMO lote", async () => {
+    setup();
+    let failSubmit = true;
+    server.overrides.set(`POST /api/finance/payment-batches/${B_NOVO}/submit`, () => {
+      if (failSubmit) { failSubmit = false; throw apiError(503, "PAYMENT_PROVIDER_NOT_CONFIGURED", "Serviço fora do ar."); }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await fillValid(user);
+    await user.click(screen.getByRole("button", { name: "Salvar e enviar para aprovação" }));
+    expect(await screen.findByText(/O lote foi salvo como rascunho; tente mandar de novo\./u)).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+    server.overrides.delete(`POST /api/finance/payment-batches/${B_NOVO}/submit`);
+    await user.click(screen.getByRole("button", { name: "Salvar e enviar para aprovação" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(posts()).toHaveLength(1);
+    expect(server.calls.filter((call) => call.method === "PATCH")).toHaveLength(0);
+    expect(server.calls.filter((call) => new RegExp(`${B_NOVO}/submit$`, "u").test(call.path))).toHaveLength(2);
+    expect(onSaved.mock.calls[0]![1]).toEqual({ submitted: true });
+  });
+
+  it("FIX-TELAS3 1b: criou, o envio falhou e as linhas mudaram: altera os itens do MESMO lote (PATCH), sem criar outro", async () => {
+    setup();
+    let failSubmit = true;
+    server.overrides.set(`POST /api/finance/payment-batches/${B_NOVO}/submit`, () => {
+      if (failSubmit) { failSubmit = false; throw apiError(503, "PAYMENT_PROVIDER_NOT_CONFIGURED", "Serviço fora do ar."); }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await fillValid(user);
+    await user.click(screen.getByRole("button", { name: "Salvar e enviar para aprovação" }));
+    await screen.findByText(/O lote foi salvo como rascunho/u);
+    await user.click(screen.getByRole("button", { name: /Tirar do lote: Energia/u }));
+    server.overrides.delete(`POST /api/finance/payment-batches/${B_NOVO}/submit`);
+    await user.click(screen.getByRole("button", { name: "Salvar e enviar para aprovação" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(posts()).toHaveLength(1);
+    const patches = server.calls.filter((call) => call.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]!.path).toBe(`/api/finance/payment-batches/${B_NOVO}/items`);
+    expect((patches[0]!.body as { items: unknown[] }).items).toHaveLength(1);
+    expect(onSaved.mock.calls[0]![1]).toEqual({ submitted: true });
   });
 });

@@ -52,22 +52,27 @@ export const PDF_STATEMENT_LIMITS = Object.freeze({
   maxConcurrentWorkers: 2,
   /** F3-FIX11: leituras esperando vaga por processo; além disso → STATEMENT_PDF_BUSY (503), sem abrir worker. */
   maxQueuedReads: 4,
+  /** Lote 16 (Codex MÉDIO): tempo máximo esperando vaga na fila; venceu → STATEMENT_PDF_BUSY e a chamada sai da fila. */
+  maxQueueWaitMillis: 15_000,
 });
 
 /**
  * F3-FIX11 (auditoria lote 15): semáforo de leituras de PDF por processo. `acquire` reserva a vaga (ou o lugar na fila)
  * na HORA da chamada; fila cheia → STATEMENT_PDF_BUSY sem abrir worker. A vaga volta sempre (sucesso, erro ou prazo),
- * pela função devolvida por `acquire`, que só libera uma vez. A espera na fila é limitada pelo prazo duro de cada leitura.
+ * pela função devolvida por `acquire`, que só libera uma vez. A espera na fila tem prazo próprio (`maxWaitMillis`): venceu →
+ * STATEMENT_PDF_BUSY e a chamada sai da fila (não ocupa vaga depois).
  */
 export interface PdfWorkerPool {
   acquire(): Promise<() => void>;
   stats(): { running: number; queued: number };
 }
 
-export function createPdfWorkerPool(limits: { maxConcurrent: number; maxQueued: number }): PdfWorkerPool {
+export function createPdfWorkerPool(limits: { maxConcurrent: number; maxQueued: number; maxWaitMillis?: number }): PdfWorkerPool {
   if (!Number.isInteger(limits.maxConcurrent) || limits.maxConcurrent < 1 || !Number.isInteger(limits.maxQueued) || limits.maxQueued < 0) {
     throw new Error('PDF_WORKER_POOL_INVALID');
   }
+  const maxWaitMillis = limits.maxWaitMillis ?? PDF_STATEMENT_LIMITS.maxQueueWaitMillis;
+  if (!Number.isFinite(maxWaitMillis) || maxWaitMillis <= 0) throw new Error('PDF_WORKER_POOL_INVALID');
   let running = 0;
   const waiting: Array<() => void> = [];
   const releaser = (): (() => void) => {
@@ -88,7 +93,19 @@ export function createPdfWorkerPool(limits: { maxConcurrent: number; maxQueued: 
       }
       if (waiting.length >= limits.maxQueued) return Promise.reject(new StatementError('STATEMENT_PDF_BUSY'));
       // A vaga passa direto de quem sai para quem espera (running não muda).
-      return new Promise((resolve) => { waiting.push(() => resolve(releaser())); });
+      return new Promise((resolve, reject) => {
+        const grant = () => {
+          clearTimeout(timer);
+          resolve(releaser());
+        };
+        const timer = setTimeout(() => {
+          const index = waiting.indexOf(grant);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(new StatementError('STATEMENT_PDF_BUSY'));
+        }, maxWaitMillis);
+        timer.unref?.();
+        waiting.push(grant);
+      });
     },
     stats: () => ({ running, queued: waiting.length }),
   };

@@ -9,9 +9,11 @@ import {
   deactivateBankAccount,
   getBalances,
   linkConnectionAccounts,
-  listAccountMovements,
+  getAccountLedger,
   listBankAccounts,
   listBankConnections,
+  listTransfers,
+  reverseTransfer,
   revokeBankConnection,
   startBankConnection,
   syncBankConnection,
@@ -20,6 +22,8 @@ import {
   type BankAccountCreateBody,
   type BankAccountPatchBody,
   type ConnectionHolder,
+  type LedgerParams,
+  type TransferListParams,
   type TransferInput,
 } from "./api";
 import { bankingKeys } from "./keys";
@@ -45,13 +49,25 @@ export function useBankConnections(enabled = true) {
   return useQuery({ queryKey: bankingKeys.connections(companyId), queryFn: listBankConnections, enabled });
 }
 
-export function useAccountMovements(accountId: string | null) {
+/** Razão da conta no período (sem `from`/`to` o servidor usa o mês corrente até hoje). */
+export function useAccountLedger(accountId: string | null, params: LedgerParams) {
   const companyId = useBankingCompanyId();
   return useQuery({
-    queryKey: bankingKeys.movements(companyId, accountId ?? ""),
-    queryFn: () => listAccountMovements(accountId as string),
+    queryKey: bankingKeys.ledger(companyId, accountId ?? "", params),
+    queryFn: () => getAccountLedger(accountId as string, params),
     enabled: Boolean(accountId),
+    placeholderData: (previous) => previous,
   });
+}
+
+export function useTransfers(params: TransferListParams, enabled = true) {
+  const companyId = useBankingCompanyId();
+  return useQuery({ queryKey: [...bankingKeys.transfers(companyId), params] as const, queryFn: () => listTransfers(params), enabled });
+}
+
+export function useReverseTransfer() {
+  const refresh = useRefreshBanking();
+  return useMutation({ mutationFn: (input: { id: string; reason: string }) => reverseTransfer(input.id, input.reason), onSuccess: refresh });
 }
 
 /** Qualquer escrita aqui muda saldo, cartões ou conexões: recarrega o que é da empresa. */

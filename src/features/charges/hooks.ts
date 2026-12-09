@@ -13,9 +13,9 @@ import {
   getInstallmentDunning,
   listChargeableInstallments,
   listCharges,
-  listProviderCards,
+  getChargeAvailability,
   listUnappliedPayments,
-  PROVIDER_OF_KIND,
+  AVAILABILITY_OF_KIND,
   refreshCharge,
   reissueCharge,
   requestMandate,
@@ -242,19 +242,17 @@ export function useChargeableInstallments(q: string, enabled = true) {
 }
 
 /**
- * Tipos de cobrança sem provedor ("Pronto, aguardando credencial"): os que o cartão de saúde das integrações
- * diz estarem sem credencial (quando o perfil pode ver as Integrações) e os que o servidor recusou com 503
- * nesta sessão (`markKindPending`).
+ * Tipos de cobrança sem provedor ("Pronto, aguardando credencial"): os que `GET /api/finance/charges/availability`
+ * diz estarem sem credencial (basta `charges.view`) e os que o servidor recusou com 503 nesta sessão (`markKindPending`).
  */
 export function usePendingKinds(enabled: boolean): { pending: ReadonlySet<ChargeKind>; declared: ReadonlySet<ChargeKind>; markPending: (kind: ChargeKind) => void } {
   const client = useQueryClient();
   const companyId = useChargesCompanyId();
-  const cards = useQuery({ queryKey: chargeKeys.providers(companyId), queryFn: listProviderCards, enabled, staleTime: 60_000, retry: false });
+  const availability = useQuery({ queryKey: chargeKeys.availability(companyId), queryFn: getChargeAvailability, enabled, staleTime: 60_000, retry: false });
   const learned = useQuery({ queryKey: chargeKeys.pendingKinds(companyId), queryFn: (): ChargeKind[] => [], initialData: [] as ChargeKind[], staleTime: Number.POSITIVE_INFINITY, gcTime: Number.POSITIVE_INFINITY });
   const declared = new Set<ChargeKind>();
-  for (const card of cards.data ?? []) {
-    if (card.mode !== "sem_credencial") continue;
-    for (const [kind, providerId] of Object.entries(PROVIDER_OF_KIND) as Array<[ChargeKind, string]>) if (providerId === card.id) declared.add(kind);
+  if (availability.data) {
+    for (const [kind, field] of Object.entries(AVAILABILITY_OF_KIND) as Array<[ChargeKind, keyof typeof availability.data]>) if (availability.data[field] === false) declared.add(kind);
   }
   const pending = new Set<ChargeKind>([...(learned.data ?? []), ...declared]);
   return {

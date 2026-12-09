@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Info, Plus } from "lucide-react";
+import { ArrowLeftRight, Info, Plus, Undo2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -21,6 +21,7 @@ import { DeactivateAccountDialog } from "./DeactivateAccountDialog";
 import { useBalances, useBankAccounts, useBankConnections, useUpdateBankAccount } from "./hooks";
 import { bankingErrorInfo } from "./api";
 import { TransferDialog } from "./TransferDialog";
+import { TransfersPanel } from "./TransfersPanel";
 
 /** Parâmetros do endereço: `?novo=1` (atalho N T) abre a transferência; `?conexao=<id>` abre o passo de ligar as contas. */
 const NEW_PARAM = "novo";
@@ -46,12 +47,14 @@ export function BankAccountsView() {
     edit: can("bank_accounts", "edit"),
     delete: can("bank_accounts", "delete"),
     sync: can("reconciliation", "create"),
+    approve: can("bank_accounts", "approve"),
   };
 
   const [formAccount, setFormAccount] = useState<BankAccount | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [transfer, setTransfer] = useState<{ open: boolean; from?: string }>({ open: false });
   const [movements, setMovements] = useState<BankAccount | null>(null);
+  const [undoOpen, setUndoOpen] = useState(false);
   const [deactivating, setDeactivating] = useState<BankAccount | null>(null);
   const [reactivateProblem, setReactivateProblem] = useState<string | null>(null);
 
@@ -131,6 +134,12 @@ export function BankAccountsView() {
         <Button type="button" variant="outline" onClick={() => setTransfer({ open: true })}>
           <ArrowLeftRight aria-hidden="true" />
           Transferir entre contas
+        </Button>
+      ) : null}
+      {perms.approve && all.length > 0 ? (
+        <Button type="button" variant="outline" onClick={() => setUndoOpen(true)}>
+          <Undo2 aria-hidden="true" />
+          Desfazer transferência
         </Button>
       ) : null}
       {perms.create ? <ConnectBankButton variant="outline" canDisconnect={perms.delete} /> : null}
@@ -258,6 +267,7 @@ export function BankAccountsView() {
         today={today}
         {...(transfer.from ? { fromAccountId: transfer.from } : {})}
       />
+      {perms.approve ? <TransfersPanel open={undoOpen} onOpenChange={setUndoOpen} accounts={all} /> : null}
       <AccountMovements open={movements !== null} onOpenChange={(open) => { if (!open) setMovements(null); }} account={movements} />
       <DeactivateAccountDialog
         account={deactivating}

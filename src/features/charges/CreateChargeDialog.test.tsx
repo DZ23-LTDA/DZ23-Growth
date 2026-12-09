@@ -184,11 +184,7 @@ describe("Cobrar — escolher e gerar (F3-I4)", () => {
   });
 
   it("com acesso às integrações, o provedor sem credencial já aparece desabilitado ao abrir (sem tentar)", async () => {
-    renderDialog({}, { providers: [
-      { id: "parceiro-cobranca", name: "Parceiro de cobrança", mode: "sem_credencial" },
-      { id: "pix-bcb", name: "Pix", mode: "real" },
-      { id: "cartao-stripe", name: "Cartão", mode: "sem_credencial" },
-    ] });
+    renderDialog({}, { availability: { boleto_pix: false, pix: true, cartao_link: false } });
     const dialog = await screen.findByRole("dialog", { name: "Cobrar" });
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: /Boleto com Pix/u })).toBeDisabled());
     expect(within(dialog).getByRole("radio", { name: /Link de cartão/u })).toBeDisabled();
@@ -197,9 +193,34 @@ describe("Cobrar — escolher e gerar (F3-I4)", () => {
   });
 
   it("a primeira opção disponível já vem marcada quando a padrão está sem provedor", async () => {
-    renderDialog({}, { providers: [{ id: "parceiro-cobranca", name: "Parceiro", mode: "sem_credencial" }, { id: "pix-bcb", name: "Pix", mode: "real" }] });
+    renderDialog({}, { availability: { boleto_pix: false, pix: true, cartao_link: true } });
     const dialog = await screen.findByRole("dialog", { name: "Cobrar" });
     await waitFor(() => expect(within(dialog).getByRole("radio", { name: /^Pix/u })).toBeChecked());
+  });
+
+  it("FIX-TELAS3: a disponibilidade vem de /api/finance/charges/availability (charges.view) e nunca das integrações", async () => {
+    accessState.options = { denyActions: [["settings", "view"]] };
+    renderDialog({}, { availability: { boleto_pix: false, pix: true, cartao_link: true } });
+    const dialog = await screen.findByRole("dialog", { name: "Cobrar" });
+    await waitFor(() => expect(within(dialog).getByRole("radio", { name: /Boleto com Pix/u })).toBeDisabled());
+    expect(within(dialog).getAllByText("Pronto, aguardando credencial").length).toBeGreaterThan(0);
+    expect(server.calls.some((call) => call.path === "/api/finance/charges/availability")).toBe(true);
+    expect(server.calls.some((call) => call.path === "/api/integrations/providers")).toBe(false);
+  });
+
+  it("FIX-TELAS3: sem charges.view a disponibilidade nem é pedida e nada fica desabilitado de antemão", async () => {
+    accessState.options = { denyActions: [["charges", "view"]] };
+    renderDialog({}, { availability: { boleto_pix: false, pix: true, cartao_link: true } });
+    const dialog = await screen.findByRole("dialog", { name: "Cobrar" });
+    expect(within(dialog).getByRole("radio", { name: /Boleto com Pix/u })).toBeEnabled();
+    expect(server.calls.some((call) => call.path === "/api/finance/charges/availability")).toBe(false);
+  });
+
+  it("FIX-TELAS3: cartão sem credencial fica desabilitado e as outras opções seguem liberadas", async () => {
+    renderDialog({}, { availability: { boleto_pix: true, pix: true, cartao_link: false } });
+    const dialog = await screen.findByRole("dialog", { name: "Cobrar" });
+    await waitFor(() => expect(within(dialog).getByRole("radio", { name: /Link de cartão/u })).toBeDisabled());
+    expect(within(dialog).getByRole("radio", { name: /Boleto com Pix/u })).toBeEnabled();
   });
 
   it("409 'já tem cobrança ativa' mostra a mensagem do servidor", async () => {

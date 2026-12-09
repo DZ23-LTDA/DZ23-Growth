@@ -10,7 +10,7 @@ import { apiError, apiMock, ok, routeApi } from "@/test/parties";
 
 import { BankAccountsView } from "./BankAccountsView";
 import {
-  ACCOUNTS, ASAAS_ID, BALANCES, CAIXA_ID, CONNECTION_EXPIRED, ITAU_ID, NOW, account, connection,
+  ACCOUNTS, ASAAS_ID, BALANCES, CAIXA_ID, CONNECTION_EXPIRED, ITAU_ID, NOW, TRANSFER_ATIVA, account, connection,
 } from "./test-fixtures";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
@@ -49,6 +49,7 @@ function serve(scenario: Scenario = {}) {
         if (scenario.balancesError) throw scenario.balancesError;
         return ok(scenario.balances ?? BALANCES);
       }
+      if (path === "/api/finance/transfers") return ok({ items: [TRANSFER_ATIVA], total: 1, page: 1, pageSize: 50, partial: false });
       if (path === "/api/finance/bank-connections") return ok({ items: scenario.connections ?? [CONNECTION_EXPIRED, CONNECTED_ASAAS] });
       throw new Error(`GET inesperado ${path}`);
     },
@@ -284,5 +285,26 @@ describe("Contas bancárias (F3-I2): cartões, saldos e conexão", () => {
     const card = await screen.findByRole("region", { name: "Itaú Empresa" });
     expect(within(card).queryByRole("button", { name: "Editar Itaú Empresa" })).not.toBeInTheDocument();
     expect(ITAU_ID).toBeTruthy();
+  });
+});
+
+describe("FIX-TELAS3 item 3: desfazer transferência na tela de contas", () => {
+  it("quem aprova em Contas bancárias vê o botão e abre a lista de transferências ativas", async () => {
+    vi.useRealTimers();
+    renderView();
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "Itaú Empresa" });
+    await user.click(await screen.findByRole("button", { name: "Desfazer transferência" }));
+    const dialog = await screen.findByRole("dialog", { name: "Desfazer transferência" });
+    expect(await within(dialog).findByText("Reforço do caixa")).toBeInTheDocument();
+  });
+
+  it("sem bank_accounts.approve o botão nem aparece (e a lista nunca é pedida)", async () => {
+    vi.useRealTimers();
+    accessState.options = { denyActions: [["bank_accounts", "approve"]] };
+    renderView();
+    await screen.findByRole("region", { name: "Itaú Empresa" });
+    expect(screen.queryByRole("button", { name: "Desfazer transferência" })).not.toBeInTheDocument();
+    expect(mocked.get).not.toHaveBeenCalledWith("/api/finance/transfers", expect.anything());
   });
 });

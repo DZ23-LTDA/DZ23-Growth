@@ -20,6 +20,13 @@ function listNote(charge: ChargeListItem): string | null {
   return charge.status === "encerrada" || charge.status === "falhou" || charge.status === "cancelada" ? statusNote(charge) : null;
 }
 
+/** Tarifa e líquido de uma cobrança paga, quando o servidor informa (`null` = não paga ou sem tarifa informada). */
+function feeNote(charge: ChargeListItem): string | null {
+  if (charge.status !== "paga" || charge.providerFeeCents === null || charge.providerFeeCents === undefined) return null;
+  const net = charge.netCents === null || charge.netCents === undefined ? "" : `, líquido ${brl(charge.netCents)}`;
+  return `Tarifa ${brl(charge.providerFeeCents)}${net}`;
+}
+
 /**
  * F3-I4 — cobranças em tabela (tela larga) ou em cartões (celular, sem rolagem horizontal). Cada linha abre o
  * detalhe. Situação em texto, nunca só em cor; "Encerrada" e "Aguardando confirmação do banco" não são erro.
@@ -48,6 +55,7 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
                 <span>vence {dayBr(charge.dueDate)}</span>
               </span>
               <span className="block"><StatusBadge status={charge.status} /></span>
+              {feeNote(charge) ? <span className="block text-xs text-muted-foreground">{feeNote(charge)}</span> : null}
               {listNote(charge) ? <span className="block text-xs text-muted-foreground">{listNote(charge)}</span> : null}
             </button>
           </li>
@@ -77,7 +85,10 @@ export function ChargesList({ items, label, onOpen }: ChargesListProps) {
             </TableCell>
             <TableCell>{KIND_LABEL[charge.kind]}</TableCell>
             <TableCell>{dayBr(charge.dueDate)}</TableCell>
-            <TableCell className="text-right font-medium">{brl(charge.amountCents)}</TableCell>
+            <TableCell className="text-right font-medium">
+              {brl(charge.amountCents)}
+              {feeNote(charge) ? <span className="block text-xs font-normal text-muted-foreground">{feeNote(charge)}</span> : null}
+            </TableCell>
             <TableCell className="max-w-64">
               <StatusBadge status={charge.status} />
               {listNote(charge) ? <span className="mt-1 block text-xs text-muted-foreground">{listNote(charge)}</span> : null}

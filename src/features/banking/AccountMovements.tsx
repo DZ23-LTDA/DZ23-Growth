@@ -1,10 +1,15 @@
+import { useState } from "react";
+
+import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { isForbidden } from "@/components/ds/useScreenState";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
-import type { AccountMovement, BankAccount } from "./api";
+import { bankingErrorInfo, type BankAccount, type LedgerLine } from "./api";
 import { formatCents, formatDateBR } from "./format";
-import { useAccountMovements } from "./hooks";
+import { useAccountLedger } from "./hooks";
 
 export interface AccountMovementsProps {
   open: boolean;
@@ -12,64 +17,109 @@ export interface AccountMovementsProps {
   account: BankAccount | null;
 }
 
-/** F3-TARIFA: a tarifa do provedor de cobrança entra na conta como despesa de origem `cobranca`. */
-const PROVIDER_FEE_ORIGIN = "cobranca";
+const PAGE_SIZE = 50;
 const MINUS = "−";
 
-function MovementLine({ movement }: { movement: AccountMovement }) {
-  const incoming = movement.direction === "receber";
-  // Tarifa é despesa: um recebimento de origem "cobranca" é o valor pago pelo cliente, não tarifa.
-  const fee = movement.direction === "pagar" && movement.origin === PROVIDER_FEE_ORIGIN;
+/** Nome do tipo de lançamento do razão em português; o que não é conhecido não vira chip (a descrição já diz). */
+function kindLabel(kind: string): string | null {
+  if (kind === "transferencia") return "Transferência";
+  if (kind === "baixa_juros") return "Juros";
+  if (kind === "baixa_multa") return "Multa";
+  if (kind.startsWith("estorno")) return "Estorno";
+  return null;
+}
+
+function MovementLine({ line }: { line: LedgerLine }) {
+  const incoming = line.amountCents >= 0;
+  const label = kindLabel(line.kind);
   return (
     <li className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-b-0">
       <div className="min-w-0 space-y-0.5">
-        <p className="break-words text-sm font-medium text-foreground">{movement.description}</p>
-        <p className="break-words text-xs text-muted-foreground">
-          {movement.partyName ? `${movement.partyName} · ` : ""}Vencimento {formatDateBR(movement.dueDate)}
-        </p>
-        {fee ? (
-          <span className="inline-block rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">Tarifa do provedor</span>
-        ) : null}
+        <p className="break-words text-sm font-medium text-foreground">{line.description}</p>
+        <p className="break-words text-xs text-muted-foreground">{formatDateBR(line.on)}</p>
+        {label ? <span className="inline-block rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">{label}</span> : null}
       </div>
-      <span className={`shrink-0 text-sm font-semibold tabular-nums ${incoming ? "text-success" : "text-foreground"}`}>
-        {incoming ? "+" : MINUS} {formatCents(movement.paidCents)}
-      </span>
+      <div className="shrink-0 text-right">
+        <p className={`text-sm font-semibold tabular-nums ${incoming ? "text-success" : "text-foreground"}`}>
+          {incoming ? "+" : MINUS} {formatCents(Math.abs(line.amountCents))}
+        </p>
+        <p className="text-xs tabular-nums text-muted-foreground">Saldo {formatCents(line.runningBalanceCents)}</p>
+      </div>
     </li>
   );
 }
 
+function Summary({ label, cents }: { label: string; cents: number }) {
+  return (
+    <div className="space-y-0.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="text-sm font-semibold tabular-nums text-foreground">{formatCents(cents)}</dd>
+    </div>
+  );
+}
+
 /**
- * F3-I2 — o que já foi pago ou recebido numa conta, em painel lateral. A tarifa que o provedor de
- * cobrança desconta aparece como "Tarifa do provedor" (despesa lançada na própria conta). O servidor
- * ainda não tem um extrato do razão por conta: esta lista vem dos títulos baixados nela.
+ * F3-I2 — movimentos de uma conta, em painel lateral, pelo razão da conta: o período (padrão do servidor: do dia 1º do
+ * mês até hoje), o saldo inicial, as linhas com o saldo depois de cada uma e o saldo final, paginados de 50 em 50.
+ * Quem escolhe o período é a pessoa (até 400 dias; o servidor recusa mais que isso e a mensagem dele aparece).
  */
 export function AccountMovements({ open, onOpenChange, account }: AccountMovementsProps) {
-  const movements = useAccountMovements(open && account ? account.id : null);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
+  const ledger = useAccountLedger(open && account ? account.id : null, { ...(from ? { from } : {}), ...(to ? { to } : {}), page, pageSize: PAGE_SIZE });
   if (!account) return null;
 
+  const data = ledger.data;
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+
   let body;
-  if (movements.isPending) {
+  if (ledger.isPending) {
     body = <p role="status" className="text-sm text-muted-foreground">Carregando os movimentos…</p>;
-  } else if (movements.isError && isForbidden(movements.error)) {
-    body = <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso" description="O seu perfil não vê os pagamentos e recebimentos." />;
-  } else if (movements.isError) {
-    body = <ScreenState kind="error" headingLevel="h2" action={{ label: "Tentar de novo", onClick: () => void movements.refetch() }} />;
-  } else if (movements.data.length === 0) {
-    body = <p className="text-sm text-muted-foreground">Nenhum pagamento ou recebimento nesta conta ainda.</p>;
-  } else {
+  } else if (ledger.isError && !data && isForbidden(ledger.error)) {
+    body = <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso" description="O seu perfil não vê os movimentos desta conta." />;
+  } else if (ledger.isError && !data) {
+    body = <ScreenState kind="error" headingLevel="h2" description={bankingErrorInfo(ledger.error).message} action={{ label: "Tentar de novo", onClick: () => void ledger.refetch() }} />;
+  } else if (data) {
     body = (
-      <div className="space-y-2">
-        <ul aria-label="Movimentos">
-          {movements.data.map((movement) => <MovementLine key={movement.installmentId} movement={movement} />)}
-        </ul>
-        <p className="text-xs text-muted-foreground">Mostra até 30 movimentos. O extrato completo do banco fica na conciliação.</p>
+      <div className="space-y-4">
+        <p className="text-sm text-muted-foreground">{`Período: ${formatDateBR(data.from)} a ${formatDateBR(data.to)}`}</p>
+        <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-3">
+          <Summary label="Saldo inicial" cents={data.openingBalanceCents} />
+          <Summary label="Movimento do período" cents={data.periodCents} />
+          <Summary label="Saldo final" cents={data.closingBalanceCents} />
+        </dl>
+        {data.items.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Nenhum movimento neste período.</p>
+        ) : (
+          <ul aria-label="Movimentos">
+            {data.items.map((line) => <MovementLine key={line.entryId} line={line} />)}
+          </ul>
+        )}
+        {data.total > data.pageSize ? (
+          <nav aria-label="Páginas dos movimentos" className="flex items-center justify-between gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={page <= 1 || ledger.isFetching} onClick={() => setPage((current) => Math.max(1, current - 1))}>Página anterior</Button>
+            <span className="text-sm text-muted-foreground">{`Página ${data.page} de ${pages}`}</span>
+            <Button type="button" variant="outline" size="sm" disabled={page >= pages || ledger.isFetching} onClick={() => setPage((current) => current + 1)}>Próxima página</Button>
+          </nav>
+        ) : null}
       </div>
     );
   }
 
   return (
     <SidePanel open={open} onOpenChange={onOpenChange} title={`Movimentos de ${account.name}`}>
-      {body}
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="De">
+            <Input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} />
+          </Field>
+          <Field label="Até">
+            <Input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} />
+          </Field>
+        </div>
+        {body}
+      </div>
     </SidePanel>
   );
 }

@@ -135,7 +135,8 @@ export interface FakeCharges {
   dunning: { paused: boolean; status: string; messages: Array<Record<string, unknown>> };
   /** Parcelas abertas para o seletor do "Nova cobrança". */
   openTitles: Array<Record<string, unknown>>;
-  providers: Array<{ id: string; name: string; mode: string }> | "forbidden";
+  /** O que `GET /api/finance/charges/availability` devolve (`false` = provedor sem credencial) ou `forbidden` (403). */
+  availability: { boleto_pix: boolean; pix: boolean; cartao_link: boolean } | "forbidden";
   calls: Array<{ method: string; path: string; body?: unknown; query?: Record<string, unknown> }>;
   overrides: Map<string, (body: unknown) => unknown>;
   /** O que o "Atualizar situação" (POST .../refresh) devolve por cobrança. */
@@ -152,7 +153,7 @@ export function newFake(partial: Partial<FakeCharges> = {}): FakeCharges {
       { installmentId: PARC_A, documentId: "e1000000-0000-4000-8000-000000000001", direction: "receber", number: 1, installments: 3, partyId: PESSOA, partyName: "Padaria Sol Ltda",
         description: "Aluguel do espaço", dueDate: "2026-12-15", amountCents: 40_000, paidCents: 0, openCents: 40_000, status: "aberta", overdue: false, documentStatus: "ativo" },
     ],
-    providers: partial.providers ?? "forbidden",
+    availability: partial.availability ?? { boleto_pix: true, pix: true, cartao_link: true },
     calls: [],
     overrides: new Map(),
     refreshTo: new Map(),
@@ -173,6 +174,10 @@ export function chargesRoutes(server: FakeCharges): ApiRoutes {
       server.calls.push({ method: "GET", path, ...(query ? { query } : {}) });
       const f = forced("GET", path, undefined);
       if (f.hit) return f.value;
+      if (path === "/api/finance/charges/availability") {
+        if (server.availability === "forbidden") throw apiError(403, "ACCESS_ACTION_DENIED", "Sem acesso.");
+        return ok(server.availability);
+      }
       if (path === "/api/finance/charges") {
         const wantedInstallment = query?.installmentId;
         return ok(page(server.charges.filter((item) => !wantedInstallment || item.installmentId === wantedInstallment).map((item) => ({ ...item }))));
@@ -187,10 +192,6 @@ export function chargesRoutes(server: FakeCharges): ApiRoutes {
       if (/\/dunning$/u.test(path)) return ok({ installmentId: PARC_A, ...server.dunning });
       if (/\/pix-mandate$/u.test(path)) return ok({ mandate: server.mandate });
       if (path === "/api/finance/titles") return ok({ items: server.openTitles, total: server.openTitles.length, page: 1, pageSize: 20, totals: { amountCents: 0, paidCents: 0, openCents: 0, overdueCents: 0 }, partial: false });
-      if (path === "/api/integrations/providers") {
-        if (server.providers === "forbidden") throw apiError(403, "ACCESS_ACTION_DENIED", "Sem acesso.");
-        return ok({ items: server.providers, canCheck: false });
-      }
       throw new Error(`GET inesperado ${path}`);
     },
     post: (path, arg) => {

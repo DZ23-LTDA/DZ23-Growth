@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BRANCH_PROFILES, type BranchProfileKey } from "@/app/modules/branch-profiles";
 import { MODULE_REGISTRY, menuEntries } from "@/app/modules/registry";
+import { useAuthStore } from "@/stores/authStore";
 import { fakeAccess } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 import type { User } from "@/types/auth";
@@ -29,10 +30,10 @@ vi.mock("@/hooks/useAuth", () => ({
 vi.mock("@/hooks/useTenant", () => ({
   useTenant: () => ({ tenant: { company: { id: "empresa-a", name: "Empresa A", plan: "growth" } }, tenants: [], switchTenant: vi.fn() }),
 }));
-// FIX-TELAS2 item 1: os itens fixados vêm do servidor (menuPinned das configurações da empresa).
+// FIX-TELAS3 item 4: os itens fixados vêm da sessão (`/api/auth/me`); só a gravação passa pelas configurações da empresa.
 vi.mock("@/services/company-settings.service", () => ({
   CompanySettingsApiClient: {
-    get: async (companyId: string) => ({ tenantId: "t", companyId, menuPinned: state.pinned[companyId] ?? [] }),
+    get: async () => { throw new Error("o menu não deve ler as configurações da empresa"); },
     update: state.update,
   },
 }));
@@ -43,6 +44,17 @@ vi.mock("@/features/branch/useBranchProfile", async () => {
 });
 vi.mock("@/components/workspace/FavoriteSidebarSection", () => ({ FavoriteSidebarSection: () => null }));
 vi.mock("@/services/hooks", () => ({ useWhatsapp: () => ({ data: [] }), useTasks: () => ({ data: [] }) }));
+
+
+/** FIX-TELAS3 item 4: a lista fixada vem da sessão (`/api/auth/me` → `company.menuPinned`), não das configurações. */
+function seedSession(pins: Record<string, string[]>) {
+  useAuthStore.setState({
+    companies: Object.entries(pins).map(([id, menuPinned]) => ({
+      id, name: id, slug: id, plan: "growth", branding: { brandName: id, accent: "#2563eb" }, createdAt: null, businessBranch: null, menuPinned,
+    })),
+    tenant: null,
+  } as never);
+}
 
 const PATH_OF = new Map(MODULE_REGISTRY.map((entry) => [entry.id, entry.path]));
 const LABEL_OF = new Map(MODULE_REGISTRY.map((entry) => [entry.id, entry.label]));
@@ -77,6 +89,7 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
   beforeEach(() => {
     localStorage.clear();
     state.pinned = {};
+    seedSession({ "empresa-a": [] });
     state.update.mockReset();
     state.update.mockImplementation(async (companyId: string, patch: { menuPinned: string[] }) => {
       state.pinned[companyId] = patch.menuPinned;
@@ -162,8 +175,8 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
     expect(state.update).not.toHaveBeenCalled();
   });
 
-  it("o que a empresa fixou vale na próxima visita e em qualquer aparelho (vem do servidor, por empresa)", async () => {
-    state.pinned = { "empresa-a": ["estoque"], "empresa-b": ["caixa"] };
+  it("o que a empresa fixou vale na próxima visita e em qualquer aparelho (vem do /me, por empresa)", async () => {
+    seedSession({ "empresa-a": ["estoque"], "empresa-b": ["caixa"] });
     renderMenu("servicos");
     await waitFor(() => expect(hrefs()).toContain("/dashboard/estoque"));
     expect(hrefs()).not.toContain("/dashboard/caixa");

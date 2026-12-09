@@ -238,6 +238,8 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
           {batch.description ? (<><dt className="text-muted-foreground">Descrição</dt><dd className="break-words">{batch.description}</dd></>) : null}
           <dt className="text-muted-foreground">Itens</dt>
           <dd>{batch.itemsCount === 1 ? "1 item" : `${batch.itemsCount} itens`}</dd>
+          {batch.createdByName ? (<><dt className="text-muted-foreground">Criado por</dt><dd className="break-words">{batch.createdByName}</dd></>) : null}
+          {batch.itemsUpdatedByName ? (<><dt className="text-muted-foreground">Itens alterados por</dt><dd className="break-words">{batch.itemsUpdatedByName}</dd></>) : null}
         </dl>
 
         {editable ? <p className="text-sm font-medium">{approvalsText(batch.requiredApprovals)}</p> : null}
@@ -257,11 +259,11 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
             {detail.items.map((item) => (
               <li key={item.id} className="space-y-1 rounded-lg border border-border p-3 text-sm">
                 <div className="flex items-start justify-between gap-2">
-                  <span className="min-w-0 break-words font-medium">{item.description ?? `Parcela ${item.installmentNumber ?? item.line}`}</span>
+                  <span className="min-w-0 break-words font-medium">{item.partyName ?? item.description ?? `Parcela ${item.installmentNumber ?? item.line}`}</span>
                   <span className="shrink-0 font-semibold">{brl(item.amountCents)}</span>
                 </div>
                 <p className="break-words text-muted-foreground">
-                  {[item.dueDate ? `vence em ${dayBr(item.dueDate)}` : null, `${METHOD_LABEL[item.method]} ${maskTarget(item.method, item.target)}`].filter(Boolean).join(" · ")}
+                  {[item.partyName ? (item.description ?? `Parcela ${item.installmentNumber ?? item.line}`) : null, item.dueDate ? `vence em ${dayBr(item.dueDate)}` : null, `${METHOD_LABEL[item.method]} ${maskTarget(item.method, item.target)}`].filter(Boolean).join(" · ")}
                 </p>
                 {sentLike || item.status !== "pendente" ? <p><ItemStatusBadge status={item.status} /></p> : null}
                 {item.failureReason ? <p className="break-words text-muted-foreground">{item.failureReason}</p> : null}
@@ -279,7 +281,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
             <ul className="space-y-1 text-sm text-muted-foreground">
               {detail.approvals.map((row) => (
                 <li key={`${row.approverId}-${row.decidedAt}`}>
-                  {`${row.decision === "aprovado" ? "Aprovado" : "Recusado"} por ${row.approverId === me ? "você" : "outra pessoa"} em ${dayTimeBr(row.decidedAt)}${row.reason ? `: ${row.reason}` : ""}`}
+                  {`${row.decision === "aprovado" ? "Aprovado" : "Recusado"} por ${row.approverId === me ? "você" : (row.approverName ?? "outra pessoa")} em ${dayTimeBr(row.decidedAt)}${row.reason ? `: ${row.reason}` : ""}`}
                 </li>
               ))}
             </ul>
@@ -359,7 +361,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
             toast.success("Lote cancelado.");
           }, { dialog: true })}
         />
-        <ResolveItemDialog batchId={batch.id} item={resolving} onOpenChange={(next) => { if (!next) setResolving(null); }} />
+        <ResolveItemDialog key={resolving?.id ?? "nenhum"} batchId={batch.id} item={resolving} onOpenChange={(next) => { if (!next) setResolving(null); }} />
       </div>
     );
 

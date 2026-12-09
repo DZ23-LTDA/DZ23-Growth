@@ -342,10 +342,14 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
 
   afterAll(async () => {
     try {
-      const target = process.env.H2_MATRIZ_POSTGRES_MD;
-      if (target) await writeReport(target);
-      await context?.close();
-      await cleanup();
+      try {
+        const target = process.env.H2_MATRIZ_POSTGRES_MD;
+        if (target) await writeReport(target);
+      } finally {
+        // Lote 16 (DeepSeek BAIXO): a limpeza roda mesmo se o relatório ou o close falharem.
+        await context?.close().catch(() => undefined);
+        await cleanup();
+      }
     } finally {
       await database?.shutdown().catch(() => undefined);
       await appClient.end();

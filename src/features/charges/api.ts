@@ -9,7 +9,7 @@
  *   POST /api/finance/installments/:id/dunning/{pause,resume}       (E7, charges.edit)
  *   GET  /api/finance/unapplied-payments, POST …/:id/resolve        (E5, finance_receivables.approve)
  *   GET|POST /api/sales/contracts/:id/pix-mandate, POST /api/finance/pix-mandates/:id/cancel   (E6)
- *   GET  /api/integrations/providers                                (F1, só para avisar "aguardando credencial" antes)
+ *   GET  /api/finance/charges/availability                         (charges.view; só para avisar "aguardando credencial" antes)
  *   GET  /api/public/charges/:token                                 (E1, sem login; ver `public-api.ts`)
  *
  * Só leitura e escrita HTTP: quem decide o acesso é o servidor. Dinheiro sempre em centavos inteiros
@@ -258,28 +258,30 @@ export async function cancelMandate(id: string, reason: string): Promise<Mandate
   return unwrap<{ mandate: MandateView }>(await api.post(`/api/finance/pix-mandates/${enc(id)}/cancel`, { reason }, { skipGlobalErrorHandler: true })).mandate;
 }
 
-/* ---------------------------------- provedores (aviso antecipado) ---------------------------------- */
+/* ---------------------------------- disponibilidade (aviso antecipado) ---------------------------------- */
 
-export interface ProviderCard {
-  id: string;
-  name: string;
-  mode: "real" | "simulador" | "sem_credencial" | "desligado" | string;
+/** `false` = o provedor daquele tipo ainda não tem credencial ("Pronto, aguardando credencial"). */
+export interface ChargeAvailability {
+  boleto_pix: boolean;
+  pix: boolean;
+  cartao_link: boolean;
 }
 
-/** Provedores que cada tipo de cobrança usa (ids do cartão de saúde das integrações, F3-F1). */
-export const PROVIDER_OF_KIND: Record<ChargeKind, string> = {
-  boleto_pix: "parceiro-cobranca",
-  pix: "pix-bcb",
-  cartao_link: "cartao-stripe",
-  pix_automatico: "pix-bcb",
+/** Tipos de cobrança que o servidor declara em `availability`. O Pix Automático usa o mesmo provedor do Pix. */
+export const AVAILABILITY_OF_KIND: Record<ChargeKind, keyof ChargeAvailability> = {
+  boleto_pix: "boleto_pix",
+  pix: "pix",
+  cartao_link: "cartao_link",
+  pix_automatico: "pix",
 };
 
-/** Lê o modo de cada provedor. Falta de acesso às Integrações (403) não é erro: a tela só não avisa antes. */
-export async function listProviderCards(): Promise<ProviderCard[]> {
+/** Lê o que está pronto. Qualquer falha (inclusive 403) não é erro: a tela só não avisa antes e o servidor decide ao gerar. */
+export async function getChargeAvailability(): Promise<ChargeAvailability | null> {
   try {
-    const data = unwrap<{ items?: ProviderCard[] }>(await api.get("/api/integrations/providers", { skipGlobalErrorHandler: true }));
-    return Array.isArray(data?.items) ? data.items : [];
+    const data = unwrap<Partial<ChargeAvailability>>(await api.get("/api/finance/charges/availability", { skipGlobalErrorHandler: true }));
+    if (!data || typeof data !== "object") return null;
+    return { boleto_pix: data.boleto_pix !== false, pix: data.pix !== false, cartao_link: data.cartao_link !== false };
   } catch {
-    return [];
+    return null;
   }
 }

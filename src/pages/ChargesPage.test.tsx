@@ -11,7 +11,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, ok, routeApi, setViewport } from "@/test/parties";
 
 import {
-  CHARGE_ATIVA, CHARGE_CANCELADA, CHARGE_ENCERRADA, CH_ATIVA, chargesRoutes, makeCharge, makeUnapplied, newFake, type FakeCharges,
+  CHARGE_ATIVA, CHARGE_CANCELADA, CHARGE_ENCERRADA, CHARGE_PAGA, CH_ATIVA, chargesRoutes, makeCharge, makeUnapplied, newFake, type FakeCharges,
 } from "@/features/charges/test-fixtures";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
@@ -51,6 +51,21 @@ describe("Cobranças — lista (F3-I4)", () => {
     expect(within(row).getByText("Ativa")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Ativas/u })).toHaveAttribute("aria-selected", "true");
     expect(document.title).toBe("Cobranças — DZ23");
+  });
+
+  it("FIX-TELAS3: cobrança paga na lista mostra a tarifa e o líquido quando o servidor informa", async () => {
+    setup({ charges: [CHARGE_ATIVA, makeCharge({ ...CHARGE_PAGA, providerFeeCents: 199, netCents: 24_801 })] });
+    await userEvent.setup().click(await screen.findByRole("tab", { name: /Pagas/u }));
+    const row = await screen.findByRole("row", { name: /Maria Souza/u });
+    expect(within(row).getByText(/Tarifa R\$\s*1,99/u)).toBeInTheDocument();
+    expect(within(row).getByText(/líquido R\$\s*248,01/u)).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS3: cobrança paga sem tarifa informada não mostra tarifa na lista", async () => {
+    setup();
+    await userEvent.setup().click(await screen.findByRole("tab", { name: /Pagas/u }));
+    const row = await screen.findByRole("row", { name: /Maria Souza/u });
+    expect(within(row).queryByText(/Tarifa/u)).not.toBeInTheDocument();
   });
 
   it("cobrança paga sai de Ativas e aparece em Pagas", async () => {

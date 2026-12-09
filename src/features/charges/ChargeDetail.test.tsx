@@ -82,6 +82,39 @@ describe("Detalhe da cobrança (F3-I4)", () => {
     expect(within(money).getByText(/R\$\s*248,01/u)).toBeInTheDocument();
   });
 
+  it("FIX-TELAS3: tarifa devolvida (0) aparece como R$ 0,00 e o líquido igual ao pago", async () => {
+    renderDetail(makeCharge({ ...CHARGE_PAGA, providerFeeCents: 0, netCents: 25_000 }));
+    const dialog = await screen.findByRole("dialog", { name: /Cobrança/u });
+    const money = within(dialog).getByRole("group", { name: "Valores recebidos" });
+    expect(within(money).getByText("Tarifa do provedor")).toBeInTheDocument();
+    expect(within(money).getByText(/^R\$\s*0,00$/u)).toBeInTheDocument();
+    expect(within(money).getByText("Líquido na conta")).toBeInTheDocument();
+    expect(within(money).getAllByText(/R\$\s*250,00/u)).toHaveLength(2);
+    expect(within(dialog).queryByText(/despesa automática/u)).not.toBeInTheDocument();
+  });
+
+  it("FIX-TELAS3: com tarifa informada o líquido vem do servidor (netCents), não de uma conta da tela", async () => {
+    renderDetail(makeCharge({ ...CHARGE_PAGA, providerFeeCents: 199, netCents: 24_000 }));
+    const dialog = await screen.findByRole("dialog", { name: /Cobrança/u });
+    const money = within(dialog).getByRole("group", { name: "Valores recebidos" });
+    expect(within(money).getByText(/R\$\s*240,00/u)).toBeInTheDocument();
+  });
+
+  it("FIX-TELAS3: 'Vista pelo cliente' entra na linha do tempo com a data (viewedAt)", async () => {
+    renderDetail(makeCharge({ ...CHARGE_ATIVA, viewedAt: "2026-12-06T13:30:00.000Z" }));
+    const dialog = await screen.findByRole("dialog", { name: /Cobrança/u });
+    const timeline = await within(dialog).findByRole("list", { name: "Linha do tempo" });
+    const labels = within(timeline).getAllByRole("listitem").map((item) => item.textContent ?? "");
+    expect(labels.some((text) => /Vista pelo cliente.*06\/12\/2026/u.test(text))).toBe(true);
+  });
+
+  it("FIX-TELAS3: viewedAt nulo não mostra o passo 'Vista pelo cliente'", async () => {
+    renderDetail(makeCharge({ ...CHARGE_ATIVA, viewedAt: null }));
+    const dialog = await screen.findByRole("dialog", { name: /Cobrança/u });
+    await within(dialog).findByRole("list", { name: "Linha do tempo" });
+    expect(within(dialog).queryByText("Vista pelo cliente")).not.toBeInTheDocument();
+  });
+
   it("paga sem informação de tarifa mostra só o valor pago (não inventa tarifa)", async () => {
     renderDetail(CHARGE_PAGA);
     const dialog = await screen.findByRole("dialog", { name: /Cobrança/u });
