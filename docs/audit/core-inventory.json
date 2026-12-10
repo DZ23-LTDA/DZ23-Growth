@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "6750cc661adb5c9d3e2773f5186d366a0673bfd5",
-  "branch": "dz23/f3-financeiro-bancos-cobranca",
+  "commit": "cef563bbb6b100a7fe3a49c480b2fa9bf0f1a050",
+  "branch": "dz23/f4-fiscal-notas-reforma",
   "mode": "tracked",
-  "file_count": 4247,
+  "file_count": 4255,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24659
+      "size": 24707
     },
     {
       "path": ".gitignore",
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 14523
+      "size": 21906
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -100,7 +100,7 @@
     },
     {
       "path": "PENDENCIAS.md",
-      "size": 11838
+      "size": 20567
     },
     {
       "path": "README.md",
@@ -316,11 +316,11 @@
     },
     {
       "path": "backend/api/src/access-control/presets.ts",
-      "size": 7334
+      "size": 8812
     },
     {
       "path": "backend/api/src/access-control/require-access.ts",
-      "size": 10357
+      "size": 10444
     },
     {
       "path": "backend/api/src/access-control/route-access-inventory.ts",
@@ -964,7 +964,7 @@
     },
     {
       "path": "backend/api/src/audit-trail/audit-visibility.ts",
-      "size": 5547
+      "size": 5628
     },
     {
       "path": "backend/api/src/audit-trail/audit-writer.ts",
@@ -2415,6 +2415,10 @@
       "size": 27896
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261210000100_f4_recursos_de_acesso.sql",
+      "size": 26866
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2789,6 +2793,10 @@
     {
       "path": "backend/api/src/database/migration/scripts/down/20261203001902_f3_fix16_pagamento_agendado.sql",
       "size": 10041
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261210000100_f4_recursos_de_acesso.sql",
+      "size": 17436
     },
     {
       "path": "backend/api/src/database/migration/status.ts",
@@ -6156,7 +6164,7 @@
     },
     {
       "path": "backend/shared/src/access-control.ts",
-      "size": 2803
+      "size": 3081
     },
     {
       "path": "backend/shared/src/banking-calendar.ts",
@@ -6268,11 +6276,15 @@
     },
     {
       "path": "backend/tests/access-presets-f3.test.ts",
-      "size": 7757
+      "size": 8205
+    },
+    {
+      "path": "backend/tests/access-presets-f4.test.ts",
+      "size": 7655
     },
     {
       "path": "backend/tests/access-presets.test.ts",
-      "size": 7646
+      "size": 7783
     },
     {
       "path": "backend/tests/access-profiles-endpoint.integration.test.ts",
@@ -6616,7 +6628,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 39234
+      "size": 39373
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7400,7 +7412,7 @@
     },
     {
       "path": "backend/tests/f2-fix18.integration.test.ts",
-      "size": 22789
+      "size": 22874
     },
     {
       "path": "backend/tests/f2-fix19-migration.test.ts",
@@ -7884,7 +7896,7 @@
     },
     {
       "path": "backend/tests/f3-recursos-de-acesso-migration.test.ts",
-      "size": 11140
+      "size": 11387
     },
     {
       "path": "backend/tests/f3-recursos-de-acesso.integration.test.ts",
@@ -7925,6 +7937,14 @@
     {
       "path": "backend/tests/f3-vinculo-venda-parcela-migration.test.ts",
       "size": 7127
+    },
+    {
+      "path": "backend/tests/f4-recursos-de-acesso-migration.test.ts",
+      "size": 12559
+    },
+    {
+      "path": "backend/tests/f4-recursos-de-acesso.integration.test.ts",
+      "size": 16458
     },
     {
       "path": "backend/tests/fastify-auth-plugin.test.ts",
@@ -8176,7 +8196,7 @@
     },
     {
       "path": "backend/tests/helpers/access-matrix-history.ts",
-      "size": 5411
+      "size": 7927
     },
     {
       "path": "backend/tests/helpers/access-members.ts",
@@ -9556,7 +9576,7 @@
     },
     {
       "path": "backend/tests/search.test.ts",
-      "size": 39876
+      "size": 40128
     },
     {
       "path": "backend/tests/secret-inventory-omnichannel-token.test.ts",
@@ -10076,7 +10096,7 @@
     },
     {
       "path": "docs/adr/ADR-0001-dinheiro.md",
-      "size": 26234
+      "size": 26488
     },
     {
       "path": "docs/adr/ADR-0002-datas.md",
@@ -10084,11 +10104,19 @@
     },
     {
       "path": "docs/adr/ADR-0003-accounting-event.md",
-      "size": 31335
+      "size": 31650
+    },
+    {
+      "path": "docs/adr/ADR-0004-motor-tributario-bitemporal.md",
+      "size": 30048
+    },
+    {
+      "path": "docs/adr/ADR-0006-contrato-f3-f4-fiscal-financeiro.md",
+      "size": 25116
     },
     {
       "path": "docs/adr/README.md",
-      "size": 1459
+      "size": 2267
     },
     {
       "path": "docs/agent-automations-domain-evidence.md",
@@ -10140,7 +10168,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 405587
+      "size": 406236
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10568,7 +10596,7 @@
     },
     {
       "path": "e2e/helpers/access-denials.ts",
-      "size": 8084
+      "size": 8529
     },
     {
       "path": "e2e/helpers/admin-master-host.ts",
@@ -11412,7 +11440,11 @@
     },
     {
       "path": "requirements/F3.yaml",
-      "size": 32492
+      "size": 32616
+    },
+    {
+      "path": "requirements/F4.yaml",
+      "size": 25406
     },
     {
       "path": "scripts/admin-master-host-contract.test.mjs",
@@ -16008,11 +16040,11 @@
     },
     {
       "path": "src/pages/settings/access-profiles-model.test.ts",
-      "size": 5756
+      "size": 6415
     },
     {
       "path": "src/pages/settings/access-profiles-model.ts",
-      "size": 11713
+      "size": 12203
     },
     {
       "path": "src/pages/settings/business-timezones.test.ts",
@@ -16852,7 +16884,7 @@
     },
     {
       "path": "src/test/e2e-access-denials.test.ts",
-      "size": 5437
+      "size": 5653
     },
     {
       "path": "src/test/legacy-finance-front-sweep.test.ts",

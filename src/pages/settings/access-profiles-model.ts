@@ -47,6 +47,8 @@ export const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   reconciliation: "Conciliação bancária",
   payment_batches: "Pagamentos em lote",
   finance_setup: "Configurações do financeiro",
+  fiscal_setup: "Configurações fiscais",
+  fiscal_received: "Notas recebidas",
 };
 
 /**
@@ -60,6 +62,11 @@ export const RESOURCE_DESCRIPTIONS: Readonly<Partial<Record<AccessResource, stri
   payment_batches: "Criar monta o lote e lança boleto do DDA; Aprovar aprova o lote; Editar envia o lote já aprovado.",
   finance_setup:
     "Editar muda categorias, centros de custo, régua de cobrança, alçadas, juros e multa padrão e o DRE gerencial.",
+  fiscal:
+    "Ver lista e baixa XML e PDF; Criar emite a nota; Editar faz carta de correção, reconsulta e reenvia o e-mail; Excluir cancela e inutiliza.",
+  fiscal_setup:
+    "Editar muda dados fiscais, certificado, ambiente e regras por operação; Aprovar liga a produção e a emissão automática.",
+  fiscal_received: "Editar manifesta e dá ciência da nota; Criar lança a conta a pagar sugerida.",
 };
 
 export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {

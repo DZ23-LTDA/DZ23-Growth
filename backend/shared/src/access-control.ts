@@ -45,6 +45,11 @@ export const ACCESS_RESOURCES = [
   "reconciliation",
   "payment_batches",
   "finance_setup",
+  // F4-A1: sempre no fim. Configurações fiscais (dados fiscais dos estabelecimentos, certificado,
+  // ambiente, regras por operação, emissão e envio automáticos); notas recebidas (DF-e, manifestação
+  // e lançamento sugerido).
+  "fiscal_setup",
+  "fiscal_received",
 ] as const;
 
 export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as const;

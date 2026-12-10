@@ -119,6 +119,7 @@ const FORWARD_MIGRATIONS = [
   '20261203001900_f3_corte_financeiro_legado.sql', // F3-C5: f3-corte-financeiro-legado-migration.test.ts, f3-corte-financeiro-legado.integration.test.ts
   '20261203001901_f3_fix14_titulo_recusa_pessoa_excluida.sql', // F3-FIX14: f3-fix14-migration.test.ts, f3-fix14.integration.test.ts
   '20261203001902_f3_fix16_pagamento_agendado.sql', // F3-FIX16: f3-fix16.integration.test.ts
+  '20261210000100_f4_recursos_de_acesso.sql', // F4-A1: f4-recursos-de-acesso-migration.test.ts, f4-recursos-de-acesso.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

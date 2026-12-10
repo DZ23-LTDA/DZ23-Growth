@@ -232,8 +232,9 @@ requisitos:
     estado: PASS
     nota: >-
       Com simulador do parceiro; provado também no navegador (J2 passo 4: quem monta não aprova; 2 de 2; um pago, um falho).
-      Revisão do branch (J3) achou A1 (agendado no parceiro sem trava de cancelamento/edição do título): em correção na F3-FIX16;
-      o coordenador reavalia depois da FIX16. Prova real é parte do REQ-F3-024.
+      Revisão do branch (J3) achou A1 (agendado no parceiro sem trava de cancelamento/edição do título): corrigido na F3-FIX16
+      (6750cc66; f3-fix16.test.ts, f3-fix16.integration.test.ts; cancelamento só com CANCELLED confirmado pelo parceiro, lote 21).
+      Prova real é parte do REQ-F3-024.
 
   - id: REQ-F3-020
     tipo: entrega
@@ -516,7 +517,7 @@ requisitos:
     estado: PARTIAL
     nota: >-
       Lotes 13–20 auditados (Codex + DeepSeek flash; Qwen nos lotes 13–15), nenhum CRÍTICO/ALTO confirmado aberto nos
-      pareceres. A revisão do branch da J3 achou 2 ALTO (A1, A2) → F3-FIX16 em andamento. Qwen dos lotes 16–20 sem
+      pareceres. A revisão do branch da J3 achou 2 ALTO (A1, A2), corrigidos na F3-FIX16; lote 21 (FIX16) auditado sem bloqueio. Qwen dos lotes 16–20 sem
       resposta e complementar das ondas 0–5 (PEND-09) pendentes: decisão do coordenador no passo 4.
 
   - id: REQ-F3-046
@@ -526,10 +527,10 @@ requisitos:
     risco: ALTO
     testes: []
     evidencias: ["../ci-github/"]
-    estado: PARTIAL
+    estado: PASS
     nota: >-
-      Retratos anteriores com CI verde (ex.: 48170843486 da FIX5, 48264308011 da FIX-TELAS2). O retrato do HEAD final (depois
-      da FIX16) e o CI dele são do passo 4 da J3.
+      Retrato da árvore do HEAD 842214e3 (FIX16 + J3 + lote 21) com CI verde no run 48441301373. Anteriores: 48170843486 (FIX5),
+      48264308011 (FIX-TELAS2), 48404188322 (FIX15).
 
   - id: REQ-F3-047
     tipo: invariante
@@ -593,10 +594,10 @@ requisitos:
       C7): fonte-alvo, não promessa (Plano §18.23).
 
 resumo_no_sha_avaliado:
-  sha: 219179c1   # F3-J3, 09/12/2026; FIX16 (A1, A2, M1, M2 da revisão do branch) em andamento
+  sha: 842214e3   # F3-J3 final, 09/12/2026; FIX16 (A1, A2, M1, M2) corrigida; CI 48441301373
   obrigatorios: 51
-  PASS: 28
-  PARTIAL: 20
+  PASS: 29
+  PARTIAL: 19
   FAIL: 0
   NOT_TESTED: 0
   BLOCKED_BY_EXTERNAL_DEPENDENCY: 3

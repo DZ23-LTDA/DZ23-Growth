@@ -97,7 +97,14 @@ export function accessDecision(persona: Persona, pathname: string): Decision {
   if (business) {
     if (!can(persona, business)) return { kind: "deny" };
     // Movimento de estoque não tem dono: com "só os seus", o servidor devolve lista vazia.
-    return business === "inventory" && !seesAll(persona, business) ? { kind: "empty" } : null;
+    if (business === "inventory" && !seesAll(persona, business)) return { kind: "empty" };
+    // F4-A1: nota fiscal com "só os seus" (vendedor): o servidor filtra pelo autor da nota; nas
+    // fixtures ninguém da persona emitiu, então a lista vem vazia e o detalhe de outra pessoa é negado.
+    if (business === "fiscal" && !seesAll(persona, business)) {
+      if (pathname === "/api/fiscal/documents") return { kind: "empty" };
+      if (pathname.startsWith("/api/fiscal/documents/")) return { kind: "deny" };
+    }
+    return null;
   }
   const match = /^\/api\/([a-z-]+)(?:\/([^/]+))?$/u.exec(pathname);
   if (!match) return null;

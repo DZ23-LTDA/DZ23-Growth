@@ -1,0 +1,657 @@
+# RTM da F4 — Fiscal, notas e Reforma Tributária (Plano Mestre V3.1 §18.2; GOAL V3.2 §3 "RTM progressiva" e §10).
+#
+# Gerada na F4-A5 (09/12/2026). Fonte do escopo: GOAL §10 (entregas, aceite, observação de CT-e/MDF-e) + §33 +
+# Plano §18.12, §18.14 e §18.15 + plano da F4 (`planos/2026-12-10-F4-fiscal-notas-reforma.md`, tarefa A5 e campo
+# "Requisitos" de cada tarefa).
+#
+# Estado inicial: NENHUM requisito nasce PASS. Tudo começa NOT_TESTED. Exceção honesta: REQ-F4-035 e REQ-F4-036
+# (prova real em homologação) começam BLOCKED_BY_EXTERNAL_DEPENDENCY, porque dependem de credencial e de cadastros da
+# dona (PEND-26 a PEND-30 e PEND-35). Simulador provando o contrato NUNCA vira PASS de prova real.
+# Esta RTM NÃO transforma nada em PASS sozinha (Plano §18.2): cada tarefa atualiza o estado só com evidência no SHA e
+# um revisor confere amostra no gate (J3).
+#
+# Estados (Plano §18.2): PASS | FAIL | PARTIAL | NOT_TESTED | BLOCKED | BLOCKED_BY_EXTERNAL_DEPENDENCY | STALE.
+#
+# Campos: `tarefas` = tarefas do plano F4 que atendem o requisito. `testes` (relativos a backend/tests/) e
+# `evidencias` (relativas a D:\IA-Workspace\DZ23\evidencias\F04\) ficam vazios até a tarefa entregar; a tarefa que
+# fecha o requisito os preenche junto com o estado.
+
+meta:
+  fase: F4
+  marco: gate-F4
+  branch: dz23/f4-fiscal-notas-reforma
+  sha_base_fase: f3d91bf7
+  sha_avaliado: null   # nenhum requisito foi avaliado ainda; a primeira avaliação é por tarefa
+  gerado_em: 2026-12-09
+  owner_padrao: coordenador-claude
+  plano: planos/2026-12-10-F4-fiscal-notas-reforma.md
+  ledger: LEDGER.md
+
+requisitos:
+
+  # ---------------------------------------------------------------- Emissão e eventos (GOAL §10: entregas; E2E-05 e E2E-06)
+  - id: REQ-F4-001
+    tipo: entrega
+    descricao: "NF-e emitida a partir da venda, com impostos calculados no servidor, prévia confirmada e nota ligada à operação de origem."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "Plano §5 F4", "E2E-05"]
+    tarefas: [A3, D2, D4, H1, I3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Hoje o fiscal repassa payload cru à Focus (fiscal-focus). Nada de nota por origem existe ainda."
+
+  - id: REQ-F4-002
+    tipo: entrega
+    descricao: "NFC-e emitida a partir da venda do PDV (consumidor não identificado aceito), com CSC só no backend."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "E2E-05"]
+    tarefas: [D2, D4, H1, I3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Exige CSC/ID Token de homologação para a prova real (PEND-28); o contrato é provado no simulador."
+
+  - id: REQ-F4-003
+    tipo: entrega
+    descricao: "NFS-e municipal (padrão municipal pela Focus) emitida a partir da venda ou do contrato, com ISS e retenções."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "E2E-06"]
+    tarefas: [D2, D4, H1, I3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Prova real depende do município escolhido e da inscrição municipal (PEND-29)."
+
+  - id: REQ-F4-004
+    tipo: entrega
+    descricao: "NFS-e nacional (Emissor Nacional) emitida pelo piloto open_notas_br atrás da mesma porta de provedor."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §1 DEC-56", "E2E-06"]
+    tarefas: [D3, D4, D5, H1, I3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Piloto só de NFS-e nacional (DEC-56). Prova real depende da empresa piloto e do serviço no ar (PEND-30)."
+
+  - id: REQ-F4-005
+    tipo: entrega
+    descricao: "Consulta e reconsulta da nota no provedor, com o estado atualizado só pelo retorno da fonte."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Plano §18.17"]
+    tarefas: [D2, D4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Base para a regra 'status só da fonte' (REQ-F4-031) e para a situação incerta (REQ-F4-011)."
+
+  - id: REQ-F4-006
+    tipo: entrega
+    descricao: "Cancelamento com justificativa, que só vira 'cancelada' com o protocolo do evento de cancelamento devolvido pela fonte."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "Foco de revisão 3"]
+    tarefas: [E1, I2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Hoje fiscal-focus.service.ts grava cancelledAt com qualquer resposta 2xx (corrige na E1)."
+
+  - id: REQ-F4-007
+    tipo: entrega
+    descricao: "Carta de correção (CC-e) dentro dos limites oficiais (texto, quantidade, sequência) e só para NF-e."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais"]
+    tarefas: [E2, I2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Limites e prazos vêm da fonte oficial levantada pela K1."
+
+  - id: REQ-F4-008
+    tipo: entrega
+    descricao: "Inutilização de faixa de numeração com justificativa, evento próprio e guarda do XML do evento."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais"]
+    tarefas: [E3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Ação sensível (regra 6): exige permissão fiscal.delete e confirmação vinculada."
+
+  - id: REQ-F4-009
+    tipo: entrega
+    descricao: "Devolução de venda: nota de devolução vinculada à nota original, com estorno financeiro e evento contábil."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "Foco de revisão 5"]
+    tarefas: [E4, I2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Devolução sem estorno é um dos riscos do foco de revisão."
+
+  - id: REQ-F4-010
+    tipo: entrega
+    descricao: "Nota complementar (valor ou imposto) vinculada à nota original, sem duplicar a original."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais"]
+    tarefas: [E4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Complementar entra na unicidade por (empresa, origem, modelo, finalidade)."
+
+  - id: REQ-F4-011
+    tipo: entrega
+    descricao: "Contingência e situação incerta tratadas só pelo provedor/SEFAZ: timeout vira 'situacao_incerta' e reconsulta antes de qualquer reenvio."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.10", "Plano §18.17"]
+    tarefas: [D4, E5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "O DZ23 não implementa contingência própria (decisão do plano: só a do provedor)."
+
+  - id: REQ-F4-012
+    tipo: entrega
+    descricao: "Captura das notas recebidas (DF-e) por cursor e worker, por empresa e estabelecimento, sem vazar entre empresas."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "Foco de revisão 4"]
+    tarefas: [F1, I4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Ciência automática das recebidas fica atrás da PEND-34."
+
+  - id: REQ-F4-013
+    tipo: entrega
+    descricao: "Manifestação do destinatário no prazo (ciência, confirmação, desconhecimento, operação não realizada com justificativa) e alerta de prazo."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais"]
+    tarefas: [F2, I4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Manifestação conclusiva é ação sensível (regra 6)."
+
+  - id: REQ-F4-014
+    tipo: entrega
+    descricao: "Nota recebida vira conta a pagar sugerida (com as parcelas do XML) e vínculo com produtos, lançada só por pessoa com permissão."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Plano §3 Notas fiscais", "Conta Azul inventário §2.6"]
+    tarefas: [F3, I4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Depende da origem nova do financeiro criada na H4."
+
+  - id: REQ-F4-015
+    tipo: entrega
+    descricao: "XML autorizado, XML de cada evento e PDF guardados no storage do DZ23, só inserção, com SHA-256, ligados ao documento e à operação de origem."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.15"]
+    tarefas: [G1, I2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Hoje o XML fica só no provedor. A classe de guarda 'nota_fiscal' já existe (F3-GUARDA)."
+
+  - id: REQ-F4-016
+    tipo: entrega
+    descricao: "Envio da nota ao cliente e ao contador por e-mail e exportação em lote por competência."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["GOAL §10", "Conta Azul inventário §2.17", "necessidades-dono-contador-bpo C2"]
+    tarefas: [G2, I2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Envio real depende de provedor de e-mail; no simulador o contrato é provado."
+
+
+  # ---------------------------------------------------------------- Motor tributário e tabelas (GOAL §10; Plano §18.12; ADR-0004)
+  - id: REQ-F4-020
+    tipo: invariante
+    descricao: "Motor tributário bi-temporal: toda consulta recebe a data do fato gerador (fuso do estabelecimento) e o instante de conhecimento; proibido now() dentro do motor."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["GOAL §10", "GOAL §10 bi-temporal", "Plano §18.12", "ADR-0004"]
+    tarefas: [A2, A6, B6, C1, C2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Prova: teste estático f4-sem-relogio-no-motor e recálculo com o knownAt antigo devolvendo o mesmo valor."
+
+  - id: REQ-F4-021
+    tipo: invariante
+    descricao: "Cada regra e tabela tributária carrega ato, URL, publishedOn, capturedOn, SHA-256, artigo/anexo, vigência e validatedBy; sem ato publicado a regra fica pendente_fonte e o cálculo recusa (422)."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["GOAL §10", "Plano §18.12", "ADR-0004"]
+    tarefas: [A2, C1, K1]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Blog, notícia e repositório de terceiros não são fonte; só ato oficial."
+
+  - id: REQ-F4-022
+    tipo: invariante
+    descricao: "Imposto em ppm inteiro, arredondado por item pela ABNT NBR 5891 (empate → par), total = soma dos itens, sem float para dinheiro."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §5.11", "Plano §18.9", "ADR-0001 L-07", "ADR-0004"]
+    tarefas: [A2, A6, C3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Herda divideRoundHalfEven da F3-ARRED (texto oficial da norma não lido: PEND-12, ratificação da dona)."
+
+  - id: REQ-F4-023
+    tipo: entrega
+    descricao: "ICMS: próprio, redução de base, ST (MVA) e DIFAL/FCP, conforme regras com fonte e perfil fiscal."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.12"]
+    tarefas: [C2, C3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Alíquota interna de UF em teste é configuração sintética da empresa, nunca lei."
+
+  - id: REQ-F4-024
+    tipo: entrega
+    descricao: "IPI por NCM com a alíquota da TIPI vigente na data do fato gerador."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.12"]
+    tarefas: [B5, C3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Tabela TIPI vem do download oficial (K1/B5)."
+
+  - id: REQ-F4-025
+    tipo: entrega
+    descricao: "PIS e COFINS por regime (cumulativo, não cumulativo, Simples) e CST."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.12"]
+    tarefas: [C3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Validação das regras da empresa pelo contador: PEND-31."
+
+  - id: REQ-F4-026
+    tipo: entrega
+    descricao: "ISS por município e item da LC 116, com retenções federais e de ISS que reduzem o valor esperado do título."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.12", "Foco de revisão 5"]
+    tarefas: [B3, C3, H4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "A retenção chega ao financeiro pelo contrato F3↔F4 (REQ-F4-060)."
+
+  - id: REQ-F4-027
+    tipo: entrega
+    descricao: "IBS, CBS e IS de 2026–2027 conforme as normas publicadas; sem ato oficial publicado, o cálculo recusa e mostra 'aguardando ato oficial'."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.14", "LC 214/2025", "E2E-19"]
+    tarefas: [K1, B4, C4, I6]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Nunca alíquota de notícia. O estado depende do que a K1 achar publicado."
+
+  - id: REQ-F4-028
+    tipo: aceite
+    descricao: "Cada cenário tributário tem teste de tabela (20 cenários na C5) com a validação do contador registrada ou marcada pendente."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §5 F4"]
+    tarefas: [C5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Validação contábil dos 20 cenários: PEND-31."
+
+  - id: REQ-F4-029
+    tipo: entrega
+    descricao: "Tabelas CFOP, NCM, CEST, CST/CSOSN, NBS, cClassTrib, IBGE, LC 116 e TIPI vigentes, com fonte oficial, vigência e hash."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.12", "memória tabelas-fiscais-fontes"]
+    tarefas: [K1, B1, B2, B3, B4, B5, B6]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "open_notas_br tem NBS/cClassTrib/IBGE como pista; NCM e CEST vêm de download oficial autorizado."
+
+
+  # ---------------------------------------------------------------- Idempotência, status, ambiente e segredos (Plano §18.10; Foco de revisão 1, 3 e 4)
+  - id: REQ-F4-030
+    tipo: invariante
+    descricao: "Idempotência: uma nota viva por (empresa, origem, id da origem, modelo, finalidade); mesma chave e mesmo corpo dão o mesmo resultado; outro corpo dá 409."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["Plano §18.10", "Foco de revisão 1"]
+    tarefas: [D4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Índice UNIQUE parcial no banco; referência do provedor determinística."
+
+  - id: REQ-F4-031
+    tipo: invariante
+    descricao: "Status só da fonte: 'autorizada' exige status explícito + protocolo + chave (NF-e/NFC-e) ou número + código de verificação (NFS-e); sem isso, 'processando' ou 'situacao_incerta'."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["Plano §18.12", "Foco de revisão 3"]
+    tarefas: [D1, D2, D4, D5, E1, E5, L1]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Hoje o fallback 'accepted' de focus-nfe.client.ts vira autorização; corrigido na D1."
+
+  - id: REQ-F4-032
+    tipo: invariante
+    descricao: "Ambiente em coluna própria (simulacao, homologacao, producao) com CHECK; simulação implica autoridade 'simulador'; nota de homologação nunca aparece como válida."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["Plano §18.12", "Foco de revisão 3"]
+    tarefas: [D1, D4, I5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Selo 'Simulação — sem valor fiscal' em tela e no DANFE de simulador."
+
+  - id: REQ-F4-033
+    tipo: invariante
+    descricao: "Produção recusa simulador: NODE_ENV=production com simulador ligado falha na validação de ambiente."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["Plano §18.12", "Foco de revisão 3"]
+    tarefas: [D2, D5, J3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "O simulador só aceita URL de loopback."
+
+  - id: REQ-F4-034
+    tipo: invariante
+    descricao: "Certificado A1, senha, token da Focus e CSC só no backend; o DZ23 guarda só metadados (CNPJ, validade, impressão digital); nunca em log, evidência, auditoria ou erro."
+    obrigatorio: true
+    risco: CRÍTICO
+    origem: ["Plano §18.12", "Foco de revisão 4", "GOAL §0 segredos"]
+    tarefas: [D6, I5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Teste f4-segredos-fiscais. Ninguém lê credenciais/ nem dz23.env."
+
+  - id: REQ-F4-035
+    tipo: aceite
+    descricao: "Prova real em homologação da Focus NFe: venda → nota autorizada pela SEFAZ de teste → XML/PDF → cancelamento."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §5 F4", "memória fases-3-4-sem-esperar-api"]
+    tarefas: [D2, J2]
+    testes: []
+    evidencias: []
+    estado: BLOCKED_BY_EXTERNAL_DEPENDENCY
+    nota: "Pronto, aguardando credencial: só a prova real fica bloqueada (PEND-26, 27, 28 e 35); o contrato é provado no simulador. Nunca PASS por simulador."
+
+  - id: REQ-F4-036
+    tipo: aceite
+    descricao: "Prova real da NFS-e nacional piloto (open_notas_br) em homologação do Emissor Nacional."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §1 DEC-56"]
+    tarefas: [D3, J2]
+    testes: []
+    evidencias: []
+    estado: BLOCKED_BY_EXTERNAL_DEPENDENCY
+    nota: "Pronto, aguardando credencial: bloqueada pelas PEND-29, 30 e 35; o contrato é provado no simulador."
+
+
+  # ---------------------------------------------------------------- Acesso e presets (Plano §18.11)
+  - id: REQ-F4-040
+    tipo: invariante
+    descricao: "Acesso por recurso e escopo: fiscal, fiscal_setup e fiscal_received no servidor, por estabelecimento e 'só os seus' do vendedor, falhando fechado."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["Plano §18.11", "Plano §18.16"]
+    tarefas: [A1, H6]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Matriz de combinações na H6; fragmentos de route-inventory f4-*."
+
+  - id: REQ-F4-041
+    tipo: entrega
+    descricao: "Presets de perfil para os três recursos fiscais (dono e administrador tudo; financeiro, contador, vendedor e comprador conforme a A1)."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["Plano §18.11"]
+    tarefas: [A1, H6]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "A ação 'approve' liga produção e emissão automática com confirmação vinculada."
+
+
+  # ---------------------------------------------------------------- Ligações venda → nota → financeiro → contábil (Foco de revisão 5)
+  - id: REQ-F4-050
+    tipo: entrega
+    descricao: "Venda → nota → financeiro → evento contábil: nota vinculada ao título, cancelamento e devolução avisam o financeiro, e a conciliação nota × título × baixa fecha com diferença 0 ou divergência explicada."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §5 F4", "ADR-0003"]
+    tarefas: [E4, H1, H3, H4, I3, L1]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Fecha com o E2E da J2."
+
+  - id: REQ-F4-051
+    tipo: entrega
+    descricao: "Emissão automática ao receber: só depois de o dono ligar com confirmação; cada nota automática grava a autorização permanente; evento consumido duas vezes não duplica."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §18.16", "Foco de revisão 1"]
+    tarefas: [H2, I5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Nenhum agente emite por conta própria. Padrão desligado até a PEND-33."
+
+  - id: REQ-F4-052
+    tipo: entrega
+    descricao: "AccountingEvent do domínio fiscal para cada fato (emitida, cancelada, devolução, recebida, retenção), no outbox da F3, em todos os ambientes marcados."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "ADR-0003"]
+    tarefas: [H3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Eventos de simulação e homologação carregam o ambiente e não entram em apuração real."
+
+
+  # ---------------------------------------------------------------- Contrato F3↔F4 (ADR-0006)
+  - id: REQ-F4-060
+    tipo: entrega
+    descricao: "Contrato fiscal-finance-contract:v1: retenção reduz o esperado do título e gera finance.withholding.recorded; cancelar a nota reverte a retenção."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["ADR-0006", "Plano §18.9"]
+    tarefas: [A4, H4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Testes de nome fixo em fiscal-finance-contract.test.ts."
+
+  - id: REQ-F4-061
+    tipo: invariante
+    descricao: "Split payment só como contrato: fica 'pendente_norma' e não muda valor até haver norma publicada."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["Plano §18.14", "ADR-0006"]
+    tarefas: [A4, H4]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Nada de regra antecipada de split."
+
+
+  # ---------------------------------------------------------------- Telas e experiência (DEC-63, DEC-68)
+  - id: REQ-F4-070
+    tipo: entrega
+    descricao: "Telas com estado claro (Notas fiscais, detalhe, emitir, recebidas, configurações, Reforma) e erro com próxima ação, sem item anunciado que não funciona."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["Plano §3 Notas fiscais", "DEC-68"]
+    tarefas: [I1, I2, I3, I4, I5, L1]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Padrão de tela da F3 (ScreenState, DataTable, AccessGate)."
+
+  - id: REQ-F4-071
+    tipo: entrega
+    descricao: "Menu enxuto por ramo (DEC-63): Notas fiscais para todo ramo com abas adaptadas; Reforma é aba; Configurações fiscais em Configurações; nada bloqueado por ramo."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["DEC-63", "memória menu-enxuto-por-ramo"]
+    tarefas: [I7, J1]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "availableFrom F4 em tudo; só a J1 vira CURRENT_PHASE."
+
+  - id: REQ-F4-072
+    tipo: invariante
+    descricao: "Telas fiscais a 390 px sem rolagem horizontal e sem violação de acessibilidade (axe)."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["Plano §18.13", "GOAL §10"]
+    tarefas: [I1, J1, J2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "expectNoAxeViolations nas telas novas."
+
+
+  # ---------------------------------------------------------------- Guarda legal e LGPD (Plano §18.15)
+  - id: REQ-F4-080
+    tipo: invariante
+    descricao: "Guarda legal: documento fiscal sob guarda não pode ser apagado (409 DOCUMENT_UNDER_LEGAL_RETENTION), nem pelo 'excluir' nem pela LGPD."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["Plano §18.15", "matriz-de-guarda classe 5"]
+    tarefas: [G1, H5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Prazo exato da guarda: PEND-32 (estende a PEND-07)."
+
+  - id: REQ-F4-081
+    tipo: invariante
+    descricao: "LGPD do titular no fiscal: pedido de acesso ou eliminação trata dados fiscais sem destruir o que está sob guarda, com registro da base legal."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["Plano §18.15"]
+    tarefas: [H5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Depende da H4 (ordem de migração)."
+
+
+  # ---------------------------------------------------------------- Aceite (GOAL §10; matriz E2E)
+  - id: REQ-F4-090
+    tipo: aceite
+    descricao: "E2E-05: venda → NF-e/NFC-e em homologação (simulador no CI) → XML/PDF → cancelamento; reenvio idempotente não duplica."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §5 F4", "E2E-05"]
+    tarefas: [J2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "A parte contra a homologação real segue em REQ-F4-035."
+
+  - id: REQ-F4-091
+    tipo: aceite
+    descricao: "E2E-06: NFS-e em dois municípios (um municipal pela Focus, um no Emissor Nacional) com ISS retido refletido no título."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "Plano §5 F4", "E2E-06"]
+    tarefas: [B3, D3, J2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "A prova real exige PEND-29 e PEND-30."
+
+  - id: REQ-F4-092
+    tipo: aceite
+    descricao: "E2E-19 (parte F4): nota com IBS/CBS do ano-teste e a fonte; fato gerador em 2027 mostra 'aguardando ato oficial' ou o valor do ato; 23h30 de 31/12/2026 usa a regra de 2026."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §10", "E2E-19", "Plano §18.14"]
+    tarefas: [C4, C5, I6, J2]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "A conferência da apuração é F9."
+
+  - id: REQ-F4-095
+    tipo: pre-requisito
+    descricao: "Pendências herdadas da F3 que caem na F4: tabelas bi-temporais (B1/B6), fuso por estabelecimento e os 'hoje' restantes."
+    obrigatorio: true
+    risco: MÉDIO
+    origem: ["F3 RELATORIO §8–§9", "ADR-0002 D-02", "ADR-0001 L-07"]
+    tarefas: [A3, H5]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Lista de origem em evidencias/F03/RELATORIO.md."
+
+  - id: REQ-F4-099
+    tipo: governanca
+    descricao: "CI verde no retrato de cada onda e no retrato final; varredura de segredos antes de todo push; auditoria por onda sem CRÍTICO ou ALTO aberto."
+    obrigatorio: true
+    risco: ALTO
+    origem: ["GOAL §33", "Plano §18.20"]
+    tarefas: [J3]
+    testes: []
+    evidencias: []
+    estado: NOT_TESTED
+    nota: "Coordenador. Codex + DeepSeek flash por onda; Qwen quando houver cota (PEND-09 herdada)."
+
+resumo_no_sha_avaliado:
+  sha: null   # sem avaliação ainda (F4-A5)
+  obrigatorios: 50
+  PASS: 0
+  PARTIAL: 0
+  FAIL: 0
+  NOT_TESTED: 48
+  BLOCKED_BY_EXTERNAL_DEPENDENCY: 2
+  percentual_pass: "0 % (0/50) — ponto de partida; nenhum PASS sem evidência no SHA (Plano §18.2)."

@@ -157,7 +157,8 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
       WHERE p.tenant_id = $1 AND p.company_id = $2 AND p.is_system GROUP BY p.preset_key`, [tenantId, companyNew]);
     const byPreset = Object.fromEntries(fresh.rows.map((row) => [row.preset_key, row.resources]));
     // F3-A1 (20261203000100): o vendedor ganhou cobranças e contas a receber "só os seus"; credit_checks segue fora.
-    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'inbox', 'products', 'sales', 'tasks']);
+    // F4-A1 (20261210000100): e notas fiscais "só as suas" (sem emitir).
+    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'fiscal', 'inbox', 'products', 'sales', 'tasks']);
     expect(byPreset.vendedor).not.toContain('credit_checks');
     expect(byPreset.financeiro).toContain('credit_checks');
     // Perfil próprio (não pronto) com credit_checks: a empresa decide; o banco aceita.

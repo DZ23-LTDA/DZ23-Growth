@@ -11,7 +11,7 @@ import {
   type AccessResource,
   PRESET_PROFILE_KEYS,
 } from '../shared/src/access-control.js';
-import { ADDED_IN_F3A1, F1_ACCESS_RESOURCES } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: perfis prontos (presets) do controle de acesso fino. As listas abaixo são as do plano
@@ -21,6 +21,8 @@ import { ADDED_IN_F3A1, F1_ACCESS_RESOURCES } from './helpers/access-matrix-hist
  * access-presets-f2.test.ts).
  * F3-A1: a F3 acrescentou concessões em recursos da F1 (vendedor: contas a receber só as suas); aqui
  * vale a matriz da F1 como o plano da F1 definiu (o acréscimo está em access-presets-f3.test.ts).
+ * F4-A1: a F4 mudou `fiscal` (recurso da F1) — vendedor ganha "só os seus", financeiro e contador ganham
+ * ações; aqui continua valendo a matriz da F1 (o quadro fiscal está em access-presets-f4.test.ts).
  */
 const ALL = [...ACCESS_ACTIONS];
 const VCE: AccessAction[] = ['view', 'create', 'edit'];
@@ -30,12 +32,11 @@ const V: AccessAction[] = ['view'];
 type Expected = Partial<Record<AccessResource, { actions: AccessAction[]; ownOnly?: boolean }>>;
 
 function grantsOf(key: (typeof PRESET_PROFILE_KEYS)[number]): Expected {
-  return Object.fromEntries(PRESET_PROFILES[key].grants
-    .filter((grant) => F1_ACCESS_RESOURCES.includes(grant.resource))
-    .filter((grant) => !ADDED_IN_F3A1.some((added) => added.key === key && added.resource === grant.resource))
+  return Object.fromEntries(presetGrantRowsBeforeF3(F1_ACCESS_RESOURCES)
+    .filter((grant) => grant.key === key)
     .map((grant) => [
     grant.resource,
-    grant.ownOnly ? { actions: grant.actions, ownOnly: true } : { actions: grant.actions },
+    grant.ownOnly ? { actions: grant.actions as AccessAction[], ownOnly: true } : { actions: grant.actions as AccessAction[] },
   ]));
 }
 

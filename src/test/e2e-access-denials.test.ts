@@ -33,10 +33,13 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     for (const path of ["/api/inbox/conversations", "/api/inbox/quality", "/api/inbox/queues", "/api/inbox/queues/q1/holidays", "/api/inventory/movements", "/api/pos/register/current", "/api/pos/integration-outbox/status", "/api/storage/documents"]) {
       expect(accessDecision("contador", path), path).toEqual({ kind: "deny" });
     }
-    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/readiness", "/api/fiscal/documents", "/api/fiscal/documents/d1"]) {
+    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/documents/d1"]) {
       expect(accessDecision("vendedor", path), path).toEqual({ kind: "deny" });
     }
     expect(accessDecision("financeiro", "/api/inbox/conversations")).toEqual({ kind: "deny" });
+    // F4-A1: vendedor tem `fiscal` view com "só os seus": prontidão passa, lista vem vazia.
+    expect(accessDecision("vendedor", "/api/fiscal/readiness")).toBeNull();
+    expect(accessDecision("vendedor", "/api/fiscal/documents")).toEqual({ kind: "empty" });
   });
 
   it("deixa passar quem tem `view` no recurso (F1-FIX13)", () => {

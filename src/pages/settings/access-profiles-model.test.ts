@@ -38,6 +38,17 @@ describe("rótulos", () => {
     expect(RESOURCE_DESCRIPTIONS.payment_batches).toContain("Aprovar");
     expect(RESOURCE_DESCRIPTIONS.reconciliation).toContain("desfaz");
   });
+
+  it("F4-A1: configurações fiscais e notas recebidas com nome e descrição do que cada ação faz", () => {
+    expect(RESOURCE_LABELS.fiscal_setup).toBe("Configurações fiscais");
+    expect(RESOURCE_LABELS.fiscal_received).toBe("Notas recebidas");
+    for (const resource of ["fiscal", "fiscal_setup", "fiscal_received"] as const) {
+      expect(RESOURCE_DESCRIPTIONS[resource], resource).toMatch(/\S/u);
+    }
+    expect(RESOURCE_DESCRIPTIONS.fiscal).toContain("Criar emite");
+    expect(RESOURCE_DESCRIPTIONS.fiscal_setup).toContain("Aprovar liga a produção");
+    expect(RESOURCE_DESCRIPTIONS.fiscal_received).toContain("Editar manifesta");
+  });
 });
 
 describe("matriz do perfil", () => {

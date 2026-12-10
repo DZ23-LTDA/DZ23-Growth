@@ -9,14 +9,18 @@ import {
   F2_ACCESS_RESOURCES,
   F3_ACCESS_RESOURCES,
   PRE_F3_ACCESS_RESOURCES,
+  PRE_F4_ACCESS_RESOURCES,
   presetGrantRowsBeforeF3,
-  presetGrantRowsWithin,
+  presetGrantRowsBeforeF4,
 } from './helpers/access-matrix-history.js';
 
 /*
  * F3-A1: recursos de acesso da F3 (cobranças, conciliação, pagamentos em lote, configurações do
  * financeiro) e o que cada perfil pronto ganha (plano F3, tarefa A1). A matriz esperada está escrita
  * aqui, à mão, de propósito: é a especificação, não uma cópia do código.
+ * F4-A1: a F4 acrescentou fiscal_setup e fiscal_received depois dos da F3 e mudou `fiscal`; aqui vale a
+ * matriz de antes da F4 (PRE_F4_ACCESS_RESOURCES / presetGrantRowsBeforeF4; a F4 está em
+ * access-presets-f4.test.ts).
  */
 const ALL = ['view', 'create', 'edit', 'delete', 'approve'];
 
@@ -62,9 +66,10 @@ function grantsIn(key: PresetProfileKey, resources: readonly string[]): Expected
 describe('F3-A1: recursos de acesso da F3', () => {
   it('ACCESS_RESOURCES ganha os 4 recursos no fim, depois dos da F2, na ordem estável', () => {
     expect([...F3_ACCESS_RESOURCES]).toEqual(['charges', 'reconciliation', 'payment_batches', 'finance_setup']);
-    expect(ACCESS_RESOURCES.slice(-4)).toEqual(['charges', 'reconciliation', 'payment_batches', 'finance_setup']);
-    expect(ACCESS_RESOURCES.slice(-9, -4)).toEqual([...F2_ACCESS_RESOURCES]);
-    expect(ACCESS_RESOURCES).toHaveLength(29);
+    expect(PRE_F4_ACCESS_RESOURCES.slice(-4)).toEqual(['charges', 'reconciliation', 'payment_batches', 'finance_setup']);
+    expect(PRE_F4_ACCESS_RESOURCES.slice(-9, -4)).toEqual([...F2_ACCESS_RESOURCES]);
+    expect(PRE_F4_ACCESS_RESOURCES).toHaveLength(29);
+    expect(ACCESS_RESOURCES.slice(25, 29)).toEqual(['charges', 'reconciliation', 'payment_batches', 'finance_setup']);
     expect(new Set(ACCESS_RESOURCES).size).toBe(ACCESS_RESOURCES.length);
     expect([...PRE_F3_ACCESS_RESOURCES]).toEqual(ACCESS_RESOURCES.slice(0, 25));
     expect(ACCESS_ACTIONS).toEqual(ALL);
@@ -79,7 +84,7 @@ describe('F3-A1: recursos de acesso da F3', () => {
     expect(ADDED_IN_F3A1).toEqual([{ key: 'vendedor', resource: 'finance_receivables', actions: ['view'], ownOnly: true }]);
     // Fora disso, a parte anterior à F3 da matriz não muda.
     const before = presetGrantRowsBeforeF3(PRE_F3_ACCESS_RESOURCES);
-    const now = presetGrantRowsWithin(PRE_F3_ACCESS_RESOURCES);
+    const now = presetGrantRowsBeforeF4(PRE_F3_ACCESS_RESOURCES);
     expect(now.length - before.length).toBe(1);
     expect(now.filter((row) => !before.some((old) => old.key === row.key && old.resource === row.resource)))
       .toEqual([{ key: 'vendedor', resource: 'finance_receivables', actions: ['view'], ownOnly: true }]);
@@ -105,7 +110,7 @@ describe('F3-A1: recursos de acesso da F3', () => {
 
   it('recurso novo no fim da lista de cada perfil (a parte anterior fica na mesma ordem)', () => {
     for (const key of PRESET_PROFILE_KEYS) {
-      const resources = PRESET_PROFILES[key].grants.map((grant) => grant.resource);
+      const resources = presetGrantRowsBeforeF4(PRE_F4_ACCESS_RESOURCES).filter((row) => row.key === key).map((row) => row.resource);
       const firstF3 = resources.findIndex((resource) => (F3_ACCESS_RESOURCES as readonly string[]).includes(resource));
       if (firstF3 < 0) continue;
       expect(resources.slice(firstF3).every((resource) => (F3_ACCESS_RESOURCES as readonly string[]).includes(resource)), key).toBe(true);

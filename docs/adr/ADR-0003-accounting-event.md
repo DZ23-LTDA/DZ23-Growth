@@ -255,6 +255,9 @@ ignorado (vira fato só quando lançado como título), regras de conciliação, 
 - A F4 consome `finance.settlement.created` para emitir nota no recebimento (já previsto no plano F3:
   "a baixa já emite o evento para a F4 ouvir", `planos/2026-12-03-F3-financeiro-bancos-cobranca.md:241`, que hoje
   **não está implementado**).
+- F4 (09/12/2026): o consumo de `finance.settlement.created`/`reversed` para a emissão automática é da tarefa **H2**; os
+  tipos `fiscal.*` e `finance.withholding.recorded`/`reversed` entram pela **H3**; o contrato de retenção, liquidação,
+  devolução e split é a **ADR-0006** (implementação na H4).
 - Custo: uma inserção a mais por fato. Os índices por `(tenant_id, company_id, seq)` sustentam a leitura incremental.
 
 ## 5. Tarefa F3-AE — plano de implementação (executar depois da F3-FIX5 — commitada em `7befa143` — e sem sobrepor a F3-FIX6)

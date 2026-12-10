@@ -62,6 +62,8 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   reconciliation: 'Conciliação bancária',
   payment_batches: 'Pagamentos em lote',
   finance_setup: 'Configurações do financeiro',
+  fiscal_setup: 'Configurações fiscais',
+  fiscal_received: 'Notas recebidas',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */
