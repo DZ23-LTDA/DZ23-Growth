@@ -50,8 +50,13 @@ describe('decideAccess: ação por recurso', () => {
   });
 
   it('vendedor não tem nenhuma ação em recurso fora do perfil', () => {
-    expect(decideAccess(VENDEDOR, accessFor('vendedor'), { resource: 'finance_receivables', action: 'view' }))
+    expect(decideAccess(VENDEDOR, accessFor('vendedor'), { resource: 'finance_payables', action: 'view' }))
       .toEqual(denied('ACCESS_ACTION_DENIED'));
+    // F3-A1: contas a receber só ver e só as suas (títulos das próprias vendas).
+    expect(decideAccess(VENDEDOR, accessFor('vendedor'), { resource: 'finance_receivables', action: 'create' }))
+      .toEqual(denied('ACCESS_ACTION_DENIED'));
+    expect(decideAccess(VENDEDOR, accessFor('vendedor'), { resource: 'finance_receivables', action: 'view', record: { ownerId: 'outra-pessoa' } }))
+      .toEqual(denied('ACCESS_OWN_ONLY'));
   });
 
   it('contador vê, mas não cria lançamento', () => {

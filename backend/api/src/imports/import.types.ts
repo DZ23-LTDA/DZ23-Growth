@@ -6,7 +6,12 @@
  * nunca é calculada (vira texto e a linha é recusada); macro e DOCTYPE são recusados; nada do
  * arquivo é gravado antes de passar pela validação da linha.
  */
-export const IMPORT_TARGETS = ['clientes', 'fornecedores', 'produtos', 'servicos'] as const;
+/**
+ * F3-C7: `finance-titles` (contas a pagar e a receber de outro ERP, com baixa do que já foi pago) e
+ * `bank-opening-balances` (saldo inicial das contas) — sempre no FIM (o banco confere a lista na
+ * migração 20261203001060).
+ */
+export const IMPORT_TARGETS = ['clientes', 'fornecedores', 'produtos', 'servicos', 'finance-titles', 'bank-opening-balances'] as const;
 export type ImportTarget = (typeof IMPORT_TARGETS)[number];
 
 /** `dz23` = modelo do DZ23; `planilha` = outra planilha qualquer. Os ERPs ficam para a E2. */
@@ -65,7 +70,7 @@ export interface RowError {
   column: string | null;
   field: string | null;
   message: string;
-  code?: 'duplicate_sheet' | 'duplicate_database' | 'formula' | 'required' | 'fiscal_unknown' | 'fiscal_expired';
+  code?: 'duplicate_sheet' | 'duplicate_database' | 'formula' | 'required' | 'fiscal_unknown' | 'fiscal_expired' | 'reference_unknown' | 'access_denied';
 }
 
 export interface ImportCounts {
@@ -190,7 +195,8 @@ export type ImportErrorCode =
   | 'IMPORT_IN_PROGRESS'
   | 'IMPORT_ALREADY_COMMITTED'
   | 'IMPORT_UNDONE'
-  | 'IMPORT_NOTHING_TO_COMMIT';
+  | 'IMPORT_NOTHING_TO_COMMIT'
+  | 'IMPORT_TARGET_UNAVAILABLE';
 
 const DEFAULTS: Readonly<Record<ImportErrorCode, { status: number; message: string }>> = {
   IMPORT_FILE_TOO_LARGE: { status: 413, message: 'Arquivo grande demais: o limite é 10 MB (e 50 MB descompactado, no .xlsx). Divida a planilha em partes menores.' },
@@ -204,13 +210,14 @@ const DEFAULTS: Readonly<Record<ImportErrorCode, { status: number; message: stri
   IMPORT_TOO_MANY_COLUMNS: { status: 422, message: 'A planilha tem mais de 200 colunas. Apague as colunas que não vai importar e envie de novo.' },
   IMPORT_CELL_TOO_LONG: { status: 422, message: 'Uma célula tem mais de 2.000 caracteres. Encurte o texto e envie de novo.' },
   IMPORT_BATCH_NOT_FOUND: { status: 404, message: 'Importação não encontrada nesta empresa. Volte para a lista de importações.' },
-  IMPORT_TEMPLATE_NOT_FOUND: { status: 404, message: 'Modelo não encontrado. Use clientes, fornecedores, produtos ou servicos.' },
+  IMPORT_TEMPLATE_NOT_FOUND: { status: 404, message: 'Modelo não encontrado. Use clientes, fornecedores, produtos, servicos, finance-titles ou bank-opening-balances.' },
   IMPORT_MAPPING_INVALID: { status: 422, message: 'Mapeamento inválido: cada campo só pode vir de uma coluna, e só existem os campos da lista. Revise e salve de novo.' },
   IMPORT_MAPPING_LOCKED: { status: 409, message: 'Esta importação já foi gravada ou desfeita: o mapeamento não muda mais. Envie a planilha de novo para começar outra.' },
   IMPORT_IN_PROGRESS: { status: 409, message: 'Esta importação já está sendo gravada. Aguarde alguns instantes e atualize a tela.' },
   IMPORT_ALREADY_COMMITTED: { status: 409, message: 'Esta importação já foi gravada. Para importar de novo, envie a planilha outra vez.' },
   IMPORT_UNDONE: { status: 409, message: 'Esta importação foi desfeita. Para importar de novo, envie a planilha outra vez.' },
   IMPORT_NOTHING_TO_COMMIT: { status: 422, message: 'Nenhuma linha válida para gravar. Corrija os erros (baixe o CSV de erros) e envie de novo.' },
+  IMPORT_TARGET_UNAVAILABLE: { status: 503, message: 'Este tipo de importação ainda não está disponível neste ambiente. Tente de novo mais tarde ou fale com o suporte.' },
 };
 
 /** `{ code, message }` com a próxima ação e o status HTTP; o tratador de erros devolve como veio. */

@@ -10,4 +10,8 @@ export interface RouterRouteInventoryItem {
 }
 
 export function readRouterRouteInventory(routerPath?: string): RouterRouteInventoryItem[];
-export function deriveRouterRouteInventory(source: string): RouterRouteInventoryItem[];
+export function deriveRouterRouteInventory(
+  source: string,
+  registrySource?: string,
+  adminRootSource?: string,
+): RouterRouteInventoryItem[];

@@ -45,6 +45,7 @@ import {
   useDuplicateCatalogItem,
 } from "./hooks";
 import { PriceAdjustmentDialog } from "./PriceAdjustmentDialog";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface CatalogListProps {
   /** Ações extras no catálogo vazio (G7: "Importar planilha"). */
@@ -91,7 +92,6 @@ export function CatalogList({ emptyActions, headerActions }: CatalogListProps) {
 
   const [tab, setTab] = useState<CatalogTab>("produto");
   const [search, setSearch] = useState("");
-  const [term, setTerm] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [status, setStatus] = useState<"todos" | "ativos" | "inativos">("todos");
   const [page, setPage] = useState(1);
@@ -102,10 +102,8 @@ export function CatalogList({ emptyActions, headerActions }: CatalogListProps) {
   const [exporting, setExporting] = useState(false);
   const duplicateKeeper = useRef(createIdempotencyKeeper("duplicar"));
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTerm(search.trim()), SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [search]);
+  // Texto vazio entra na hora (limpar a busca não espera o atraso nem deixa timer pendente).
+  const term = useDebounced(search.trim(), SEARCH_DELAY_MS);
   useEffect(() => setPage(1), [term, categoryId, status, tab]);
 
   const itemType: CatalogItemType = tab === "categorias" ? "produto" : tab;
@@ -287,7 +285,6 @@ export function CatalogList({ emptyActions, headerActions }: CatalogListProps) {
 
   const clearFilters = () => {
     setSearch("");
-    setTerm("");
     setCategoryId("");
     setStatus("todos");
   };

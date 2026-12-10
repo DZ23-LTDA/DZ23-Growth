@@ -35,7 +35,7 @@ import {
   type SourceChoice,
 } from "./api";
 import { ColumnMapper } from "./ColumnMapper";
-import { SOURCE_LABELS, TARGET_INFO, fieldOptions, sourcesFor } from "./fields";
+import { SOURCE_LABELS, TARGET_INFO, canOnTarget, fieldOptions, sourcesFor } from "./fields";
 import { Counter, ImportResult } from "./ImportResult";
 import { importKeys } from "./keys";
 import { LegacyMigrationNotice } from "./LegacyMigrationNotice";
@@ -101,7 +101,7 @@ export function ImportWizard({ initialTarget, initialBatchId, onBatchChange }: I
   const queryClient = useQueryClient();
   const ids = { source: useId(), file: useId(), fileHelp: useId(), filter: useId(), live: useId() };
 
-  const allowedTarget = (target: ImportTarget) => can("data_imports", "create") && can(TARGET_INFO[target].resource, "create");
+  const allowedTarget = (target: ImportTarget) => can("data_imports", "create") && canOnTarget(can, target, "create");
   const firstAllowed = IMPORT_TARGETS.find(allowedTarget) ?? "clientes";
 
   const [step, setStep] = useState<Step>(initialBatchId ? "conferir" : "escolher");
@@ -167,8 +167,8 @@ export function ImportWizard({ initialTarget, initialBatchId, onBatchChange }: I
   const counts = preview?.counts;
   const problems = counts ? counts.invalid + counts.duplicates : 0;
   const info = TARGET_INFO[target];
-  const canUpdate = can(info.resource, "edit");
-  const canUndo = can("data_imports", "delete") && can(info.resource, "delete");
+  const canUpdate = !info.neverUpdates && canOnTarget(can, target, "edit");
+  const canUndo = can("data_imports", "delete") && canOnTarget(can, target, "delete");
 
   const rows = useQuery({
     queryKey: importKeys.rows(preview?.batchId ?? "-", rowsFilter, rowsPage),

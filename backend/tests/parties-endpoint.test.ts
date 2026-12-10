@@ -469,8 +469,8 @@ describe('F2-B3: inventário de acesso das rotas de pessoas', () => {
   it('toda rota registrada de /api/parties tem decisão no fragmento f2-pessoas (e nenhuma sobra)', async () => {
     const fixture = await buildFixture();
     const registered = [...new Set(fixture.app.routePolicyInventory
-      // F2-B5 (/credit-checks), F2-C8 (/:id/summary) e F2-FIX7 (/:id/receivables) têm fragmentos próprios (f2-credito, f2-relatorios-vendas, f2-recebiveis-pessoa).
-      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && !route.path.endsWith('/:id/personal-data') && !route.path.endsWith('/:id/anonymize') && !route.path.endsWith('/:id/receivables') && route.method !== 'HEAD')
+      // F2-B5 (/credit-checks), F2-C8 (/:id/summary), F2-FIX7 (/:id/receivables) e F3-E7 (/:id/dunning-prefs) têm fragmentos próprios (f2-credito, f2-relatorios-vendas, f2-recebiveis-pessoa, f3-regua).
+      .filter((route) => route.path.startsWith('/api/parties') && !route.path.includes('/credit-checks') && !route.path.endsWith('/:id/summary') && !route.path.endsWith('/:id/personal-data') && !route.path.endsWith('/:id/anonymize') && !route.path.endsWith('/:id/receivables') && !route.path.endsWith('/:id/dunning-prefs') && route.method !== 'HEAD')
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(Object.keys(partiesRouteAccess.routes).sort());
     expect(partiesRouteAccess.name).toBe('f2-pessoas');

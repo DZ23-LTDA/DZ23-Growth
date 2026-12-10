@@ -19,7 +19,7 @@ import {
   type HealthContext,
 } from "@/stores/healthScoreStore";
 import { AlertTriangle, Heart, Info, RefreshCcw, Search } from "lucide-react";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { Task } from "@/types/sofia";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -66,6 +66,9 @@ function normalizeInvoices(rows: unknown[] | undefined): Invoice[] {
     customer: asString(row.customer) || asString(row.name) || "Cliente",
     description: asString(row.description) || asString(row.notes),
     amount: asNumber(row.amount) || asNumber(row.value) || asNumber(row.total),
+    amountCents: asNumber(row.amountCents),
+    openCents: asNumber(row.openCents),
+    ...(row.direction === "pagar" || row.direction === "receber" ? { direction: row.direction } : {}),
     status: (lower(row.status) || "aberta") as Invoice["status"],
     dueAt: asString(row.dueAt) || asString(row.dueDate) || asString(row.createdAt) || new Date().toISOString(),
     createdAt: asString(row.createdAt) || new Date().toISOString(),

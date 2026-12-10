@@ -23,7 +23,8 @@ import { CommissionsService, drizzleCommissionStore } from '../commissions/index
 import { ConfigService } from '../config/config.service.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
 import { DatabaseService } from '../database/index.js';
-import { createSalesReceivablesAdapter } from '../finance/sales-receivables.adapter.js';
+import { createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
+import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
 import { IndexRatesService, SchedulerIndexRatesStore, createIndexRateProvider } from '../integrations/index-rates/index.js';
 import { postgresRecurringBillingJob } from '../recurring-contracts/billing.job.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
@@ -66,10 +67,12 @@ const schedulerClient = database.getSchedulerClient();
 const auditTrail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
 // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
 const systemRequest = { id: 'worker:contratos', ip: undefined, authenticated: false } as unknown as FastifyRequest;
-const receivables = createSalesReceivablesAdapter(database);
+// F3-C1: a venda de contrato lança as parcelas no razão (trilha na transação da venda) e confere
+// categoria, centro de custo e conta nos cadastros do razão.
+const receivables = createLedgerReceivablesAdapter(database, { audit: auditTrail });
 const sales = new SalesService<DatabaseTransaction>({
   store: postgresSalesStore(database),
-  lookups: postgresSalesLookups(database),
+  lookups: { ...postgresSalesLookups(database), finance: createLedgerFinanceRefs(database) },
   receivables,
   commissions: new CommissionsService(drizzleCommissionStore(database), { receivables }),
   inventory: new NoopInventoryPort<DatabaseTransaction>(),

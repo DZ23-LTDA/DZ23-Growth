@@ -1711,3 +1711,21 @@ describe('Sofia Enterprise native pipeline', () => {
     expect(refundMessageQuota).not.toHaveBeenCalled();
   });
 });
+
+describe('F3-FIX5: contexto do financeiro da Sofia', () => {
+  it('falha ao ler o razão vira aviso com código (sem dado pessoal) e a Sofia segue sem o financeiro', async () => {
+    const warn = vi.fn();
+    const finance = { transaction: async () => { throw Object.assign(new Error('banco fora; cliente maria@cliente.test'), { code: 'DB_UNAVAILABLE' }); } };
+    const actions = new SofiaEnterpriseActionsService(undefined, { warn }, async () => SOFIA_CONTEXT_ACCESS, undefined, undefined,
+      finance as unknown as ConstructorParameters<typeof SofiaEnterpriseActionsService>[5]);
+    const route = { id: 'rota-1', provider: 'whatsapp_meta', channelKey: 'canal', tenantId: 'tenant-sofia-fix5', companyId: 'company-sofia-fix5', project: 'p',
+      qdrantCollection: 'c', autoReplyEnabled: true } as unknown as Parameters<SofiaEnterpriseActionsService['collectContext']>[0]['route'];
+    expect(await actions.collectContext({ route, intent: 'finance', query: 'boleto' })).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [payload, message] = warn.mock.calls[0]!;
+    expect(payload).toMatchObject({ event: 'sofia_finance_context_failed', provider: 'whatsapp_meta', errorCode: 'DB_UNAVAILABLE', errorType: 'Error' });
+    expect(typeof message).toBe('string');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('maria');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('company-sofia-fix5');
+  });
+});

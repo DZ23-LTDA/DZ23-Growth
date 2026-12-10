@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 
@@ -20,6 +20,7 @@ import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError } from "@/features/catalog/fields";
 
 import { usePricingCompanyId } from "./pricing-hooks";
+import { useDebounced } from "@/hooks/useDebounced";
 
 /**
  * F2-G4 — componentes comuns dos painéis de Configurações › Vendas: campo de texto com erro
@@ -65,15 +66,6 @@ export function TextField({ id, label, value, onChange, error, help, disabled, i
       <FieldError id={errorId} message={error} />
     </div>
   );
-}
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), ms);
-    return () => window.clearTimeout(timer);
-  }, [value, ms]);
-  return debounced;
 }
 
 export interface CatalogItemSearchProps {

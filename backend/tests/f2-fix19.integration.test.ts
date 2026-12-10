@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { PostgresDemoDataRepository } from '../api/src/onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../api/src/onboarding-missions/demo-data.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
@@ -17,6 +18,7 @@ import { WorkspaceRecordsRepository } from '../api/src/workspace-records/index.j
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { deleteLedgerDataOfTenant } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -29,6 +31,8 @@ import '../api/src/plugins/auth.js';
  *             existe ou fora do formato uuid: o banco recusa (23503 PARTY_NOT_FOUND) ao criar e ao trocar a
  *             pessoa; pessoa excluída continua 23503 PARTY_DELETED. Registro antigo (gravado antes, pelo
  *             migrador) com pessoa de fora: editar outro campo, excluir e restaurar continuam.
+ *   F3-FIX13  o mesmo achado 1 no razão: o serviço recusa pessoa da B, inexistente, fora do formato e excluída
+ *             (FINANCE_REF_NOT_FOUND); no banco a FK composta fin_documents_party_fkey recusa a da B.
  *   achado 7  a rota (handlers de produção + repositório do Postgres) devolve 422 FINANCE_PARTY_NOT_FOUND e
  *             422 FINANCE_PARTY_DELETED em POST e PATCH /api/finance.
  *   DeepSeek  a rota reconhece a recusa pelo código estável (23503 + HINT), não pelo texto da mensagem;
@@ -117,6 +121,12 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
    * demonstração (histórico só de inclusão) — ids aleatórios num banco descartável.
    */
   async function cleanup(): Promise<void> {
+    // F3-FIX13: o título do razão (e os cadastros do financeiro da empresa A) do caso do achado 1 no razão.
+    await deleteLedgerDataOfTenant(admin, tenantId);
+    for (const table of ['fin_settings', 'fin_bank_accounts', 'fin_cost_centers']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+    for (let round = 0; round < 4; round += 1) {
+      await admin.query('DELETE FROM public.fin_categories AS c WHERE c.tenant_id = $1 AND NOT EXISTS (SELECT 1 FROM public.fin_categories AS child WHERE child.parent_id = c.id)', [tenantId]);
+    }
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const statement of [
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
@@ -160,71 +170,102 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
     }
   });
 
-  it('achado 1: empresa A gravando título com a pessoa da empresa B (mesmo inquilino) → recusado (PARTY_NOT_FOUND)', async () => {
-    expect(await failure(insertTitle(title(CLIENTE_B)))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title(NINGUEM)))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title('cliente-antigo-123')))).toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    expect(await failure(insertTitle(title(EXCLUIDA_A)))).toMatchObject({ code: '23503', message: 'PARTY_DELETED', hint: 'DZ23_FINANCE_PARTY_DELETED' });
-    // Pessoa da própria empresa, título sem pessoa e partyId vazio: gravam.
-    await insertTitle(title(CLIENTE_A));
-    await insertTitle(title());
-    await insertTitle(title(''));
-    const stored = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance' ORDER BY party NULLS FIRST`, [tenantId]);
-    expect(stored.rows.map((row: { party: string | null }) => row.party)).toEqual([null, '', CLIENTE_A]);
+  // F3-C5: o financeiro antigo foi cortado. Toda gravação do app no título antigo é recusada pelo corte
+  // (WORKSPACE_RESOURCE_MOVED, 42501) — com pessoa da B, inexistente, fora do formato, excluída ou da própria A —
+  // e a rota antiga responde 410. A pessoa do título do razão é conferida pela FK composta (B2).
+  it('achado 1 (F3-C5): empresa A gravando título com qualquer pessoa → recusado pelo corte (WORKSPACE_RESOURCE_MOVED); nada gravado', async () => {
+    for (const party of [CLIENTE_B, NINGUEM, 'cliente-antigo-123', EXCLUIDA_A, CLIENTE_A, undefined, '']) {
+      expect(await failure(insertTitle(title(party))), String(party)).toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+    }
+    const stored = await admin.query(`SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId]);
+    expect(stored.rows).toEqual([{ n: 0 }]);
   });
 
-  it('achado 1: trocar a pessoa de um título vivo para a da empresa B, inexistente ou fora do formato → recusado; para a da A → passa', async () => {
+  it('achado 1 (F3-C5): trocar a pessoa de um título antigo, ou um registro virar título → recusado pelo corte; nada muda', async () => {
     const id = randomUUID();
-    await insertTitle(title(CLIENTE_A), id);
-    for (const party of [CLIENTE_B, NINGUEM, 'abc']) {
-      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(party)}::jsonb WHERE id = ${id}::uuid`))), party)
-        .toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(CLIENTE_A), owner]);
+    for (const party of [CLIENTE_B, NINGUEM, 'abc', CLIENTE_A]) {
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(party, { description: 'Outra' })}::jsonb WHERE id = ${id}::uuid`))), party)
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
     }
-    // Registro de outro recurso que vira título com a pessoa da B: também recusado.
+    // Registro de outro recurso que vira título: também recusado.
     const task = randomUUID();
     await asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
       VALUES (${task}::uuid, ${tenantId}, ${companyA}, 'tasks', ${title(CLIENTE_B)}::jsonb, ${owner}, ${owner})`));
     expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET resource = 'finance' WHERE id = ${task}::uuid`))))
-      .toMatchObject({ code: '23503', message: 'PARTY_NOT_FOUND', hint: 'DZ23_FINANCE_PARTY_NOT_FOUND' });
-    await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(CLIENTE_A, { description: 'Outra' })}::jsonb WHERE id = ${id}::uuid`));
+      .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
     const row = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE id = $1`, [id]);
     expect(row.rows).toEqual([{ party: CLIENTE_A }]);
   });
 
-  it('registro antigo (gravado pelo migrador com pessoa de fora ou fora do formato): editar outro campo, excluir e restaurar continuam', async () => {
+  it('registro antigo (gravado pelo migrador com pessoa de fora ou fora do formato): o app não edita, não exclui nem restaura; o migrador sim', async () => {
     for (const party of [CLIENTE_B, 'cliente-antigo-9']) {
       const id = randomUUID();
       await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
         VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(party), owner]);
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = ${id}::uuid`));
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now() WHERE id = ${id}::uuid`));
-      await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = NULL WHERE id = ${id}::uuid`));
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = ${id}::uuid`))))
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+      expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = now() WHERE id = ${id}::uuid`))))
+        .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+      // O migrador (manutenção, LGPD, marca da migração) continua podendo.
+      await admin.query(`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade antiga"}'::jsonb WHERE id = $1`, [id]);
+      await admin.query('UPDATE public.workspace_records SET deleted_at = now() WHERE id = $1', [id]);
+      await admin.query('UPDATE public.workspace_records SET deleted_at = NULL WHERE id = $1', [id]);
       const row = await admin.query(`SELECT data ->> 'partyId' AS party, data ->> 'description' AS description, deleted_at FROM public.workspace_records WHERE id = $1`, [id]);
       expect(row.rows).toEqual([{ party, description: 'Mensalidade antiga', deleted_at: null }]);
     }
   });
 
-  it('achado 7: a rota (POST e PATCH /api/finance com o repositório do Postgres) devolve os dois 422', async () => {
-    app = await buildFinanceApp();
-    const body = (partyId: string) => ({ direction: 'receber', description: 'Mensalidade pela rota', customer: 'Cliente', amount: 10, amountCents: 1000, dueAt: '2026-12-20T12:00:00.000Z', status: 'aberta', partyId });
-    const notFound = await app.inject({ method: 'POST', url: '/api/finance', payload: body(CLIENTE_B) });
-    expect(notFound.statusCode).toBe(422);
-    expect(notFound.json().error).toMatchObject({ code: 'FINANCE_PARTY_NOT_FOUND', message: 'A pessoa deste título não foi encontrada nesta empresa. Escolha outra pessoa.' });
-    const deleted = await app.inject({ method: 'POST', url: '/api/finance', payload: body(EXCLUIDA_A) });
-    expect(deleted.statusCode).toBe(422);
-    expect(deleted.json().error).toMatchObject({ code: 'FINANCE_PARTY_DELETED' });
+  it('achado 1 (F3-FIX13, razão): o título do razão só nasce com pessoa viva da própria empresa — o serviço recusa a da B, a inexistente, a fora do formato e a excluída (FINANCE_REF_NOT_FOUND); no banco a FK composta recusa a da B ao criar e ao trocar', async () => {
+    await admin.query('SELECT dz23_private.f3_provision_finance_defaults($1, $2)', [tenantId, companyA]);
+    const category = randomUUID();
+    await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, 'Mensalidades FIX19', 'receita', 'receita_bruta', $4)`,
+      [category, tenantId, companyA, owner]);
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    const actor = { actorId: owner, access: 'system' as const, via: 'api' as const };
+    const create = (partyId: string) => asApp((tx) => ledger.createDocument(tx, actor, scopeA, {
+      direction: 'receber', partyId, description: 'Mensalidade no razão', competenceDate: '2026-12-01', origin: 'manual', ownerId: owner,
+      allocations: [{ categoryId: category, amountCents: 1000 }], installments: [{ dueDate: '2026-12-20', amountCents: 1000 }], idempotencyKey: `fix19-razao-${randomUUID()}`,
+    }));
+    for (const party of [CLIENTE_B, NINGUEM, 'cliente-antigo-123', EXCLUIDA_A]) {
+      await expect(create(party), party).rejects.toMatchObject({ code: 'FINANCE_REF_NOT_FOUND' });
+    }
+    const created = await create(CLIENTE_A);
+    expect(created.document.partyId).toBe(CLIENTE_A);
+    const documents = async () => (await admin.query('SELECT party_id::text AS party FROM public.fin_documents WHERE tenant_id = $1', [tenantId])).rows;
+    expect(await documents()).toEqual([{ party: CLIENTE_A }]);
 
-    const created = await app.inject({ method: 'POST', url: '/api/finance', payload: body(CLIENTE_A) });
-    expect(created.statusCode).toBe(200);
-    const id = (created.json().data as { id: string }).id;
-    const patchNotFound = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId: NINGUEM } });
-    expect(patchNotFound.statusCode).toBe(422);
-    expect(patchNotFound.json().error?.code).toBe('FINANCE_PARTY_NOT_FOUND');
-    const patchDeleted = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId: EXCLUIDA_A } });
-    expect(patchDeleted.statusCode).toBe(422);
-    expect(patchDeleted.json().error?.code).toBe('FINANCE_PARTY_DELETED');
+    // Direto no banco, como dz23_app: a FK composta (tenant, empresa, pessoa) recusa a pessoa da B ao criar e ao trocar.
+    expect(await failure(asApp((tx) => tx.execute(sql`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, total_cents, installments_count, owner_id, created_by)
+      VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, 'receber', ${CLIENTE_B}::uuid, 'Direto no banco', '2026-12-01', 1000, 1, ${owner}, ${owner})`))))
+      .toMatchObject({ code: '23503', constraint: 'fin_documents_party_fkey' });
+    expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.fin_documents SET party_id = ${CLIENTE_B}::uuid WHERE id = ${created.document.id}::uuid`))))
+      .toMatchObject({ code: '23503', constraint: 'fin_documents_party_fkey' });
+    expect(await documents()).toEqual([{ party: CLIENTE_A }]);
+  });
+
+  it('achado 7 (F3-C5): a rota antiga (POST e PATCH /api/finance com o repositório do Postgres) responde 410 RESOURCE_MOVED, sem gravar', async () => {
+    app = await buildFinanceApp();
+    const count = async () => (await admin.query(`SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'`, [tenantId])).rows;
+    const before = await count();
+    const body = (partyId: string) => ({ direction: 'receber', description: 'Mensalidade pela rota', customer: 'Cliente', amount: 10, amountCents: 1000, dueAt: '2026-12-20T12:00:00.000Z', status: 'aberta', partyId });
+    for (const party of [CLIENTE_B, EXCLUIDA_A, CLIENTE_A]) {
+      const created = await app.inject({ method: 'POST', url: '/api/finance', payload: body(party) });
+      expect(created.statusCode, party).toBe(410);
+      expect(created.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { movedTo: '/api/finance/titles' } });
+    }
+    const id = randomUUID();
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [id, tenantId, companyA, title(CLIENTE_A), owner]);
+    for (const partyId of [NINGUEM, EXCLUIDA_A]) {
+      const patched = await app.inject({ method: 'PATCH', url: `/api/finance/${id}`, payload: { partyId } });
+      expect(patched.statusCode).toBe(410);
+      expect(patched.json().error?.code).toBe('RESOURCE_MOVED');
+    }
     const row = await admin.query(`SELECT data ->> 'partyId' AS party FROM public.workspace_records WHERE id = $1`, [id]);
     expect(row.rows).toEqual([{ party: CLIENTE_A }]);
+    expect(await count()).toEqual([{ n: before[0].n + 1 }]);
   });
 
   it('DeepSeek: remover a demonstração — item de demonstração cuja VARIAÇÃO tem saldo de estoque fica (kept)', async () => {

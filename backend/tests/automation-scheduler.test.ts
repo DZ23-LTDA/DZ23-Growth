@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { AutomationScheduler, scheduledCandidate } from '../api/src/automations/index.js';
 import { schedulerCommercialSource } from '../api/src/automations/automation-commercial-source.js';
 import { InMemoryCrmRepository } from '../api/src/crm/in-memory-crm.repository.js';
+import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 
 import type { AutomationService } from '../api/src/automations/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordListResult, WorkspaceRecordResource } from '../api/src/workspace-records/index.js';
@@ -15,8 +19,16 @@ describe('automation scheduler', () => {
     expect(scheduledCandidate('lead.follow_up_due', { id: 'lead', status: 'aberta', updatedAt: '2026-07-24T10:00:00.000Z' }, now)).toBe(true);
     expect(scheduledCandidate('lead.follow_up_due', { id: 'won', status: 'ganha', updatedAt: '2026-07-20T10:00:00.000Z' }, now)).toBe(false);
     expect(scheduledCandidate('lead.follow_up_due', { id: 'fresh', status: 'aberta', updatedAt: '2026-07-26T13:00:00.000Z' }, now)).toBe(false);
-    expect(scheduledCandidate('receivable.overdue', { id: 'invoice', direction: 'receber', status: 'aberta', dueAt: '2026-07-26T12:00:00.000Z' }, now)).toBe(true);
-    expect(scheduledCandidate('receivable.overdue', { id: 'paid', direction: 'receber', status: 'paga', dueAt: '2026-07-20T12:00:00.000Z' }, now)).toBe(false);
+    // F3-C4: parcela a receber do razão (fin_installments), aberta ou parcial, vencida depois do próximo dia
+    // útil (24/07/2026 é sexta: vencida em 27/07; 25/07 é sábado: só vence depois de segunda, 27/07).
+    expect(scheduledCandidate('receivable.overdue', { id: 'invoice', direction: 'receber', status: 'aberta', dueDate: '2026-07-24' }, now)).toBe(true);
+    expect(scheduledCandidate('receivable.overdue', { id: 'partial', direction: 'receber', status: 'parcial', dueDate: '2026-07-24' }, now)).toBe(true);
+    expect(scheduledCandidate('receivable.overdue', { id: 'saturday', direction: 'receber', status: 'aberta', dueDate: '2026-07-25' }, now)).toBe(false);
+    expect(scheduledCandidate('receivable.overdue', { id: 'paid', direction: 'receber', status: 'paga', dueDate: '2026-07-20' }, now)).toBe(false);
+    expect(scheduledCandidate('receivable.overdue', { id: 'payable', direction: 'pagar', status: 'aberta', dueDate: '2026-07-20' }, now)).toBe(false);
+    expect(scheduledCandidate('receivable.overdue', { id: 'paused', direction: 'receber', status: 'aberta', dueDate: '2026-07-20', dunningPaused: true }, now)).toBe(false);
+    // O formato antigo do JSON (dueAt) não vale mais.
+    expect(scheduledCandidate('receivable.overdue', { id: 'legacy', direction: 'receber', status: 'aberta', dueAt: '2026-07-20T12:00:00.000Z' }, now)).toBe(false);
     expect(scheduledCandidate('appointment.confirmation_due', { id: 'appointment', status: 'agendado', startAt: '2026-07-28T10:00:00.000Z' }, now)).toBe(true);
     expect(scheduledCandidate('appointment.confirmation_due', { id: 'far', status: 'agendado', startAt: '2026-07-29T10:00:00.000Z' }, now)).toBe(false);
     // F2-I2: contrato recorrente (sales_contracts): ativo, com fim por data nos próximos 30 dias.
@@ -157,5 +169,60 @@ describe('F2-I2: fonte comercial do agendador sobre os repositórios do domínio
     expect(open.every((item) => item.status === 'aberta')).toBe(true);
     expect(await source.activeContracts(scope)).toEqual([]);
     expect(contractsQueries).toEqual([{ status: 'ativo' }]);
+  });
+
+  it('F3-C4: receivable.overdue lê as parcelas a receber vencidas do razão (nunca o JSON antigo); sem razão, nenhuma', async () => {
+    const scope = { tenantId: 'tenant-a', companyId: 'company-a' };
+    const today = () => new Date('2027-05-20T15:00:00Z');
+    const setup = new InMemoryFinanceSetupRepository({ now: today });
+    await setup.provisionDefaults(scope);
+    const ledger = new InMemoryFinanceLedgerRepository({ setup, now: today });
+    const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), now: today, audit: async () => undefined }));
+    const actor = { actorId: 'dono', access: 'system' as const, via: 'api' as const };
+    const create = (direction: 'receber' | 'pagar', key: string, category: string) => service.createDocument(undefined, actor, scope, {
+      direction, description: `Título ${key}`, competenceDate: '2027-03-01', origin: 'manual', ownerId: 'dono',
+      allocations: [{ categoryId: defaultCategoryId(scope, category), amountCents: 30_000 }],
+      installments: [{ dueDate: '2027-04-10', amountCents: 10_000 }, { dueDate: '2027-05-10', amountCents: 10_000 }, { dueDate: '2027-06-10', amountCents: 10_000 }],
+      idempotencyKey: `agendador-${key}`,
+    });
+    const receivable = await create('receber', 'receber', 'servicos');
+    await create('pagar', 'pagar', 'aluguel');
+    await service.settle(undefined, actor, scope, {
+      installmentId: receivable.installments[0]!.id, paidOn: '2027-05-20', bankAccountId: (await setup.listBankAccounts(undefined, scope))[0]!.id, method: 'pix', source: 'manual', idempotencyKey: 'baixa-agendador',
+    });
+    const source = schedulerCommercialSource({
+      opportunities: new InMemoryCrmRepository(),
+      contracts: { list: async () => [] },
+      finance: { ledger, transaction: (_scope, work) => work(undefined) },
+      now: today,
+    });
+    const overdue = await source.overdueReceivables!(scope);
+    expect(overdue.map((row) => row.id)).toEqual([receivable.installments[1]!.id]);
+    expect(overdue[0]).toMatchObject({ direction: 'receber', status: 'aberta', dueDate: '2027-05-10', documentId: receivable.document.id, openCents: 10_000 });
+    expect(overdue.every((row) => scheduledCandidate('receivable.overdue', row, today()))).toBe(true);
+    // Sem o razão (ou sem o método): o evento não gera candidato (falha fechada).
+    expect(await schedulerCommercialSource({ opportunities: new InMemoryCrmRepository(), contracts: { list: async () => [] } }).overdueReceivables!(scope)).toEqual([]);
+  });
+
+  it('F3-C4: o agendador não lê o financeiro antigo de workspace_records para receivable.overdue', async () => {
+    const scopes = [{ tenantId: 'tenant-a', companyId: 'company-a' }];
+    const asked: string[] = [];
+    const records = {
+      listAutomationScopes: async () => scopes,
+      list: async (input: { resource: WorkspaceRecordResource; page: number; pageSize: number }) => { asked.push(input.resource); return { items: [], total: 0, page: input.page, pageSize: input.pageSize }; },
+    };
+    const executeEvent = vi.fn(async () => ({ event: 'receivable.overdue', idempotencyKey: 'x', duplicate: false, matchedRules: 1, successfulRuns: 1, failedRuns: 0 }));
+    const automation = {
+      listRules: vi.fn(async () => [{ id: 'rule', status: 'active', trigger: { type: 'schedule', event: 'receivable.overdue' }, executor: { kind: 'native_backend' } }]),
+      executeEvent,
+    } as unknown as AutomationService;
+    const commercial = {
+      openOpportunities: async () => [], activeContracts: async () => [],
+      overdueReceivables: async () => [{ id: 'parcela-1', direction: 'receber', status: 'aberta', dueDate: '2026-07-10' }],
+    };
+    const summary = await new AutomationScheduler(records, automation, { error: vi.fn() }, undefined, undefined, commercial).runOnce(now);
+    expect(asked).toEqual([]);
+    expect(summary).toMatchObject({ candidates: 1, successfulRuns: 1 });
+    expect(executeEvent).toHaveBeenCalledWith(scopes[0], expect.objectContaining({ payload: { entityId: 'parcela-1' }, idempotencyKey: 'scheduler:receivable.overdue:parcela-1:2026-07-27' }));
   });
 });

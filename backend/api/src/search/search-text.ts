@@ -30,7 +30,7 @@ export type SearchType = (typeof SEARCH_TYPES)[number];
 /**
  * F2-I1, "nada anunciado sem funcionar": fase a partir da qual cada tipo entra na busca. Fornecedor e
  * oportunidade têm tela só na F2 (Fornecedores e Funil entram no menu na virada J1). A fase atual é a
- * mesma das missões (`MISSIONS_CURRENT_PHASE`, que a J1 vira para F2 junto com o registro de módulos).
+ * mesma das missões (`MISSIONS_CURRENT_PHASE`, que a J1 vira de fase junto com o registro de módulos; F3-J1: hoje F3).
  */
 export const SEARCH_TYPE_AVAILABLE_FROM: Readonly<Record<SearchType, MissionPhase>> = Object.freeze({
   customer: 'F1',

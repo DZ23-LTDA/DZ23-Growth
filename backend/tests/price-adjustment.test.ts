@@ -43,8 +43,10 @@ describe('F2-B4: preço reajustado', () => {
     expect(adjustedPriceCents(990, { mode: 'percentual', value: 1000, rounding: 'final_90' })).toBe(1090);
   });
 
-  it('percentual sem arredondamento usa meio para cima (A3): +5,25 % de R$ 100,00 = R$ 105,25; -10 % de R$ 0,05 = R$ 0,05', () => {
+  // F3-ARRED: NBR 5891 — −10 % de 5 centavos = −0,5 → 0 (par): o preço fica R$ 0,05.
+  it('percentual sem arredondamento usa a NBR 5891 sobre o preço FINAL (A3; F3-FIX9): +5,25 % de R$ 100,00 = R$ 105,25; -10 % de R$ 0,05 = R$ 0,04', () => {
     expect(adjustedPriceCents(10000, { mode: 'percentual', value: 525, rounding: 'nenhum' })).toBe(10525);
+    // 5 × 0,9 = 4,5 centavos → 4 (par). Antes arredondava só o desconto (−0,5 → 0) e dava 5; a lista percentual dá o mesmo 4.
     expect(adjustedPriceCents(5, { mode: 'percentual', value: -1000, rounding: 'nenhum' })).toBe(4);
   });
 
@@ -59,13 +61,14 @@ describe('F2-B4: preço reajustado', () => {
     expect(adjustedPriceCents(0, { mode: 'definir', value: 1999, rounding: 'inteiro' })).toBe(2000);
   });
 
-  it('arredondamentos: final ,90 e ,99 mantêm os reais; inteiro vai ao real mais próximo (meio para cima)', () => {
+  it('arredondamentos: final ,90 e ,99 mantêm os reais; inteiro vai ao real mais próximo (NBR 5891: empate → real par; F3-FIX9, L-11)', () => {
     expect(applyRounding(1089, 'final_90')).toBe(1090);
     expect(applyRounding(1095, 'final_90')).toBe(1090);
     expect(applyRounding(50, 'final_90')).toBe(90);
     expect(applyRounding(1001, 'final_99')).toBe(1099);
     expect(applyRounding(1049, 'inteiro')).toBe(1000);
-    expect(applyRounding(1050, 'inteiro')).toBe(1100);
+    expect(applyRounding(1050, 'inteiro')).toBe(1000); // antes 1100 (meio para cima)
+    expect(applyRounding(1150, 'inteiro')).toBe(1200);
     expect(applyRounding(1234, 'nenhum')).toBe(1234);
   });
 });

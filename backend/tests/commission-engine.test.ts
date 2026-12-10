@@ -156,9 +156,10 @@ describe('F2-C6: computeCommissionEntries', () => {
     ]);
   });
 
-  it('meio centavo arredonda para cima; regra de 0 % não gera linha; sem vendedor, orçamento ou venda cancelada: nada', () => {
+  // F3-ARRED: NBR 5891 — 10 % de R$ 1,05 = 10,5 centavos → 10 (par).
+  it('meio centavo arredonda para o par (NBR 5891); regra de 0 % não gera linha; sem vendedor, orçamento ou venda cancelada: nada', () => {
     const odd = sale({ items: [{ id: LINE_CUT, itemId: ITEM_CUT, description: 'Corte', quantity: '1', unitPriceCents: 105, lineTotalCents: 105, allocatedDiscountCents: 0 }] });
-    expect(computeCommissionEntries(odd, { salesperson: LUCAS, rules: [rule({ id: 'r', scope: 'geral', percentBp: 1000 })], categoriesByItem: new Map() })[0]?.amountCents).toBe(11);
+    expect(computeCommissionEntries(odd, { salesperson: LUCAS, rules: [rule({ id: 'r', scope: 'geral', percentBp: 1000 })], categoriesByItem: new Map() })[0]?.amountCents).toBe(10);
     expect(computeCommissionEntries(sale(), { salesperson: LUCAS, rules: [rule({ id: 'r', scope: 'geral', percentBp: 0 })], categoriesByItem: new Map() })).toEqual([]);
     const rules = [rule({ id: 'r', scope: 'geral', percentBp: 1000 })];
     expect(computeCommissionEntries(withoutSalesperson(sale()), { salesperson: null, rules, categoriesByItem: new Map() })).toEqual([]);

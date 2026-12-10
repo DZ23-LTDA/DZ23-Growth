@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { exigeAlvoExplicito, urlDaApiDoE2E } from "./helpers/alvo-explicito";
+import { expectAdminMasterOutsideCommonApp } from "./helpers/admin-master-host";
 
 // F1-FIX10: fala com a API de produção; sem alvo explícito o e2e local pula este arquivo.
 exigeAlvoExplicito();
@@ -34,7 +35,7 @@ test.use({ trace: "off" });
 test.describe("DZ23 authenticated frontend users", () => {
   test.describe.configure({ timeout: 180_000 });
 
-  test("admin platform owner can access dashboard, Admin Master, license, checkout and logout", async ({ page }, testInfo) => {
+  test("admin platform owner can access dashboard, is sent to the Admin Master host, license, checkout and logout", async ({ page }, testInfo) => {
     test.skip(!adminCredentials.password, "Set the admin password through the secure wrapper.");
     const issues = collectCriticalConsoleIssues(page, testInfo.project.name);
 
@@ -44,10 +45,10 @@ test.describe("DZ23 authenticated frontend users", () => {
     const authz = await readAuthorizationState(page);
     expect(isPlatformOwner(authz)).toBe(true);
 
+    // ADM-SEP: o Admin Master não abre dentro do app comum; o endereço antigo leva ao host próprio.
     await page.goto("/admin-master/overview", { waitUntil: "domcontentloaded" });
-    await expect(page).toHaveURL(/\/dashboard\/administracao\/visao-geral/);
-    await expect(page.getByRole("main")).toContainText(/admin master|plataforma|overview/i);
-    await expect(page.getByRole("main")).not.toContainText(/você não tem permissão|área restrita/i);
+    await expectAdminMasterOutsideCommonApp(page, "/visao-geral");
+    await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
 
     await assertEnterpriseLicenseVisible(page);
     await assertProfessionalCheckout(page, { expectedStatuses: [200] });
@@ -67,9 +68,10 @@ test.describe("DZ23 authenticated frontend users", () => {
     expect(isPlatformOwner(authz)).toBe(false);
     expect(authz.permissions).not.toEqual(expect.arrayContaining(["platform.admin", "platform.read"]));
 
+    // ADM-SEP: nenhuma tela da plataforma no app comum; no host do admin vale o login e o gate próprios.
     await page.goto("/admin-master/overview", { waitUntil: "domcontentloaded" });
-    await expect(page).toHaveURL(/\/dashboard\/administracao\/visao-geral/);
-    await expect(page.getByRole("main")).toContainText(/você não tem permissão|área restrita|platform_owner|platform\.admin/i);
+    await expectAdminMasterOutsideCommonApp(page, "/visao-geral");
+    await page.goto("/dashboard", { waitUntil: "domcontentloaded" });
 
     await assertEnterpriseLicenseVisible(page);
     await assertProfessionalCheckout(page, { expectedStatuses: [403] });

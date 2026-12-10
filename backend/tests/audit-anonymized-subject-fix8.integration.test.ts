@@ -50,6 +50,13 @@ const PIPELINE = randomUUID();
 const STAGE = randomUUID();
 const OPPORTUNITY = randomUUID();
 const RECEIVABLE = randomUUID();
+// F3-H1: a cópia do título no razão (C3: mesma id de parcela) — a LGPD do titular agora lê só o razão.
+const RECEIVABLE_DOC = randomUUID();
+const FIN_CATEGORY = randomUUID();
+const FIN_ACCOUNT = randomUUID();
+// F3-H1 (junção no integrador): evento da baixa cujo resumo leva a descrição do título da pessoa.
+const SETTLEMENT = randomUUID();
+const FIN_TABLES = ['fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents'] as const;
 
 describeWithDatabase('F2-FIX8: trilha de pessoa anonimizada no PostgreSQL', () => {
   const admin = new Client({ connectionString: migrationUrl });
@@ -157,6 +164,28 @@ describeWithDatabase('F2-FIX8: trilha de pessoa anonimizada no PostgreSQL', () =
     await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
       [RECEIVABLE, tenantId, companyA, JSON.stringify({ direction: 'receber', customer: 'Maria Titular Souza', partyId: maria, description: 'Venda nº 1 · Maria Titular Souza', amountCents: 100000, dueAt: '2025-06-10T12:00:00.000Z', status: 'paga', saleId }), owner.id]);
     await insertAudit('record.update', 'finance', RECEIVABLE, 'Alterou a conta a receber: Venda nº 1 · Maria Titular Souza', { status: ['aberta', 'paga'] });
+    // F3-H1: o mesmo título copiado para o razão como a C3 faz (documento + parcela com o id antigo, já paga).
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, 'Vendas', 'receita', 'receita_bruta', $4)`,
+        [FIN_CATEGORY, tenantId, companyA, owner.id]);
+      await admin.query(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, created_by) VALUES ($1, $2, $3, 'Banco FIX8', 'corrente', '2025-01-01', $4)`,
+        [FIN_ACCOUNT, tenantId, companyA, owner.id]);
+      await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, origin, total_cents, installments_count, owner_id, created_by)
+        VALUES ($1, $2, $3, 'receber', $4, 'Venda nº 1 · Maria Titular Souza', '2025-05-10', 'migracao', 100000, 1, $5, $5)`, [RECEIVABLE_DOC, tenantId, companyA, maria, owner.id]);
+      await admin.query(`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, 100000, $5)`,
+        [tenantId, companyA, RECEIVABLE_DOC, FIN_CATEGORY, owner.id]);
+      await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, created_by)
+        VALUES ($1, $2, $3, $4, 1, '2025-06-10', 100000, $5, $5)`, [RECEIVABLE, tenantId, companyA, RECEIVABLE_DOC, owner.id]);
+      await admin.query(`INSERT INTO public.fin_settlements (id, tenant_id, company_id, installment_id, kind, paid_on, bank_account_id, principal_cents, total_cents, method, source, source_ref, created_by)
+        VALUES ($7, $1, $2, $3, 'baixa', '2025-06-10', $4, 100000, 100000, 'pix', 'migracao', $6, $5)`, [tenantId, companyA, RECEIVABLE, FIN_ACCOUNT, owner.id, RECEIVABLE, SETTLEMENT]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    // F3-H1: a baixa grava a descrição do título no resumo (ledger.service): chega à pessoa pela parcela → documento.
+    await insertAudit('finance.settlement.create', 'fin_settlements', SETTLEMENT, 'Baixa da parcela 1: Venda nº 1 · Maria Titular Souza', { totalCents: [null, 100000] });
   });
 
   afterAll(async () => {
@@ -167,6 +196,18 @@ describeWithDatabase('F2-FIX8: trilha de pessoa anonimizada no PostgreSQL', () =
     await admin.query('DELETE FROM public.crm_stages WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query('DELETE FROM public.crm_pipelines WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
     await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]).catch(() => undefined);
+    // F3-H1: o razão (baixa só-inserção): só a limpeza do teste, como dono, desliga os gatilhos na própria transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of FIN_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of FIN_TABLES) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of FIN_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK');
+    }
+    for (const table of ['fin_bank_accounts', 'fin_categories']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
     await deleteSalesDocumentsOfTenant(admin, tenantId).catch(() => undefined);
     for (const table of ['catalog_items', 'party_contacts', 'party_addresses', 'parties']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]).catch(() => undefined);
@@ -184,7 +225,7 @@ describeWithDatabase('F2-FIX8: trilha de pessoa anonimizada no PostgreSQL', () =
     const { request } = await service.open(privacyContext, { requesterName: 'Maria Titular Souza', channel: 'email', type: 'anonimizacao', partyId: maria });
     const result = await service.anonymize(privacyContext, maria, { requestId: request.id, confirm: true });
     expect(result.party.name).toBe(`Titular anonimizado ${request.protocol}`);
-    // A guarda legal existe (venda + título) — e não pode aparecer na trilha.
+    // A guarda legal existe (venda + título, agora pelo razão: fonte fin_document) — e não pode aparecer na trilha.
     expect((await admin.query('SELECT count(*)::int AS n FROM public.privacy_retention_records WHERE party_id = $1', [maria])).rows[0]).toEqual({ n: 2 });
 
     const personal = /Maria Titular|Ateliê|52998224725|529\.982|maria@exemplo/u;
@@ -195,7 +236,7 @@ describeWithDatabase('F2-FIX8: trilha de pessoa anonimizada no PostgreSQL', () =
     expect(list.text).toContain('Outra Pessoa Lima');
     expect(list.text).toContain(`Titular anonimizado pelo pedido ${request.protocol}`);
     const items = (JSON.parse(list.text) as { data: { items: Array<{ action: string; resource: string; recordId: string | null; summary: string; changes: Record<string, [unknown, unknown]> | null }> } }).data.items;
-    for (const [resource, recordId] of [['sales_documents', saleId], ['crm_opportunities', OPPORTUNITY], ['finance', RECEIVABLE]] as const) {
+    for (const [resource, recordId] of [['sales_documents', saleId], ['crm_opportunities', OPPORTUNITY], ['finance', RECEIVABLE], ['fin_settlements', SETTLEMENT]] as const) {
       const found = items.find((item) => item.resource === resource && item.recordId === recordId);
       expect(found?.summary, resource).toContain(ANON);
     }

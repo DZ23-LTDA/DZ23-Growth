@@ -34,6 +34,12 @@ import type { SalesDocumentDraft } from '../api/src/sales/index.js';
  *     (crm_stage_history.reason, só-inserção) vira "Motivo removido (LGPD)" pela função da
  *     anonimização — e o app direto, o dono sem a chave e o dono com a chave fora da regra continuam
  *     recusados.
+ *
+ * F3-H1: o título da Maria (e o da Outra) estava em workspace_records (recurso `finance`, JSON antigo); a C3
+ * copiou o financeiro para o razão com o MESMO id de parcela e a LGPD passou a ler só o razão. O exemplo foi
+ * trocado (título em fin_documents + parcela com o id RECEIVABLE), mantendo cada asserção: exportação do título,
+ * título aberto bloqueia (agora 409 PARTY_HAS_OPEN_FINANCE, código do plano da F3), título pago libera e entra
+ * na guarda (fonte fin_document). O comportamento novo do financeiro está em privacy-finance.integration.test.ts.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -50,6 +56,12 @@ const MARIA_B = randomUUID();
 const ITEM_A = randomUUID();
 const RECEIVABLE = randomUUID();
 const OUTRA_RECEIVABLE = randomUUID();
+// F3-H1: o título no razão (documento + parcela com o id antigo) e os cadastros mínimos do financeiro.
+const RECEIVABLE_DOC = randomUUID();
+const OUTRA_RECEIVABLE_DOC = randomUUID();
+const FIN_CATEGORY = randomUUID();
+const FIN_ACCOUNT = randomUUID();
+const FIN_TABLES = ['fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents'] as const;
 const PIPELINE = randomUUID();
 const STAGE = randomUUID();
 const OPPORTUNITY = randomUUID();
@@ -154,9 +166,25 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       quotes[key] = (await database.withTenantScope(scopeA, (tx) => sales.create(tx, scopeA, quote, owner))).id;
     }
     await admin.query(`UPDATE public.sales_documents SET status = 'expirado' WHERE id = $1`, [quotes.quoteLocked]);
-    for (const [id, party, status] of [[RECEIVABLE, MARIA, 'aberta'], [OUTRA_RECEIVABLE, OUTRA, 'aberta']] as const) {
-      await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`,
-        [id, tenantId, companyA, JSON.stringify({ direction: 'receber', customer: 'Maria Titular Souza', partyId: party, description: 'Venda nº 1 · parcela 1/1', amount: 1000, amountCents: 100000, dueAt: '2025-06-10T12:00:00.000Z', status, origin: 'venda', saleId }), owner]);
+    // F3-H1: títulos a receber da Maria e da Outra no razão (parcela com o mesmo id do título antigo, C3), em aberto.
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, 'Vendas', 'receita', 'receita_bruta', $4)`,
+        [FIN_CATEGORY, tenantId, companyA, owner]);
+      await admin.query(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, created_by) VALUES ($1, $2, $3, 'Banco H3', 'corrente', '2025-01-01', $4)`,
+        [FIN_ACCOUNT, tenantId, companyA, owner]);
+      for (const [doc, installment, party] of [[RECEIVABLE_DOC, RECEIVABLE, MARIA], [OUTRA_RECEIVABLE_DOC, OUTRA_RECEIVABLE, OUTRA]] as const) {
+        await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, party_id, description, competence_date, origin, total_cents, installments_count, owner_id, created_by)
+          VALUES ($1, $2, $3, 'receber', $4, 'Venda nº 1 · parcela 1/1', '2025-05-10', 'manual', 100000, 1, $5, $5)`, [doc, tenantId, companyA, party, owner]);
+        await admin.query(`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, 100000, $5)`,
+          [tenantId, companyA, doc, FIN_CATEGORY, owner]);
+        await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, created_by)
+          VALUES ($1, $2, $3, $4, 1, '2025-06-10', 100000, $5, $5)`, [installment, tenantId, companyA, doc, owner]);
+      }
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
     }
     for (const [party, company] of [[MARIA, companyA], [OUTRA, companyA], [MARIA_B, companyB]] as const) {
       await admin.query(`INSERT INTO public.credit_checks (id, tenant_id, company_id, party_id, provider, protocol, checked_at, score, risk_band, negative_count, negative_total, protest_count, protest_total, recommendation, requested_by, idempotency_key, created_by, updated_by)
@@ -251,12 +279,31 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     await admin.query('DELETE FROM public.sales_contracts WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_stages WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.crm_pipelines WHERE tenant_id = $1', [tenantId]);
-    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+    // F3-H1: o razão é só-inserção (baixas): só a limpeza do teste, como dono, desliga os gatilhos na própria transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of FIN_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of FIN_TABLES) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of FIN_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    await admin.query('DELETE FROM public.fin_bank_accounts WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.fin_categories WHERE tenant_id = $1', [tenantId]);
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const table of ['catalog_items', 'party_contacts', 'party_addresses', 'parties']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     }
   }
+
+  /** F3-H1: paga o título da Maria (baixa no razão; o banco recalcula a parcela). De novo: nada. */
+  const payReceivable = () => admin.query(`
+    INSERT INTO public.fin_settlements (tenant_id, company_id, installment_id, kind, paid_on, bank_account_id, principal_cents, total_cents, method, source, created_by)
+    SELECT $1, $2, $3, 'baixa', '2025-06-12', $4, 100000, 100000, 'pix', 'manual', $5
+     WHERE NOT EXISTS (SELECT 1 FROM public.fin_installments WHERE id = $3 AND status = 'paga')`, [tenantId, companyA, RECEIVABLE, FIN_ACCOUNT, owner]);
 
   const asApp = <T>(scope: typeof scopeA, statement: ReturnType<typeof sql>) => database.withTenantScope(scope, async (tx) => (await tx.execute(statement)).rows as T[]);
 
@@ -328,17 +375,17 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     expect(text).not.toContain('proto-h3');
   });
 
-  it('com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES e nada muda', async () => {
+  it('com título em aberto: 409 PARTY_HAS_OPEN_FINANCE (F3-H1; antes PARTY_HAS_OPEN_RECEIVABLES) e nada muda', async () => {
     const { request } = await open(scopeA, { partyId: MARIA });
     await expect(service.anonymize(context(), MARIA, { requestId: request.id, confirm: true }))
-      .rejects.toMatchObject({ code: 'PARTY_HAS_OPEN_RECEIVABLES', statusCode: 409 });
+      .rejects.toMatchObject({ code: 'PARTY_HAS_OPEN_FINANCE', statusCode: 409, details: { openReceivables: 1 } });
     const [party] = (await admin.query('SELECT name, anonymized_at FROM public.parties WHERE id = $1', [MARIA])).rows;
     expect(party).toEqual({ name: 'Maria Titular Souza', anonymized_at: null });
     expect((await admin.query('SELECT status FROM public.privacy_subject_requests WHERE id = $1', [request.id])).rows[0]).toEqual({ status: 'aberto' });
   });
 
   it('F2-FIX12: com contrato recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS com os números (o removido não conta) e nada muda', async () => {
-    await admin.query(`UPDATE public.workspace_records SET data = data || '{"status":"paga"}'::jsonb WHERE id = $1`, [RECEIVABLE]);
+    await payReceivable();
     const { request } = await open(scopeA, { partyId: MARIA });
     const failure = await service.anonymize(context(), MARIA, { requestId: request.id, confirm: true }).catch((error: unknown) => error);
     expect(failure).toMatchObject({
@@ -353,7 +400,7 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
   });
 
   it('falha da auditoria desfaz a anonimização inteira', async () => {
-    await admin.query(`UPDATE public.workspace_records SET data = data || '{"status":"paga"}'::jsonb WHERE id = $1`, [RECEIVABLE]);
+    await payReceivable();
     const { request } = await open(scopeA, { partyId: MARIA });
     failAudit = true;
     try {
@@ -390,7 +437,8 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
       SELECT source, source_id, retained_name, retained_document_value, retention_until::text AS retention_until
         FROM public.privacy_retention_records WHERE party_id = ${MARIA}::uuid ORDER BY source, source_id`);
     expect(retained).toEqual([
-      { source: 'receivable', source_id: RECEIVABLE, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
+      // F3-H1: o título (no razão) entra na guarda pela fonte fin_document (paga em 12/06/2025 → 31/12/2030).
+      { source: 'fin_document', source_id: RECEIVABLE_DOC, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
       // F2-FIX11: contrato com cobrança gerada entra na guarda (última cobrança em 2025 → 31/12/2030).
       { source: 'sales_contract', source_id: CONTRACT_BILLED, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
       { source: 'sales_document', source_id: saleId, retained_name: 'Maria Titular Souza', retained_document_value: MARIA_CPF, retention_until: '2030-12-31' },
@@ -451,7 +499,9 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     expect(result.cleared).toMatchObject({ salesDocuments: 3, contractAdjustments: 1 });
     // F2-FIX13: a observação do reajuste do contrato sai.
     expect((await admin.query('SELECT note FROM public.sales_contract_adjustments WHERE id = $1', [ADJUSTMENT])).rows[0]).toEqual({ note: null });
-    expect((await admin.query(`SELECT data->>'customer' AS customer FROM public.workspace_records WHERE id = $1`, [RECEIVABLE])).rows[0]).toEqual({ customer: 'Maria Titular Souza' });
+    // F3-H1: o título fica (guarda legal), com a guarda gravada no próprio título.
+    expect((await admin.query('SELECT description, retention_until::text AS retention_until FROM public.fin_documents WHERE id = $1', [RECEIVABLE_DOC])).rows[0])
+      .toEqual({ description: 'Venda nº 1 · parcela 1/1', retention_until: '2030-12-31' });
 
     // Crédito, importação e funil da pessoa limpos; os da outra pessoa e da empresa B intactos.
     const credit = (await admin.query('SELECT party_id::text AS party FROM public.credit_checks WHERE tenant_id = $1 ORDER BY company_id, party_id', [tenantId])).rows.map((row) => row.party).sort();

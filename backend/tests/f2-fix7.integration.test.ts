@@ -10,7 +10,9 @@ import { postgresCatalogBackend } from '../api/src/catalog/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { drizzleCreditChecksStore } from '../api/src/credit/index.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { createSalesReceivablesAdapter } from '../api/src/finance/index.js';
+import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
 import { FiscalReferenceService, InMemoryFiscalReferenceRepository } from '../api/src/fiscal-reference/index.js';
 import { DrizzlePartiesRepository, drizzlePartiesStore } from '../api/src/parties/index.js';
 import { DrizzlePricingRepository } from '../api/src/pricing/index.js';
@@ -23,6 +25,8 @@ import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { validEnv } from './helpers/env.js';
 import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
+import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessGrant, PresetProfileKey } from '../api/src/access-control/access.types.js';
@@ -45,9 +49,10 @@ const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-fix7-${randomUUID()}`;
-const companyA = `empresa-a-${randomUUID()}`;
-const companyB = `empresa-b-${randomUUID()}`;
+// F3-C5: os títulos da pessoa vêm do razão (o JSON antigo saiu no corte); o razão exige inquilino e empresas uuid.
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const scopeB = { tenantId, companyId: companyB };
 const CUSTOMER = randomUUID();
@@ -86,14 +91,19 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
     );
   }
 
-  async function seedReceivable(company: string, data: Record<string, unknown>, deleted = false): Promise<string> {
-    const id = randomUUID();
-    await admin.query(
-      `INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at, deleted_at)
-       VALUES ($1, $2, $3, 'finance', $4::jsonb, 'dono', 'dono', now(), now(), $5)`,
-      [id, tenantId, company, JSON.stringify(data), deleted ? new Date() : null],
-    );
-    return id;
+  const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+
+  /** F3-C5: título no razão (o JSON antigo saiu no corte), criado pelo serviço do razão como o Financeiro cria. */
+  async function seedReceivable(company: string, input: { description: string; amountCents: number; dueDate: string; partyId?: string; direction?: 'receber' | 'pagar' }): Promise<string> {
+    const scope = { tenantId, companyId: company };
+    const direction = input.direction ?? 'receber';
+    const view = await database.withTenantScope(scope, (tx) => ledger.createDocument(tx, { actorId: 'user-dono', access: 'system', via: 'api' }, scope, {
+      direction, partyId: input.partyId ?? CUSTOMER, description: input.description, competenceDate: input.dueDate.slice(0, 7) + '-01', origin: 'manual',
+      ownerId: 'user-vendedor',
+      allocations: [{ categoryId: defaultCategoryId(scope, direction === 'receber' ? 'servicos' : 'aluguel'), amountCents: input.amountCents }],
+      installments: [{ dueDate: input.dueDate, amountCents: input.amountCents }], idempotencyKey: `fix7-${randomUUID()}`,
+    }));
+    return view.installments[0]!.id;
   }
 
   async function event(scope: typeof scopeA, resource: string, recordId: string, summary: string): Promise<void> {
@@ -109,6 +119,7 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
       DATABASE_URL: appUrl, DATABASE_POOL_MAX: '6', DATABASE_CONNECTION_TIMEOUT: '10000', DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
     auditRepository = new DrizzleAuditTrailRepository(database);
+    await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'fix7');
 
     await seedParty(CUSTOMER, companyA, ['customer'], 'Cliente Fix7', 'user-vendedor');
     await seedParty(SUPPLIER, companyA, ['supplier'], 'Fornecedor Fix7', 'user-dono');
@@ -121,15 +132,31 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
       );
     }
 
-    const base = { direction: 'receber', partyId: CUSTOMER, customer: 'Cliente Fix7' };
-    await seedReceivable(companyA, { ...base, description: 'Venda nº 7 · parcela 2/2', amountCents: 4750, dueAt: '2027-01-10T12:00:00.000Z', status: 'aberta', origin: 'venda', saleNumber: 7, installment: 2, installments: 2 });
-    await seedReceivable(companyA, { ...base, description: 'Venda nº 7 · parcela 1/2', amountCents: 4750, paidAmountCents: 4750, dueAt: '2026-12-10T12:00:00.000Z', status: 'paga', origin: 'venda', saleNumber: 7, installment: 1, installments: 2 });
-    await seedReceivable(companyA, { ...base, description: 'Mensalidade', amount: '50.01', dueAt: '2026-12-05', status: 'aberta' });
-    await seedReceivable(companyA, { ...base, description: 'Cancelada', amountCents: 7000, dueAt: '2026-12-15T12:00:00.000Z', status: 'cancelada' });
-    await seedReceivable(companyA, { ...base, description: 'Apagada', amountCents: 999, dueAt: '2026-12-01T12:00:00.000Z', status: 'aberta' }, true);
-    await seedReceivable(companyA, { ...base, direction: 'pagar', description: 'A pagar', amountCents: 888, dueAt: '2026-12-01T12:00:00.000Z' });
-    await seedReceivable(companyA, { ...base, partyId: SUPPLIER, description: 'Outra pessoa', amountCents: 777, dueAt: '2026-12-01T12:00:00.000Z' });
-    await seedReceivable(companyB, { ...base, description: 'Outra empresa', amountCents: 666, dueAt: '2026-12-01T12:00:00.000Z' });
+    // F3-C5: títulos no razão. A venda nº 7 (2 parcelas, a 1ª recebida) vem do adaptador real a partir de uma
+    // venda gravada; os demais pelo serviço do razão. "Apagada" não existe mais: título do razão não se apaga.
+    const receivables = createLedgerReceivablesAdapter(database, { now: () => NOW });
+    const sales = new DrizzleSalesRepository(database);
+    const saleLinks = await database.withTenantScope(scopeA, async (tx) => {
+      const sale = await sales.create(tx, scopeA, {
+        kind: 'venda', number: 7, partyId: CUSTOMER, issueDate: '2026-12-01', ownerId: 'user-vendedor',
+        items: [{ itemId: ITEM, description: 'Consultoria', quantity: '1', unitPriceCents: 9500 }],
+        installments: [
+          { number: 1, dueDate: '2026-12-10', amountCents: 4750, method: 'pix' },
+          { number: 2, dueDate: '2027-01-10', amountCents: 4750, method: 'pix' },
+        ],
+      }, 'user-dono');
+      return receivables.createForSale(tx, { sale, party: { id: CUSTOMER, name: 'Cliente Fix7' }, effectKey: `sale:${sale.id}:receivables` });
+    });
+    await database.withTenantScope(scopeA, (tx) => ledger.settle(tx, { actorId: 'user-dono', access: 'system', via: 'api' }, scopeA, {
+      installmentId: saleLinks.receivableIds[0]!, paidOn: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()),
+      bankAccountId: defaultBankAccountId(scopeA), method: 'pix', source: 'manual', fineCents: 0, interestCents: 0, idempotencyKey: `fix7-baixa-${randomUUID()}`,
+    }));
+    await seedReceivable(companyA, { description: 'Mensalidade', amountCents: 5001, dueDate: '2026-12-05' });
+    const cancelled = await seedReceivable(companyA, { description: 'Cancelada', amountCents: 7000, dueDate: '2026-12-15' });
+    await database.withTenantScope(scopeA, (tx) => ledger.cancelInstallments(tx, { actorId: 'user-dono', access: 'system', via: 'api' }, scopeA, { installmentIds: [cancelled], reason: 'Teste FIX7' }));
+    await seedReceivable(companyA, { direction: 'pagar', description: 'A pagar', amountCents: 888, dueDate: '2026-12-01' });
+    await seedReceivable(companyA, { partyId: SUPPLIER, description: 'Outra pessoa', amountCents: 777, dueDate: '2026-12-01' });
+    await seedReceivable(companyB, { partyId: PARTY_B, description: 'Outra empresa', amountCents: 666, dueDate: '2026-12-01' });
 
     await event(scopeA, 'parties', CUSTOMER, 'Cliente alterado');
     await event(scopeB, 'parties', CUSTOMER, 'Evento da empresa B');
@@ -180,7 +207,7 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
       audit: new AuditTrailService({ repository: auditRepository, nodeEnv: 'test' }),
     });
     await registerSalesReportsRoutes(app, {
-      receivables: createSalesReceivablesAdapter(database, { now: () => NOW }),
+      receivables: createLedgerReceivablesAdapter(database, { now: () => NOW }),
       sales: new DrizzleSalesRepository(database),
       parties: new DrizzlePartiesRepository(database),
       salespeople: new DrizzlePricingRepository(database),
@@ -195,9 +222,11 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
       await app?.close();
       await database?.shutdown();
       await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
-      await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+      await deleteLedgerDataOfTenant(admin, tenantId);
+      await deleteSalesDocumentsOfTenant(admin, tenantId);
       await admin.query('DELETE FROM public.catalog_items WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
+      await deleteLedgerTestCompanies(admin, tenantId);
     } finally {
       await admin.end();
     }
@@ -248,7 +277,7 @@ describeWithDatabase('F2-FIX7: histórico de pessoa/item, títulos da pessoa e p
       ['Venda nº 7 · parcela 2/2', '2027-01-10', 'aberta', 4750, 0, 4750],
     ]);
     expect(response.body.data.items[3]).toMatchObject({ origin: 'venda', saleNumber: 7, installment: 2, installments: 2 });
-    for (const hidden of ['Apagada', 'A pagar', 'Outra pessoa', 'Outra empresa']) expect(response.raw).not.toContain(hidden);
+    for (const hidden of ['A pagar', 'Outra pessoa', 'Outra empresa']) expect(response.raw).not.toContain(hidden);
 
     const open = await call('financeiro', 'GET', `/api/parties/${CUSTOMER}/receivables?status=em_aberto&pageSize=1&page=2`);
     expect(open.status).toBe(200);

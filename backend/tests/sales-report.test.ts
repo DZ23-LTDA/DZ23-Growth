@@ -38,7 +38,7 @@ import '../api/src/plugins/auth.js';
  * sales-report.integration.test.ts).
  *   - só venda confirmada entra: 3 vendas (uma cancelada) → total = soma das 2 confirmadas;
  *   - o relatório reconcilia com os recebíveis (differenceCents 0); diferença real aparece, nunca some;
- *   - ticket médio arredondado meio para cima; bruto − descontos = líquido;
+ *   - ticket médio pela NBR 5891 (F3-FIX9, L-11: empate → par); bruto − descontos = líquido;
  *   - vendedor "só os seus" não soma venda do colega (totais, grupos e groupBy=vendedor);
  *   - sem finance_receivables (ou com escopo de conta/centro de custo) → colunas de recebíveis null + restricted;
  *   - CSV com BOM, `;`, cabeçalho fixo e sem fórmula de planilha;
@@ -147,7 +147,7 @@ describe('F2-C8: SalesReportService (relatório de vendas)', () => {
       grossCents: 15501,
       discountCents: 1000,
       netCents: 14501,
-      averageTicketCents: 7251,
+      averageTicketCents: 7250,
       receivableOpenCents: 14501,
       receivedCents: 0,
     });
@@ -183,10 +183,10 @@ describe('F2-C8: SalesReportService (relatório de vendas)', () => {
     expect(report.reconciliation).toEqual({ salesNetCents: 15501, receivablesCents: 9751, differenceCents: 5750 });
   });
 
-  it('ticket médio arredondado meio para cima; sem venda no período → zeros, sem dividir por zero', async () => {
+  it('ticket médio pela NBR 5891 (F3-FIX9, L-11: 7250,5 → 7250, o par); sem venda no período → zeros, sem dividir por zero', async () => {
     await threeSales(f);
     const service = new SalesReportService(f.readers);
-    expect((await service.summary(scope, { ...DECEMBER, groupBy: 'dia' }, FULL)).totals.averageTicketCents).toBe(7251); // 14501 / 2 = 7250,5
+    expect((await service.summary(scope, { ...DECEMBER, groupBy: 'dia' }, FULL)).totals.averageTicketCents).toBe(7250); // 14501 / 2 = 7250,5 → 7250 (par; antes 7251, meio para cima)
     const empty = await service.summary(scope, { from: '2027-03-01', to: '2027-03-31', kind: 'venda', groupBy: 'mes' }, FULL);
     expect(empty.totals).toEqual({ count: 0, grossCents: 0, discountCents: 0, netCents: 0, averageTicketCents: 0, receivableOpenCents: 0, receivedCents: 0 });
     expect(empty.groups).toEqual([]);

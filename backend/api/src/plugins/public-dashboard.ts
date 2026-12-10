@@ -7,8 +7,10 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { filterByAccess, workspaceListAccess } from '../access-control/require-access.js';
 import { projectModuleStates } from '../workspace-records/module-state-projection.js';
-import { dashboardResources, isDashboardCommercialResource } from '../dashboard/dashboard.types.js';
+import { dashboardResources, isDashboardCommercialResource, isDashboardLedgerResource } from '../dashboard/dashboard.types.js';
 import { createDashboardCommercialSource, dashboardCommercialReach, postgresDashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
+import { createDashboardFinanceSource, dashboardFinanceLoader, dashboardFinanceVisibility, hasDashboardFinanceAccess } from '../dashboard/dashboard-finance.source.js';
+import { financeReadBackendOf } from '../finance/finance-read-backend.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
 import { membershipRoleToActorRole } from '../security/rbac/membership-actor-role.js';
@@ -17,6 +19,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { MembershipContext, MembershipRole } from '../membership/index.js';
 import type { DashboardAccess, DashboardResource } from '../dashboard/index.js';
 import type { DashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
+import type { DashboardFinanceSource } from '../dashboard/dashboard-finance.source.js';
+import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { ActorRole } from '../security/index.js';
 
@@ -43,6 +47,11 @@ export type DashboardPluginDependencies = {
    * das vendas (junção em `app.ts`).
    */
   commercial?: Partial<DashboardCommercialReaders>;
+  /**
+   * F3-C4: razão do financeiro do Início. O que faltar: o decorado em `app.financeReads` (app de teste:
+   * o MESMO razão em memória dos títulos) ou o Postgres (`app.database`).
+   */
+  finance?: FinanceReadBackend<unknown>;
 };
 
 export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService, dependencies: DashboardPluginDependencies = {}): Promise<void> {
@@ -61,8 +70,15 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
   // datasets vem do perfil (sem view → PERMISSION_DENIED, nunca zero falso).
   // F1-FIX12 item 8: o card de módulos usa a mesma projeção de `GET /api/modules` (F1-FIX11): quem
   // não vê configurações recebe só o estado de cada módulo, nunca PERMISSION_DENIED.
+  // F3-C4: o financeiro vem do razão (resolvido na primeira leitura, como os comerciais).
+  let financeSource: DashboardFinanceSource | undefined;
+  const finance = () => {
+    financeSource ??= createDashboardFinanceSource({ backend: dependencies.finance ?? financeReadBackendOf(app) });
+    return financeSource;
+  };
   const dashboardFor = (request: FastifyRequest) => new DashboardService({
     listAll: async ({ resource, tenantId, companyId, from, to, timezone }) => {
+      if (isDashboardLedgerResource(resource)) throw new Error('DASHBOARD_LEDGER_DATASET_NOT_A_RECORD_LIST');
       if (isDashboardCommercialResource(resource)) {
         // F2-I2: mesmo alcance das telas (clientes / vendas): "só os seus" filtra no repositório.
         const reach = dashboardCommercialReach(actorIdOf(request), await effectiveAccess(request), resource);
@@ -73,7 +89,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
       if (resource === 'modules' && (await workspaceListAccess(request, 'modules')).mode === 'denied') return projectModuleStates(records);
       return filterByAccess(request, resource, records);
     },
-  }, () => new Date(), onDatasetError);
+  }, () => new Date(), onDatasetError,
+  // F3-C4: mesma visibilidade da API de títulos (B5): direção, "só os seus", escopo de centro e de conta.
+  dashboardFinanceLoader(finance(), async () => dashboardFinanceVisibility(actorIdOf(request), await effectiveAccess(request))));
   app.get('/api/dashboard/summary', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
     schema: dashboardOpenApi,
@@ -137,6 +155,8 @@ export async function dashboardAccessForProfile(request: FastifyRequest): Promis
   // F1-FIX12 item 8: o estado dos módulos é de todo membro ativo (projeção no `listAll` acima).
   const visible = await Promise.all(dashboardResources.map(async (resource) => {
     if (isDashboardCommercialResource(resource)) return dashboardCommercialReach(actorId, access, resource).mode === 'denied' ? undefined : resource;
+    // F3-C4: financeiro = vê contas a receber OU a pagar (a regra da API de títulos).
+    if (isDashboardLedgerResource(resource)) return hasDashboardFinanceAccess(dashboardFinanceVisibility(actorId, access)) ? resource : undefined;
     return resource !== 'modules' && (await workspaceListAccess(request, resource)).mode === 'denied' ? undefined : resource;
   }));
   return new Set(visible.filter((resource): resource is DashboardResource => resource !== undefined));

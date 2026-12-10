@@ -195,6 +195,45 @@ export const envSchema = z.object({
   VAPID_PRIVATE_KEY: optionalNonEmptyString,
   STRIPE_SECRET_KEY: optionalNonEmptyString,
   STRIPE_WEBHOOK_SECRET: optionalNonEmptyString,
+  // F3-D2: Open Finance (agregador). `none` é o padrão ("pronto, aguardando credencial": 503
+  // BANKING_NOT_CONFIGURED); `simulador` é o simulador local (só URL de loopback e nunca em produção);
+  // `polp` é a Polp API v2 (só https; credencial da plataforma, plugada pela dona). URL vazia = a
+  // padrão do provedor (http://127.0.0.1:4620 no simulador; https://api.polp.com.br/api/v2 na Polp).
+  OPEN_FINANCE_PROVIDER: z.enum(['none', 'simulador', 'polp']).default('none'),
+  OPEN_FINANCE_API_BASE_URL: optionalNonEmptyString,
+  OPEN_FINANCE_CLIENT_ID: optionalNonEmptyString,
+  OPEN_FINANCE_CLIENT_SECRET: optionalNonEmptyString,
+  OPEN_FINANCE_WEBHOOK_SECRET: optionalNonEmptyString,
+  OPEN_FINANCE_REDIRECT_URL: optionalNonEmptyString,
+  // F3-E2: Pix pelo padrão da API Pix do Banco Central. `none` é o padrão ("pronto, aguardando
+  // credencial": 503 PAYMENT_PROVIDER_NOT_CONFIGURED); `simulador` é o simulador local no mesmo
+  // contrato (só URL de loopback e nunca em produção); `pix_bcb` usa o PSP de cada empresa, com a
+  // credencial cifrada em integration_connections (provedor `pix_bcb`), nunca no ambiente.
+  PAYMENT_PIX_PROVIDER: z.enum(['none', 'simulador', 'pix_bcb']).default('none'),
+  PIX_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4630'),
+  // F3-E3: parceiro regulado (K1 → Asaas v3). none = pronto, aguardando credencial (503);
+  // simulador só fora de produção e só loopback; asaas = API real (chave por empresa na conexão cifrada).
+  PAYMENT_BOLETO_PROVIDER: z.enum(['none', 'simulador', 'asaas']).default('none'),
+  PAYMENT_BATCH_PROVIDER: z.enum(['none', 'simulador', 'asaas']).default('none'),
+  PARTNER_API_BASE_URL: z.string().url().default('https://api.asaas.com'),
+  PARTNER_PLATFORM_KEY: optionalNonEmptyString,
+  PARTNER_WEBHOOK_SECRET: optionalNonEmptyString,
+  PARTNER_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4640'),
+  // F3-E4: link de cartão em até 12x (Stripe Checkout na conta conectada da empresa). `simulador` = simulador
+  // local no mesmo contrato (só loopback, nunca em produção); `none` = PAYMENT_PROVIDER_NOT_CONFIGURED.
+  PAYMENT_CARD_PROVIDER: z.enum(['none', 'simulador', 'stripe']).default('none'),
+  STRIPE_CARD_SIMULATOR_URL: z.string().url().optional(),
+  // F3-E7: canais da régua de cobrança.
+  SMS_PROVIDER: z.enum(['none', 'simulador', 'zenvia']).default('none'),
+  // Vazio no .env = ausente (como optionalNonEmptyString e como readDunningChannelsEnv lê).
+  ZENVIA_API_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(16).max(512).optional()),
+  ZENVIA_SMS_FROM: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(1).max(64).optional()),
+  ZENVIA_WEBHOOK_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().trim().min(24).max(512).optional()),
+  WHATSAPP_DUNNING_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
+  DUNNING_EMAIL_PROVIDER: z.enum(['conexao', 'simulador', 'none']).default('conexao'),
+  // F3-FIX4 (E7): segredo Svix (whsec_…) do aviso de entrega de e-mail da Resend (POST /api/webhooks/dunning/resend).
+  RESEND_WEBHOOK_SECRET: optionalNonEmptyString,
+  MESSAGES_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4660'),
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
   STRIPE_PRODUCT_STARTER: optionalNonEmptyString,
   STRIPE_PRICE_STARTER_MONTHLY: optionalNonEmptyString,
@@ -220,6 +259,10 @@ export const envSchema = z.object({
   // F1-D1: sal do hash do IP na trilha de auditoria. Opcional aqui; o AuditTrailService recusa
   // subir em produção sem ele (AUDIT_IP_SALT_REQUIRED).
   AUDIT_IP_SALT: optionalNonEmptyString.pipe(z.string().min(32).optional()),
+  // F3-FIX9 (item 14; PEND-07): expurgo ao fim da guarda. 'simular' (padrão) só conta; 'real' elimina e SÓ vale com a
+  // segunda chave PRIVACY_RETENTION_MATRIX_RATIFIED=true (matriz de guarda ratificada pela dona). Sem ela, simula.
+  PRIVACY_PURGE_MODE: z.enum(['simular', 'real']).default('simular'),
+  PRIVACY_RETENTION_MATRIX_RATIFIED: booleanString.default(() => false),
   ROTATION_VERIFIER_PUBLIC_KEYS_JSON: optionalVerifierKeyring,
   INTERNAL_SERVICE_NAME: z.string().min(1).default('dz23-internal'),
   INTERNAL_SERVICE_ALLOWED_NAMES: z.string().min(1).default('dz23-internal')
@@ -305,6 +348,71 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
     // F2-FIX6: credencial ausente (ou placeholder) NÃO derruba a subida. A API sobe e a consulta
     // responde 503 CREDIT_PROVIDER_NOT_CONFIGURED ("pronta, aguardando credencial"); ver
     // createCreditCheckProvider/hasSerasaCredential em credit/index.ts.
+  }
+  if (value.OPEN_FINANCE_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPEN_FINANCE_PROVIDER'], message: 'OPEN_FINANCE_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use OPEN_FINANCE_PROVIDER=polp (com a credencial) ou none.' });
+    }
+    if (value.OPEN_FINANCE_API_BASE_URL !== undefined && !isLoopbackUrl(value.OPEN_FINANCE_API_BASE_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPEN_FINANCE_API_BASE_URL'], message: 'OPEN_FINANCE_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador de Open Finance roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  } else if (value.OPEN_FINANCE_PROVIDER === 'polp' && value.OPEN_FINANCE_API_BASE_URL !== undefined && !/^https:\/\//iu.test(value.OPEN_FINANCE_API_BASE_URL)) {
+    // Sem id e segredo de verdade a API sobe e o Open Finance responde 503 BANKING_NOT_CONFIGURED
+    // (createBankingProvider em banking/open-finance/index.ts).
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPEN_FINANCE_API_BASE_URL'], message: 'OPEN_FINANCE_BASE_URL_MUST_USE_HTTPS: a Polp só é consultada por https.' });
+  }
+  if (value.OPEN_FINANCE_REDIRECT_URL !== undefined) {
+    let redirect: URL | null;
+    try {
+      redirect = new URL(value.OPEN_FINANCE_REDIRECT_URL);
+    } catch {
+      redirect = null;
+    }
+    if (!redirect || (redirect.protocol !== 'https:' && !(value.NODE_ENV !== 'production' && isLoopbackUrl(value.OPEN_FINANCE_REDIRECT_URL)))) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['OPEN_FINANCE_REDIRECT_URL'], message: 'OPEN_FINANCE_REDIRECT_URL_INVALID: use https (ou loopback fora de produção).' });
+    }
+  }
+  if (value.PAYMENT_PIX_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['PAYMENT_PIX_PROVIDER'], message: 'PIX_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use PAYMENT_PIX_PROVIDER=pix_bcb (com a conexão do PSP de cada empresa) ou none.' });
+    }
+    if (!isLoopbackUrl(value.PIX_SIMULATOR_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['PIX_SIMULATOR_URL'], message: 'PIX_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador do Pix roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  }
+  for (const key of ['PAYMENT_BOLETO_PROVIDER', 'PAYMENT_BATCH_PROVIDER'] as const) {
+    if (value[key] === 'simulador') {
+      if (value.NODE_ENV === 'production') {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'PARTNER_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use asaas (com a credencial) ou none.' });
+      }
+      if (!isLoopbackUrl(value.PARTNER_SIMULATOR_URL)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ['PARTNER_SIMULATOR_URL'], message: 'PARTNER_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador do parceiro roda em 127.0.0.1, localhost ou ::1.' });
+      }
+    } else if (value[key] === 'asaas' && new URL(value.PARTNER_API_BASE_URL).protocol !== 'https:') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['PARTNER_API_BASE_URL'], message: 'PARTNER_BASE_URL_MUST_USE_HTTPS: o parceiro só é chamado por https.' });
+    }
+  }
+  if (value.PAYMENT_CARD_PROVIDER === 'simulador') {
+    if (value.NODE_ENV === 'production') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['PAYMENT_CARD_PROVIDER'], message: 'PAYMENT_CARD_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção use PAYMENT_CARD_PROVIDER=stripe (ou none).' });
+    }
+    if (!value.STRIPE_CARD_SIMULATOR_URL || !isLoopbackUrl(value.STRIPE_CARD_SIMULATOR_URL)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['STRIPE_CARD_SIMULATOR_URL'], message: 'PAYMENT_CARD_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador do Stripe roda em 127.0.0.1, localhost ou ::1.' });
+    }
+  }
+  // F3-E7: simulador de mensagens da régua só fora de produção e só em loopback; Zenvia em produção pede credencial.
+  for (const key of ['SMS_PROVIDER', 'WHATSAPP_DUNNING_PROVIDER', 'DUNNING_EMAIL_PROVIDER'] as const) {
+    if (value[key] === 'simulador') {
+      if (value.NODE_ENV === 'production') {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'DUNNING_SIMULATOR_FORBIDDEN_IN_PRODUCTION: em produção a régua não usa o simulador de mensagens.' });
+      }
+      if (!isLoopbackUrl(value.MESSAGES_SIMULATOR_URL)) {
+        context.addIssue({ code: z.ZodIssueCode.custom, path: ['MESSAGES_SIMULATOR_URL'], message: 'DUNNING_SIMULATOR_REQUIRES_LOOPBACK_URL: o simulador de mensagens roda em 127.0.0.1, localhost ou ::1.' });
+      }
+    }
+  }
+  if (value.SMS_PROVIDER === 'zenvia' && value.NODE_ENV === 'production' && (!value.ZENVIA_API_TOKEN || !value.ZENVIA_SMS_FROM)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['ZENVIA_API_TOKEN'], message: 'ZENVIA_NOT_CONFIGURED: SMS_PROVIDER=zenvia pede ZENVIA_API_TOKEN e ZENVIA_SMS_FROM.' });
   }
   if (value.INTERNAL_ROUTES_ENABLED && isUnsafeInternalServiceToken(value.INTERNAL_SERVICE_TOKEN)) {
     context.addIssue({

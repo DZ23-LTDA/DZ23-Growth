@@ -34,6 +34,9 @@ const EXTRA_ROUTES: readonly MainRoute[] = [
   { id: "config-vendas", label: "Configurações › Vendas", path: SALES_SETTINGS_PATH, origin: "extra" },
   { id: "importar-dados", label: "Importar dados", path: IMPORT_DATA_PATH, origin: "extra" },
   { id: "privacidade-titulares", label: "Pedidos de titulares", path: PRIVACY_REQUESTS_PATH, origin: "extra" },
+  // F3-J1: as cinco telas do financeiro (Contas bancárias, Conciliação, Cobranças, Fluxo e DRE, Pagamentos em lote) vêm do menu
+  // (`menuEntries()`); aqui entra a página pública da cobrança, que não está no menu (o token é o mesmo de `PUBLIC_CHARGE_TOKEN` em owner-session.ts, que a API simulada atende).
+  { id: "cobranca-publica", label: "Cobrança (página pública do cliente)", path: "/cobranca/cobranca-publica-de-teste-0123456789-abcdef", origin: "extra" },
 ];
 
 /** Todas as rotas principais, sem repetição de caminho, na ordem do menu e depois as extras. */

@@ -1,5 +1,6 @@
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
+import type { MenuModuleId } from '../../../../shared/src/menu-modules.js';
 
 export type BranchSource = 'cnae' | 'manual';
 
@@ -46,6 +47,16 @@ export type CompanySettings = {
   branchConfirmedAt?: string;
   cnaeSecondary?: string[];
   onboardingState?: CompanyOnboardingState;
+  /**
+   * F3-FUSO: fuso de negócio da empresa (nome IANA, ex.: America/Manaus), gravado em `public.companies.timezone`.
+   * Vale para "hoje", atraso e vencimento, janela da régua e hora do worker. Padrão America/Sao_Paulo.
+   */
+  businessTimezone?: string;
+  /**
+   * F3-FIX10: itens que a empresa fixou no menu principal (ids de módulo, `company_settings.menu_pinned`). Vale para
+   * todas as pessoas e aparelhos da empresa (antes ficava no localStorage do navegador).
+   */
+  menuPinned?: MenuModuleId[];
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -81,6 +92,8 @@ export type CompanySettingsPatch = Partial<Pick<
   | 'fiscalProvider'
   | 'inboxMode'
   | 'serviceSettings'
+  | 'businessTimezone'
+  | 'menuPinned'
 >> & {
   businessBranch?: BusinessBranch;
   /** null limpa o subtipo. */

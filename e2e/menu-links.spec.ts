@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { PRESET_PROFILES } from "../backend/api/src/access-control/presets";
 import { BUSINESS_BRANCHES } from "../backend/shared/src/business-branch";
+import { BRANCH_PROFILES, splitMenu } from "../src/app/modules/branch-profiles";
 import { menuEntries } from "../src/app/modules/registry";
 import type { ModuleEntry } from "../src/app/modules/types";
 import { openRoute, type OwnerBranch } from "./helpers/owner-session";
@@ -17,8 +18,9 @@ import { preparePersonaSession, type Persona } from "./helpers/seller-session";
  * Para cada ramo (comércio, serviços, indústria, misto) × pessoa (dono, vendedor, contador) da
  * empresa A, com o acesso efetivo do perfil pronto (`PRESET_PROFILES`, a mesma matriz que o
  * servidor grava):
- *   - o menu mostra exatamente os itens que a pessoa pode ver (desktop: menu lateral; 390 px: a
- *     gaveta "Mais" e a barra de atalhos);
+ *   - o menu principal mostra só os itens do ramo que a pessoa pode ver; o grupo "Mais" traz o resto
+ *     do que ela pode ver (decisão da dona, 08/12/2026); principal + "Mais" = tudo que ela pode ver
+ *     (desktop: menu lateral; 390 px: a gaveta "Mais" e a barra de atalhos);
  *   - clicar em cada item leva ao `path` do registro, com exatamente um `h1` visível e um `main`
  *     com texto além do `h1` (ou um `ScreenState` com ação);
  *   - nenhum erro no console, nenhuma exceção na página e nenhuma resposta 5xx;
@@ -231,14 +233,25 @@ test.describe("F1-J1 links do menu e nenhuma rota em branco", () => {
         expect(problems.console, "nenhum erro no console ao abrir o Início").toEqual([]);
         expect(problems.serverErrors, "nenhuma resposta 5xx ao abrir o Início").toEqual([]);
         const expectedPaths = allowed.map((entry) => entry.path).sort();
+        const split = splitMenu(allowed, BRANCH_PROFILES[branch], []);
+        const mainPaths = split.main.map((item) => item.entry.path).sort();
+        const morePaths = new Set(split.more.map((item) => item.entry.path));
+        /** Abre o grupo "Mais" do menu dado, se ainda estiver recolhido. */
+        const openMore = async (scope: Locator) => {
+          const button = scope.getByRole("button", { name: "Mais", exact: true });
+          if ((await button.count()) > 0 && (await button.getAttribute("aria-expanded")) === "false") await button.click();
+        };
 
         if (!mobile) {
           const menu = page.getByRole("navigation", { name: "Menu principal" });
           await expect(menu).toBeVisible();
-          expect(await hrefsIn(menu), "o menu mostra exatamente os itens que a pessoa pode ver").toEqual(expectedPaths);
+          expect(await hrefsIn(menu), "o menu principal mostra só os itens do ramo que a pessoa pode ver").toEqual(mainPaths);
+          await openMore(menu);
+          expect(await hrefsIn(menu), "principal + Mais = tudo que a pessoa pode ver").toEqual(expectedPaths);
           for (const entry of allowed) {
             await test.step(`menu lateral → ${entry.label}`, async () => {
               const before = await visibleH1Text(page, entry.path);
+              if (morePaths.has(entry.path)) await openMore(menu);
               await menu.locator(`a[href="${entry.path}"]`).first().click();
               await expectScreen(page, entry, problems, "menu", testInfo, meta, before);
             });
@@ -249,7 +262,7 @@ test.describe("F1-J1 links do menu e nenhuma rota em branco", () => {
           const shortcuts = await hrefsIn(bar);
           expect(shortcuts.length, "a barra de atalhos mostra itens").toBeGreaterThan(0);
           for (const path of shortcuts) {
-            expect(expectedPaths, `atalho ${path} só aparece se a pessoa pode ver`).toContain(path);
+            expect(mainPaths, `atalho ${path} só aparece se é do ramo e a pessoa pode ver`).toContain(path);
           }
 
           let checkedDrawer = false;
@@ -261,9 +274,12 @@ test.describe("F1-J1 links do menu e nenhuma rota em branco", () => {
               const drawerMenu = drawer.getByRole("navigation", { name: "Menu principal" });
               await expect(drawerMenu).toBeVisible();
               if (!checkedDrawer) {
-                expect(await hrefsIn(drawerMenu), "a gaveta mostra exatamente os itens que a pessoa pode ver").toEqual(expectedPaths);
+                expect(await hrefsIn(drawerMenu), "a gaveta mostra o menu principal do ramo").toEqual(mainPaths);
+                await openMore(drawerMenu);
+                expect(await hrefsIn(drawerMenu), "gaveta: principal + Mais = tudo que a pessoa pode ver").toEqual(expectedPaths);
                 checkedDrawer = true;
               }
+              if (morePaths.has(entry.path)) await openMore(drawerMenu);
               await drawerMenu.locator(`a[href="${entry.path}"]`).first().click();
               await expect(drawer).toBeHidden();
               await expectScreen(page, entry, problems, "gaveta", testInfo, meta, before);

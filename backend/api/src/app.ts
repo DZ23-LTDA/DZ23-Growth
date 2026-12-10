@@ -114,7 +114,15 @@ import { registerPartiesRoutes } from './plugins/parties.js';
 import { registerCatalogRoutes } from './plugins/catalog.js';
 import { registerPricingRoutes } from './plugins/pricing.js';
 import { CommissionsService, drizzleCommissionStore } from './commissions/index.js';
-import { createSalesReceivablesAdapter } from './finance/sales-receivables.adapter.js';
+import { postgresLedgerCommissionPayables } from './commissions/ledger-commission-payables.adapter.js';
+import { auditSinkOf, AuditWriteError, recordAuditMaybeInForeignTransaction } from './audit-trail/audit-writer.js';
+import { ReconciliationService, postgresReconciliationDeps, reconciliationStatementHooks } from './banking/reconciliation/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from './finance/ledger/ledger.service.js';
+import type { FinanceLedgerAuditWriter } from './finance/ledger/ledger.service.js';
+import type { DatabaseTransaction } from './database/index.js';
+import { createLedgerFinanceRefs } from './finance/ledger-finance-refs.js';
+import { createLedgerReceivablesAdapter } from './finance/ledger-receivables.adapter.js';
+import { postgresSalesLookups } from './sales/sales.service.js';
 import { withPosLedgerReceivables } from './pos/pos-ledger-receivables.js';
 import { registerCommissionsRoutes } from './plugins/commissions.js';
 import type { CommissionsPluginDependencies } from './plugins/commissions.js';
@@ -133,6 +141,34 @@ import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
 import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
 import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
+import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
+import type { FinanceSetupPluginDependencies } from './plugins/finance-setup.js';
+import { registerBankingStatementPdfRoutes, registerBankingStatementsRoutes } from './plugins/banking-statements.js';
+import type { BankingStatementsPluginDependencies } from './plugins/banking-statements.js';
+import { registerIntegrationHealthRoutes } from './plugins/integration-health.js';
+import type { IntegrationHealthPluginDependencies } from './plugins/integration-health.js';
+import { registerBankingConnectionsRoutes } from './plugins/banking-connections.js';
+import type { BankingConnectionsPluginDependencies } from './plugins/banking-connections.js';
+import { registerOpenFinanceWebhookRoutes } from './plugins/open-finance-webhook.js';
+import { bankConnectionsHealthDeps } from './banking/connections/connections.health.js';
+import { registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
+import { registerPublicChargesRoutes } from './plugins/public-charges.js';
+import { registerFinanceTitlesRoutes, type FinanceTitlesPluginDependencies } from './plugins/finance-titles.js';
+import { registerFinanceCashFlowRoutes } from './plugins/finance-cash-flow.js';
+import type { FinanceCashFlowPluginDependencies } from './plugins/finance-cash-flow.js';
+import { registerFinanceDreRoutes } from './plugins/finance-dre.js';
+import type { FinanceDrePluginDependencies } from './plugins/finance-dre.js';
+import { registerFinanceRecurrencesRoutes } from './plugins/finance-recurrences.js';
+import type { FinanceRecurrencesPluginDependencies } from './plugins/finance-recurrences.js';
+import { registerPaymentWebhookRoutes } from './plugins/payment-webhooks.js';
+import type { PaymentWebhooksPluginDependencies } from './plugins/payment-webhooks.js';
+import { pixMandateEventsFor, registerPaymentsMandatesRoutes, type PaymentsMandatesPluginDependencies } from './plugins/payments-mandates.js';
+import { paymentBatchesServiceFor, registerPaymentsBatchesRoutes, type PaymentsBatchesPluginDependencies } from './plugins/payments-batches.js';
+import { registerBankingReconciliationRoutes, type BankingReconciliationPluginDependencies } from './plugins/banking-reconciliation.js';
+import { registerBankingDdaRoutes, type BankingDdaPluginDependencies } from './plugins/banking-dda.js';
+import { registerDunningRoutes, type DunningPluginDependencies } from './plugins/dunning.js';
+import { registerDunningDeliveryRoutes, type DunningDeliveryPluginDependencies } from './plugins/dunning-delivery.js';
+import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
 import { registerCreditChecksRoutes } from './plugins/credit-checks.js';
@@ -160,7 +196,7 @@ import { registerSystemRoutes } from './routes/system.js';
 import { StorageAuditRepositoryFactory, StorageAuditService, StorageService } from './storage/index.js';
 import { UserRepositoryFactory, UsersService } from './users/index.js';
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createAnalytics, type AnalyticsService } from './analytics/index.js';
 
 export async function buildApp(
@@ -218,6 +254,38 @@ export async function buildApp(
   privacySubjects: PrivacySubjectsPluginDependencies = {},
   // F2-C9: orçamento por link (app de teste: em memória, com o simulador de e-mail). Padrão: Postgres, sem e-mail (503).
   quoteShare: SalesQuoteSharePluginDependencies = {},
+  // F3-B4: cadastros do financeiro injetáveis (app de teste: em memória). Padrão: Postgres.
+  financeSetup: FinanceSetupPluginDependencies = {},
+  // F3-D1: extratos (OFX/CSV) injetáveis (app de teste: em memória). Padrão: Postgres.
+  bankingStatements: BankingStatementsPluginDependencies = {},
+  // F3-F1: cartão de saúde das integrações (app de teste: guarda em memória). Padrão: Postgres + PROVIDER_HEALTH_FACTORIES.
+  integrationHealth: IntegrationHealthPluginDependencies = {},
+  // F3-D3: conexões de Open Finance e aviso do provedor (app de teste: em memória, extrato compartilhado com a D1). Padrão: Postgres + OPEN_FINANCE_PROVIDER.
+  bankingConnections: BankingConnectionsPluginDependencies = {},
+  // F3-E1: cobranças (app de teste: em memória, sem provedor). Padrão: Postgres + PAYMENT_*_PROVIDER + conexões cifradas da empresa.
+  paymentsCharges: PaymentsChargesPluginDependencies = {},
+  // F3-B5: títulos (lançar, baixar, estornar, cancelar, reprogramar, renegociar, transferir, anexar) injetáveis (app de teste: em memória). Padrão: Postgres + app.storage + cobranças do app.
+  financeTitles: FinanceTitlesPluginDependencies = {},
+  // F3-B6: saldos e fluxo de caixa (app de teste: razão em memória). Padrão: Postgres (agregação no SQL).
+  financeCashFlow: FinanceCashFlowPluginDependencies = {},
+  // F3-B7: DRE (competência e caixa) e modelos do DRE gerencial (app de teste: em memória). Padrão: Postgres.
+  financeDre: FinanceDrePluginDependencies = {},
+  // F3-B8: lançamentos recorrentes (app de teste: em memória). Padrão: Postgres.
+  financeRecurrences: FinanceRecurrencesPluginDependencies = {},
+  // F3-E5: webhooks de pagamento, pagamentos sem título e aviso do Pix (app de teste: em memória). Padrão: Postgres + provedores do ambiente.
+  paymentWebhooks: PaymentWebhooksPluginDependencies = {},
+  // F3-E6: Pix Automático dos contratos (app de teste: em memória, sem PSP). Padrão: Postgres + PAYMENT_PIX_PROVIDER + conexão pix_bcb da empresa.
+  paymentsMandates: PaymentsMandatesPluginDependencies = {},
+  // F3-E8: pagamento em lote com alçada (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres + PAYMENT_BATCH_PROVIDER + conexão parceiro_asaas da empresa.
+  paymentsBatches: PaymentsBatchesPluginDependencies = {},
+  // F3-D5: API de conciliação e regras (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres.
+  bankingReconciliation: BankingReconciliationPluginDependencies = {},
+  // F3-D6: DDA — boletos contra a empresa viram contas a pagar sugeridas (app de teste: em memória sobre o razão dos títulos). Padrão: Postgres + PAYMENT_BATCH_PROVIDER + conexão parceiro_asaas da empresa.
+  bankingDda: BankingDdaPluginDependencies = {},
+  // F3-E7: régua de cobrança (app de teste: em memória, sem canal). Padrão: Postgres + SMS_PROVIDER/WHATSAPP_DUNNING_PROVIDER/DUNNING_EMAIL_PROVIDER + conexões da empresa.
+  dunning: DunningPluginDependencies = {},
+  // F3-FIX4 (E7): aviso de entrega da régua (rota pública). Padrão: Postgres + segredos do ambiente (ZENVIA_WEBHOOK_TOKEN, META_APP_SECRET/WHATSAPP_APP_SECRET, RESEND_WEBHOOK_SECRET).
+  dunningDelivery: DunningDeliveryPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -235,6 +303,9 @@ export async function buildApp(
 
   await registerConfigPlugin(app, config);
   await registerDatabasePlugin(app, database);
+  // F3-C4: painel, Sofia e caixa de entrada leem o razão; o app de teste usa o MESMO razão em memória dos títulos.
+  // Sem decoração (produção), Postgres.
+  if (financeTitles.backend) app.decorate('financeReads', financeTitles.backend);
   await registerProviderWebhookEvidencePlugin(app, config);
   await registerDeveloperApiKeysPlugin(app, developerApiKeys);
   await registerUsersPlugin(app, users);
@@ -320,14 +391,22 @@ export async function buildApp(
   await registerCatalogRoutes(app, config);
   await registerPartiesRoutes(app, parties);
   await registerPricingRoutes(app, pricing);
-  // F2-C5/C6: portas reais das vendas; o mesmo serviço é a CommissionsPort da C4 e o da API.
-  const salesReceivables = createSalesReceivablesAdapter(app.database);
+  // F3-C1: recebíveis da venda e do contrato no razão (LedgerReceivablesAdapter, trilha na transação da
+  // venda); categoria, centro de custo e conta da venda conferidos nos cadastros do razão (LedgerFinanceRefs).
+  const salesAuditSink = auditSinkOf(app);
+  const salesReceivables = createLedgerReceivablesAdapter(app.database, salesAuditSink ? { audit: salesAuditSink } : {});
+  const salesLookups = sales.lookups ?? { ...postgresSalesLookups(app.database), finance: createLedgerFinanceRefs(app.database) };
   // F2-F1: comissões (C6) e relatório (C8) leem também as parcelas lançadas pelo PDV.
   const salesReceivablesReads = withPosLedgerReceivables(salesReceivables, app.database);
-  const commissionsService = new CommissionsService(drizzleCommissionStore(app.database), { receivables: salesReceivablesReads });
+  // F3-C2: o pagamento da comissão vira título a pagar no razão (LedgerCommissionPayables).
+  const commissionsService = new CommissionsService(
+    { ...drizzleCommissionStore(app.database), payables: postgresLedgerCommissionPayables() },
+    { receivables: salesReceivablesReads },
+  );
   await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivablesReads, service: commissionsService });
   await registerSalesRoutes(app, {
     ...sales,
+    lookups: salesLookups,
     receivables: sales.receivables ?? salesReceivables,
     commissions: sales.commissions ?? commissionsService,
   });
@@ -335,6 +414,7 @@ export async function buildApp(
     ...crm,
     sales: crm.sales ?? {
       ...sales,
+      lookups: salesLookups,
       receivables: sales.receivables ?? salesReceivables,
       commissions: sales.commissions ?? commissionsService,
     },
@@ -342,6 +422,8 @@ export async function buildApp(
   // F2-C8: relatório de vendas e resumo do cliente, sobre os mesmos repositórios das vendas, pessoas e consultas de crédito.
   await registerSalesReportsRoutes(app, {
     receivables: sales.receivables ?? salesReceivablesReads,
+    // F3-C1: a ficha do cliente (`GET /api/parties/:id/receivables`) lê as parcelas do razão.
+    ...(sales.receivables ? {} : { partyReceivables: salesReceivables }),
     ...(sales.store ? { sales: sales.store.repository } : {}),
     ...(sales.lookups ? { salespeople: sales.lookups.pricing } : {}),
     ...(parties.store ? { parties: parties.store.repository } : {}),
@@ -359,6 +441,75 @@ export async function buildApp(
   await registerCreditChecksRoutes(app, creditChecks);
   await registerImportsRoutes(app, imports);
   await registerLegacyMigrationReportRoutes(app);
+  // F3-B4: categorias, centros de custo, contas bancárias e configurações do financeiro.
+  await registerFinanceSetupRoutes(app, financeSetup);
+  // F3-B6: saldos por conta e fluxo de caixa diário/mensal (previsto × realizado), só do razão.
+  await registerFinanceCashFlowRoutes(app, financeCashFlow);
+  // F3-B7: DRE por competência e por caixa (lê só o razão) e modelos do DRE gerencial.
+  await registerFinanceDreRoutes(app, financeDre);
+  // F3-B8: lançamentos recorrentes (despesa e receita fixa); quem lança os títulos é a rotina `recorrencias` do worker.
+  await registerFinanceRecurrencesRoutes(app, financeRecurrences);
+  // F3-D4: conciliação automática (regra "conciliar_automatico") nas linhas novas do extrato e do Open Finance,
+  // na MESMA transação da importação; ator sistema:conciliacao. App de teste (repositório em memória) fica sem o gancho.
+  const reconciliationRequest = { id: 'sistema:conciliacao', ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const reconciliationAudit: FinanceLedgerAuditWriter<DatabaseTransaction> = async (event, tx, actor) => {
+    const sink = auditSinkOf(app);
+    if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+    await recordAuditMaybeInForeignTransaction(sink, reconciliationRequest, { ...event, actorKind: 'system', actorId: actor.actorId }, tx);
+  };
+  const reconciliationHooks = reconciliationStatementHooks(new ReconciliationService(postgresReconciliationDeps({
+    database: app.database,
+    ledger: new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: reconciliationAudit })),
+    audit: reconciliationAudit,
+  }))) as Pick<BankingStatementsPluginDependencies, 'onNewTransactions'>;
+  // F3-D1: importação de extrato (OFX/CSV) e leitura das importações e lançamentos.
+  await registerBankingStatementsRoutes(app, bankingStatements.repository || bankingStatements.onNewTransactions ? bankingStatements : { ...reconciliationHooks, ...bankingStatements });
+  // F3-PDF: extrato em PDF com conferência humana (rascunho → conferir → importa pelo mesmo caminho do OFX → conciliação).
+  await registerBankingStatementPdfRoutes(app, bankingStatements.repository || bankingStatements.onNewTransactions ? bankingStatements : { ...reconciliationHooks, ...bankingStatements });
+  // F3-D3: conexões de Open Finance (consentimento, contas ligadas, sincronização) e aviso do provedor.
+  const connectionsWithHook = bankingConnections.statementsRepository || bankingConnections.onNewTransactions ? bankingConnections : { ...reconciliationHooks, ...bankingConnections };
+  await registerBankingConnectionsRoutes(app, connectionsWithHook);
+  await registerOpenFinanceWebhookRoutes(app, connectionsWithHook);
+  // F3-F1: cartão de saúde das integrações (usa app.integrationConnections, registrado antes).
+  // F3-D3: o cartão "Bancos conectados" lê a situação das conexões da empresa.
+  // F3-E1: as conexões cifradas de cobrança (pix_bcb, parceiro_asaas, stripe_connect) alimentam as entradas de saúde.
+  const paymentConnections = integrationPaymentConnections(app.integrationConnections);
+  await registerIntegrationHealthRoutes(app, {
+    ...integrationHealth,
+    deps: {
+      ...bankConnectionsHealthDeps(app.database),
+      pixConnection: paymentConnections.pix,
+      partnerConnection: paymentConnections.partner,
+      stripeConnectedAccount: paymentConnections.stripeAccount,
+      ...integrationHealth.deps,
+    },
+  });
+  // F3-E1: cobranças e página pública (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerPaymentsChargesRoutes(app, paymentsCharges);
+  await registerPublicChargesRoutes(app, paymentsCharges);
+  // F3-E6: Pix Automático do contrato (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerPaymentsMandatesRoutes(app, paymentsMandates);
+  // F3-E5: webhooks de pagamento (corpo bruto, sem sessão), pagamentos sem título e o aviso do Pix.
+  // Os eventos `mandate.*` vão ao serviço do Pix Automático (E6) e os de execução de pagamento ao do lote (E8):
+  // as duas portas devolvem a MESMA instância usada pelas rotas (uma por app).
+  await registerPaymentWebhookRoutes(app, {
+    mandates: pixMandateEventsFor(app, paymentsMandates),
+    executions: paymentBatchesServiceFor(app, paymentsBatches),
+    ...paymentWebhooks,
+  });
+  // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
+  await registerFinanceTitlesRoutes(app, financeTitles);
+  // F3-D5: conciliação (lista com sugestões e trilha, resumo, confirmar, criar título, transferência, ignorar, lote,
+  // desfazer) e regras de conciliação (usa app.access, app.auditTrail e app.database).
+  await registerBankingReconciliationRoutes(app, bankingReconciliation);
+  // F3-E8: pagamento em lote com alçada (usa app.access, app.auditTrail, app.config, app.integrationConnections e app.database).
+  await registerPaymentsBatchesRoutes(app, paymentsBatches);
+  // F3-D6: DDA (usa app.access, app.auditTrail, app.config, app.integrationConnections e app.database).
+  await registerBankingDdaRoutes(app, bankingDda);
+  // F3-E7: régua de cobrança e o link público "não quero mais receber" (usa app.access, app.auditTrail, app.config e app.integrationConnections).
+  await registerDunningRoutes(app, dunning);
+  // F3-FIX4 (E7): aviso de entrega da régua (Zenvia, Meta, Resend), corpo bruto, sem sessão.
+  await registerDunningDeliveryRoutes(app, dunningDelivery);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

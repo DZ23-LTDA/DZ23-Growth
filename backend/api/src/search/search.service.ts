@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessResourceFor } from '../access-control/workspace-resource-map.js';
+import { titleVisibilities, titleVisibilityFor } from '../finance/ledger/title-visibility.js';
 import { maskPartyCpf, partyDocumentSearchPolicy, shouldMaskPartyDocument } from '../routes/parties/party-access.js';
 import { SEARCH_CURRENT_PHASE, availableSearchTypes, escapeLikePattern, parseSearchQuery } from './search-text.js';
 
@@ -120,9 +121,8 @@ const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
   sale: { recordResource: null, accessResources: ['sales'], href: '/dashboard/vendas', param: 'documento', untitled: 'Documento de venda' },
   contract: { recordResource: null, accessResources: ['contracts'], href: '/dashboard/vendas', param: 'contrato', untitled: 'Contrato' },
   opportunity: { recordResource: null, accessResources: ['sales'], href: '/dashboard/funil', param: 'registro', untitled: 'Oportunidade sem título' },
-  finance: {
-    recordResource: 'finance', accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', param: 'registro', untitled: 'Lançamento sem descrição',
-  },
+  // F3-C4: título do razão (`fin_documents`), com a visibilidade da API de títulos (B5) — não é mais registro de workspace.
+  finance: { recordResource: null, accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', param: 'registro', untitled: 'Título sem descrição' },
   purchase: { recordResource: 'purchases', accessResources: ['purchases'], href: '/dashboard/compras', param: 'registro', untitled: 'Compra sem número' },
   document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', param: 'registro', untitled: 'Documento sem título' },
   task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', param: 'registro', untitled: 'Tarefa sem título' },
@@ -206,15 +206,21 @@ function canViewType(actorId: string, access: EffectiveAccess, type: SearchType)
 /** Pistas para o banco estreitar; nunca substituem a decisão por registro (canViewRecord). */
 function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess): SearchTypeFilter {
   const filter: SearchTypeFilter = { type };
-  if (access.isOwner !== true) {
-    if (onlyOwnRecords(input.actorId, access, type)) filter.ownerId = input.actorId;
-    if (type === 'finance') {
-      const scopes = isObject(access.scopes) ? access.scopes : undefined;
-      const bankAccountIds = scopeHint(scopes?.bankAccountIds);
-      const costCenterIds = scopeHint(scopes?.costCenterIds);
-      if (bankAccountIds) filter.bankAccountIds = bankAccountIds;
-      if (costCenterIds) filter.costCenterIds = costCenterIds;
-    }
+  if (type === 'finance') {
+    // F3-C4: a regra da API de títulos (B5) por direção: "só os seus" por direção e escopo de centro.
+    // F3-FIX5: o escopo de centro também vai por direção (antes, o de uma direção filtrava as duas).
+    const visibility = titleVisibilities(input.actorId, access);
+    filter.financeDirections = (['receber', 'pagar'] as const).flatMap((direction) => {
+      const view = visibility[direction];
+      if (!view) return [];
+      return [{
+        direction,
+        ...(view.ownerId === undefined ? {} : { ownerId: view.ownerId }),
+        ...(view.costCenterIds === 'all' ? {} : { costCenterIds: [...view.costCenterIds].sort() }),
+      }];
+    });
+  } else if (access.isOwner !== true && onlyOwnRecords(input.actorId, access, type)) {
+    filter.ownerId = input.actorId;
   }
   if (UNIT_SCOPED_TYPES.has(type)) filter.businessUnitIds = [...new Set(input.businessUnitIds)].sort();
   if (PARTY_TYPES.has(type)) filter.documentSearch = partyDocumentSearchPolicy(input.actorId, access);
@@ -230,14 +236,8 @@ function onlyOwnRecords(actorId: string, access: EffectiveAccess, type: SearchTy
     .every((grant) => grant.ownOnly === true));
 }
 
-/** `"all"` não restringe; lista restringe; qualquer outra coisa restringe a nada (falha fechada). */
-function scopeHint(value: unknown): string[] | undefined {
-  if (value === 'all') return undefined;
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((item): item is string => typeof item === 'string' && item !== ''))].sort();
-}
-
 function canViewRecord(actorId: string, access: EffectiveAccess, candidate: SearchCandidate): boolean {
+  if (candidate.type === 'finance') return canViewTitle(actorId, access, candidate);
   const source = TYPE_SOURCES[candidate.type];
   let resource: AccessResource;
   try {
@@ -247,6 +247,27 @@ function canViewRecord(actorId: string, access: EffectiveAccess, candidate: Sear
   }
   if (!source.accessResources.includes(resource)) return false;
   return decideAccess(actorId, access, { resource, action: 'view', record: recordTarget(candidate) }).allowed;
+}
+
+/**
+ * F3-C4: título do razão, pela regra de `documentVisible` (B5): direção que o perfil vê; TODO o rateio em
+ * centros visíveis (rateio sem centro = fora de escopo restrito); em "só os seus", o ator é dono do
+ * documento ou de alguma parcela. A conta bancária não esconde o título (some só do detalhe).
+ */
+function canViewTitle(actorId: string, access: EffectiveAccess, candidate: SearchCandidate): boolean {
+  const data = isObject(candidate.data) ? candidate.data : {};
+  const direction = data.direction === 'receber' || data.direction === 'pagar' ? data.direction : undefined;
+  if (!direction) return false;
+  const view = titleVisibilityFor(actorId, access, direction);
+  if (!view) return false;
+  const centers = Array.isArray(data.costCenterIds) ? data.costCenterIds.filter((id): id is string => typeof id === 'string') : [];
+  if (view.costCenterIds !== 'all') {
+    const allowed = new Set(view.costCenterIds.map((id) => id.toLowerCase()));
+    if (data.allocationWithoutCenter !== false || centers.length === 0 || !centers.every((id) => allowed.has(id.toLowerCase()))) return false;
+  }
+  if (view.ownerId === undefined) return true;
+  const owners = Array.isArray(data.installmentOwnerIds) ? data.installmentOwnerIds : [];
+  return data.ownerId === view.ownerId || owners.includes(view.ownerId);
 }
 
 /**
@@ -345,11 +366,12 @@ function describe(type: SearchType, data: Record<string, unknown>): { title: str
     }
     case 'opportunity':
       return { title: field('title'), subtitle: field('partyName') ?? field('contactName') };
-    case 'finance':
-      return {
-        title: field('description') ?? field('title') ?? field('name'),
-        subtitle: field('direction') === undefined ? undefined : (/^(pagar|out)$/iu.test(field('direction')!) ? 'A pagar' : 'A receber'),
-      };
+    case 'finance': {
+      // F3-C4: título do razão: "Descrição" e "A receber · Pessoa" (sem pessoa, só a direção).
+      const side = field('direction') === 'pagar' ? 'A pagar' : field('direction') === 'receber' ? 'A receber' : undefined;
+      const party = field('partyName');
+      return { title: field('description') ?? field('documentNumber'), subtitle: side && party ? `${side} · ${party}` : side ?? party };
+    }
     case 'purchase': {
       const number = field('number');
       return { title: field('title') ?? field('name') ?? (number ? `Compra ${number}` : undefined), subtitle: field('supplier') };

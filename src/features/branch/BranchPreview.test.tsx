@@ -9,7 +9,7 @@ describe("BranchPreview (prévia do que muda ao escolher o ramo)", () => {
     const { container } = render(<BranchPreview current="comercio" next="servicos" />);
 
     expect(screen.getByText("O menu passa a começar por Agenda")).toBeInTheDocument();
-    expect(screen.getByText("Nada é desligado — só muda a ordem e os destaques.")).toBeInTheDocument();
+    expect(screen.getByText("Nada é desligado — o que não é do seu ramo fica em “Mais” e você pode fixar no menu.")).toBeInTheDocument();
     await expectNoAxeViolations(container);
   });
 
@@ -18,7 +18,7 @@ describe("BranchPreview (prévia do que muda ao escolher o ramo)", () => {
 
     const destaques = screen.getByRole("list", { name: "Em destaque para o seu ramo" });
     expect(destaques).toHaveTextContent("Agenda");
-    expect(destaques).toHaveTextContent("Atendimento");
+    expect(destaques).toHaveTextContent("Cobranças");
     expect(destaques).toHaveTextContent("Clientes");
   });
 
@@ -30,7 +30,7 @@ describe("BranchPreview (prévia do que muda ao escolher o ramo)", () => {
   it("mesmo ramo: o menu continua começando pelo mesmo item", () => {
     render(<BranchPreview current="comercio" next="comercio" />);
     expect(screen.getByText("O menu continua começando por Caixa")).toBeInTheDocument();
-    expect(screen.getByText("Nada é desligado — só muda a ordem e os destaques.")).toBeInTheDocument();
+    expect(screen.getByText("Nada é desligado — o que não é do seu ramo fica em “Mais” e você pode fixar no menu.")).toBeInTheDocument();
   });
 
   it("sem ramo atual (primeiro cadastro), descreve o ramo escolhido", () => {

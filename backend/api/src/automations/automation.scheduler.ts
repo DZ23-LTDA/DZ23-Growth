@@ -1,3 +1,6 @@
+import { businessToday } from '../../../shared/src/finance.js';
+import { overdueCutoff } from '../finance/ledger/ledger.types.js';
+
 import type { AutomationScope, AutomationEventResult } from './automation.types.js';
 import type { AutomationService } from './automation.service.js';
 import type { WorkspaceRecordData, WorkspaceRecordListResult, WorkspaceRecordResource } from '../workspace-records/index.js';
@@ -18,6 +21,11 @@ export type SchedulerCommercialSource = {
   openOpportunities(scope: AutomationScope): Promise<Array<Record<string, unknown>>>;
   /** Contratos recorrentes ativos da empresa (`id`, `status`, `billing.end`). */
   activeContracts(scope: AutomationScope): Promise<Array<Record<string, unknown>>>;
+  /**
+   * F3-C4: parcelas a receber VENCIDAS do razão (`fin_installments`: `id` da parcela, `direction`, `status`,
+   * `dueDate`, `dunningPaused`). Sem este método, `receivable.overdue` não gera candidato (falha fechada).
+   */
+  overdueReceivables?(scope: AutomationScope): Promise<Array<Record<string, unknown>>>;
 };
 
 type SchedulerLogger = {
@@ -33,14 +41,14 @@ export type AutomationSchedulerSummary = {
 };
 
 const eventResources = {
-  'receivable.overdue': 'finance',
   'appointment.confirmation_due': 'calendar',
 } as const satisfies Record<string, WorkspaceRecordResource>;
 
-/** F2-I2: eventos lidos do domínio novo (funil e contratos recorrentes). */
+/** F2-I2: eventos lidos do domínio novo (funil e contratos recorrentes). F3-C4: títulos vencidos do razão. */
 const commercialEvents = {
   'lead.follow_up_due': 'openOpportunities',
   'contract.renewal_due': 'activeContracts',
+  'receivable.overdue': 'overdueReceivables',
 } as const satisfies Record<string, keyof SchedulerCommercialSource>;
 
 export class AutomationScheduler {
@@ -109,7 +117,10 @@ export class AutomationScheduler {
 
   private async candidatesSource(scope: AutomationScope, event: string): Promise<Array<Record<string, unknown>> | undefined> {
     const commercial = commercialEvents[event as keyof typeof commercialEvents];
-    if (commercial) return this.commercial ? this.commercial[commercial](scope) : [];
+    if (commercial) {
+      const read = this.commercial?.[commercial];
+      return read ? read.call(this.commercial, scope) : [];
+    }
     const resource = eventResources[event as keyof typeof eventResources];
     return resource ? this.listAll(scope, resource) : undefined;
   }
@@ -145,9 +156,11 @@ export function scheduledCandidate(event: string, record: Record<string, unknown
     return Boolean(lastUpdate && lastUpdate.getTime() <= now.getTime() - 48 * 60 * 60_000);
   }
   if (event === 'receivable.overdue') {
-    if (record.direction === 'pagar' || /paga|cancelada/iu.test(stringValue(record.status) ?? '')) return false;
-    const dueAt = dateValue(record.dueAt);
-    return Boolean(dueAt && dueAt.getTime() < now.getTime());
+    // F3-C4: parcela a receber do razão, aberta ou parcial, com a cobrança não pausada, vencida pelo MESMO
+    // corte da lista de títulos (vencimento em dia sem expediente só vence depois do próximo dia útil).
+    if (record.direction !== 'receber' || (record.status !== 'aberta' && record.status !== 'parcial') || record.dunningPaused === true) return false;
+    const dueDate = stringValue(record.dueDate);
+    return Boolean(dueDate && /^\d{4}-\d{2}-\d{2}$/u.test(dueDate) && dueDate <= overdueCutoff(businessToday(now)));
   }
   if (event === 'appointment.confirmation_due') {
     if (stringValue(record.status) !== 'agendado') return false;

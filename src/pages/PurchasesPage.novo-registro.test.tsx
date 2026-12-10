@@ -22,7 +22,7 @@ vi.mock("@/services/hooks", () => ({
   },
 }));
 vi.mock("@/features/parties/lookups", () => ({ usePartyClients: () => ({ data: [] }) }));
-vi.mock("@/services/hooks/useFinance", () => ({ useCreateFinanceItem: () => ({ mutateAsync: vi.fn() }) }));
+vi.mock("@/features/finance/purchase-payable", () => ({ useCreatePurchasePayable: () => ({ mutateAsync: vi.fn() }), isoDateFromToday: () => "2026-12-09" }));
 vi.mock("@/features/catalog/lookups", () => ({ useCatalogProducts: () => ({ data: [] }) }));
 vi.mock("@/services/hooks/useInventory", () => ({ useRegisterMovement: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/components/common/EntityFormDialog", () => ({

@@ -8,8 +8,10 @@ import type { DatabaseService } from '../database/index.js';
  * `public.legacy_migration_reports` (RLS: o app só lê a da empresa da transação); aqui se lê a contagem
  * e a lista (recurso, id, motivo e um rótulo para a pessoa achar o registro antigo).
  *
- * O rótulo vem do registro antigo (`workspace_records`, só leitura desde o corte): nome, título ou
- * número — o que a própria empresa digitou. Cadastro de titular anonimizado já teve o legado limpo pela
+ * O rótulo vem do registro antigo (`workspace_records`, só leitura desde o corte): nome, título,
+ * descrição, cliente ou número — o que a própria empresa digitou. F3-C3: o mesmo relatório traz o
+ * financeiro antigo (migration '20261203001000'), cujos títulos se acham pela descrição ou pelo cliente
+ * (`description`, `customer`, `customerName` do formato da ferramenta de agente). Cadastro de titular anonimizado já teve o legado limpo pela
  * LGPD (F2-FIX10), então o rótulo sai genérico ou vazio.
  */
 export type LegacyMigrationScope = { tenantId: string; companyId: string };
@@ -19,11 +21,18 @@ export type LegacyNotMigratedItem = {
   id: string;
   reason: string;
   label: string | null;
+  /** Código do motivo, quando a migração gravou (ex.: 'aviso' = migrado, mas confira; 'valor_zero'). */
+  code?: string;
 };
 
 export type LegacyMigrationReport = {
   /** Quantos registros antigos não vieram (a lista pode ser cortada em `LEGACY_REPORT_MAX_ITEMS`). */
   notMigratedCount: number;
+  /**
+   * F3-FIX15: quantos de fato NÃO vieram (sem os avisos "Migrado, confira", que vieram). Opcional: só aparece
+   * quando há aviso na lista; sem ele, vale `notMigratedCount` (a forma da resposta fica igual à de antes).
+   */
+  missingCount?: number;
   items: LegacyNotMigratedItem[];
   /** Quando o relatório foi gravado (a migração); `null` sem relatório nesta empresa. */
   generatedAt: string | null;
@@ -35,6 +44,11 @@ export interface LegacyMigrationReportReader {
 
 export const LEGACY_REPORT_MAX_ITEMS = 500;
 const LABEL_MAX = 120;
+/** F3-FIX15: aviso da C3 ("Migrado, confira: …"): o registro VEIO para o sistema novo (code 'aviso' ou, sem code, pelo texto). */
+export function legacyItemCameWithWarning(item: Pick<LegacyNotMigratedItem, 'reason' | 'code'>): boolean {
+  return item.code === 'aviso' || (item.code === undefined && item.reason.startsWith('Migrado, confira'));
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 type ReportRow = { not_migrated: unknown; updated_at: Date | string };
@@ -51,14 +65,22 @@ export function summarizeLegacyReports(rows: ReadonlyArray<{ notMigrated: unknow
     const list = Array.isArray(row.notMigrated) ? row.notMigrated : [];
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
-      const { resource, id, reason } = entry as Record<string, unknown>;
+      const { resource, id, reason, code } = entry as Record<string, unknown>;
       if (typeof resource !== 'string' || typeof id !== 'string' || typeof reason !== 'string' || !UUID.test(id)) continue;
       const key = `${resource}:${id.toLowerCase()}`;
-      byKey.set(key, { resource, id: id.toLowerCase(), reason, label: labels.get(id.toLowerCase()) ?? null });
+      // F3-J2: o código vai junto quando existe. A C3 grava na mesma lista os avisos ("Migrado, confira: …", code
+      // 'aviso'), que VIERAM para o sistema novo; a tela precisa separá-los do que não veio.
+      byKey.set(key, { resource, id: id.toLowerCase(), reason, label: labels.get(id.toLowerCase()) ?? null, ...(typeof code === 'string' && code ? { code } : {}) });
     }
   }
   const all = [...byKey.values()].sort((a, b) => a.resource.localeCompare(b.resource) || (a.label ?? '').localeCompare(b.label ?? '') || a.id.localeCompare(b.id));
-  return { notMigratedCount: all.length, items: all.slice(0, LEGACY_REPORT_MAX_ITEMS), generatedAt };
+  const warnings = all.filter(legacyItemCameWithWarning).length;
+  return {
+    notMigratedCount: all.length,
+    ...(warnings > 0 ? { missingCount: all.length - warnings } : {}),
+    items: all.slice(0, LEGACY_REPORT_MAX_ITEMS),
+    generatedAt,
+  };
 }
 
 /** Postgres: dentro de `withTenantScope` da empresa da sessão (RLS da tabela e do legado). */
@@ -86,6 +108,7 @@ export function postgresLegacyMigrationReportReader(database: DatabaseService): 
         const found = await tx.execute(sql`
           SELECT id::text AS id,
                  pg_catalog.left(pg_catalog.btrim(COALESCE(NULLIF(data ->> 'name', ''), NULLIF(data ->> 'title', ''), NULLIF(data ->> 'clientName', ''),
+                   NULLIF(data ->> 'description', ''), NULLIF(data ->> 'customer', ''), NULLIF(data ->> 'customerName', ''),
                    CASE WHEN data ? 'number' THEN 'nº ' || (data ->> 'number') END)), ${LABEL_MAX}) AS label
             FROM public.workspace_records
            WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}

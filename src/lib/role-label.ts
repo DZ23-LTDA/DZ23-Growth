@@ -5,8 +5,9 @@
  * product already uses everywhere else for the same idea.
  */
 const ROLE_LABEL: Record<string, string> = {
-  platform_owner: "Dono da plataforma",
-  super_admin: "Administrador da plataforma",
+  // ADM-SEP: um papel só; o apelido legado super_admin mostra o mesmo nome.
+  platform_owner: "Dono da Plataforma DZ23",
+  super_admin: "Dono da Plataforma DZ23",
   tenant_owner: "Proprietário",
   tenant_admin: "Administrador",
   company_owner: "Proprietário da empresa",

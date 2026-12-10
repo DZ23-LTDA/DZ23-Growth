@@ -98,7 +98,7 @@ describeWithDatabase('F2-D1: contratos recorrentes no PostgreSQL', () => {
        VALUES ($1, $2, 'servico', 'simples', 'Suporte', $3, 'H', 'u') RETURNING id`, [tenantId, companyId, `SUP-${randomUUID().slice(0, 8)}`],
     )).rows[0]!.id;
     const salesperson = (await admin.query<{ id: string }>(
-      `INSERT INTO public.salespeople (tenant_id, company_id, name) VALUES ($1, $2, 'Vera Vendas') RETURNING id`, [tenantId, companyId],
+      `INSERT INTO public.salespeople (tenant_id, company_id, name, created_by) VALUES ($1, $2, 'Vera Vendas', 'teste:fixture') RETURNING id`, [tenantId, companyId],
     )).rows[0]!.id;
     return { party, item, variant, otherItem, salesperson };
   }

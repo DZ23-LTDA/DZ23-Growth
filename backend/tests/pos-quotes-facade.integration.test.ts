@@ -56,7 +56,7 @@ describeWithDatabase('F2-F2: orçamentos do PDV no domínio de vendas (Postgres 
        VALUES ($1, $2, $3, 'pf', ARRAY['customer'], 'Maria Cliente F2', 'dono', 'dono', 'dono')`, [CLIENTE, tenantId, companyA],
     );
     await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'servico', 'Corte masculino', $4, 60.00, 'dono')`, [CORTE, tenantId, companyA, `CORTE-${randomUUID()}`]);
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [LUCAS, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
   });
 
   afterAll(async () => {

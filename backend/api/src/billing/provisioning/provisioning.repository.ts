@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { companies, companyMemberships, tenantMemberships } from '../../membership/index.js';
 import { billingOnboardingRequests, workspaces } from './provisioning.schema.js';
 import { assignMemberPresetProfile, provisionCompanyAccessPresets } from '../../access-control/access.repository.js';
+import { provisionFinanceDefaults } from '../../finance/setup/setup.repository.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { DatabaseClient } from '../../database/connection/client.js';
@@ -77,6 +78,8 @@ export class DrizzleBillingProvisioningRepository implements BillingProvisioning
           status: 'active',
         })
         .returning();
+      // F3-B1: padrões do financeiro (categorias, "Caixa da empresa", configurações) na mesma transação.
+      await provisionFinanceDefaults(client, { tenantId: input.tenantId, companyId });
       await provisionCompanyAccessPresets(client, { tenantId: input.tenantId, companyId });
       return inserted;
     });

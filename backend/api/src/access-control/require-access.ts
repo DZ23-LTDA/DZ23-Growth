@@ -54,6 +54,10 @@ const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   credit_checks: 'a consulta de crédito',
   data_imports: 'a importação de dados',
   privacy_requests: 'os pedidos de privacidade',
+  charges: 'cobranças',
+  reconciliation: 'a conciliação bancária',
+  payment_batches: 'pagamentos em lote',
+  finance_setup: 'as configurações do financeiro',
 };
 
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {
@@ -100,14 +104,11 @@ export async function requireAnyAccess(request: FastifyRequest, targets: readonl
   throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', first));
 }
 
-/** Catálogos do financeiro: ler com finance_payables, gravar exige settings.edit (mapa da C2). */
-const FINANCE_CATALOGS = new Set<WorkspaceRecordResource>(['finance-categories', 'finance-cost-centers']);
-
-/** Alvo de acesso de um registro de workspace para uma ação. */
+/**
+ * Alvo de acesso de um registro de workspace para uma ação. F3-C5: o financeiro antigo (títulos, categorias
+ * e centros de custo em JSON) não tem mais alvo — `accessResourceFor` responde 410 RESOURCE_MOVED.
+ */
 export function workspaceAccessTarget(resource: WorkspaceRecordResource, record: WorkspaceRecordData | undefined, action: AccessAction): AccessTarget {
-  if (FINANCE_CATALOGS.has(resource)) {
-    return action === 'view' ? { resource: 'finance_payables', action: 'view' } : { resource: 'settings', action: 'edit' };
-  }
   const data = record ?? {};
   const target: AccessTarget = { resource: accessResourceFor(resource, data), action };
   if (!record) return target;
@@ -133,36 +134,22 @@ export async function requireWorkspaceAccess(
 /**
  * F1-FIX12 item 7: decisão de acesso ANTES de validar o corpo, o estado ou chamar a cobrança.
  * Confere só a ação no recurso (sem registro, sem consultar o banco): quem não tem a ação recebe
- * 403 sempre, nunca 404/409/422, e nada de cobrança ou transição roda por ele. No financeiro o
- * recurso sai da direção do PRÓPRIO corpo; sem direção no corpo, na criação vale "a receber"
- * (o padrão de `accessResourceFor`) e na edição/exclusão basta a ação em uma das direções — a
- * conferência completa com o registro (direção gravada, dono, conta e centro) continua depois.
+ * 403 sempre, nunca 404/409/422, e nada de cobrança ou transição roda por ele. A conferência
+ * completa com o registro (dono, unidade) continua depois. O corpo não muda o recurso exigido
+ * (desde a F3-C5 nenhum recurso de registro depende dele; o financeiro antigo responde 410).
  */
 export async function requireWorkspaceActionFirst(
   request: FastifyRequest,
   resource: WorkspaceRecordResource,
   action: AccessAction,
-  rawBody?: unknown,
+  _rawBody?: unknown,
 ): Promise<void> {
-  const body = rawBody !== null && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody as Record<string, unknown> : {};
-  if (resource === 'finance' && typeof body.direction !== 'string' && action !== 'create') {
-    const access = await accessService(request).forRequest(request);
-    const actorId = request.actor?.id ?? '';
-    const candidates = possibleAccessResources(resource);
-    if (candidates.some((candidate) => decideAccess(actorId, access, { resource: candidate, action }).allowed)) return;
-    const target = { resource: candidates[0]!, action };
-    throw new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', target));
-  }
-  const direction = resource === 'finance' && typeof body.direction === 'string' ? { direction: body.direction } : {};
-  const target = workspaceAccessTarget(resource, undefined, action);
-  await requireAccess(request, resource === 'finance' ? { ...target, resource: accessResourceFor(resource, direction) } : target);
+  await requireAccess(request, workspaceAccessTarget(resource, undefined, action));
 }
 
-/** Recursos de acesso que um recurso de registro pode exigir (finance depende da direção). */
+/** Recursos de acesso que um recurso de registro exige. */
 function possibleAccessResources(resource: WorkspaceRecordResource): AccessResource[] {
-  if (FINANCE_CATALOGS.has(resource)) return ['finance_payables'];
-  if (resource === 'finance') return ['finance_receivables', 'finance_payables'];
-  return [accessResourceFor(resource, {})];
+  return [accessResourceFor(resource)];
 }
 
 const SCOPED: ReadonlySet<AccessResource> = new Set(['finance_receivables', 'finance_payables', 'bank_accounts']);
@@ -188,7 +175,6 @@ export async function workspaceListAccess(request: FastifyRequest, resource: Wor
     const target = { resource: candidates[0]!, action: 'view' as const };
     return { mode: 'denied', error: new AccessDeniedError('ACCESS_ACTION_DENIED', accessDeniedMessage('ACCESS_ACTION_DENIED', target)) };
   }
-  if (FINANCE_CATALOGS.has(resource)) return { mode: 'all', access };
   const unrestricted = viewable.length === candidates.length && viewable.every((candidate) => {
     const grants = access.grants.filter((grant) => grant.resource === candidate && grant.actions.includes('view'));
     if (grants.every((grant) => grant.ownOnly)) return false;

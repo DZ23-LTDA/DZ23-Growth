@@ -22,7 +22,7 @@ import {
   repriceContract,
 } from './adjustment.service.js';
 import { contractAmountCents, postgresContractsStore } from './contracts.service.js';
-import { MAX_GENERATE_DAYS_BEFORE } from './contracts.types.js';
+import { MAX_GENERATE_DAYS_BEFORE, PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from './contracts.types.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseClient } from '../database/connection/client.js';
@@ -32,7 +32,7 @@ import type { SalesContext, SalesDocumentCommand, SalesService } from '../sales/
 import type { AdjustmentLocks, ContractNotice, ContractNoticePort } from './adjustment.service.js';
 import type { ContractsScope } from './contracts.repository.js';
 import type { ContractsStore } from './contracts.service.js';
-import type { ContractAdjustmentRecord, ContractDiscount, ContractItemInput, ContractPatch, RecurringContract } from './contracts.types.js';
+import type { ContractAdjustmentRecord, ContractBillingSettings, ContractDiscount, ContractItemInput, ContractPatch, RecurringContract } from './contracts.types.js';
 
 /**
  * F2-D4: gerador de cobranças recorrentes (`RecurringBillingJob.run({ now, tenantId?, companyId? })`).
@@ -58,6 +58,12 @@ import type { ContractAdjustmentRecord, ContractDiscount, ContractItemInput, Con
  * `aplicado`, as linhas do contrato ficam repreçadas). Sem índice (ou sem aviso a tempo) → `adiado`,
  * cobra o valor atual, avisa ("Reajuste adiado: índice de <mês> ainda não publicado") e reavalia na
  * competência seguinte. Recusado → valor antigo.
+ *
+ * F3-FIX15: contrato com mandato Pix Automático ATIVO gera com antecedência efetiva = max(antecedência configurada,
+ * `PIX_AUTOMATICO_MANDATE_LEAD_DAYS`), para a parcela cair na janela do agendamento (hoje + 2 a hoje + 10). Só
+ * muda QUANDO a competência é gerada (e, junto, o dia da proposta de reajuste); competência, vencimento e valor
+ * ficam iguais. Os mandatos ativos são lidos uma vez por empresa e execução; sem mandato ativo (ou revogado),
+ * vale a antecedência configurada. Falha na leitura: segue a configurada e registra `PIX_MANDATE_READ_FAILED`.
  */
 
 export const RECURRING_BILLING_LEASE_PREFIX = 'recurring-billing';
@@ -122,6 +128,16 @@ export interface BillingRunSummary {
   errors: BillingError[];
 }
 
+/** F3-FIX15: contratos da empresa com mandato Pix Automático ATIVO (status 'ativa'). */
+export interface BillingMandateSource<Tx> {
+  contractsWithActiveMandate(tx: Tx, scope: ContractsScope): Promise<ReadonlySet<string>>;
+}
+
+/** F3-FIX15: antecedência efetiva da geração (com mandato ativo, no mínimo a janela do Pix Automático). */
+export function effectiveBillingTiming(billing: Pick<ContractBillingSettings, 'generateDaysBefore'>, activeMandate: boolean): Pick<ContractBillingSettings, 'generateDaysBefore'> {
+  return activeMandate ? { generateDaysBefore: Math.max(billing.generateDaysBefore, PIX_AUTOMATICO_MANDATE_LEAD_DAYS) } : { generateDaysBefore: billing.generateDaysBefore };
+}
+
 /** F2-FIX12: a pessoa do contrato está anonimizada (LGPD)? Na transação da competência. */
 export interface BillingPartyGuard<Tx> {
   isAnonymized(tx: Tx, scope: ContractsScope, partyId: string): Promise<boolean>;
@@ -158,6 +174,8 @@ export type RecurringBillingJobOptions<Tx> = {
   runs: BillingRunsStore<Tx>;
   /** F2-FIX12: pessoa anonimizada não é cobrada. */
   parties: BillingPartyGuard<Tx>;
+  /** F3-FIX15: mandatos Pix Automático ativos (antecedência mínima). Sem ela: nenhum contrato tem mandato. */
+  mandates?: BillingMandateSource<Tx>;
   indexRates: (scope: ContractsScope) => BillingIndexRates;
   companies: DueCompaniesSource;
   lease: BillingLease;
@@ -241,13 +259,14 @@ export class RecurringBillingJob<Tx = unknown> {
     try {
       const outcome = await this.options.lease.run(`${RECURRING_BILLING_LEASE_PREFIX}:${scope.tenantId}:${scope.companyId}`, async (lease) => {
         const contracts = await this.options.store.repository.list(scope, { status: 'ativo' });
+        const withMandate = contracts.length > 0 ? await this.activeMandates(scope, tally) : new Set<string>();
         for (const summary of contracts) {
           await lease.checkpoint();
           tally.contracts += 1;
           // F2-FIX9: erro num contrato (ex.: leitura) é falha isolada dele; os demais da empresa seguem
           // e a execução é registrada. (A perda do lease em `checkpoint` continua abortando a empresa.)
           try {
-            await this.processContract(scope, summary.id, now, today, tally);
+            await this.processContract(scope, summary.id, now, today, tally, withMandate.has(summary.id));
           } catch (error) {
             tally.failures += 1;
             tally.errors.push({ contractId: summary.id, code: errorCode(error, 'CONTRACT_FAILED') });
@@ -289,22 +308,35 @@ export class RecurringBillingJob<Tx = unknown> {
     }
   }
 
+  /** F3-FIX15: contratos com mandato ativo; erro na leitura → nenhum (vale a antecedência configurada) e registro. */
+  private async activeMandates(scope: ContractsScope, tally: Tally): Promise<ReadonlySet<string>> {
+    const source = this.options.mandates;
+    if (!source) return new Set<string>();
+    try {
+      return await this.options.store.transaction(scope, (tx) => source.contractsWithActiveMandate(tx, scope));
+    } catch {
+      tally.errors.push({ code: 'PIX_MANDATE_READ_FAILED' });
+      return new Set<string>();
+    }
+  }
+
   /** Proposta de reajuste (quando é hora) e as competências vencidas, uma transação por competência. */
-  private async processContract(scope: ContractsScope, id: string, now: Date, today: string, tally: Tally): Promise<void> {
+  private async processContract(scope: ContractsScope, id: string, now: Date, today: string, tally: Tally, activeMandate = false): Promise<void> {
     for (let attempt = 0; attempt < MAX_BILLINGS_PER_CONTRACT_RUN; attempt += 1) {
       const contract = await this.options.store.repository.get(scope, id);
       if (!contract || contract.status !== 'ativo' || !contract.nextBillingDate || contract.billing.dayOfMonth === undefined) return;
       const dueDate = contract.nextBillingDate;
       const competence = competenceOf(dueDate);
+      const timing = effectiveBillingTiming(contract.billing, activeMandate);
       try {
-        if (await this.propose(scope, contract, now, today)) tally.proposed += 1;
+        if (await this.propose(scope, contract, now, today, timing)) tally.proposed += 1;
       } catch (error) {
         tally.failures += 1;
         tally.errors.push({ contractId: id, competence, code: errorCode(error, 'ADJUSTMENT_PROPOSE_FAILED') });
       }
-      if (billingGenerationDate(contract.billing, dueDate) > today) return;
+      if (billingGenerationDate(timing, dueDate) > today) return;
       try {
-        const effect = await this.generate(scope, contract, competence, now, today);
+        const effect = await this.generate(scope, contract, competence, now, today, timing);
         if (effect === 'race') continue;
         tally.generated += 1;
         if (effect.applied) tally.applied += 1;
@@ -333,11 +365,11 @@ export class RecurringBillingJob<Tx = unknown> {
    * Cria o reajuste `proposto` da próxima cobrança quando chega o dia (15 dias antes da geração) e
    * ainda há tempo de avisar (antes do dia da geração). Índice ausente: nada agora (a geração adia).
    */
-  private async propose(scope: ContractsScope, contract: RecurringContract, now: Date, today: string): Promise<boolean> {
+  private async propose(scope: ContractsScope, contract: RecurringContract, now: Date, today: string, timing: Pick<ContractBillingSettings, 'generateDaysBefore'> = contract.billing): Promise<boolean> {
     const adjustment = contract.adjustment;
     const dueDate = contract.nextBillingDate!;
     if (!adjustment) return false;
-    if (today < adjustmentProposalDate(contract.billing, dueDate) || today >= billingGenerationDate(contract.billing, dueDate)) return false;
+    if (today < adjustmentProposalDate(timing, dueDate) || today >= billingGenerationDate(timing, dueDate)) return false;
     const competence = competenceOf(dueDate);
     const records = await this.options.store.repository.listAdjustments(scope, contract.id);
     if (records.some((record) => record.competence === competence)) return false;
@@ -353,7 +385,7 @@ export class RecurringBillingJob<Tx = unknown> {
     }
     const beforeCents = contractAmountCents(contract);
     const afterCents = repriceContract(contract, percent).amountCents;
-    const deadline = addDays(billingGenerationDate(contract.billing, dueDate), -1);
+    const deadline = addDays(billingGenerationDate(timing, dueDate), -1);
 
     return this.options.store.transaction(scope, async (tx) => {
       const created = await this.options.store.repository.insertAdjustmentOnce(tx, scope, {
@@ -394,7 +426,7 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Uma competência: reajuste, contrato (trava e reconfere), cobrança, venda, vínculo e trilha. */
-  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
+  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string, timing: Pick<ContractBillingSettings, 'generateDaysBefore'> = contract.billing): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
     const { store, locks, sales } = this.options;
     const dueDate = contract.nextBillingDate!;
     const records = await store.repository.listAdjustments(scope, contract.id);
@@ -419,7 +451,7 @@ export class RecurringBillingJob<Tx = unknown> {
           await locks.lock(tx, scope, contract.id, { competence });
           const current = (await store.repository.listAdjustments(scope, contract.id, tx)).find((record) => record.competence === competence);
           if (current?.status === 'proposto') {
-            if (noticeTooLate(current, contract, dueDate)) {
+            if (noticeTooLate(current, timing, dueDate)) {
               deferred = await store.repository.updateAdjustment(tx, scope, current.id, {
                 status: 'adiado', note: 'Aviso dado com menos de 15 dias da geração: reajuste adiado para a competência seguinte',
               }, RECURRING_BILLING_ACTOR);
@@ -580,9 +612,9 @@ export class RecurringBillingJob<Tx = unknown> {
 }
 
 /** Proposta avisada depois do dia da proposta (menos de 15 dias da geração): não aplica. */
-function noticeTooLate(record: ContractAdjustmentRecord, contract: RecurringContract, dueDate: string): boolean {
+function noticeTooLate(record: ContractAdjustmentRecord, timing: Pick<ContractBillingSettings, 'generateDaysBefore'>, dueDate: string): boolean {
   if (!record.notifiedAt) return true;
-  return todayInBrazil(new Date(record.notifiedAt)) > adjustmentProposalDate(contract.billing, dueDate);
+  return todayInBrazil(new Date(record.notifiedAt)) > adjustmentProposalDate(timing, dueDate);
 }
 
 /** Código do erro para o registro (só `A_Z0-9_`); o resto vira o código padrão, sem mensagem. */
@@ -612,9 +644,41 @@ export class InMemoryBillingParties implements BillingPartyGuard<unknown> {
   }
 }
 
+/** F3-FIX15: mandatos ativos em memória (chave `tenant:empresa:contrato`). */
+export class InMemoryBillingMandates implements BillingMandateSource<unknown> {
+  readonly active = new Set<string>();
+
+  activate(scope: ContractsScope, contractId: string): void {
+    this.active.add(`${scope.tenantId}:${scope.companyId}:${contractId}`);
+  }
+
+  revoke(scope: ContractsScope, contractId: string): void {
+    this.active.delete(`${scope.tenantId}:${scope.companyId}:${contractId}`);
+  }
+
+  async contractsWithActiveMandate(_tx: unknown, scope: ContractsScope): Promise<ReadonlySet<string>> {
+    const prefix = `${scope.tenantId}:${scope.companyId}:`;
+    return new Set([...this.active].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length)));
+  }
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Postgres
  * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * F3-FIX15: contratos com mandato Pix Automático 'ativa' (RLS da empresa + filtro explícito; dz23_app já lê
+ * `fin_pix_mandates` pela política de SELECT da E6). Só ids (índice `fin_pix_mandates_status_idx`).
+ */
+export const postgresBillingMandates: BillingMandateSource<DatabaseTransaction> = {
+  async contractsWithActiveMandate(tx, scope) {
+    const result = await tx.execute(sql`
+      SELECT DISTINCT contract_id::text AS contract_id FROM public.fin_pix_mandates
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND status = 'ativa'
+    `);
+    return new Set((result.rows as Array<{ contract_id: string }>).map((row) => String(row.contract_id).toLowerCase()));
+  },
+};
 
 /**
  * F2-FIX12: a pessoa do contrato, na transação da competência (RLS da empresa + filtro explícito). FOR
@@ -726,6 +790,7 @@ export function postgresRecurringBillingJob(options: PostgresRecurringBillingJob
     notices: new WorkspaceTaskNotices(),
     runs: postgresBillingRuns,
     parties: postgresBillingParties,
+    mandates: postgresBillingMandates,
     indexRates: options.indexRates,
     companies: options.companies ?? postgresDueCompanies(database.getSchedulerClient()),
     lease: options.lease ?? new SchedulerLeaseCoordinator(new PostgresSchedulerLeaseStore(database), options.leaseMs ?? 10 * 60_000),

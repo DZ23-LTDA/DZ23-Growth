@@ -7,6 +7,8 @@ import { decideSafeInteraction, observableInteractionStateChanged } from "./lib/
 const config = {
   publicBaseUrl: stripTrailingSlash(process.env.PUBLIC_BASE_URL ?? "https://www.dz23.com.br"),
   appBaseUrl: stripTrailingSlash(process.env.E2E_BASE_URL ?? "https://app.dz23.com.br"),
+  // ADM-SEP: o Admin Master tem domínio próprio; as rotas "admin" são auditadas nele, com login nele.
+  adminBaseUrl: stripTrailingSlash(process.env.ADMIN_BASE_URL ?? "https://adm.dz23.com.br"),
   apiBaseUrl: stripTrailingSlash(process.env.VITE_API_URL ?? "https://api.dz23.com.br"),
   email: process.env.E2E_AUTH_EMAIL ?? "",
   password: resolvePassword(),
@@ -66,6 +68,9 @@ const findings = [];
 const findingKeys = new Set();
 const pendingDiagnostics = [];
 let authenticatedIdentity = { role: "", isPlatformAdmin: false };
+// ADM-SEP: papel único da plataforma; `super_admin` é só o apelido legado aceito na leitura.
+const PLATFORM_ROLE_NAMES = new Set(["platform_owner", "super_admin"]);
+const auditedOrigins = () => [config.publicBaseUrl, config.appBaseUrl, config.adminBaseUrl, config.apiBaseUrl];
 
 page.on("console", (message) => {
   if (!["error", "warning"].includes(message.type())) return;
@@ -90,7 +95,7 @@ page.on("pageerror", (error) => {
 
 page.on("requestfailed", (request) => {
   const url = request.url();
-  if (!url.startsWith(config.publicBaseUrl) && !url.startsWith(config.appBaseUrl) && !url.startsWith(config.apiBaseUrl)) {
+  if (!auditedOrigins().some((origin) => url.startsWith(origin))) {
     return;
   }
   const errorText = request.failure()?.errorText ?? "failed";
@@ -120,7 +125,7 @@ page.on("requestfailed", (request) => {
 
 page.on("response", (response) => {
   const url = response.url();
-  if (!url.startsWith(config.publicBaseUrl) && !url.startsWith(config.appBaseUrl) && !url.startsWith(config.apiBaseUrl)) {
+  if (!auditedOrigins().some((origin) => url.startsWith(origin))) {
     return;
   }
   if (response.status() !== 429 && response.status() < 500) return;
@@ -156,13 +161,16 @@ try {
       await paceRouteAudit(i + 1, authenticatedRoutes.length);
     }
 
-    for (let i = 0; i < adminRoutes.length; i += 1) {
-      const route = adminRoutes[i];
-      adminResults.push(await visitRoute(page, `${config.appBaseUrl}${route}`, "admin"));
-      await paceRouteAudit(i + 1, adminRoutes.length);
-    }
-
     await logout(page);
+
+    if (adminRoutes.length > 0) {
+      await login(page, { baseUrl: config.adminBaseUrl, landing: /\/visao-geral/u });
+      for (let i = 0; i < adminRoutes.length; i += 1) {
+        const route = adminRoutes[i];
+        adminResults.push(await visitRoute(page, `${config.adminBaseUrl}${route}`, "admin"));
+        await paceRouteAudit(i + 1, adminRoutes.length);
+      }
+    }
   }
 
   await Promise.allSettled(pendingDiagnostics);
@@ -173,6 +181,7 @@ try {
     config: {
       publicBaseUrl: config.publicBaseUrl,
       appBaseUrl: config.appBaseUrl,
+      adminBaseUrl: config.adminBaseUrl,
       apiBaseUrl: config.apiBaseUrl,
       authEnabled: config.authEnabled,
       authEmail: config.email ? "set" : "missing",
@@ -202,9 +211,9 @@ try {
   await browser.close();
 }
 
-async function login(targetPage) {
+async function login(targetPage, { baseUrl = config.appBaseUrl, landing = /\/dashboard/u } = {}) {
   await targetPage.context().clearCookies();
-  await targetPage.goto("/auth/login", { waitUntil: "domcontentloaded" });
+  await targetPage.goto(`${baseUrl}/auth/login`, { waitUntil: "domcontentloaded" });
   await targetPage.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();
@@ -222,7 +231,7 @@ async function login(targetPage) {
   targetPage.on("response", recordLoginResponse);
   try {
     await targetPage.getByRole("button", { name: /^entrar$/i }).click();
-    await targetPage.waitForURL(/\/dashboard/, { timeout: 30_000, waitUntil: "domcontentloaded" });
+    await targetPage.waitForURL(landing, { timeout: 30_000, waitUntil: "domcontentloaded" });
     await targetPage.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => undefined);
     await delay(1_000);
   } finally {
@@ -418,7 +427,7 @@ async function visitRoute(targetPage, url, scope) {
   }
 
   if (scope === "admin") {
-    const isSuperAdmin = authenticatedIdentity.role === "super_admin" || authenticatedIdentity.isPlatformAdmin;
+    const isSuperAdmin = PLATFORM_ROLE_NAMES.has(authenticatedIdentity.role) || authenticatedIdentity.isPlatformAdmin;
     if (!isSuperAdmin && !bodyState.hasSuperAdminRestrictedState) {
       addFinding({
         severity: "BLOCKER",

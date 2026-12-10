@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Settings2 } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 
@@ -39,23 +39,13 @@ import { ConfirmDelete } from "@/features/pricing/pricing-ui";
 import { useAccess } from "@/features/access/useAccess";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { useDebounced } from "@/hooks/useDebounced";
 
 /** Tela de vendas que abre um documento (`?documento=<id>`, padrão do formulário único F2-G3). */
 const SALES_DOCUMENT_PATH = "/dashboard/vendas";
 
 type PendingLoss = { opportunity: CrmOpportunity; stage?: CrmStage; position?: number };
 type FormTarget = { opportunity: CrmOpportunity | null; stageId?: string };
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    // F2-J1: sem mudança, sem timer (o timer à toa atualizava a tela 300 ms depois de abrir, à toa).
-    if (Object.is(value, debounced)) return undefined;
-    const timer = window.setTimeout(() => setDebounced(value), ms);
-    return () => window.clearTimeout(timer);
-  }, [value, ms, debounced]);
-  return debounced;
-}
 
 /**
  * F2-G10 — Funil de vendas (Kanban) no domínio novo (`/api/crm/*`, F2-C7). Substitui o

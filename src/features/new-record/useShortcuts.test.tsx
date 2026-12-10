@@ -157,13 +157,24 @@ describe("Atalhos N + letra (F1-G3, risco 5)", () => {
     expect(local()).toBe("/dashboard");
   });
 
-  it("tipo ainda indisponível (N T transferência, N N nota) não faz nada", () => {
+  it("tipo ainda indisponível (N N nota fiscal, só na F4) não faz nada", () => {
     renderShell();
-    press("n");
-    press("t");
     press("n");
     press("n");
     expect(local()).toBe("/dashboard");
+  });
+
+  it("F3-J1: N T abre a nova transferência em Contas bancárias, N B a nova cobrança e N I a Conciliação na aba 'A conciliar'", () => {
+    renderShell();
+    press("n");
+    press("t");
+    expect(local()).toBe("/dashboard/bancos?novo=1");
+    press("n");
+    press("b");
+    expect(local()).toBe("/dashboard/cobrancas?novo=1");
+    press("n");
+    press("i");
+    expect(local()).toBe("/dashboard/conciliacao?aba=conciliar");
   });
 
   it("F2-J1: N V e N O abrem o formulário único; N F o cadastro de fornecedor; N L o Funil", () => {

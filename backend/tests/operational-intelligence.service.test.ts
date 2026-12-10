@@ -44,7 +44,9 @@ function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: 
 describe('OperationalIntelligenceService', () => {
   it('binds tenant and company to every universal timeline and recommendation query', async () => {
     const captured: CapturedCondition[] = [];
-    const service = new OperationalIntelligenceService(databaseWith({}, captured) as never);
+    // F3-C4: as cobranças vencidas vêm da lista de títulos do razão, na transação e na empresa da consulta.
+    const counted: unknown[] = [];
+    const service = new OperationalIntelligenceService(databaseWith({}, captured) as never, async (_transaction, scope) => { counted.push(scope); return 0; });
 
     await service.timeline({ tenantId: 'tenant-a', companyId: 'company-a' }, 100, {}, owner);
     await service.recommendations({ tenantId: 'tenant-b', companyId: 'company-b' }, owner);
@@ -55,8 +57,9 @@ describe('OperationalIntelligenceService', () => {
     const recommendationQueries = captured.slice(6).map(({ condition }) => dialect.sqlToQuery(condition as SQL));
 
     expect(timelineQueries).toHaveLength(6);
-    // F2-I2: registros (só tarefas e financeiro), ações da Sofia, funil e contratos recorrentes.
+    // F2-I2: registros (só tarefas; F3-C4: o financeiro é o razão), ações da Sofia, funil e contratos recorrentes.
     expect(recommendationQueries).toHaveLength(4);
+    expect(counted).toEqual([{ tenantId: 'tenant-b', companyId: 'company-b' }]);
     for (const query of timelineQueries) {
       expect(query.sql).toMatch(/tenant_id.*company_id/u);
       expect(query.params).toEqual(expect.arrayContaining(['tenant-a', 'company-a']));
@@ -85,13 +88,14 @@ describe('OperationalIntelligenceService', () => {
     const service = new OperationalIntelligenceService(databaseWith({
       records: [
         { id: 'task-1', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-20' }, updatedAt: new Date('2026-07-20') },
+        // F3-C4: o registro antigo do financeiro não conta; a cobrança vencida vem do razão (abaixo).
         { id: 'invoice-1', resource: 'finance', data: { status: 'overdue' }, updatedAt: new Date('2026-07-26') },
         { id: 'deleted', resource: 'tasks', data: { status: 'open', dueDate: '2026-07-01' }, deletedAt: new Date('2026-07-25'), updatedAt: new Date('2026-07-25') },
       ],
       operations: [{ id: 'approval-1', status: 'pending_approval' }],
       // F2-I2: o negócio parado vem do funil (C7), não de workspace_records 'deals'; estoque mínimo sai até a F5.
       opportunities: [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'aberta', isDemo: false, deletedAt: null, ownerId: 'vendedor-1', updatedAt: new Date('2026-07-01') }],
-    }) as never);
+    }) as never, async () => 1);
 
     const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' }, owner);
     expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up']);

@@ -59,7 +59,9 @@ function noReportData(data: unknown): boolean {
 import { useFinance, useTasks } from "@/services/hooks";
 import { useInventoryMovements } from "@/services/hooks/useInventory";
 import { usePosSales } from "@/services/hooks/usePos";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
+import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
+import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 import type { Task } from "@/types/sofia";
 
 const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
@@ -265,12 +267,9 @@ export function ReportsPage() {
 
   const consolidated = useMemo(() => {
     const now = Date.now();
-    const invPeriod = invoices.filter((i) => inPeriod(i.paidAt ?? i.createdAt, days));
-    const paidNow = invPeriod.filter((i) => i.status === "paga");
-    const open = invoices.filter((i) => i.status === "aberta");
-    const overdue = invoices.filter((i) =>
-      i.status === "vencida" || (i.status === "aberta" && i.dueAt && new Date(i.dueAt).getTime() < now),
-    );
+    // F3-FIX12: pago pelo dia do pagamento (paidOn), só contas a receber na receita; somas em centavos inteiros.
+    const finance = summarizeInvoices(invoices, { days });
+    const invPeriod = finance.periodRows;
     // F2-I2: estado explícito da oportunidade (C7), não o nome da coluna.
     const pipeline = opportunities;
     const won = pipeline.filter((d) => d.status === "ganha");
@@ -281,9 +280,9 @@ export function ReportsPage() {
     const salesPeriod = sales.filter((s) => s.status === "concluida" && inPeriod(s.createdAt, days));
     const salesRevenue = salesPeriod.reduce((a, s) => a + s.total, 0);
     return {
-      paidRevenue: paidNow.reduce((a, i) => a + i.amount, 0),
-      openReceivable: open.reduce((a, i) => a + i.amount, 0),
-      overdueValue: overdue.reduce((a, i) => a + i.amount, 0),
+      paidRevenue: centsToReais(finance.paidRevenueCents),
+      openReceivable: centsToReais(finance.openReceivableCents),
+      overdueValue: centsToReais(finance.overdueReceivableCents),
       pipelineValue: pipeline.reduce((a, d) => a + d.valueCents, 0) / 100,
       pipelineCount: pipeline.length,
       wonCount: won.length,
@@ -367,6 +366,8 @@ export function ReportsPage() {
         }}
       >
 
+      {showFinance && <InvoiceTruncatedNotice truncated={financeQuery.truncated} />}
+
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
           <CardTitle className="flex items-center gap-2 text-base">
@@ -397,7 +398,7 @@ export function ReportsPage() {
           <ReportCard
             title="Financeiro"
             csv="financeiro.csv"
-            emptyHint="Nenhuma fatura no período. Crie uma fatura em /finance."
+            emptyHint="Nenhuma fatura no período. Lance uma conta em Financeiro."
             metrics={[
               { label: "Recebido", value: fmt(consolidated.paidRevenue) },
               { label: "Em aberto", value: fmt(consolidated.openReceivable) },

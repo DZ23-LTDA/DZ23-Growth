@@ -2,15 +2,18 @@ import { isBusinessBranch, type BusinessBranch } from "../../../backend/shared/s
 import { missionSetFor, type MissionId } from "./missions";
 import { menuEntries } from "./registry";
 import { NEW_RECORD_IDS, type NewRecordId } from "./shortcuts";
-import type { ModuleEntry, ModuleId } from "./types";
+import { inMainMenu, type ModuleEntry, type ModuleId } from "./types";
 
 /**
  * Perfil do ramo da empresa (F1-A5).
  *
- * DEC-63: o ramo só muda ORDEM, DESTAQUE, TERMOS, CARTÕES e MISSÕES. O conjunto de itens
- * do menu é o mesmo em todo ramo; quem decide o acesso é a permissão do servidor. Por isso
- * `menuOrder` é sempre uma permutação de todos os itens do menu e `orderMenuEntries` nunca
- * tira nada — item que o perfil não conhece vai para o fim, na ordem do registro.
+ * DEC-63, revista pela decisão da dona de 08/12/2026 ("não deixe excesso de coisas no menu; o menu
+ * deve ser ajustado de acordo com o ramo de atividade da empresa, assim como a Conta Azul"): o ramo
+ * decide ORDEM, DESTAQUE, TERMOS, CARTÕES, MISSÕES e também QUAIS itens vão ao MENU PRINCIPAL
+ * (`menuBranches` de cada entrada do registro). Os demais itens ficam no grupo "Mais" e a empresa pode
+ * fixá-los no principal. Nada some de verdade: `menuOrder` continua sendo uma permutação de TODOS os
+ * itens do menu, `splitMenu` nunca descarta item (só separa principal e "Mais") e quem decide o
+ * ACESSO é a permissão do servidor (D18). Item que o perfil não conhece vai para o fim, na ordem do registro.
  */
 
 export type BranchProfileKey = BusinessBranch | "nao_definido";
@@ -45,8 +48,10 @@ export const MAX_HIGHLIGHTED = 4;
 
 export interface BranchProfile {
   branch: BranchProfileKey;
-  /** Todos os ids do menu, só reordenados. */
+  /** Todos os ids do menu (principal + "Mais"), só reordenados. */
   menuOrder: ModuleId[];
+  /** Os ids do MENU PRINCIPAL do ramo, na ordem do perfil (sem os que a empresa fixou). */
+  mainMenu: ModuleId[];
   /** No máximo 4, com o selo "Para o seu ramo". */
   highlighted: ModuleId[];
   /** Ordem do menu "Novo" (G3). Todos os tipos, só reordenados. */
@@ -94,11 +99,11 @@ const TERMS_MISTO: Record<TermKey, string> = {
   itens: "Produtos e serviços",
 };
 
-export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> = {
+const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile, "mainMenu">>> = {
   comercio: {
     branch: "comercio",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "notas"]),
-    highlighted: ["caixa", "vendas", "produtos", "estoque"],
+    menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"]),
+    highlighted: ["caixa", "vendas", "financeiro", "cobrancas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
@@ -110,8 +115,8 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
   servicos: {
     branch: "servicos",
     // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque.
-    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "notas"]),
-    highlighted: ["agenda", "vendas", "clientes", "atendimento"],
+    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"]),
+    highlighted: ["agenda", "vendas", "cobrancas", "clientes"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),
@@ -122,7 +127,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
   },
   industria: {
     branch: "industria",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas"]),
     highlighted: ["produtos", "estoque", "compras", "vendas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "produto", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
@@ -134,7 +139,7 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
   },
   misto: {
     branch: "misto",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"]),
     highlighted: ["vendas", "caixa", "agenda", "produtos"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "cliente", "compromisso", "produto", "servico", "orcamento", "receita", "despesa", "nota",
@@ -154,6 +159,24 @@ export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> 
     terms: TERMS_MISTO,
     templates: ["Recibo de venda", "Contrato de prestação de serviço"],
   },
+};
+
+/** Junta o menu principal (ids de `menuOrder` cujo item é do ramo) a cada perfil. */
+function withMainMenu(base: Omit<BranchProfile, "mainMenu">): BranchProfile {
+  const entries = new Map(menuEntries().map((entry) => [entry.id, entry]));
+  const mainMenu = base.menuOrder.filter((id) => {
+    const entry = entries.get(id);
+    return entry !== undefined && inMainMenu(entry, base.branch);
+  });
+  return { ...base, mainMenu };
+}
+
+export const BRANCH_PROFILES: Readonly<Record<BranchProfileKey, BranchProfile>> = {
+  comercio: withMainMenu(BRANCH_PROFILES_BASE.comercio),
+  servicos: withMainMenu(BRANCH_PROFILES_BASE.servicos),
+  industria: withMainMenu(BRANCH_PROFILES_BASE.industria),
+  misto: withMainMenu(BRANCH_PROFILES_BASE.misto),
+  nao_definido: withMainMenu(BRANCH_PROFILES_BASE.nao_definido),
 };
 
 /** Perfil para o ramo gravado na empresa. Sem ramo (ou valor desconhecido) → "nao_definido". */
@@ -178,4 +201,28 @@ export function orderMenuEntries(entries: readonly ModuleEntry[], profile: Branc
     .map((entry, index) => ({ entry, index, rank: rank.get(entry.id) ?? Number.POSITIVE_INFINITY }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ entry }) => ({ entry, highlighted: highlighted.has(entry.id) }));
+}
+
+export interface SplitMenu {
+  /** Menu principal: itens do ramo + os que a empresa fixou, na ordem do perfil. */
+  main: OrderedMenuEntry[];
+  /** Grupo "Mais": o resto do que a pessoa pode ver. */
+  more: OrderedMenuEntry[];
+}
+
+/**
+ * Separa o menu em principal e "Mais" (decisão da dona, 08/12/2026). `entries` já vem filtrado por
+ * permissão, então item sem permissão não aparece em nenhum dos dois. `pinned` são os ids que a empresa
+ * fixou no principal; id desconhecido ou de item que a pessoa não vê é ignorado. Nunca descarta item:
+ * principal + "Mais" tem exatamente os mesmos itens de `entries`.
+ */
+export function splitMenu(entries: readonly ModuleEntry[], profile: BranchProfile, pinned: Iterable<ModuleId>): SplitMenu {
+  const fixed = new Set<ModuleId>(pinned);
+  const ordered = orderMenuEntries(entries, profile);
+  const main: OrderedMenuEntry[] = [];
+  const more: OrderedMenuEntry[] = [];
+  for (const item of ordered) {
+    (inMainMenu(item.entry, profile.branch) || fixed.has(item.entry.id) ? main : more).push(item);
+  }
+  return { main, more };
 }

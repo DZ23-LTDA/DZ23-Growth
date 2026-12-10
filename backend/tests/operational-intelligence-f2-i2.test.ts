@@ -11,6 +11,7 @@ import { workspaceRecords } from '../api/src/workspace-records/workspace-records
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { DatabaseService } from '../api/src/database/index.js';
+import type { OperationalOverdueReceivables } from '../api/src/operational-intelligence/operational-intelligence.service.js';
 import type { SQL } from 'drizzle-orm';
 
 /*
@@ -101,11 +102,14 @@ describe('F2-I2: linha do tempo sem os recursos antigos', () => {
 const OPP = (n: number) => `d0000000-0000-4000-8000-00000000000${n}`;
 const CONTRACT = (n: number) => `e0000000-0000-4000-8000-00000000000${n}`;
 
+/** F3-C4: uma parcela a receber vencida no razão, de outra pessoa ("só os seus" não vê). */
+const overdueOne: OperationalOverdueReceivables = async (_transaction, _scope, view) => (view.ownerId === undefined ? 1 : 0);
+
 const recommendationRows = new Map<unknown, Array<Record<string, unknown>>>([
   [workspaceRecords, [
     { resource: 'tasks', data: { status: 'open', dueDate: '2026-01-02' }, updatedAt: old },
+    // Antigos (F3-C4: inclusive o financeiro antigo): o serviço não pode contá-los mesmo que o banco os devolva.
     { resource: 'finance', data: { status: 'overdue', direction: 'receivable' }, updatedAt: old },
-    // Antigos: o serviço não pode contá-los mesmo que o banco os devolva.
     { resource: 'deals', data: { status: 'open', ownerId: seller }, updatedAt: old },
     { resource: 'contracts', data: { status: 'pending' }, updatedAt: old },
     { resource: 'products', data: { stock: 0, minStock: 5 }, updatedAt: old },
@@ -130,7 +134,7 @@ const recommendationRows = new Map<unknown, Array<Record<string, unknown>>>([
 
 describe('F2-I2: próximas ações no domínio novo', () => {
   it('administrador: funil parado e contratos em rascunho vêm das tabelas novas; nada de estoque nem do recurso antigo', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows));
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne);
     const actions = await service.recommendations(scope, operationalVisibilityFor('admin-1', presetAccess('administrador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([
       ['approval', 1], ['task', 1], ['collection', 1], ['follow_up', 3], ['contract', 2],
@@ -140,26 +144,27 @@ describe('F2-I2: próximas ações no domínio novo', () => {
   });
 
   it('vendedor "só os seus": conta só as próprias oportunidades; contrato não (sem acesso a contratos)', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows));
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne);
     const actions = await service.recommendations(scope, operationalVisibilityFor(seller, presetAccess('vendedor')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['task', 1], ['follow_up', 1]]);
   });
 
   it('contador: nem a consulta do funil nem a de contratos rodam', async () => {
     const captured: Captured[] = [];
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured));
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne);
     const actions = await service.recommendations(scope, operationalVisibilityFor('contador-1', presetAccess('contador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['collection', 1]]);
     expect(captured.some((entry) => entry.table === crmOpportunities || entry.table === salesContracts)).toBe(false);
   });
 
-  it('a leitura de registros se limita a tarefas e financeiro; funil e contratos presos à empresa e sem apagados', async () => {
+  it('a leitura de registros se limita a tarefas (F3-C4: o financeiro vem do razão); funil e contratos presos à empresa e sem apagados', async () => {
     const captured: Captured[] = [];
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured));
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne);
     await service.recommendations(scope, operationalVisibilityFor('dono-1', presetAccess('dono')));
     const dialect = new PgDialect();
     const query = (table: unknown) => dialect.sqlToQuery(captured.find((entry) => entry.table === table)!.condition as SQL);
-    expect(query(workspaceRecords).params).toEqual(expect.arrayContaining(['tasks', 'finance']));
+    expect(query(workspaceRecords).params).toEqual(expect.arrayContaining(['tasks']));
+    expect(query(workspaceRecords).params).not.toContain('finance');
     expect(query(workspaceRecords).params).not.toEqual(expect.arrayContaining(['deals']));
     for (const table of [crmOpportunities, salesContracts]) {
       expect(query(table).sql).toMatch(/tenant_id.*company_id/u);

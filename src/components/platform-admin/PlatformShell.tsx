@@ -12,9 +12,9 @@ import { cn } from "@/lib/utils";
 import { getPlatformAdminRepository } from "@/features/platform-admin/PlatformAdminRepository";
 import { PlatformGate } from "./PlatformGate";
 import { useAuth } from "@/hooks/useAuth";
-import { isAdminMasterHost } from "@/config/runtime";
 
-const ADMIN_PATH_PREFIX = isAdminMasterHost(window.location.hostname) ? "" : "/dashboard/administracao";
+/** ADM-SEP: o PlatformShell só existe no domínio do Admin Master, onde as telas ficam na raiz. */
+const ADMIN_PATH_PREFIX = "";
 const NAV = [
   ["visao-geral", "Visão geral", Gauge], ["produtos", "Produtos", Store],
   ["organizacoes", "Organizações", Boxes], ["empresas", "Empresas", Building2],

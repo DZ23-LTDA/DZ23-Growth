@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 
 import { tenantMemberships, companyMemberships, companies } from '../../membership/index.js';
 import { assignMemberPresetProfile, provisionCompanyAccessPresets } from '../../access-control/access.repository.js';
+import { provisionFinanceDefaults } from '../../finance/setup/setup.repository.js';
 
 import type { DatabaseService } from '../../database/index.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
@@ -106,6 +107,8 @@ export class DrizzlePlatformOwnerRepository implements PlatformOwnerProvisioning
         .returning()
         .execute();
       // F1-C3: a empresa nasce com os 8 perfis prontos, na mesma transação e no mesmo escopo.
+      // F3-B1: padrões do financeiro (categorias, "Caixa da empresa", configurações) na mesma transação.
+      await provisionFinanceDefaults(client, { tenantId: input.tenantId, companyId });
       await provisionCompanyAccessPresets(client, { tenantId: input.tenantId, companyId });
       return inserted;
     });

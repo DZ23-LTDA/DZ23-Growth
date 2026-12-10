@@ -178,6 +178,8 @@ export function describeConnectedBy(connectedBy: string | undefined): string {
 // ele. Sem essa informação, nada aparece como pronto ("nada anunciado sem funcionar").
 export type ProviderIntegrationMode = "real" | "simulador" | "sem_credencial" | "desligado";
 
+export type ProviderIntegrationGroup = "financeiro" | "cadastros" | "mensagens";
+
 export interface ProviderIntegrationCard {
   id: string;
   name: string;
@@ -185,6 +187,8 @@ export interface ProviderIntegrationCard {
   description: string;
   /** Provedor pago/privado: sem a credencial plugada, fica "Pronto, aguardando credencial". */
   requiresCredential: boolean;
+  /** F3-F1: grupo do cartão de saúde. */
+  group: ProviderIntegrationGroup;
 }
 
 /** O que o backend devolve (index-rates/index.ts → indexRatesIntegrationStatus; credit/index.ts → creditCheckIntegrationStatus). */
@@ -194,7 +198,68 @@ export interface ProviderIntegrationServerStatus {
   mode: ProviderIntegrationMode;
 }
 
+/**
+ * F3-F1: RESERVA. Os cartões de provedor vêm do servidor (GET /api/integrations/providers); esta lista
+ * só aparece quando o servidor não responde, marcada "Não confirmado" e sem anunciar nada como pronto.
+ * A ordem é a mesma do servidor (backend/api/src/integrations/health/index.ts).
+ */
 export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
+  {
+    id: "open-finance",
+    name: "Open Finance (extratos dos bancos)",
+    provider: "Agregador de Open Finance",
+    description: "Traz o extrato das contas bancárias da empresa sozinho, para a conciliação. Sem o agregador, importe o extrato em OFX ou CSV.",
+    requiresCredential: true,
+    group: "financeiro",
+  },
+  {
+    id: "pix-bcb",
+    name: "Pix (padrão do Banco Central)",
+    provider: "PSP da empresa — API Pix do Banco Central",
+    description: "Pix cobrança, Pix com vencimento e Pix Automático, com baixa sozinha quando o cliente paga.",
+    requiresCredential: true,
+    group: "financeiro",
+  },
+  {
+    id: "parceiro-cobranca",
+    name: "Boleto e cobrança (parceiro)",
+    provider: "Parceiro regulado de cobrança",
+    description: "Boleto híbrido com Pix e pagamento de contas em lote pela subconta da empresa no parceiro.",
+    requiresCredential: true,
+    group: "financeiro",
+  },
+  {
+    id: "cartao-stripe",
+    name: "Cartão em até 12x (Stripe)",
+    provider: "Stripe — conta conectada da empresa",
+    description: "Link de pagamento por cartão de crédito em até 12 vezes, na conta Stripe da própria empresa.",
+    requiresCredential: true,
+    group: "financeiro",
+  },
+  {
+    id: "email",
+    name: "E-mail",
+    provider: "Resend ou SMTP da empresa",
+    description: "Canal de e-mail da régua de cobrança.",
+    requiresCredential: true,
+    group: "mensagens",
+  },
+  {
+    id: "sms",
+    name: "SMS",
+    provider: "Provedor de SMS",
+    description: "Canal de SMS da régua de cobrança.",
+    requiresCredential: true,
+    group: "mensagens",
+  },
+  {
+    id: "whatsapp",
+    name: "WhatsApp",
+    provider: "WhatsApp da empresa",
+    description: "Canal de WhatsApp da régua de cobrança.",
+    requiresCredential: true,
+    group: "mensagens",
+  },
   {
     id: "indices-reajuste",
     name: "Índices de reajuste (Banco Central)",
@@ -202,6 +267,7 @@ export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
     description:
       "IPCA, IGP-M e INPC mensais para o reajuste de contratos recorrentes. Serviço público, sem credencial. Mês ainda não publicado adia o reajuste com aviso; nunca vira zero.",
     requiresCredential: false,
+    group: "cadastros",
   },
   // F2-B5: provedor pago; sem a credencial plugada pela dona fica "Pronto, aguardando credencial".
   {
@@ -211,8 +277,19 @@ export const PROVIDER_INTEGRATION_CARDS: readonly ProviderIntegrationCard[] = [
     description:
       "Score, negativações, protestos, ações e falência do cliente ou fornecedor, com recomendação de aprovar, analisar ou recusar. Consulta paga: nada é cobrado sem você confirmar o custo, e uma consulta de menos de 30 dias é reaproveitada.",
     requiresCredential: true,
+    group: "cadastros",
+  },
+  {
+    id: "rotinas-financeiro",
+    name: "Rotinas automáticas do financeiro",
+    provider: "Worker do financeiro do DZ23",
+    description: "Recorrências, extratos automáticos, DDA e régua de cobrança que rodam sozinhos.",
+    requiresCredential: false,
+    group: "financeiro",
   },
 ];
+
+export const PROVIDER_STATUS_CARD_ORDER: readonly string[] = PROVIDER_INTEGRATION_CARDS.map((card) => card.id);
 
 export const PROVIDER_INTEGRATION_MODE_LABELS: Record<ProviderIntegrationMode, string> = {
   real: "Pronto",
@@ -231,4 +308,82 @@ export function providerIntegrationMode(
 ): ProviderIntegrationMode {
   if (!server || server.id !== card.id) return card.requiresCredential ? "sem_credencial" : "desligado";
   return server.mode;
+}
+
+// F3-F1 (item 27 da F2): cartão de saúde dos provedores ---------------------------------------------
+
+export type ProviderHealthStatus = "ok" | "degradado" | "falha" | "nao_configurado";
+
+export interface ProviderHealthResult {
+  status: ProviderHealthStatus;
+  checkedAt: string;
+  latencyMs: number | null;
+  message: string;
+}
+
+/** Um cartão como o servidor devolve (GET /api/integrations/providers). */
+export interface ProviderStatusCard {
+  id: string;
+  name: string;
+  group: ProviderIntegrationGroup;
+  mode: ProviderIntegrationMode;
+  health: ProviderHealthResult | null;
+  lastSuccessAt: string | null;
+  nextAction: string | null;
+}
+
+/** `confirmed: false` = reserva local (o servidor não respondeu); nunca anuncia pronto. */
+export type ResolvedProviderStatusCard = ProviderStatusCard & { confirmed: boolean };
+
+export const PROVIDER_HEALTH_LABELS: Record<ProviderHealthStatus, string> = {
+  ok: "Funcionando",
+  degradado: "Lento ou instável",
+  falha: "Fora do ar",
+  nao_configurado: "Aguardando configuração",
+};
+
+export const PROVIDER_NOT_CHECKED_LABEL = "Ainda não verificado";
+export const PROVIDER_UNCONFIRMED_LABEL = "Não confirmado";
+
+export function providerHealthLabel(health: ProviderHealthResult | null | undefined): string {
+  return health ? PROVIDER_HEALTH_LABELS[health.status] : PROVIDER_NOT_CHECKED_LABEL;
+}
+
+/** "há 5 minutos" a partir do instante da verificação. */
+export function describeCheckedAgo(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "Nunca verificado";
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return "Data desconhecida";
+  const minutes = Math.floor(Math.max(0, now.getTime() - at) / 60_000);
+  if (minutes < 1) return "há menos de 1 minuto";
+  if (minutes < 60) return minutes === 1 ? "há 1 minuto" : `há ${minutes} minutos`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? "há 1 hora" : `há ${hours} horas`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "há 1 dia" : `há ${days} dias`;
+}
+
+/** Data e hora "DD/MM/AAAA HH:MM" (horário local). */
+export function formatProviderDateTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const at = Date.parse(iso);
+  return Number.isNaN(at) ? null : DATE_TIME.format(new Date(at)).replace(",", "");
+}
+
+/**
+ * Lista do servidor (confirmada); sem ela, a reserva fixa marcada "não confirmado": modo que não
+ * promete nada (aguardando credencial ou desligado) e saúde não verificada.
+ */
+export function resolveProviderStatusCards(server: readonly ProviderStatusCard[] | null | undefined): ResolvedProviderStatusCard[] {
+  if (server) return server.map((card) => ({ ...card, confirmed: true }));
+  return PROVIDER_INTEGRATION_CARDS.map((card) => ({
+    id: card.id,
+    name: card.name,
+    group: card.group,
+    mode: providerIntegrationMode(card, null),
+    health: null,
+    lastSuccessAt: null,
+    nextAction: null,
+    confirmed: false,
+  }));
 }

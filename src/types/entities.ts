@@ -9,4 +9,4 @@ export type { Automation } from "@/stores/automationsStore";
 export type { SofiaDocument } from "@/stores/documentsStore";
 export type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 export type { PurchaseOrder, PurchaseStatus } from "@/stores/purchasesStore";
-export type { Invoice, InvoiceStatus } from "@/stores/financeStore";
+export type { Invoice, InvoiceStatus } from "@/features/finance/invoice-view";

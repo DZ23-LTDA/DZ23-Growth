@@ -8,6 +8,10 @@ export const integrationProviderIds = [
   "google_workspace",
   "deepseek",
   "ollama_cloud",
+  // F3-E1: credenciais POR EMPRESA dos provedores de cobrança (DEC-57; Rulings E2/E3/E4).
+  "pix_bcb",
+  "parceiro_asaas",
+  "stripe_connect",
 ] as const;
 
 export type IntegrationProviderId = (typeof integrationProviderIds)[number];

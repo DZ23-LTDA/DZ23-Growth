@@ -50,6 +50,7 @@ import { useDashboardPrefsStore } from "@/stores/dashboardPrefsStore";
 import { missionCatalogEntry, missionHref } from "@/app/modules/missions";
 import { availableNewRecordTypes, newRecordHref } from "@/app/modules/shortcuts";
 import { useBranchProfile } from "@/features/branch/useBranchProfile";
+import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
@@ -285,8 +286,9 @@ export function DashboardPage() {
         </div>
       ) : null}
 
-      {/* F1-F4: missões (se houver) → cartões do ramo → próximo passo. */}
+      {/* F1-F4: missões (se houver) → cartões do ramo → próximo passo. F3-I8: as quatro respostas do financeiro vêm logo depois das missões (só a partir da F3 e só para quem vê). */}
       <MissionsPanel />
+      <FinanceAnswers />
 
       {hasWidget("stats") ? (
         <section aria-labelledby="home-cards-title">

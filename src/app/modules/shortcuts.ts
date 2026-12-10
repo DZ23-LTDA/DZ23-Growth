@@ -4,7 +4,7 @@ import type { SalesFormKind } from "@/features/sales/sales-form.schema";
 
 import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
 import { MODULE_REGISTRY } from "./registry";
-import { isAvailable, type ModuleId, type Phase } from "./types";
+import { CURRENT_PHASE, isAvailable, type ModuleId, type Phase } from "./types";
 
 /**
  * Tipos de "Novo registro" (F1-A5 criou os ids; F1-G3 completou com rótulo, atalho, permissão,
@@ -29,6 +29,8 @@ export const NEW_RECORD_IDS = [
   "venda",
   "orcamento",
   "transferencia",
+  "cobranca",
+  "extrato",
   "nota",
 ] as const;
 
@@ -121,7 +123,17 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   },
   transferencia: {
     label: "Nova transferência", keys: ["n", "t"], access: { resource: "bank_accounts", action: "create" },
-    availableFrom: "F3", moduleId: "financeiro", keywords: ["conta bancaria"],
+    availableFrom: "F3", moduleId: "bancos", keywords: ["conta bancaria"],
+  },
+  cobranca: {
+    label: "Nova cobrança", keys: ["n", "b"], access: { resource: "charges", action: "create" },
+    availableFrom: "F3", moduleId: "cobrancas", keywords: ["boleto", "pix", "link de pagamento", "receber"],
+  },
+  // F3-I8: Importar extrato abre a Conciliação na aba "A conciliar", onde fica o botão de importar. A letra é I (de
+  // Importar): N E já é Novo compromisso desde a F1 e o plano da F3 previa E, que ficaria sem efeito na sequência.
+  extrato: {
+    label: "Importar extrato", keys: ["n", "i"], access: { resource: "reconciliation", action: "create" },
+    availableFrom: "F3", moduleId: "conciliacao", keywords: ["ofx", "csv", "banco", "conciliar", "conciliacao"],
   },
   nota: {
     label: "Nova nota fiscal", keys: ["n", "n"], access: { resource: "fiscal", action: "create" },
@@ -158,10 +170,20 @@ const SALES_FORM_KIND: Partial<Record<NewRecordId, SalesFormKind>> = {
   contrato: "recorrente",
 };
 
+/**
+ * F3-I8: destinos que não são "tela + ?novo=1". A Conciliação não tem formulário de criação: "Importar extrato" leva à
+ * aba onde o botão de importar fica.
+ */
+const FIXED_HREF: Partial<Record<NewRecordId, string>> = {
+  extrato: "/dashboard/conciliacao?aba=conciliar",
+};
+
 /** Caminho da tela com o formulário aberto (`/dashboard/financeiro?novo=1&tipo=pagar`). */
 export function newRecordHref(id: NewRecordId, path?: string): string {
   const salesKind = SALES_FORM_KIND[id];
   if (salesKind) return salesFormHref(salesKind);
+  const fixed = FIXED_HREF[id];
+  if (fixed) return fixed;
   const type = newRecordType(id);
   const base = path ?? MODULE_REGISTRY.find((entry) => entry.id === type.moduleId)!.path;
   const params = new URLSearchParams({ [NEW_RECORD_QUERY.open]: "1" });
@@ -174,12 +196,12 @@ export type CanAccess = (resource: AccessResource, action: AccessAction) => bool
 
 /**
  * Tipos para o menu "Novo": disponíveis na fase atual, permitidos (`create`) e na ordem do ramo
- * (`BranchProfile.newRecordOrder`).
+ * (`BranchProfile.newRecordOrder`). `phase` existe para os testes provarem o que muda na virada.
  */
-export function availableNewRecordTypes(order: readonly NewRecordId[], can: CanAccess): NewRecordType[] {
+export function availableNewRecordTypes(order: readonly NewRecordId[], can: CanAccess, phase: Phase = CURRENT_PHASE): NewRecordType[] {
   const seen = new Set<NewRecordId>();
   const ordered = [...order, ...NEW_RECORD_IDS].filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
   return ordered
     .map((id) => newRecordType(id))
-    .filter((type) => isAvailable(type.availableFrom) && can(type.access.resource, type.access.action));
+    .filter((type) => isAvailable(type.availableFrom, phase) && can(type.access.resource, type.access.action));
 }

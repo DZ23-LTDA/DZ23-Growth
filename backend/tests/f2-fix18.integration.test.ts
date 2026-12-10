@@ -30,8 +30,8 @@ import type { SalesDocumentDraft } from '../api/src/sales/index.js';
  *   item 6  ligar o vendedor em documento travado sem vendedor: só venda confirmada; venda cancelada e
  *           pedido cancelado continuam travados (SALE_LOCKED).
  *   item 7  linha de venda e de contrato para item ou variação excluídos: o banco recusa (23503, nome da FK,
- *           o repositório traduz para SALES_ITEM_NOT_FOUND); título do Financeiro vivo para pessoa excluída
- *           também (PARTY_DELETED) — criar, trocar a pessoa e restaurar.
+ *           o repositório traduz para SALES_ITEM_NOT_FOUND); F3-C5: título do Financeiro antigo o app não grava
+ *           mais (WORKSPACE_RESOURCE_MOVED) — criar, trocar a pessoa e restaurar.
  *   item 8  link de orçamento com decision_name e sem decided_at não existe (CHECK da 001900).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
@@ -156,7 +156,9 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
       FROM public.access_profiles p JOIN public.access_profile_grants g ON g.profile_id = p.id
       WHERE p.tenant_id = $1 AND p.company_id = $2 AND p.is_system GROUP BY p.preset_key`, [tenantId, companyNew]);
     const byPreset = Object.fromEntries(fresh.rows.map((row) => [row.preset_key, row.resources]));
-    expect(byPreset.vendedor).toEqual(['calendar', 'commissions', 'customers', 'inbox', 'products', 'sales', 'tasks']);
+    // F3-A1 (20261203000100): o vendedor ganhou cobranças e contas a receber "só os seus"; credit_checks segue fora.
+    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'inbox', 'products', 'sales', 'tasks']);
+    expect(byPreset.vendedor).not.toContain('credit_checks');
     expect(byPreset.financeiro).toContain('credit_checks');
     // Perfil próprio (não pronto) com credit_checks: a empresa decide; o banco aceita.
     const custom = randomUUID();
@@ -219,25 +221,34 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
     await insertItem(ITEM, 2);
   });
 
-  it('item 7: título do Financeiro vivo para pessoa excluída — recusado ao criar, ao trocar a pessoa e ao restaurar', async () => {
+  // F3-C5: o financeiro antigo foi cortado — o app não grava mais título em workspace_records (para pessoa viva ou
+  // excluída), e a guarda da pessoa (finance_party_alive) fica atrás da recusa do corte. O título do razão confere a
+  // pessoa pela FK composta (fin_documents.party_id; B2/H1).
+  it('item 7 (F3-C5): título do Financeiro antigo — o app não cria, não troca a pessoa e não restaura (WORKSPACE_RESOURCE_MOVED)', async () => {
     const title = (partyId: string) => JSON.stringify({ description: 'Mensalidade', direction: 'receber', amountCents: 1000, partyId });
-    expect(await failure(asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
-      VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, 'finance', ${title(EXCLUIDA)}::jsonb, ${owner}, ${owner})`)))).toMatchObject({ code: '23503', message: 'PARTY_DELETED' });
+    for (const party of [EXCLUIDA, CLIENTE]) {
+      expect(await failure(asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+        VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, 'finance', ${title(party)}::jsonb, ${owner}, ${owner})`))), party).toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+    }
+    // Título vivo gravado antes do corte (pelo migrador): o app não troca a pessoa nem a descrição.
     const alive = randomUUID();
-    await asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
-      VALUES (${alive}::uuid, ${tenantId}, ${companyA}, 'finance', ${title(CLIENTE)}::jsonb, ${owner}, ${owner})`));
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
+      VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5)`, [alive, tenantId, companyA, title(CLIENTE), owner]);
     expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = ${title(EXCLUIDA)}::jsonb WHERE id = ${alive}::uuid`))))
-      .toMatchObject({ code: '23503', message: 'PARTY_DELETED' });
+      .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+    expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade de dezembro"}'::jsonb WHERE id = ${alive}::uuid`))))
+      .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
     // Título excluído de pessoa excluída (gravado antes) não volta.
     const old = randomUUID();
     await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, deleted_at)
       VALUES ($1, $2, $3, 'finance', $4::jsonb, $5, $5, now())`, [old, tenantId, companyA, title(EXCLUIDA), owner]);
     expect(await failure(asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET deleted_at = NULL WHERE id = ${old}::uuid`))))
-      .toMatchObject({ code: '23503', message: 'PARTY_DELETED' });
-    // Outro recurso com a mesma marca não é conferido; mudar só a descrição do título vivo passa.
+      .toMatchObject({ code: '42501', message: 'WORKSPACE_RESOURCE_MOVED' });
+    // Outro recurso com a mesma marca não é conferido.
     await asApp((tx) => tx.execute(sql`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by)
       VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, 'tasks', ${title(EXCLUIDA)}::jsonb, ${owner}, ${owner})`));
-    await asApp((tx) => tx.execute(sql`UPDATE public.workspace_records SET data = data || '{"description":"Mensalidade de dezembro"}'::jsonb WHERE id = ${alive}::uuid`));
+    const stored = await admin.query(`SELECT data ->> 'partyId' AS party, data ->> 'description' AS description FROM public.workspace_records WHERE id = $1`, [alive]);
+    expect(stored.rows).toEqual([{ party: CLIENTE, description: 'Mensalidade' }]);
   });
 
   it('item 4: remover a demonstração — item de demonstração com saldo de estoque fica (kept) e o saldo segue com item vivo', async () => {

@@ -15,6 +15,22 @@ import { contractAdjustmentsRouteAccess } from './f2-contratos-reajuste.js';
 import { lgpdTitularRouteAccess } from './f2-lgpd-titular.js';
 import { quoteShareRouteAccess } from './f2-orcamento-link.js';
 import { partyReceivablesRouteAccess } from './f2-recebiveis-pessoa.js';
+import { financeSetupRouteAccess } from './f3-cadastros-financeiros.js';
+import { bankStatementsRouteAccess } from './f3-extratos.js';
+import { integrationHealthRouteAccess } from './f3-saude-integracoes.js';
+import { bankConnectionsRouteAccess } from './f3-conexoes.js';
+import { chargesRouteAccess } from './f3-cobrancas.js';
+import { financeTitlesRouteAccess } from './f3-titulos.js';
+import { cashFlowRouteAccess } from './f3-fluxo.js';
+import { financeDreRouteAccess } from './f3-dre.js';
+import { financeRecurrencesRouteAccess } from './f3-recorrencias.js';
+import { paymentWebhooksRouteAccess } from './f3-webhooks-pagamento.js';
+import { pixMandatesRouteAccess } from './f3-pix-automatico.js';
+import { paymentBatchesRouteAccess } from './f3-lotes.js';
+import { reconciliationRouteAccess } from './f3-conciliacao.js';
+import { ddaRouteAccess } from './f3-dda.js';
+import { dunningRouteAccess } from './f3-regua.js';
+import { dunningDeliveryRouteAccess } from './f3-regua-entrega.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -38,7 +54,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

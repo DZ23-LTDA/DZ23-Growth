@@ -4,7 +4,7 @@ import { BRANCH_PROFILES } from "@/app/modules/branch-profiles";
 import type { DashboardSummaryDto } from "@/services/dashboard.service";
 import { fakeAccess } from "@/test/access";
 
-import { HOME_CARDS, homeCardState, visibleHomeCards } from "./homeCards";
+import { FINANCE_ANSWERS, FINANCE_ANSWER_IDS, HOME_CARDS, homeCardState, visibleFinanceAnswers, visibleHomeCards } from "./homeCards";
 
 function summary(): DashboardSummaryDto {
   return {
@@ -39,9 +39,15 @@ const ok = (data: DashboardSummaryDto) => ({ isError: false, isLoading: false, d
 
 describe("cartões do Início (F1-F4)", () => {
   it("segue a ordem do ramo: serviços mostra agenda_hoje antes de caixa_hoje", () => {
-    const ids = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set()).map((card) => card.id);
-    expect(ids.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
-    expect(ids.indexOf("agenda_hoje")).toBeLessThan(ids.indexOf("caixa_hoje"));
+    // Na F3 o cartão "Caixa" sai (o Saldo de hoje o substitui, F3-I8): a ordem do ramo é conferida na F2 e a agenda
+    // continua na frente dos cartões de dinheiro na F3.
+    const f2 = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set(), "F2").map((card) => card.id);
+    expect(f2.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
+    expect(f2.indexOf("agenda_hoje")).toBeLessThan(f2.indexOf("caixa_hoje"));
+    const f3 = visibleHomeCards(BRANCH_PROFILES.servicos.homeCards, fakeAccess().can, new Set()).map((card) => card.id);
+    expect(f3).not.toContain("caixa_hoje");
+    expect(f3.indexOf("agenda_hoje")).toBeGreaterThanOrEqual(0);
+    expect(f3.indexOf("agenda_hoje")).toBeLessThan(f3.indexOf("a_receber"));
   });
 
   it("sem view no recurso o cartão não aparece (vendedor sem finance_*)", () => {
@@ -108,5 +114,40 @@ describe("cartões do Início (F1-F4)", () => {
 
   it("carregando não é zero nem indisponível", () => {
     expect(homeCardState(HOME_CARDS.a_pagar, { isError: false, isLoading: true, data: undefined })).toEqual({ status: "carregando" });
+  });
+});
+
+describe("as quatro respostas do financeiro (F3-I8)", () => {
+  it("são quatro, na ordem das perguntas do dono, cada uma com a fonte escrita", () => {
+    expect(FINANCE_ANSWER_IDS).toEqual(["saldo_hoje", "entra_e_sai", "atrasados", "mes_no_azul"]);
+    expect(FINANCE_ANSWER_IDS.map((id) => FINANCE_ANSWERS[id].title)).toEqual([
+      "Saldo de hoje", "Entra e sai em 7 e 30 dias", "Quem está atrasado", "O mês fecha no azul?",
+    ]);
+    for (const id of FINANCE_ANSWER_IDS) expect(FINANCE_ANSWERS[id].source.length, id).toBeGreaterThan(20);
+  });
+
+  it("valem a partir da F3: antes da virada ninguém as vê, depois quem pode ver o financeiro vê", () => {
+    const all = fakeAccess().can;
+    expect(visibleFinanceAnswers(all, "F2")).toEqual([]);
+    expect(visibleFinanceAnswers(all, "F3").map((answer) => answer.id)).toEqual(FINANCE_ANSWER_IDS);
+  });
+
+  it("cada resposta pede o recurso que o servidor exige (saldo e fluxo: contas bancárias; atrasados: contas a receber)", () => {
+    expect(FINANCE_ANSWERS.saldo_hoje.access).toEqual(["bank_accounts"]);
+    expect(FINANCE_ANSWERS.entra_e_sai.access).toEqual(["bank_accounts"]);
+    expect(FINANCE_ANSWERS.mes_no_azul.access).toEqual(["bank_accounts"]);
+    expect(FINANCE_ANSWERS.atrasados.access).toEqual(["finance_receivables"]);
+  });
+
+  it("vendedor (só vendas e clientes) não vê nenhuma; financeiro de contas a receber vê só os atrasados", () => {
+    expect(visibleFinanceAnswers(fakeAccess({ allow: ["sales", "customers"] }).can, "F3")).toEqual([]);
+    expect(visibleFinanceAnswers(fakeAccess({ allow: ["finance_receivables"] }).can, "F3").map((answer) => answer.id)).toEqual(["atrasados"]);
+  });
+
+  it("o cartão 'Caixa' do período sai na F3: o Saldo de hoje (conferido com o razão) responde melhor", () => {
+    const cards = (phase: "F2" | "F3") => visibleHomeCards(BRANCH_PROFILES.comercio.homeCards, fakeAccess().can, new Set(), phase).map((card) => card.id);
+    expect(cards("F2")).toContain("caixa_hoje");
+    expect(cards("F3")).not.toContain("caixa_hoje");
+    expect(cards("F3")).toEqual(expect.arrayContaining(["a_receber", "a_pagar", "vendas_mes"]));
   });
 });

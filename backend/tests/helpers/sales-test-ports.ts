@@ -1,7 +1,7 @@
-import { pagePartyReceivables } from '../../api/src/finance/sales-receivables.adapter.js';
+import { pageLedgerPartyReceivables as pagePartyReceivables } from '../../api/src/finance/ledger-receivables.adapter.js';
 
 import type { SalesDocument } from '../../shared/src/sales.js';
-import type { PartyReceivable, PartyReceivablesPage, PartyReceivablesQuery } from '../../api/src/finance/sales-receivables.adapter.js';
+import type { LedgerPartyReceivable as PartyReceivable, LedgerPartyReceivablesPage as PartyReceivablesPage, LedgerPartyReceivablesQuery as PartyReceivablesQuery } from '../../api/src/finance/ledger-receivables.adapter.js';
 import type {
   CommissionsPort,
   InventoryPort,
@@ -12,7 +12,7 @@ import type {
 
 /*
  * F2-C4: portas de vendas em memória para testes (serviço, rotas e app de teste). NÃO são os
- * adaptadores reais: recebíveis de verdade são da C5 (`SalesReceivablesAdapter`, recurso `finance`)
+ * adaptadores reais: recebíveis de verdade são do razão (F3-C1, `LedgerReceivablesAdapter`)
  * e comissões da C6 (`CommissionsService`). Aqui só se registra o que a venda pediu, com a mesma
  * idempotência por `effectKey` do contrato da porta, para o teste conferir "uma chamada, um título".
  */
@@ -84,6 +84,14 @@ export class RecordingReceivablesPort<Tx = unknown> implements ReceivablesPort<T
     return this.receivables
       .filter((row) => row.scopeKey === key && row.partyId === partyId && (row.status === 'aberta' || row.status === 'vencida'))
       .reduce((total, row) => total + row.amountCents - row.paidCents, 0);
+  }
+
+  /** F3-H3: dono novo nos títulos em aberto da venda (aqui só registra; o adaptador real está em sales-owner-transfer.test.ts). */
+  readonly ownerTransfers: Array<{ saleId: string; ownerId: string }> = [];
+
+  async transferOwner(_tx: Tx, input: { saleId: string; ownerId: string }): Promise<{ moved: number }> {
+    this.ownerTransfers.push({ saleId: input.saleId, ownerId: input.ownerId });
+    return { moved: this.receivables.filter((row) => row.saleId === input.saleId && (row.status === 'aberta' || row.status === 'vencida')).length };
   }
 
   /** F2-FIX7: títulos da pessoa para a ficha, com a mesma ordem, filtro e página do adaptador real. */

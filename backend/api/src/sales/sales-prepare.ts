@@ -183,8 +183,12 @@ export function mergeSalesPatch(current: SalesDocument, patch: SalesDocumentPatc
   // na mesma transação). A tela de Vendas nem chega aqui com o vendedor (SalesService.lockedPatch).
   const attachingSalesperson = current.kind === 'venda' && current.status === 'confirmada' && !current.salespersonId
     && typeof (patch as Record<string, unknown>).salespersonId === 'string';
-  const locked = attachingSalesperson ? fields.filter((field) => field !== 'salespersonId') : fields;
-  if (locked.length > 0 || !attachingSalesperson) assertEditable(current, locked);
+  // F3-H3: o DONO da venda confirmada pode mudar (SalesService.lockedPatch exige sales.approve e repassa
+  // os títulos em aberto; o guarda do banco aceita owner_id só em venda confirmada).
+  const transferringOwner = current.kind === 'venda' && current.status === 'confirmada'
+    && typeof (patch as Record<string, unknown>).ownerId === 'string';
+  const locked = fields.filter((field) => !(attachingSalesperson && field === 'salespersonId') && !(transferringOwner && field === 'ownerId'));
+  if (locked.length > 0 || !(attachingSalesperson || transferringOwner)) assertEditable(current, locked);
   const draft = draftFromDocument(current, legacySource) as unknown as Record<string, unknown>;
   for (const field of fields) {
     const value = (patch as Record<string, unknown>)[field];

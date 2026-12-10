@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createBillingPlanFeatures, createBillingPlansFromEnv } from '../api/src/billing/plans/billing-plan.catalog.js';
 import { workspaceModuleFeatureKeys } from '../api/src/workspace-records/index.js';
 import { requiredWorkspaceModuleForResource } from '../api/src/routes/workspace-records/workspace-records.handlers.js';
+import { ResourceMovedError, assertWorkspaceResourceNotMoved } from '../api/src/workspace-records/moved-resources.js';
 import { FEATURE_MATRIX, PLAN_CODES, featureForModule, planSellsFeature, plansForModule } from '../shared/src/plan-matrix.js';
 
 import type { AppEnv } from '../api/src/config/env.js';
@@ -88,12 +89,13 @@ describe('a guarda que a API aplica usa a mesma matriz', () => {
 });
 
 describe('a API não pode ser contornada pela URL', () => {
-  it('exige o módulo Financeiro nas rotas de dados financeiros', () => {
-    // Sem este mapeamento, `GET /api/finance` não passava por verificação de
-    // direito nenhuma. Quem soubesse o endereço obtinha os dados em qualquer
-    // plano, mesmo com o menu escondido e o módulo desativado.
+  it('o financeiro antigo de registros não devolve dado em plano nenhum (F3-C5: 410 antes de qualquer conferência)', () => {
+    // Antes do corte, o mapeamento recurso → módulo impedia `GET /api/finance` de responder em qualquer
+    // plano. Desde a F3-C5 as rotas genéricas do financeiro antigo respondem 410 RESOURCE_MOVED a todos,
+    // antes de módulo, acesso ou banco: não há mais dado para proteger por plano (e o recurso sai do mapa).
     for (const resource of ['finance', 'finance-categories', 'finance-cost-centers'] as const) {
-      expect(requiredWorkspaceModuleForResource(resource)).toBe('finance');
+      expect(requiredWorkspaceModuleForResource(resource)).toBeUndefined();
+      expect(() => assertWorkspaceResourceNotMoved(resource)).toThrow(ResourceMovedError);
     }
     expect(featureForModule('finance')).toBe('modules.business');
   });

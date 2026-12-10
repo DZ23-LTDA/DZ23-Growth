@@ -8,8 +8,10 @@ import { accessDecision } from "../../e2e/helpers/access-denials";
  */
 describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", () => {
   it("nega o detalhe `/api/<recurso>/<id>` de recurso que o perfil não vê", () => {
-    expect(accessDecision("vendedor", "/api/finance/abc")).toEqual({ kind: "deny" });
-    expect(accessDecision("vendedor", "/api/finance")).toEqual({ kind: "deny" });
+    // F3-C5/C6: o financeiro antigo saiu do mapa de recursos do servidor (responde 410 para todos os perfis, o front
+    // nem chama mais); a negação por perfil das rotas novas é do servidor (`/api/finance/titles` etc.).
+    expect(accessDecision("atendente", "/api/finance/abc")).toBeNull();
+    expect(accessDecision("vendedor", "/api/finance")).toBeNull();
     expect(accessDecision("contador", "/api/contacts/abc")).toBeNull();
     expect(accessDecision("contador", "/api/tasks/abc")).toEqual({ kind: "deny" });
   });

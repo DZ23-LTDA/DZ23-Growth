@@ -33,7 +33,7 @@ vi.mock("@/features/parties/lookups", () => ({
     return { data: [] };
   },
 }));
-vi.mock("@/services/hooks/useFinance", () => ({ useCreateFinanceItem: () => ({ mutateAsync: vi.fn() }) }));
+vi.mock("@/features/finance/purchase-payable", () => ({ useCreatePurchasePayable: () => ({ mutateAsync: vi.fn() }), isoDateFromToday: () => "2026-12-09" }));
 vi.mock("@/features/catalog/lookups", () => ({
   useCatalogProducts: (options: { enabled?: boolean } = {}) => {
     calls.products.push(options.enabled !== false);

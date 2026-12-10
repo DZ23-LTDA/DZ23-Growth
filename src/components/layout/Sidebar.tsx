@@ -1,21 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { NavLink } from "react-router";
-import { ChevronDown, ChevronLeft, ChevronRight, Search, Sparkles } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, Pin, PinOff, Search } from "lucide-react";
 
 import type { OrderedMenuEntry } from "@/app/modules/branch-profiles";
 import type { ModuleId } from "@/app/modules/types";
 import { AppLogo } from "@/components/layout/AppLogo";
-import { usePlatformAdminItems, useShellMenu, type ShellMenuSection } from "@/components/layout/useShellMenu";
+import { useShellMenu, type ShellMenuSection } from "@/components/layout/useShellMenu";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { FavoriteSidebarSection } from "@/components/workspace/FavoriteSidebarSection";
+import { useMenuPins } from "@/features/modules/menu-pins";
 import { useAccess } from "@/features/access/useAccess";
 import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { useTasks, useWhatsapp } from "@/services/hooks";
 import { normalizeUnreadCount } from "@/stores/inboxUnread";
-import { APP_ROLE_LABELS, APP_ROLES, type AppRole } from "@/types/auth";
+import { APP_ROLE_LABELS, TENANT_SELECTABLE_ROLES, isPlatformRole, type AppRole } from "@/types/auth";
 
 const COLLAPSE_KEY = "dz23.sidebar.collapsed";
 const OPEN_GROUPS_KEY = "dz23.sidebar.openGroups";
@@ -83,17 +83,20 @@ export interface SidebarProps {
  * Menu principal do app de empresa (F1-B4).
  *
  * Os itens vêm do registro único na ordem do ramo, com o selo "Para o seu ramo" nos destaques.
- * Nenhum item some por ramo, módulo "instalado" ou plano (DEC-63, D18): só a permissão de ver tira.
+ * Decisão da dona (08/12/2026): o menu principal mostra só o que o ramo usa; o resto vai para o
+ * grupo "Mais", e a empresa pode fixar qualquer item no principal. Nada some por ramo, módulo
+ * "instalado" ou plano (DEC-63, D18): só a permissão de ver tira um item.
  */
 export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
   const { user, setRole } = useAuth();
   const menu = useShellMenu();
-  const platformItems = usePlatformAdminItems();
+  const { pin, unpin, canEdit, editHint } = useMenuPins();
   const counters = useCounters();
 
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(readOpenGroups);
   const [search, setSearch] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -121,7 +124,13 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
         .filter((section) => section.items.length > 0),
     [menu.sections, term],
   );
-  const platform = platformItems.filter((item) => matches(item.label, term));
+
+  const moreItems = useMemo(
+    () => menu.more.filter((item) => matches(item.entry.label, term)),
+    [menu.more, term],
+  );
+  // Com filtro digitado, "Mais" abre sozinho se tiver resultado.
+  const showMore = Boolean(term) || moreOpen;
 
   const counterFor = (id: ModuleId) => {
     const key = COUNTER_OF[id];
@@ -212,12 +221,17 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
                 {(isCollapsed || open) && (
                   <div id={listId} className="mt-0.5 flex flex-col gap-0.5">
                     {section.items.map((item) => (
-                      <MenuLink
+                      <MenuRow
                         key={item.entry.id}
                         item={item}
                         collapsed={isCollapsed}
                         counter={counterFor(item.entry.id)}
                         onNavigate={onNavigate}
+                        pinAction={
+                          menu.pinned.has(item.entry.id) && !isCollapsed
+                            ? { kind: "unpin", run: () => unpin(item.entry.id), disabled: !canEdit, hint: editHint }
+                            : undefined
+                        }
                       />
                     ))}
                   </div>
@@ -226,26 +240,44 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
             );
           })}
 
-          {platform.length > 0 && (
+          {menu.more.length > 0 && (!term || moreItems.length > 0) && (
             <div>
-              {!isCollapsed && (
-                <p className="mt-1 flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <Sparkles className="h-3 w-3 text-amber-500" aria-hidden="true" />
-                  Super Admin DZ23
-                </p>
+              <button
+                type="button"
+                onClick={() => setMoreOpen((value) => !value)}
+                aria-expanded={showMore}
+                aria-controls={showMore ? "menu-mais" : undefined}
+                className={cn(
+                  "mt-1 flex min-h-8 w-full items-center gap-2 rounded px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground",
+                  isCollapsed ? "justify-center" : "justify-between",
+                )}
+              >
+                {isCollapsed ? (
+                  <>
+                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                    <span className="sr-only">Mais</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Mais</span>
+                    <ChevronDown className={cn("h-3 w-3 transition-transform", !showMore && "-rotate-90")} aria-hidden="true" />
+                  </>
+                )}
+              </button>
+              {showMore && (
+                <div id="menu-mais" role="group" aria-label="Mais itens" className="mt-0.5 flex flex-col gap-0.5">
+                  {moreItems.map((item) => (
+                    <MenuRow
+                      key={item.entry.id}
+                      item={item}
+                      collapsed={isCollapsed}
+                      counter={counterFor(item.entry.id)}
+                      onNavigate={onNavigate}
+                      pinAction={isCollapsed ? undefined : { kind: "pin", run: () => pin(item.entry.id), disabled: !canEdit, hint: editHint }}
+                    />
+                  ))}
+                </div>
               )}
-              <div className="mt-0.5 flex flex-col gap-0.5">
-                {platform.map((item) => (
-                  <PlainLink
-                    key={item.id}
-                    to={item.path}
-                    label={item.label}
-                    icon={item.icon}
-                    collapsed={isCollapsed}
-                    onNavigate={onNavigate}
-                  />
-                ))}
-              </div>
             </div>
           )}
         </nav>
@@ -260,11 +292,15 @@ export function Sidebar({ mobile = false, onNavigate }: SidebarProps = {}) {
             </label>
             <select
               id="sidebar-ver-como"
-              value={user?.role}
+              value={user && !isPlatformRole(user.role) ? user.role : ""}
               onChange={(event) => setRole(event.target.value as AppRole)}
               className="mt-1 w-full rounded-md border border-sidebar-border bg-background/60 px-2 py-1 text-xs"
             >
-              {APP_ROLES.map((role) => (
+              {/* ADM-SEP: papel de plataforma nunca aparece num seletor do app comum. */}
+              <option value="" disabled>
+                Escolha um papel
+              </option>
+              {TENANT_SELECTABLE_ROLES.map((role) => (
                 <option key={role} value={role}>
                   {APP_ROLE_LABELS[role]}
                 </option>
@@ -286,6 +322,43 @@ function linkClass(collapsed: boolean) {
         : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
       collapsed && "justify-center px-2",
     );
+}
+
+/** Uma linha do menu: o link e, quando cabe, o botão de fixar (em "Mais") ou de tirar do principal. */
+function MenuRow({
+  item,
+  collapsed,
+  counter,
+  onNavigate,
+  pinAction,
+}: {
+  item: OrderedMenuEntry;
+  collapsed: boolean;
+  counter?: number;
+  onNavigate?: () => void;
+  pinAction?: { kind: "pin" | "unpin"; run: () => void; disabled?: boolean; hint?: string };
+}) {
+  if (!pinAction) return <MenuLink item={item} collapsed={collapsed} counter={counter} onNavigate={onNavigate} />;
+  const label = item.entry.label;
+  const pinning = pinAction.kind === "pin";
+  const Icon = pinning ? Pin : PinOff;
+  return (
+    <div className="flex items-center gap-0.5">
+      <div className="min-w-0 flex-1">
+        <MenuLink item={item} collapsed={collapsed} counter={counter} onNavigate={onNavigate} />
+      </div>
+      <button
+        type="button"
+        onClick={pinAction.run}
+        disabled={pinAction.disabled}
+        aria-label={`${pinning ? `Fixar ${label} no menu principal` : `Tirar ${label} do menu principal`}${pinAction.disabled && pinAction.hint ? ` (${pinAction.hint})` : ""}`}
+        title={pinAction.disabled ? pinAction.hint : (pinning ? "Fixar no menu principal" : "Tirar do menu principal")}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
 }
 
 function MenuLink({
@@ -315,7 +388,7 @@ function MenuLink({
         <>
           <span className="min-w-0 flex-1 truncate">{entry.label}</span>
           {highlighted && (
-            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
+            <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-sidebar-foreground ring-1 ring-primary/40">
               {BRANCH_HIGHLIGHT_LABEL}
             </span>
           )}
@@ -343,26 +416,5 @@ function MenuLink({
         )}
       </TooltipContent>
     </Tooltip>
-  );
-}
-
-function PlainLink({
-  to,
-  label,
-  icon: Icon,
-  collapsed,
-  onNavigate,
-}: {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-  collapsed: boolean;
-  onNavigate?: () => void;
-}) {
-  return (
-    <NavLink to={to} onClick={onNavigate} className={linkClass(collapsed)}>
-      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-      {collapsed ? <span className="sr-only">{label}</span> : <span className="min-w-0 flex-1 truncate">{label}</span>}
-    </NavLink>
   );
 }

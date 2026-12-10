@@ -26,6 +26,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/index.js';
 import type { ExistingRecord, ImportBackend, ImportBatch, ImportContext, ImportScope, ImportTarget } from '../imports/index.js';
@@ -49,20 +50,37 @@ export type ImportsPluginDependencies = {
  *   DELETE /api/imports/:id                  desfaz (remove o que criou e não foi usado)
  *   GET    /api/imports/templates/:file      modelo DZ23 (<destino>.csv)
  * Acesso: `data_imports` (ver/criar/excluir) E a ação no recurso de destino (clientes → customers,
- * fornecedores → suppliers, produtos/serviços → products); decisão do perfil ANTES do corpo
+ * fornecedores → suppliers, produtos/serviços → products; F3-C7: títulos → finance_receivables OU
+ * finance_payables, com a direção de cada linha conferida na prévia e o escopo de conta/centro de custo
+ * do perfil; saldos iniciais → bank_accounts com `edit`); decisão do perfil ANTES do corpo
  * (`preParsing` no envio do arquivo, `preValidation` nas demais). Fragmento `f2-importacoes`.
  * Junção: `app.ts` chama `registerImportsRoutes(app)` depois do controle de acesso e de
  * `registerAuditTrailRoutes`; o app de teste passa `{ backend: inMemoryImportBackend(...) }`.
  * O leitor de multipart é registrado num contexto filho (não vale para as outras rotas da API).
  */
-const TARGET_RESOURCE: Readonly<Record<ImportTarget, AccessResource>> = {
-  clientes: 'customers',
-  fornecedores: 'suppliers',
-  produtos: 'products',
-  servicos: 'products',
+/** Recursos do destino: basta a ação em UM deles (F3-C7: títulos a receber ou a pagar; a linha confere a direção). */
+const TARGET_RESOURCES: Readonly<Record<ImportTarget, readonly AccessResource[]>> = {
+  clientes: ['customers'],
+  fornecedores: ['suppliers'],
+  produtos: ['products'],
+  servicos: ['products'],
+  'finance-titles': ['finance_receivables', 'finance_payables'],
+  'bank-opening-balances': ['bank_accounts'],
 };
 const TARGET_ROLE: Readonly<Partial<Record<ImportTarget, PartyRole>>> = { clientes: 'customer', fornecedores: 'supplier' };
-const DESTINATION_RESOURCES: readonly AccessResource[] = ['customers', 'suppliers', 'products'];
+const DESTINATION_RESOURCES: readonly AccessResource[] = ['customers', 'suppliers', 'products', 'finance_receivables', 'finance_payables', 'bank_accounts'];
+
+/**
+ * F3-C7: o saldo inicial ALTERA a conta (bank_accounts `create` é transferência, F3-A1): enviar, gravar e
+ * desfazer saldos pedem `edit`. Os demais destinos usam a ação da rota.
+ */
+function destinationAction(resource: AccessResource, action: AccessAction): AccessAction {
+  return resource === 'bank_accounts' && action !== 'view' ? 'edit' : action;
+}
+
+function destinationTargets(resources: readonly AccessResource[], action: AccessAction): AccessTarget[] {
+  return resources.map((resource) => ({ resource, action: destinationAction(resource, action) }));
+}
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 /** Arquivo de até 10 MB + folga do envelope multipart. */
 const MULTIPART_BODY_LIMIT = IMPORT_LIMITS.maxFileBytes + 1024 * 1024;
@@ -90,7 +108,7 @@ function importsAccessFirst(action: AccessAction, anyDestination = false) {
   return async (request: FastifyRequest): Promise<void> => {
     sessionScope(request, permission);
     await requireAccess(request, { resource: 'data_imports', action });
-    if (anyDestination) await requireAnyAccess(request, DESTINATION_RESOURCES.map((resource) => ({ resource, action })));
+    if (anyDestination) await requireAnyAccess(request, destinationTargets(DESTINATION_RESOURCES, action));
   };
 }
 
@@ -106,10 +124,19 @@ function deny(access: EffectiveAccess, actorId: string, resource: AccessResource
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
 }
 
-function context(request: FastifyRequest, dependencies: RouteDependencies, scope: ImportScope, actorId: string): ImportContext<unknown> {
+/** Nenhum dos recursos do destino permite a ação → 403 (decisão do primeiro, como `requireAnyAccess`). */
+function denyAll(access: EffectiveAccess, actorId: string, resources: readonly AccessResource[], action: AccessAction): void {
+  const targets = destinationTargets(resources, action);
+  if (targets.some((target) => decideAccess(actorId, access, target).allowed)) return;
+  deny(access, actorId, targets[0]!.resource, targets[0]!.action);
+}
+
+function context(request: FastifyRequest, dependencies: RouteDependencies, scope: ImportScope, actorId: string, access: EffectiveAccess): ImportContext<unknown> {
   return {
     scope,
     actorId,
+    // F3-C7: o financeiro confere por linha o direito na direção e o escopo de conta/centro do perfil.
+    access,
     audit: async (event, transaction) => {
       const sink = dependencies.audit;
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
@@ -126,12 +153,14 @@ async function batchFor(request: FastifyRequest, dependencies: RouteDependencies
   const batch = await dependencies.service.get(scope, id);
   const access = await effectiveAccess(request);
   deny(access, actorId, 'data_imports', action, batch.createdBy);
-  deny(access, actorId, TARGET_RESOURCE[batch.target], action === 'view' ? 'view' : action);
+  denyAll(access, actorId, TARGET_RESOURCES[batch.target], action === 'view' ? 'view' : action);
   return { batch, access, actorId };
 }
 
 function canUpdate(target: ImportTarget, actorId: string, access: EffectiveAccess) {
   return (existing: ExistingRecord): boolean => {
+    // F3-C7: título do financeiro e saldo inicial nunca são atualizados pela importação.
+    if (target === 'finance-titles' || target === 'bank-opening-balances') return false;
     const role = TARGET_ROLE[target];
     if (role) return decidePartyEdit(actorId, access, { roles: (existing.roles ?? []) as PartyRole[], ownerId: existing.ownerId }, [role]).allowed;
     return decideAccess(actorId, access, { resource: 'products', action: 'edit', record: { ownerId: existing.ownerId } }).allowed;
@@ -140,6 +169,17 @@ function canUpdate(target: ImportTarget, actorId: string, access: EffectiveAcces
 
 function canRemove(target: ImportTarget, actorId: string, access: EffectiveAccess) {
   return (existing: ExistingRecord): boolean => {
+    // F3-C7: desfazer título = cancelar parcela (`delete`) e, se a importação deu baixa, estornar (`approve`),
+    // na direção do título e com o dono ("só os seus"). Saldo inicial: `edit` na conta.
+    if (target === 'finance-titles') {
+      const direction = existing.finance?.direction;
+      if (!direction) return false;
+      const resource: AccessResource = direction === 'receber' ? 'finance_receivables' : 'finance_payables';
+      const record = { ownerId: existing.ownerId };
+      if (!decideAccess(actorId, access, { resource, action: 'delete', record }).allowed) return false;
+      return !existing.finance?.settled || decideAccess(actorId, access, { resource, action: 'approve', record }).allowed;
+    }
+    if (target === 'bank-opening-balances') return decideAccess(actorId, access, { resource: 'bank_accounts', action: 'edit' }).allowed;
     if (TARGET_ROLE[target]) return decidePartyDelete(actorId, access, { roles: (existing.roles ?? []) as PartyRole[], ownerId: existing.ownerId }).allowed;
     return decideAccess(actorId, access, { resource: 'products', action: 'delete', record: { ownerId: existing.ownerId } }).allowed;
   };
@@ -186,9 +226,9 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       companyQuerySchema.parse(queryObject(request));
       const { fields, file } = parseMultipart(request.body, request.headers['content-type']);
       const { target, source } = uploadFieldsSchema.parse({ ...fields });
-      await requireAccess(request, { resource: TARGET_RESOURCE[target], action: 'create' });
+      const access = await requireAnyAccess(request, destinationTargets(TARGET_RESOURCES[target], 'create'));
       if (!file) throw new ImportError('IMPORT_FILE_REQUIRED');
-      const preview = await routeDependencies.service.preview(context(request, routeDependencies, scope, actorId), {
+      const preview = await routeDependencies.service.preview(context(request, routeDependencies, scope, actorId, access), {
         target, ...(source ? { source } : {}), fileName: file.fileName, content: file.content,
       });
       return reply.status(201).send(successResponse(preview, request.id));
@@ -235,9 +275,9 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
     scoped.patch('/api/imports/:id/mapping', { schema: updateImportMappingRouteSchema, preValidation: importsAccessFirst('create') }, async (request) => {
       const scope = sessionScope(request, 'workspace:data:write');
       companyQuerySchema.parse(queryObject(request));
-      const { batch, actorId } = await batchFor(request, routeDependencies, scope, 'create');
+      const { batch, access, actorId } = await batchFor(request, routeDependencies, scope, 'create');
       const { columnMap } = mappingBodySchema.parse(request.body);
-      const result = await routeDependencies.service.updateMapping(context(request, routeDependencies, scope, actorId), batch.id, columnMap);
+      const result = await routeDependencies.service.updateMapping(context(request, routeDependencies, scope, actorId, access), batch.id, columnMap);
       return successResponse(result, request.id);
     });
 
@@ -246,8 +286,8 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       companyQuerySchema.parse(queryObject(request));
       const { batch, access, actorId } = await batchFor(request, routeDependencies, scope, 'create');
       const body = commitBodySchema.parse(request.body);
-      if (body.duplicateMode === 'atualizar') deny(access, actorId, TARGET_RESOURCE[batch.target], 'edit');
-      const result = await routeDependencies.service.commit(context(request, routeDependencies, scope, actorId), batch.id, {
+      if (body.duplicateMode === 'atualizar') denyAll(access, actorId, TARGET_RESOURCES[batch.target], 'edit');
+      const result = await routeDependencies.service.commit(context(request, routeDependencies, scope, actorId, access), batch.id, {
         duplicateMode: body.duplicateMode,
         idempotencyKey: body.idempotencyKey,
         canUpdate: canUpdate(batch.target, actorId, access),
@@ -259,7 +299,7 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       const scope = sessionScope(request, 'workspace:data:write');
       companyQuerySchema.parse(queryObject(request));
       const { batch, access, actorId } = await batchFor(request, routeDependencies, scope, 'delete');
-      const result = await routeDependencies.service.undo(context(request, routeDependencies, scope, actorId), batch.id, {
+      const result = await routeDependencies.service.undo(context(request, routeDependencies, scope, actorId, access), batch.id, {
         canRemove: canRemove(batch.target, actorId, access),
       });
       return successResponse(result, request.id);

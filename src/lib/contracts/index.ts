@@ -24,9 +24,9 @@ export const IsoDateSchema = z.string().datetime({ offset: true }).or(z.string()
 // Auth / tenant primitives
 // ---------------------------------------------------------------------------
 
-export const AppRoleSchema = z.enum([
+// ADM-SEP: o apelido legado `super_admin` é aceito e vira `platform_owner` (papel único da plataforma).
+export const AppRoleSchema = z.preprocess((value) => (value === "super_admin" ? "platform_owner" : value), z.enum([
   "platform_owner",
-  "super_admin",
   "admin",
   "manager",
   "operator",
@@ -34,7 +34,7 @@ export const AppRoleSchema = z.enum([
   "sales",
   "technician",
   "employee",
-]);
+]));
 
 export const PermissionSchema = z.string().min(1);
 
@@ -62,6 +62,8 @@ export const CompanySchema = z.object({
   createdAt: IsoDateSchema.nullable(),
   /** F1-E2: ramo da empresa vindo do `/me` (null enquanto não definido). */
   businessBranch: z.string().nullable().optional(),
+  /** FIX-TELAS3: itens fixados no menu pela empresa (ids, na ordem gravada). */
+  menuPinned: z.array(z.string()).optional(),
 });
 export type CompanyContract = z.infer<typeof CompanySchema>;
 

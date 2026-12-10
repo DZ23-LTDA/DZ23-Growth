@@ -17,6 +17,11 @@ import {
   PROVIDER_INTEGRATION_MODE_LABELS,
   providerIntegrationCard,
   providerIntegrationMode,
+  PROVIDER_HEALTH_LABELS,
+  PROVIDER_STATUS_CARD_ORDER,
+  describeCheckedAgo,
+  providerHealthLabel,
+  resolveProviderStatusCards,
 } from "./integration-status";
 
 describe("resolveIntegrationDetailStatus", () => {
@@ -222,7 +227,8 @@ describe("cartão Consulta de crédito (Serasa)", () => {
     });
     expect(card?.provider).toMatch(/Serasa Experian/u);
     expect(card?.description).toMatch(/confirma/u);
-    expect(PROVIDER_INTEGRATION_CARDS.map((item) => item.id)).toEqual(["indices-reajuste", "consulta-credito"]);
+    // F3-F1: a lista fixa virou reserva com todos os provedores do cartão de saúde.
+    expect(PROVIDER_INTEGRATION_CARDS.map((item) => item.id)).toEqual(PROVIDER_STATUS_CARD_ORDER);
   });
 
   it("sem informação do servidor: \"Pronto, aguardando credencial\"; o servidor decide real e simulador", () => {
@@ -233,5 +239,45 @@ describe("cartão Consulta de crédito (Serasa)", () => {
     expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "simulador", mode: "simulador" })).toBe("simulador");
     expect(providerIntegrationMode(card, { id: "consulta-credito", provider: "serasa", mode: "real" })).toBe("real");
     expect(providerIntegrationMode(card, { id: "indices-reajuste", provider: "bcb", mode: "real" })).toBe("sem_credencial");
+  });
+});
+
+// F3-F1 (item 27 da F2): os cartões de provedor vêm do servidor (GET /api/integrations/providers);
+// a lista fixa só serve de reserva quando o servidor não responde, marcada "não confirmado".
+describe("F3-F1: cartão de saúde dos provedores", () => {
+  const NOW = new Date("2026-12-03T15:00:00.000Z");
+
+  it("reserva com os 10 provedores da seção Financeiro e cobrança", () => {
+    expect(PROVIDER_STATUS_CARD_ORDER).toEqual([
+      "open-finance", "pix-bcb", "parceiro-cobranca", "cartao-stripe", "email", "sms", "whatsapp",
+      "indices-reajuste", "consulta-credito", "rotinas-financeiro",
+    ]);
+  });
+
+  it("saúde em palavras; sem verificação: Ainda não verificado", () => {
+    expect(PROVIDER_HEALTH_LABELS.ok).toBe("Funcionando");
+    expect(PROVIDER_HEALTH_LABELS.degradado).toMatch(/^Lento/u);
+    expect(PROVIDER_HEALTH_LABELS.falha).toBe("Fora do ar");
+    expect(providerHealthLabel(null)).toBe("Ainda não verificado");
+    expect(providerHealthLabel({ status: "ok", checkedAt: NOW.toISOString(), latencyMs: 1, message: "x" })).toBe("Funcionando");
+  });
+
+  it("última verificação há X", () => {
+    expect(describeCheckedAgo(null, NOW)).toBe("Nunca verificado");
+    expect(describeCheckedAgo("2026-12-03T14:59:40.000Z", NOW)).toBe("há menos de 1 minuto");
+    expect(describeCheckedAgo("2026-12-03T14:55:00.000Z", NOW)).toBe("há 5 minutos");
+    expect(describeCheckedAgo("2026-12-03T13:00:00.000Z", NOW)).toBe("há 2 horas");
+    expect(describeCheckedAgo("2026-11-30T15:00:00.000Z", NOW)).toBe("há 3 dias");
+    expect(describeCheckedAgo("data ruim", NOW)).toBe("Data desconhecida");
+  });
+
+  it("com o servidor: usa a lista dele (confirmada); sem ele: reserva não confirmada, sem anunciar pronto", () => {
+    const server = [{ id: "pix-bcb", name: "Pix", group: "financeiro" as const, mode: "simulador" as const, health: null, lastSuccessAt: null, nextAction: null }];
+    expect(resolveProviderStatusCards(server)).toEqual([{ ...server[0], confirmed: true }]);
+
+    const fallback = resolveProviderStatusCards(null);
+    expect(fallback.map((card) => card.id)).toEqual(PROVIDER_STATUS_CARD_ORDER);
+    expect(fallback.every((card) => !card.confirmed && card.health === null)).toBe(true);
+    expect(fallback.some((card) => card.mode === "real")).toBe(false);
   });
 });

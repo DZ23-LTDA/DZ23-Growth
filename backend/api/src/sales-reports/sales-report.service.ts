@@ -1,3 +1,4 @@
+import { divideRoundHalfEven } from '../../../shared/src/rounding.js';
 import { decideAccess } from '../access-control/access-policy.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -157,16 +158,14 @@ export function assertReportPeriod(from: string, to: string): void {
   if (periodDays(from, to) > SALES_REPORT_MAX_DAYS) throw new SalesReportError('SALES_REPORT_PERIOD_TOO_LONG', { maxDays: SALES_REPORT_MAX_DAYS });
 }
 
-/** Divisão inteira com meio para cima (afastando do zero), sem float. */
-export function divideHalfUp(cents: number, divisor: number): number {
+/** F3-FIX9 (L-11): divisão de centavos sem float, NBR 5891 (empate → par; o sinal segue o da conta). Divisor 0 → 0. */
+export function divideCentsNbr5891(cents: number, divisor: number): number {
   if (divisor === 0) return 0;
   const value = BigInt(cents);
   const by = BigInt(divisor);
   const negative = (value < 0n) !== (by < 0n);
-  const absolute = value < 0n ? -value : value;
-  const absoluteBy = by < 0n ? -by : by;
-  const quotient = (absolute * 2n + absoluteBy) / (absoluteBy * 2n);
-  return Number(negative ? -quotient : quotient);
+  const quotient = divideRoundHalfEven(value < 0n ? -value : value, by < 0n ? -by : by);
+  return quotient === 0n ? 0 : Number(negative ? -quotient : quotient);
 }
 
 const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -249,7 +248,7 @@ export class SalesReportService {
         grossCents,
         discountCents,
         netCents,
-        averageTicketCents: divideHalfUp(netCents, sales.length),
+        averageTicketCents: divideCentsNbr5891(netCents, sales.length),
         receivableOpenCents,
         receivedCents,
       },

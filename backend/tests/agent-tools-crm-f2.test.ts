@@ -81,8 +81,9 @@ function context(): AgentToolContext {
 }
 
 describe('F2-I2: ferramentas de agente no domínio novo', () => {
-  it('desconto arredonda pelo money.ts (meio para cima)', () => {
-    expect(discountedCents(12_345, 10)).toBe(11_110);
+  // F3-ARRED: NBR 5891 — desconto de 10 % sobre 123,45 = 12,345 → 12,34 (par); valor 111,11.
+  it('desconto arredonda pelo money.ts (NBR 5891, empate → par)', () => {
+    expect(discountedCents(12_345, 10)).toBe(11_111);
     expect(discountedCents(10_000, 12.5)).toBe(8_750);
     expect(discountedCents(999, 0)).toBe(999);
   });
@@ -104,7 +105,7 @@ describe('F2-I2: ferramentas de agente no domínio novo', () => {
     const output = await registry.get('deals.apply_discount').execute(context(), { dealId: OPPORTUNITY, discountPercent: 10, reason: 'cliente antigo' });
     expect(output).toEqual({ id: OPPORTUNITY, discountPercent: 10, updated: true });
     const after = await crm.getOpportunity(scope, OPPORTUNITY);
-    expect(after?.valueCents).toBe(11_110);
+    expect(after?.valueCents).toBe(11_111);
     expect(after?.notes).toContain('Cliente pediu prazo.');
     expect(after?.notes).toContain('Desconto de 10% aprovado (agente): cliente antigo');
     expect(auditStore.rows).toHaveLength(1);

@@ -110,9 +110,10 @@ describe('resolveUnitPrice: precedência', () => {
       .toEqual({ unitPriceCents: 1799, source: 'lista_percentual' });
   });
 
-  it('percentual arredonda meio para cima: +5 % de R$ 0,10 = R$ 0,105 → R$ 0,11', () => {
+  // F3-ARRED: NBR 5891 — 10,5 centavos → 10 (par).
+  it('percentual arredonda pela NBR 5891: +5 % de R$ 0,10 = R$ 0,105 → R$ 0,10', () => {
     const cheap: PricingCatalogItem = { id: ITEM, type: 'produto', salePriceCents: 10, variants: [] };
-    expect(resolveUnitPrice({ item: cheap, on, priceList: list({ kind: 'percentual', adjustmentBp: 500 }) }).unitPriceCents).toBe(11);
+    expect(resolveUnitPrice({ item: cheap, on, priceList: list({ kind: 'percentual', adjustmentBp: 500 }) }).unitPriceCents).toBe(10);
   });
 });
 

@@ -47,6 +47,8 @@ export const companySettings = pgTable('company_settings', {
   branchConfirmedAt: timestamp('branch_confirmed_at', { withTimezone: true }),
   cnaeSecondary: text('cnae_secondary').array().notNull().default(sql`'{}'::text[]`),
   onboardingState: jsonb('onboarding_state').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  // F3-FIX10: itens fixados no menu principal (migração 20261203001804).
+  menuPinned: text('menu_pinned').array().notNull().default(sql`'{}'::text[]`),
   createdBy: text('created_by'),
   updatedBy: text('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

@@ -53,7 +53,37 @@ const ITEM_COLUMNS: readonly TemplateColumn[] = [
   { field: 'description', label: 'Descrição', aliases: ['descricao', 'observacoes', 'detalhes'] },
 ];
 
+/**
+ * F3-C7: contas a pagar e a receber de outro ERP — uma linha por parcela (como a Conta Azul e o Bling
+ * pedem). A pessoa é o nome ou o CPF/CNPJ de quem já está cadastrado; categoria, centro de custo e conta
+ * pelo nome do cadastro do financeiro. Com valor pago e data, a linha entra com a baixa.
+ */
+const FINANCE_TITLE_COLUMNS: readonly TemplateColumn[] = [
+  { field: 'direction', label: 'Direção', aliases: ['direcao', 'tipo', 'tipo de conta', 'receber pagar', 'natureza', 'entrada saida'] },
+  { field: 'party', label: 'Pessoa', aliases: ['cliente', 'fornecedor', 'cliente fornecedor', 'cpf cnpj', 'cnpj cpf', 'favorecido', 'nome'] },
+  { field: 'description', label: 'Descrição', aliases: ['descricao', 'historico', 'titulo'] },
+  { field: 'category', label: 'Categoria', aliases: ['categoria financeira', 'plano de contas'], required: true },
+  { field: 'costCenter', label: 'Centro de custo', aliases: ['centro de custos', 'centro custo'] },
+  { field: 'competence', label: 'Competência', aliases: ['competencia', 'data de competencia', 'mes de competencia'] },
+  { field: 'dueDate', label: 'Vencimento', aliases: ['data de vencimento', 'vencimento', 'data vencimento'], required: true },
+  { field: 'amount', label: 'Valor', aliases: ['valor', 'valor do documento', 'valor da parcela', 'valor original'], required: true },
+  { field: 'paidAmount', label: 'Valor pago', aliases: ['valor recebido', 'valor pago recebido', 'valor baixado'] },
+  { field: 'paidOn', label: 'Data do pagamento', aliases: ['data de pagamento', 'data do recebimento', 'data de liquidacao', 'data da baixa', 'pagamento'] },
+  { field: 'account', label: 'Conta', aliases: ['conta bancaria', 'conta corrente', 'conta financeira', 'banco', 'portador'] },
+  { field: 'paymentMethod', label: 'Forma de pagamento', aliases: ['forma de recebimento', 'meio de pagamento', 'forma pagamento'] },
+  { field: 'documentNumber', label: 'Documento', aliases: ['numero do documento', 'no documento', 'nota fiscal', 'documento'] },
+];
+
+/** F3-C7: saldo inicial de cada conta na data de corte (a conta precisa estar sem movimento). */
+const BANK_BALANCE_COLUMNS: readonly TemplateColumn[] = [
+  { field: 'account', label: 'Conta', aliases: ['conta bancaria', 'conta corrente', 'conta financeira', 'banco', 'nome da conta'], required: true },
+  { field: 'date', label: 'Data', aliases: ['data do saldo', 'data de abertura', 'data de corte', 'abertura'], required: true },
+  { field: 'balance', label: 'Saldo', aliases: ['saldo inicial', 'saldo de abertura', 'valor'], required: true },
+];
+
 export function templateColumns(target: ImportTarget): TemplateColumn[] {
+  if (target === 'finance-titles') return [...FINANCE_TITLE_COLUMNS];
+  if (target === 'bank-opening-balances') return [...BANK_BALANCE_COLUMNS];
   const group = target === 'clientes' || target === 'fornecedores' ? PARTY_COLUMNS : ITEM_COLUMNS;
   return group.filter((column) => !column.only || column.only.includes(target));
 }

@@ -27,7 +27,8 @@ import { useTenant } from "@/hooks/useTenant";
 import { ApiError } from "@/lib/http/ApiError";
 import { useAccess } from "@/features/access/useAccess";
 import { AccessProfilesApiClient, type AccessProfileDto } from "@/services/access-profiles.service";
-import { financeService } from "@/services/finance.service";
+import { listBankAccounts } from "@/features/banking/api";
+import { listCostCenters } from "@/features/finance-settings/api";
 import { TeamApiClient } from "@/services/team.service";
 
 import {
@@ -68,7 +69,13 @@ export function AccessProfilesPage() {
   const profilesQuery = useQuery({ queryKey: profilesKey, queryFn: () => AccessProfilesApiClient.list() });
   const costCentersQuery = useQuery({
     queryKey: ["access-profiles", companyId, "cost-centers"],
-    queryFn: () => financeService.listCostCenterEntries(),
+    queryFn: () => listCostCenters(),
+    enabled: draft !== null,
+  });
+  // F3-J2: as contas bancárias da F3 entram no escopo do perfil (antes só apareciam as que o perfil já tinha).
+  const bankAccountsQuery = useQuery({
+    queryKey: ["access-profiles", companyId, "bank-accounts"],
+    queryFn: () => listBankAccounts(),
     enabled: draft !== null,
   });
 
@@ -203,6 +210,8 @@ export function AccessProfilesPage() {
               deleting={deleteMutation.isPending}
               costCenters={costCentersQuery.data ?? []}
               costCentersFailed={costCentersQuery.isError}
+              bankAccounts={(bankAccountsQuery.data ?? []).map((account) => ({ id: account.id, name: account.name }))}
+              bankAccountsFailed={bankAccountsQuery.isError}
               onChange={setDraft}
               onSave={() => {
                 setNotice("");
@@ -255,6 +264,8 @@ interface ProfileEditorProps {
   deleting: boolean;
   costCenters: ReadonlyArray<{ id: string; name: string }>;
   costCentersFailed: boolean;
+  bankAccounts: ReadonlyArray<{ id: string; name: string }>;
+  bankAccountsFailed: boolean;
   onChange: (draft: ProfileDraft) => void;
   onSave: () => void;
   onDuplicate: () => void;
@@ -263,7 +274,7 @@ interface ProfileEditorProps {
 }
 
 function ProfileEditor(props: ProfileEditorProps) {
-  const { draft, error, saving, deleting, costCenters, costCentersFailed, onChange } = props;
+  const { draft, error, saving, deleting, costCenters, costCentersFailed, bankAccounts, bankAccountsFailed, onChange } = props;
   const nameId = useId();
   const readOnly = draft.isSystem;
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -315,10 +326,16 @@ function ProfileEditor(props: ProfileEditorProps) {
         someLabel="Só as contas bancárias escolhidas"
         itemLabel="Conta bancária"
         value={draft.scopes.bankAccountIds}
-        // F1: ainda não há cadastro de contas bancárias para escolher (chega com o módulo de contas);
-        // só aparecem as que o perfil já tinha.
-        options={draft.scopes.bankAccountIds === "all" ? [] : draft.scopes.bankAccountIds.map((id) => ({ id, name: id }))}
-        emptyHint="Ainda não há contas bancárias cadastradas para escolher."
+        // F3-J2: as contas cadastradas (F3) e, se o perfil guarda alguma que não veio na lista, ela também.
+        options={[
+          ...bankAccounts,
+          ...(draft.scopes.bankAccountIds === "all" ? [] : draft.scopes.bankAccountIds)
+            .filter((id) => !bankAccounts.some((account) => account.id === id))
+            .map((id) => ({ id, name: id })),
+        ]}
+        emptyHint={bankAccountsFailed
+          ? "Não foi possível carregar as contas bancárias. Feche e abra o perfil para tentar de novo."
+          : "Ainda não há contas bancárias cadastradas. Cadastre em Contas bancárias."}
         readOnly={readOnly}
         onChange={(bankAccountIds) => onChange({ ...draft, scopes: { ...draft.scopes, bankAccountIds } })}
       />

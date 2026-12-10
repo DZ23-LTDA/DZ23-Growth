@@ -8,6 +8,9 @@ import { DatabaseAccessRepository } from '../api/src/access-control/access.repos
 import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerSearchRoutes } from '../api/src/plugins/search.js';
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
@@ -33,9 +36,11 @@ import '../api/src/plugins/access-profiles.js';
  * banco (access_profiles/grants/scopes + company_memberships.access_profile_id), registros pelo
  * WorkspaceRecordsRepository de verdade:
  *   - vendedor DELETE /api/tasks/:id → 403 ACCESS_ACTION_DENIED (F2-I3: era contacts, que saiu);
- *   - financeiro restrito a ba1 lista só ba1, com total certo (risco 2) e sem o lançamento sem
- *     conta (risco 3, 403 no detalhe, nunca 500);
- *   - PATCH ba1 → ba2 → 403;
+ *   - F3-C5: o financeiro antigo (/api/finance) responde 410 a todos; os casos que usavam o lançamento
+ *     antigo restrito à conta ba1 como exemplo agora usam tarefas "só as suas" (o mesmo perfil restrito
+ *     ganha tarefas só as suas) e compras (perfil pronto da B): lista só o que alcança, com total certo
+ *     (risco 2), registro sem dono negado no detalhe (risco 3, 403, nunca 500), PATCH que passa para outro
+ *     dono → 403;
  *   - perfil da B não vale na A; ?companyId=B na sessão da A → 403 (risco 1);
  *   - busca da G1 (GET /api/search) com o AccessService real: respeita escopo de conta, empresa e
  *     view (quem não vê o financeiro não acha lançamento; nada da B aparece).
@@ -60,8 +65,15 @@ const memberships: Record<UserKey, { companyId: string; role: string }> = {
 };
 const records = {
   contact: randomUUID(), task: randomUUID(), taskB: randomUUID(), ba1: randomUUID(), ba2: randomUUID(), legacy: randomUUID(), contactB: randomUUID(), financeB: randomUUID(),
+  // F3-C5: exemplos no lugar do financeiro antigo.
+  taskFin: randomUUID(), purchase: randomUUID(), purchaseB: randomUUID(),
   moduleCalendar: randomUUID(), moduleLayout: randomUUID(), moduleB: randomUUID(),
 };
+/** F3-C4: títulos do razão (a busca do tipo "Título" lê `fin_documents`), preenchidos no `seed`. */
+const titles: Record<string, string> = {};
+/** Tabelas do razão com linhas do teste, na ordem de limpeza (dependentes antes). */
+const FIN_CLEANUP = ['fin_ledger_entries', 'fin_settlements', 'fin_installments', 'fin_allocations', 'fin_documents', 'fin_settings',
+  'fin_dre_lines', 'fin_dre_layouts', 'fin_cost_centers', 'fin_categories', 'fin_bank_accounts'] as const;
 
 // F1-FIX12 item 7: chamadas à cobrança feitas pelos handlers (prova de que quem não tem acesso não chega nela).
 const billingCalls: unknown[][] = [];
@@ -91,6 +103,18 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
+    // F3-C4: o razão é só inserção; só a limpeza do teste, como dono, desliga os gatilhos na própria transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of FIN_CLEANUP) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of FIN_CLEANUP) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      for (const table of FIN_CLEANUP) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM access_profiles WHERE tenant_id = $1', [tenantId]);
@@ -125,6 +149,8 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
       for (const resource of ['finance_receivables', 'finance_payables']) {
         await app.query("INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions) VALUES ($1, $2, $3, $4, ARRAY['view','create','edit','delete'])", [id, tenantId, companyA, resource]);
       }
+      // F3-C5: tarefas "só as suas" no mesmo perfil (o exemplo de registro com alcance restrito).
+      await app.query("INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES ($1, $2, $3, 'tasks', ARRAY['view','edit'], true)", [id, tenantId, companyA]);
       await app.query("INSERT INTO access_profile_scopes (profile_id, tenant_id, company_id, scope_type, scope_id) VALUES ($1, $2, $3, 'bank_account', 'ba1')", [id, tenantId, companyA]);
       return id;
     });
@@ -156,6 +182,9 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     );
     await insert(records.contact, companyA, 'contacts', { name: 'Cliente A' });
     await insert(records.task, companyA, 'tasks', { title: 'Tarefa da A' });
+    await insert(records.taskFin, companyA, 'tasks', { title: 'Tarefa do financeiro', ownerId: users.financeiro });
+    await insert(records.purchase, companyA, 'purchases', { title: 'Compra da A' });
+    await insert(records.purchaseB, companyB, 'purchases', { title: 'Compra da B' });
     await insert(records.ba1, companyA, 'finance', finance('ba1', 100));
     await insert(records.ba2, companyA, 'finance', finance('ba2', 200));
     await insert(records.legacy, companyA, 'finance', finance(null, 300));
@@ -166,6 +195,20 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     await insert(records.moduleCalendar, companyA, 'modules', { recordType: 'module_state', moduleId: 'calendar', enabled: false, settings: { segredo: 'x' } });
     await insert(records.moduleLayout, companyA, 'modules', { recordType: 'workspace_layout', layout: { pinned: ['finance'] } });
     await insert(records.moduleB, companyB, 'modules', { recordType: 'module_state', moduleId: 'inventory', enabled: false, settings: {} });
+    // F3-C4: os mesmos lançamentos como títulos do razão (a busca não lê mais o JSON antigo).
+    const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    for (const [key, companyId, amount] of [['ba1', companyA, 100], ['ba2', companyA, 200], ['legacy', companyA, 300], ['financeB', companyB, 999]] as const) {
+      const scope = { tenantId, companyId };
+      const view = await database.withTenantScope(scope, async (tx) => {
+        await provisionFinanceDefaults(tx, scope);
+        return ledger.createDocument(tx, { actorId: users.dono, access: 'system', via: 'api' }, scope, {
+          direction: 'receber', description: `Lançamento ${amount}`, competenceDate: '2026-12-01', origin: 'manual', ownerId: users.dono,
+          allocations: [{ categoryId: defaultCategoryId(scope, 'servicos'), amountCents: amount * 100 }],
+          installments: [{ dueDate: '2026-12-10', amountCents: amount * 100 }], idempotencyKey: `c4-g1-${key}-${tenantId}`,
+        });
+      });
+      titles[key] = view.document.id;
+    }
   }
 
   async function buildServer(): Promise<FastifyInstance> {
@@ -196,7 +239,7 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     });
     await registerErrorHandlerPlugin(instance);
     // F2-I3: contacts saiu (410); tarefas no lugar, para as mesmas regras de registro genérico.
-    for (const resource of ['tasks', 'finance', 'modules'] as const) {
+    for (const resource of ['tasks', 'purchases', 'finance', 'modules'] as const) {
       instance.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, instance, resource));
       instance.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, instance, resource));
       instance.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, instance, resource));
@@ -215,20 +258,23 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     return { status: response.statusCode, body: response.json() as { data: any; error: { code: string } | null } };
   }
 
-  it('busca (G1) com o AccessService real: escopo de conta, empresa da sessão e view', async () => {
+  it('busca (G1) com o AccessService real: empresa da sessão e view; F3-C4: títulos do razão (a conta não esconde título, regra da B5)', async () => {
     const search = async (actor: UserKey, url: string) => {
       const response = await server.inject({ method: 'GET', url, headers: { 'x-test-actor': actor } });
       return { status: response.statusCode, ids: response.statusCode === 200 ? (response.json() as { data: { results: Array<{ id: string }> } }).data.results.map((item) => item.id) : [] };
     };
     const financeiro = await search('financeiro', '/api/search?q=Lan%C3%A7amento&types=finance');
     expect(financeiro.status).toBe(200);
-    expect(financeiro.ids).toEqual([records.ba1]);
+    // Escopo de conta: o título aparece (como na lista da API de títulos; a conta só some do detalhe).
+    expect(financeiro.ids.sort()).toEqual([titles.ba1, titles.ba2, titles.legacy].sort());
     const dono = await search('dono', '/api/search?q=Lan%C3%A7amento&types=finance');
-    expect(dono.ids.sort()).toEqual([records.ba1, records.ba2, records.legacy].sort());
-    expect(dono.ids).not.toContain(records.financeB);
+    expect(dono.ids.sort()).toEqual([titles.ba1, titles.ba2, titles.legacy].sort());
+    expect(dono.ids).not.toContain(titles.financeB);
+    // O registro antigo do financeiro (JSON) nunca volta na busca.
+    for (const id of [records.ba1, records.ba2, records.legacy]) expect(dono.ids).not.toContain(id);
     expect((await search('vendedor', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([]);
     expect((await search('dono', `/api/search?q=Cliente&companyId=${companyB}`)).status).toBe(403);
-    expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([records.financeB]);
+    expect((await search('financeiroB', '/api/search?q=Lan%C3%A7amento&types=finance')).ids).toEqual([titles.financeB]);
   });
 
   // F2-I3: contacts saiu de workspace_records (410); a mesma regra com tarefas (vendedor não exclui tarefa).
@@ -240,28 +286,45 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
     expect(rows).toEqual([{ deleted_at: null }]);
   });
 
-  it('financeiro restrito a ba1 lista só ba1, com total 1 (risco 2), sem o lançamento sem conta (risco 3)', async () => {
-    const response = await call('financeiro', 'GET', '/api/finance');
+  it('F3-C5: o financeiro antigo responde 410 a todos (inclusive o dono), sem dado e sem mudar o banco', async () => {
+    for (const actor of ['dono', 'financeiro', 'vendedor', 'financeiroB'] as const) {
+      for (const [method, url, payload] of [
+        ['GET', '/api/finance', undefined], ['GET', `/api/finance/${records.ba1}`, undefined],
+        ['PATCH', `/api/finance/${records.ba1}`, { bankAccountId: 'ba2' }], ['DELETE', `/api/finance/${records.ba1}`, undefined],
+      ] as const) {
+        const response = await call(actor, method, url, payload);
+        expect(response.status, `${actor} ${method} ${url}`).toBe(410);
+        expect(response.body.error?.code).toBe('RESOURCE_MOVED');
+        expect(response.body.data).toBeNull();
+      }
+    }
+    const { rows } = await admin.query<{ bank: string; deleted: Date | null }>("SELECT data->>'bankAccountId' AS bank, deleted_at AS deleted FROM workspace_records WHERE id = $1", [records.ba1]);
+    expect(rows).toEqual([{ bank: 'ba1', deleted: null }]);
+  });
+
+  // F3-C5: o exemplo era o financeiro restrito à conta ba1; agora tarefas "só as suas" do mesmo perfil.
+  it('perfil restrito lista só as tarefas dele, com total 1 (risco 2); a tarefa sem dono nega no detalhe (risco 3)', async () => {
+    const response = await call('financeiro', 'GET', '/api/tasks');
     expect(response.status).toBe(200);
-    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.ba1]);
+    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.taskFin]);
     expect(response.body.data.total).toBe(1);
-    const legacy = await call('financeiro', 'GET', `/api/finance/${records.legacy}`);
-    expect(legacy.status).toBe(403);
-    expect(legacy.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
+    const orphan = await call('financeiro', 'GET', `/api/tasks/${records.task}`);
+    expect(orphan.status).toBe(403);
+    expect(orphan.body.error?.code).toBe('ACCESS_OWN_ONLY');
   });
 
-  it('PATCH que move de ba1 para ba2 → 403 e nada muda no banco', async () => {
-    const response = await call('financeiro', 'PATCH', `/api/finance/${records.ba1}`, { bankAccountId: 'ba2' });
+  it('PATCH que passa a tarefa para outro dono → 403 e nada muda no banco', async () => {
+    const response = await call('financeiro', 'PATCH', `/api/tasks/${records.taskFin}`, { ownerId: users.dono });
     expect(response.status).toBe(403);
-    expect(response.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
-    const { rows } = await admin.query<{ bank: string }>("SELECT data->>'bankAccountId' AS bank FROM workspace_records WHERE id = $1", [records.ba1]);
-    expect(rows).toEqual([{ bank: 'ba1' }]);
+    expect(response.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    const { rows } = await admin.query<{ owner: string }>("SELECT data->>'ownerId' AS owner FROM workspace_records WHERE id = $1", [records.taskFin]);
+    expect(rows).toEqual([{ owner: users.financeiro }]);
   });
 
-  it('dono da A vê os três lançamentos da A e nenhum da B', async () => {
-    const response = await call('dono', 'GET', '/api/finance');
-    expect(response.body.data.items.map((item: { id: string }) => item.id).sort()).toEqual([records.ba1, records.ba2, records.legacy].sort());
-    expect(response.body.data.total).toBe(3);
+  it('dono da A vê as tarefas da A e nenhuma da B', async () => {
+    const response = await call('dono', 'GET', '/api/tasks');
+    expect(response.body.data.items.map((item: { id: string }) => item.id).sort()).toEqual([records.task, records.taskFin].sort());
+    expect(response.body.data.total).toBe(2);
   });
 
   it('?companyId= da B na sessão da A → 403 (risco 1), sem dado da B', async () => {
@@ -320,9 +383,10 @@ describeWithDatabase('F1-C3: permissões finas nos registros, no PostgreSQL', ()
   });
 
   it('o perfil vem da empresa da sessão: o financeiro da B vê só a B, com o perfil pronto da B', async () => {
-    const response = await call('financeiroB', 'GET', '/api/finance');
+    // F3-C5: o exemplo era a lista do financeiro antigo; agora compras (o perfil pronto financeiro vê compras).
+    const response = await call('financeiroB', 'GET', '/api/purchases');
     expect(response.status).toBe(200);
-    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.financeB]);
+    expect(response.body.data.items.map((item: { id: string }) => item.id)).toEqual([records.purchaseB]);
     const access = await new AccessService(new DatabaseAccessRepository(database)).effectiveFor(tenantId, companyA, users.financeiroB, { activeTenantRole: null, companyRole: 'accountant' });
     // Sem vínculo na A, o perfil gravado na B não vale: cai no preset do papel (contador), lido da A.
     const presetA = (await admin.query<{ id: string }>("SELECT id::text FROM access_profiles WHERE company_id = $1 AND preset_key = 'contador'", [companyA])).rows[0]!.id;

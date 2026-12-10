@@ -4,7 +4,7 @@ import { fileURLToPath, URL } from "node:url";
 import { defineConfig, loadEnv } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
-import { DEFAULT_ADMIN_MASTER_HOST } from "./src/config/admin-host";
+import { DEFAULT_ADMIN_MASTER_HOST, resolveAdminMasterHost } from "./src/config/admin-host";
 import { SW_RUNTIME_CACHING } from "./src/pwa/sw-cache-policy";
 
 const isAdminMasterBuild = process.env.VITE_APP_SHELL === "admin-master";
@@ -20,10 +20,13 @@ const PDF_CHUNK_GROUPS = [
   { name: "pdf-fontes", test: /node_modules[\\/]@pdf-lib[\\/](standard-fonts|upng)[\\/]/u },
 ];
 
-/** Mesmo host que `isAdminMasterHost` (src/config/runtime.ts) lê de `VITE_ADMIN_HOST`. */
+/**
+ * Mesmo host que `isAdminMasterHost` (src/config/runtime.ts) lê de `VITE_ADMIN_HOST`, com a MESMA validação (F3-FIX9:
+ * hostname puro; inválido → host de produção e aviso no console).
+ */
 function adminMasterHost(mode: string): string {
   const configured = process.env.VITE_ADMIN_HOST ?? loadEnv(mode, process.cwd(), "VITE_").VITE_ADMIN_HOST;
-  return configured?.trim().toLowerCase() || DEFAULT_ADMIN_MASTER_HOST;
+  return resolveAdminMasterHost(configured);
 }
 
 export default defineConfig(({ mode }) => ({

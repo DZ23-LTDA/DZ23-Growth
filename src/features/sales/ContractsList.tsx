@@ -1,3 +1,4 @@
+import { PixMandateCard } from "@/features/charges/PixMandateCard";
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -161,6 +162,9 @@ function ContractBody({ contractId }: { contractId: string }) {
           {pending.map((record) => <AdjustmentCard key={record.id} contractId={contractId} record={record} canEdit={can("contracts", "edit")} />)}
         </section>
       ) : null}
+
+      {/* F3-I4: Pix Automático do contrato (se esconde sozinho sem charges.view). */}
+      <PixMandateCard contractId={contractId} contractActive={contract.status === "ativo"} />
 
       <section aria-labelledby={`${baseId}-previa`} className="space-y-2">
         <h3 id={`${baseId}-previa`} className="font-semibold">Próximos 12 meses</h3>

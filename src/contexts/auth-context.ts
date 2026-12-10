@@ -19,7 +19,7 @@ export interface AuthContextValue {
   renameSession: (sessionId: string, deviceLabel: string) => Promise<DeviceSession>;
   revokeSession: (sessionId: string) => Promise<void>;
   revokeOtherSessions: () => Promise<number>;
-  /** Apenas para super_admin / dev: troca o papel exibido sem deslogar. */
+  /** Apenas para o dono da plataforma em dev: troca o papel exibido sem deslogar. */
   setRole: (role: AppRole) => void;
 }
 

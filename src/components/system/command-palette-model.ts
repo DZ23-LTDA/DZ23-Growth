@@ -16,7 +16,7 @@ import {
 
 import { isAvailable, type ModuleEntry } from "@/app/modules/types";
 import { NEW_RECORD_TYPES, newRecordHref, type CanAccess, type NewRecordId } from "@/app/modules/shortcuts";
-import type { SearchRecordType } from "@/services/search.service";
+import { FINANCE_RESULT_LABEL, type SearchRecordType } from "@/services/search.service";
 
 /**
  * Regras puras da paleta (F1-G2): o que entra em "Criar" e "Ir para" e como o termo casa.
@@ -71,7 +71,8 @@ export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: stri
   product: { label: "Produto", icon: Package },
   // F2-I4: `sale` é o documento de venda (`/dashboard/vendas?documento=`); a oportunidade é do funil.
   sale: { label: "Venda", icon: KanbanSquare },
-  finance: { label: "Lançamento", icon: CreditCard },
+  // F3-I8: é o título do razão (a receber ou a pagar); o nome vem da busca para os dois lugares dizerem a mesma coisa.
+  finance: { label: FINANCE_RESULT_LABEL, icon: CreditCard },
   purchase: { label: "Compra", icon: ShoppingCart },
   contract: { label: "Contrato", icon: FileSignature },
   document: { label: "Documento", icon: FileText },

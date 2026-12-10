@@ -8,6 +8,17 @@ import { OLLAMA_CLOUD_BASE_URL, validateOllamaCredentials } from "./ollama-integ
 import { validateMetaWhatsAppCredentials } from "./meta-whatsapp-integration.consumer.js";
 import { fetchPinnedPublicUrl } from '../security/public-network-fetch.js';
 import {
+  ASAAS_CONNECTION_BASE_URL,
+  ASAAS_CREDENTIAL_FIELDS,
+  ASAAS_OPTIONAL_FIELDS,
+  PIX_BCB_CREDENTIAL_FIELDS,
+  PIX_BCB_OPTIONAL_FIELDS,
+  STRIPE_CONNECT_CREDENTIAL_FIELDS,
+  asaasCredentialValidator,
+  validatePixBcbCredentials,
+  validateStripeConnectCredentials,
+} from './payment-provider-credentials.js';
+import {
   type IntegrationProviderId,
   type IntegrationCredentialSetValidator,
   type IntegrationValidationResult,
@@ -276,6 +287,39 @@ export class IntegrationProviderRegistry {
             timeoutMs,
           },
         ),
+      },
+      // F3-E1: cobrança. Cada empresa guarda a própria credencial (cifrada); a chave de plataforma do
+      // Stripe continua no ambiente (provedor `stripe` acima). Ver payment-provider-credentials.ts.
+      {
+        id: "pix_bcb",
+        displayName: "Pix (API Pix do Banco Central, PSP da empresa)",
+        requiresCustomBaseUrl: true,
+        credentialFields: PIX_BCB_CREDENTIAL_FIELDS,
+        optionalCredentialFields: PIX_BCB_OPTIONAL_FIELDS,
+        validate: async () => {
+          throw new IntegrationConnectionError("INTEGRATION_CREDENTIAL_SET_REQUIRED", "Pix requires a credential set.", 400);
+        },
+        validateCredentialSet: validatePixBcbCredentials,
+      },
+      {
+        id: "parceiro_asaas",
+        displayName: "Asaas (boleto híbrido e Pix)",
+        defaultBaseUrl: ASAAS_CONNECTION_BASE_URL,
+        credentialFields: ASAAS_CREDENTIAL_FIELDS,
+        optionalCredentialFields: ASAAS_OPTIONAL_FIELDS,
+        validate: async () => {
+          throw new IntegrationConnectionError("INTEGRATION_CREDENTIAL_SET_REQUIRED", "Asaas requires a credential set.", 400);
+        },
+        validateCredentialSet: asaasCredentialValidator(options.fetch ? { fetch: options.fetch, timeoutMs } : { timeoutMs }),
+      },
+      {
+        id: "stripe_connect",
+        displayName: "Stripe (conta conectada da empresa)",
+        credentialFields: STRIPE_CONNECT_CREDENTIAL_FIELDS,
+        validate: async () => {
+          throw new IntegrationConnectionError("INTEGRATION_CREDENTIAL_SET_REQUIRED", "Stripe Connect requires the connected account id.", 400);
+        },
+        validateCredentialSet: validateStripeConnectCredentials,
       },
     ];
     this.definitions = new Map(definitions.map((item) => [item.id, item]));

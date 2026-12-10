@@ -8,6 +8,11 @@ import { filterByAccess, requireAccess } from '../api/src/access-control/require
 import { ConfigService } from '../api/src/config/config.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerPublicDashboardRoutes } from '../api/src/plugins/public-dashboard.js';
+import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index.js';
+import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
+import type { FinanceReadBackend } from '../api/src/finance/finance-read-backend.js';
 import {
   handleCreateWorkspaceRecord,
   handleDeleteWorkspaceRecord,
@@ -32,11 +37,13 @@ import '../api/src/plugins/auth.js';
  * F1-C3: permissões finas aplicadas nos registros (handlers de workspace-records), sem banco.
  * O RBAC grosso (workspace:data:*) continua antes; por cima, o perfil de acesso da empresa:
  *   - excluir sem `delete` → 403 ACCESS_ACTION_DENIED;
- *   - lista e total filtrados por conta bancária e centro de custo (risco 2: nem no total);
- *   - lançamento sem conta diante de perfil com escopo: não aparece e nega, sem 500 (risco 3);
- *   - PATCH que move o lançamento para fora do escopo → 403 (confere o anterior E o novo);
- *   - vendedor só vê/edita a própria oportunidade (ownOnly) e o dono do registro novo é ele;
- *   - catálogo do financeiro: ler com finance_payables, gravar exige settings.edit;
+ *   - lista e total filtrados pelo alcance do perfil (risco 2: nem no total);
+ *   - registro sem dono diante de perfil "só os seus": não aparece e nega, sem 500 (risco 3);
+ *   - PATCH que move o registro para fora do alcance → 403 (confere o anterior E o novo);
+ *   - quem só mexe nos próprios só vê/edita os seus (ownOnly) e o dono do registro novo é ele;
+ *   - F3-C5: o financeiro antigo (finance, finance-cost-centers) responde 410 nas rotas genéricas — os
+ *     casos que usavam o lançamento antigo como exemplo (conta, centro, direção) agora usam tarefas, agenda
+ *     e compras; o escopo de conta e centro de custo é provado na API de títulos do razão (B5/H2);
  *   - membro sem perfil gravado usa o perfil pronto do papel;
  *   - `?companyId=` de outra empresa do mesmo inquilino → 403 (risco 1, diretriz da dona);
  *   - Início (dashboard): totais só com os lançamentos que o perfil enxerga (risco 2).
@@ -61,6 +68,9 @@ const actors: Record<string, TestActor> = {
   // F2-I3: oportunidades (deals) saíram de workspace_records; o "só os seus" é provado com tarefas.
   tarefasProprias: { id: 'user-tarefas-proprias', companyRole: 'operator', tenantRole: 'operator' },
   tarefasProprias2: { id: 'user-tarefas-proprias-2', companyRole: 'operator', tenantRole: 'operator' },
+  // F3-C5: a agenda "só a sua" no lugar do financeiro restrito a um centro de custo.
+  agendaPropria: { id: 'user-agenda-propria', companyRole: 'operator', tenantRole: 'operator' },
+  agendaPropria2: { id: 'user-agenda-propria-2', companyRole: 'operator', tenantRole: 'operator' },
 };
 
 class MemoryWorkspaceRecords {
@@ -134,12 +144,13 @@ const financeAll: AccessGrant[] = [
   { resource: 'bank_accounts', actions: ['view'], ownOnly: false },
 ];
 
-async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown> } = {}): Promise<Fixture> {
+async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown>; finance?: FinanceReadBackend<unknown> } = {}): Promise<Fixture> {
   const records = new MemoryWorkspaceRecords();
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   access.seedPresets({ tenantId: tenant, companyId: companyB });
-  const ba1Profile = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeAll, scopes: { bankAccountIds: ['ba1'], costCenterIds: 'all' } });
+  // F3-C4: 'ba1' nos registros antigos; LEDGER_BA1 é a mesma conta no razão (o Início lê o razão).
+  const ba1Profile = access.addProfile(scopeA, { name: 'Financeiro da conta 1', grants: financeAll, scopes: { bankAccountIds: ['ba1', LEDGER_BA1], costCenterIds: 'all' } });
   const cc1Profile = access.addProfile(scopeA, { name: 'Financeiro do centro 1', grants: financeAll, scopes: { bankAccountIds: 'all', costCenterIds: ['cc1'] } });
   access.addMember(scopeA, { userId: actors.dono!.id, companyRole: 'company_owner', tenantRole: 'tenant_owner', accessProfileId: presets.dono });
   access.addMember(scopeA, { userId: actors.vendedor!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
@@ -152,6 +163,9 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
   const tasksOwnOnly = access.addProfile(scopeA, { name: 'Tarefas só as suas', grants: [{ resource: 'tasks', actions: ['view', 'create', 'edit'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
   access.addMember(scopeA, { userId: actors.tarefasProprias!.id, companyRole: 'operator', accessProfileId: tasksOwnOnly });
   access.addMember(scopeA, { userId: actors.tarefasProprias2!.id, companyRole: 'operator', accessProfileId: tasksOwnOnly });
+  const calendarOwnOnly = access.addProfile(scopeA, { name: 'Agenda só a sua', grants: [{ resource: 'calendar', actions: ['view', 'create', 'edit'], ownOnly: true }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+  access.addMember(scopeA, { userId: actors.agendaPropria!.id, companyRole: 'operator', accessProfileId: calendarOwnOnly });
+  access.addMember(scopeA, { userId: actors.agendaPropria2!.id, companyRole: 'operator', accessProfileId: calendarOwnOnly });
 
   const app = Fastify();
   apps.push(app);
@@ -187,14 +201,15 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
   });
   await registerErrorHandlerPlugin(app);
   // F2-I3: contacts e deals saíram de workspace_records (410); tarefas no lugar, mesmas regras.
-  for (const resource of ['tasks', 'finance', 'finance-cost-centers', 'modules'] as const) {
+  // F3-C5: finance e finance-cost-centers também (410); agenda e compras entram como exemplos.
+  for (const resource of ['tasks', 'calendar', 'purchases', 'finance', 'finance-cost-centers', 'modules'] as const) {
     app.get(`/api/${resource}`, async (request) => handleListWorkspaceRecords(request, app, resource));
     app.get(`/api/${resource}/:id`, async (request) => handleGetWorkspaceRecord(request, app, resource));
     app.post(`/api/${resource}`, async (request) => handleCreateWorkspaceRecord(request, app, resource));
     app.patch(`/api/${resource}/:id`, async (request) => handleUpdateWorkspaceRecord(request, app, resource));
     app.delete(`/api/${resource}/:id`, async (request) => handleDeleteWorkspaceRecord(request, app, resource));
   }
-  await registerPublicDashboardRoutes(app, config);
+  await registerPublicDashboardRoutes(app, config, options.finance ? { finance: options.finance } : {});
   await app.ready();
   return { app, records, access, presets };
 }
@@ -206,6 +221,31 @@ async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST' 
 }
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const LEDGER_BA1 = uuid(901);
+const LEDGER_BA2 = uuid(902);
+
+/**
+ * F3-C4: o financeiro do Início vem do razão. Três títulos a receber pagos em 10/11/2026: 100,00 na conta 1,
+ * 200,00 na conta 2 e 500,00 no caixa da empresa.
+ */
+async function ledgerWithReceipts(): Promise<FinanceReadBackend<unknown>> {
+  const now = () => new Date('2026-11-01T12:00:00.000Z');
+  const accountIds = [LEDGER_BA1, LEDGER_BA2];
+  const setup = new InMemoryFinanceSetupRepository({ now, newId: () => accountIds.shift() ?? randomUUID() });
+  await setup.provisionDefaults(scopeA);
+  for (const name of ['Conta 1', 'Conta 2']) await setup.saveBankAccount(undefined, scopeA, { name, kind: 'corrente', openingDate: '2026-01-01' }, 'dono');
+  const ledger = new InMemoryFinanceLedgerRepository({ setup, now });
+  const service = new FinanceLedgerService(inMemoryFinanceLedgerDeps({ ledger, setup, parties: new InMemoryFinancePartyReader(), now, audit: async () => undefined }));
+  for (const [reais, account] of [[100, LEDGER_BA1], [200, LEDGER_BA2], [500, defaultBankAccountId(scopeA)]] as const) {
+    await service.createDocument(undefined, { actorId: 'dono', access: 'system', via: 'api' }, scopeA, {
+      direction: 'receber', description: `Lançamento ${reais}`, competenceDate: '2026-11-01', origin: 'manual', ownerId: actors.dono!.id,
+      allocations: [{ categoryId: defaultCategoryId(scopeA, 'servicos'), amountCents: reais * 100 }],
+      installments: [{ dueDate: '2026-11-10', amountCents: reais * 100 }], idempotencyKey: `inicio-${reais}`,
+      settleNow: { paidOn: '2026-11-10', bankAccountId: account, method: 'pix' },
+    });
+  }
+  return { ledger, transaction: (_scope, work) => work(undefined) };
+}
 
 function financeEntry(id: number, bankAccountId: string | undefined, extra: Record<string, unknown> = {}): WorkspaceRecordData {
   return {
@@ -237,29 +277,37 @@ describe('F1-C3: ação exigida por operação', () => {
 
   it('sem `view` no recurso: lista e detalhe negados (403), não lista vazia', async () => {
     const { app, records } = await buildFixture();
-    const id = records.seed('finance', financeEntry(1, 'ba1'));
-    const list = await call(app, 'vendedor', 'GET', '/api/finance');
+    // F3-C5: o exemplo era o financeiro antigo; agora compras (o atendente — semPerfil → operator — não tem).
+    const id = records.seed('purchases', { title: 'Compra 1', ownerId: actors.dono!.id });
+    const list = await call(app, 'semPerfil', 'GET', '/api/purchases');
     expect(list.status).toBe(403);
     expect(list.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-    expect((await call(app, 'vendedor', 'GET', `/api/finance/${id}`)).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'GET', `/api/purchases/${id}`)).status).toBe(403);
+    // Quem só vê as próprias tarefas lista, mas não recebe a de outra pessoa (nem o detalhe dela).
+    const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
+    const own = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
+    expect(own.status).toBe(200);
+    expect(JSON.stringify(own.body)).not.toContain(other);
+    expect((await call(app, 'tarefasProprias', 'GET', `/api/tasks/${other}`)).status).toBe(403);
   });
 
   it('dono passa em tudo', async () => {
     const { app, records } = await buildFixture();
-    const id = records.seed('finance', financeEntry(1, undefined));
-    expect((await call(app, 'dono', 'GET', `/api/finance/${id}`)).status).toBe(200);
-    expect((await call(app, 'dono', 'DELETE', `/api/finance/${id}`)).status).toBe(200);
+    const id = records.seed('tasks', { title: 'Sem dono' });
+    expect((await call(app, 'dono', 'GET', `/api/tasks/${id}`)).status).toBe(200);
+    expect((await call(app, 'dono', 'DELETE', `/api/tasks/${id}`)).status).toBe(200);
   });
 });
 
-describe('F1-C3: lista filtra por conta e centro de custo (risco 2)', () => {
-  it('financeiro restrito a ba1 recebe só os de ba1, e o total conta só esses', async () => {
+describe('F1-C3: lista filtra pelo alcance do perfil (risco 2)', () => {
+  // F3-C5: o exemplo era o financeiro antigo restrito à conta ba1; agora tarefas "só as suas".
+  it('perfil "só as suas" recebe só as dele, e o total conta só essas', async () => {
     const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1'));
-    records.seed('finance', financeEntry(2, 'ba2'));
-    records.seed('finance', financeEntry(3, 'ba1', { direction: 'pagar' }));
-    records.seed('finance', financeEntry(4, undefined));
-    const response = await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    records.seed('tasks', { id: uuid(1), title: 'Minha 1', ownerId: actors.tarefasProprias!.id });
+    records.seed('tasks', { id: uuid(2), title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
+    records.seed('tasks', { id: uuid(3), title: 'Minha 3', ownerId: actors.tarefasProprias!.id });
+    records.seed('tasks', { id: uuid(4), title: 'Sem dono' });
+    const response = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
     expect(response.status).toBe(200);
     expect(response.body.data.items.map((item: WorkspaceRecordData) => item.id).sort()).toEqual([uuid(1), uuid(3)]);
     expect(response.body.data.total).toBe(2);
@@ -267,82 +315,90 @@ describe('F1-C3: lista filtra por conta e centro de custo (risco 2)', () => {
 
   it('paginação depois do filtro: página 2 de tamanho 1 traz o segundo visível e o total é 2', async () => {
     const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba2'));
-    records.seed('finance', financeEntry(2, 'ba1'));
-    records.seed('finance', financeEntry(3, 'ba2'));
-    records.seed('finance', financeEntry(4, 'ba1'));
-    const page2 = await call(app, 'financeiroBa1', 'GET', '/api/finance?page=2&pageSize=1');
+    records.seed('tasks', { id: uuid(1), title: 'Do colega 1', ownerId: actors.tarefasProprias2!.id });
+    records.seed('tasks', { id: uuid(2), title: 'Minha 2', ownerId: actors.tarefasProprias!.id });
+    records.seed('tasks', { id: uuid(3), title: 'Do colega 3', ownerId: actors.tarefasProprias2!.id });
+    records.seed('tasks', { id: uuid(4), title: 'Minha 4', ownerId: actors.tarefasProprias!.id });
+    const page2 = await call(app, 'tarefasProprias', 'GET', '/api/tasks?page=2&pageSize=1');
     expect(page2.status).toBe(200);
     expect(page2.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(4)]);
     expect(page2.body.data.total).toBe(2);
     expect(page2.body.data.page).toBe(2);
   });
 
-  it('financeiro restrito ao centro cc1 vê só os de cc1', async () => {
+  // F3-C5: o exemplo era o financeiro restrito ao centro cc1; agora a agenda "só a sua".
+  it('agenda "só a sua" vê só os compromissos dela', async () => {
     const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1', { costCenterId: 'cc1' }));
-    records.seed('finance', financeEntry(2, 'ba1', { costCenterId: 'cc2' }));
-    records.seed('finance', financeEntry(3, 'ba1'));
-    const response = await call(app, 'financeiroCc1', 'GET', '/api/finance');
+    records.seed('calendar', { id: uuid(1), title: 'Meu', ownerId: actors.agendaPropria!.id });
+    records.seed('calendar', { id: uuid(2), title: 'Do colega', ownerId: actors.agendaPropria2!.id });
+    records.seed('calendar', { id: uuid(3), title: 'Sem dono' });
+    const response = await call(app, 'agendaPropria', 'GET', '/api/calendar');
     expect(response.body.data.items.map((item: WorkspaceRecordData) => item.id)).toEqual([uuid(1)]);
     expect(response.body.data.total).toBe(1);
   });
 
   it('perfil sem restrição usa a paginação do banco (sem carregar tudo)', async () => {
     const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1'));
-    await call(app, 'dono', 'GET', '/api/finance');
+    records.seed('tasks', { title: 'Qualquer' });
+    await call(app, 'dono', 'GET', '/api/tasks');
     expect(records.listCalls).toBe(1);
     expect(records.listAllCalls).toBe(0);
   });
 });
 
-describe('F1-C3: registro sem escopo diante de perfil com escopo (risco 3)', () => {
-  it('lançamento antigo sem bankAccountId: some da lista e o detalhe nega com 403, nunca 500', async () => {
+describe('F1-C3: registro sem dono diante de perfil "só os seus" (risco 3)', () => {
+  // F3-C5: o exemplo era o lançamento antigo sem conta diante de perfil com escopo de conta.
+  it('tarefa antiga sem dono: some da lista e o detalhe nega com 403, nunca 500', async () => {
     const { app, records } = await buildFixture();
-    const legacy = records.seed('finance', financeEntry(9, undefined));
-    const list = await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    const legacy = records.seed('tasks', { title: 'Tarefa 9 antiga' });
+    const list = await call(app, 'tarefasProprias', 'GET', '/api/tasks');
     expect(list.status).toBe(200);
     expect(list.body.data.items).toEqual([]);
     expect(list.body.data.total).toBe(0);
-    const detail = await call(app, 'financeiroBa1', 'GET', `/api/finance/${legacy}`);
+    const detail = await call(app, 'tarefasProprias', 'GET', `/api/tasks/${legacy}`);
     expect(detail.status).toBe(403);
-    expect(detail.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
-    expect(JSON.stringify(detail.body)).not.toContain('Lançamento 9');
-    expect((await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${legacy}`, { description: 'x' })).status).toBe(403);
-    expect((await call(app, 'financeiroBa1', 'DELETE', `/api/finance/${legacy}`)).status).toBe(403);
+    expect(detail.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(JSON.stringify(detail.body)).not.toContain('Tarefa 9 antiga');
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${legacy}`, { title: 'x' })).status).toBe(403);
+    expect((await call(app, 'tarefasProprias', 'DELETE', `/api/tasks/${legacy}`)).status).toBe(403);
   });
 });
 
-describe('F1-C3: criar e editar não saem do escopo', () => {
-  it('PATCH que muda bankAccountId de ba1 para ba2 → 403 e o registro não muda', async () => {
+describe('F1-C3: criar e editar não saem do alcance', () => {
+  // F3-C5: o exemplo era mudar a conta do lançamento antigo (ba1 → ba2); agora passar a tarefa ao colega.
+  it('PATCH que passa a tarefa para o colega → 403 e o registro não muda', async () => {
+    const { app, records } = await buildFixture();
+    const id = records.seed('tasks', { title: 'Minha', ownerId: actors.tarefasProprias!.id });
+    const moved = await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${id}`, { ownerId: actors.tarefasProprias2!.id });
+    expect(moved.status).toBe(403);
+    expect(moved.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(records.rows.find((row) => row.id === id)?.ownerId).toBe(actors.tarefasProprias!.id);
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${id}`, { title: 'Ajustada' })).status).toBe(200);
+  });
+
+  // F3-C5: a direção do lançamento antigo decidia o recurso de acesso (a receber/a pagar); o recurso acabou e
+  // a rota responde 410 a todos, antes de olhar o corpo ou o perfil.
+  it('F3-C5: PATCH no financeiro antigo (mesmo trocando a direção) → 410 RESOURCE_MOVED, sem tocar o registro', async () => {
     const { app, records } = await buildFixture();
     const id = records.seed('finance', financeEntry(1, 'ba1'));
-    const moved = await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${id}`, { bankAccountId: 'ba2' });
-    expect(moved.status).toBe(403);
-    expect(moved.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
-    expect(records.rows.find((row) => row.id === id)?.bankAccountId).toBe('ba1');
-    expect((await call(app, 'financeiroBa1', 'PATCH', `/api/finance/${id}`, { description: 'Ajustado' })).status).toBe(200);
+    for (const actor of ['semPerfil', 'financeiroBa1', 'dono']) {
+      const response = await call(app, actor, 'PATCH', `/api/finance/${id}`, { direction: 'pagar' });
+      expect(response.status, actor).toBe(410);
+      expect(response.body.error?.code, actor).toBe('RESOURCE_MOVED');
+    }
+    expect(records.rows.find((row) => row.id === id)?.direction).toBe('receber');
   });
 
-  it('PATCH que troca a direção para "pagar" confere o recurso novo (finance_payables)', async () => {
-    const { app, records, access } = await buildFixture();
-    const onlyReceivables = access.addProfile(scopeA, { name: 'Só a receber', grants: [{ resource: 'finance_receivables', actions: ['view', 'edit'], ownOnly: false }] });
-    access.members.find((member) => member.userId === actors.semPerfil!.id)!.accessProfileId = onlyReceivables;
-    const id = records.seed('finance', financeEntry(1, 'ba1'));
-    const response = await call(app, 'semPerfil', 'PATCH', `/api/finance/${id}`, { direction: 'pagar' });
-    expect(response.status).toBe(403);
-    expect(response.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-  });
-
-  it('POST de lançamento em ba2 → 403; em ba1 → 200', async () => {
-    const { app } = await buildFixture();
-    const base = { description: 'Venda', customer: 'Cliente', amount: 50, direction: 'receber', status: 'aberta', dueAt: '2026-12-10T12:00:00.000Z' };
-    const denied = await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base, bankAccountId: 'ba2' });
+  // F3-C5: o exemplo era criar lançamento fora/dentro da conta do perfil; agora criar sem/com a ação.
+  it('POST sem a ação de criar → 403; com ela → 200', async () => {
+    const { app, records } = await buildFixture();
+    const base = { title: 'Ligar para o cliente', status: 'aberta' };
+    const denied = await call(app, 'configSoEdita', 'POST', '/api/tasks', base);
     expect(denied.status).toBe(403);
-    expect(denied.body.error?.code).toBe('ACCESS_SCOPE_DENIED');
-    expect((await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base })).status).toBe(403);
-    expect((await call(app, 'financeiroBa1', 'POST', '/api/finance', { ...base, bankAccountId: 'ba1' })).status).toBe(200);
+    expect(denied.body.error?.code).toBe('ACCESS_ACTION_DENIED');
+    expect((await call(app, 'semPerfil', 'POST', '/api/purchases', { title: 'Compra' })).status).toBe(403);
+    expect((await call(app, 'vendedor', 'POST', '/api/tasks', base)).status).toBe(200);
+    expect(records.rows.filter((row) => row.resource === 'tasks')).toHaveLength(1);
   });
 });
 
@@ -375,21 +431,26 @@ describe('F1-C3: vendedor só com as próprias vendas (ownOnly)', () => {
 });
 
 describe('F1-C3: catálogo do financeiro e membro sem perfil', () => {
-  it('centro de custo: financeiro lê (finance_payables.view) mas não grava sem settings.edit', async () => {
-    const { app } = await buildFixture();
-    expect((await call(app, 'financeiroBa1', 'GET', '/api/finance-cost-centers')).status).toBe(200);
-    const denied = await call(app, 'financeiroBa1', 'POST', '/api/finance-cost-centers', { name: 'Loja' });
-    expect(denied.status).toBe(403);
-    expect(denied.body.error?.code).toBe('ACCESS_ACTION_DENIED');
-    expect((await call(app, 'dono', 'POST', '/api/finance-cost-centers', { name: 'Loja' })).status).toBe(200);
+  // F3-C5: o catálogo antigo (ler com finance_payables, gravar com settings.edit) acabou; os centros de custo
+  // vivem em /api/finance/cost-centers (B4). A rota antiga responde 410 a todos, inclusive ao dono.
+  it('F3-C5: centro de custo antigo → 410 RESOURCE_MOVED para quem lia e para quem gravava', async () => {
+    const { app, records } = await buildFixture();
+    for (const actor of ['financeiroBa1', 'dono']) {
+      const read = await call(app, actor, 'GET', '/api/finance-cost-centers');
+      expect(read.status, actor).toBe(410);
+      expect(read.body.error?.code, actor).toBe('RESOURCE_MOVED');
+      const write = await call(app, actor, 'POST', '/api/finance-cost-centers', { name: 'Loja' });
+      expect(write.status, actor).toBe(410);
+    }
+    expect(records.rows.filter((row) => row.resource === 'finance-cost-centers')).toHaveLength(0);
   });
 
   it('membro sem access_profile_id usa o perfil pronto do papel (operator → atendente)', async () => {
     const { app, records } = await buildFixture();
     const contact = records.seed('tasks', { name: 'Ana' });
-    records.seed('finance', financeEntry(1, 'ba1'));
+    records.seed('purchases', { title: 'Compra 1' });
     expect((await call(app, 'semPerfil', 'GET', `/api/tasks/${contact}`)).status).toBe(200);
-    expect((await call(app, 'semPerfil', 'GET', '/api/finance')).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'GET', '/api/purchases')).status).toBe(403);
     expect((await call(app, 'semPerfil', 'DELETE', `/api/tasks/${contact}`)).status).toBe(403);
   });
 });
@@ -508,29 +569,25 @@ describe('F1-FIX12: sem permissão é sempre 403, antes de validar estado ou cha
     expect((await call(app, 'dono', 'PATCH', `/api/modules/${uuid(999)}`, { enabled: true })).status).toBe(404);
   });
 
-  it('financeiro: a direção vem do corpo, sem consultar o registro; quem não vê a direção recebe 403', async () => {
-    const { app, access, records } = await buildFixture();
-    const onlyReceivables = access.addProfile(scopeA, {
-      name: 'Só contas a receber',
-      grants: [{ resource: 'finance_receivables', actions: ['view', 'create', 'edit', 'delete'], ownOnly: false }],
-      scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
-    });
-    actors.soReceber = { id: 'user-so-receber', companyRole: 'operator', tenantRole: 'operator' };
-    access.addMember(scopeA, { userId: actors.soReceber.id, companyRole: 'operator', accessProfileId: onlyReceivables });
-    try {
-      // Vendedor não tem financeiro: 403 mesmo com corpo inválido e id inexistente.
-      expect((await call(app, 'vendedor', 'POST', '/api/finance', { amount: 'abc' })).status).toBe(403);
-      expect((await call(app, 'vendedor', 'PATCH', `/api/finance/${uuid(999)}`, { amount: 'abc' })).status).toBe(403);
-      // Só a receber: lançamento a pagar é 403 antes de validar o corpo ou procurar o registro.
-      expect((await call(app, 'soReceber', 'POST', '/api/finance', { direction: 'pagar', amount: 'abc' })).status).toBe(403);
-      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${uuid(999)}`, { direction: 'pagar' })).status).toBe(403);
-      // Sem direção no corpo da edição: tem ação numa das direções, então o registro decide (404 aqui).
-      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${uuid(999)}`, { description: 'x' })).status).toBe(404);
-      // E o registro a pagar continua negado pela conferência completa.
-      const payable = records.seed('finance', financeEntry(7, 'ba1', { direction: 'pagar' }));
-      expect((await call(app, 'soReceber', 'PATCH', `/api/finance/${payable}`, { description: 'x' })).status).toBe(403);
-    } finally {
-      delete actors.soReceber;
+  // F3-C5: o exemplo era o financeiro antigo (a direção do corpo decidia o recurso); o recurso acabou. A regra
+  // geral — sem a ação, 403 antes de validar o corpo ou procurar o registro — vale para tarefas e compras; e o
+  // financeiro antigo responde 410 antes até da conferência de acesso.
+  it('sem a ação: 403 antes de validar o corpo ou procurar o registro; com a ação, o registro decide (404); o financeiro antigo é 410', async () => {
+    const { app, records } = await buildFixture();
+    // O atendente não tem compras: 403 mesmo com corpo inválido e id inexistente.
+    expect((await call(app, 'semPerfil', 'POST', '/api/purchases', { quantidade: 'abc' })).status).toBe(403);
+    expect((await call(app, 'semPerfil', 'PATCH', `/api/purchases/${uuid(999)}`, { quantidade: 'abc' })).status).toBe(403);
+    // O vendedor edita tarefas mas não exclui: 403 antes de procurar o registro (nunca 404).
+    expect((await call(app, 'vendedor', 'DELETE', `/api/tasks/${uuid(999)}`)).status).toBe(403);
+    // Com a ação, o registro decide (404 aqui).
+    expect((await call(app, 'vendedor', 'PATCH', `/api/tasks/${uuid(999)}`, { title: 'x' })).status).toBe(404);
+    // E a tarefa de outro dono continua negada pela conferência completa.
+    const other = records.seed('tasks', { title: 'Do colega', ownerId: actors.tarefasProprias2!.id });
+    expect((await call(app, 'tarefasProprias', 'PATCH', `/api/tasks/${other}`, { title: 'x' })).status).toBe(403);
+    // Financeiro antigo: 410 para qualquer perfil, com corpo inválido ou id inexistente.
+    for (const actor of ['vendedor', 'semPerfil']) {
+      expect((await call(app, actor, 'POST', '/api/finance', { amount: 'abc' })).status, actor).toBe(410);
+      expect((await call(app, actor, 'PATCH', `/api/finance/${uuid(999)}`, { direction: 'pagar' })).status, actor).toBe(410);
     }
   });
 });
@@ -549,16 +606,16 @@ describe('F1-C3: empresa do pedido é a da sessão (risco 1)', () => {
 
 describe('F1-C3: Início não soma o que o perfil não vê (risco 2)', () => {
   it('financeiro restrito a ba1: recebido no período soma só os lançamentos de ba1', async () => {
-    const { app, records } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1')); // 100
-    records.seed('finance', financeEntry(2, 'ba2')); // 200
-    records.seed('finance', financeEntry(5, undefined)); // 500
+    // F3-C4: o recebido vem do caixa do razão (o JSON antigo, se fosse lido, somaria 1000).
+    const { app, records } = await buildFixture({ finance: await ledgerWithReceipts() });
+    records.seed('finance', financeEntry(10, 'ba1'));
     const url = '/api/dashboard/summary?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z';
     const restricted = await call(app, 'financeiroBa1', 'GET', url);
     expect(restricted.status).toBe(200);
     expect(restricted.body.data.financeOverview.received).toBe(100);
     const finance = restricted.body.data.datasets.find((dataset: { resource: string }) => dataset.resource === 'finance');
-    expect(finance.recordCount).toBe(1);
+    // Os 3 títulos aparecem na lista (sem conta esperada, como na API de títulos); só o dinheiro de outra conta some.
+    expect(finance).toMatchObject({ status: 'available', recordCount: 3 });
     const owner = await call(app, 'dono', 'GET', url);
     expect(owner.body.data.financeOverview.received).toBe(800);
   });
@@ -597,10 +654,11 @@ describe('F1-C3: Início não soma o que o perfil não vê (risco 2)', () => {
 describe('F1-C3: AccessService, requireAccess e filterByAccess', () => {
   it('acesso efetivo é lido uma vez por requisição (cache por requisição)', async () => {
     const { app, records, access } = await buildFixture();
-    records.seed('finance', financeEntry(1, 'ba1'));
-    records.seed('finance', financeEntry(2, 'ba1'));
+    // F3-C5: o exemplo era a lista filtrada do financeiro antigo; agora a das tarefas "só as suas".
+    records.seed('tasks', { title: 'Minha 1', ownerId: actors.tarefasProprias!.id });
+    records.seed('tasks', { title: 'Minha 2', ownerId: actors.tarefasProprias!.id });
     access.calls.length = 0;
-    await call(app, 'financeiroBa1', 'GET', '/api/finance');
+    await call(app, 'tarefasProprias', 'GET', '/api/tasks');
     expect(access.calls.filter((entry) => entry.startsWith('findMemberProfile'))).toHaveLength(1);
   });
 

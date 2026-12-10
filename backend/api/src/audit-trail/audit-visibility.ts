@@ -1,6 +1,7 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { ACCESS_RESOURCES } from '../access-control/access.types.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from '../access-control/workspace-resource-map.js';
+import { LEGACY_FINANCE_AUDIT_AREAS, isLegacyFinanceResource } from '../finance/legacy/legacy-finance-resources.js';
 
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 
@@ -12,7 +13,7 @@ import type { AccessResource, EffectiveAccess } from '../access-control/access.t
  * restrição de conta bancária/centro de custo. Área desconhecida: sem conteúdo (falha fechada).
  */
 
-/** Áreas de acesso por recurso gravado na trilha. `finance` (sem direção conhecida) exige as duas. */
+/** Áreas de acesso por recurso gravado na trilha (o financeiro antigo: `LEGACY_FINANCE_AUDIT_AREAS`). */
 const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessResource[]>> = Object.freeze({
   // A trilha da própria auditoria e as sessões (entrar, sair, trocar de empresa) são de quem audita.
   audit: ['audit'],
@@ -25,7 +26,11 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   company_memberships: ['users'],
 });
 
-const SCOPED_AREAS: ReadonlySet<AccessResource> = new Set(['finance_receivables', 'finance_payables', 'bank_accounts']);
+// F3-A1: cobranças, conciliação e lotes carregam conta bancária e centro de custo; perfil com escopo
+// restrito não vê o conteúdo desses eventos (falha fechada; o escopo fino de cada rota é da H2).
+const SCOPED_AREAS: ReadonlySet<AccessResource> = new Set([
+  'finance_receivables', 'finance_payables', 'bank_accounts', 'charges', 'reconciliation', 'payment_batches',
+]);
 
 const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   customers: 'Clientes',
@@ -53,14 +58,19 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   credit_checks: 'Consulta de crédito',
   data_imports: 'Importação de dados',
   privacy_requests: 'Pedidos de privacidade',
+  charges: 'Cobranças',
+  reconciliation: 'Conciliação bancária',
+  payment_batches: 'Pagamentos em lote',
+  finance_setup: 'Configurações do financeiro',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */
 export function auditAreasFor(resource: string): readonly AccessResource[] {
   if (Object.hasOwn(NON_WORKSPACE_AUDIT_RESOURCES, resource)) return NON_WORKSPACE_AUDIT_RESOURCES[resource]!;
+  // F3-C5: eventos antigos do financeiro de workspace_records (o recurso foi cortado; a trilha fica).
+  if (isLegacyFinanceResource(resource)) return LEGACY_FINANCE_AUDIT_AREAS[resource];
   if (Object.hasOwn(WORKSPACE_ACCESS_RESOURCE_MAP, resource)) {
-    const mapped = WORKSPACE_ACCESS_RESOURCE_MAP[resource as keyof typeof WORKSPACE_ACCESS_RESOURCE_MAP];
-    return mapped === 'finance_by_direction' ? ['finance_receivables', 'finance_payables'] : [mapped];
+    return [WORKSPACE_ACCESS_RESOURCE_MAP[resource as keyof typeof WORKSPACE_ACCESS_RESOURCE_MAP]];
   }
   if ((ACCESS_RESOURCES as readonly string[]).includes(resource)) return [resource as AccessResource];
   return [];

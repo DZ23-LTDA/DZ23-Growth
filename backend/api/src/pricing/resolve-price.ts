@@ -1,4 +1,4 @@
-import { applyBp } from '../../../shared/src/money.js';
+import { adjustByBp } from '../../../shared/src/money.js';
 
 import { assertDate, isWithinValidity } from './pricing-validation.js';
 import { PricingError } from './pricing.types.js';
@@ -14,7 +14,8 @@ export type UnitPriceSource = 'lista_item' | 'lista_percentual' | 'variacao' | '
  *   1. item da lista com a variação pedida;
  *   2. item da lista sem variação;
  *   3. percentual da lista (só na lista percentual) sobre o preço da variação, ou do item quando a
- *      variação não tem preço próprio — meio para cima, por `applyBp` (money.ts);
+ *      variação não tem preço próprio — NBR 5891 sobre o preço final (empate → par), por `adjustByBp` (money.ts; o mesmo
+ *      do reajuste em lote do catálogo: F3-FIX9, L-11);
  *   4. preço da variação;
  *   5. preço do item.
  * A lista inteira é ignorada quando está inativa, fora da validade (inclusiva) em `on`, ou não
@@ -42,7 +43,7 @@ export function resolveUnitPrice(input: {
     if (forItem) return { unitPriceCents: forItem.priceCents, source: 'lista_item' };
     if (list.kind === 'percentual' && list.adjustmentBp !== undefined) {
       const base = variant?.salePriceCents ?? item.salePriceCents;
-      return { unitPriceCents: base + applyBp(base, list.adjustmentBp), source: 'lista_percentual' };
+      return { unitPriceCents: adjustByBp(base, list.adjustmentBp), source: 'lista_percentual' };
     }
   }
   if (variant?.salePriceCents !== undefined) return { unitPriceCents: variant.salePriceCents, source: 'variacao' };

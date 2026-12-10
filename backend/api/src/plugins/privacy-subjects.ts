@@ -28,6 +28,7 @@ import type { PrivacyContext, PrivacyParty, PrivacySubjectsStore, SubjectScope }
  *   POST /api/privacy/subject-requests/:id/refuse      { reason }
  *   GET  /api/parties/:id/personal-data                → JSON com os dados pessoais do titular
  *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_RECEIVABLES com título em aberto
+ *   POST /api/parties/:id/anonymize                    { requestId, confirm: true } → 409 PARTY_HAS_OPEN_FINANCE com pendência no financeiro
  * Acesso (fragmento `f2-lgpd-titular`): `privacy_requests.create|view|approve`, decidido ANTES do corpo
  * (anonimizar e exportar = approve); exportar, anonimizar e registrar com pessoa exigem ver a pessoa
  * (view em customers/suppliers pelos papéis, "só os seus" pelo dono), reconferido na transação.
@@ -134,7 +135,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'PRIVACY_CONFIRMATION_REQUI
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não tem privacy_requests (create, view ou approve) ou não vê a pessoa');
 const E404 = errorEnvelope(404, ['PARTY_NOT_FOUND', 'PRIVACY_REQUEST_NOT_FOUND'], 'Pessoa ou pedido não encontrado (ou de outra empresa)');
-const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, chave reusada, título em aberto ou cadastro já anonimizado');
+const E409 = errorEnvelope(409, ['PRIVACY_REQUEST_CLOSED', 'PRIVACY_REQUEST_IDEMPOTENCY_KEY_REUSED', 'PARTY_HAS_OPEN_RECEIVABLES', 'PARTY_HAS_OPEN_FINANCE', 'PARTY_HAS_ACTIVE_CONTRACTS', 'PARTY_ALREADY_ANONYMIZED', 'PRIVACY_PROTOCOL_EXHAUSTED'], 'Pedido já fechado, chave reusada, pendência no financeiro (título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo, pagamento sem título), contrato ativo ou cadastro já anonimizado');
 const E422 = errorEnvelope(422, ['PRIVACY_REQUEST_TYPE_MISMATCH', 'PRIVACY_REQUEST_PARTY_MISMATCH'], 'O pedido não é de anonimização/eliminação ou é de outra pessoa');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi gravado');
 
@@ -186,7 +187,7 @@ export const refuseSubjectRequestRouteSchema = {
 export const partyPersonalDataRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Exporta os dados pessoais do titular (JSON, LGPD art. 18, II e V)',
-  description: 'Cadastro, endereços, contatos, resumo de vendas e títulos, contratos, oportunidades, consultas de crédito (resumo), linhas de importação, pedidos e a contagem da trilha. Exige privacy_requests.approve e ver a pessoa.',
+  description: 'Cadastro, endereços, contatos, resumo de vendas e títulos, contratos, oportunidades, consultas de crédito (resumo), linhas de importação, pedidos, a contagem da trilha e o financeiro (títulos, baixas, cobranças, mensagens da régua, Pix Automático e extrato). Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
   response: { 200: ok('Dados pessoais do titular'), 401: E401, 403: E403, 404: E404, 503: E503 },
 } as const;
@@ -194,8 +195,8 @@ export const partyPersonalDataRouteSchema = {
 export const anonymizePartyRouteSchema = {
   tags: ['privacy', 'parties'], security,
   summary: 'Anonimiza o titular pelo pedido (irreversível), guardando o mínimo que a lei exige',
-  description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES. '
-    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Exige privacy_requests.approve e ver a pessoa.',
+  description: 'Corpo: { requestId, confirm: true }. Pedido de anonimização ou eliminação, em aberto, da mesma pessoa (ou sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com pendência no financeiro: 409 PARTY_HAS_OPEN_FINANCE. '
+    + 'Apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; troca o nome por "Titular anonimizado <protocolo>"; guarda nome e documento por venda/título com retentionUntil (LGPD art. 16, I). Mantém títulos, baixas, razão, cobranças, extrato e Pix Automático com retention_until (5 anos) e troca o nome pelo rótulo. Exige privacy_requests.approve e ver a pessoa.',
   params: params('da pessoa'),
   body: { type: 'object', properties: { requestId: { type: 'string' }, confirm: { type: 'boolean', description: 'Precisa ser true: não dá para desfazer.' } } },
   response: { 200: ok('{ party, request, erased, retained, retention, cleared }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },

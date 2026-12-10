@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +23,9 @@ vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   useAccess: () => state.access,
 }));
 
+vi.mock("@/hooks/useTenant", () => ({
+  useTenant: () => ({ tenant: { company: { id: "empresa-a", name: "Empresa A", plan: "growth" } }, tenants: [], switchTenant: vi.fn() }),
+}));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: state.user, setRole: vi.fn(), loading: false }),
 }));
@@ -78,10 +82,12 @@ describe("Sidebar (F1-B4)", () => {
     expect(hrefs().slice(0, 2)).toEqual(["/dashboard", "/dashboard/agenda"]);
   });
 
-  it("o ramo muda a ordem, nunca o conjunto de itens (DEC-63)", () => {
+  it("o ramo decide o menu principal, mas nenhum item sai do alcance: principal + 'Mais' = todos (DEC-63 revista, 08/12/2026)", async () => {
     const todos = menuEntries().map((entry) => entry.path).sort();
     for (const branch of Object.keys(BRANCH_PROFILES) as BranchProfileKey[]) {
       const { unmount } = renderSidebar(branch);
+      const mais = screen.queryByRole("button", { name: /^Mais/u });
+      if (mais) await userEvent.click(mais);
       expect([...hrefs()].sort(), branch).toEqual(todos);
       unmount();
     }
@@ -93,8 +99,18 @@ describe("Sidebar (F1-B4)", () => {
       .filter((link) => within(link).queryByText("Para o seu ramo"))
       .map((link) => link.getAttribute("href"));
     expect(comSelo.sort()).toEqual(
-      ["/dashboard/caixa", "/dashboard/estoque", "/dashboard/produtos", "/dashboard/vendas"].sort(),
+      ["/dashboard/caixa", "/dashboard/cobrancas", "/dashboard/financeiro", "/dashboard/vendas"].sort(),
     );
+  });
+
+  it("F3-J1: o selo 'Para o seu ramo' usa a cor do texto do menu (a cor de destaque dava contraste 4,2:1 no escuro e no claro, abaixo dos 4,5:1 do AA)", () => {
+    renderSidebar("comercio");
+    const selos = screen.getAllByText("Para o seu ramo");
+    expect(selos.length).toBeGreaterThan(0);
+    for (const selo of selos) {
+      expect(selo.className).toContain("text-sidebar-foreground");
+      expect(selo.className).not.toMatch(/(^|\s)text-primary(\s|$)/u);
+    }
   });
 
   it("sem ramo definido não há selo", () => {
@@ -106,7 +122,8 @@ describe("Sidebar (F1-B4)", () => {
     renderSidebar("comercio", makeUser(), fakeAccess({ deny: ["pos"] }));
     expect(hrefs()).not.toContain("/dashboard/caixa");
     expect(hrefs().slice(0, 2)).toEqual(["/dashboard", "/dashboard/vendas"]);
-    expect(hrefs()).toHaveLength(menuEntries().length - 1);
+    // O Caixa é do ramo e some; os demais do menu principal continuam (e "Mais" não o oferece).
+    expect(hrefs()).toHaveLength(BRANCH_PROFILES.comercio.mainMenu.length - 1);
   });
 
   it("não esconde item por módulo 'instalado' nem por plano (D18)", () => {

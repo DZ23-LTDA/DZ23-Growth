@@ -82,6 +82,11 @@ describe("registro único de módulos", () => {
       caixa: "pos",
       compras: "purchases",
       financeiro: "finance_receivables",
+      bancos: "bank_accounts", // F3-I2
+      conciliacao: "reconciliation", // F3-I3
+      cobrancas: "charges", // F3-I4
+      "fluxo-dre": "reports", // F3-I5
+      pagamentos: "payment_batches", // F3-I6
       notas: "fiscal",
       documentos: "documents",
       contratos: "contracts",
@@ -96,11 +101,12 @@ describe("registro único de módulos", () => {
   });
 
   it("compara fases pelo número, não pela string", () => {
-    // F2-J1: virada de fase — as telas da F2 entram no menu e nas rotas.
-    expect(CURRENT_PHASE).toBe("F2");
+    // F3-J1: virada de fase — as telas do financeiro (bancos, conciliação, cobranças, fluxo e DRE, pagamentos) entram no menu e nas rotas.
+    expect(CURRENT_PHASE).toBe("F3");
     expect(isAvailable("F1")).toBe(true);
     expect(isAvailable("F2")).toBe(true);
-    expect(isAvailable("F3")).toBe(false);
+    expect(isAvailable("F3")).toBe(true);
+    expect(isAvailable("F4")).toBe(false);
     expect(isAvailable("F10")).toBe(false);
   });
 
@@ -110,6 +116,27 @@ describe("registro único de módulos", () => {
     const routePaths = new Set(buildModuleRoutes(MODULE_REGISTRY).map((route) => route.path));
     for (const path of ["dashboard/fornecedores", "dashboard/funil", "dashboard/comissoes"]) {
       expect(routePaths.has(path), path).toBe(true);
+    }
+  });
+
+  it("F3-J1: menuEntries() inclui as cinco telas novas do financeiro, cada uma com rota guardada pelo recurso do servidor", () => {
+    const expected = {
+      bancos: ["/dashboard/bancos", "bank_accounts"],
+      conciliacao: ["/dashboard/conciliacao", "reconciliation"],
+      cobrancas: ["/dashboard/cobrancas", "charges"],
+      "fluxo-dre": ["/dashboard/fluxo-e-dre", "reports"],
+      pagamentos: ["/dashboard/pagamentos", "payment_batches"],
+    } as const;
+    const entries = menuEntries();
+    const routes = buildModuleRoutes(MODULE_REGISTRY);
+    for (const [id, [path, resource]] of Object.entries(expected)) {
+      const entry = entries.find((candidate) => candidate.id === id);
+      expect(entry, id).toBeDefined();
+      expect(entry!.path).toBe(path);
+      const route = routes.find((candidate) => candidate.path === routePathOf(path)) as RouteObject;
+      expect(route, id).toBeDefined();
+      expect(route.handle).toMatchObject({ moduleId: id, access: { resource, action: "view" } });
+      expect(findGate(route.element), id).toMatchObject({ resource, action: "view" });
     }
   });
 

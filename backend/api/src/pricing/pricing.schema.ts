@@ -10,8 +10,10 @@ import type { CommissionBase, CommissionRuleScope, PriceListAppliesTo, PriceList
  */
 const audit = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  // F3-H3 (migração 20261203000150): updated_at também mantido pelo gatilho trg_<tabela>_touch_updated_at.
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  createdBy: text('created_by'),
+  // F3-H3: autoria obrigatória (NOT NULL e texto não vazio); o tipo obriga todo INSERT a informar.
+  createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by'),
 };
 

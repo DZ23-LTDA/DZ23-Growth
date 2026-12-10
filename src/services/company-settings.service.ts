@@ -51,6 +51,10 @@ export interface CompanySettingsDto {
   branchConfirmedAt?: string;
   cnaeSecondary?: string[];
   onboardingState?: CompanyOnboardingState;
+  /** Fuso de negócio da empresa (IANA, ex.: America/Sao_Paulo). Muda "hoje", vencimentos e o horário da régua. */
+  businessTimezone?: string;
+  /** Itens fixados no menu principal (ids de módulo; `[]` quando nada foi fixado). */
+  menuPinned?: string[];
   createdBy?: string;
   updatedBy?: string;
   createdAt?: string;
@@ -116,6 +120,10 @@ export type CompanySettingsPatch = Partial<
   businessSubtype?: BusinessSubtype | null;
   /** Só junto com businessBranch. */
   branchSource?: BranchSource;
+  /** Exige settings.edit. Até 25 ids conhecidos; `[]` desfixa tudo. */
+  menuPinned?: string[];
+  /** Nome IANA do fuso (America/Manaus…); o servidor recusa nome inválido. */
+  businessTimezone?: string;
 };
 
 interface ApiEnvelope<T> {

@@ -13,7 +13,8 @@
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
-export const IMPORT_TARGETS = ["clientes", "fornecedores", "produtos", "servicos"] as const;
+/** F3-C7: contas a pagar/receber e saldos iniciais de outro ERP entram no financeiro. */
+export const IMPORT_TARGETS = ["clientes", "fornecedores", "produtos", "servicos", "finance-titles", "bank-opening-balances"] as const;
 export type ImportTarget = (typeof IMPORT_TARGETS)[number];
 
 /** `dz23` = modelo do DZ23; `planilha` = outra planilha (colunas ligadas à mão); os demais, ERPs (E2). */

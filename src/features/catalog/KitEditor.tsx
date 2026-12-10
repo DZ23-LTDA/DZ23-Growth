@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 
@@ -12,6 +12,7 @@ import { centsToInput, describedBy, kitTotalCents, moneyInputToCents, normalizeQ
 import { FieldError } from "./fields";
 import { useCatalogCompanyId, useCatalogItems } from "./hooks";
 import { catalogKeys } from "./keys";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface KitEditorProps {
   /** Id do próprio kit (edição): ele não pode entrar como componente. */
@@ -33,13 +34,9 @@ export function KitEditor({ selfId, pricing, components, errors, onChange }: Kit
   const baseId = useId();
   const companyId = useCatalogCompanyId();
   const [query, setQuery] = useState("");
-  const [term, setTerm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTerm(query.trim()), SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [query]);
+  const term = useDebounced(query.trim(), SEARCH_DELAY_MS);
 
   const search = useCatalogItems({ q: term, type: ["produto", "servico"], active: true, pageSize: 8 }, { enabled: term.length >= 2 });
   const results = term.length >= 2 ? (search.data?.items ?? []) : [];

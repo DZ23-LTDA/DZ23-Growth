@@ -42,6 +42,8 @@ const EMPTY_OBJECTS: ReadonlyArray<readonly [RegExp, unknown]> = [
   [/\/api\/profile$/u, { name: "", email: "ana@empresa-a.test", phone: "", language: "pt-BR", timezone: "America/Sao_Paulo" }],
   // Empresa nova: nenhum caixa aberto ainda.
   [/\/api\/pos\/register\/current/u, null],
+  // Lote 18 (Codex): empresa nova — fluxo de caixa sem movimento, conferido com o razão (relatório sem corpo agora é erro).
+  [/\/api\/finance\/cash-flow/u, { granularity: "mes", from: "2026-12", to: "2026-12", rows: [], partial: false, overdue: { inCents: 0, outCents: 0 }, ledgerCheck: { ledgerCashCents: 0, differenceCents: 0 } }],
   // F2-J1: empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7), sem oportunidades.
   [/\/api\/crm\/pipelines$/u, {
     items: [{
@@ -70,7 +72,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
       case "empty":
       {
         const match = EMPTY_OBJECTS.find(([pattern]) => pattern.test(path));
-        return Promise.resolve({ data: match ? match[1] : emptyList() });
+        return Promise.resolve({ success: true, data: match ? match[1] : emptyList() });
       }
       case "error":
         return Promise.reject(new actual.ApiError({ code: "server", httpStatus: 500, message: "Falha no servidor" }));

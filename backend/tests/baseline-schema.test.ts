@@ -81,6 +81,44 @@ const FORWARD_MIGRATIONS = [
   '20261202003300_f2_fix17_pdv_pendencia_pessoa_titulo.sql', // F2-FIX17: f2-fix17-migration.test.ts
   '20261202003400_f2_fix18_vendedor_credito_guardas.sql', // F2-FIX18: f2-fix18-migration.test.ts
   '20261202003500_f2_fix19_titulo_pessoa_da_empresa.sql', // F2-FIX19: f2-fix19-migration.test.ts
+  '20261203000100_f3_recursos_de_acesso.sql', // F3-A1: f3-recursos-de-acesso-migration.test.ts
+  '20261203000150_f3_precos_autoria.sql', // F3-H3: f3-precos-autoria-migration.test.ts
+  '20261203000200_f3_cadastros_financeiros.sql', // F3-B1: f3-cadastros-financeiros-migration.test.ts
+  '20261203000300_f3_titulos_e_razao.sql', // F3-B2: f3-titulos-e-razao-migration.test.ts
+  '20261203000400_f3_extratos.sql', // F3-D1: f3-extratos-migration.test.ts
+  '20261203000450_f3_saude_integracoes.sql', // F3-F1: f3-saude-integracoes-migration.test.ts
+  '20261203000500_f3_conexoes_e_webhooks.sql', // F3-D3: f3-conexoes-e-webhooks-migration.test.ts
+  '20261203000600_f3_cobrancas.sql', // F3-E1: f3-cobrancas-migration.test.ts
+  '20261203000650_f3_fix2_cobrancas_concorrencia.sql', // F3-FIX2: f3-fix2-cobrancas-concorrencia-migration.test.ts
+  '20261203000700_f3_dre_gerencial.sql', // F3-B7: f3-dre-gerencial-migration.test.ts
+  '20261203000800_f3_vinculo_venda_parcela.sql', // F3-C1: f3-vinculo-venda-parcela-migration.test.ts
+  '20261203000900_f3_comissao_pdv_razao.sql', // F3-C2: f3-comissao-pdv-razao-migration.test.ts
+  '20261203001000_f3_migra_financeiro_legado.sql', // F3-C3: f3-migra-financeiro-legado-migration.test.ts
+  '20261203001050_f3_recorrencias.sql', // F3-B8: f3-recorrencias-migration.test.ts
+  '20261203001060_f3_importacao_financeira.sql', // F3-C7: f3-importacao-financeira-migration.test.ts
+  '20261203001100_f3_conciliacao.sql', // F3-D4: f3-conciliacao-migration.test.ts
+  '20261203001200_f3_pagamentos_sem_titulo.sql', // F3-E5: f3-pagamentos-sem-titulo-migration.test.ts
+  '20261203001300_f3_pix_automatico.sql', // F3-E6: f3-pix-automatico-migration.test.ts
+  '20261203001400_f3_lotes_e_alcadas.sql', // F3-E8: f3-lotes-e-alcadas-migration.test.ts
+  '20261203001480_f3_pessoa_em_uso_razao.sql', // F3-C4: f3-pessoa-em-uso-razao-migration.test.ts
+  '20261203001500_f3_dda.sql', // F3-D6: f3-dda-migration.test.ts
+  '20261203001600_f3_regua.sql', // F3-E7: f3-regua-migration.test.ts
+  '20261203001700_f3_lgpd_financeiro.sql', // F3-H1: f3-lgpd-financeiro-migration.test.ts
+  '20261203001750_f3_fix4_reconsulta_lotes_dda_entrega.sql', // F3-FIX4: f3-fix4-migration.test.ts
+  '20261203001770_f3_eventos_contabeis.sql', // F3-AE: f3-accounting-events-migration.test.ts
+  '20261203001795_f3_fix7a_lgpd_guarda_ausente.sql', // F3-FIX7a: f3-fix7a-privacy-migration.test.ts
+  '20261203001797_f3_fix8_evento_contabil_e_guarda.sql', // F3-FIX8: f3-fix8-migration.test.ts
+  '20261203001798_f3_arred_baixa_de_encargos.sql', // F3-ARRED: f3-arred.integration.test.ts
+  '20261203001799_f3_fuso_empresa.sql', // F3-FUSO: f3-fuso-migration.test.ts
+  '20261203001800_f3_guarda_por_classe.sql', // F3-GUARDA: f3-guarda-migration.test.ts
+  '20261203001801_f3_fix9_fuso_snapshot_e_guarda.sql', // F3-FIX9: f3-fix9.integration.test.ts
+  '20261203001802_f3_tarifa_do_provedor.sql', // F3-TARIFA: f3-tarifa-migration.test.ts
+  '20261203001803_f3_pdf_extratos_conferencia.sql', // F3-PDF: f3-pdf-migration.test.ts, f3-pdf.integration.test.ts
+  '20261203001804_f3_fix10_import_unico_e_menu_fixado.sql', // F3-FIX10: f3-fix10-migration.test.ts, f3-fix10-downs.integration.test.ts, f3-fix10-menu.integration.test.ts
+  '20261203001805_f3_fix11_menu_por_item_e_cobranca_vista.sql', // F3-FIX11: f3-fix11-migration.test.ts, f3-fix10-downs.integration.test.ts, f3-tarifa.integration.test.ts
+  '20261203001900_f3_corte_financeiro_legado.sql', // F3-C5: f3-corte-financeiro-legado-migration.test.ts, f3-corte-financeiro-legado.integration.test.ts
+  '20261203001901_f3_fix14_titulo_recusa_pessoa_excluida.sql', // F3-FIX14: f3-fix14-migration.test.ts, f3-fix14.integration.test.ts
+  '20261203001902_f3_fix16_pagamento_agendado.sql', // F3-FIX16: f3-fix16.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

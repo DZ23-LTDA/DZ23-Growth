@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { InMemorySalesReceivablesStore, SalesReceivablesAdapter } from '../api/src/finance/index.js';
+import { inMemoryLedgerReceivables } from '../api/src/finance/ledger-receivables.adapter.js';
 import { SalesError } from '../api/src/sales/index.js';
 import { translateSalesError } from '../api/src/sales/sales.service.js';
 
-import type { InMemoryReceivablesTransaction } from '../api/src/finance/index.js';
 import type { SalesDocument, SalesInstallment } from '../shared/src/sales.js';
 
 /*
@@ -12,9 +11,12 @@ import type { SalesDocument, SalesInstallment } from '../shared/src/sales.js';
  * ANTES de gravar — números de 1 a N sem repetir nem pular, data que existe, quantidade dentro do
  * limite e soma igual ao total. Antes, duas parcelas com o mesmo número passavam e o INSERT batia na
  * unicidade "venda+parcela" (500); agora é 422 SALES_INSTALLMENTS_INVALID e nada é gravado.
+ * F3-C5: o adaptador antigo (títulos em JSON) saiu no corte; a mesma conferência vale no adaptador do razão
+ * (`LedgerReceivablesAdapter`, F3-C1) — as asserções são as mesmas, o "título" é a parcela do razão (um vínculo
+ * em sales_receivable_links por parcela).
  */
 const scope = { tenantId: 'tenant-fix6', companyId: 'empresa-fix6' };
-const tx: InMemoryReceivablesTransaction = { scope };
+const tx = { scope };
 const party = { id: '22222222-2222-4222-8222-222222222222', name: 'Cliente FIX6' };
 
 function sale(installments: SalesInstallment[], totalCents = 10000): SalesDocument {
@@ -31,10 +33,12 @@ function sale(installments: SalesInstallment[], totalCents = 10000): SalesDocume
 const p = (number: number, amountCents: number, dueDate = '2027-01-10'): SalesInstallment => ({ number, dueDate, amountCents, method: 'boleto' });
 
 async function attempt(installments: SalesInstallment[], totalCents = 10000) {
-  const store = new InMemorySalesReceivablesStore();
-  const adapter = new SalesReceivablesAdapter(store);
-  const error = await adapter.createForSale(tx, { sale: sale(installments, totalCents), party, effectKey: 'sale:fix6:receivables' }).then(() => null, (caught: unknown) => caught);
-  return { error, records: store.recordsOf(scope) };
+  const env = inMemoryLedgerReceivables({ now: () => new Date('2026-12-01T15:00:00.000Z') });
+  await env.setup.provisionDefaults(scope);
+  env.parties.add(scope, { id: party.id, kind: 'pj', documentKind: 'cnpj' });
+  env.store.setItemTypes(scope, { 'item-1': 'servico' });
+  const error = await env.adapter.createForSale(tx, { sale: sale(installments, totalCents), party, effectKey: 'sale:fix6:receivables' }).then(() => null, (caught: unknown) => caught);
+  return { error, records: env.store.linksOf(scope) };
 }
 
 describe('F2-FIX6 item 6: parcelas conferidas antes de gravar', () => {

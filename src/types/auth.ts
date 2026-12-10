@@ -1,6 +1,10 @@
+/**
+ * ADM-SEP (08/12/2026): um único papel de plataforma, `platform_owner` ("Dono da Plataforma DZ23"),
+ * o mesmo identificador do banco, das RLS e do token. O antigo `super_admin` fazia a mesma coisa;
+ * hoje é só apelido legado aceito na leitura (`normalizeAppRole`) e nunca oferecido em seletor.
+ */
 export type AppRole =
   | "platform_owner"
-  | "super_admin"
   | "admin"
   | "manager"
   | "operator"
@@ -9,9 +13,10 @@ export type AppRole =
   | "technician"
   | "employee";
 
+export const PLATFORM_ROLE = "platform_owner" as const satisfies AppRole;
+
 export const APP_ROLES: AppRole[] = [
   "platform_owner",
-  "super_admin",
   "admin",
   "manager",
   "operator",
@@ -21,9 +26,11 @@ export const APP_ROLES: AppRole[] = [
   "employee",
 ];
 
+/** Papéis que um seletor do app comum pode oferecer: nunca o da plataforma. */
+export const TENANT_SELECTABLE_ROLES: readonly AppRole[] = APP_ROLES.filter((role) => role !== PLATFORM_ROLE);
+
 export const APP_ROLE_LABELS: Record<AppRole, string> = {
   platform_owner: "Dono da Plataforma DZ23",
-  super_admin: "Super Admin DZ23",
   admin: "Admin da Empresa",
   manager: "Gerente",
   operator: "Operador / Atendente",
@@ -32,6 +39,29 @@ export const APP_ROLE_LABELS: Record<AppRole, string> = {
   technician: "Técnico",
   employee: "Funcionário",
 };
+
+/** Apelidos legados aceitos só na leitura, sempre trocados pelo canônico. */
+const LEGACY_ROLE_ALIASES: Readonly<Record<string, AppRole>> = { super_admin: PLATFORM_ROLE };
+
+/** O papel (canônico ou apelido legado) é o da plataforma DZ23? */
+export function isPlatformRole(role: unknown): boolean {
+  return typeof role === "string" && (role === PLATFORM_ROLE || LEGACY_ROLE_ALIASES[role] === PLATFORM_ROLE);
+}
+
+/**
+ * Papel vindo do servidor ou de sessão salva → papel do app. Apelido legado vira o canônico; dono ou
+ * administrador de inquilino/empresa vira "admin"; desconhecido vira "employee" (falha fechada).
+ */
+export function normalizeAppRole(raw: unknown): AppRole {
+  const value = typeof raw === "string" ? raw.trim().replaceAll(":", "_") : "";
+  const alias = LEGACY_ROLE_ALIASES[value];
+  if (alias) return alias;
+  if ((APP_ROLES as string[]).includes(value)) return value as AppRole;
+  if (value === "tenant_owner" || value === "company_owner" || value === "tenant_admin" || value === "company_admin") {
+    return "admin";
+  }
+  return "employee";
+}
 
 /**
  * Permissões da plataforma DZ23 (Admin Master), dadas só à operação da plataforma. O acesso

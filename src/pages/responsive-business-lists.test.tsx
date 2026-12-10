@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 
 import { formatFinanceDueDate } from "@/lib/date-fields";
-import { InvoiceMobileList } from "./FinancePage";
 import { ReportRowsMobile } from "./ReportsPage";
 import { StoredDocumentMobileList } from "./DocumentsPage";
 import { InventoryMovementMobileList, InventoryProductMobileList } from "./InventoryPage";
@@ -15,16 +14,6 @@ describe("mobile business lists", () => {
   // F2-G1: a lista móvel de clientes (ContactMobileList) saiu com a troca para o domínio de pessoas.
   // A mesma garantia (cartão legível em 390 px que abre a ficha com Editar/Excluir conforme o perfil)
   // está em src/features/parties/PartiesList.test.tsx e src/pages/ContactsPage.permissoes.test.tsx.
-
-  it("shows a financial entry without horizontal scrolling and keeps status actions", () => {
-    const onStatus = vi.fn();
-    const invoice = { id: "invoice-1", customer: "Cliente Real", description: "Mensalidade", amount: 250, status: "aberta" as const, dueAt: "2026-08-10T12:00:00.000Z", createdAt: "2026-07-26T12:00:00.000Z" };
-    render(<InvoiceMobileList items={[invoice]} onEdit={vi.fn()} onDelete={vi.fn()} onDetail={vi.fn()} onStatus={onStatus} />);
-    expect(screen.getByTestId("finance-mobile-list")).toHaveClass("md:hidden");
-    expect(screen.getByText((_, node) => node?.textContent === "R$ 250,00")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /paga/i }));
-    expect(onStatus).toHaveBeenCalledWith("invoice-1", "paga", "Marcada como paga");
-  });
 
   it("keeps finance calendar dates stable across UTC offsets", () => {
     expect(formatFinanceDueDate("2026-08-13T00:00:00.000Z")).toBe("13/08/2026");

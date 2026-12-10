@@ -29,7 +29,7 @@ function source(name: string, resource: AccessResource | AccessResource[], data:
   });
 }
 
-const overdue = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, status: "vencida", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() - 86_400_000).toISOString() };
+const overdue = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, amountCents: 15_000, openCents: 15_000, direction: "receber", status: "vencida", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() - 86_400_000).toISOString() };
 
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
@@ -51,7 +51,11 @@ vi.mock("@/features/crm/lookups", async () => {
   };
 });
 vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks", "tasks", () => []), create: vi.fn(async (data: unknown) => data) } }));
-vi.mock("@/services/finance.service", () => ({ financeService: { list: source("finance", ["finance_receivables", "finance_payables"], () => [overdue]) } }));
+// F3-C6: a leitura resumida do financeiro vem das parcelas novas; aqui só a rede é trocada.
+vi.mock("@/features/finance/invoice-view", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/finance/invoice-view")>();
+  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => ({ items: [overdue], truncated: false })) };
+});
 vi.mock("@/services/calendar.service", () => ({ calendarService: { list: source("calendar", "calendar", () => []) } }));
 vi.mock("@/services/inventory.service", () => ({
   inventoryService: { getMeta: source("inventoryMeta", "inventory", () => ({})), getMovements: source("inventory", "inventory", () => []) },

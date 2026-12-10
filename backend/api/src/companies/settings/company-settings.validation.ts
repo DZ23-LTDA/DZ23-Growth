@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 import { BRANCH_SUBTYPES, BUSINESS_BRANCHES, BUSINESS_SUBTYPES } from '../../../../shared/src/business-branch.js';
+import { isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { formatCnpj, normalizeCnpj } from '../../../../shared/src/cnpj.js';
+import { MENU_MODULE_ID_PATTERN, MENU_PINNED_MAX, isMenuModuleId, normalizeMenuPinned } from '../../../../shared/src/menu-modules.js';
 
 import type { BusinessBranch, BusinessSubtype } from '../../../../shared/src/business-branch.js';
 
@@ -80,6 +82,12 @@ export const companySettingsPatchSchema = z.object({
   businessBranch: z.enum(BUSINESS_BRANCHES).optional(),
   businessSubtype: z.enum(BUSINESS_SUBTYPES).nullable().optional(),
   branchSource: z.enum(['cnae', 'manual']).optional(),
+  // F3-FUSO: fuso de negócio da empresa (IANA Área/Lugar). Muda "hoje", atraso e a régua; vai para a trilha.
+  businessTimezone: z.string().trim().max(64)
+    .refine(isBusinessTimeZone, { message: 'Fuso horário inválido. Use o nome IANA, por exemplo America/Manaus ou America/Rio_Branco.' }).optional(),
+  // F3-FIX10: itens fixados no menu principal (ids de módulo conhecidos, até 25; repetidos somem). Lista vazia desfixa tudo.
+  menuPinned: z.array(z.string().regex(MENU_MODULE_ID_PATTERN).refine(isMenuModuleId, { message: 'Módulo desconhecido para fixar no menu.' }))
+    .max(MENU_PINNED_MAX).transform((ids) => normalizeMenuPinned(ids)).optional(),
 }).strict().refine(
   (patch) => patch.branchSource === undefined || patch.businessBranch !== undefined,
   { message: 'branchSource exige businessBranch.', path: ['branchSource'] },

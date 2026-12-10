@@ -26,6 +26,11 @@ vi.mock("@/components/integrations/IntegrationCard", () => ({
   ),
 }));
 
+// F3-F1: a seção de saúde dos provedores tem o próprio teste (ProviderHealthSection.test.tsx).
+vi.mock("@/features/integrations/ProviderHealthSection", () => ({
+  ProviderHealthSection: () => <section aria-label="Financeiro e cobrança" data-testid="provider-health-section" />,
+}));
+
 vi.mock("@/services/integration-connections.service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/integration-connections.service")>();
   return {
@@ -49,6 +54,11 @@ function renderPage() {
 }
 
 describe("IntegrationsIndexPage", () => {
+  it("F3-F1: mostra a seção Financeiro e cobrança (cartão de saúde dos provedores)", () => {
+    renderPage();
+    expect(screen.getByTestId("provider-health-section")).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     connectionQuery.data = [];
     connectionQuery.isError = false;

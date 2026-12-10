@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { crmOpportunities, crmStageHistory } from '../api/src/crm/crm.schema.js';
+import { finAllocations, finDocuments, finInstallments } from '../api/src/finance/ledger/ledger.schema.js';
 import { OperationalIntelligenceService, operationalVisibilityFor } from '../api/src/operational-intelligence/index.js';
 import { workspaceActivityEvents } from '../api/src/operational-intelligence/operational-intelligence.schema.js';
 import { salesDocumentEvents, salesDocuments } from '../api/src/sales/sales.schema.js';
@@ -25,6 +26,8 @@ import type { SQL } from 'drizzle-orm';
  *   - registro de origem que sumiu: volta ao retrato (sem dono nem direção) e falha fechada.
  * F2-I2: os negócios ANTIGOS (workspace_records 'deals') saíram da linha do tempo; os eventos deles
  * continuam na semente só para provar que não aparecem para ninguém (nem para o dono).
+ * F3-C4: o evento do título antigo decide pela PARCELA do razão (mesmo id do registro antigo, C3): direção
+ * do título, dono e conta esperada da parcela e centros do rateio — nunca pelo JSON de workspace_records.
  */
 const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
 const seller = 'vendedor-1';
@@ -40,6 +43,8 @@ const SALE_THEIRS = '77777777-7777-4777-8777-777777777777';
 const OPPORTUNITY_MINE = '88888888-8888-4888-8888-888888888888';
 const OPPORTUNITY_THEIRS = '99999999-9999-4999-8999-999999999999';
 const TITLE_GONE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const DOCUMENT_RECEIVABLE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const DOCUMENT_PAYABLE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 
 function presetAccess(key: PresetProfileKey): EffectiveAccess {
   const preset = PRESET_PROFILES[key];
@@ -89,9 +94,16 @@ const rows = new Map<unknown, Array<Record<string, unknown>>>([
   [workspaceRecords, [
     { id: DEAL_MINE, resource: 'deals', data: { title: 'Meu negócio antigo', ownerId: seller } },
     { id: DEAL_THEIRS, resource: 'deals', data: { title: 'Negócio do colega', ownerId: colleague } },
-    { id: TITLE_RECEIVABLE, resource: 'finance', data: { direction: 'receber', ownerId: seller, saleId: SALE_MINE } },
-    { id: TITLE_PAYABLE, resource: 'finance', data: { direction: 'pagar', ownerId: 'dono-1' } },
+    // F3-C4: o JSON antigo dos títulos (que diria o contrário) não é lido.
+    { id: TITLE_RECEIVABLE, resource: 'finance', data: { direction: 'pagar', ownerId: colleague } },
+    { id: TITLE_PAYABLE, resource: 'finance', data: { direction: 'receber', ownerId: seller } },
   ]],
+  [finInstallments, [
+    { id: TITLE_RECEIVABLE, documentId: DOCUMENT_RECEIVABLE, ownerId: seller, expectedBankAccountId: null },
+    { id: TITLE_PAYABLE, documentId: DOCUMENT_PAYABLE, ownerId: 'dono-1', expectedBankAccountId: null },
+  ]],
+  [finDocuments, [{ id: DOCUMENT_RECEIVABLE, direction: 'receber' }, { id: DOCUMENT_PAYABLE, direction: 'pagar' }]],
+  [finAllocations, [{ documentId: DOCUMENT_RECEIVABLE, costCenterId: null }, { documentId: DOCUMENT_PAYABLE, costCenterId: null }]],
   [salesDocumentEvents, [
     { id: 'e1', documentId: SALE_MINE, fromStatus: null, toStatus: 'confirmada', createdBy: seller, createdAt: at(6) },
     { id: 'e2', documentId: SALE_THEIRS, fromStatus: null, toStatus: 'confirmada', createdBy: colleague, createdAt: at(7) },
@@ -114,10 +126,14 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
   it('vendedor "só os seus": vê as próprias vendas e oportunidades, com ownerId; nada de colega nem negócio antigo', async () => {
     const service = new OperationalIntelligenceService(fakeDatabase(rows));
     const events = await service.timeline(scope, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
+    // F3-A1: o vendedor vê contas a receber "só as suas" — a parcela da própria venda aparece; a conta a
+    // pagar e o que é de colega, não.
     expect(events.map((event) => [event.resource, event.recordId])).toEqual([
       ['opportunities', OPPORTUNITY_MINE],
       ['sales', SALE_MINE],
+      ['finance', TITLE_RECEIVABLE],
     ]);
+    expect(events.map((event) => event.recordId)).not.toContain(TITLE_PAYABLE);
     expect(JSON.stringify(events)).not.toMatch(/negócio antigo|deals/u);
     for (const event of events) expect(event.ownerId).toBe(seller);
     expect(events.find((event) => event.resource === 'sales')).toEqual(expect.objectContaining({
@@ -126,7 +142,7 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     expect(events.find((event) => event.resource === 'opportunities')).toEqual(expect.objectContaining({
       id: 'opportunity:h1', title: 'Minha oportunidade', status: 'aberta',
     }));
-    expect(JSON.stringify(events)).not.toMatch(/colega|vendedor-2|Aluguel|Parcela|apagado/u);
+    expect(JSON.stringify(events)).not.toMatch(/colega|vendedor-2|Aluguel|apagado/u);
   });
 
   it('perfil só "a receber": vê o recebível com direction e ownerId; não vê pagável, venda nem negócio', async () => {
@@ -192,7 +208,7 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     const service = new OperationalIntelligenceService(fakeDatabase(rows, captured));
     await service.timeline(scope, 100, {}, operationalVisibilityFor('dono-1', presetAccess('dono')));
     const dialect = new PgDialect();
-    for (const table of [workspaceRecords, salesDocuments, crmOpportunities, salesDocumentEvents, crmStageHistory]) {
+    for (const table of [finInstallments, salesDocuments, crmOpportunities, salesDocumentEvents, crmStageHistory]) {
       const entries = captured.filter((entry) => entry.table === table);
       expect(entries).toHaveLength(1);
       const query = dialect.sqlToQuery(entries[0]!.condition as SQL);
@@ -204,9 +220,12 @@ describe('F2-H6: linha do tempo respeita "só os seus" e a direção do financei
     expect(lookup(salesDocuments).sql).toMatch(/deleted_at.*is null/iu);
     expect(lookup(crmOpportunities).params).toEqual(expect.arrayContaining([OPPORTUNITY_MINE, OPPORTUNITY_THEIRS]));
     expect(lookup(crmOpportunities).sql).toMatch(/deleted_at.*is null/iu);
-    expect(lookup(workspaceRecords).params).toEqual(expect.arrayContaining([TITLE_RECEIVABLE, TITLE_PAYABLE]));
-    // F2-I2: o registro antigo (negócio) nem é lido.
-    for (const id of [DEAL_MINE, DEAL_THEIRS, DEAL_GONE]) expect(lookup(workspaceRecords).params).not.toContain(id);
+    // F3-C4: o título antigo decide pela parcela do razão (mesmo id); o JSON antigo não é lido.
+    expect(lookup(finInstallments).params).toEqual(expect.arrayContaining([TITLE_RECEIVABLE, TITLE_PAYABLE]));
+    expect(lookup(finDocuments).params).toEqual(expect.arrayContaining([DOCUMENT_RECEIVABLE, DOCUMENT_PAYABLE]));
+    // F2-I2: o registro antigo (negócio) nem é lido — e nenhum registro de workspace precisou ser lido aqui.
+    expect(captured.some((entry) => entry.table === workspaceRecords)).toBe(false);
+    for (const id of [DEAL_MINE, DEAL_THEIRS, DEAL_GONE]) expect(lookup(finInstallments).params).not.toContain(id);
   });
 
   it('venda ou oportunidade que não existe mais (ou apagada) não aparece nem para o dono', async () => {

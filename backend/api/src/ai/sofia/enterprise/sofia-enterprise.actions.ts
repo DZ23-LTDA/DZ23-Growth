@@ -3,6 +3,7 @@ import { workspaceAccessTarget } from '../../../access-control/require-access.js
 import { AuditWriteError, auditHook } from '../../../audit-trail/audit-writer.js';
 import { auditedRecordWrites } from '../../../audit-trail/workspace-record-audit.js';
 import { searchCommercialContext } from '../../../commercial-context/commercial-context.js';
+import { listVisibleTitles } from '../../../finance/finance-read-backend.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../orchestrator/index.js';
@@ -15,6 +16,8 @@ import type { WorkspaceRecordsRepository } from '../../../workspace-records/inde
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../../../workspace-records/index.js';
 import type { AiMemoryModule } from '../../memory/index.js';
 import type { CommercialContextItem, CommercialContextKind, CommercialContextReaders } from '../../../commercial-context/commercial-context.js';
+import type { FinanceReadBackend } from '../../../finance/finance-read-backend.js';
+import type { TitleRow } from '../../../finance/ledger/ledger.types.js';
 
 const maxWorkspaceRecords = 3;
 
@@ -97,8 +100,14 @@ type SofiaActionsLogger = {
  * novo (`{ commercial }`: parties, catálogo, funil, contratos recorrentes), nunca de `workspace_records`;
  * o resto (tarefas, agenda, financeiro, documentos…) continua nos registros de workspace.
  */
-type ContextSource = { commercial: CommercialContextKind } | { workspace: WorkspaceRecordResource };
+type ContextSource = { commercial: CommercialContextKind } | { workspace: WorkspaceRecordResource } | { financeLedger: true };
 const customers: ContextSource = { commercial: 'customers' };
+/**
+ * F3-C4: títulos do financeiro vêm do RAZÃO (`fin_installments`/`fin_documents`), com a visibilidade da
+ * API de títulos (B5) para o acesso do contexto — nunca do JSON antigo de workspace_records. O acesso de
+ * atendimento da Sofia não vê financeiro: nos canais, nada entra (falha fechada).
+ */
+const financeTitles: ContextSource = { financeLedger: true };
 const products: ContextSource = { commercial: 'products' };
 const opportunities: ContextSource = { commercial: 'opportunities' };
 const contracts: ContextSource = { commercial: 'contracts' };
@@ -107,10 +116,10 @@ const workspace = (resource: WorkspaceRecordResource): ContextSource => ({ works
 const resourcesByIntent: Readonly<Record<SofiaEnterpriseIntent, ContextSource[]>> = {
   sales: [products, opportunities, customers],
   support: [workspace('tasks'), customers, workspace('knowledge')],
-  billing: [workspace('finance'), contracts],
+  billing: [financeTitles, contracts],
   scheduling: [workspace('calendar'), customers],
   contract: [contracts, workspace('documents')],
-  finance: [workspace('finance'), workspace('reports')],
+  finance: [financeTitles, workspace('reports')],
   document: [workspace('documents'), contracts],
   operations: (['modules', 'automations', 'whatsapp', 'agents', 'companies', 'users', 'inventory'] as const).map(workspace),
   human_handoff: [customers, workspace('tasks')],
@@ -125,7 +134,6 @@ const memoryModuleByCommercialKind: Readonly<Record<CommercialContextKind, AiMem
 };
 
 const memoryModuleByResource: Partial<Record<WorkspaceRecordResource, AiMemoryModule>> = {
-  finance: 'financial',
   calendar: 'appointments',
   documents: 'documents',
   tasks: 'support',
@@ -191,6 +199,8 @@ export class SofiaEnterpriseActionsService {
     private readonly auditSink?: () => AuditSink | undefined,
     /** F2-I2: leitores do domínio novo (pessoas, catálogo, funil, contratos). Sem eles, nada comercial no contexto. */
     private readonly commercial?: CommercialContextReaders,
+    /** F3-C4: razão do financeiro (títulos). Sem ele, nada do financeiro no contexto. */
+    private readonly finance?: FinanceReadBackend<unknown>,
   ) {}
 
   /**
@@ -222,7 +232,7 @@ export class SofiaEnterpriseActionsService {
   }
 
   async collectContext(input: SofiaEnterpriseActionContextInput): Promise<SofiaContextItem[]> {
-    if ((!this.workspaceRecords && !this.commercial) || !input.route.companyId || !this.contextAccess) {
+    if ((!this.workspaceRecords && !this.commercial && !this.finance) || !input.route.companyId || !this.contextAccess) {
       return [];
     }
     let access: EffectiveAccess | null;
@@ -238,6 +248,30 @@ export class SofiaEnterpriseActionsService {
     const items: SofiaContextItem[] = [];
 
     for (const source of resources) {
+      if ('financeLedger' in source) {
+        const finance = this.finance;
+        if (!finance) continue;
+        const scope = { tenantId: input.route.tenantId, companyId: input.route.companyId };
+        try {
+          const rows = await finance.transaction(scope, (tx) => listVisibleTitles(finance, tx, scope, {
+            actorId: SOFIA_CONTEXT_ACTOR_ID, access, filter: query ? { q: query.slice(0, 200) } : {}, limit: maxWorkspaceRecords,
+          }));
+          for (const row of rows) items.push(toFinanceContextItem(input.route, row));
+        } catch (error) {
+          // F3-FIX5: sem o financeiro no contexto, mas com aviso (código e tipo; sem texto, cliente nem ids crus).
+          const code = (error as { code?: unknown } | null)?.code;
+          this.logger?.warn({
+            event: 'sofia_finance_context_failed',
+            provider: input.route.provider,
+            tenantId: maskOperationalId(input.route.tenantId),
+            companyId: maskOperationalId(input.route.companyId),
+            errorCode: typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code) ? code : 'UNKNOWN_ERROR',
+            errorType: error instanceof Error ? error.name : typeof error,
+          }, 'Sofia could not read the finance ledger for context.');
+          continue;
+        }
+        continue;
+      }
       if ('commercial' in source) {
         if (!this.commercial) continue;
         const found = await searchCommercialContext(this.commercial, {
@@ -563,6 +597,31 @@ function toCommercialContextItem(route: SofiaChannelRoute, item: CommercialConte
     metadata: {
       origin: 'commercial-domain',
       resource: item.kind,
+    },
+  };
+}
+
+/** F3-C4: parcela de título do razão no contexto (resumo, sem documento da pessoa nem dado bancário). */
+function toFinanceContextItem(route: SofiaChannelRoute, row: TitleRow): SofiaContextItem {
+  const summary = {
+    titulo: row.description, numero: row.documentNumber, direcao: row.direction === 'pagar' ? 'a pagar' : 'a receber', pessoa: row.partyName,
+    parcela: `${row.number}/${row.installmentsCount}`, vencimento: row.dueDate, valorCentavos: row.amountCents, emAbertoCentavos: row.openCents,
+    situacao: row.overdue ? 'vencida' : row.status,
+  };
+  return {
+    content: `Título ${summary.direcao}: ${JSON.stringify(redactRecord(summary)).slice(0, 700)}`,
+    score: 0.74,
+    source: {
+      type: 'ai-memory',
+      tenantId: route.tenantId,
+      ...(route.companyId ? { companyId: route.companyId } : {}),
+      module: 'financial',
+      scope: 'company',
+      memoryDocumentId: `finance:installment:${row.installmentId}`,
+    },
+    metadata: {
+      origin: 'finance-ledger',
+      resource: 'fin_installments',
     },
   };
 }

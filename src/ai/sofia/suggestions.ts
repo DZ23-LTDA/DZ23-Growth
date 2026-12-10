@@ -94,7 +94,7 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
   let risk: SofiaSuggestions["commercialRisk"] = { level: "baixo", reason: "Sem sinais de risco." };
   const clientId = client?.id ?? thread?.clientId;
   const overdue = invoices.filter(
-    (i) => (i.status === "vencida" || (i.status === "aberta" && new Date(i.dueAt).getTime() < Date.now())) &&
+    (i) => i.direction !== "pagar" && (i.status === "vencida" || (i.status === "aberta" && new Date(i.dueAt).getTime() < Date.now())) &&
       (clientId ? i.clientId === clientId : i.customer === client?.name),
   );
   if (overdue.length > 0) {

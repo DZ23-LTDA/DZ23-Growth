@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 
 import type { ImportTarget } from "./api";
-import { TARGET_INFO } from "./fields";
+import { canOnTarget } from "./fields";
 import { importDataHref } from "./paths";
 
 export interface ImportEntryLinkProps {
@@ -21,7 +21,7 @@ export interface ImportEntryLinkProps {
  */
 export function ImportEntryLink({ target, label, variant = "outline" }: ImportEntryLinkProps) {
   const { can } = useAccess();
-  if (!can("data_imports", "create") || !can(TARGET_INFO[target].resource, "create")) return null;
+  if (!can("data_imports", "create") || !canOnTarget(can, target, "create")) return null;
   return (
     <Button asChild variant={variant}>
       <Link to={importDataHref(target)}>

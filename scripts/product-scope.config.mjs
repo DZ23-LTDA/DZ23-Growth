@@ -104,7 +104,8 @@ export const FORBIDDEN_PATTERNS = [
   { id: 'n8n', regex: /n8n/i, motivo: 'Automações n8n fora do produto (D12).' },
   { id: 'affiliate', regex: /affiliate/i, motivo: 'Affiliate factory fora do produto (D12).' },
   { id: 'woovi', regex: /woovi/i, motivo: 'Pagamentos só pelo Stripe (D10).' },
-  { id: 'outros-pagamentos', regex: /asaas|mercado[-_ ]?pago|mercadopago|pagar\.?me|pagarme/i, motivo: 'Pagamentos só pelo Stripe (D10).' },
+  // DEC-57 (F3-K1): o parceiro regulado escolhido (Asaas) entra atrás de PaymentProvider; os demais seguem fora.
+  { id: 'outros-pagamentos', regex: /mercado[-_ ]?pago|mercadopago|pagar\.?me|pagarme/i, motivo: 'Pagamentos: Stripe (D10) e o parceiro regulado da DEC-57 (Asaas); outros provedores ficam fora.' },
   { id: 'outros-fiscais', regex: /enotas|plugnotas|webmania|notaas|nfe[-_.]?io\b|nfeio/i, motivo: 'Fiscal só pela Focus NFe (D4).' },
   { id: 'sofia-lab', regex: /sofia-?lab|sofia-?premium/i, motivo: 'Telas experimentais da Sofia saem.' },
   { id: 'backfill-legado', regex: /legacyBackfill/i, motivo: 'Backfill legado é código morto.' },

@@ -18,6 +18,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
 import { postgresCommercialContextReaders, searchCommercialContext } from '../commercial-context/commercial-context.js';
 import type { CommercialContextReaders } from '../commercial-context/commercial-context.js';
+import { financeReadBackendOf, listVisibleTitles } from '../finance/finance-read-backend.js';
+import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -971,6 +973,8 @@ function qualitySamples(
  * mesma lista filtrada.
  * F2-I2: o domínio `sales` lê clientes de `parties` e oportunidades do funil (domínio novo), nunca
  * `workspace_records` (contacts/deals), com a regra das telas ("só os seus", CPF só para quem edita).
+ * F3-C4: o domínio `finance` lê os títulos do RAZÃO com a visibilidade da API de títulos (B5), nunca o
+ * financeiro antigo de `workspace_records`.
  */
 export async function searchWorkspaceContext(
   app: FastifyInstance,
@@ -979,13 +983,28 @@ export async function searchWorkspaceContext(
   searchQuery: string,
   domains: readonly string[],
   commercialReaders?: CommercialContextReaders,
+  financeReaders?: FinanceReadBackend<unknown>,
 ) {
   const map = {
-    finance: ['finance', 'financial-documents'], fiscal: ['financial-documents'],
+    finance: ['financial-documents'], fiscal: ['financial-documents'],
     operations: ['tasks', 'projects'],
   } as const;
   const domain = domains[0] ?? 'unknown';
   const commercial = domains.includes('sales') ? await salesContext() : [];
+  const finance = domains.includes('finance') ? await financeContext() : [];
+  async function financeContext() {
+    // Sem controle de acesso na requisição (ou falha ao obtê-lo): nada (falha fechada).
+    const service = request.server?.access;
+    if (!service) return [];
+    const access = await service.forRequest(request);
+    const backend = financeReaders ?? financeReadBackendOf(app);
+    const rows = await backend.transaction(scope, (tx) => listVisibleTitles(backend, tx, scope, {
+      actorId: requireAuthentication(request).id, access, filter: { q: searchQuery.slice(0, 200) }, limit: 5,
+    }));
+    const seen = new Set<string>();
+    return rows.filter((row) => !seen.has(row.documentId) && seen.add(row.documentId))
+      .map((row) => ({ domain, recordId: row.documentId, label: (row.partyName ? `${row.description} · ${row.partyName}` : row.description).slice(0, 200) }));
+  }
   async function salesContext() {
     // Sem controle de acesso na requisição (ou falha ao obtê-lo): nada (falha fechada).
     const service = request.server?.access;
@@ -1002,7 +1021,7 @@ export async function searchWorkspaceContext(
     const result = await app.workspaceRecords.list({ ...scope, resource, q: searchQuery, page: 1, pageSize: 5 });
     return { domain, resource, items: await filterByAccess(request, resource, result.items) };
   }));
-  return [...commercial, ...rows.flatMap(({ domain: rowDomain, resource, items }) => items.map((item) => ({
+  return [...commercial, ...finance, ...rows.flatMap(({ domain: rowDomain, resource, items }) => items.map((item) => ({
     domain: rowDomain, recordId: String(item.id ?? ''), label: String(item.name ?? item.title ?? item.description ?? resource).slice(0, 200),
   })))].filter((item) => item.recordId).slice(0, 10);
 }

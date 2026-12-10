@@ -202,7 +202,14 @@ describe('F2-I2: Início lê clientes, funil e vendas do domínio novo', () => {
 
   it('sem permissão: o dataset fica PERMISSION_DENIED e não é lido (nunca zero falso)', async () => {
     const loaded: string[] = [];
-    const service = new DashboardService({ listAll: async (input) => { loaded.push(input.resource); return []; } }, now);
+    // F3-C4: o financeiro é lido do razão (pela fonte do razão, não pelos registros).
+    const service = new DashboardService({ listAll: async (input) => { loaded.push(input.resource); return []; } }, now, undefined, {
+      load: async () => {
+        loaded.push('finance');
+        return { titleCount: 0, receivedCents: 0, previousReceivedCents: 0, receiptsCount: 0, paidCents: 0, monthly: [], receivablesOpenCents: 0,
+          receivableOverdueCents: 0, receivableForecastCents: 0, payablesOpenCents: 0, payableForecastCents: 0, overdueReceivables: [], overdueReceivablesTotal: 0 };
+      },
+    });
     const summary = await service.summary(query, new Set(['finance'] as const));
     expect(loaded).toEqual(['finance']);
     expect(summary.datasets).toContainEqual({ resource: 'sales', status: 'unavailable', recordCount: 0, reasonCode: 'PERMISSION_DENIED' });

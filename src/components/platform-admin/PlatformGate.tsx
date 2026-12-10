@@ -38,8 +38,9 @@ export function PlatformGate({ children }: { children: ReactNode }) {
   if (!allowed) {
     const forbidden = (
       <ForbiddenState
-        title="Área restrita ao Dono da Plataforma"
-        description="Você não tem permissão para acessar o Admin Master. Apenas o papel platform_owner (ou permissões platform.admin / platform.read) podem entrar aqui."
+        // F3-FIX7a: o texto diz a regra real (acima): papel de dono OU permissão administrativa/leitura da plataforma.
+        title="Área restrita à administração da plataforma"
+        description="Você não tem permissão para acessar o Admin Master. É preciso ter a permissão administrativa da plataforma DZ23."
         backTo={ADMIN_GATE_BACK_TO}
       />
     );

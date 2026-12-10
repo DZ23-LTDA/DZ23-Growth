@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import type { AppRole } from "@/types/auth";
+import { isPlatformRole, type AppRole } from "@/types/auth";
 import { AccessDeniedPage } from "@/pages/errors/AccessDeniedPage";
 
 interface Props {
@@ -10,7 +10,7 @@ interface Props {
 
 export function RoleGuard({ roles, children }: Props) {
   const { user } = useAuth();
-  const isSuper = user?.role === "super_admin";
+  const isSuper = isPlatformRole(user?.role);
   if (user && (isSuper || roles.includes(user.role))) return <>{children}</>;
   return <AccessDeniedPage requiredRoles={roles} />;
 }

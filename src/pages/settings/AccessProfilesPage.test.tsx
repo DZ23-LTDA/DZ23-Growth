@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   assignMember: vi.fn(),
   members: vi.fn(),
   costCenters: vi.fn(),
+  bankAccounts: vi.fn(),
 }));
 
 vi.mock("@/services/access-profiles.service", () => ({
@@ -30,7 +31,8 @@ vi.mock("@/services/access-profiles.service", () => ({
   },
 }));
 vi.mock("@/services/team.service", () => ({ TeamApiClient: { list: api.members } }));
-vi.mock("@/services/finance.service", () => ({ financeService: { listCostCenterEntries: api.costCenters } }));
+vi.mock("@/features/finance-settings/api", () => ({ listCostCenters: api.costCenters }));
+vi.mock("@/features/banking/api", () => ({ listBankAccounts: api.bankAccounts }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 
@@ -75,6 +77,7 @@ beforeEach(() => {
     { id: "u-bruno", name: "Bruno Lima", email: "bruno@a.test", role: "Atendente", status: "Ativo" },
   ]);
   api.costCenters.mockResolvedValue([{ id: "cc-loja", name: "Loja" }]);
+  api.bankAccounts.mockResolvedValue([{ id: "ba-x", name: "Conta X", active: true }, { id: "ba-y", name: "Conta Y", active: true }]);
 });
 
 describe("AccessProfilesPage (F1-C5)", () => {
@@ -190,6 +193,21 @@ describe("AccessProfilesPage (F1-C5)", () => {
 
     await waitFor(() => expect(api.create).toHaveBeenCalled());
     expect(api.create.mock.calls[0][0].scopes).toEqual({ bankAccountIds: "all", costCenterIds: ["cc-loja"] });
+  });
+
+  it("F3-J2: escopo por conta bancária — as contas cadastradas aparecem e escolher só uma vai no perfil", async () => {
+    const user = userEvent.setup();
+    api.create.mockResolvedValue({ ...caixaAntigo, id: "p-fin-x", name: "Financeiro da conta X" });
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Novo perfil" }));
+    await user.type(screen.getByLabelText("Nome do perfil"), "Financeiro da conta X");
+    await user.click(screen.getByRole("checkbox", { name: "Contas a pagar: Ver" }));
+    await user.click(screen.getByRole("radio", { name: "Só as contas bancárias escolhidas" }));
+    await user.click(await screen.findByRole("checkbox", { name: "Conta bancária Conta X" }));
+    await user.click(screen.getByRole("button", { name: "Salvar perfil" }));
+
+    await waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect(api.create.mock.calls[0][0].scopes).toEqual({ bankAccountIds: ["ba-x"], costCenterIds: "all" });
   });
 
   it("falha ao carregar os perfis mostra erro com ação", async () => {

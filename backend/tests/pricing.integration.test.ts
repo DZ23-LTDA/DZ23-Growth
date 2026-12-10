@@ -189,7 +189,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
   it('empresa B não grava na A: INSERT com a empresa da A, UPDATE de linha da A e item na lista da A são recusados', async () => {
     const list = (await repository.listPriceLists(scopeA))[0]!;
     const forged = await asApp(companyB, () => errorOf(app.query(
-      "INSERT INTO public.price_lists (tenant_id, company_id, name, kind) VALUES ($1, $2, 'Forjada', 'fixa')", [tenantId, companyA],
+      "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, 'Forjada', 'fixa', 'teste:fixture')", [tenantId, companyA],
     )));
     expect(forged.code).toBe('42501');
     const updated = await asApp(companyB, () => app.query(
@@ -198,7 +198,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     expect(updated.rowCount).toBe(0);
     // Item na lista da A com a empresa B: a FK composta (tenant, empresa, lista) não acha o pai.
     const crossItem = await asApp(companyB, () => errorOf(app.query(
-      'INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 1)',
+      "INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price, created_by) VALUES ($1, $2, $3, $4, 1, 'teste:fixture')",
       [tenantId, companyB, list.id, ITEM],
     )));
     expect(crossItem.code).toBe('23503');
@@ -219,7 +219,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     expect(failure).toBeInstanceOf(PricingError);
     expect((failure as PricingError).code).toBe('COMMISSION_RULE_SALESPERSON_NOT_FOUND');
     const raw = await asApp(companyB, () => errorOf(app.query(
-      "INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp) VALUES ($1, $2, $3, 'geral', 100)",
+      "INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, created_by) VALUES ($1, $2, $3, 'geral', 100, 'teste:fixture')",
       [tenantId, companyB, ana.id],
     )));
     expect(raw.code).toBe('23503');
@@ -228,19 +228,19 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
   it('CHECKs do banco recusam o que as regras puras recusam', async () => {
     const list = (await repository.listPriceLists(scopeA))[0]!;
     const cases: Array<[string, string, unknown[]]> = [
-      ['percentual sem ajuste', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind) VALUES ($1, $2, 'P', 'percentual')", [tenantId, companyA]],
-      ['fixa com ajuste', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, adjustment_bp) VALUES ($1, $2, 'F', 'fixa', 100)", [tenantId, companyA]],
-      ['ajuste de −100 %', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, adjustment_bp) VALUES ($1, $2, 'Z', 'percentual', -10000)", [tenantId, companyA]],
-      ['validade invertida', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, valid_from, valid_to) VALUES ($1, $2, 'V', 'fixa', '2026-12-10', '2026-12-01')", [tenantId, companyA]],
-      ['aplicação desconhecida', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, applies_to) VALUES ($1, $2, 'X', 'fixa', 'kits')", [tenantId, companyA]],
-      ['nome em branco', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind) VALUES ($1, $2, '   ', 'fixa')", [tenantId, companyA]],
-      ['preço negativo', 'INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, -0.01)', [tenantId, companyA, list.id, randomUUID()]],
-      ['regra geral com item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, item_id, percent_bp) VALUES ($1, $2, 'geral', $3, 100)", [tenantId, companyA, ITEM]],
-      ['regra de item sem item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp) VALUES ($1, $2, 'item', 100)", [tenantId, companyA]],
-      ['regra de categoria com item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, category_id, item_id, percent_bp) VALUES ($1, $2, 'categoria', $3, $3, 100)", [tenantId, companyA, ITEM]],
-      ['comissão acima de 100 %', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp) VALUES ($1, $2, 'geral', 10001)", [tenantId, companyA]],
-      ['base desconhecida', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp, base) VALUES ($1, $2, 'geral', 100, 'lucro')", [tenantId, companyA]],
-      ['padrão do vendedor negativo', "INSERT INTO public.salespeople (tenant_id, company_id, name, default_commission_bp) VALUES ($1, $2, 'N', -1)", [tenantId, companyA]],
+      ['percentual sem ajuste', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, 'P', 'percentual', 'teste:fixture')", [tenantId, companyA]],
+      ['fixa com ajuste', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, adjustment_bp, created_by) VALUES ($1, $2, 'F', 'fixa', 100, 'teste:fixture')", [tenantId, companyA]],
+      ['ajuste de −100 %', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, adjustment_bp, created_by) VALUES ($1, $2, 'Z', 'percentual', -10000, 'teste:fixture')", [tenantId, companyA]],
+      ['validade invertida', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, valid_from, valid_to, created_by) VALUES ($1, $2, 'V', 'fixa', '2026-12-10', '2026-12-01', 'teste:fixture')", [tenantId, companyA]],
+      ['aplicação desconhecida', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, applies_to, created_by) VALUES ($1, $2, 'X', 'fixa', 'kits', 'teste:fixture')", [tenantId, companyA]],
+      ['nome em branco', "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, '   ', 'fixa', 'teste:fixture')", [tenantId, companyA]],
+      ['preço negativo', "INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price, created_by) VALUES ($1, $2, $3, $4, -0.01, 'teste:fixture')", [tenantId, companyA, list.id, randomUUID()]],
+      ['regra geral com item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, item_id, percent_bp, created_by) VALUES ($1, $2, 'geral', $3, 100, 'teste:fixture')", [tenantId, companyA, ITEM]],
+      ['regra de item sem item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp, created_by) VALUES ($1, $2, 'item', 100, 'teste:fixture')", [tenantId, companyA]],
+      ['regra de categoria com item', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, category_id, item_id, percent_bp, created_by) VALUES ($1, $2, 'categoria', $3, $3, 100, 'teste:fixture')", [tenantId, companyA, ITEM]],
+      ['comissão acima de 100 %', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp, created_by) VALUES ($1, $2, 'geral', 10001, 'teste:fixture')", [tenantId, companyA]],
+      ['base desconhecida', "INSERT INTO public.commission_rules (tenant_id, company_id, scope, percent_bp, base, created_by) VALUES ($1, $2, 'geral', 100, 'lucro', 'teste:fixture')", [tenantId, companyA]],
+      ['padrão do vendedor negativo', "INSERT INTO public.salespeople (tenant_id, company_id, name, default_commission_bp, created_by) VALUES ($1, $2, 'N', -1, 'teste:fixture')", [tenantId, companyA]],
     ];
     for (const [label, statement, values] of cases) {
       const failure = await asApp(companyA, () => errorOf(app.query(statement, values)));
@@ -253,13 +253,13 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
     const duplicateName = await errorOf(inA((tx) => repository.createPriceList(tx, scopeA, { name: ' atacado ', kind: 'fixa', appliesTo: 'todos', active: true }, actor)));
     expect((duplicateName as PricingError).code).toBe('PRICE_LIST_NAME_DUPLICATE');
     const rawName = await asApp(companyA, () => errorOf(app.query(
-      "INSERT INTO public.price_lists (tenant_id, company_id, name, kind) VALUES ($1, $2, 'ATACADO', 'fixa')", [tenantId, companyA],
+      "INSERT INTO public.price_lists (tenant_id, company_id, name, kind, created_by) VALUES ($1, $2, 'ATACADO', 'fixa', 'teste:fixture')", [tenantId, companyA],
     )));
     expect(rawName.code).toBe('23505');
     // Mesma lista, mesmo item, variação nula duas vezes: NULLS NOT DISTINCT recusa.
     const rawItem = await asApp(companyA, async () => {
-      await app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 1)', [tenantId, companyA, list.id, ITEM2]);
-      return errorOf(app.query('INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price) VALUES ($1, $2, $3, $4, 2)', [tenantId, companyA, list.id, ITEM2]));
+      await app.query("INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price, created_by) VALUES ($1, $2, $3, $4, 1, 'teste:fixture')", [tenantId, companyA, list.id, ITEM2]);
+      return errorOf(app.query("INSERT INTO public.price_list_items (tenant_id, company_id, price_list_id, item_id, price, created_by) VALUES ($1, $2, $3, $4, 2, 'teste:fixture')", [tenantId, companyA, list.id, ITEM2]));
     });
     expect(rawItem.code).toBe('23505');
     const duplicateUser = await errorOf(inA((tx) => repository.createSalesperson(tx, scopeA, { name: 'Outra Ana', userId: 'user-c1-ana', active: true }, actor)));
@@ -311,7 +311,7 @@ describeWithDatabase('F2-C1: preços, vendedores e regras de comissão no Postgr
       expect(seen.rows, nameOf).toEqual([{ total: 0 }]);
     }
     const failure = await asApp(null, () => errorOf(app.query(
-      "INSERT INTO public.salespeople (tenant_id, company_id, name) VALUES ($1, $2, 'Sem escopo')", [tenantId, companyA],
+      "INSERT INTO public.salespeople (tenant_id, company_id, name, created_by) VALUES ($1, $2, 'Sem escopo', 'teste:fixture')", [tenantId, companyA],
     )));
     expect(failure.code).toBe('42501');
   });

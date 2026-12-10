@@ -151,6 +151,8 @@ export function validateContract(contract: Omit<RecurringContract, 'items' | 'cr
 
   for (const id of [contract.financeCategoryId, contract.costCenterId, contract.bankAccountId]) {
     check(optionalText(id, 200), 'CONTRACT_INVALID');
+    // F3-C5: são ids dos cadastros do razão (uuid, FK composta no banco); outro texto não existe lá.
+    check(id === undefined || isUuid(id), 'CONTRACT_FINANCE_REF_NOT_FOUND');
   }
   check(optionalText(contract.notes, 10_000, 0), 'CONTRACT_INVALID');
   check(optionalText(contract.legacySource, 200), 'CONTRACT_INVALID');

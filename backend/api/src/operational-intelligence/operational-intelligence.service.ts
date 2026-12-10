@@ -4,6 +4,7 @@ import { agentToolOperations } from '../agent-executions/agent-execution.schema.
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
 import { crmOpportunities, crmStageHistory } from '../crm/crm.schema.js';
 import { documentAuditEvents, documentShares, documentUploadSessions, tenantDocuments } from '../documents/document.schema.js';
+import { finAllocations, finDocuments, finInstallments } from '../finance/ledger/ledger.schema.js';
 import { salesContracts } from '../recurring-contracts/contracts.schema.js';
 import { salesDocumentEvents, salesDocuments } from '../sales/sales.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
@@ -11,10 +12,14 @@ import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
 import { decideAccess } from '../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../access-control/require-access.js';
+import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
+import { installmentVisible, titleVisibilities } from '../finance/ledger/title-visibility.js';
+import { LEGACY_FINANCE_CATALOG_RESOURCES, isLegacyFinanceResource, isLegacyFinanceTitleResource } from '../finance/legacy/legacy-finance-resources.js';
 import { F2_MOVED_WORKSPACE_RESOURCES, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
+import type { FinanceDirection, TitleVisibility } from '../finance/ledger/ledger.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
 
@@ -84,6 +89,12 @@ export type OperationalVisibility = {
   contracts: boolean;
   /** F2-I2: contrato recorrente cujo dono é `ownerId` (recurso `contracts`, "só os seus"). */
   contractRecord(ownerId: string | undefined): boolean;
+  /**
+   * F3-C4: o que o perfil vê dos títulos (a regra da API de títulos, B5), por direção. Evento antigo de
+   * título decide pela parcela do razão (mesmo id do registro antigo, C3); sem a parcela, só quem vê as
+   * duas direções sem restrição (falha fechada).
+   */
+  titles: Readonly<Record<FinanceDirection, TitleVisibility | null>>;
   /** Nada visível: nem consulta o banco. */
   nothing: boolean;
 };
@@ -94,10 +105,8 @@ const RECORD_RESOURCES: ReadonlySet<string> = new Set(workspaceRecordResources);
 export function operationalVisibilityFor(actorId: string, access: EffectiveAccess): OperationalVisibility {
   const can = (resource: Parameters<typeof decideAccess>[2]['resource']) => decideAccess(actorId, access, { resource, action: 'view' }).allowed;
   const record = (resource: string, data: Record<string, unknown>): boolean => {
-    if (!RECORD_RESOURCES.has(resource)) return false;
-    // O retrato do evento (gatilho record_workspace_activity) não guarda a direção do lançamento:
-    // sem ela, só quem vê as DUAS direções vê o evento (senão "a receber" veria título "a pagar").
-    if (resource === 'finance' && typeof data.direction !== 'string') return can('finance_receivables') && can('finance_payables');
+    // F3-C4: o financeiro antigo não é decidido pelo JSON: o título vai pela parcela do razão (`titles`).
+    if (!RECORD_RESOURCES.has(resource) || isLegacyFinanceResource(resource)) return false;
     try {
       return decideAccess(actorId, access, workspaceAccessTarget(resource as WorkspaceRecordResource, data as WorkspaceRecordData, 'view')).allowed;
     } catch {
@@ -120,6 +129,7 @@ export function operationalVisibilityFor(actorId: string, access: EffectiveAcces
     salesRecord: ownedBy('sales'),
     contracts: can('contracts'),
     contractRecord: ownedBy('contracts'),
+    titles: titleVisibilities(actorId, access),
     nothing: !anyView,
   };
 }
@@ -130,8 +140,22 @@ type QueryOrder<TRow> = { orderBy(value: unknown): QueryLimit<TRow> };
 type QueryWhere<TRow> = { where(value: unknown): QueryOrder<TRow> };
 type SelectClient = { select(): { from(table: unknown): QueryWhere<Record<string, unknown>> } };
 
+/**
+ * F3-C4: quantas parcelas a receber vencidas do razão o perfil vê (a lista de títulos da B5, na transação
+ * da consulta). Padrão: o repositório do razão no Postgres.
+ */
+export type OperationalOverdueReceivables = (transaction: DatabaseTransaction, scope: OperationalScope, view: TitleVisibility) => Promise<number>;
+
+const ledgerOverdueReceivables: OperationalOverdueReceivables = async (transaction, scope, view) => {
+  const list = await new DrizzleFinanceLedgerRepository().listTitles(transaction, scope, { direction: 'receber', status: 'vencida', page: 1, pageSize: 1 }, view);
+  return list.total;
+};
+
 export class OperationalIntelligenceService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly overdueReceivables: OperationalOverdueReceivables = ledgerOverdueReceivables,
+  ) {}
 
   async timeline(scope: OperationalScope, limit: number, filter: { resource?: string; recordId?: string }, visibility: OperationalVisibility): Promise<TimelineEvent[]> {
     if (visibility.nothing) return [];
@@ -143,11 +167,12 @@ export class OperationalIntelligenceService {
       eq(workspaceActivityEvents.companyId, scope.companyId),
       // F2-I2: clientes, produtos, negócios, contratos e o PDV antigo viraram domínio próprio; o
       // histórico desses registros antigos não entra (nem o registro de origem é lido).
-      notInArray(workspaceActivityEvents.resource, [...F2_MOVED_WORKSPACE_RESOURCES]),
+      // F3-C4: idem para as categorias e centros de custo antigos do financeiro (viraram cadastros do razão).
+      notInArray(workspaceActivityEvents.resource, [...F2_MOVED_WORKSPACE_RESOURCES, ...LEGACY_FINANCE_CATALOG_RESOURCES]),
       ...(filter.resource ? [eq(workspaceActivityEvents.resource, filter.resource)] : []),
       ...(filter.recordId ? [eq(workspaceActivityEvents.recordId, filter.recordId)] : []),
     ];
-    const includeActivity = recordIdIsUuid && !(filter.resource && isMovedWorkspaceResource(filter.resource));
+    const includeActivity = recordIdIsUuid && !(filter.resource && (isMovedWorkspaceResource(filter.resource) || isLegacyCatalog(filter.resource)));
     const includeDocuments = visibility.documents && (!filter.resource || filter.resource === 'documents') && recordIdIsUuid;
     // F1-FIX17 item 3: o evento de conversa é identificado pelo id da conversa (nunca o telefone);
     // filtro que não é UUID (um telefone, por exemplo) não consulta conversas: não vira oráculo.
@@ -180,27 +205,36 @@ export class OperationalIntelligenceService {
       )).orderBy(desc(crmStageHistory.createdAt)).limit(limit).execute() : [],
     ]);
     // F2-I2: defesa em profundidade (a consulta já exclui): nada dos recursos antigos passa daqui.
-    const activity = activityRows.filter((row) => !isMovedWorkspaceResource(String(row.resource ?? '')));
+    const activity = activityRows.filter((row) => !isMovedWorkspaceResource(String(row.resource ?? '')) && !isLegacyCatalog(String(row.resource ?? '')));
+    // F3-C4: evento de título antigo decide pela parcela do razão (mesmo id), nunca pelo JSON antigo.
+    const titleActivity = activity.filter((row) => isLegacyFinanceTitleResource(String(row.resource ?? '')));
+    const recordActivity = activity.filter((row) => !isLegacyFinanceTitleResource(String(row.resource ?? '')));
     // F1-FIX18 item 4: o evento de documento decide pelo dono do documento, não por quem agiu.
     // F2-H6: idem para o registro de workspace (dono e direção), a venda e a oportunidade: o retrato
     // do evento não guarda dono nem direção; quem decide é o registro de origem.
-    const [documentOwners, sourceRecords, saleDocuments, opportunities] = await Promise.all([
+    const [documentOwners, sourceRecords, saleDocuments, opportunities, titleSources] = await Promise.all([
       this.documentOwners(client, scope, documentEvents),
-      this.workspaceSources(client, scope, activity),
+      this.workspaceSources(client, scope, recordActivity),
       this.salesDocumentsOf(client, scope, salesEvents),
       this.opportunitiesOf(client, scope, opportunityEvents),
+      this.titleSources(client, scope, titleActivity),
     ]);
 
-    const workspaceEvents = activity.map((row) => {
+    const workspaceEvents = recordActivity.map((row) => {
       const resource = String(row.resource ?? '');
       // Registro de origem que sumiu (apagado de vez): fica o retrato, sem dono nem direção (falha fechada).
       const accessData = sourceRecords.get(`${resource}:${String(row.recordId)}`) ?? object(row.snapshot);
       return { row, resource, accessData };
     }).filter(({ resource, accessData }) => visibility.record(resource, accessData))
       .map(({ row, accessData }) => toWorkspaceEvent(row, accessData));
+    const titleEvents = titleActivity.flatMap((row) => {
+      const source = titleSources.get(String(row.recordId).toLowerCase());
+      return titleEventVisible(visibility.titles, source) ? [toTitleEvent(row, source)] : [];
+    });
 
     return [
       ...workspaceEvents,
+      ...titleEvents,
       ...(filter.resource || filter.recordId || !visibility.sofiaActions ? [] : operations.filter((row) => visibility.sofiaAction(String(row.requestedBy ?? ''))).map(toSofiaEvent)),
       ...documentEvents.flatMap((row) => {
         const ownerId = documentOwners.get(documentTargetKey(row));
@@ -226,8 +260,10 @@ export class OperationalIntelligenceService {
     const client = this.client(transaction);
     const now = Date.now();
     const staleBefore = new Date(now - STALE_OPPORTUNITY_MS);
-    const [records, operations, opportunities, contracts] = await Promise.all([
-      // F2-I2: dos registros de workspace só tarefas e financeiro entram nas próximas ações.
+    // F3-C4: cobranças vencidas = parcelas a receber vencidas do razão que o perfil vê (regra da B5).
+    const receivables = visibility.titles.receber;
+    const [records, operations, opportunities, contracts, overdueReceivables] = await Promise.all([
+      // F2-I2: dos registros de workspace só tarefas entram nas próximas ações (F3-C4: o financeiro vem do razão).
       client.select().from(workspaceRecords).where(and(
         eq(workspaceRecords.tenantId, scope.tenantId),
         eq(workspaceRecords.companyId, scope.companyId),
@@ -253,6 +289,7 @@ export class OperationalIntelligenceService {
         eq(salesContracts.status, 'rascunho'),
         isNull(salesContracts.deletedAt),
       )).orderBy(desc(salesContracts.updatedAt)).limit(5_000).execute() : [],
+      receivables ? this.overdueReceivables(transaction, scope, receivables) : 0,
     ]);
     // F1-FIX14: só conta o que o perfil vê (registro a registro: dono, direção do financeiro…).
     const activeRecords = records.filter((record) => !record.deletedAt && RECOMMENDATION_RECORD_RESOURCES.includes(String(record.resource ?? '') as typeof RECOMMENDATION_RECORD_RESOURCES[number])
@@ -266,8 +303,7 @@ export class OperationalIntelligenceService {
     const overdueTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data) && isPast(record.data, ['dueDate', 'deadline'], now)).length;
     if (overdueTasks) recommendations.push(action('task', 'high', `${overdueTasks} tarefas estão atrasadas`, 'Priorize responsáveis e prazos para evitar perda de atendimento.', overdueTasks, '/dashboard/tarefas', false));
 
-    const overdueFinance = activeRecords.filter((record) => record.resource === 'finance' && ['overdue', 'vencido', 'atrasado'].includes(text(record.data, 'status'))).length;
-    if (overdueFinance) recommendations.push(action('collection', 'high', `${overdueFinance} cobranças precisam de ação`, 'Inicie a régua de cobrança usando somente canais e consentimentos válidos.', overdueFinance, '/dashboard/financeiro', true));
+    if (overdueReceivables) recommendations.push(action('collection', 'high', `${overdueReceivables} cobranças precisam de ação`, 'Inicie a régua de cobrança usando somente canais e consentimentos válidos.', overdueReceivables, '/dashboard/financeiro', true));
 
     // F2-I2: o Postgres já filtra; o serviço confere de novo (estado, demonstração, apagado, prazo) e o dono.
     const staleOpportunities = opportunities.filter((row) => row.status === 'aberta' && row.isDemo !== true && !row.deletedAt
@@ -336,6 +372,45 @@ export class OperationalIntelligenceService {
     return sources;
   }
 
+  /**
+   * F3-C4: a parcela do razão de cada evento de título antigo (o registro antigo e a parcela têm o MESMO
+   * id, C3): direção do título, dono e conta esperada da parcela e os centros do rateio. O que não existe
+   * no razão (registro que não migrou) não entra no mapa.
+   */
+  private async titleSources(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, TitleSource>> {
+    const sources = new Map<string, TitleSource>();
+    const ids = [...new Set(events.map((row) => String(row.recordId).toLowerCase()).filter(isUuid))];
+    if (ids.length === 0) return sources;
+    const installments = (await client.select().from(finInstallments).where(and(
+      eq(finInstallments.tenantId, scope.tenantId), eq(finInstallments.companyId, scope.companyId), inArray(finInstallments.id, ids),
+    )).orderBy(desc(finInstallments.id)).limit(ids.length).execute()).filter((row) => ids.includes(String(row.id).toLowerCase()));
+    const documentIds = [...new Set(installments.map((row) => String(row.documentId).toLowerCase()))];
+    if (documentIds.length === 0) return sources;
+    const [documents, allocations] = await Promise.all([
+      client.select().from(finDocuments).where(and(
+        eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.id, documentIds),
+      )).orderBy(desc(finDocuments.id)).limit(documentIds.length).execute(),
+      client.select().from(finAllocations).where(and(
+        eq(finAllocations.tenantId, scope.tenantId), eq(finAllocations.companyId, scope.companyId), inArray(finAllocations.documentId, documentIds),
+      )).orderBy(desc(finAllocations.documentId)).limit(documentIds.length * 100).execute(),
+    ]);
+    const direction = new Map(documents.filter((row) => documentIds.includes(String(row.id).toLowerCase()))
+      .map((row) => [String(row.id).toLowerCase(), row.direction === 'pagar' ? 'pagar' as const : 'receber' as const]));
+    for (const row of installments) {
+      const documentId = String(row.documentId).toLowerCase();
+      const side = direction.get(documentId);
+      if (!side || typeof row.ownerId !== 'string' || row.ownerId === '') continue;
+      sources.set(String(row.id).toLowerCase(), {
+        direction: side,
+        ownerId: row.ownerId,
+        expectedBankAccountId: typeof row.expectedBankAccountId === 'string' ? row.expectedBankAccountId : null,
+        allocations: allocations.filter((item) => String(item.documentId).toLowerCase() === documentId)
+          .map((item) => ({ costCenterId: typeof item.costCenterId === 'string' ? item.costCenterId : null })),
+      });
+    }
+    return sources;
+  }
+
   /** F2-H6: dono, tipo e número de cada documento de venda dos eventos (apagado fica de fora). */
   private async salesDocumentsOf(client: SelectClient, scope: OperationalScope, events: Array<Record<string, unknown>>): Promise<Map<string, SalesSource>> {
     const documents = new Map<string, SalesSource>();
@@ -375,8 +450,8 @@ export class OperationalIntelligenceService {
 
 type SalesSource = { ownerId: string; kind: string; number: string };
 
-/** F2-I2: registros de workspace que ainda alimentam as próximas ações. */
-const RECOMMENDATION_RECORD_RESOURCES = ['tasks', 'finance'] as const;
+/** F2-I2: registros de workspace que ainda alimentam as próximas ações (F3-C4: o financeiro vem do razão). */
+const RECOMMENDATION_RECORD_RESOURCES = ['tasks'] as const;
 const STALE_OPPORTUNITY_MS = 3 * 86_400_000;
 
 function ownerOf(row: Record<string, unknown>): string | undefined {
@@ -384,12 +459,36 @@ function ownerOf(row: Record<string, unknown>): string | undefined {
 }
 type OpportunitySource = { ownerId: string; title: string };
 
-/** Mesma regra de `accessResourceFor`: "pagar"/"out" é a pagar; qualquer outra direção é a receber. */
-const PAYABLE_DIRECTIONS: ReadonlySet<string> = new Set(['pagar', 'out']);
+type TitleSource = { direction: FinanceDirection; ownerId: string; expectedBankAccountId: string | null; allocations: Array<{ costCenterId: string | null }> };
 
-function financeDirection(data: Record<string, unknown>): 'receber' | 'pagar' | undefined {
-  if (typeof data.direction !== 'string') return undefined;
-  return PAYABLE_DIRECTIONS.has(data.direction.trim().toLocaleLowerCase('pt-BR')) ? 'pagar' : 'receber';
+const isLegacyCatalog = (resource: string) => (LEGACY_FINANCE_CATALOG_RESOURCES as readonly string[]).includes(resource);
+
+/** Sem visão restrita (nem dono, nem centro, nem conta). */
+function unrestricted(view: TitleVisibility | null): boolean {
+  return view !== null && view.ownerId === undefined && view.costCenterIds === 'all' && view.bankAccountIds === 'all';
+}
+
+/**
+ * F3-C4: evento de título antigo visível? Pela parcela do razão (regra `installmentVisible` da B5, na
+ * direção do título); sem a parcela (não migrou), só quem vê as duas direções sem restrição.
+ */
+function titleEventVisible(titles: OperationalVisibility['titles'], source: TitleSource | undefined): boolean {
+  if (!source) return unrestricted(titles.receber) && unrestricted(titles.pagar);
+  const view = titles[source.direction];
+  return view !== null && installmentVisible({ ownerId: source.ownerId, expectedBankAccountId: source.expectedBankAccountId }, source.allocations, view);
+}
+
+function toTitleEvent(row: Record<string, unknown>, source: TitleSource | undefined): TimelineEvent {
+  const snapshot = object(row.snapshot);
+  const status = firstText(snapshot, ['status']);
+  return {
+    id: String(row.id), source: 'workspace', resource: String(row.resource ?? ''), recordId: String(row.recordId), action: String(row.action),
+    title: firstText(snapshot, ['name', 'title', 'number', 'contactName', 'description']) ?? 'Título do financeiro',
+    ...(status ? { status } : {}),
+    ...(row.actorId ? { actorId: String(row.actorId) } : {}),
+    ...(source ? { ownerId: source.ownerId, direction: source.direction } : {}),
+    occurredAt: asDate(row.occurredAt).toISOString(),
+  };
 }
 
 function toWorkspaceEvent(row: Record<string, unknown>, accessData: Record<string, unknown>): TimelineEvent {
@@ -397,14 +496,12 @@ function toWorkspaceEvent(row: Record<string, unknown>, accessData: Record<strin
   const resource = String(row.resource ?? 'workspace');
   const status = firstText(snapshot, ['status']);
   const ownerId = firstText(accessData, ['ownerId']);
-  const direction = resource === 'finance' ? financeDirection(accessData) : undefined;
   return {
     id: String(row.id), source: 'workspace', resource, recordId: String(row.recordId), action: String(row.action),
     title: firstText(snapshot, ['name', 'title', 'number', 'contactName']) ?? resource,
     ...(status ? { status } : {}),
     ...(row.actorId ? { actorId: String(row.actorId) } : {}),
     ...(ownerId ? { ownerId } : {}),
-    ...(direction ? { direction } : {}),
     occurredAt: asDate(row.occurredAt).toISOString(),
   };
 }

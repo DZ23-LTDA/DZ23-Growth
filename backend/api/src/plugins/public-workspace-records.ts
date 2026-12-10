@@ -1,6 +1,6 @@
 import { requireAccess, requireWorkspaceAccess, requireWorkspaceActionFirst } from '../access-control/require-access.js';
 import { WorkspaceRecordsRepository } from '../workspace-records/index.js';
-import { isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
+import { isF3MovedWorkspaceResource, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
 import { UNIT_SCOPED_RESOURCES, workspaceRecordResources } from '../workspace-records/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
@@ -90,6 +90,12 @@ export async function registerPublicWorkspaceRecordRoutes(
   );
 
   for (const resource of workspaceRecordResources) {
+    // F3-C5: o financeiro antigo (títulos em JSON, categorias e centros de custo) foi cortado: as cinco rotas
+    // genéricas de cada um respondem 410 RESOURCE_MOVED com o destino no financeiro novo, antes do corpo.
+    if (isF3MovedWorkspaceResource(resource)) {
+      registerMovedResourceRoutes(app, resource, config);
+      continue;
+    }
     if (resource.startsWith('pos-')) {
       // F2-I3: orçamento, regra e comissão do PDV saíram de workspace_records; as rotas genéricas
       // (que não existiam) respondem 410 RESOURCE_MOVED com o destino, como as dos outros movidos.
@@ -353,21 +359,25 @@ const protectedMembershipRoles = new Set<MembershipRole>([
 ]);
 
 /**
- * F2-I3: rotas genéricas de um recurso movido sem rota própria (`pos-*`): as cinco formas de sempre,
- * todas com 410 RESOURCE_MOVED (`gateMovedResource`), sem ler consulta, corpo ou banco.
+ * F2-I3 / F3-C5: rotas genéricas de um recurso movido sem rota própria (`pos-*` e o financeiro antigo): as
+ * cinco formas de sempre, todas com 410 RESOURCE_MOVED (`gateMovedResource`) no `onRequest` da rota — depois da
+ * sessão (o `onRequest` da autenticação roda antes) e ANTES de ler o corpo (nem o parser de JSON roda: corpo
+ * inválido, enorme ou de tipo desconhecido não muda a resposta), sem ler consulta nem banco.
  */
 function registerMovedResourceRoutes(app: FastifyInstance, resource: string, config: ConfigService): void {
   const basePath = `/api/${resource}`;
   const detailPath = `${basePath}/:id`;
-  const moved = async (request: FastifyRequest): Promise<never> => {
+  const onRequest = async (request: FastifyRequest): Promise<void> => {
     gateMovedResource(request, resource);
-    throw new Error('F2-I3: recurso movido sem 410');
   };
-  app.get(basePath, moved);
-  app.get(detailPath, moved);
-  app.post(basePath, { config: rateLimitConfig(config) }, moved);
-  app.patch(detailPath, { config: rateLimitConfig(config) }, moved);
-  app.delete(detailPath, { config: rateLimitConfig(config) }, moved);
+  const moved = async (): Promise<never> => {
+    throw new Error('recurso movido sem 410');
+  };
+  app.get(basePath, { onRequest }, moved);
+  app.get(detailPath, { onRequest }, moved);
+  app.post(basePath, { onRequest, config: rateLimitConfig(config) }, moved);
+  app.patch(detailPath, { onRequest, config: rateLimitConfig(config) }, moved);
+  app.delete(detailPath, { onRequest, config: rateLimitConfig(config) }, moved);
 }
 
 function rateLimitConfig(config: ConfigService) {

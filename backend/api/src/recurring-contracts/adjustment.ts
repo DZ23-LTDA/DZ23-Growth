@@ -1,11 +1,12 @@
 import { applyPercentDecimal } from '../../../shared/src/money.js';
+import { divideRoundHalfEven } from '../../../shared/src/rounding.js';
 
 /**
  * F2-D1: reajuste do contrato pelo acumulado do índice (IPCA, IGP-M, INPC) ou por percentual fixo.
  *
  * `accumulate`: Π(1 + pᵢ/100) − 1, em percentual com 6 casas. A conta é feita com frações exatas
  * em BigInt (numerador e denominador inteiros), então nenhum float entra no resultado; só o valor
- * final é arredondado na 6ª casa, com meio para cima afastando do zero. O mês sem índice NUNCA é
+ * final é arredondado na 6ª casa, pela NBR 5891 (F3-FIX9, L-11: empate → par). O mês sem índice NUNCA é
  * tratado como zero: quem chama (D2/D4) só passa meses publicados e adia quando falta algum.
  *
  * `applyAccumulatedPercent`: valor × (1 + acumulado/100) pelo `applyPercentDecimal` de money.ts
@@ -52,8 +53,7 @@ export function accumulate(monthlyPercents: string[]): string {
   // (num/den − 1) × 100 em unidades de 10⁻⁶ %: (num − den) × 10⁸ / den.
   const raw = (numerator - denominator) * HUNDRED;
   const negative = raw < 0n;
-  const absolute = negative ? -raw : raw;
-  const rounded = (absolute * 2n + denominator) / (denominator * 2n);
+  const rounded = divideRoundHalfEven(negative ? -raw : raw, denominator);
   const integer = rounded / SCALE;
   const fraction = (rounded % SCALE).toString().padStart(6, '0');
   return `${negative && rounded !== 0n ? '-' : ''}${integer}.${fraction}`;

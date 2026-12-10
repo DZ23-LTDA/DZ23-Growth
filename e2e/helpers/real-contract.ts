@@ -34,8 +34,9 @@ export function dashboardAccessFor(persona: Persona): Set<DashboardResource> {
   const sees = (resource: string) => grants.some((grant) => grant.resource === resource && grant.actions.includes("view"));
   return new Set(
     dashboardResources.filter((resource) => {
-      const target = WORKSPACE_ACCESS_RESOURCE_MAP[resource];
-      return target === "finance_by_direction" ? sees("finance_receivables") || sees("finance_payables") : sees(target);
+      // F3-C4: o financeiro do Início vem do razão: vê contas a receber OU a pagar.
+      if (resource === "finance") return sees("finance_receivables") || sees("finance_payables");
+      return sees(WORKSPACE_ACCESS_RESOURCE_MAP[resource]);
     }),
   );
 }

@@ -14,7 +14,7 @@ import {
 /*
  * F2-A3: dinheiro em centavos inteiros (numeric(14,2) no banco), percentuais em pontos-base
  * (525 = 5,25 %) e quantidades com até 4 casas como string decimal. Toda conta usa BigInt; nenhum
- * float participa do resultado. Arredondamento "meio para cima" = meio se afasta do zero.
+ * float participa do resultado. Arredondamento pela NBR 5891 (F3-ARRED): empate exato → par.
  */
 
 function codeOf(run: () => unknown): string {
@@ -114,10 +114,10 @@ describe('multiplyQuantity', () => {
     [199, '0.5', 100],
     [199, '0.4999', 99],
     [100, '1.2345', 123],
-    [101, '0.5', 51],
+    [101, '0.5', 50], // F3-ARRED: 50,5 → 50 (par)
     [3, '0.5', 2],
     [1, '0.0001', 0],
-    [5000, '0.0001', 1],
+    [5000, '0.0001', 0], // F3-ARRED: 0,5 → 0 (par)
     [-199, '0.5', -100],
     [199, '-0.5', -100],
     [0, '9999999999.9999', 0],
@@ -146,10 +146,11 @@ describe('applyBp', () => {
     [10000, 525, 525],
     [10000, 10000, 10000],
     [999, 525, 52],
-    [1000, 525, 53],
-    [1, 5000, 1],
+    [1000, 525, 52], // F3-ARRED: 52,5 → 52 (par)
+    [1, 5000, 0], // F3-ARRED: 0,5 → 0 (par)
+    [3, 5000, 2], // 1,5 → 2
     [1, 4999, 0],
-    [-1000, 525, -53],
+    [-1000, 525, -52], // F3-ARRED: −52,5 → −52
     [0, 525, 0],
     [12345, 0, 0],
   ])('%j com %j bp → %j', (cents, bp, expected) => {

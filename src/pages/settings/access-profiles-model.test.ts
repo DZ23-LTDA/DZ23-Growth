@@ -4,6 +4,7 @@ import { ACCESS_RESOURCES } from "../../../backend/shared/src/access-control";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
+  RESOURCE_DESCRIPTIONS,
   RESOURCE_LABELS,
   draftFromProfile,
   duplicateDraft,
@@ -24,6 +25,18 @@ describe("rótulos", () => {
     for (const resource of ACCESS_RESOURCES) {
       expect(RESOURCE_LABELS[resource], resource).toMatch(/\S/u);
     }
+  });
+
+  it("F3-A1: recursos do financeiro novo com nome e descrição do que cada ação faz", () => {
+    expect(RESOURCE_LABELS.charges).toBe("Cobranças");
+    expect(RESOURCE_LABELS.reconciliation).toBe("Conciliação bancária");
+    expect(RESOURCE_LABELS.payment_batches).toBe("Pagamentos em lote");
+    expect(RESOURCE_LABELS.finance_setup).toBe("Configurações do financeiro");
+    for (const resource of ["charges", "reconciliation", "payment_batches", "finance_setup"] as const) {
+      expect(RESOURCE_DESCRIPTIONS[resource], resource).toMatch(/\S/u);
+    }
+    expect(RESOURCE_DESCRIPTIONS.payment_batches).toContain("Aprovar");
+    expect(RESOURCE_DESCRIPTIONS.reconciliation).toContain("desfaz");
   });
 });
 

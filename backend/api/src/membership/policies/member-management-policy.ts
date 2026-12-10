@@ -57,7 +57,7 @@ export const COMPANY_ADMIN_ROLES: ReadonlySet<MembershipRole> = new Set<Membersh
 
 export type MemberManagementDenial = {
   allowed: false;
-  code: 'USER_MANAGEMENT_FORBIDDEN' | 'USER_ROLE_ABOVE_ACTOR' | 'USER_MEMBER_RANK_PROTECTED' | 'USER_LAST_ADMIN_REQUIRED';
+  code: 'USER_MANAGEMENT_FORBIDDEN' | 'USER_PLATFORM_ROLE_NOT_ASSIGNABLE' | 'USER_ROLE_ABOVE_ACTOR' | 'USER_MEMBER_RANK_PROTECTED' | 'USER_LAST_ADMIN_REQUIRED';
   statusCode: 403 | 409;
   message: string;
 };
@@ -76,8 +76,18 @@ export function canManageMembers(actorRole: MembershipRole): MemberManagementDec
     : deny('USER_MANAGEMENT_FORBIDDEN', 403, 'Only owners and administrators can manage company members.');
 }
 
-/** O ator pode dar este papel (convite ou troca)? Nunca acima do próprio. */
+/**
+ * ADM-SEP: papéis da plataforma DZ23. Nunca nascem de convite nem de troca de papel de inquilino,
+ * nem quando quem pede é o próprio dono da plataforma: o dono só é criado pelo fluxo próprio
+ * (platform/initial-owner). Defesa em profundidade além do esquema das rotas.
+ */
+export const PLATFORM_MEMBERSHIP_ROLES: ReadonlySet<MembershipRole> = new Set<MembershipRole>(['platform_owner', 'system']);
+
+/** O ator pode dar este papel (convite ou troca)? Nunca papel de plataforma; nunca acima do próprio. */
 export function canAssignRole(actorRole: MembershipRole, role: MembershipRole): MemberManagementDecision {
+  if (PLATFORM_MEMBERSHIP_ROLES.has(role)) {
+    return deny('USER_PLATFORM_ROLE_NOT_ASSIGNABLE', 403, 'Platform roles cannot be assigned from a company.');
+  }
   const managing = canManageMembers(actorRole);
   if (!managing.allowed) return managing;
   return membershipRoleRank(role) <= membershipRoleRank(actorRole)

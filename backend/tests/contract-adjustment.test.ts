@@ -36,11 +36,11 @@ describe('accumulate', () => {
     expect(accumulate(['-0.5', '-0.5'])).toBe('-0.997500');
   });
 
-  it('arredonda a 6ª casa com meio para cima, sem float', () => {
+  it('arredonda a 6ª casa pela NBR 5891 (F3-FIX9, L-11: empate → par), sem float', () => {
     // 1,000001 × 1,000001 = 1,000002000001 → 0,0002000001 % → 0,000200
     expect(accumulate(['0.0001', '0.0001'])).toBe('0.000200');
-    // 1,0005 × 1,00001 = 1,000510005 → 0,0510005 % → 0,051001 (truncar daria 0,051000)
-    expect(accumulate(['0.05', '0.001'])).toBe('0.051001');
+    // 1,0005 × 1,00001 = 1,000510005 → 0,0510005 % → empate: 0,051000 (0 é par; antes, meio para cima, 0,051001)
+    expect(accumulate(['0.05', '0.001'])).toBe('0.051000');
     // 0,9995 × 0,99999 = 0,999490005 → −0,0509995 % → −0,051000 (truncar daria −0,050999)
     expect(accumulate(['-0.05', '-0.001'])).toBe('-0.051000');
   });

@@ -17,7 +17,7 @@ import { buildTestApp } from './helpers/app.js';
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { InMemoryAuditTrailStore } from '../api/src/audit-trail/in-memory-audit-trail.repository.js';
-import type { ContractSnapshot, ReceivableSnapshot } from '../api/src/privacy/subject-requests/index.js';
+import type { ContractSnapshot, FinanceSnapshot, ReceivableSnapshot } from '../api/src/privacy/subject-requests/index.js';
 
 /*
  * F2-H3: API da LGPD do titular no app de teste (pessoas e pedidos em memória; o Postgres real está em
@@ -63,11 +63,14 @@ async function buildFixture(options: { profiles?: Record<string, EffectiveAccess
   const partiesStore = inMemoryPartiesStore();
   const receivables = new Map<string, ReceivableSnapshot[]>();
   const contracts = new Map<string, ContractSnapshot[]>();
+  // F3-FIX7a: a anonimização lê os títulos do razão (`finance`); `receivables` só alimenta a exportação em memória.
+  const finance = new Map<string, FinanceSnapshot>();
   const clock = { now: new Date('2026-12-10T12:00:00.000Z') };
   const store = inMemoryPrivacySubjectsStore({
     parties: partiesStore.repository,
     receivables: async (_scope, partyId) => receivables.get(partyId) ?? [],
     contracts: async (_scope, partyId) => contracts.get(partyId) ?? [],
+    finance: async (_scope, partyId) => finance.get(partyId) ?? { documents: [], activeCharges: 0, activePixMandates: 0, pendingUnappliedPayments: 0, bankTransactions: [], pixMandates: [] },
   });
   const privacySubjects = { store, now: () => new Date(clock.now) };
   // Depois da junção, `buildTestApp` liga as rotas com `privacySubjects`; antes, o teste as liga aqui.
@@ -93,7 +96,7 @@ async function buildFixture(options: { profiles?: Record<string, EffectiveAccess
     kind: 'pf', roles: ['customer'], name: 'Outra Pessoa Lima', document: { kind: 'cpf', value: '11144477735' },
     addresses: [{ kind: 'principal', street: 'Avenida Secreta', number: '99', city: 'Santos', state: 'SP' }],
   }, 'dono-1');
-  const fixture = { context, app: context.app, store, partiesStore, receivables, contracts, clock, maria, outra };
+  const fixture = { context, app: context.app, store, partiesStore, receivables, contracts, finance, clock, maria, outra };
   return fixture;
 }
 
@@ -272,13 +275,17 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
     expect(errorCode(wrongParty.body)).toBe('PRIVACY_REQUEST_PARTY_MISMATCH');
   });
 
-  it('com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES e nada muda', async () => {
+  // F3-FIX7a: o título em aberto vem do razão (`finance`); a leitura antiga (`receivablesOf`) saiu do serviço.
+  it('com título em aberto (razão): 409 PARTY_HAS_OPEN_FINANCE e nada muda', async () => {
     const fixture = await buildFixture();
-    fixture.receivables.set(fixture.maria.id, [{ id: 't-1', status: 'aberta', dueDate: '2026-12-20', createdAt: null }]);
+    fixture.finance.set(fixture.maria.id, { documents: [{ id: 'd-1', direction: 'receber', status: 'ativo', openInstallments: 1, factDate: '2026-12-20' }],
+      activeCharges: 0, activePixMandates: 0, pendingUnappliedPayments: 0, bankTransactions: [], pixMandates: [] });
+    // O título antigo em aberto não decide mais nada (só a exportação em memória o lê).
+    fixture.receivables.set(fixture.outra.id, [{ id: 't-velho', status: 'aberta', dueDate: '2026-12-20', createdAt: null }]);
     const request = body(await openRequest(fixture)).data;
     const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
     expect(response.statusCode).toBe(409);
-    expect(body(response).error).toMatchObject({ code: 'PARTY_HAS_OPEN_RECEIVABLES', message: expect.stringMatching(/Há valores em aberto/u) });
+    expect(body(response).error).toMatchObject({ code: 'PARTY_HAS_OPEN_FINANCE', details: { openReceivables: 1 } });
     expect((await fixture.partiesStore.repository.get(SCOPE, fixture.maria.id))?.name).toBe('Maria Titular Souza');
     expect(auditOf(fixture, 'privacy.subject.anonymize')).toHaveLength(0);
   });
@@ -304,7 +311,8 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
 
   it('sem título: apaga contatos, endereços, e-mail, telefones, nascimento, observações e tags; some da busca pelo nome antigo; pedido concluído com a base legal', async () => {
     const fixture = await buildFixture();
-    fixture.receivables.set(fixture.maria.id, [{ id: 't-pago', status: 'paga', dueDate: '2026-06-01', createdAt: null }]);
+    fixture.finance.set(fixture.maria.id, { documents: [{ id: 't-pago', direction: 'receber', status: 'pago', openInstallments: 0, factDate: '2026-06-01' }],
+      activeCharges: 0, activePixMandates: 0, pendingUnappliedPayments: 0, bankTransactions: [], pixMandates: [] });
     const request = body(await openRequest(fixture)).data;
     const response = await sendAs(fixture.app, 'admin-1', { method: 'POST', url: `/api/parties/${fixture.maria.id}/anonymize`, payload: { requestId: request.id, confirm: true } });
     expect(response.statusCode).toBe(200);
@@ -325,7 +333,7 @@ describe('F2-H3: anonimização (POST /api/parties/:id/anonymize)', () => {
 
     // O mínimo legal guardado: nome e documento do título pago, com a retenção.
     expect(fixture.store.memory.retention).toEqual([expect.objectContaining({
-      source: 'receivable', sourceId: 't-pago', retainedName: 'Maria Titular Souza', retainedDocument: { kind: 'cpf', value: '52998224725' }, retentionUntil: '2031-12-31', requestId: request.id,
+      source: 'fin_document', sourceId: 't-pago', retainedName: 'Maria Titular Souza', retainedDocument: { kind: 'cpf', value: '52998224725' }, retentionUntil: '2031-12-31', requestId: request.id,
     })]);
 
     const events = auditOf(fixture, 'privacy.subject.anonymize');

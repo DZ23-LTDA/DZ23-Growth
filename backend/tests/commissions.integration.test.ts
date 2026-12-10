@@ -9,6 +9,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
 
 import type { CommissionWriteContext } from '../api/src/commissions/index.js';
@@ -23,16 +24,17 @@ import type { SaleReceivableStatus, SalesDocumentDraft } from '../api/src/sales/
  *   - a restrição única impede duas comissões (ou dois estornos) da mesma linha da venda;
  *   - CHECKs de sinal e de pago;
  *   - a porta de vendas na transação da venda (Drizzle): gera, repete sem duplicar, estorna;
- *   - pagamento: um título a pagar em workspace_records (finance), pagamentos simultâneos do mesmo
- *     vendedor pagam uma vez só; mesma chave simultânea devolve o mesmo pagamento.
+ *   - pagamento: um título a pagar no razão (F3-C2; F3-C5: o título em workspace_records/finance saiu no corte),
+ *     pagamentos simultâneos do mesmo vendedor pagam uma vez só; mesma chave simultânea devolve o mesmo pagamento.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
-const tenantId = `tenant-c6-${randomUUID()}`;
-const companyA = `empresa-a-${randomUUID()}`;
-const companyB = `empresa-b-${randomUUID()}`;
+// F3-C5: o título a pagar da comissão vai para o razão, que exige inquilino e empresas uuid com os padrões do financeiro.
+const tenantId = randomUUID();
+const companyA = randomUUID();
+const companyB = randomUUID();
 const scopeA = { tenantId, companyId: companyA };
 const PARTY_A = randomUUID();
 const PARTY_B = randomUUID();
@@ -87,6 +89,7 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     sales = new DrizzleSalesRepository(database);
     service = new CommissionsService(drizzleCommissionStore(database), { receivables: { statusForSale: async (_scope, saleId) => receivables.get(saleId) ?? [] } });
     await cleanup();
+    await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'c6');
     for (const [company, party] of [[companyA, PARTY_A], [companyB, PARTY_B]] as const) {
       await admin.query(
         `INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
@@ -98,10 +101,10 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
       `INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, category_id, owner_id) VALUES ($1, $2, $3, 'servico', 'Serviço', $4, $5, 'dono')`,
       [ITEM_A, tenantId, companyA, `SKU-C6-${randomUUID()}`, CATEGORY_A],
     );
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id) VALUES ($1, $2, $3, 'Lucas', 'user-lucas')`, [LUCAS, tenantId, companyA]);
-    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Bia')`, [SELLER_B, tenantId, companyB]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, NULL, 'geral', 500, 'faturamento')`, [tenantId, companyA]);
-    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, category_id, percent_bp, base) VALUES ($1, $2, $3, 'categoria', $4, 1000, 'faturamento')`, [tenantId, companyA, LUCAS, CATEGORY_A]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
+    await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, 'Bia', 'teste:fixture')`, [SELLER_B, tenantId, companyB]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, NULL, 'geral', 500, 'faturamento', 'teste:fixture')`, [tenantId, companyA]);
+    await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, category_id, percent_bp, base, created_by) VALUES ($1, $2, $3, 'categoria', $4, 1000, 'faturamento', 'teste:fixture')`, [tenantId, companyA, LUCAS, CATEGORY_A]);
   });
 
   afterAll(async () => {
@@ -117,13 +120,27 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     }
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1 AND reversed_entry_id IS NOT NULL', [tenantId]);
     await admin.query('DELETE FROM public.commission_entries WHERE tenant_id = $1', [tenantId]);
-    await admin.query("DELETE FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance'", [tenantId]);
+    await deleteLedgerDataOfTenant(admin, tenantId);
     // F2-FIX3 (item 7): trava as tabelas de venda SEM ESPERAR e tenta de novo (padrão da C8), para não
     // entrar em impasse com as outras suítes de integração que rodam ao mesmo tempo no mesmo banco.
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const nameOf of ['commission_rules', 'salespeople', 'catalog_items', 'catalog_categories', 'parties']) {
       await admin.query(`DELETE FROM public.${nameOf} WHERE tenant_id = $1`, [tenantId]);
     }
+    await admin.query('DELETE FROM public.audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await deleteLedgerTestCompanies(admin, tenantId);
+  }
+
+  /** F3-C5: os títulos a pagar de comissão da empresa no razão (parcela + documento). */
+  async function commissionTitles(companyId: string, payoutId?: string) {
+    const { rows } = await admin.query(
+      `SELECT i.id::text AS id, d.direction, d.origin, d.origin_ref, d.description, i.amount_cents::int AS amount, i.status
+         FROM public.fin_installments AS i
+         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+        WHERE i.tenant_id = $1 AND i.company_id = $2 AND d.origin = 'comissao' AND ($3::text IS NULL OR d.origin_ref = $3)`,
+      [tenantId, companyId, payoutId ?? null],
+    );
+    return rows as Array<{ id: string; direction: string; origin: string; origin_ref: string; description: string; amount: number; status: string }>;
   }
 
   async function errorOf(promise: Promise<unknown>): Promise<PgError> {
@@ -272,10 +289,11 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     expect(again.payout.id).toBe(first.payout.id);
     expect(again.replayed).toBe(true);
     expect(first.payout).toMatchObject({ totalCents: 9000, status: 'aberto', entryCount: 2 });
-    const records = await admin.query(`SELECT id::text, data FROM public.workspace_records WHERE tenant_id = $1 AND company_id = $2 AND resource = 'finance'`, [tenantId, companyA]);
-    expect(records.rows).toHaveLength(1);
-    expect(records.rows[0].id).toBe(first.payout.payableRecordId);
-    expect(records.rows[0].data).toMatchObject({ direction: 'pagar', origin: 'comissao', amountCents: 9000, amount: 90, status: 'aberta', payoutId: first.payout.id, customer: 'Lucas' });
+    const records = await commissionTitles(companyA);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.id).toBe(first.payout.payableRecordId);
+    expect(records[0]).toMatchObject({ direction: 'pagar', origin: 'comissao', amount: 9000, status: 'aberta', origin_ref: first.payout.id });
+    expect(records[0]!.description).toContain('Lucas');
     expect((await entriesOf(sale.id)).map((row) => [row.status, row.paid])).toEqual([['paga', '54.00'], ['paga', '36.00']]);
     await expect(service.createPayout(context(), { ...input, idempotencyKey: `c6-pay-${randomUUID()}` })).rejects.toMatchObject({ code: 'COMMISSION_NOTHING_TO_PAY' });
     expect(audited).toContain('commission.payout.create');
@@ -294,8 +312,7 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     const sameKey = { salespersonId: LUCAS, from: '2026-09-01', to: '2026-09-30', dueDate: '2026-10-10', idempotencyKey: `c6-same-${randomUUID()}` };
     const same = await Promise.all(Array.from({ length: 5 }, () => service.createPayout(context(), sameKey)));
     expect(new Set(same.map((result) => result.payout.id)).size).toBe(1);
-    const titles = await admin.query(`SELECT count(*)::int AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'finance' AND data->>'payoutId' = $2`, [tenantId, same[0]!.payout.id]);
-    expect(titles.rows[0]).toEqual({ n: 1 });
+    expect(await commissionTitles(companyA, same[0]!.payout.id)).toHaveLength(1);
   });
 
   it('venda cancelada depois de paga: estorno negativo; cancelar de novo não duplica; cancelar o pagamento do estorno é recusado', async () => {
@@ -320,7 +337,7 @@ describeWithDatabase('F2-C6: comissões no PostgreSQL', () => {
     const cancelled = await service.cancelPayout(context(), payout.payout.id, { reason: 'valor errado' });
     expect(cancelled.status).toBe('cancelado');
     expect((await entriesOf(sale.id)).map((row) => [row.status, row.paid])).toEqual([['prevista', '0.00'], ['prevista', '0.00']]);
-    const title = await admin.query('SELECT data->>$2 AS status FROM public.workspace_records WHERE id = $1', [payout.payout.payableRecordId, 'status']);
+    const title = await admin.query('SELECT status FROM public.fin_installments WHERE id = $1', [payout.payout.payableRecordId]);
     expect(title.rows[0]).toEqual({ status: 'cancelada' });
   });
 });

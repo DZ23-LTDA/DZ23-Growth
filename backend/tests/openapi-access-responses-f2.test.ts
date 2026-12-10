@@ -11,7 +11,7 @@ import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
 import type { HttpMethod } from './helpers/access-members.js';
-import { isMovedWorkspaceResource } from '../api/src/workspace-records/moved-resources.js';
+import { isRetiredWorkspaceResource } from '../api/src/workspace-records/moved-resources.js';
 
 /*
  * F2-H5 (dívida da F1): a OpenAPI declara o 403 do perfil de acesso a partir do INVENTÁRIO de rotas
@@ -79,8 +79,10 @@ describe('F2-H5: OpenAPI com 403 completo derivado do inventário de acesso', ()
     // O inventário tem centenas de rotas pelo perfil; a F2 entra pelos fragmentos.
     expect(profileRoutes.length).toBeGreaterThan(250);
     // F2-I3: /api/contacts (e os outros recursos movidos) respondem 410 a qualquer perfil, sem decisão por perfil.
-    expect(profileRoutes).toEqual(expect.arrayContaining(['GET /api/parties', 'POST /api/sales/documents', 'PATCH /api/tasks/:id', 'DELETE /api/finance/:id']));
+    // F3-C5: o financeiro antigo (/api/finance/:id) também; o recurso genérico de exemplo passa a ser a agenda.
+    expect(profileRoutes).toEqual(expect.arrayContaining(['GET /api/parties', 'POST /api/sales/documents', 'PATCH /api/tasks/:id', 'DELETE /api/calendar/:id']));
     expect(profileRoutes).not.toContain('PATCH /api/contacts/:id');
+    expect(profileRoutes).not.toContain('DELETE /api/finance/:id');
     const problems: string[] = [];
     for (const route of profileRoutes) {
       const codes = accessContractCodes(forbiddenOf(document, route));
@@ -92,15 +94,17 @@ describe('F2-H5: OpenAPI com 403 completo derivado do inventário de acesso', ()
 
   it('PATCH e DELETE genéricos de todo recurso de registro declaram o 403', async () => {
     const document = await generatedDocument();
-    // F2-I3: os 7 recursos movidos respondem 410 RESOURCE_MOVED (sem 403 a documentar).
+    // F2-I3: os 7 recursos movidos respondem 410 RESOURCE_MOVED (sem 403 a documentar); F3-C5: o financeiro antigo também.
     const generic = Object.keys(ROUTE_ACCESS_INVENTORY).filter((route) => /^(PATCH|DELETE) \/api\/[a-z-]+\/:id$/u.test(route))
-      .filter((route) => !isMovedWorkspaceResource(route.split('/')[2] ?? ''));
+      .filter((route) => !isRetiredWorkspaceResource(route.split('/')[2] ?? ''));
     expect(generic.length).toBeGreaterThan(40);
     expect(generic.filter((route) => accessContractCodes(forbiddenOf(document, route)) === null)).toEqual([]);
   });
 
   it('sonda em TODAS as rotas: quem responde 403 ACCESS_* está no inventário como profile e documenta aquele código', async () => {
-    const context = await buildTestApp({}, {
+    // F3 onda 4: a sonda passa de 600 requisições do mesmo IP num minuto; com o limite global padrão (300/min)
+    // as rotas do fim da lista (ex.: POST /api/sales/documents) respondiam 429 em vez do 403 que se quer sondar.
+    const context = await buildTestApp({ RATE_LIMIT_MAX: '100000' }, {
       billing: cobrancaComPlano('business', ACCESS_TEST_TENANT, ACCESS_TEST_COMPANY),
       moduleAccess: new InMemoryWorkspaceModuleAccessService(),
       ...accessTestMemberData(),

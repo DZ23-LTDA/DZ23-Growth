@@ -113,6 +113,7 @@ const noReceivables: ReceivablesPort<unknown> = {
   cancelForSale: async () => neverSale(),
   statusForSale: async () => [],
   openAmountForParty: async () => 0,
+  transferOwner: async () => neverSale(),
 };
 const noCommissions: CommissionsPort<unknown> = {
   onSaleConfirmed: async () => neverSale(),

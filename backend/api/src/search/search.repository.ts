@@ -14,10 +14,13 @@ export type SearchTypeFilter = {
   type: SearchType;
   /** Só registros deste dono (`data.ownerId`; nota: quem emitiu; conversa: atendente). Perfil com ownOnly. */
   ownerId?: string;
-  /** Só lançamentos destas contas (perfil com escopo de conta). Lista vazia: nenhum. */
-  bankAccountIds?: string[];
-  /** Só lançamentos destes centros de custo (perfil com escopo de centro). Lista vazia: nenhum. */
-  costCenterIds?: string[];
+  /**
+   * F3-C4 (títulos): direções que o perfil vê, cada uma com o dono quando é "só os seus" (o título aparece
+   * se o documento ou alguma parcela é dele) — a regra da API de títulos (B5). Lista vazia: nenhum.
+   * F3-FIX5: `costCenterIds` POR DIREÇÃO: só títulos daquela direção cujo rateio está TODO nesses centros
+   * (escopo de centro; rateio sem centro fica de fora; lista vazia: nenhum). Ausente = todos os centros.
+   */
+  financeDirections?: Array<{ direction: 'receber' | 'pagar'; ownerId?: string; costCenterIds?: string[] }>;
   /** Unidades de negócio do usuário (tarefas e compras), como na listagem de registros. */
   businessUnitIds?: string[];
   /**
@@ -59,9 +62,9 @@ const MAX_CANDIDATES_PER_TYPE = 50;
  * Recurso de workspace_records de cada tipo que ainda mora ali. F2-I1: cliente, fornecedor, produto,
  * venda, contrato e oportunidade saíram (domínio novo: parties, catalog_items, sales_documents,
  * sales_contracts e crm_opportunities); nenhum deles lê contacts, products, deals ou contracts.
+ * F3-C4: o título (tipo `finance`) saiu também: lê `fin_documents` (razão), nunca o JSON antigo.
  */
 const WORKSPACE_RESOURCE: Readonly<Partial<Record<SearchType, string>>> = Object.freeze({
-  finance: 'finance',
   purchase: 'purchases',
   document: 'documents',
   task: 'tasks',
@@ -118,6 +121,7 @@ function branchFor(filter: SearchTypeFilter, input: SearchRepositoryInput, patte
     case 'sale': return salesBranch(filter, input, patterns, limit);
     case 'contract': return contractBranch(filter, input, patterns, limit);
     case 'opportunity': return opportunityBranch(filter, input, patterns, limit);
+    case 'finance': return financeBranch(filter, input, patterns, limit);
     default: return workspaceBranch(filter, input, patterns, limit);
   }
 }
@@ -267,6 +271,60 @@ function opportunityBranch(filter: SearchTypeFilter, input: SearchRepositoryInpu
     LIMIT ${limit})`;
 }
 
+/**
+ * F3-C4: título do financeiro (documento do razão, `fin_documents`): descrição e número no texto de busca.
+ * Estreita pela regra da API de títulos (B5): direções que o perfil vê, "só os seus" (o documento ou alguma
+ * parcela é do ator) e escopo de centro (TODO o rateio no escopo; sem centro = fora). A conta bancária não
+ * esconde o título (só some do detalhe), como na B5. O serviço confere de novo, título a título.
+ */
+function financeBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const directions = filter.financeDirections ?? [];
+  if (directions.length === 0) return emptyBranch(filter.type);
+  const conditions: SQL[] = [
+    sql`d.tenant_id = ${input.tenantId}`,
+    sql`d.company_id = ${input.companyId}`,
+    matches(sql`d.search_text`, patterns),
+    sql`(${sql.join(directions.map((entry) => {
+      const parts: SQL[] = [sql`d.direction = ${entry.direction}`];
+      if (entry.ownerId !== undefined) {
+        parts.push(sql`(d.owner_id = ${entry.ownerId} OR EXISTS (SELECT 1 FROM public.fin_installments AS oi
+          WHERE oi.tenant_id = d.tenant_id AND oi.company_id = d.company_id AND oi.document_id = d.id AND oi.owner_id = ${entry.ownerId}))`);
+      }
+      if (entry.costCenterIds !== undefined) {
+        parts.push(sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS ca
+          WHERE ca.tenant_id = d.tenant_id AND ca.company_id = d.company_id AND ca.document_id = d.id
+            AND (ca.cost_center_id IS NULL OR NOT (ca.cost_center_id::text = ANY(${textArray(entry.costCenterIds.map((id) => id.toLowerCase()))}))))`);
+      }
+      return sql`(${sql.join(parts, sql` AND `)})`;
+    }), sql` OR `)})`,
+  ];
+  return sql`(SELECT 'finance'::text AS type, d.id::text AS id,
+      jsonb_build_object(
+        'description', d.description,
+        'documentNumber', d.document_number,
+        'direction', d.direction,
+        'status', d.status,
+        'partyName', pp.name,
+        'ownerId', d.owner_id,
+        'installmentOwnerIds', to_jsonb(ARRAY(SELECT DISTINCT oi.owner_id FROM public.fin_installments AS oi
+          WHERE oi.tenant_id = d.tenant_id AND oi.company_id = d.company_id AND oi.document_id = d.id ORDER BY 1)),
+        'costCenterIds', to_jsonb(ARRAY(SELECT DISTINCT ca.cost_center_id::text FROM public.fin_allocations AS ca
+          WHERE ca.tenant_id = d.tenant_id AND ca.company_id = d.company_id AND ca.document_id = d.id AND ca.cost_center_id IS NOT NULL ORDER BY 1)),
+        'allocationWithoutCenter', EXISTS (SELECT 1 FROM public.fin_allocations AS ca
+          WHERE ca.tenant_id = d.tenant_id AND ca.company_id = d.company_id AND ca.document_id = d.id AND ca.cost_center_id IS NULL)) AS data,
+      d.created_by AS created_by
+    FROM public.fin_documents d
+    LEFT JOIN public.parties pp ON pp.tenant_id = d.tenant_id AND pp.company_id = d.company_id AND pp.id = d.party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY d.updated_at DESC, d.id
+    LIMIT ${limit})`;
+}
+
+/** Ramo sem linha (mesmas colunas), para o tipo que o perfil não alcança. */
+function emptyBranch(type: SearchType): SQL {
+  return sql`(SELECT ${type}::text AS type, NULL::text AS id, NULL::jsonb AS data, NULL::text AS created_by WHERE FALSE)`;
+}
+
 function workspaceBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
   const resource = WORKSPACE_RESOURCE[filter.type];
   if (!resource) throw new Error(`SEARCH_TYPE_UNMAPPED: ${filter.type}`);
@@ -279,12 +337,6 @@ function workspaceBranch(filter: SearchTypeFilter, input: SearchRepositoryInput,
   ];
   if (filter.ownerId !== undefined) {
     conditions.push(sql`(r.data->>'ownerId') = ${filter.ownerId}`);
-  }
-  if (filter.bankAccountIds !== undefined) {
-    conditions.push(sql`(r.data->>'bankAccountId') = ANY(${textArray(filter.bankAccountIds)})`);
-  }
-  if (filter.costCenterIds !== undefined) {
-    conditions.push(sql`(r.data->>'costCenterId') = ANY(${textArray(filter.costCenterIds)})`);
   }
   if (filter.businessUnitIds !== undefined) {
     conditions.push(filter.businessUnitIds.length > 0

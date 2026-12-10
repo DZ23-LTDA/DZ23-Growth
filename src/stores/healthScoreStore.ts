@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import type { Task } from "@/types/sofia";
-import type { Invoice } from "@/stores/financeStore";
+import type { Invoice } from "@/features/finance/invoice-view";
 import type { InboxThread } from "@/stores/inboxStore";
 import type { PipelineColumn } from "@/types/domain";
 
@@ -120,7 +120,8 @@ export function computeSnapshot(
   const clientId = contact.id;
 
   // --- financeiro ---
-  const clientInvoices = ctx?.invoices.filter((i) => i.clientId === clientId) ?? [];
+  // F3-FIX12: saúde do CLIENTE olha só contas a receber dele (conta a pagar ao mesmo cadastro não conta).
+  const clientInvoices = ctx?.invoices.filter((i) => i.clientId === clientId && i.direction !== "pagar") ?? [];
   const overdue = clientInvoices.filter(
     (i) => (i.status === "aberta" || i.status === "vencida") && new Date(i.dueAt).getTime() < now,
   ).length;

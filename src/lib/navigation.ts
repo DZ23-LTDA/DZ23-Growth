@@ -51,12 +51,10 @@ export function isItemVisible(item: NavItem, ctx: NavigationContext): boolean {
   }
 
   const role = ctx.user.role;
-  // Só a área da plataforma é do super_admin. Dentro da empresa, nem ele passa por cima do acesso
-  // que o servidor calculou (o servidor negaria do mesmo jeito).
-  const isSuper = role === "super_admin";
-  const isAdmin = isSuper || role === "admin";
+  // ADM-SEP: o dono da plataforma não passa por cima do acesso que o servidor calculou para a
+  // empresa (o servidor negaria do mesmo jeito); a área dele mora no domínio do Admin Master.
+  const isAdmin = role === "platform_owner" || role === "admin";
 
-  if (item.superAdminOnly && !isSuper) return false;
   if (item.adminOnly && !isAdmin) return false;
 
   if (item.requiredRoles && item.requiredRoles.length > 0) {

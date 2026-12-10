@@ -3,6 +3,22 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
 
+// F3-J3 (passo 2): o teste do "Testar conexão" do Admin Master abria um TLS de verdade com api.deepseek.com:443
+// (pego pela barreira de rede, evidencias/F03/J3/63-barreira-rede-tentativas.jsonl). Teste nunca chama a rede real:
+// a sonda de saída é trocada por uma resposta "sem sonda" (mesmo contrato de collectProviderEgressFor).
+const egressProbe = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('../api/src/routes/platform/provider-egress.health.js', async (importOriginal) => {
+  const original = await importOriginal<typeof ProviderEgressModule>();
+  return {
+    ...original,
+    collectProviderEgressFor: async (providerId: string) => {
+      egressProbe.calls.push(providerId);
+      return { status: 'unavailable' as const, checkedAt: new Date(0).toISOString(), probes: [] };
+    },
+  };
+});
+
+import type * as ProviderEgressModule from '../api/src/routes/platform/provider-egress.health.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
 const secret = 'placeholder-jwt-secret-at-least-32-chars';
@@ -303,6 +319,7 @@ describe('Platform admin API routes', () => {
 
     await context.close();
 
+    expect(egressProbe.calls).toContain('deepseek');
     expect(testResponse.statusCode).toBe(200);
     expect(testResponse.json().data).toMatchObject({
       id: 'deepseek',

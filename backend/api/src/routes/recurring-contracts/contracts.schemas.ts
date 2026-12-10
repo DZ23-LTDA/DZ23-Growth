@@ -162,8 +162,8 @@ const E409 = errorEnvelope(409, ['CONTRACT_TRANSITION_INVALID', 'CONTRACT_FIELD_
   'Mudança de situação fora da tabela, campo de calendário travado depois de ativar (details.fields), contrato encerrado ou alterado no meio');
 const E422 = errorEnvelope(422, ['CONTRACT_INVALID', 'CONTRACT_PARTY_NOT_FOUND', 'CONTRACT_PARTY_NOT_CUSTOMER', 'CONTRACT_SALESPERSON_NOT_FOUND', 'CONTRACT_ITEM_NOT_FOUND',
   'CONTRACT_ITEM_INACTIVE', 'CONTRACT_ITEM_INVALID', 'CONTRACT_TOO_MANY_ITEMS', 'CONTRACT_ITEMS_REQUIRED', 'CONTRACT_DAY_REQUIRED', 'CONTRACT_AMOUNT_INVALID',
-  'CONTRACT_END_INVALID', 'CONTRACT_END_BEFORE_START', 'CONTRACT_END_BEFORE_BILLED', 'CONTRACT_END_REACHED'],
-  'Pessoa, item ou vendedor inválidos, contrato sem itens ou sem dia de vencimento, valor zero, ou fim incoerente');
+  'CONTRACT_END_INVALID', 'CONTRACT_END_BEFORE_START', 'CONTRACT_END_BEFORE_BILLED', 'CONTRACT_END_REACHED', 'CONTRACT_FINANCE_REF_NOT_FOUND'],
+  'Pessoa, item ou vendedor inválidos, contrato sem itens ou sem dia de vencimento, valor zero, fim incoerente, ou categoria/centro/conta que não é do Financeiro desta empresa');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi alterado');
 
 const security = [{ bearerAuth: [] }];

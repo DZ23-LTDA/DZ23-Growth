@@ -15,7 +15,7 @@ import type { PaymentMethod, SalesDiscount, SalesInstallment, SalesItemInput, Sa
 /**
  * F2-C2: totais do documento de venda, ao centavo e sem float (risco 2 do plano).
  *
- * - Linha = quantidade × preço (meio para cima) − desconto da linha; nunca negativa
+ * - Linha = quantidade × preço (NBR 5891, empate → par) − desconto da linha; nunca negativa
  *   (`SALES_LINE_NEGATIVE`).
  * - Desconto do cabeçalho (valor ou percentual sobre a soma das linhas, nunca acima dela) rateado
  *   nas linhas pelo maior resto, com peso = total da linha (`allocatedDiscountCents`).

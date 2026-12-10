@@ -42,6 +42,14 @@ export type MissionFacts = {
   hasPurchase: boolean;
   /** Canal de WhatsApp conectado. */
   hasWhatsapp: boolean;
+  /** F3-I8/FIX11: conta bancária (do razão) cadastrada e ativa. */
+  hasBankAccount: boolean;
+  /** F3-I8/FIX11: extrato trazido (OFX, CSV, PDF conferido ou sincronização do Open Finance). */
+  hasStatementImport: boolean;
+  /** F3-I8/FIX11: linha do extrato conciliada (não ignorada) e não desfeita. */
+  hasReconciliation: boolean;
+  /** F3-I8/FIX11: cobrança gerada no provedor (Pix, boleto ou link): nem 'criando' nem 'falhou'. */
+  hasCharge: boolean;
 };
 
 export function emptyMissionFacts(): MissionFacts {
@@ -57,6 +65,10 @@ export function emptyMissionFacts(): MissionFacts {
     hasCalendarEvent: false,
     hasPurchase: false,
     hasWhatsapp: false,
+    hasBankAccount: false,
+    hasStatementImport: false,
+    hasReconciliation: false,
+    hasCharge: false,
   };
 }
 
@@ -73,6 +85,10 @@ const MISSION_FACT: Readonly<Record<MissionId, keyof MissionFacts>> = Object.fre
   whatsapp: 'hasWhatsapp',
   primeiro_orcamento: 'hasQuote',
   primeira_venda: 'hasSale',
+  conta_bancaria: 'hasBankAccount',
+  extrato_importado: 'hasStatementImport',
+  primeiras_conciliadas: 'hasReconciliation',
+  primeira_cobranca: 'hasCharge',
 });
 
 /** O que o servidor sabe da empresa para calcular as missões. */

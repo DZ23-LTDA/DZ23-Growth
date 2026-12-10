@@ -17,6 +17,10 @@ const V1_INTEGRATION_PROVIDERS = [
   "google_workspace",
   "deepseek",
   "ollama_cloud",
+  // F3-E1 (DEC-57; decisão da F3): credenciais POR EMPRESA dos provedores de cobrança.
+  "pix_bcb",
+  "parceiro_asaas",
+  "stripe_connect",
 ] as const;
 
 describe("escopo do registro de integrações (v1)", () => {

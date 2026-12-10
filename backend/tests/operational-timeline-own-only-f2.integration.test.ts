@@ -18,7 +18,8 @@ import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-contro
  *     record_workspace_activity não guarda nenhum dos dois);
  *   - vendedor "só os seus" vê a própria venda (sales_document_events), a própria oportunidade
  *     (crm_stage_history) e o próprio negócio antigo; nada de colega, nada da oportunidade apagada;
- *   - perfil só "a receber" vê o título a receber e não o a pagar;
+ *   - perfil só "a receber" vê o título a receber e não o a pagar (F3-C4: dono e direção do título vêm da
+ *     PARCELA do razão de mesmo id — a cópia da C3 —, nunca do JSON antigo, que aqui diz o contrário);
  *   - filtrar pela venda do colega não devolve nada; a venda da empresa B (mesmo vendedor) nunca
  *     aparece na linha do tempo da A.
  */
@@ -135,13 +136,37 @@ describeWithDatabase('F2-H6: linha do tempo "só os seus" e direção do finance
     for (const [id, resource, data, author] of [
       [DEAL_MINE, 'deals', { title: 'Meu negócio H6', status: 'aberto', ownerId: seller }, seller],
       [DEAL_THEIRS, 'deals', { title: 'Negócio do colega H6', status: 'aberto', ownerId: colleague }, colleague],
-      [TITLE_RECEIVABLE, 'finance', { title: 'Parcela H6', direction: 'receber', ownerId: seller, amountCents: 10000 }, owner],
-      [TITLE_PAYABLE, 'finance', { title: 'Aluguel H6', direction: 'pagar', ownerId: owner, amountCents: 20000 }, owner],
+      // F3-C4: o JSON antigo diz o CONTRÁRIO do razão (direção e dono): a linha do tempo segue o razão.
+      [TITLE_RECEIVABLE, 'finance', { title: 'Parcela H6', direction: 'pagar', ownerId: colleague, amountCents: 10000 }, owner],
+      [TITLE_PAYABLE, 'finance', { title: 'Aluguel H6', direction: 'receber', ownerId: seller, amountCents: 20000 }, owner],
     ] as const) {
       await admin.query(
         `INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)`,
         [id, tenantId, companyA, resource, JSON.stringify(data), author],
       );
+    }
+    // F3-C4: a cópia dos títulos no razão como a C3 faz (documento + parcela com o MESMO id do registro antigo).
+    // (Este inquilino de teste não tem linha em companies: a categoria é gravada pelo migrador, sem os padrões.)
+    for (const [installment, direction, ownerId, kind, cents] of [
+      [TITLE_RECEIVABLE, 'receber', seller, 'receita', 10_000], [TITLE_PAYABLE, 'pagar', owner, 'despesa', 20_000],
+    ] as const) {
+      const document = randomUUID();
+      const category = randomUUID();
+      await admin.query('BEGIN');
+      try {
+        await admin.query(`INSERT INTO public.fin_categories (id, tenant_id, company_id, name, kind, dre_group, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [category, tenantId, companyA, `Categoria H6 ${kind}`, kind, kind === 'receita' ? 'receita_bruta' : 'despesas_operacionais', owner]);
+        await admin.query(`INSERT INTO public.fin_documents (id, tenant_id, company_id, direction, description, competence_date, origin, total_cents, installments_count, owner_id, legacy_source, created_by)
+          VALUES ($1, $2, $3, $4, 'Título H6', '2026-12-01', 'migracao', $5, 1, $6, 'workspace', $6)`, [document, tenantId, companyA, direction, cents, ownerId]);
+        await admin.query(`INSERT INTO public.fin_allocations (tenant_id, company_id, document_id, line, category_id, amount_cents, created_by) VALUES ($1, $2, $3, 1, $4, $5, $6)`,
+          [tenantId, companyA, document, category, cents, owner]);
+        await admin.query(`INSERT INTO public.fin_installments (id, tenant_id, company_id, document_id, number, due_date, amount_cents, owner_id, legacy_source, created_by)
+          VALUES ($1, $2, $3, $4, 1, '2026-12-10', $5, $6, 'workspace', $6)`, [installment, tenantId, companyA, document, cents, ownerId]);
+        await admin.query('COMMIT');
+      } catch (error) {
+        await admin.query('ROLLBACK');
+        throw error;
+      }
     }
   });
 
@@ -167,9 +192,10 @@ describeWithDatabase('F2-H6: linha do tempo "só os seus" e direção do finance
   it('vendedor "só os seus": a própria venda e oportunidade, com ownerId; nada de colega, apagado nem negócio antigo', async () => {
     const events = await service.timeline(scopeA, 100, {}, operationalVisibilityFor(seller, presetAccess('vendedor')));
     // F2-I2: o negócio antigo (workspace_records deals) saiu da linha do tempo, mesmo o próprio.
-    expect(events.map((event) => event.recordId).sort()).toEqual([OPP_MINE, SALE_MINE].sort());
+    // F3-A1: o vendedor vê contas a receber "só as suas" — o título a receber dele aparece; o a pagar não.
+    expect(events.map((event) => event.recordId).sort()).toEqual([OPP_MINE, SALE_MINE, TITLE_RECEIVABLE].sort());
     for (const event of events) expect(event.ownerId).toBe(seller);
-    expect(JSON.stringify(events)).not.toMatch(/colega|apagada|Aluguel|Parcela/u);
+    expect(JSON.stringify(events)).not.toMatch(/colega|apagada|Aluguel/u);
   });
 
   it('perfil só "a receber": o título a receber com direction; o a pagar não aparece', async () => {

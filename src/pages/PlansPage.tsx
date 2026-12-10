@@ -101,7 +101,6 @@ export function PlansPage() {
     const permissions = (user?.permissions ?? []) as readonly string[];
     return Boolean(
       user?.role === "platform_owner" ||
-      user?.role === "super_admin" ||
       permissions.includes("billing:manage") ||
       permissions.includes("platform.admin"),
     );

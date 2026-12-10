@@ -19,6 +19,7 @@ import { StatusBadge } from "./SalesDocumentDetail";
 import { brl } from "./sales-form.schema";
 import { dateBr, statusOptions } from "./sales-status";
 import { SearchPicker, type SearchPickerOption } from "./SearchPicker";
+import { useDebounced } from "@/hooks/useDebounced";
 
 export interface SalesListsProps {
   kind: SalesDocumentKind;
@@ -45,15 +46,6 @@ const COPY: Record<SalesDocumentKind, { title: string; one: string; many: string
     emptyText: "Registre a primeira venda: ela já gera as contas a receber e a comissão.",
   },
 };
-
-function useDebounced<T>(value: T, delay: number): T {
-  const [current, setCurrent] = useState(value);
-  useEffect(() => {
-    const id = window.setTimeout(() => setCurrent(value), delay);
-    return () => window.clearTimeout(id);
-  }, [value, delay]);
-  return current;
-}
 
 /** Os três caminhos do vazio (como a Conta Azul): orçamento, venda e contrato, conforme o perfil. */
 export function NewSalesLinks({ variant = "default", align = "center" }: { variant?: "default" | "outline"; align?: "center" | "start" }) {

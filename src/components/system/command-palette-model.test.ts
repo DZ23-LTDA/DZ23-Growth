@@ -16,6 +16,10 @@ describe("rótulos dos tipos da busca na paleta (F2-I4)", () => {
     expect(searchTypeLabel("sale").label).toBe("Venda");
   });
 
+  it("F3-I8: o título do financeiro aparece como 'Título' na paleta", () => {
+    expect(searchTypeLabel("finance").label).toBe("Título");
+  });
+
   it("todo tipo que o servidor devolve tem rótulo (nenhum cai em \"Registro\")", () => {
     for (const type of SEARCH_TYPES) {
       expect(SEARCH_TYPE_LABELS[type as SearchRecordType], type).toBeDefined();

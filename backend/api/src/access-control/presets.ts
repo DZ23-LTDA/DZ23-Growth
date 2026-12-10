@@ -8,11 +8,23 @@ import {
 } from './access.types.js';
 
 /**
- * Perfis prontos (F1-C1; F2-A2 acrescentou os recursos da F2). Fonte única da matriz: as migrações
- * 20261201110000/20261201160000 gravaram a parte da F1 e a 20261202000100 grava a da F2 e recria a
- * função de provisionamento com a matriz inteira (f2-recursos-de-acesso-migration.test.ts confere).
+ * Perfis prontos (F1-C1; F2-A2 acrescentou os recursos da F2; F3-A1, os da F3). Fonte única da
+ * matriz: as migrações 20261201110000/20261201160000 gravaram a parte da F1, a 20261202000100 a da F2
+ * (a 20261202003400 tirou credit_checks do vendedor) e a 20261203000100 grava a da F3 e recria a
+ * função de provisionamento com a matriz inteira (f3-recursos-de-acesso-migration.test.ts confere).
  * Recurso novo entra sempre no FIM de ACCESS_RESOURCES e no fim da lista de cada perfil. A matriz
  * não vai para o navegador: o servidor decide e o /me devolve só o acesso efetivo.
+ *
+ * F3-A1 — significado das ações no financeiro (vale para todas as tarefas da F3):
+ * - títulos (finance_receivables/finance_payables): create lança; edit edita, baixa e reprograma;
+ *   delete cancela parcela; approve estorna baixa e renegocia;
+ * - bank_accounts: create faz transferência; approve estorna transferência;
+ * - reconciliation: create importa extrato e concilia; edit ignora linha e mantém regras; approve
+ *   desfaz conciliação;
+ * - charges: create gera; edit reemite; delete cancela;
+ * - payment_batches: create monta lote e lança DDA; approve aprova; edit envia lote aprovado;
+ * - finance_setup: edit muda configuração (categorias, centros de custo, régua, alçadas, juros e multa
+ *   padrão, DRE gerencial).
  */
 export type PresetProfile = {
   readonly name: string;
@@ -40,6 +52,8 @@ function preset(name: string, isOwner: boolean, specs: readonly GrantSpec[]): Pr
 
 const READ_ONLY_EXCLUDED: ReadonlySet<AccessResource> = new Set<AccessResource>([
   'settings', 'users', 'audit', 'credit_checks', 'privacy_requests',
+  // F3-A1: somente leitura nunca vê pagamento em lote nem as configurações do financeiro.
+  'payment_batches', 'finance_setup',
 ]);
 
 const everything: GrantSpec[] = ACCESS_RESOURCES.map((resource) => [resource, ALL]);
@@ -61,6 +75,11 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['suppliers', VIEW_CREATE_EDIT],
     ['commissions', VIEW_APPROVE],
     ['credit_checks', VIEW_CREATE],
+    // F3-A1
+    ['charges', ALL],
+    ['reconciliation', ALL],
+    ['payment_batches', ALL],
+    ['finance_setup', ALL],
   ]),
   vendedor: preset('Vendedor', false, [
     ['customers', VIEW_CREATE_EDIT],
@@ -72,6 +91,9 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     // F2-A2: comissões só as suas. F2-FIX18 (decisão do coordenador; plano J2): sem credit_checks — vê
     // só a situação de crédito da pessoa (creditStatus, com customers.view), sem pontuação nem histórico.
     ['commissions', VIEW, true],
+    // F3-A1: vê os títulos e gera cobrança só das próprias vendas.
+    ['finance_receivables', VIEW, true],
+    ['charges', VIEW_CREATE, true],
   ]),
   comprador: preset('Comprador', false, [
     ['purchases', VIEW_CREATE_EDIT],
@@ -103,9 +125,15 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     // F2-A2
     ['suppliers', VIEW],
     ['commissions', VIEW],
+    // F3-A1
+    ['charges', VIEW],
+    ['reconciliation', VIEW],
+    ['payment_batches', VIEW],
+    ['finance_setup', VIEW],
   ]),
   // Ver tudo, menos configurações, usuários, auditoria e, da F2, consulta de crédito (dado sensível e
-  // pago) e pedidos de privacidade (dados do titular).
+  // pago) e pedidos de privacidade (dados do titular); da F3, pagamentos em lote e configurações do
+  // financeiro.
   somente_leitura: preset('Somente leitura', false, ACCESS_RESOURCES
     .filter((resource) => !READ_ONLY_EXCLUDED.has(resource))
     .map((resource): GrantSpec => [resource, VIEW])),

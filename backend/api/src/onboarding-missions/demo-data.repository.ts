@@ -47,7 +47,8 @@ const CRM_SYSTEM_ACTOR = 'system:crm';
  *     E com `is_demo = true` — registro real nunca casa (o `is_demo` não muda pela API);
  *   - registros genéricos (tarefas, compromissos): `data -> '__demo' = true` E `__demoBatchId` = lote.
  * Orçamento consome número da sequência de orçamentos (a numeração só avança; o número fica usado).
- * Nada de venda, título a receber, comissão ou movimento de estoque.
+ * Nada de venda, título a receber, comissão ou movimento de estoque (F3-C4: a demonstração continua sem
+ * título no razão; se um dia criar, marca `legacy_source = 'demo'`, que a conferência de "em uso" ignora).
  * F2-FIX16: orçamento de demonstração já travado (convertido, recusado, decidido pelo link) sai pela
  * exceção fechada do gatilho (chave local `dz23.demo_removal`, só para `is_demo`); pessoa e item de
  * demonstração que um registro real passou a usar FICAM, e a resposta diz quantos (`kept`).
@@ -153,7 +154,8 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
 
   /**
    * F2-FIX16 (I-4): pessoa ou item de demonstração que um registro REAL (não demonstração, não excluído)
-   * passou a usar fica — venda, pedido, orçamento, contrato, oportunidade, título do Financeiro (pessoa);
+   * passou a usar fica — venda, pedido, orçamento, contrato, oportunidade, título do Financeiro (pessoa;
+   * F3-C4: o título do RAZÃO, `fin_documents.party_id`, em qualquer situação, menos o de demonstração);
    * linha de documento, item de contrato, tabela de preço ou kit (item). F2-FIX18: também saldo de
    * estoque (inventory_item_stock, do item ou de variação dele — a linha não se exclui) e regra de
    * comissão viva do item: são as outras FKs para catalog_items. F2-FIX19 (DeepSeek): o saldo de uma
@@ -175,8 +177,8 @@ export class PostgresDemoDataRepository implements DemoDataRepository {
       ? sql`NOT EXISTS (SELECT 1 FROM public.sales_documents d WHERE d.tenant_id = t.tenant_id AND d.company_id = t.company_id AND d.party_id = t.id AND d.deleted_at IS NULL AND NOT d.is_demo)
           AND NOT EXISTS (SELECT 1 FROM public.sales_contracts c WHERE c.tenant_id = t.tenant_id AND c.company_id = t.company_id AND c.party_id = t.id AND c.deleted_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM public.crm_opportunities o WHERE o.tenant_id = t.tenant_id AND o.company_id = t.company_id AND o.party_id = t.id AND o.deleted_at IS NULL AND NOT o.is_demo)
-          AND NOT EXISTS (SELECT 1 FROM public.workspace_records w WHERE w.tenant_id = t.tenant_id AND w.company_id = t.company_id AND w.resource = 'finance'
-                           AND w.deleted_at IS NULL AND w.data ->> 'partyId' = t.id::text)`
+          AND NOT EXISTS (SELECT 1 FROM public.fin_documents f WHERE f.tenant_id = t.tenant_id AND f.company_id = t.company_id AND f.party_id = t.id
+                           AND f.legacy_source IS DISTINCT FROM 'demo')`
       : sql`NOT EXISTS (SELECT 1 FROM public.sales_document_items i JOIN public.sales_documents d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
                          WHERE i.tenant_id = t.tenant_id AND i.company_id = t.company_id AND i.item_id = t.id AND d.deleted_at IS NULL AND NOT d.is_demo)
           AND NOT EXISTS (SELECT 1 FROM public.sales_contract_items ci JOIN public.sales_contracts c ON c.tenant_id = ci.tenant_id AND c.company_id = ci.company_id AND c.id = ci.contract_id

@@ -79,7 +79,8 @@ describe('F2-E2: cada layout é reconhecido (confiança ≥ 0,8)', () => {
   it('o registro tem as quatro origens e o Tiny só para produtos (contatos sem layout público)', () => {
     expect(IMPORT_SOURCE_DEFINITIONS.map((definition) => definition.id)).toEqual(['conta_azul', 'bling', 'omie', 'tiny']);
     expect(getSourceDefinition('tiny')!.targets).toEqual(['produtos']);
-    expect(getSourceDefinition('conta_azul')!.targets).toEqual(['clientes', 'fornecedores', 'produtos']);
+    // F3-C7: a Conta Azul ganhou o layout de lançamentos financeiros (contas a pagar e a receber).
+    expect(getSourceDefinition('conta_azul')!.targets).toEqual(['clientes', 'fornecedores', 'produtos', 'finance-titles']);
     expect(detectSource(['Código', 'Nome', 'Fantasia', 'Tipo pessoa', 'CPF/CNPJ'], 'fornecedores')?.source).not.toBe('tiny');
   });
 });

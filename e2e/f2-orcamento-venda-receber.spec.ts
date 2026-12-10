@@ -292,50 +292,58 @@ async function openReceivables(page: Page) {
   await page.getByRole("tab", { name: "A receber" }).click();
 }
 
+// F3-J3: o Financeiro passou ao domínio novo (F3-I1/C1/C6). O título da venda chama-se "Venda nº N" e a parcela
+// aparece à parte ("Parcela k de 3"); não há mais menu "Ações": os botões ficam na linha (desktop) ou no cartão
+// (celular), e "Marcar como pago" abre o diálogo da baixa, que pede a conta do pagamento.
+function receivableRow(page: Page, isMobile: boolean, saleNumber: string, k: number): Locator {
+  const base = isMobile ? page.getByTestId("finance-mobile-list").locator("article") : page.getByTestId("finance-desktop-table").getByRole("row");
+  return base
+    .filter({ has: page.getByRole("button", { name: `Abrir Venda nº ${saleNumber}`, exact: true }) })
+    .filter({ hasText: `Parcela ${k} de 3` });
+}
+
 async function receivableRows(page: Page, isMobile: boolean, saleNumber: string): Promise<Locator[]> {
   await openReceivables(page);
   const rows: Locator[] = [];
   for (const k of [1, 2, 3]) {
-    const description = `Venda nº ${saleNumber} · parcela ${k}/3`;
-    const row = isMobile
-      ? page.getByTestId("finance-mobile-list").locator("article").filter({ hasText: description })
-      : page.getByTestId("finance-desktop-table").getByRole("row", { name: new RegExp(description.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&"), "u") });
+    const row = receivableRow(page, isMobile, saleNumber, k);
     await expect(row).toHaveCount(1);
     await expect(row).toContainText(formatCents(PARCELA_CENTS));
-    rows.push(isMobile ? row.locator("div").filter({ hasText: /^Valor/u }).last() : row.getByRole("cell").filter({ hasText: /R\$/u }).first());
+    // Valor da parcela: no desktop, a coluna "Valor" (5ª); no celular, o valor no topo do cartão.
+    rows.push(isMobile ? row.locator("p.tabular-nums").first() : row.getByRole("cell").nth(4));
   }
   return rows;
 }
 
-function receivableRow(page: Page, isMobile: boolean, saleNumber: string, k: number): Locator {
-  const description = `Venda nº ${saleNumber} · parcela ${k}/3`;
-  return isMobile
-    ? page.getByTestId("finance-mobile-list").locator("article").filter({ hasText: description })
-    : page.getByTestId("finance-desktop-table").getByRole("row").filter({ hasText: description });
-}
-
 async function openReceivableEditor(page: Page, isMobile: boolean, saleNumber: string, k: number) {
   const row = receivableRow(page, isMobile, saleNumber, k);
-  if (isMobile) {
-    await row.getByRole("button", { name: "Editar" }).click();
-  } else {
-    await row.getByRole("button", { name: "Ações" }).click();
-    await page.getByRole("menuitem", { name: "Editar" }).click();
-  }
+  await row.getByRole("button", { name: isMobile ? "Editar" : `Editar Venda nº ${saleNumber}`, exact: true }).click();
+}
+
+/** A baixa pede a conta do pagamento: cria uma conta bancária simples (a pilha da F2 não semeia contas). */
+async function ensureBankAccount(page: Page) {
+  await openRoute(page, "/dashboard/bancos");
+  if (await page.getByRole("region", { name: "Caixa da loja" }).count()) return;
+  await page.getByRole("button", { name: "Nova conta" }).click();
+  const panel = page.getByRole("dialog", { name: "Nova conta" });
+  await panel.getByLabel("Nome da conta").fill("Caixa da loja");
+  await panel.getByLabel("Saldo inicial").fill("0,00");
+  await panel.getByRole("button", { name: "Salvar conta" }).click();
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole("region", { name: "Caixa da loja" })).toBeVisible();
 }
 
 async function markReceivablePaid(page: Page, isMobile: boolean, saleNumber: string, k: number) {
+  await ensureBankAccount(page);
   await openReceivables(page);
   const row = receivableRow(page, isMobile, saleNumber, k);
-  if (isMobile) {
-    await row.getByRole("button", { name: "Paga" }).click();
-    // O botão some quando o servidor confirma a baixa (o cartão mostra a situação "Paga").
-    await expect(row.getByRole("button", { name: "Paga" })).toHaveCount(0);
-  } else {
-    await row.getByRole("button", { name: "Ações" }).click();
-    await page.getByRole("menuitem", { name: "Marcar paga" }).click();
-  }
-  await expect(page.getByText("Marcada como paga").first()).toBeVisible();
+  await row.getByRole("button", { name: isMobile ? "Marcar como pago" : `Marcar como pago Venda nº ${saleNumber}`, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Marcar como pago" });
+  const conta = dialog.getByLabel("Conta do pagamento");
+  const valor = await conta.locator("option", { hasText: "Caixa da loja" }).first().getAttribute("value");
+  await conta.selectOption(valor ?? "");
+  await dialog.getByRole("button", { name: "Marcar como pago" }).click();
+  await expect(dialog).toBeHidden();
   await expect(row).toContainText(/Paga/u);
   await expect(row).not.toContainText(/Aberta/u);
 }

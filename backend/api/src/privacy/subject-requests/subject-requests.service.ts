@@ -217,9 +217,10 @@ export class PrivacySubjectsService<Tx = unknown> {
 
   /**
    * Anonimiza a pessoa pelo pedido `requestId` (de anonimização ou eliminação, em aberto, da mesma
-   * pessoa ou ainda sem pessoa). Com título em aberto: 409 PARTY_HAS_OPEN_RECEIVABLES; com contrato
+   * pessoa ou ainda sem pessoa). Com pendência no financeiro (título aberto a receber ou a pagar, cobrança
+   * ativa, Pix Automático vivo, pagamento sem título): 409 PARTY_HAS_OPEN_FINANCE (F3-H1); com contrato
    * recorrente ativo ou suspenso: 409 PARTY_HAS_ACTIVE_CONTRACTS (F2-FIX12). Tudo numa
-   * transação: cadastro, guarda legal, limpeza do rastro, pedido concluído e auditoria.
+   * transação: cadastro, guarda legal, limpeza do rastro (inclusive do financeiro), pedido concluído e auditoria.
    */
   async anonymize(context: PrivacyContext, partyId: string, command: { requestId: string; confirm?: boolean }): Promise<AnonymizationResult> {
     if (command.confirm !== true) throw privacyErrors.confirmationRequired();
@@ -243,8 +244,14 @@ export class PrivacySubjectsService<Tx = unknown> {
         party: { id: locked.id, name: locked.name, document: locked.document, anonymizedAt: locked.anonymizedAt },
         protocol: request.protocol,
         sales: await this.store.salesOf(tx, scope, partyId),
-        receivables: await this.store.receivablesOf(tx, scope, partyId),
+        // F3-FIX8 (E): sem `receivables` aqui — a leitura antiga (workspace_records) saiu na F3-FIX7a. Quem BLOQUEIA a
+        // anonimização com título em aberto é `finance` (abaixo): `financeOf` conta, por título da pessoa, as parcelas
+        // `aberta`/`parcial` de fin_installments (`documents[].openInstallments`, a receber E a pagar), e
+        // `planPartyAnonymization` recusa com 409 PARTY_HAS_OPEN_FINANCE (`openFinanceSummary`), com ou sem cobrança viva.
+        // A função do banco (f3_anonymize_party_finance) confere de novo (defesa em profundidade).
         contracts: await this.store.contractsOf(tx, scope, partyId),
+        // F3-H1: o financeiro novo, lido ANTES de qualquer gravação (o nome e o documento ainda estão no cadastro).
+        finance: await this.store.financeOf(tx, scope, partyId),
         now: at,
       });
       const outcome = await this.store.anonymize(tx, scope, {
@@ -253,8 +260,10 @@ export class PrivacySubjectsService<Tx = unknown> {
         previousDocument: locked.document,
         contracts: { retainedIds: plan.contracts.retainedIds },
         anonymizedName: plan.anonymizedName,
+        protocol: request.protocol,
         partyRetentionUntil: plan.partyRetentionUntil,
-        retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId, legalBasis: plan.legalBasis })),
+        // F3-GUARDA: cada registro leva a base legal DA CLASSE (já no item do plano); o pedido fica com a base geral.
+        retention: plan.retention.map((item) => ({ ...item, requestId: request.id, partyId })),
         at,
         actorId,
       });
@@ -266,13 +275,19 @@ export class PrivacySubjectsService<Tx = unknown> {
         at,
         actorId,
       });
+      const finance = outcome.cleared.finance;
       await context.audit({
         action: 'privacy.subject.anonymize',
         resource: 'privacy_requests',
         recordId: request.id,
         summary: `Titular anonimizado pelo pedido ${request.protocol}: ${outcome.cleared.addresses} endereço(s), ${outcome.cleared.contacts} contato(s), `
-          + `${outcome.cleared.creditChecks} consulta(s) de crédito e ${outcome.cleared.importRows} linha(s) de importação limpos; ${plan.retention.length} registro(s) guardados por obrigação legal`,
-        after: { partyId, retentionUntil: plan.partyRetentionUntil, retainedRecords: plan.retention.length, cleared: outcome.cleared },
+          + `${outcome.cleared.creditChecks} consulta(s) de crédito e ${outcome.cleared.importRows} linha(s) de importação limpos; `
+          // F3-H1: o financeiro (só contagens): fica guardado com o rótulo no lugar do nome.
+          + `financeiro: ${finance.documents} título(s), ${finance.charges} cobrança(s), ${finance.bankTransactions} linha(s) de extrato e `
+          + `${finance.pixMandates} Pix Automático(s) mascarados e guardados; ${plan.retention.length} registro(s) guardados por obrigação legal`,
+        after: { partyId, retentionUntil: plan.partyRetentionUntil, retainedRecords: plan.retention.length, cleared: outcome.cleared,
+          // F3-FIX7a: linhas de extrato só com o nome, deixadas sem mascarar por haver homônimo na empresa.
+          ambiguousBankTransactions: plan.ambiguousBankTransactions },
         scope,
       }, this.store.auditTransaction(tx));
       return {

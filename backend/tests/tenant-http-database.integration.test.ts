@@ -158,8 +158,8 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       // F2-F1: a comissão sai da C6 com o vendedor e a regra do cadastro novo (a regra antiga é a
       // que a E3 copia para commission_rules; aqui copiada à mão, com o vendedor pelo nome).
       const sellerA = randomUUID();
-      await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name) VALUES ($1, $2, $3, 'Vendedora A')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
-      await fixtures.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base) VALUES ($1, $2, $3, 'geral', 500, 'faturamento')`, [scopeA.tenantId, scopeA.companyId, sellerA]);
+      await fixtures.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, created_by) VALUES ($1, $2, $3, 'Vendedora A', 'teste:fixture')`, [sellerA, scopeA.tenantId, scopeA.companyId]);
+      await fixtures.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, $3, 'geral', 500, 'faturamento', 'teste:fixture')`, [scopeA.tenantId, scopeA.companyId, sellerA]);
       const commission = await context.app.inject({ method: 'POST', url: '/api/pos/advanced/commissions', headers: headersA, payload: { saleId: sale.json().data.id, idempotencyKey: 'sale-commission-0001' } });
       expect(commission.statusCode, commission.body).toBe(200);
       expect(commission.json().data).toMatchObject({ saleId: sale.json().data.id, salespersonId: sellerA, salesDocumentId: expect.any(String) });
@@ -233,12 +233,15 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
         expect.objectContaining({ sale_id: cancellableSale.json().data.id, movement_type: 'pos_sale', payment_method: 'fiado', amount: '100.00', status: 'reversed' }),
         expect.objectContaining({ sale_id: cancellableSale.json().data.id, movement_type: 'pos_reversal', payment_method: 'fiado', amount: '-100.00', status: 'reversed' }),
       ]));
+      // F3-C2: o título do PDV nasce no razão (fin_documents/fin_installments), ligado ao efeito do PDV.
       const financeRecords = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
-        SELECT data->>'saleId' AS sale_id, data->>'status' AS status, data->>'origin' AS origin
-        FROM workspace_records
-        WHERE tenant_id = ${scopeA.tenantId} AND company_id = ${scopeA.companyId}
-          AND resource = 'finance' AND data->>'saleId' IN (${sale.json().data.id}, ${cancellableSale.json().data.id})
-        ORDER BY data->>'saleId'
+        SELECT e.sale_id::text AS sale_id, i.status, d.origin
+        FROM pos_finance_ledger_entries AS e
+        JOIN fin_installments AS i ON i.id = e.fin_installment_id AND i.tenant_id = e.tenant_id AND i.company_id = e.company_id
+        JOIN fin_documents AS d ON d.id = i.document_id AND d.tenant_id = i.tenant_id AND d.company_id = i.company_id
+        WHERE e.tenant_id = ${scopeA.tenantId} AND e.company_id = ${scopeA.companyId} AND e.movement_type = 'pos_sale'
+          AND e.sale_id IN (${sale.json().data.id}::uuid, ${cancellableSale.json().data.id}::uuid)
+        ORDER BY e.sale_id
       `));
       expect(financeRecords.rows).toEqual(expect.arrayContaining([
         { sale_id: sale.json().data.id, status: 'paga', origin: 'pdv' },

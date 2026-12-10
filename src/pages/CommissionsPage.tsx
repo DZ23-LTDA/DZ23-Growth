@@ -27,6 +27,7 @@ import {
 } from "@/features/commissions/api";
 import { CommissionsTable } from "@/features/commissions/CommissionsTable";
 import { commissionKeys } from "@/features/commissions/keys";
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { PayoutDialog } from "@/features/commissions/PayoutDialog";
 import { formatMoneyCents, listCommissionRules } from "@/features/pricing/api";
 import { pricingKeys } from "@/features/pricing/keys";
@@ -153,7 +154,7 @@ export function CommissionsPage() {
     queryKey: commissionKeys.list(companyId, listParams),
     queryFn: () => listCommissions(listParams),
     enabled: validPeriod,
-    placeholderData: (previous) => previous,
+    placeholderData: keepWithinCompany(companyId),
   });
   const rules = useQuery({ queryKey: pricingKeys.commissionRules(companyId), queryFn: listCommissionRules, retry: false, staleTime: 60_000 });
   const ruleList = useMemo(() => rules.data ?? [], [rules.data]);
