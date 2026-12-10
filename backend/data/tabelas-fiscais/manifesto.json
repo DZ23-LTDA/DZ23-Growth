@@ -1,5 +1,5 @@
 {
-  "formato": "dz23-tabelas-fiscais/1",
+  "formato": "dz23-tabelas-fiscais/2",
   "colunas": [
     "code",
     "description",
@@ -66,51 +66,459 @@
     {
       "tipo": "nbs",
       "arquivo": "nbs.csv.gz",
-      "sha256": "4478c87ffbb57a3f32ed579940e444d01f7a914cb7ddb7421a62a84fe6b6c59b",
-      "bytes": 13406,
-      "bytes_descompactado": 85514,
+      "sha256": "2f234a15a4ea7e7445fd00d658897d0c054d946353f6e3325012b526191dc2a4",
+      "bytes": 18461,
+      "bytes_descompactado": 193694,
       "linhas": 917,
       "codigos_distintos": 917,
-      "source": "NFS-e Nacional (Receita Federal/CGNFS-e) — Anexo B, Lista NBS 2.0 (aba LISTA.NBS_v2.0), via repositório público LMPrado-DZ23/open_notas_br",
-      "source_version": "Anexo B NBS v1.01 de 22/01/2026 (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4)",
-      "vigencia": "A lista não traz data por código: valid_from = data da versão do Anexo B (2026-01-22)",
+      "source": "Portal Nacional da NFS-e (CGNFS-e/Receita Federal) — Anexo B, Lista NBS 2.0 (aba LISTA.NBS_v2.0), com a correlação NBS x indOp x cClassTrib do Anexo VIII",
+      "source_version": "Anexo B NBS v1.01 de 22/01/2026 + Anexo VIII v01.02.00 de 26/10/2026 (capturados em 2026-12-10)",
+      "vigencia": "A lista não traz data por código: valid_from = 2026-01-22, data da versão do Anexo B (a mesma da carga da F2); sem fim",
       "origem": {
-        "url": "https://raw.githubusercontent.com/LMPrado-DZ23/open_notas_br/c78d6ff997e223860effcb16a3aef5bbeb2a54e4/sources/oficiais/anexo-b-nbs2-v1.01-20260122.xlsx",
-        "arquivo_original": "anexo-b-nbs2-v1.01-20260122.xlsx",
-        "baixado_em": "2026-12-01",
-        "sha256": "1c07fd27ea447adca6c55efef3bb1de1efd97dfe4bac019389844dad9d86fd35",
-        "bytes": 84980
+        "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx",
+        "arquivo_original": "anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "e74b0be8ad204e458932efb1716225a3fb5703a84e5475ce5c4c6789d1c61b1a",
+        "bytes": 85008
       },
-      "conversao": "Só códigos de 9 dígitos com a máscara 1.0101.11.00 (nível de subitem); posições e subposições ficam fora.",
+      "conversao": "Só códigos de 9 dígitos com a máscara 1.0101.11.00 (nível de subitem), como na carga da F2; mesmas 917 linhas e descrições. attributes (só nas NBS que o Anexo VIII cita): ind_op e c_class_trib (listas distintas) e correlacao_anexo_viii (tuplas \"item LC 116:indOp:cClassTrib\", até 20).",
       "detalhes": {
         "aba": "LISTA.NBS_v2.0",
-        "sem_descricao_excluidos": [
-          "9.9999.99.99"
-        ]
+        "ordem": "code crescente",
+        "correlacao_arquivo": "anexo_viii-tabela-correlacao-v01-02-00-20261026.xlsx",
+        "correlacao_url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexo_viii-tabela-correlacao-v01-02-00-20261026.xlsx",
+        "correlacao_sha256": "12cc80bc92687856b47e961b98cdbaa3f8cae568c099b3ef71994e73482ac7d0",
+        "correlacao_bytes": 151656,
+        "correlacao_aba": "tabela geral"
       }
     },
     {
       "tipo": "cclasstrib",
       "arquivo": "cclasstrib.csv.gz",
-      "sha256": "f0424c7dcd616888bceb31a38154c1225a51e28e907886f0e6654080d346ec7e",
-      "bytes": 4391,
-      "bytes_descompactado": 15408,
-      "linhas": 168,
-      "codigos_distintos": 155,
-      "source": "Receita Federal/SERPRO — Calculadora RTC (regime regular), tabela CLASSIFICACAO_TRIBUTARIA (cClassTrib do IBS/CBS), extraída pelo repositório público LMPrado-DZ23/open_notas_br",
-      "source_version": "classificacoes_ibscbs.json (open_notas_br@c78d6ff997e223860effcb16a3aef5bbeb2a54e4, 168 classificações, 155 códigos)",
-      "vigencia": "inicio_vigencia/fim_vigencia de cada classificação, como publicado",
+      "sha256": "496c85ca28b6624096b13b0a72ddad1dddc84305b68f51bad9e5e74222f5fb7e",
+      "bytes": 12670,
+      "bytes_descompactado": 168756,
+      "linhas": 173,
+      "codigos_distintos": 173,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — Tabela de Classificação Tributária do IBS e da CBS (cClassTrib e CST IBS/CBS), planilha oficial da IT 2025.002",
+      "source_version": "IT 2025.002 v1.71 de 30/10/2026, aba \"cClass 2026-09-01\": 173 códigos cClassTrib (capturada em 2026-12-10)",
+      "vigencia": "dIniVig e dFimVig de cada linha, como publicados (todas começam em 2026-01-01; 220001, 220002 e 220003 trazem dFimVig = dIniVig)",
       "origem": {
-        "url": "https://raw.githubusercontent.com/LMPrado-DZ23/open_notas_br/c78d6ff997e223860effcb16a3aef5bbeb2a54e4/app/tax/data/classificacoes_ibscbs.json",
-        "arquivo_original": "classificacoes_ibscbs.json",
-        "baixado_em": "2026-12-01",
-        "sha256": "699c24d59f866638607dd1e452392fcb2d24869352a93ab6ca7b54497533521b",
-        "bytes": 53465
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=Lt6DZCZap0g=",
+        "arquivo_original": "cclasstrib__Tabela_IT_2025.002_v.1.71_-_cClassTrib.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "d104ce4df4d2fd8ea6329ce794d8d8ce03855f3adc1692b99f5446d87c4c71f8",
+        "bytes": 167016
       },
-      "conversao": "Uma linha por (código, início de vigência); o mesmo código pode ter descrições diferentes em vigências diferentes.",
+      "conversao": "Uma linha por cClassTrib da aba cClass: code = cClassTrib (6 dígitos); description = \"Nome cClassTrib\"; parent_code = CST-IBS/CBS (conferido na aba CST); attributes = colunas do cabeçalho oficial com o nome escrito em snake_case (pRedIBS → p_red_ibs), só as que a linha preenche; \"Descrição cClassTrib\" só quando difere do nome. Ficam fora: texto dos artigos de lei (colunas F a I), CST (vira parent_code), vigência (vira valid_from/valid_to) e indNF3e (chave com dígito).",
       "detalhes": {
-        "fonte_declarada": "calculadora-rtc-regime-regular — CLASSIFICACAO_TRIBUTARIA",
-        "total_declarado": 168
+        "aba": "cClass 2026-09-01",
+        "aba_cst": "CST 2026-09-01",
+        "ato": "IT 2025.002 v1.71",
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "cfop",
+      "arquivo": "cfop.csv.gz",
+      "sha256": "3c33842699546384da737a2cc4f0c25ad5a6abc5907f48450903166fd5122de2",
+      "bytes": 12868,
+      "bytes_descompactado": 215644,
+      "linhas": 619,
+      "codigos_distintos": 619,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — Tabela de CFOP, IT 2023.002 (Convênio SINIEF s/nº, de 15/12/1970, Anexo II)",
+      "source_version": "IT 2023.002 v2.10 de 04/09/2026 (planilha oficial; título do CFOP = denominação do Anexo II do Convênio SINIEF s/nº, de 15/12/1970)",
+      "vigencia": "Início e fim de vigência de cada CFOP, como publicados na planilha (fim em branco = vigente)",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=74KmX8poGpM=",
+        "arquivo_original": "cfop__IT_2023_002_v2_10_Tabela_CFOP_Descrição.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "577e05eec452294945d0e9df1f9bb9b21a4af115938e75ec74cf6a541ae4dacf",
+        "bytes": 65625
+      },
+      "conversao": "Uma linha por CFOP da aba CFOP (619). description = Título do CFOP com espaços normalizados; a nota explicativa não é gravada. Datas = série do Excel convertida. attributes: direcao e abrangencia pelo 1º dígito (MOC 7.0 Anexo I, regras I08-30 a I08-60: 1, 2 e 3 = entrada; 5, 6 e 7 = saída; 1 e 5 = interna; 2 e 6 = interestadual; 3 e 7 = exterior) e os indicadores oficiais da planilha: devolucao (indDevol), remessa (indRemes), retorno (indRetor), anulacao (indAnula), comunicacao (indComunica), transporte (indTransp), nfe (indNFe), combustivel (indComb, 0 a 2), exclusivo_ibscbs (indExcIBSCBS). Nada é inferido do texto.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cfop.ts"
+      },
+      "detalhes": {
+        "aba": "CFOP",
+        "colunas_oficiais": [
+          "CFOP",
+          "Início de vigência",
+          "Fim de vigência",
+          "indNFe",
+          "indComunica",
+          "indTransp",
+          "indDevol",
+          "indRetor",
+          "indAnula",
+          "indRemes",
+          "indComb",
+          "indExcIBSCBS",
+          "Título do CFOP",
+          "Descrição (nota explicativa)"
+        ],
+        "sem_fim_de_vigencia": 619,
+        "devolucao": 105,
+        "remessa": 52,
+        "nfe_nao_permitido": 34,
+        "texto_do_ato": "O texto do Convênio SINIEF s/nº de 15/12/1970 não foi localizado (PEND-40); a tabela oficial IT 2023.002 v2.10 reproduz título e nota explicativa do Anexo II."
+      }
+    },
+    {
+      "tipo": "csosn",
+      "arquivo": "csosn.csv.gz",
+      "sha256": "d7c1b0619bd4049689ccc77ecd0b298b22726f1defd78ddf441b10d50431c275",
+      "bytes": 392,
+      "bytes_descompactado": 1316,
+      "linhas": 10,
+      "codigos_distintos": 10,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — MOC 7.0, Anexo I (Leiaute e Regras de Validação da NF-e e da NFC-e): CSOSN, Simples Nacional (campo N12a)",
+      "source_version": "MOC 7.0 Anexo I, versão 7.00 de novembro/2020 (PDF baixado do Portal Nacional da NF-e em 10/12/2026; sem planilha oficial separada, PEND-39)",
+      "vigencia": "O MOC não traz data por código: valid_from = data da versão do documento (2020-11-01) e não afirma o início histórico de cada CST; sem fim de vigência",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E=",
+        "arquivo_original": "moc-anexo1__ANEXO_I_-_Leiaute_e_Regra_de_Validação_-_NF-e_e_NFC-e.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "5eb4cf2010b10b0b62f78197c4eb64025f24535d4c6e61158bc7806dd008f55d",
+        "bytes": 4106196
+      },
+      "conversao": "Lista de valores do campo N12a (grupos N10c a N10h) lida do PDF (coluna Observação da tabela de leiaute) com o pdf.js; CSOSN. description = texto oficial do valor, sem anotações de versão (\"(v2.0)\", \"(Incluído NT2016.002)\") e sem ponto final. attributes: paginas_pdf = página(s) do PDF de onde o código foi lido; tributado, reducao_base, st, st_anterior, isento, suspensao, diferimento e imune só aparecem (true) quando o próprio texto oficial diz; atributo sem fonte fica ausente. Código em mais de um grupo do leiaute usa o texto do primeiro grupo e as divergências de texto ficam em detalhes.variantes.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cst.ts"
+      },
+      "detalhes": {
+        "campo_leiaute": "N12a (grupos N10c a N10h)",
+        "codigos": 10,
+        "grupos_do_leiaute": [
+          "N10c",
+          "N10d",
+          "N10e",
+          "N10f",
+          "N10g",
+          "N10h"
+        ],
+        "variantes": [],
+        "limitacao": "Só o que o MOC 7.0 Anexo I (nov/2020) lista. Códigos criados por NT posterior que não está entre as fontes da K1 não entram (pendência nova da B2: conferir se existe CST de ICMS criado depois do MOC de nov/2020)."
+      }
+    },
+    {
+      "tipo": "cst_ibscbs",
+      "arquivo": "cst_ibscbs.csv.gz",
+      "sha256": "8b2a7555cd2a20c087649fd1bdd800c57a4233d40d1b6076a0ada3d66e77619e",
+      "bytes": 552,
+      "bytes_descompactado": 4737,
+      "linhas": 18,
+      "codigos_distintos": 18,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — IT 2025.002, Tabela CST do IBS e da CBS (aba CST)",
+      "source_version": "IT 2025.002 v1.71 de 30/10/2026, aba \"CST 2026-09-01\" (campo no leiaute: NT 2025.002 v1.61 de 09/12/2026)",
+      "vigencia": "A aba CST não traz datas: valid_from = menor dIniVig dos cClassTrib do CST na aba cClass (planilha oficial); sem fim de vigência",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=Lt6DZCZap0g=",
+        "arquivo_original": "cclasstrib__Tabela_IT_2025.002_v.1.71_-_cClassTrib.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "d104ce4df4d2fd8ea6329ce794d8d8ce03855f3adc1692b99f5446d87c4c71f8",
+        "bytes": 167016
+      },
+      "conversao": "Uma linha por CST da aba CST (a legenda fica de fora). description = Descrição CST-IBS/CBS. attributes: os oito indicadores oficiais (0 = não é permitido, 1 = exige) viram grupo_ibscbs (ind_gIBSCBS), grupo_mono (ind_gIBSCBSMono), grupo_reducao (ind_gRed), grupo_diferimento (ind_gDif), grupo_transf_credito (ind_gTransfCred), grupo_cred_pres_zfm (ind_gCredPresIBSZFM), grupo_ajuste_compet (ind_gAjusteCompet) e redutor_bc (ind_RedutorBC), true/false; tributado (descrição \"Tributação...\" com ind_gIBSCBS = 1), isento e suspensao só aparecem (true) quando a descrição oficial diz; reducao_base e diferimento seguem ind_RedutorBC e ind_gDif.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cst.ts"
+      },
+      "detalhes": {
+        "abas": [
+          "CST 2026-09-01",
+          "cClass 2026-09-01"
+        ],
+        "indicadores": [
+          "ind_gIBSCBS",
+          "ind_gIBSCBSMono",
+          "ind_gRed",
+          "ind_gDif",
+          "ind_gTransfCred",
+          "ind_gCredPresIBSZFM",
+          "ind_gAjusteCompet",
+          "ind_RedutorBC"
+        ],
+        "documento_explicativo": "IT 2025.002 v1.71 (PDF, seção 03 \"Tabela CST\")"
+      }
+    },
+    {
+      "tipo": "cst_icms",
+      "arquivo": "cst_icms.csv.gz",
+      "sha256": "2d586c8cb4efdbf633c9dad72c56d0c692afa47c7e2ce5c0b57e09f3844d03ff",
+      "bytes": 376,
+      "bytes_descompactado": 1109,
+      "linhas": 11,
+      "codigos_distintos": 11,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — MOC 7.0, Anexo I (Leiaute e Regras de Validação da NF-e e da NFC-e): CST do ICMS (campo N12)",
+      "source_version": "MOC 7.0 Anexo I, versão 7.00 de novembro/2020 (PDF baixado do Portal Nacional da NF-e em 10/12/2026; sem planilha oficial separada, PEND-39)",
+      "vigencia": "O MOC não traz data por código: valid_from = data da versão do documento (2020-11-01) e não afirma o início histórico de cada CST; sem fim de vigência",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E=",
+        "arquivo_original": "moc-anexo1__ANEXO_I_-_Leiaute_e_Regra_de_Validação_-_NF-e_e_NFC-e.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "5eb4cf2010b10b0b62f78197c4eb64025f24535d4c6e61158bc7806dd008f55d",
+        "bytes": 4106196
+      },
+      "conversao": "Lista de valores do campo N12 (grupos N02 a N10b) lida do PDF (coluna Observação da tabela de leiaute) com o pdf.js; CST do ICMS. description = texto oficial do valor, sem anotações de versão (\"(v2.0)\", \"(Incluído NT2016.002)\") e sem ponto final. attributes: paginas_pdf = página(s) do PDF de onde o código foi lido; tributado, reducao_base, st, st_anterior, isento, suspensao, diferimento e imune só aparecem (true) quando o próprio texto oficial diz; atributo sem fonte fica ausente. Código em mais de um grupo do leiaute usa o texto do primeiro grupo e as divergências de texto ficam em detalhes.variantes.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cst.ts"
+      },
+      "detalhes": {
+        "campo_leiaute": "N12 (grupos N02 a N10b)",
+        "codigos": 11,
+        "grupos_do_leiaute": [
+          "N02",
+          "N03",
+          "N10a",
+          "N04",
+          "N05",
+          "N06",
+          "N10b",
+          "N07",
+          "N08",
+          "N09",
+          "N10"
+        ],
+        "variantes": [
+          {
+            "codigo": "41",
+            "adotada": "Não tributada",
+            "outras": [
+              {
+                "pai": "N10b",
+                "pagina": 40,
+                "descricao": "Não Tributado"
+              }
+            ]
+          },
+          {
+            "codigo": "60",
+            "adotada": "ICMS cobrado anteriormente por substituição tributária",
+            "outras": [
+              {
+                "pai": "N10b",
+                "pagina": 40,
+                "descricao": "cobrado anteriormente por substituição tributária"
+              }
+            ]
+          }
+        ],
+        "limitacao": "Só o que o MOC 7.0 Anexo I (nov/2020) lista. Códigos criados por NT posterior que não está entre as fontes da K1 não entram (pendência nova da B2: conferir se existe CST de ICMS criado depois do MOC de nov/2020)."
+      }
+    },
+    {
+      "tipo": "cst_ipi",
+      "arquivo": "cst_ipi.csv.gz",
+      "sha256": "b2390c4a2087b06d9d88d4af3b91cdc9580616f2c5ddba8396584051e06f02ac",
+      "bytes": 293,
+      "bytes_descompactado": 1070,
+      "linhas": 14,
+      "codigos_distintos": 14,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — MOC 7.0, Anexo I (Leiaute e Regras de Validação da NF-e e da NFC-e): CST do IPI (campo O09)",
+      "source_version": "MOC 7.0 Anexo I, versão 7.00 de novembro/2020 (PDF baixado do Portal Nacional da NF-e em 10/12/2026; sem planilha oficial separada, PEND-39)",
+      "vigencia": "O MOC não traz data por código: valid_from = data da versão do documento (2020-11-01) e não afirma o início histórico de cada CST; sem fim de vigência",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E=",
+        "arquivo_original": "moc-anexo1__ANEXO_I_-_Leiaute_e_Regra_de_Validação_-_NF-e_e_NFC-e.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "5eb4cf2010b10b0b62f78197c4eb64025f24535d4c6e61158bc7806dd008f55d",
+        "bytes": 4106196
+      },
+      "conversao": "Lista de valores do campo O09 (grupos O07 e O08) lida do PDF (coluna Observação da tabela de leiaute) com o pdf.js; CST do IPI. description = texto oficial do valor, sem anotações de versão (\"(v2.0)\", \"(Incluído NT2016.002)\") e sem ponto final. attributes: paginas_pdf = página(s) do PDF de onde o código foi lido; tributado, reducao_base, st, st_anterior, isento, suspensao, diferimento e imune só aparecem (true) quando o próprio texto oficial diz; atributo sem fonte fica ausente. Código em mais de um grupo do leiaute usa o texto do primeiro grupo e as divergências de texto ficam em detalhes.variantes.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cst.ts"
+      },
+      "detalhes": {
+        "campo_leiaute": "O09 (grupos O07 e O08)",
+        "codigos": 14,
+        "grupos_do_leiaute": [
+          "O07",
+          "O08"
+        ],
+        "variantes": [],
+        "limitacao": "Só o que o MOC 7.0 Anexo I (nov/2020) lista. Códigos criados por NT posterior que não está entre as fontes da K1 não entram (pendência nova da B2: conferir se existe CST de ICMS criado depois do MOC de nov/2020)."
+      }
+    },
+    {
+      "tipo": "cst_pis_cofins",
+      "arquivo": "cst_pis_cofins.csv.gz",
+      "sha256": "4740304ac51ee24204a24648dedd067bc631378c6175fe60f35d65c1997a7795",
+      "bytes": 709,
+      "bytes_descompactado": 4204,
+      "linhas": 33,
+      "codigos_distintos": 33,
+      "source": "Portal Nacional da NF-e (Receita Federal/ENCAT) — MOC 7.0, Anexo I (Leiaute e Regras de Validação da NF-e e da NFC-e): CST do PIS (campo Q06) e da COFINS (campo S06)",
+      "source_version": "MOC 7.0 Anexo I, versão 7.00 de novembro/2020 (PDF baixado do Portal Nacional da NF-e em 10/12/2026; sem planilha oficial separada, PEND-39)",
+      "vigencia": "O MOC não traz data por código: valid_from = data da versão do documento (2020-11-01) e não afirma o início histórico de cada CST; sem fim de vigência",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E=",
+        "arquivo_original": "moc-anexo1__ANEXO_I_-_Leiaute_e_Regra_de_Validação_-_NF-e_e_NFC-e.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "5eb4cf2010b10b0b62f78197c4eb64025f24535d4c6e61158bc7806dd008f55d",
+        "bytes": 4106196
+      },
+      "conversao": "Lista de valores do campo Q06 (PIS) e S06 (COFINS) lida do PDF (coluna Observação da tabela de leiaute) com o pdf.js; CST do PIS e da COFINS (a mesma lista nos dois tributos). description = texto oficial do valor, sem anotações de versão (\"(v2.0)\", \"(Incluído NT2016.002)\") e sem ponto final. attributes: paginas_pdf = página(s) do PDF de onde o código foi lido; tributado, reducao_base, st, st_anterior, isento, suspensao, diferimento e imune só aparecem (true) quando o próprio texto oficial diz; atributo sem fonte fica ausente. Código em mais de um grupo do leiaute usa o texto do primeiro grupo e as divergências de texto ficam em detalhes.variantes.",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-cst.ts"
+      },
+      "detalhes": {
+        "campo_leiaute": "Q06 (PIS) e S06 (COFINS)",
+        "codigos": 33,
+        "grupos_do_leiaute": [
+          "Q02",
+          "S02",
+          "Q03",
+          "S03",
+          "Q04",
+          "S04",
+          "Q05",
+          "S05"
+        ],
+        "variantes": [
+          {
+            "codigo": "04",
+            "adotada": "Operação Tributável (tributação monofásica (alíquota zero))",
+            "outras": [
+              {
+                "pai": "S04",
+                "pagina": 55,
+                "descricao": "Operação Tributável (tributação monofásica, alíquota zero)"
+              }
+            ]
+          }
+        ],
+        "limitacao": "Só o que o MOC 7.0 Anexo I (nov/2020) lista. Códigos criados por NT posterior que não está entre as fontes da K1 não entram (pendência nova da B2: conferir se existe CST de ICMS criado depois do MOC de nov/2020)."
+      }
+    },
+    {
+      "tipo": "ibge_municipio",
+      "arquivo": "ibge_municipio.csv.gz",
+      "sha256": "c5232b19be56d4a157d420e57f2c4c5e7842b0e430775831070458f2d2f225e5",
+      "bytes": 54404,
+      "bytes_descompactado": 301577,
+      "linhas": 5571,
+      "codigos_distintos": 5571,
+      "source": "IBGE — API de localidades (serviço de dados do IBGE), recurso /v1/localidades/municipios",
+      "source_version": "API de localidades do IBGE v1, 5.571 municípios, capturada em 2026-12-10",
+      "vigencia": "A API não traz data de criação do município: valid_from = piso 2013-01-01 fixado pelo DZ23 (decisão da F4-B3) para todos, sem fim",
+      "origem": {
+        "url": "https://servicodados.ibge.gov.br/api/v1/localidades/municipios",
+        "arquivo_original": "municipios.json",
+        "baixado_em": "2026-12-10",
+        "sha256": "cf005d0277172793bc3c3409a926aeae307dff6a3468d75c7edf8ffb7b49cf7a",
+        "bytes": 2470039
+      },
+      "conversao": "Uma linha por município da API: code = id de 7 dígitos; description = nome; parent_code = sigla da UF (da microrregião ou, se ela vier nula, da região imediata); attributes = {uf}. Conferido: 7 dígitos, prefixo = código IBGE da UF, sem repetição. 9 códigos oficiais fogem do algoritmo do dígito verificador e ficam como publicados (lista em detalhes).",
+      "detalhes": {
+        "municipios_na_fonte": 5571,
+        "ordem": "code crescente",
+        "codigos_fora_do_algoritmo_do_dv": "2201919,2201988,2202251,2611533,3117836,3152131,4305871,5203939,5203962"
+      }
+    },
+    {
+      "tipo": "uf",
+      "arquivo": "uf.csv.gz",
+      "sha256": "83d2232f51c0f6971b8cf710a052f2ead894273161f73a50fdef85fbc0efa649",
+      "bytes": 494,
+      "bytes_descompactado": 1990,
+      "linhas": 27,
+      "codigos_distintos": 27,
+      "source": "IBGE — API de localidades (serviço de dados do IBGE), recurso /v1/localidades/estados",
+      "source_version": "API de localidades do IBGE v1, 27 UFs, capturada em 2026-12-10",
+      "vigencia": "A API não traz data de criação da UF: valid_from = piso 1988-10-05 (promulgação da CF/88, que criou o Tocantins, a última das 27) fixado pelo DZ23 (decisão da F4-B3), sem fim",
+      "origem": {
+        "url": "https://servicodados.ibge.gov.br/api/v1/localidades/estados",
+        "arquivo_original": "estados.json",
+        "baixado_em": "2026-12-10",
+        "sha256": "7ca1368dea3af83cba1af84ae8a7e88f1173c97586831d086cc8b3c1ba9c6596",
+        "bytes": 2446
+      },
+      "conversao": "Uma linha por UF: code = sigla de 2 letras (a forma do tipo uf); description = nome; attributes = {codigo_ibge (2 dígitos, número), regiao (nome)}.",
+      "detalhes": {
+        "ufs_na_fonte": 27,
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "lc116",
+      "arquivo": "lc116.csv.gz",
+      "sha256": "8b27144ffbf6729c563da6790da9f01bfcbb4f674acb0f3f00aaadedaba6e454",
+      "bytes": 8259,
+      "bytes_descompactado": 26365,
+      "linhas": 200,
+      "codigos_distintos": 200,
+      "source": "Portal Nacional da NF-e (Receita Federal) — Tabela de Códigos de Item da Lista de Serviços, segundo a Lei Complementar nº 116/2003",
+      "source_version": "Tabela de Códigos de Item da Lista de Serviços do Portal NF-e, 200 itens, capturada em 2026-12-10",
+      "vigencia": "A tabela não traz data por item: valid_from = 2003-07-31 (data da LC 116) para todos, sem fim. Itens incluídos ou redigidos depois por lei complementar (LC 157/2016, 175/2020, 183/2021) não têm data própria aqui: ver a evidência F04/B3",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=ZCj/PlYFSRQ=",
+        "arquivo_original": "lista-servicos-lc116.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "152ff24ac7d1dd4854a25591c33b93e109ecee5dc159f4bf5fa85f27a7567a14",
+        "bytes": 24122
+      },
+      "conversao": "Uma linha por item NN.NN da planilha (1ª aba, depois do cabeçalho cListServ/Descrição). code = NNNN (sem ponto); description = texto da planilha, sem espaços das pontas nem espaço não separável. Sem attributes (a correlação com NBS é da B4).",
+      "detalhes": {
+        "itens_na_fonte": 200,
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "ind_op",
+      "arquivo": "ind_op.csv.gz",
+      "sha256": "0261eb45cc73aa06a2ca273580ad5515cc13b96ef6c0ccec39297b3204780fe7",
+      "bytes": 3024,
+      "bytes_descompactado": 23495,
+      "linhas": 40,
+      "codigos_distintos": 40,
+      "source": "Portal Nacional da NFS-e (CGNFS-e/Receita Federal) — Anexo VII, indOp IBS/CBS, NT 009 (NFS-e Nacional)",
+      "source_version": "Anexo VII v1.03.00 (NT 009): 40 códigos indOp (capturado em 2026-12-10)",
+      "vigencia": "A planilha não traz vigência por linha: valid_from = 2026-01-22, data da primeira publicação oficial da lista (Anexo C v1.01, fontes.json da K1); sem fim",
+      "origem": {
+        "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexovii-indop_ibscbs_v1-03-00-nt009.xlsx",
+        "arquivo_original": "anexovii-indop_ibscbs_v1-03-00-nt009.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "95f30a44ee94adeea57fb92f3a0337b1e62fdc106f393e73894087889be9e5aa",
+        "bytes": 27475
+      },
+      "conversao": "Uma linha por indOp: code = Código indOp (6 dígitos); description = \"Tipo de operação › Característica do fornecimento\"; attributes = as demais colunas do cabeçalho oficial (tipo_de_operacao, local_do_fornecimento, dispositivo_legal, observacao, ind_nfe, ind_nfse, ind_nfse_via, nfse_loc_incid_ibs), só as preenchidas. O Anexo C do clone open_notas_br difere do oficial e não é usado.",
+      "detalhes": {
+        "aba": "cIndOp Public",
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "tipi",
+      "arquivo": "tipi.csv.gz",
+      "sha256": "7c09a5e105d8e3862e991f426c399572a0773e05d0b86ae4fb5c500be6380d23",
+      "bytes": 255599,
+      "bytes_descompactado": 3656901,
+      "linhas": 10516,
+      "codigos_distintos": 10516,
+      "source": "Receita Federal — Tabela de Incidência do Imposto sobre Produtos Industrializados (TIPI), Decreto nº 11.158/2022 com as atualizações consolidadas pela RFB (PDF oficial)",
+      "source_version": "TIPI vigente: Decreto nº 11.158/2022 + atualizações até o Ato Declaratório Executivo RFB nº 5, de 22/09/2026 (PDF do portal da RFB capturado em 10/12/2026)",
+      "vigencia": "A TIPI consolidada não traz vigência por NCM: valid_from = 2026-09-22 (data do último ato incorporado, ADE RFB nº 5/2026) e sem valid_to. Datas anteriores a 22/09/2026 NÃO são cobertas por esta carga (histórico dos atos anteriores não reconstruído: o cálculo recusa por falta de fonte).",
+      "origem": {
+        "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao/documentos-e-arquivos/tipi.pdf",
+        "arquivo_original": "tipi.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "262234fb5e2ca561fa99b02f749b0dccfa0522484fcfce8d646c0eed02fae5c3",
+        "bytes": 9154182
+      },
+      "conversao": "Leitura por posição dos textos de cada página do PDF (coluna NCM, descrição, alíquota; pdf.js via unpdf), sem rede. Só linhas de NCM de 8 dígitos; descrição = posição › desdobramentos › subitem, como publicado. attributes = {aliquota_ppm (ausente quando NT), excecoes, nt}: alíquota publicada como percentual com vírgula convertida por percentToPpm sem perda; \"NT\" = nt true e sem aliquota_ppm; \"0\" = alíquota zero (nt false). Linhas \"Ex nn\" (exceções, com alíquota própria) NÃO são carregadas: só contadas em excecoes. NCM sem alíquota, com mais de uma, repetido ou fora da tabela NCM vigente ficaria de fora e listado como erro de conversão (nesta carga: nenhum).",
+      "conversor": {
+        "arquivo": "backend/scripts/tabelas-fiscais/converter-tipi.ts",
+        "sha256": "513b0f19f1c76fe6ea13c9ccd9ae13d4691325d75c47e52b619b20fb2963e6b3"
+      },
+      "detalhes": {
+        "ato": "Decreto nº 11.158/2022 e atualizações (última: ADE RFB nº 5, de 22/09/2026)",
+        "paginas_pdf": 461,
+        "erros_de_conversao": 0,
+        "ncm_da_tabela_sem_tipi": 0,
+        "linhas_ex_nao_carregadas": 587,
+        "descricoes_encurtadas_a_1000_caracteres": 24,
+        "conferencia": "amostra de 53 linhas contra o texto do PDF por outro motor (xpdf) e conferência cruzada de todas as linhas (10.478 de 10.516 idênticas; as 38 divergências foram lidas uma a uma na geometria do PDF: o conversor estava certo em todas); ver evidencias/F04/B5/README.md"
       }
     }
   ],

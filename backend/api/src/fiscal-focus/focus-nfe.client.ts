@@ -13,17 +13,152 @@ import type {
 export interface FocusNfeClientOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * F4-D2: modo simulador. Só ele libera a URL de loopback do simulador local (`focus-nfe-simulador.ts`,
+   * porta 4670) e nunca com NODE_ENV=production (o construtor recusa). Padrão: desligado, e o cliente só
+   * fala com `api.`/`homologacao.focusnfe.com.br` em https, como sempre.
+   */
+  simulator?: boolean;
+  /**
+   * NODE_ENV já validado pelo `loadEnv` (este módulo não lê variáveis de ambiente). Obrigatório no modo simulador:
+   * sem ele, ou com `production`, o construtor recusa (falha fechada).
+   */
+  nodeEnv?: string;
 }
 
 const allowedHosts = new Set(['api.focusnfe.com.br', 'homologacao.focusnfe.com.br']);
+/** F4-D2: hosts de loopback aceitos só no modo simulador, fora de produção. */
+const simulatorLoopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
+
+/** F4-D2: limite de leitura das chamadas novas (JSON): o mesmo 1 MiB do cliente original. */
+export const FOCUS_JSON_RESPONSE_LIMIT_BYTES = 1_048_576;
+/** F4-D2: limite do download de XML/PDF (DANFE com logotipo passa de 1 MiB). */
+export const FOCUS_FILE_RESPONSE_LIMIT_BYTES = 10 * 1_048_576;
+/** F4-D2: prazo padrão de toda chamada à Focus (15 s). */
+export const FOCUS_TIMEOUT_MS = 15_000;
+
+/** F4-D2: pedido genérico às rotas v2 da Focus (caminho começa em `/v2/`). */
+export interface FocusExchangeRequest {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  query?: Readonly<Record<string, string | undefined>>;
+  body?: Record<string, unknown>;
+}
+
+/** F4-D2: resposta da Focus (qualquer HTTP); o corpo já vem sanitizado (sem token, senha, certificado). */
+export interface FocusExchangeResponse {
+  httpStatus: number;
+  payload: Record<string, unknown>;
+  /** Cabeçalhos de paginação das notas recebidas (`X-Total-Count`, `X-Max-Version`), quando vierem. */
+  totalCount: number | null;
+  maxVersion: string | null;
+}
 
 export class FocusNfeClient implements FiscalExtendedProviderClient {
   private readonly fetcher: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly simulator: boolean;
 
   constructor(options: FocusNfeClientOptions = {}) {
     this.fetcher = options.fetch ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.timeoutMs = options.timeoutMs ?? FOCUS_TIMEOUT_MS;
+    this.simulator = options.simulator === true;
+    if (this.simulator && (options.nodeEnv === undefined || options.nodeEnv === 'production')) {
+      throw new FiscalFocusError(
+        'FISCAL_SIMULATOR_FORBIDDEN_IN_PRODUCTION',
+        'O simulador da Focus NFe nunca roda em produção.',
+        500,
+      );
+    }
+  }
+
+  /** F4-D2: modo simulador ligado (só fora de produção). */
+  get simulatorMode(): boolean {
+    return this.simulator;
+  }
+
+  /** F4-D2: origem segura para a credencial (oficial; loopback só no modo simulador). */
+  baseUrlFor(credential: Pick<FiscalProviderCredential, 'baseUrl'>): string {
+    return focusBaseUrl(credential.baseUrl, { allowSimulatorLoopback: this.simulator });
+  }
+
+  /**
+   * F4-D2: chamada JSON a qualquer rota v2 da Focus. Devolve o HTTP e o corpo sanitizado mesmo em 4xx/5xx
+   * (quem chama mapeia: o adaptador da porta v2). Lança só quando não há resposta: `FISCAL_PROVIDER_TIMEOUT`
+   * e `_CONNECTION_LOST` (pode ter chegado), `_UNREACHABLE` (não saiu) e `_RESPONSE_TOO_LARGE`.
+   */
+  async exchange(credential: FiscalProviderCredential, request: FocusExchangeRequest): Promise<FocusExchangeResponse> {
+    if (!request.path.startsWith('/v2/') || request.path.includes('..') || /[?#\\]/u.test(request.path)) {
+      throw new FiscalFocusError('FISCAL_PROVIDER_PATH_INVALID', 'Caminho da API da Focus NFe inválido.', 400);
+    }
+    const url = new URL(request.path, `${this.baseUrlFor(credential)}/`);
+    for (const [key, value] of Object.entries(request.query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, value);
+    }
+    const { response, timeout } = await this.send(credential, url, request.method, 'application/json', request.body);
+    const raw = await readLimited(response, FOCUS_JSON_RESPONSE_LIMIT_BYTES, timeout);
+    const payload = sanitizeProviderPayload(parseProviderPayload(raw.toString('utf8')));
+    return {
+      httpStatus: response.status,
+      payload,
+      totalCount: integerHeader(response.headers.get('x-total-count')),
+      maxVersion: versionHeader(response.headers.get('x-max-version')),
+    };
+  }
+
+  /**
+   * F4-D2: baixa um arquivo (XML ou PDF) pelo caminho que a própria Focus devolveu (`caminho_xml_*`,
+   * `caminho_danfe`). Só caminho relativo do mesmo host (nada de URL de outro domínio). Resposta não 2xx
+   * vira `FISCAL_PROVIDER_REJECTED`/`_CREDENTIAL_REJECTED`/`FISCAL_DOCUMENT_NOT_FOUND`.
+   */
+  async download(credential: FiscalProviderCredential, path: string, accept: 'application/xml' | 'application/pdf'): Promise<Uint8Array> {
+    if (!/^\/[A-Za-z0-9_][A-Za-z0-9_./-]*$/u.test(path) || path.includes('..') || path.startsWith('//')) {
+      throw new FiscalFocusError('FISCAL_PROVIDER_PATH_INVALID', 'Caminho de arquivo da Focus NFe inválido.', 502);
+    }
+    const base = this.baseUrlFor(credential);
+    const url = new URL(path, `${base}/`);
+    if (url.origin !== base) {
+      throw new FiscalFocusError('FISCAL_PROVIDER_PATH_INVALID', 'Caminho de arquivo da Focus NFe inválido.', 502);
+    }
+    const { response, timeout } = await this.send(credential, url, 'GET', accept);
+    const body = await readLimited(response, FOCUS_FILE_RESPONSE_LIMIT_BYTES, timeout);
+    if (!response.ok) {
+      throw new FiscalFocusError(
+        response.status === 401 || response.status === 403
+          ? 'FISCAL_PROVIDER_CREDENTIAL_REJECTED'
+          : response.status === 404 ? 'FISCAL_DOCUMENT_NOT_FOUND' : 'FISCAL_PROVIDER_REJECTED',
+        providerFailureMessage(response.status),
+        response.status === 401 || response.status === 403 ? 502 : response.status,
+        { providerStatus: response.status },
+      );
+    }
+    return new Uint8Array(body);
+  }
+
+  private async send(
+    credential: FiscalProviderCredential,
+    url: URL,
+    method: FocusExchangeRequest['method'],
+    accept: string,
+    body?: Record<string, unknown>,
+  ): Promise<{ response: Response; timeout: AbortSignal }> {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    try {
+      const response = await this.fetcher(url, {
+        method,
+        headers: {
+          authorization: `Basic ${Buffer.from(`${credential.apiKey}:`).toString('base64')}`,
+          accept,
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error',
+        signal: timeout,
+      });
+      return { response, timeout };
+    } catch (error) {
+      throw transportError(error, timeout);
+    }
   }
 
   issue(
@@ -116,7 +251,7 @@ export class FocusNfeClient implements FiscalExtendedProviderClient {
     const deadline = AbortSignal.timeout(this.timeoutMs);
     let response: Response;
     try {
-      response = await this.fetcher(new URL(path, `${focusBaseUrl(credential.baseUrl)}/`), {
+      response = await this.fetcher(new URL(path, `${this.baseUrlFor(credential)}/`), {
         method,
         headers: {
           authorization: `Basic ${Buffer.from(`${credential.apiKey}:`).toString('base64')}`,
@@ -158,7 +293,7 @@ export class FocusNfeClient implements FiscalExtendedProviderClient {
     method: 'GET' | 'POST' | 'DELETE',
     body?: Record<string, unknown>,
   ): Promise<FiscalProviderResult> {
-    const baseUrl = focusBaseUrl(credential.baseUrl);
+    const baseUrl = this.baseUrlFor(credential);
     const path = method === 'POST'
       ? `/v2/${type}?ref=${encodeURIComponent(reference)}`
       : `/v2/${type}/${encodeURIComponent(reference)}`;
@@ -228,7 +363,31 @@ function sanitizeErrorPayload(payload: Record<string, unknown>): Record<string, 
     .map((key) => [key, payload[key]]));
 }
 
-export function focusBaseUrl(value?: string): string {
+/**
+ * F4-D2: o simulador local só vale em http de loopback, com porta, sem usuário/senha, sem caminho, busca nem
+ * fragmento — e só quando o cliente está no modo simulador (que o construtor recusa em produção).
+ */
+export function isFocusSimulatorUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+  return url.protocol === 'http:'
+    && simulatorLoopbackHosts.has(host)
+    && !url.username
+    && !url.password
+    && (url.pathname === '/' || url.pathname === '')
+    && !url.search
+    && !url.hash;
+}
+
+export function focusBaseUrl(value?: string, options: { allowSimulatorLoopback?: boolean } = {}): string {
+  if (options.allowSimulatorLoopback === true && value !== undefined && isFocusSimulatorUrl(value)) {
+    return new URL(value).origin;
+  }
   const url = new URL(value ?? 'https://api.focusnfe.com.br');
   if (
     url.protocol !== 'https:'
@@ -304,6 +463,55 @@ function providerFailureMessage(status: number): string {
 const PRE_SEND_ERROR_CODES: ReadonlySet<string> = new Set([
   'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
 ]);
+
+/** F4-D2: mesma regra do `request` original: timeout e conexão caída podem ter levado o pedido. */
+function transportError(error: unknown, timeout: AbortSignal): FiscalFocusError {
+  if (error instanceof FiscalFocusError) return error;
+  if (timeout.aborted) {
+    return new FiscalFocusError('FISCAL_PROVIDER_TIMEOUT', 'The fiscal provider did not respond within the allowed time.', 504, undefined, { cause: error });
+  }
+  if (failedBeforeSending(error)) {
+    return new FiscalFocusError('FISCAL_PROVIDER_UNREACHABLE', 'The fiscal provider could not be reached.', 502, undefined, { cause: error });
+  }
+  return new FiscalFocusError('FISCAL_PROVIDER_CONNECTION_LOST', 'The connection to the fiscal provider was lost; the request may have been received.', 502, undefined, { cause: error });
+}
+
+/** F4-D2: lê o corpo em partes e para no limite (não carrega 100 MB para depois recusar). */
+async function readLimited(response: Response, limit: number, timeout: AbortSignal): Promise<Buffer> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new FiscalFocusError('FISCAL_PROVIDER_RESPONSE_TOO_LARGE', 'The fiscal provider response exceeded the safe limit.', 502);
+  }
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new FiscalFocusError('FISCAL_PROVIDER_RESPONSE_TOO_LARGE', 'The fiscal provider response exceeded the safe limit.', 502);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } catch (error) {
+    throw transportError(error, timeout);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+function integerHeader(value: string | null): number | null {
+  if (value === null || !/^\d{1,9}$/u.test(value.trim())) return null;
+  return Number(value.trim());
+}
+
+function versionHeader(value: string | null): string | null {
+  return value !== null && /^\d{1,20}$/u.test(value.trim()) ? value.trim() : null;
+}
 
 function failedBeforeSending(error: unknown): boolean {
   let current: unknown = error;

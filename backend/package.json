@@ -8,6 +8,9 @@
   },
   "scripts": {
     "simulador:serasa": "tsx scripts/simuladores/serasa-simulador.ts",
+    "fiscal:regras:importar": "node dist/scripts/importar-regras-fiscais.js",
+    "simulador:focus": "tsx scripts/simuladores/focus-nfe-simulador.ts --port 4670",
+    "simulador:nfse-nacional": "tsx scripts/simuladores/nfse-nacional-simulador.ts --port 4680",
     "simulador:bcb": "tsx scripts/simuladores/bcb-sgs-simulador.ts",
     "fiscal:tabelas:importar": "node dist/scripts/importar-tabelas-fiscais.js",
     "dev": "tsx watch api/src/main.ts",

@@ -1,0 +1,198 @@
+/**
+ * F4-C1 (ADR-0004 §2.2 e §2.7): carga do catálogo nacional de regras (`backend/data/regras-fiscais/nacionais.json`)
+ * em `public.fiscal_tax_rules`, pelo migrador.
+ *
+ * - O arquivo só traz o que a K1 marcou PUBLICADO (regra `oficial`) ou o que sabidamente falta (`pendente_fonte`).
+ * - Regra `oficial` exige `documentFile` (caminho dentro da pasta dos originais oficiais,
+ *   `referencia/tabelas-fiscais/originais/`) e o SHA-256 desse arquivo IGUAL ao `source.documentSha256`; senão a
+ *   carga inteira é recusada (`TAX_RULE_SOURCE_HASH_MISMATCH`). Fonte secundária não entra.
+ * - Carga = versão nova só quando o conteúdo muda (mesma ordem do banco: fecha a corrente, depois insere, na mesma
+ *   transação); conteúdo igual não grava nada (rodar de novo não duplica). Regra que sumiu do arquivo NÃO é apagada
+ *   nem fechada: aparece em `orphans` (desligar uma regra é carregar versão nova com `validTo`).
+ *
+ * Sem relógio: o instante de cada versão é o da transação (gatilho do banco).
+ */
+
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+
+import { canonicalMatchKey, normalizeRuleContent, sameRuleContent, scopeKey } from './tax-rule.model.js';
+import { ruleFromRow } from './tax-rule.repository.js';
+import { TaxRuleError } from './tax-rule.types.js';
+
+import type { TaxRuleContent } from './tax-rule.model.js';
+
+export const NATIONAL_TAX_RULES_FORMAT = 'dz23-regras-fiscais/1';
+const RULE_ID = /^[a-z0-9][a-z0-9._-]{2,119}$/u;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+export interface CatalogRuleEntry {
+  id: string;
+  documentFile: string | null;
+  content: TaxRuleContent;
+}
+
+export interface NationalTaxRulesFile {
+  format: string;
+  sha256: string;
+  rules: CatalogRuleEntry[];
+}
+
+const catalogError = (detail: string) => new TaxRuleError('TAX_RULE_CATALOG_INVALID', detail);
+
+function sha256(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Caminho relativo seguro dentro da pasta dos originais (sem `..`, sem absoluto). */
+function insideOriginals(originalsDirectory: string, file: string): string {
+  if (typeof file !== 'string' || file.trim() === '' || file.length > 300 || isAbsolute(file) || file.includes('\0')) {
+    throw catalogError('documentFile inválido.');
+  }
+  const base = resolve(originalsDirectory);
+  const target = resolve(base, normalize(file));
+  const rel = relative(base, target);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..')) throw catalogError('documentFile fora da pasta dos originais.');
+  return target;
+}
+
+function intervalsOverlap(a1: string, a2: string | null, b1: string, b2: string | null): boolean {
+  return (a2 === null || b1 < a2) && (b2 === null || a1 < b2);
+}
+
+/**
+ * Lê e confere o arquivo de regras nacionais. `originalsDirectory` = pasta dos originais oficiais guardados pela K1
+ * (cópia sem alteração). Lança `TAX_RULE_CATALOG_INVALID`, `TAX_RULE_INVALID` ou `TAX_RULE_SOURCE_HASH_MISMATCH`.
+ */
+export async function readNationalTaxRulesFile(path: string, options: { originalsDirectory: string }): Promise<NationalTaxRulesFile> {
+  const bytes = await readFile(path).catch(() => {
+    throw catalogError('Arquivo de regras não encontrado.');
+  });
+  if (bytes.length > MAX_FILE_BYTES) throw catalogError('Arquivo de regras grande demais.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw catalogError('Arquivo de regras não é JSON válido.');
+  }
+  const root = parsed as { formato?: unknown; regras?: unknown } | null;
+  if (!root || typeof root !== 'object' || root.formato !== NATIONAL_TAX_RULES_FORMAT) throw catalogError(`formato deve ser "${NATIONAL_TAX_RULES_FORMAT}".`);
+  if (!Array.isArray(root.regras)) throw catalogError('regras deve ser uma lista.');
+
+  const ids = new Set<string>();
+  const rules: CatalogRuleEntry[] = [];
+  const hashes = new Map<string, string>();
+  for (const [index, raw] of root.regras.entries()) {
+    const where = `regras[${index}]`;
+    const record = raw as Record<string, unknown> | null;
+    if (!record || typeof record !== 'object') throw catalogError(`${where}: regra ausente.`);
+    const { id, documentFile, ...rest } = record;
+    if (typeof id !== 'string' || !RULE_ID.test(id)) throw catalogError(`${where}: id inválido (minúsculas, dígitos, ponto, hífen).`);
+    if (ids.has(id)) throw catalogError(`${where}: id repetido (${id}).`);
+    ids.add(id);
+    let content: TaxRuleContent;
+    try {
+      content = normalizeRuleContent(rest, { catalog: true });
+    } catch (error) {
+      if (error instanceof TaxRuleError) throw new TaxRuleError(error.code, `${id}: ${error.detail ?? ''}`.trim());
+      throw error;
+    }
+    const file = documentFile === undefined || documentFile === null ? null : String(documentFile);
+    if (content.source.status === 'oficial' && file === null) throw catalogError(`${id}: regra oficial sem documentFile (arquivo oficial guardado).`);
+    if (file !== null) {
+      const target = insideOriginals(options.originalsDirectory, file);
+      let hash = hashes.get(target);
+      if (hash === undefined) {
+        const documentBytes = await readFile(target).catch(() => {
+          throw new TaxRuleError('TAX_RULE_SOURCE_HASH_MISMATCH', `${id}: arquivo oficial ${file} não encontrado na pasta dos originais.`);
+        });
+        hash = sha256(documentBytes);
+        hashes.set(target, hash);
+      }
+      if (content.source.documentSha256 === '' || hash !== content.source.documentSha256) {
+        throw new TaxRuleError('TAX_RULE_SOURCE_HASH_MISMATCH', `${id}: o SHA-256 de ${file} é ${hash}; a regra diz ${content.source.documentSha256 || '(vazio)'}.`);
+      }
+    }
+    rules.push({ id, documentFile: file === null ? null : file.split(/[\\/]/u).join('/'), content });
+  }
+
+  // Duas regras do arquivo que disputariam o mesmo item na mesma vigência: o banco recusaria; recusa antes.
+  for (let a = 0; a < rules.length; a += 1) {
+    for (let b = a + 1; b < rules.length; b += 1) {
+      const x = rules[a]!.content;
+      const y = rules[b]!.content;
+      if (x.taxKind === y.taxKind && scopeKey(x.scope) === scopeKey(y.scope) && canonicalMatchKey(x.match) === canonicalMatchKey(y.match)
+        && intervalsOverlap(x.validFrom, x.validTo, y.validFrom, y.validTo)) {
+        throw catalogError(`${rules[a]!.id} e ${rules[b]!.id} se sobrepõem (mesmo imposto, escopo e critérios na mesma vigência).`);
+      }
+    }
+  }
+  return { format: NATIONAL_TAX_RULES_FORMAT, sha256: sha256(bytes), rules };
+}
+
+/** Cliente mínimo (pg.Client ou PoolClient) do migrador, já dentro de BEGIN … COMMIT de quem chama. */
+export interface CatalogClient {
+  query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
+}
+
+export interface CatalogApplySummary {
+  inserted: string[];
+  corrected: string[];
+  unchanged: string[];
+  /** Regras correntes no banco que não estão no arquivo (não são apagadas nem fechadas). */
+  orphans: string[];
+}
+
+const SELECT_CURRENT = `SELECT rule_id, version, tax_kind, scope_kind, scope_uf, scope_city_ibge, NULL::text AS company_id, NULL::text AS establishment_id,
+  match, rate_ppm, base_reduction_ppm, mva_ppm, cst, csosn, cst_ibs_cbs, valid_from::text AS valid_from, valid_to::text AS valid_to,
+  pg_catalog.to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at, NULL::text AS superseded_at, source_status,
+  source_act, source_url, source_article, source_published_on::text AS source_published_on, source_captured_on::text AS source_captured_on,
+  source_document_sha256, validated_by, scenarios, notes
+  FROM public.fiscal_tax_rules WHERE rule_id = $1 AND superseded_at IS NULL FOR UPDATE`;
+
+const INSERT = `INSERT INTO public.fiscal_tax_rules (rule_id, version, tax_kind, scope_kind, scope_uf, scope_city_ibge, match, rate_ppm,
+  base_reduction_ppm, mva_ppm, cst, csosn, cst_ibs_cbs, valid_from, valid_to, source_status, source_act, source_url, source_article,
+  source_published_on, source_captured_on, source_document_sha256, source_document_file, validated_by, scenarios, notes, created_by)
+  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::date, $15::date, $16, $17, $18, $19, $20::date, $21::date, $22, $23, $24,
+          $25::text[], $26, $27)`;
+
+/**
+ * Grava o catálogo (o chamador abre e fecha a transação como dz23_migrator). Ordem por regra: trava a corrente; igual →
+ * nada; diferente → fecha a corrente e insere a seguinte (mesmo instante); nova → versão 1.
+ */
+export async function applyNationalTaxRules(client: CatalogClient, file: NationalTaxRulesFile, actorId: string): Promise<CatalogApplySummary> {
+  if (typeof actorId !== 'string' || actorId.trim() === '' || actorId.length > 200) throw catalogError('Autor da carga ausente.');
+  await client.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dz23:fiscal_tax_rules:carga'))");
+  const summary: CatalogApplySummary = { inserted: [], corrected: [], unchanged: [], orphans: [] };
+  for (const entry of file.rules) {
+    const current = (await client.query(SELECT_CURRENT, [entry.id])).rows[0] as Parameters<typeof ruleFromRow>[0] | undefined;
+    if (current) {
+      const stored = ruleFromRow(current);
+      const { id: _id, version: _version, recordedAt: _recordedAt, supersededAt: _supersededAt, ...storedContent } = stored;
+      if (sameRuleContent(storedContent, entry.content)) {
+        summary.unchanged.push(entry.id);
+        continue;
+      }
+      await client.query('UPDATE public.fiscal_tax_rules SET superseded_at = recorded_at WHERE rule_id = $1 AND version = $2', [entry.id, stored.version]);
+    }
+    const content = entry.content;
+    const scope = content.scope;
+    await client.query(INSERT, [
+      entry.id, current ? Number(current.version) + 1 : 1, content.taxKind, scope.kind, scope.kind === 'uf' ? scope.uf : null,
+      scope.kind === 'municipio' ? scope.ibge : null, JSON.stringify(content.match), content.ratePpm, content.baseReductionPpm, content.mvaPpm,
+      content.cst, content.csosn, content.cstIbsCbs, content.validFrom, content.validTo, content.source.status, content.source.act,
+      content.source.url === '' ? null : content.source.url, content.source.article, content.source.publishedOn, content.source.capturedOn,
+      content.source.documentSha256 === '' ? null : content.source.documentSha256, entry.documentFile, content.source.validatedBy,
+      content.scenarios, content.notes ?? null, actorId,
+    ]);
+    (current ? summary.corrected : summary.inserted).push(entry.id);
+  }
+  const ids = new Set(file.rules.map((rule) => rule.id));
+  const live = await client.query('SELECT DISTINCT rule_id FROM public.fiscal_tax_rules WHERE superseded_at IS NULL ORDER BY rule_id');
+  summary.orphans = (live.rows as Array<{ rule_id: string }>).map((row) => row.rule_id).filter((id) => !ids.has(id));
+  return summary;
+}
+
+/** Caminho padrão dos originais oficiais, a partir de `backend/` (pasta irmã do repositório: `DZ23/referencia/...`). */
+export const defaultOriginalsDirectory = (backendDirectory: string): string => join(backendDirectory, '..', '..', 'referencia', 'tabelas-fiscais', 'originais');

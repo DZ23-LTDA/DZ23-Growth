@@ -122,6 +122,7 @@ const FORWARD_MIGRATIONS = [
   '20261210000100_f4_recursos_de_acesso.sql', // F4-A1: f4-recursos-de-acesso-migration.test.ts, f4-recursos-de-acesso.integration.test.ts
   '20261210000200_f4_estabelecimentos.sql', // F4-A3: f4-estabelecimentos-migration.test.ts, f4-estabelecimentos.integration.test.ts
   '20261210000250_f4_tabelas_fiscais_ampliadas.sql', // F4-B1: f4-tabelas-fiscais-ampliadas-migration.test.ts, f4-tabelas-fiscais-ampliadas.integration.test.ts
+  '20261210000400_f4_regras_e_calculos.sql', // F4-C1: f4-regras-e-calculos-migration.test.ts, f4-regras-e-calculos.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

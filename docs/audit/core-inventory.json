@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "f3391080136e52354d28251e92652f6f03413923",
+  "commit": "48f079284a15f394acafa87cc0c49e361ce1f442",
   "branch": "dz23/f4-fiscal-notas-reforma",
   "mode": "tracked",
-  "file_count": 4291,
+  "file_count": 4351,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24808
+      "size": 24953
     },
     {
       "path": ".gitignore",
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 24478
+      "size": 25078
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -100,7 +100,7 @@
     },
     {
       "path": "PENDENCIAS.md",
-      "size": 20582
+      "size": 22432
     },
     {
       "path": "README.md",
@@ -260,19 +260,19 @@
     },
     {
       "path": "backend/.env.development.example",
-      "size": 13028
+      "size": 13625
     },
     {
       "path": "backend/.env.example",
-      "size": 12880
+      "size": 13477
     },
     {
       "path": "backend/.env.production.example",
-      "size": 12753
+      "size": 13350
     },
     {
       "path": "backend/.env.staging.example",
-      "size": 12572
+      "size": 13169
     },
     {
       "path": "backend/.gitignore",
@@ -1904,7 +1904,7 @@
     },
     {
       "path": "backend/api/src/config/env.ts",
-      "size": 32737
+      "size": 33563
     },
     {
       "path": "backend/api/src/config/internal-service-token.ts",
@@ -2431,6 +2431,10 @@
       "size": 13457
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261210000400_f4_regras_e_calculos.sql",
+      "size": 42803
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2819,6 +2823,10 @@
       "size": 3281
     },
     {
+      "path": "backend/api/src/database/migration/scripts/down/20261210000400_f4_regras_e_calculos.sql",
+      "size": 2358
+    },
+    {
       "path": "backend/api/src/database/migration/status.ts",
       "size": 280
     },
@@ -3200,7 +3208,7 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/focus-nfe.client.ts",
-      "size": 11812
+      "size": 21448
     },
     {
       "path": "backend/api/src/fiscal-focus/in-memory-fiscal-focus.repository.ts",
@@ -3235,8 +3243,44 @@
       "size": 7735
     },
     {
+      "path": "backend/api/src/fiscal/providers/focus/focus-payload.mapper.ts",
+      "size": 20503
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/focus/focus-provider.adapter.ts",
+      "size": 36899
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/focus/focus-simulator-env.ts",
+      "size": 2655
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/focus/focus-webhook.ts",
+      "size": 4445
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/focus/index.ts",
+      "size": 424
+    },
+    {
       "path": "backend/api/src/fiscal/providers/index.ts",
       "size": 423
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/open-notas/index.ts",
+      "size": 1996
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/open-notas/open-notas.adapter.ts",
+      "size": 25218
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/open-notas/open-notas.config.ts",
+      "size": 5148
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/open-notas/open-notas.mapper.ts",
+      "size": 18709
     },
     {
       "path": "backend/api/src/fiscal/providers/provider-errors.ts",
@@ -3245,6 +3289,38 @@
     {
       "path": "backend/api/src/fiscal/providers/status-mapping.ts",
       "size": 12531
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-engine/calculation.repository.ts",
+      "size": 15122
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/in-memory-tax-rule.repository.ts",
+      "size": 4974
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/index.ts",
+      "size": 1252
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/tax-rule.loader.ts",
+      "size": 11325
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/tax-rule.model.ts",
+      "size": 16097
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/tax-rule.repository.ts",
+      "size": 13081
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/tax-rule.resolver.ts",
+      "size": 7897
+    },
+    {
+      "path": "backend/api/src/fiscal/tax-rules/tax-rule.types.ts",
+      "size": 8062
     },
     {
       "path": "backend/api/src/imports/import.backend.ts",
@@ -5763,24 +5839,72 @@
       "size": 7859
     },
     {
+      "path": "backend/data/regras-fiscais/nacionais.json",
+      "size": 5442
+    },
+    {
       "path": "backend/data/tabelas-fiscais/cclasstrib.csv.gz",
-      "size": 4391
+      "size": 12670
     },
     {
       "path": "backend/data/tabelas-fiscais/cest.csv.gz",
       "size": 26878
     },
     {
+      "path": "backend/data/tabelas-fiscais/cfop.csv.gz",
+      "size": 12868
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/csosn.csv.gz",
+      "size": 392
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/cst_ibscbs.csv.gz",
+      "size": 552
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/cst_icms.csv.gz",
+      "size": 376
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/cst_ipi.csv.gz",
+      "size": 293
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/cst_pis_cofins.csv.gz",
+      "size": 709
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/ibge_municipio.csv.gz",
+      "size": 54404
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/ind_op.csv.gz",
+      "size": 3024
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/lc116.csv.gz",
+      "size": 8259
+    },
+    {
       "path": "backend/data/tabelas-fiscais/manifesto.json",
-      "size": 6470
+      "size": 31766
     },
     {
       "path": "backend/data/tabelas-fiscais/nbs.csv.gz",
-      "size": 13406
+      "size": 18461
     },
     {
       "path": "backend/data/tabelas-fiscais/ncm.csv.gz",
       "size": 244354
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/tipi.csv.gz",
+      "size": 255599
+    },
+    {
+      "path": "backend/data/tabelas-fiscais/uf.csv.gz",
+      "size": 494
     },
     {
       "path": "backend/docker-compose.dev.yml",
@@ -6012,7 +6136,7 @@
     },
     {
       "path": "backend/package.json",
-      "size": 6514
+      "size": 6774
     },
     {
       "path": "backend/packages/db/src/index.ts",
@@ -6061,6 +6185,10 @@
     {
       "path": "backend/scripts/go-live-validate.ts",
       "size": 2659
+    },
+    {
+      "path": "backend/scripts/importar-regras-fiscais.ts",
+      "size": 4064
     },
     {
       "path": "backend/scripts/importar-tabelas-fiscais.ts",
@@ -6163,8 +6291,16 @@
       "size": 7771
     },
     {
+      "path": "backend/scripts/simuladores/focus-nfe-simulador.ts",
+      "size": 36904
+    },
+    {
       "path": "backend/scripts/simuladores/mensagens-simulador.ts",
       "size": 16906
+    },
+    {
+      "path": "backend/scripts/simuladores/nfse-nacional-simulador.ts",
+      "size": 28998
     },
     {
       "path": "backend/scripts/simuladores/open-finance-simulador.ts",
@@ -6209,6 +6345,42 @@
     {
       "path": "backend/scripts/stripe-price-proof.ts",
       "size": 7651
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/b2-comum.ts",
+      "size": 8249
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/b2-xlsx.ts",
+      "size": 8382
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-cclasstrib.ts",
+      "size": 47414
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-cfop.ts",
+      "size": 8002
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-cst.ts",
+      "size": 28056
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-ibge.ts",
+      "size": 15958
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-lc116.ts",
+      "size": 5620
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/converter-tipi.ts",
+      "size": 20869
+    },
+    {
+      "path": "backend/scripts/tabelas-fiscais/substituir-versao-anterior.ts",
+      "size": 18352
     },
     {
       "path": "backend/scripts/test-user-cleanup.ts",
@@ -6704,7 +6876,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 39666
+      "size": 39802
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7436,7 +7608,7 @@
     },
     {
       "path": "backend/tests/f2-fix15-dockerfile-tabelas-fiscais.test.ts",
-      "size": 3114
+      "size": 3282
     },
     {
       "path": "backend/tests/f2-fix15-importacao-ncm.test.ts",
@@ -8023,6 +8195,10 @@
       "size": 7127
     },
     {
+      "path": "backend/tests/f4-cclasstrib-oficial.integration.test.ts",
+      "size": 16722
+    },
+    {
       "path": "backend/tests/f4-estabelecimentos-migration.test.ts",
       "size": 11452
     },
@@ -8041,6 +8217,14 @@
     {
       "path": "backend/tests/f4-recursos-de-acesso.integration.test.ts",
       "size": 16458
+    },
+    {
+      "path": "backend/tests/f4-regras-e-calculos-migration.test.ts",
+      "size": 14053
+    },
+    {
+      "path": "backend/tests/f4-regras-e-calculos.integration.test.ts",
+      "size": 28213
     },
     {
       "path": "backend/tests/f4-sem-relogio-no-motor.test.ts",
@@ -8203,6 +8387,26 @@
       "size": 6526
     },
     {
+      "path": "backend/tests/fiscal-tabelas-cclasstrib.test.ts",
+      "size": 33266
+    },
+    {
+      "path": "backend/tests/fiscal-tabelas-cfop-cst.integration.test.ts",
+      "size": 11438
+    },
+    {
+      "path": "backend/tests/fiscal-tabelas-cfop-cst.test.ts",
+      "size": 45702
+    },
+    {
+      "path": "backend/tests/fiscal-tabelas-ibge-lc116.test.ts",
+      "size": 14767
+    },
+    {
+      "path": "backend/tests/fiscal-tabelas-tipi.test.ts",
+      "size": 21509
+    },
+    {
       "path": "backend/tests/fixtures/imports/bling-clientes.csv",
       "size": 553
     },
@@ -8301,6 +8505,22 @@
     {
       "path": "backend/tests/fixtures/tabelas-fiscais/ncm.csv",
       "size": 14619
+    },
+    {
+      "path": "backend/tests/fixtures/tipi-conferencia-amostra.json",
+      "size": 14868
+    },
+    {
+      "path": "backend/tests/focus-nfe.contract.test.ts",
+      "size": 22658
+    },
+    {
+      "path": "backend/tests/focus-payload-mapper.test.ts",
+      "size": 9411
+    },
+    {
+      "path": "backend/tests/focus-provider-adapter.test.ts",
+      "size": 14926
     },
     {
       "path": "backend/tests/frontend-api-contracts.test.ts",
@@ -8473,6 +8693,10 @@
     {
       "path": "backend/tests/helpers/xlsx-builder.ts",
       "size": 7285
+    },
+    {
+      "path": "backend/tests/helpers/xlsx-fixture.ts",
+      "size": 6182
     },
     {
       "path": "backend/tests/holidays-cep-lookup-endpoint.test.ts",
@@ -8957,6 +9181,14 @@
     {
       "path": "backend/tests/open-food-facts.lookup.test.ts",
       "size": 2219
+    },
+    {
+      "path": "backend/tests/open-notas-mapper.test.ts",
+      "size": 11179
+    },
+    {
+      "path": "backend/tests/open-notas.contract.test.ts",
+      "size": 24659
     },
     {
       "path": "backend/tests/openapi-access-responses-f2.test.ts",
@@ -9979,6 +10211,14 @@
       "size": 7794
     },
     {
+      "path": "backend/tests/tax-rule-loader.test.ts",
+      "size": 11202
+    },
+    {
+      "path": "backend/tests/tax-rule-resolver.test.ts",
+      "size": 16788
+    },
+    {
       "path": "backend/tests/tenant-assets.test.ts",
       "size": 8883
     },
@@ -10312,7 +10552,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 407076
+      "size": 410729
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
