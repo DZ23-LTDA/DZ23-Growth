@@ -33,6 +33,11 @@ const NFE_KEY = '35261211222333000181550010000001231123456780';
 const NFCE_KEY = '35261211222333000181650010000004561123456780';
 const NFCE_OFFLINE_KEY = '35261211222333000181650010000004579123456783';
 const NFE_KEY_BAD_DV = '35261211222333000181550010000001231123456781';
+// FIX-O1: chaves SINTETICAS de emitente com CNPJ alfanumérico (12ABC34501DE35), DV pela NT Conjunta 2025.001 §5
+// (cada caractere = ASCII − 48, módulo 11).
+const NFE_KEY_ALFA = '35261212ABC34501DE35550010000001231123456781';
+const NFCE_KEY_ALFA = '35261212ABC34501DE35650010000001231123456784';
+const NFE_KEY_ALFA_BAD_DV = '35261212ABC34501DE35550010000001231123456782';
 const AUTH_PROTOCOL = '135260000012345';
 const CANCEL_PROTOCOL = '135260000067890';
 
@@ -84,6 +89,24 @@ const rows: Row[] = [
     name: 'status autorizado com chave de DV errado → situacao_incerta',
     provider: 'focus_nfe', type: 'nfe', httpStatus: 200, environment: 'homologacao',
     raw: { ...SINTETICO, status: 'autorizado', status_sefaz: '100', chave_nfe: `NFe${NFE_KEY_BAD_DV}`, protocolo: AUTH_PROTOCOL },
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O1: NF-e autorizada de emitente com CNPJ alfanumérico + protocolo de 15 dígitos → autorizada',
+    provider: 'focus_nfe', type: 'nfe', httpStatus: 200, environment: 'homologacao',
+    raw: { ...SINTETICO, cnpj_emitente: '12ABC34501DE35', status: 'autorizado', status_sefaz: '100', chave_nfe: `NFe${NFE_KEY_ALFA}`, protocolo: AUTH_PROTOCOL },
+    expected: 'autorizada',
+  },
+  {
+    name: 'FIX-O1: NFC-e autorizada de emitente com CNPJ alfanumérico + protocolo de 15 dígitos → autorizada',
+    provider: 'focus_nfe', type: 'nfce', httpStatus: 200, environment: 'homologacao',
+    raw: { ...SINTETICO, cnpj_emitente: '12ABC34501DE35', status: 'autorizado', status_sefaz: '100', chave_nfe: `NFe${NFCE_KEY_ALFA}`, protocolo: AUTH_PROTOCOL },
+    expected: 'autorizada',
+  },
+  {
+    name: 'FIX-O1: chave alfanumérica com DV errado → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfe', httpStatus: 200, environment: 'homologacao',
+    raw: { ...SINTETICO, cnpj_emitente: '12ABC34501DE35', status: 'autorizado', status_sefaz: '100', chave_nfe: `NFe${NFE_KEY_ALFA_BAD_DV}`, protocolo: AUTH_PROTOCOL },
     expected: 'situacao_incerta',
   },
   {
@@ -331,6 +354,17 @@ describe('F4-D1 chave de acesso (MOC 7.0, item 2.2.6.2)', () => {
     expect(isValidAccessKey(`${NFE_KEY}0`)).toBe(false);
     expect(isValidAccessKey(`NFe${NFE_KEY}`)).toBe(false);
     expect(isValidAccessKey(NFE_KEY, '65')).toBe(false);
+  });
+
+  it('FIX-O1: aceita chave de emitente com CNPJ alfanumérico (NT Conjunta 2025.001 §5) e recusa DV errado e letra fora do CNPJ', () => {
+    expect(isValidAccessKey(NFE_KEY_ALFA)).toBe(true);
+    expect(isValidAccessKey(NFE_KEY_ALFA, '55')).toBe(true);
+    expect(isValidAccessKey(NFCE_KEY_ALFA, '65')).toBe(true);
+    expect(isValidAccessKey(NFE_KEY_ALFA, '65')).toBe(false);
+    expect(isValidAccessKey(NFE_KEY_ALFA_BAD_DV)).toBe(false);
+    expect(isValidAccessKey(NFE_KEY_ALFA.toLowerCase())).toBe(false);
+    // Letra fora das 12 posições-base do CNPJ (aqui, no código numérico) nunca vale.
+    expect(isValidAccessKey(`${NFE_KEY.slice(0, 40)}A${NFE_KEY.slice(41)}`)).toBe(false);
   });
 });
 

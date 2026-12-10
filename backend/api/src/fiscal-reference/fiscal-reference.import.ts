@@ -33,6 +33,8 @@ import type { FiscalAttributeScalar, FiscalAttributeValue, FiscalAttributes, Fis
  *   attributes   JSON canônico (chaves [a-z]+(_[a-z]+)* em ordem alfabética, sem espaços; valores texto,
  *                número, booleano ou lista de até 20 desses; até 4 KB). Vazio = `{}`.
  *   parent_code  código do pai (município → UF; cClassTrib → CST IBS/CBS), na forma do tipo do pai.
+ * Coluna opcional ausente (sempre, no /1) não apaga nada: a linha nova nasce com `{}`/nulo e a que já existe
+ * mantém o que tinha (FIX-O1). Coluna presente grava o que vier, inclusive célula vazia (limpa de propósito).
  *
  * Os arquivos vêm de órgãos públicos e passam por conversão: são DADO NÃO CONFIÁVEL. Tudo é conferido
  * antes de ir ao banco (sha256, nome sem caminho, tamanho, UTF-8, cabeçalho, formato de cada código,
@@ -56,6 +58,8 @@ const MAX_ATTRIBUTE_KEY = 40;
 const FILE_NAME = /^[a-z0-9][a-z0-9_-]{0,60}\.csv(\.gz)?$/u;
 const ATTRIBUTE_KEY = /^[a-z]+(?:_[a-z]+)*$/u;
 const INSERT_BATCH = 1000;
+/** Colunas que toda carga (/1 ou /2) atualiza; `attributes` e `parent_code` só quando o arquivo as traz. */
+const UPSERT_BASE_COLUMNS = ['description', 'valid_to', 'source', 'source_version'] as const;
 
 /** Caractere de controle (U+0000 a U+001F e U+007F): não cabe em código nem descrição. */
 function hasControlCharacter(value: string): boolean {
@@ -87,6 +91,12 @@ export type FiscalReferenceTableFile = {
   source: string;
   sourceVersion: string;
   rows: FiscalReferenceRow[];
+  /**
+   * O arquivo traz a coluna `attributes` / `parent_code` (só no /2). Coluna ausente = a carga não diz nada
+   * sobre ela: a linha nova nasce com `{}` / nulo e a linha que já existe fica como está (FIX-O1).
+   */
+  hasAttributes: boolean;
+  hasParentCode: boolean;
 };
 
 export type FiscalReferenceManifestFormat = typeof FISCAL_REFERENCE_MANIFEST_FORMAT_V1 | typeof FISCAL_REFERENCE_MANIFEST_FORMAT;
@@ -430,6 +440,8 @@ export async function readFiscalReferenceDirectory(directory: string): Promise<F
       source: entry.source,
       sourceVersion: entry.sourceVersion,
       rows: toRows(entry, csv),
+      hasAttributes: csv.columns.includes('attributes'),
+      hasParentCode: csv.columns.includes('parent_code'),
     });
   }
   checkParentsInDirectory(tables);
@@ -458,7 +470,8 @@ export type FiscalReferenceImportSummary = {
 
 /**
  * Carrega o diretório numa transação só: tudo ou nada. Idempotente — INSERT ... ON CONFLICT
- * (code_type, code, valid_from) DO UPDATE só quando algo mudou; rodar de novo o mesmo arquivo não
+ * (code_type, code, valid_from) DO UPDATE só quando algo mudou (nas colunas que o arquivo traz; ver FIX-O1
+ * no topo); rodar de novo o mesmo arquivo não
  * insere nem altera nada nos códigos. Cada tabela carregada grava uma linha em `fiscal_reference_loads`
  * (tipo, fonte, versão, sha256, contagens, quando e quem) na mesma transação — inclusive na repetição,
  * porque o registro é da CARGA, não do dado.
@@ -480,6 +493,16 @@ export async function importFiscalReferenceDirectory(
     for (const table of data.tables) {
       let inserted = 0;
       let updated = 0;
+      // FIX-O1: só as colunas que o arquivo traz entram no UPDATE (lista fixa, nunca texto do arquivo). Carga /1
+      // (ou /2 sem a coluna) não apaga attributes/parent_code já gravados por uma carga /2.
+      const updatedColumns = [
+        ...UPSERT_BASE_COLUMNS,
+        ...(table.hasAttributes ? ['attributes'] : []),
+        ...(table.hasParentCode ? ['parent_code'] : []),
+      ];
+      const setList = updatedColumns.map((column) => `${column} = EXCLUDED.${column}`).join(', ');
+      const currentTuple = updatedColumns.map((column) => `f.${column}`).join(', ');
+      const incomingTuple = updatedColumns.map((column) => `EXCLUDED.${column}`).join(', ');
       for (let start = 0; start < table.rows.length; start += INSERT_BATCH) {
         const batch = table.rows.slice(start, start + INSERT_BATCH);
         const result = await client.query(`
@@ -487,11 +510,8 @@ export async function importFiscalReferenceDirectory(
           SELECT $1, t.code, t.description, t.valid_from, t.valid_to, $2, $3, t.attributes::jsonb, t.parent_code
             FROM unnest($4::text[], $5::text[], $6::date[], $7::date[], $8::text[], $9::text[]) AS t(code, description, valid_from, valid_to, attributes, parent_code)
           ON CONFLICT (code_type, code, valid_from) DO UPDATE
-             SET description = EXCLUDED.description, valid_to = EXCLUDED.valid_to,
-                 source = EXCLUDED.source, source_version = EXCLUDED.source_version,
-                 attributes = EXCLUDED.attributes, parent_code = EXCLUDED.parent_code
-           WHERE (f.description, f.valid_to, f.source, f.source_version, f.attributes, f.parent_code)
-                 IS DISTINCT FROM (EXCLUDED.description, EXCLUDED.valid_to, EXCLUDED.source, EXCLUDED.source_version, EXCLUDED.attributes, EXCLUDED.parent_code)
+             SET ${setList}
+           WHERE (${currentTuple}) IS DISTINCT FROM (${incomingTuple})
           RETURNING (xmax = 0) AS inserted
         `, [
           table.type,

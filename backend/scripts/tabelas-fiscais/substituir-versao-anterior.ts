@@ -77,7 +77,7 @@ export type SupersedeReport = {
 };
 
 export class SupersedeError extends Error {
-  constructor(readonly code: 'FISCAL_SUPERSEDE_NEW_VERSION_MISSING' | 'FISCAL_SUPERSEDE_AMBIGUOUS_PREVIOUS' | 'FISCAL_SUPERSEDE_TYPE_INVALID' | 'FISCAL_SUPERSEDE_SHA_INVALID', message: string) {
+  constructor(readonly code: 'FISCAL_SUPERSEDE_NEW_VERSION_MISSING' | 'FISCAL_SUPERSEDE_AMBIGUOUS_PREVIOUS' | 'FISCAL_SUPERSEDE_TYPE_INVALID' | 'FISCAL_SUPERSEDE_SHA_INVALID' | 'FISCAL_SUPERSEDE_PREVIOUS_NOT_FOUND', message: string) {
     super(message);
     this.name = 'SupersedeError';
   }
@@ -155,7 +155,17 @@ export async function supersedeReferenceVersion(client: FiscalReferenceSqlClient
       dryRun,
     };
     if (previous.length === 0 && (options.divergences ?? []).length === 0) {
+      // FIX-O2: "nada a trocar" só é sucesso se a versão antiga (o sha256 informado) já passou por aqui — troca já
+      // aplicada, rodar de novo não muda nada. Sha nunca registrado = a versão antiga não foi achada (sha errado ou
+      // versão antiga gravada com a mesma `source_version` da nova): recusa, nunca sucesso calado.
+      const known = await client.query(
+        'SELECT 1 FROM public.fiscal_reference_loads WHERE code_type = $1 AND file_sha256 = $2 LIMIT 1',
+        [type, previousFileSha256],
+      );
       await client.query('ROLLBACK');
+      if (known.rows.length === 0) {
+        throw new SupersedeError('FISCAL_SUPERSEDE_PREVIOUS_NOT_FOUND', `Nenhuma linha da versão antiga do tipo ${type} foi achada e o sha256 ${previousFileSha256.slice(0, 12)}… nunca foi carregado nem retirado: confira --sha-anterior e a source_version da versão antiga (ela não pode ser igual à da nova).`);
+      }
       return report;
     }
     const versions = new Set(previous.map((row) => `${row.source}\u0000${row.source_version}`));

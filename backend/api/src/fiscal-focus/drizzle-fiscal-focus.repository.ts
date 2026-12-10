@@ -5,6 +5,7 @@ import { fiscalAuditEvents, fiscalDocuments } from './fiscal-focus.schema.js';
 import type { DatabaseService } from '../database/index.js';
 import type {
   FiscalAuditEvent,
+  FiscalDocumentListFilter,
   FiscalDocumentRecord,
   FiscalDocumentRepository,
   FiscalDocumentType,
@@ -49,10 +50,11 @@ export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository
     return rows[0] ? fromRow(rows[0]) : null;
   }
 
-  async list(scope: FiscalScope, limit: number): Promise<FiscalDocumentRecord[]> {
+  async list(scope: FiscalScope, limit: number, filter: FiscalDocumentListFilter = {}): Promise<FiscalDocumentRecord[]> {
     const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
       eq(fiscalDocuments.tenantId, scope.tenantId),
       eq(fiscalDocuments.companyId, scope.companyId),
+      filter.createdBy === undefined ? undefined : eq(fiscalDocuments.createdBy, filter.createdBy),
     )).orderBy(desc(fiscalDocuments.createdAt)).limit(limit));
     return rows.map(fromRow);
   }

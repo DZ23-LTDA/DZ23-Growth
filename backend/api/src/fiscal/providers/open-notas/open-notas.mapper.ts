@@ -44,6 +44,8 @@ export const OPEN_NOTAS_CONTRACT = Object.freeze({
 export const OPEN_NOTAS_PATHS = Object.freeze({
   health: '/v1/health',
   me: '/v1/me',
+  /** FIX-O2: certificados A1 do tenant (metadados, com o CNPJ): prova de que a chave é da empresa. */
+  certificates: '/v1/me/certificados',
   emissions: '/v1/emissoes',
   emission: (invoiceId: string) => `/v1/emissoes/${encodeURIComponent(invoiceId)}`,
   reconcile: (invoiceId: string) => `/v1/emissoes/${encodeURIComponent(invoiceId)}/reconciliar`,
@@ -339,6 +341,25 @@ export function mapOpenNotasStatus(
       return key ? result('cancelada', { ...withId, accessKey: key.key, number: key.number, verificationCode: key.key }) : result('situacao_incerta', withId);
     }
   }
+}
+
+/**
+ * FIX-O2: a chave de API do `open_notas_br` é do tenant; o tenant não expõe CNPJ em `/v1/me` (TenantOut 0.7.0), mas
+ * o certificado A1 sim (`CertificadoOut.cnpj`). Raiz do CNPJ (8 primeiras posições, regra 213 do MOC 7.0 Anexo I)
+ * dos certificados ATIVOS da chave × a da empresa: `same` (todos batem), `other` (algum é de outra raiz),
+ * `none` (sem certificado ativo legível).
+ */
+export function certificateCnpjMatch(raw: unknown, emitterCnpj: string): 'same' | 'other' | 'none' {
+  const emitter = normalizeCnpj(emitterCnpj);
+  if (!emitter || !Array.isArray(raw)) return 'none';
+  const roots = raw
+    .map((item) => record(item))
+    .filter((item): item is Record<string, unknown> => item !== undefined && item.ativo === true)
+    .map((item) => normalizeCnpj(text(item.cnpj) ?? ''))
+    .filter((cnpj): cnpj is string => typeof cnpj === 'string' && cnpj.length === 14)
+    .map((cnpj) => cnpj.slice(0, 8));
+  if (roots.length === 0) return 'none';
+  return roots.every((root) => root === emitter.slice(0, 8)) ? 'same' : 'other';
 }
 
 /**

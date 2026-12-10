@@ -11,7 +11,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { PostgresFiscalReferenceRepository, importFiscalReferenceDirectory } from '../api/src/fiscal-reference/index.js';
 import { validEnv } from './helpers/env.js';
-import { sampleF4Tables, writeFiscalDirectory } from './helpers/fiscal-reference-fixture.js';
+import { BASE_COLUMNS, sampleF4Tables, writeFiscalDirectory } from './helpers/fiscal-reference-fixture.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 /*
@@ -187,12 +187,47 @@ describeWithDatabase('F4-B1: tabelas fiscais ampliadas no PostgreSQL', () => {
     expect(summary.tables.filter((table) => table.type !== 'cfop').every((table) => table.updated === 0 && table.inserted === 0)).toBe(true);
     const row = await admin.query<{ attributes: { remessa: boolean } }>("SELECT attributes FROM public.fiscal_reference_codes WHERE code_type = 'cfop' AND code = '5102'");
     expect(row.rows[0]!.attributes.remessa).toBe(true);
-    // Uma coluna a menos no arquivo novo limpa o que havia: o arquivo é a fonte da verdade.
-    const noParent = tempDir();
-    writeFiscalDirectory(noParent, [{ tipo: 'uf', rows: [['SP', 'São Paulo SINTETICO', '2000-01-01', ''], ['RJ', 'Rio de Janeiro SINTETICO', '2000-01-01', '']], sourceVersion: `SINTETICO ${tag}` }]);
-    const cleared = await importFiscalReferenceDirectory(admin, noParent);
+    // FIX-O1: arquivo SEM a coluna attributes não diz nada sobre ela; o que havia fica (antes, apagava).
+    const noAttributes = tempDir();
+    writeFiscalDirectory(noAttributes, [{ tipo: 'uf', rows: [['SP', 'São Paulo SINTETICO', '2000-01-01', ''], ['RJ', 'Rio de Janeiro SINTETICO', '2000-01-01', '']], sourceVersion: `SINTETICO ${tag}` }]);
+    const kept = await importFiscalReferenceDirectory(admin, noAttributes);
+    expect(kept.tables[0]).toMatchObject({ type: 'uf', updated: 0, unchanged: 2 });
+    expect((await admin.query("SELECT attributes FROM public.fiscal_reference_codes WHERE code_type = 'uf' AND code = 'SP'")).rows[0]).toEqual({ attributes: { codigo_ibge: 35, regiao: 'sudeste' } });
+    // Com a coluna presente e a célula vazia, a carga limpa de propósito: o arquivo manda no que traz.
+    const emptyAttributes = tempDir();
+    writeFiscalDirectory(emptyAttributes, [{ tipo: 'uf', header: [...BASE_COLUMNS, 'attributes'], rows: [['SP', 'São Paulo SINTETICO', '2000-01-01', '', ''], ['RJ', 'Rio de Janeiro SINTETICO', '2000-01-01', '', '']], sourceVersion: `SINTETICO ${tag}` }]);
+    const cleared = await importFiscalReferenceDirectory(admin, emptyAttributes);
     expect(cleared.tables[0]).toMatchObject({ type: 'uf', updated: 2 });
     expect((await admin.query("SELECT attributes FROM public.fiscal_reference_codes WHERE code_type = 'uf' AND code = 'SP'")).rows[0]).toEqual({ attributes: {} });
+  });
+
+  it('FIX-O1: carga /2 com attributes e parent_code → recarga /1 da mesma tabela → attributes e parent_code preservados', async () => {
+    const v2 = tempDir();
+    writeFiscalDirectory(v2, [{
+      tipo: 'cclasstrib',
+      header: [...BASE_COLUMNS, 'attributes', 'parent_code'],
+      rows: [['000001', 'Tributação integral SINTETICO', '2026-01-01', '', '{"reducao_base":false}', '000']],
+      sourceVersion: `SINTETICO ${tag} fixo1`,
+    }]);
+    await importFiscalReferenceDirectory(admin, v2);
+    const v1 = tempDir();
+    writeFiscalDirectory(v1, [{
+      tipo: 'cclasstrib',
+      rows: [['000001', 'Tributação integral SINTETICO (descrição nova)', '2026-01-01', '2026-12-31']],
+      sourceVersion: `SINTETICO ${tag} fixo1 v1`,
+    }], { format: 'dz23-tabelas-fiscais/1' });
+    const reload = await importFiscalReferenceDirectory(admin, v1);
+    expect(reload.tables[0]).toMatchObject({ type: 'cclasstrib', updated: 1 });
+    const row = await admin.query<{ description: string; valid_to: string | null; source_version: string; attributes: unknown; parent_code: string | null }>(
+      "SELECT description, valid_to::text, source_version, attributes, parent_code FROM public.fiscal_reference_codes WHERE code_type = 'cclasstrib' AND code = '000001' AND valid_from = '2026-01-01'",
+    );
+    expect(row.rows[0]).toEqual({
+      description: 'Tributação integral SINTETICO (descrição nova)',
+      valid_to: '2026-12-31',
+      source_version: `SINTETICO ${tag} fixo1 v1`,
+      attributes: { reducao_base: false },
+      parent_code: '000',
+    });
   });
 
   it('o manifesto /1 da F2 continua carregando (attributes {} e parent_code nulo) e grava a carga', async () => {

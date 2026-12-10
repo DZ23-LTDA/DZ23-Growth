@@ -22,6 +22,7 @@ import {
   startNfseNacionalSimulator,
   type NfseNacionalSimulator,
 } from '../scripts/simuladores/nfse-nacional-simulador.js';
+import { simulatorSecretFingerprint } from '../scripts/simuladores/redigir-cabecalhos.js';
 
 /*
  * F4-D3: teste de CONTRATO do piloto `open_notas_br` (NFS-e Nacional, DEC-56). O adaptador REAL
@@ -127,9 +128,13 @@ describe('contrato open_notas_br (NFS-e Nacional) contra o simulador local', () 
     expect(outcome.verificationCode).toBe(outcome.accessKey);
     expect(isLegallyValid(outcome)).toBe(false);
 
-    const [post] = simulator.requests.slice(before);
+    // FIX-O2: a conferência do certificado (chave × CNPJ) vem antes da emissão.
+    const [certificates, post] = simulator.requests.slice(before);
+    expect(certificates).toMatchObject({ method: 'GET', path: '/v1/me/certificados' });
     expect(post).toMatchObject({ method: 'POST', path: '/v1/emissoes' });
-    expect(post!.headers['x-api-key']).toBe(API_KEY);
+    // FIX-O2: o simulador confere a chave, mas guarda só a impressão digital (nunca o segredo em `requests`).
+    expect(post!.headers['x-api-key']).toBe(simulatorSecretFingerprint(API_KEY));
+    expect(JSON.stringify(simulator.requests)).not.toContain(API_KEY);
     expect(post!.headers['idempotency-key']).toBe(reference);
     expect(post!.body).toMatchObject({ valor: '1500.75', competencia: '2026-12', municipio_ibge: NFSE_SIM_MUNICIPIO_ADERENTE, origem: 'dz23', ambiente: 'homologacao' });
     expect(post!.body).not.toHaveProperty('idempotency_key');
@@ -300,6 +305,17 @@ describe('contrato open_notas_br (NFS-e Nacional) contra o simulador local', () 
     expect(wrongEmitter.status).toBe('situacao_incerta');
   });
 
+  it('FIX-O2: o simulador recusa pedido direto com ambiente=producao (o XML dele é sempre tpAmb 2; nunca "produção" simulada)', async () => {
+    const before = simulator.transmissions;
+    const response = await fetch(`${simulator.url}/v1/emissoes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': API_KEY, 'idempotency-key': ref() },
+      body: JSON.stringify({ valor: '10.00', descricao: 'Serviço SINTETICO', competencia: '2026-12', municipio_ibge: NFSE_SIM_MUNICIPIO_ADERENTE, origem: 'dz23', ambiente: 'producao' }),
+    });
+    expect(response.status).toBe(422);
+    expect(simulator.transmissions).toBe(before);
+  });
+
   it('o simulador nunca responde por homologação ou produção: adaptador em modo simulador com ambiente de produção falha antes de chamar', async () => {
     const before = simulator.requests.length;
     await expect(adapter().issue(ctx({ environment: 'producao' }), { type: 'nfse_nacional', reference: ref(), document: documentFor() }))
@@ -328,15 +344,58 @@ describe('contrato open_notas_br (NFS-e Nacional) contra o simulador local', () 
   });
 
   it('validação da credencial para a conexão da empresa usa GET /v1/me (sem nota, sem custo)', async () => {
-    await expect(validateOpenNotasCredential({ mode: 'simulador', baseUrl: simulator.url, apiKey: API_KEY })).resolves.toEqual({});
-    await expect(validateOpenNotasCredential({ mode: 'simulador', baseUrl: simulator.url, apiKey: 'onb-SINTETICO-chave-errada-9999' }))
+    await expect(validateOpenNotasCredential({ mode: 'simulador', baseUrl: simulator.url, apiKey: API_KEY, expectedCnpj: CNPJ_A })).resolves.toEqual({});
+    await expect(validateOpenNotasCredential({ mode: 'simulador', baseUrl: simulator.url, apiKey: 'onb-SINTETICO-chave-errada-9999', expectedCnpj: CNPJ_A }))
       .rejects.toMatchObject({ code: 'FISCAL_PROVIDER_CREDENTIAL_REJECTED' });
+  });
+
+  it('FIX-O2: chave de OUTRA empresa (certificado de outra raiz de CNPJ) é recusada ao conectar e na emissão, antes de transmitir', async () => {
+    const wrong = await providerErrorOf(validateOpenNotasCredential({ mode: 'simulador', baseUrl: simulator.url, apiKey: API_KEY_B, expectedCnpj: CNPJ_A }));
+    expect(wrong.code).toBe('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    expect(wrong.message).toMatch(/outra empresa/u);
+    const before = simulator.transmissions;
+    const posts = simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v1/emissoes').length;
+    const error = await providerErrorOf(adapter().issue(ctx({ credential: { apiKey: API_KEY_B } }), { type: 'nfse_nacional', reference: ref(), document: documentFor() }));
+    expect(error).toMatchObject({ code: 'FISCAL_PROVIDER_REJECTED', mayHaveReachedProvider: false });
+    expect(simulator.transmissions).toBe(before);
+    expect(simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v1/emissoes').length).toBe(posts);
   });
 
   it('todos os códigos usados existem na porta da D1', () => {
     for (const code of ['FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CREDENTIAL_REJECTED', 'FISCAL_PROVIDER_UNREACHABLE', 'FISCAL_PROVIDER_CONNECTION_LOST', 'FISCAL_PROVIDER_TIMEOUT', 'FISCAL_PROVIDER_REJECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE']) {
       expect(FISCAL_PROVIDER_ERROR_CODES).toContain(code);
     }
+  });
+});
+
+describe('FIX-O2: reconciliação de fatura em processing com resposta de erro (fetch falso, sem rede)', () => {
+  const INVOICE = '7d6f1c2a-0b3e-4c5d-8e9f-0a1b2c3d4e5f';
+  const REFERENCE = 'REFSINTETICOFIXO2RECONCILIA00001';
+  const ctxFake: ProviderContext = { tenantId: 't', companyId: 'c', emitterCnpj: CNPJ_A, environment: 'simulacao', credential: { apiKey: API_KEY } };
+  const adapterWith = (reconcile: Response) => new OpenNotasAdapter({
+    mode: 'simulador',
+    baseUrl: 'http://127.0.0.1:4680',
+    fetch: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/reconciliar')) return reconcile.clone();
+      return Response.json([{ idempotency_key: REFERENCE, invoice_id: INVOICE, status: 'processing' }]);
+    }) as typeof fetch,
+  });
+  const sefin = (tipo: string, extra: Record<string, unknown> = {}) => Response.json(
+    { title: 'erro estruturado', status: 502, tipo, resumo: 'SINTETICO', mensagens: [{ codigo: 'E999', descricao: 'SINTETICO' }], ...extra },
+    { status: 502 },
+  );
+
+  it.each([
+    ['502 ambíguo (pode ter sido processada)', sefin('ambiguo', { pode_ter_sido_processada: true }), 'situacao_incerta'],
+    ['502 resposta inválida', sefin('resposta_invalida'), 'situacao_incerta'],
+    ['500 sem corpo', new Response('', { status: 500 }), 'situacao_incerta'],
+    ['502 rejeição da SEFIN', sefin('rejeicao'), 'rejeitada'],
+    ['502 SEFIN indisponível (não deu para perguntar)', sefin('indisponivel'), 'processando'],
+  ])('reconciliação com %s → o estado da resposta (nunca o estado antigo calado, nunca erro_envio)', async (_name, reconcile, expected) => {
+    const outcome = await adapterWith(reconcile as Response).consult(ctxFake, { type: 'nfse_nacional', reference: REFERENCE });
+    expect(outcome.status).toBe(expected);
+    expect(outcome.providerStatus).toMatch(/^reconciliacao_/u);
   });
 });
 

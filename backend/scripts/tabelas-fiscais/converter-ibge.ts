@@ -165,7 +165,7 @@ export function convertIbgeEstados(source: unknown): ConvertedRow[] {
       parentCode: '',
     };
   });
-  return rows.sort((a, b) => a.code.localeCompare(b.code));
+  return rows.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) /* FIX-O2: ponto de código, igual em qualquer idioma */);
 }
 
 type UfNode = { sigla: string; id: number };
@@ -215,7 +215,7 @@ export function convertIbgeMunicipios(source: unknown, ufs: readonly ConvertedRo
       parentCode: uf.sigla,
     };
   });
-  return rows.sort((a, b) => a.code.localeCompare(b.code));
+  return rows.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) /* FIX-O2: ponto de código, igual em qualquer idioma */);
 }
 
 const csvField = (value: string): string => (/[;"\n\r]/u.test(value) ? `"${value.replace(/"/gu, '""')}"` : value);

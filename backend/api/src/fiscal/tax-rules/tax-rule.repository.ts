@@ -168,13 +168,25 @@ export async function recordCompanyTaxRuleVersion(tx: DatabaseTransaction, scope
   if (content.scope.kind === 'empresa' && content.scope.companyId !== scope.companyId) {
     throw new TaxRuleError('TAX_RULE_INVALID', 'A regra é de outra empresa.');
   }
+  // FIX-O2: o estabelecimento tem de ser desta empresa. A FK composta do banco já recusa (nada grava), mas o
+  // erro tem de ser o de domínio, com a próxima ação, e não o 23503 cru.
+  if (content.scope.kind === 'estabelecimento') {
+    const owned = await executor.execute(sql`
+      SELECT 1 FROM public.company_establishments
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${content.scope.establishmentId}::uuid`);
+    if (owned.rows.length === 0) {
+      throw new TaxRuleError('TAX_RULE_INVALID', 'O estabelecimento da regra não é desta empresa. Escolha um estabelecimento da empresa e grave de novo.');
+    }
+  }
 
   // 1. Trava e fecha a corrente (FOR UPDATE serializa duas correções da mesma regra).
   const current = await executor.execute(sql`
     SELECT version FROM public.fiscal_company_tax_rules
      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND rule_id = ${write.ruleId}::uuid AND superseded_at IS NULL
      FOR UPDATE`);
-  const currentVersion = (current.rows[0] as { version?: number } | undefined)?.version;
+  // `version` é integer (o driver já devolve número); Number() deixa a comparação imune a mudança de tipo.
+  const currentRow = current.rows[0] as { version?: number | string } | undefined;
+  const currentVersion = currentRow?.version === undefined ? undefined : Number(currentRow.version);
   if ((currentVersion ?? null) !== write.expectedVersion) throw new TaxRuleError('TAX_RULE_VERSION_CONFLICT');
   let nextVersion = 1;
   if (currentVersion !== undefined) {

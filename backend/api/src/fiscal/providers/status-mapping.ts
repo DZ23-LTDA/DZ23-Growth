@@ -3,7 +3,8 @@
  *
  * Regra central: "autorizada" só sai com PROVA vinda do provedor —
  *  - NF-e/NFC-e: status explícito de autorização + protocolo (nProt, 15 dígitos, MOC 7.0 item 4.3.5) +
- *    chave de acesso de 44 dígitos com DV módulo 11 válido (MOC 7.0 item 2.2.6.2) e do modelo certo;
+ *    chave de acesso de 44 posições com DV módulo 11 válido (MOC 7.0 item 2.2.6.2; CNPJ alfanumérico pela
+ *    NT Conjunta 2025.001 §5) e do modelo certo;
  *  - NFS-e (municipal e Nacional): status explícito + número + código de verificação.
  * Status de autorização sem prova → `situacao_incerta`; status desconhecido ou não documentado →
  * `situacao_incerta` (o texto cru fica em `providerStatus`); nunca "accepted" = autorizada (o fallback de
@@ -21,6 +22,7 @@
  * Função pura: sem relógio, sem rede, sem banco.
  */
 
+import { isValidAccessKey as isValidSharedAccessKey } from '../../../../shared/src/fiscal-keys.js';
 import type {
   CanonicalFiscalStatus,
   DocumentKind,
@@ -52,7 +54,6 @@ const FOCUS_REQUEST_ERROR_CODES: ReadonlySet<string> = new Set(['requisicao_inva
 const REQUEST_ERROR_HTTP: ReadonlySet<number> = new Set([400, 415, 422]);
 
 const PROTOCOL_PATTERN = /^\d{15}$/u;
-const ACCESS_KEY_PATTERN = /^\d{44}$/u;
 
 const FOCUS_VOCABULARY: Readonly<Record<string, StatusKind>> = Object.freeze({
   autorizado: 'authorized',
@@ -114,19 +115,13 @@ function rejectionFrom(raw: Record<string, unknown>, fallbackCode: string): Prov
   return { code: limit(code, MAX_CODE_TEXT), message: limit(message, MAX_REJECTION_TEXT) };
 }
 
-/** Chave de acesso NF-e/NFC-e: 44 dígitos, DV módulo 11 (MOC 7.0 item 2.2.6.2) e, se pedido, o modelo. */
+/**
+ * Chave de acesso NF-e/NFC-e: forma e DV pela regra única de `backend/shared/src/fiscal-keys.ts` (MOC 7.0 item
+ * 2.2.6.2 + NT Conjunta 2025.001 §5: CNPJ alfanumérico nas posições 7–18, DV com ASCII − 48) e, se pedido, o modelo.
+ */
 export function isValidAccessKey(key: string, model?: '55' | '65'): boolean {
-  if (!ACCESS_KEY_PATTERN.test(key)) return false;
-  if (model && key.slice(20, 22) !== model) return false;
-  let sum = 0;
-  let weight = 2;
-  for (let index = 42; index >= 0; index -= 1) {
-    sum += Number(key[index]) * weight;
-    weight = weight === 9 ? 2 : weight + 1;
-  }
-  const remainder = sum % 11;
-  const digit = remainder < 2 ? 0 : 11 - remainder;
-  return Number(key[43]) === digit;
+  if (!isValidSharedAccessKey(key)) return false;
+  return !model || key.slice(20, 22) === model;
 }
 
 /** A Focus devolve `chave_nfe` com o prefixo "NFe"; a chave em si são os 44 dígitos. */

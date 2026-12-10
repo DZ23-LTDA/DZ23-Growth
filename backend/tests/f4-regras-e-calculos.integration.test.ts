@@ -285,6 +285,34 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
       .rejects.toSatisfy((error: { code?: string; cause?: { code?: string } }) => (error.code ?? error.cause?.code) === '23P01');
   });
 
+  it('FIX-O2: regra com estabelecimento de outra empresa é recusada como TAX_RULE_INVALID antes de gravar', async () => {
+    const ruleId = randomUUID();
+    const foreign = companyContent(companyA, { taxKind: 'fcp', ratePpm: 10000, scope: { kind: 'estabelecimento', establishmentId: companyB.establishmentId } });
+    await expect(database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+      { ruleId, expectedVersion: null, content: foreign }, 'teste:contador-SINTETICO'))).rejects.toMatchObject({ code: 'TAX_RULE_INVALID' });
+    const stored = await asApp(companyA, async () => (await app.query('SELECT count(*)::int AS n FROM fiscal_company_tax_rules WHERE rule_id = $1', [ruleId])).rows[0]);
+    expect(stored).toEqual({ n: 0 });
+    // O estabelecimento da própria empresa entra.
+    const own = await database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+      { ruleId, expectedVersion: null, content: { ...foreign, scope: { kind: 'estabelecimento', establishmentId: companyA.establishmentId } } }, 'teste:contador-SINTETICO'));
+    expect(own).toMatchObject({ version: 1, scope: { kind: 'estabelecimento', establishmentId: companyA.establishmentId } });
+  });
+
+  it('FIX-O2: troca de versão pelo repositório não deixa janela nem sobreposição (uma versão visível em T−1µs e em T)', async () => {
+    const ruleId = randomUUID();
+    await database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+      { ruleId, expectedVersion: null, content: companyContent(companyA, { taxKind: 'icms_st', ratePpm: 120000 }) }, 'teste:contador-SINTETICO'));
+    const v2 = await database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
+      { ruleId, expectedVersion: 1, content: companyContent(companyA, { taxKind: 'icms_st', ratePpm: 130000 }) }, 'teste:contador-SINTETICO'));
+    const visible = await asApp(companyA, async () => (await app.query<{ instant: string; versions: number[] }>(`
+      SELECT p.instant, array_agg(r.version ORDER BY r.version) FILTER (WHERE r.version IS NOT NULL) AS versions
+        FROM (VALUES ('antes', $2::timestamptz - interval '1 microsecond'), ('em', $2::timestamptz)) AS p(instant, at)
+        LEFT JOIN fiscal_company_tax_rules r ON r.rule_id = $1
+             AND r.recorded_at <= p.at AND (r.superseded_at IS NULL OR p.at < r.superseded_at)
+       GROUP BY p.instant ORDER BY p.instant`, [ruleId, v2.recordedAt])).rows);
+    expect(visible).toEqual([{ instant: 'antes', versions: [1] }, { instant: 'em', versions: [2] }]);
+  });
+
   it('snapshot: replay com o mesmo insumo e knownAt; UPDATE e DELETE recusados; empresa B não lê', async () => {
     const repository = new PostgresTaxCalculationRepository();
     const knownAt = new Date('2026-12-10T15:00:00.123Z');

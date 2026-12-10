@@ -9,7 +9,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { readFiscalReferenceDirectory } from '../api/src/fiscal-reference/index.js';
 import { normalizeFiscalCode } from '../shared/src/fiscal-codes.js';
-import { csvDaTabela, gzipDeterministico, serialExcelParaIso } from '../scripts/tabelas-fiscais/b2-comum.js';
+import {
+  ConversaoFiscalError,
+  csvDaTabela,
+  escreverEntrega,
+  gzipDeterministico,
+  lerJsonOuNulo,
+  serialExcelParaIso,
+} from '../scripts/tabelas-fiscais/b2-comum.js';
 import { converterCfop } from '../scripts/tabelas-fiscais/converter-cfop.js';
 import {
   CONTAGENS_ESPERADAS_MOC,
@@ -269,6 +276,21 @@ function paginaMoc(linhas: LinhaDeTabela[], opcoes: { tamX?: number; acima?: str
 }
 
 const camposLinha = (y: number, pai: string, obs: string[], campo = 'CST'): LinhaDeTabela => ({ y, pai, campo, obs });
+
+describe('FIX-O2: arquivo de entrega dos blocos (--bloco)', () => {
+  it('arquivo ausente começa vazio; arquivo corrompido é recusado e NÃO é sobrescrito (nenhum bloco some calado)', () => {
+    const dir = tempDir();
+    expect(lerJsonOuNulo(join(dir, 'nao-existe.json'))).toBeNull();
+    const corrupt = join(dir, 'bloco.json');
+    writeFileSync(corrupt, '{"tabelas":[{"tipo":"cfop"', 'utf8');
+    expect(() => lerJsonOuNulo(corrupt)).toThrow(ConversaoFiscalError);
+    const linhas: LinhaTabela[] = [{ code: '5102', description: 'Venda SINTETICA', validFrom: '2026-01-01', validTo: null, attributes: {} }];
+    const tabela = { tipo: 'cfop', linhas } as unknown as Parameters<typeof escreverEntrega>[1][number]['tabela'];
+    expect(() => escreverEntrega({ originais: dir, saida: join(dir, 'saida'), bloco: corrupt, evidencia: null },
+      [{ tabela, arquivos: { texto: 'x', gz: Buffer.from('x') } }], { arquivo: 'SINTETICO' })).toThrow(ConversaoFiscalError);
+    expect(readFileSync(corrupt, 'utf8')).toBe('{"tabelas":[{"tipo":"cfop"');
+  });
+});
 
 describe('F4-B2: extração dos domínios CST/CSOSN do MOC (peças SINTETICAS)', () => {
   it('lê a linha CST pela coluna Observação, junta as continuações e classifica pelo grupo pai', () => {

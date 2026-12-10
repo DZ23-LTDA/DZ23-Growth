@@ -14,6 +14,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+import { ACCESS_KEY_SHAPE } from '../../../../../shared/src/fiscal-keys.js';
 import type { DocumentKind, ProviderWebhookNotice } from '../fiscal-provider.port.js';
 import { ProviderError } from '../provider-errors.js';
 
@@ -43,7 +44,7 @@ function rejected(message: string): ProviderError {
 /** Tipo do documento deduzido do corpo, só como dica; `null` quando o corpo não deixa claro. */
 function kindFrom(body: Record<string, unknown>): DocumentKind | null {
   const key = typeof body.chave_nfe === 'string' ? body.chave_nfe.replace(/^NFe/u, '') : '';
-  if (/^\d{44}$/u.test(key)) {
+  if (ACCESS_KEY_SHAPE.test(key)) {
     const model = key.slice(20, 22);
     if (model === '55') return 'nfe';
     if (model === '65') return 'nfce';

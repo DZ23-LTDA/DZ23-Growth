@@ -1,5 +1,6 @@
 import type {
   FiscalAuditEvent,
+  FiscalDocumentListFilter,
   FiscalDocumentRecord,
   FiscalDocumentRepository,
   FiscalDocumentType,
@@ -30,8 +31,9 @@ export class InMemoryFiscalDocumentRepository implements FiscalDocumentRepositor
       (item) => matches(item, scope) && item.issueIdempotencyKeyHash === keyHash,
     ) ?? null;
   }
-  async list(scope: FiscalScope, limit: number): Promise<FiscalDocumentRecord[]> {
-    return this.records.filter((item) => matches(item, scope))
+  async list(scope: FiscalScope, limit: number, filter: FiscalDocumentListFilter = {}): Promise<FiscalDocumentRecord[]> {
+    return this.records
+      .filter((item) => matches(item, scope) && (filter.createdBy === undefined || item.createdBy === filter.createdBy))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, limit);
   }
   async insert(record: FiscalDocumentRecord): Promise<boolean> {

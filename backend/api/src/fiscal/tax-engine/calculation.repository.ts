@@ -7,7 +7,11 @@
  *   com o mesmo `knownAt` é REPLAY: devolve a linha existente sem gravar outra (clique duplo não duplica). Mesmo id com
  *   resultado diferente → `TAX_CALCULATION_CONFLICT` (nunca sobrescreve).
  * - Total gravado (`totalCents`) = soma das linhas de imposto de todos os itens; o total de cada imposto em
- *   `result.totals` = soma das linhas daquele imposto (o gatilho do banco confere de novo).
+ *   `result.totals` = soma das linhas daquele imposto (o gatilho do banco confere de novo); todo imposto com linha tem
+ *   o seu total (FIX-O2). `totalCents` é o total de CONFERÊNCIA do snapshot: soma também as linhas `informative`
+ *   (destaque do ano-teste) e as retidas; o que é a recolher/destacado/retido sai das próprias linhas
+ *   (`informative`, `withheld`) e dos totais do documento do motor (`documentCents`, `withheldCents`), nunca deste
+ *   número (decisão da FIX-O2: uma regra só, igual à do gatilho do banco).
  * - `engineVersion` (`fiscal-engine:v1`) e `roundingRule` (`nbr5891-half-even-v1`) vão no snapshot: recálculo com o
  *   `knownAt` antigo, na mesma versão do motor, dá o mesmo valor.
  *
@@ -187,6 +191,13 @@ export function buildTaxCalculationSnapshot(input: TaxCalculationSnapshotInput):
     const amount = (value as { amountCents?: unknown }).amountCents;
     if (amount === undefined) continue;
     if (!isSafeInt(amount) || BigInt(amount) !== (perKind.get(kind) ?? 0n)) throw invalid(`Total de ${kind} diferente da soma dos itens.`);
+  }
+  // FIX-O2: todo imposto que tem linha nos itens tem o seu total em `result.totals` (a prova não fica pela metade).
+  for (const kind of perKind.keys()) {
+    const value = (result.totals as Record<string, unknown>)[kind];
+    if (!value || typeof value !== 'object' || (value as { amountCents?: unknown }).amountCents === undefined) {
+      throw invalid(`Falta o total de ${kind} em result.totals (o imposto tem linhas nos itens).`);
+    }
   }
   const inputSha256 = taxInputSha256(input.input);
   return {

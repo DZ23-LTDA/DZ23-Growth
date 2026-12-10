@@ -58,6 +58,14 @@ export function falhar(message: string): never {
   throw new ConversaoFiscalError(message);
 }
 
+/**
+ * FIX-O2: ordem por ponto de código (a mesma em qualquer máquina e idioma). `localeCompare` depende do idioma
+ * padrão do processo e poderia mudar a ordem do CSV — e com ela o sha256 versionado.
+ */
+export function compararCodigo(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -163,15 +171,26 @@ export function mesclarBlocos(existente: unknown, novos: readonly Record<string,
     : [];
   const tabelas = atuais.filter((bloco) => !novos.some((novo) => novo.tipo === bloco.tipo));
   tabelas.push(...novos);
-  tabelas.sort((a, b) => String(a.tipo).localeCompare(String(b.tipo)));
+  tabelas.sort((a, b) => compararCodigo(String(a.tipo), String(b.tipo)));
   return { tabelas };
 }
 
-function lerJsonOuNulo(caminho: string): unknown {
+/**
+ * FIX-O2: arquivo de entrega ausente → `null` (começa vazio). Qualquer outra falha (leitura ou JSON torto) é
+ * recusada: tratar como vazio apagaria, calado, os blocos que outros conversores já entregaram.
+ */
+export function lerJsonOuNulo(caminho: string): unknown {
+  let texto: string;
   try {
-    return JSON.parse(readFileSync(caminho, 'utf8')) as unknown;
+    texto = readFileSync(caminho, 'utf8');
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'ENOENT') return null;
+    falhar(`não foi possível ler o arquivo de entrega ${caminho}: ${(error as Error).message}`);
+  }
+  try {
+    return JSON.parse(texto) as unknown;
   } catch {
-    return null;
+    falhar(`o arquivo de entrega ${caminho} não é JSON válido; nada foi gravado (confira e apague só se for lixo).`);
   }
 }
 
@@ -181,6 +200,8 @@ export function escreverEntrega(
   tabelas: ReadonlyArray<{ tabela: TabelaConvertida; arquivos: ArquivosDaTabela }>,
   conversor: { arquivo: string },
 ): Record<string, unknown>[] {
+  // FIX-O2: lê o arquivo de entrega ANTES de gravar qualquer coisa (corrompido → recusa, nada muda).
+  const existente = args.bloco !== null ? lerJsonOuNulo(args.bloco) : null;
   mkdirSync(args.saida, { recursive: true });
   const blocos = tabelas.map(({ tabela, arquivos }) => {
     writeFileSync(join(args.saida, `${tabela.tipo}.csv.gz`), arquivos.gz);
@@ -188,7 +209,7 @@ export function escreverEntrega(
   });
   if (args.bloco !== null) {
     mkdirSync(dirname(args.bloco), { recursive: true });
-    writeFileSync(args.bloco, `${JSON.stringify(mesclarBlocos(lerJsonOuNulo(args.bloco), blocos), null, 2)}\n`, 'utf8');
+    writeFileSync(args.bloco, `${JSON.stringify(mesclarBlocos(existente, blocos), null, 2)}\n`, 'utf8');
   }
   return blocos;
 }

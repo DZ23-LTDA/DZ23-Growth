@@ -6,6 +6,7 @@
  *
  *   GET  /v1/health  /health                     saúde (sem chave)
  *   GET  /v1/me                                  o tenant da chave
+ *   GET  /v1/me/certificados                     o A1 ativo do tenant (metadados; FIX-O2)
  *   POST /v1/emissoes                            Idempotency-Key (ou idempotency_key no corpo)
  *        201 nova · 200 já processada · 409 mesma chave e outro corpo · 422 recusa antes de transmitir
  *        502 erro da SEFIN
@@ -40,6 +41,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { redactSimulatorHeaders } from './redigir-cabecalhos.js';
 
 export const NFSE_SIM_DEFAULT_API_KEY = 'onb-SINTETICO-simulador-dz23-0001';
 /** CNPJ SINTÉTICO válido do tenant padrão. */
@@ -270,6 +273,10 @@ export async function startNfseNacionalSimulator(options: {
     const errors = validateEmissao(body);
     if (errors.length > 0) return send(response, 422, problem(422, errors));
     const data = body as Record<string, unknown>;
+    // FIX-O2: o simulador só existe como homologação (XML com tpAmb 2): pedido de produção é recusado, nunca simulado.
+    if (data.ambiente === 'producao') {
+      return send(response, 422, problem(422, 'o simulador SINTETICO só atende homologação (tpAmb 2); produção nunca é simulada'));
+    }
     const key = headers['idempotency-key'] ?? (typeof data.idempotency_key === 'string' ? data.idempotency_key : '');
     if (!key) return send(response, 422, problem(422, 'informe a chave de idempotência no header `Idempotency-Key` (recomendado) ou no campo `idempotency_key` do body'));
     if (key.length < 8 || key.length > 128) return send(response, 422, problem(422, 'a chave de idempotência deve ter de 8 a 128 caracteres'));
@@ -352,7 +359,8 @@ export async function startNfseNacionalSimulator(options: {
         body = undefined;
       }
     }
-    requests.push({ method: request.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams.entries()), headers, body });
+    // FIX-O2: `requests` guarda a chave só como impressão digital; a checagem abaixo usa o cabeçalho original.
+    requests.push({ method: request.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams.entries()), headers: redactSimulatorHeaders(headers), body });
     const method = request.method ?? 'GET';
     const path = url.pathname;
 
@@ -372,6 +380,16 @@ export async function startNfseNacionalSimulator(options: {
     const tenant = apiKey ? tenants.get(apiKey) : undefined;
     if (!apiKey) return send(response, 401, problem(401, 'header X-API-Key ausente — ver docs/integrations/README.md'));
     if (!tenant) return send(response, 401, problem(401, 'credencial inválida — ver docs/integrations/README.md'));
+
+    // FIX-O2: `GET /v1/me/certificados` (CertificadoOut do openapi 0.7.0): o A1 ativo do tenant, com o CNPJ dele.
+    // Só metadados SINTETICOS (nunca PFX nem senha).
+    if (method === 'GET' && path === '/v1/me/certificados') {
+      return send(response, 200, [{
+        id: tenant.id, apelido: 'A1 SINTETICO', cnpj: tenant.cnpj, subject_cn: `EMPRESA SINTETICO:${tenant.cnpj}`, emissor: 'AC SIMULADOR-DZ23',
+        numero_serie: '00SINTETICO', valido_de: '2026-01-01T00:00:00Z', valido_ate: '2027-12-31T23:59:59Z', fingerprint_sha256: null,
+        ativo: true, created_at: new Date(startedAt).toISOString(), dias_restantes: 365,
+      }]);
+    }
 
     if (method === 'GET' && path === '/v1/me') {
       return send(response, 200, { id: tenant.id, slug: 'empresa-sintetica', nome: tenant.name, status: 'ativo', email_contato: null, api_key_prefix: tenant.apiKey.slice(0, 8), webhook_url: null, created_at: new Date(startedAt).toISOString() });

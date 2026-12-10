@@ -177,6 +177,39 @@ describe('F4-D2: regras do adaptador sem rede', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('FIX-O2: ambiente fora de producao/homologacao/simulacao falha fechado, sem chamar a rede', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ status: 'processando_autorizacao' }));
+    const adapter = new FocusProviderAdapter({ fetch: fetcher });
+    for (const environment of ['Producao', 'teste', '', undefined, null] as unknown as Array<ProviderContext['environment']>) {
+      await expect(adapter.consult(ctx(environment), { type: 'nfe', reference: 'REF1' })).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_NOT_CONNECTED', mayHaveReachedProvider: false });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('FIX-O2: cancelamento aceito pela Focus com o XML do evento fora do ar vira cancelamento_pendente (nunca erro)', async () => {
+    const chave = '35261211111111000191550010000000011100000078';
+    const cancelado = { status: 'cancelado', status_sefaz: '135', chave_nfe: `NFe${chave}`, caminho_xml_cancelamento: '/arquivos/SINTETICO-can.xml' };
+    const fetcher = vi.fn<typeof fetch>(async (input) => (String(input).includes('/arquivos/')
+      ? new Response('fora do ar', { status: 500 })
+      : Response.json(cancelado)));
+    const adapter = new FocusProviderAdapter({ fetch: fetcher });
+    const cancel = await adapter.cancel(ctx('homologacao'), { type: 'nfe', reference: 'REF1', justification: 'Cancelamento SINTETICO de teste' });
+    expect(cancel).toMatchObject({ status: 'processando', documentStatus: 'cancelamento_pendente' });
+    expect(cancel).not.toHaveProperty('protocol');
+    const consulted = await adapter.consult(ctx('homologacao'), { type: 'nfe', reference: 'REF1' });
+    expect(consulted.status).toBe('cancelamento_pendente');
+  });
+
+  it('FIX-O2: nota recebida sem documento do emitente usa o CNPJ da própria chave (nunca emitente vazio)', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ resultado: [
+      { chave_nfe: '35261211222333000181550010000000011100000079', situacao: 'autorizada', versao: '7' },
+      { chave_nfe: '35261212345678000195550010000000011100000070', situacao: 'autorizada', documento_emitente: '12345678000195', versao: '8' },
+    ] }));
+    const adapter = new FocusProviderAdapter({ fetch: fetcher });
+    const { items } = await adapter.listReceived(ctx('homologacao'), { cnpj: CNPJ, cursor: null });
+    expect(items.map((item) => item.issuerCnpj)).toEqual(['11222333000181', '12345678000195']);
+  });
+
   it('PDF da NFS-e (DANFSE em outro host) fica indisponível: CAPABILITY_UNAVAILABLE, sem chamar a rede', async () => {
     const fetcher = vi.fn<typeof fetch>();
     await expect(new FocusProviderAdapter({ fetch: fetcher }).downloadPdf(ctx('producao'), { type: 'nfse', reference: 'REF1' }))
@@ -213,6 +246,14 @@ describe('F4-D2: aviso (webhook) da Focus', () => {
     const notice = verifyFocusWebhook(config, body, { authorization: SEGREDO_AVISO });
     expect(notice).toEqual({ reference: 'REF-SINTETICO-1', type: 'nfe', noticeId: null });
     expect(notice).not.toHaveProperty('status');
+  });
+
+  it('FIX-O1: chave de emitente com CNPJ alfanumérico também dá a dica do modelo (NT Conjunta 2025.001 §5)', () => {
+    const alfa = (chave: string) => Buffer.from(JSON.stringify({ ref: 'REF-SINTETICO-2', status: 'autorizado', chave_nfe: `NFe${chave}` }));
+    expect(verifyFocusWebhook(config, alfa('35261212ABC34501DE35550010000001231123456781'), { authorization: SEGREDO_AVISO }).type).toBe('nfe');
+    expect(verifyFocusWebhook(config, alfa('35261212ABC34501DE35650010000001231123456784'), { authorization: SEGREDO_AVISO }).type).toBe('nfce');
+    // Letra fora das posições do CNPJ não é chave: sem dica (a reconsulta decide).
+    expect(verifyFocusWebhook(config, alfa('3526121111111100019155001000000001110000007A'), { authorization: SEGREDO_AVISO }).type).toBeNull();
   });
 
   it('nome de cabeçalho configurável e sem diferença de maiúsculas', () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -242,6 +242,20 @@ describeWithDatabase('F4-B4: troca da versão antiga do cClassTrib pela oficial 
     expect(again).toMatchObject({ removedReplaced: 0, removedUnused: 0, keptAsHistory: 0, codesOnlyInPrevious: ['000010'] });
     expect(again.products.map((item) => [item.itemId, item.reason])).toEqual([[gone, 'so_na_anterior']]);
     expect(await loads()).toHaveLength(1);
+  });
+
+  it('FIX-O2: nenhuma linha antiga achada e sha anterior nunca registrado → FISCAL_SUPERSEDE_PREVIOUS_NOT_FOUND (nunca sucesso calado)', async () => {
+    await loadNew();
+    // Versão antiga gravada com a MESMA source_version da nova: o filtro `source_version <> nova` não a vê.
+    await insertOld('000009', 'Antiga com a mesma versão SINTETICO', `SINTETICO B4 fonte antiga ${tag}`, NEW);
+    const unknownSha = createHash('sha256').update(`nunca-carregado-${tag}`).digest('hex');
+    await expect(supersedeReferenceVersion(admin, { type: 'cclasstrib', currentSourceVersion: NEW, previousFileSha256: unknownSha }))
+      .rejects.toMatchObject({ code: 'FISCAL_SUPERSEDE_PREVIOUS_NOT_FOUND' });
+    // Depois de uma troca já aplicada (o sha está em fiscal_reference_loads), rodar de novo segue sem mudar nada.
+    await insertOld('000010', 'Antiga SINTETICO', `SINTETICO B4 fonte antiga ${tag}`, OLD);
+    await supersedeReferenceVersion(admin, { type: 'cclasstrib', currentSourceVersion: NEW, previousFileSha256: unknownSha });
+    await expect(supersedeReferenceVersion(admin, { type: 'cclasstrib', currentSourceVersion: NEW, previousFileSha256: unknownSha }))
+      .resolves.toMatchObject({ removedReplaced: 0, removedUnused: 0, keptAsHistory: 0 });
   });
 
   it('lê o TSV de divergências do conversor e recusa cabeçalho ou código inesperado', () => {

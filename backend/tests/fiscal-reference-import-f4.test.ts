@@ -265,6 +265,50 @@ describe('F4-B1: cada carga grava fiscal_reference_loads', () => {
     expect(params).toContainEqual(['SP', 'RJ', 'SP']);
   });
 
+  it('FIX-O1: recarga /1 (ou /2 sem a coluna) não toca attributes nem parent_code existentes; /2 grava a coluna que vier', async () => {
+    const upsertOf = async (directory: string) => {
+      const { client, calls } = recordingClient();
+      await importFiscalReferenceDirectory(client, directory);
+      return calls.find((call) => call.text.startsWith('INSERT INTO public.fiscal_reference_codes'))!.text;
+    };
+    const setClause = (text: string) => text.slice(text.indexOf('DO UPDATE'));
+    const row = ['000001', 'Tributação integral SINTETICO', '2026-01-01', ''];
+
+    // Carga /2 com attributes e parent_code: grava os dois (inclusive no UPDATE e na comparação).
+    const full = tempDir();
+    writeFiscalDirectory(full, [{ tipo: 'cclasstrib', header: [...BASE_COLUMNS, 'attributes', 'parent_code'], rows: [[...row, '{"reducao_base":false}', '000']] }]);
+    const fullSet = setClause(await upsertOf(full));
+    expect(fullSet).toMatch(/attributes = EXCLUDED\.attributes/u);
+    expect(fullSet).toMatch(/parent_code = EXCLUDED\.parent_code/u);
+    expect(fullSet).toMatch(/f\.attributes, f\.parent_code/u);
+
+    // Recarga /1 da mesma tabela: só código, descrição e vigência (e fonte); attributes e parent_code ficam como estão.
+    const legacy = tempDir();
+    writeFiscalDirectory(legacy, [{ tipo: 'cclasstrib', rows: [row] }], { format: 'dz23-tabelas-fiscais/1' });
+    const legacySet = setClause(await upsertOf(legacy));
+    expect(legacySet).toMatch(/description = EXCLUDED\.description, valid_to = EXCLUDED\.valid_to/u);
+    expect(legacySet).not.toMatch(/attributes/u);
+    expect(legacySet).not.toMatch(/parent_code/u);
+
+    // /2 só com attributes: grava attributes e não toca parent_code.
+    const onlyAttributes = tempDir();
+    writeFiscalDirectory(onlyAttributes, [{ tipo: 'cclasstrib', header: [...BASE_COLUMNS, 'attributes'], rows: [[...row, '{}']] }]);
+    const attributesSet = setClause(await upsertOf(onlyAttributes));
+    expect(attributesSet).toMatch(/attributes = EXCLUDED\.attributes/u);
+    expect(attributesSet).not.toMatch(/parent_code/u);
+
+    // /2 só com parent_code: grava parent_code e não toca attributes.
+    const onlyParent = tempDir();
+    writeFiscalDirectory(onlyParent, [{ tipo: 'cclasstrib', header: [...BASE_COLUMNS, 'parent_code'], rows: [[...row, '000']] }]);
+    const parentSet = setClause(await upsertOf(onlyParent));
+    expect(parentSet).toMatch(/parent_code = EXCLUDED\.parent_code/u);
+    expect(parentSet).not.toMatch(/attributes/u);
+
+    // A leitura marca quais colunas a carga traz.
+    expect((await readFiscalReferenceDirectory(legacy)).tables[0]).toMatchObject({ hasAttributes: false, hasParentCode: false });
+    expect((await readFiscalReferenceDirectory(full)).tables[0]).toMatchObject({ hasAttributes: true, hasParentCode: true });
+  });
+
   it('a falha ao gravar a carga desfaz tudo (ROLLBACK) e a carga não fica pela metade', async () => {
     const dir = tempDir();
     writeFiscalDirectory(dir, sampleF4Tables());

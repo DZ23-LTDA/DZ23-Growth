@@ -91,9 +91,10 @@ export class FiscalFocusService {
   /**
    * F4 onda 0 (auditoria): com `ownOnly` (perfil com "só os seus" em `fiscal`), só as notas que a
    * própria pessoa emitiu (`createdBy`). A rota decide pelo perfil; o serviço falha fechado.
+   * FIX-O1: o filtro vai para o repositório (WHERE antes do LIMIT); o filtro de cá fica como segunda trava.
    */
   async list(context: FiscalActorContext, limit = 100, scope: FiscalOwnershipScope = {}): Promise<FiscalDocumentView[]> {
-    const records = await this.options.repository.list(context, limit);
+    const records = await this.options.repository.list(context, limit, scope.ownOnly ? { createdBy: context.actorId } : {});
     return records.filter((record) => !scope.ownOnly || record.createdBy === context.actorId).map(toView);
   }
 

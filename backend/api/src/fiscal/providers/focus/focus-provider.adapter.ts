@@ -545,8 +545,15 @@ export class FocusProviderAdapter implements FiscalProviderClientV2 {
         });
       }
       baseUrl = this.simulatorUrl;
+    } else if (ctx.environment === 'producao') {
+      baseUrl = FOCUS_PRODUCTION_URL;
+    } else if (ctx.environment === 'homologacao') {
+      baseUrl = FOCUS_HOMOLOGATION_URL;
     } else {
-      baseUrl = ctx.environment === 'producao' ? FOCUS_PRODUCTION_URL : FOCUS_HOMOLOGATION_URL;
+      // FIX-O2: ambiente desconhecido nunca vira homologação calado (falha fechado, nada sai).
+      throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED', {
+        message: 'O ambiente fiscal da empresa está inválido. Nada foi enviado; revise o ambiente em Configurações fiscais.',
+      });
     }
     if (ctx.credential.baseUrl !== undefined && ctx.credential.baseUrl !== '') {
       if (originOf(ctx.credential.baseUrl) !== baseUrl) {
@@ -596,7 +603,15 @@ export class FocusProviderAdapter implements FiscalProviderClientV2 {
     if (type !== 'nfe' && type !== 'nfce') return response;
     const path = text(payload.caminho_xml_cancelamento);
     if (!path) return response;
-    const proof = eventProtocolFromXml(await this.downloadText(call, path), '110111');
+    let xml: string;
+    try {
+      xml = await this.downloadText(call, path);
+    } catch {
+      // FIX-O2: o cancelamento já foi aceito; sem o XML do evento não há protocolo → `cancelamento_pendente`
+      // (a reconsulta conclui). Nunca vira erro de quem cancelou.
+      return response;
+    }
+    const proof = eventProtocolFromXml(xml, '110111');
     if (!proof) return response;
     return {
       ...response,
@@ -698,7 +713,8 @@ function receivedSummary(item: Record<string, unknown>): ReceivedSummary | null 
   const version = text(item.versao);
   return {
     accessKey,
-    issuerCnpj: text(item.documento_emitente) ?? '',
+    // FIX-O2: sem `documento_emitente`, o CNPJ/CPF do emitente vem da própria chave (posições 7 a 20, já conferida).
+    issuerCnpj: text(item.documento_emitente) ?? accessKey.slice(6, 20),
     issuerName: text(item.nome_emitente) ?? null,
     issuedAt: text(item.data_emissao) ?? null,
     totalCents,

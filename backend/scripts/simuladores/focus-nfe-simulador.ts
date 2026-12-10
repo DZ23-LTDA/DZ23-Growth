@@ -32,6 +32,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { accessKeyCheckDigit } from '../../shared/src/fiscal-keys.js';
+import { redactSimulatorHeaders } from './redigir-cabecalhos.js';
 
 export const FOCUS_SIMULATOR_DEFAULT_TOKEN = 'token-simulador-focus-SINTETICO';
 export const FOCUS_SIMULATOR_RECEIVED_ISSUER_CNPJ = '11222333000181';
@@ -407,7 +408,8 @@ export async function startFocusNfeSimulator(options: {
     for (const [name, value] of Object.entries(request.headers)) if (typeof value === 'string') headers[name] = value;
     const parsed = await readBody(request);
     const body = parsed.ok ? parsed.value : undefined;
-    requests.push({ method: request.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams.entries()), headers, body });
+    // FIX-O2: `requests` guarda o token só como impressão digital; a checagem abaixo usa o cabeçalho original.
+    requests.push({ method: request.method ?? '', path: url.pathname, query: Object.fromEntries(url.searchParams.entries()), headers: redactSimulatorHeaders(headers), body });
     if (!parsed.ok) return send(response, parsed.reason === 'too_large' ? 413 : 415, error('formato_invalido', 'Recebida requisição inválida.'));
     if (headers.authorization !== expectedAuth) {
       response.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });

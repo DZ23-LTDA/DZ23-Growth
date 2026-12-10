@@ -54,6 +54,8 @@ export function instantKey(value: Date | string): string {
 
 /** A regra vale na data do fato (vigência) E era a versão conhecida no instante `knownAt` (conhecimento). */
 export function isVisibleAt(rule: Pick<TaxRule, 'validFrom' | 'validTo' | 'recordedAt' | 'supersededAt'>, factDate: string, knownAt: Date | string): boolean {
+  // FIX-O2: a vigência compara texto AAAA-MM-DD; data torta nunca vira "vale"/"não vale" calado.
+  if (!isCalendarDate(factDate)) throw new TaxRuleError('TAX_FACT_DATE_INVALID');
   const known = instantKey(knownAt);
   const validNow = rule.validFrom <= factDate && (rule.validTo === null || factDate < rule.validTo);
   const knownNow = instantKey(rule.recordedAt) <= known && (rule.supersededAt === null || known < instantKey(rule.supersededAt));

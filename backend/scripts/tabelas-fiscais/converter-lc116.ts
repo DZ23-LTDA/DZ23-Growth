@@ -74,7 +74,7 @@ export function convertLc116(sheet: readonly SheetLine[]): ConvertedRow[] {
     return { code, description, validFrom: LC116_SOURCES.lc116.validFrom, validTo: '', attributes: '', parentCode: '' };
   });
   if (rows.length === 0) fail('a planilha não tem nenhum item.');
-  return rows.sort((a, b) => a.code.localeCompare(b.code));
+  return rows.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) /* FIX-O2: ponto de código, igual em qualquer idioma */);
 }
 
 export function main(argv: readonly string[]): void {

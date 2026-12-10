@@ -1,6 +1,6 @@
 {
   "repo": "dz23-ia",
-  "commit": "48f079284a15f394acafa87cc0c49e361ce1f442",
+  "commit": "de5dd5f74d8be849b6b0cff62987e5e31bd46c9b",
   "branch": "dz23/f4-fiscal-notas-reforma",
   "mode": "tracked",
   "file_count": 4351,
@@ -100,7 +100,7 @@
     },
     {
       "path": "PENDENCIAS.md",
-      "size": 22432
+      "size": 23812
     },
     {
       "path": "README.md",
@@ -3176,7 +3176,7 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/drizzle-fiscal-focus.repository.ts",
-      "size": 7226
+      "size": 7395
     },
     {
       "path": "backend/api/src/fiscal-focus/drizzle-fiscal-product-import.repository.ts",
@@ -3192,11 +3192,11 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-focus.service.ts",
-      "size": 19111
+      "size": 19275
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-focus.types.ts",
-      "size": 4921
+      "size": 5197
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-product-import.service.ts",
@@ -3212,7 +3212,7 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/in-memory-fiscal-focus.repository.ts",
-      "size": 3153
+      "size": 3304
     },
     {
       "path": "backend/api/src/fiscal-focus/in-memory-fiscal-product-import.repository.ts",
@@ -3224,7 +3224,7 @@
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.import.ts",
-      "size": 26577
+      "size": 27708
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.repository.ts",
@@ -3256,7 +3256,7 @@
     },
     {
       "path": "backend/api/src/fiscal/providers/focus/focus-webhook.ts",
-      "size": 4445
+      "size": 4527
     },
     {
       "path": "backend/api/src/fiscal/providers/focus/index.ts",
@@ -3288,7 +3288,7 @@
     },
     {
       "path": "backend/api/src/fiscal/providers/status-mapping.ts",
-      "size": 12531
+      "size": 12488
     },
     {
       "path": "backend/api/src/fiscal/tax-engine/calculation.repository.ts",
@@ -6448,7 +6448,7 @@
     },
     {
       "path": "backend/shared/src/fiscal-keys.ts",
-      "size": 4090
+      "size": 4262
     },
     {
       "path": "backend/shared/src/fiscal-math.ts",
@@ -8208,7 +8208,7 @@
     },
     {
       "path": "backend/tests/f4-fiscal-own-only.test.ts",
-      "size": 3447
+      "size": 7264
     },
     {
       "path": "backend/tests/f4-recursos-de-acesso-migration.test.ts",
@@ -8236,7 +8236,7 @@
     },
     {
       "path": "backend/tests/f4-tabelas-fiscais-ampliadas.integration.test.ts",
-      "size": 23612
+      "size": 25998
     },
     {
       "path": "backend/tests/fastify-auth-plugin.test.ts",
@@ -8364,7 +8364,7 @@
     },
     {
       "path": "backend/tests/fiscal-provider-status-mapping.test.ts",
-      "size": 19329
+      "size": 21578
     },
     {
       "path": "backend/tests/fiscal-reference-endpoint.test.ts",
@@ -8372,7 +8372,7 @@
     },
     {
       "path": "backend/tests/fiscal-reference-import-f4.test.ts",
-      "size": 21027
+      "size": 23859
     },
     {
       "path": "backend/tests/fiscal-reference-import.test.ts",
@@ -8520,7 +8520,7 @@
     },
     {
       "path": "backend/tests/focus-provider-adapter.test.ts",
-      "size": 14926
+      "size": 15718
     },
     {
       "path": "backend/tests/frontend-api-contracts.test.ts",
@@ -10552,7 +10552,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 410729
+      "size": 416764
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",

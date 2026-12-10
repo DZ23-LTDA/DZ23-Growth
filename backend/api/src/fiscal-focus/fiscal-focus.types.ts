@@ -106,6 +106,11 @@ export interface FiscalOwnershipScope {
   ownOnly?: boolean;
 }
 
+export interface FiscalDocumentListFilter {
+  /** Só as notas emitidas por esta pessoa. */
+  createdBy?: string;
+}
+
 export interface FiscalDocumentView {
   id: string;
   providerId: FiscalProviderId;
@@ -142,7 +147,8 @@ export interface FiscalDocumentRepository {
     scope: FiscalScope,
     keyHash: string,
   ): Promise<FiscalDocumentRecord | null>;
-  list(scope: FiscalScope, limit: number): Promise<FiscalDocumentRecord[]>;
+  /** `createdBy` filtra no próprio banco (antes do limite): "só os seus" nunca perde notas pela janela. FIX-O1. */
+  list(scope: FiscalScope, limit: number, filter?: FiscalDocumentListFilter): Promise<FiscalDocumentRecord[]>;
   insert(record: FiscalDocumentRecord): Promise<boolean>;
   /** Desfaz a reserva ainda em 'submitting' (nada foi enviado ao provedor). F0-D6c. */
   deleteSubmittingReservation(record: FiscalDocumentRecord): Promise<void>;

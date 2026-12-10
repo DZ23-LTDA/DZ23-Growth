@@ -30,6 +30,7 @@
 import {
   OPEN_NOTAS_PATHS,
   OpenNotasDocumentError,
+  certificateCnpjMatch,
   invoiceIdFrom,
   mapOpenNotasSefinError,
   mapOpenNotasStatus,
@@ -111,6 +112,15 @@ function parseJson(bytes: Buffer): Record<string, unknown> | null {
   }
 }
 
+/** JSON de qualquer forma (lista ou objeto); ilegível → null. */
+function parseJsonValue(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(bytes.toString('utf8')) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 function capabilityUnavailable(what: string): ProviderError {
   return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', {
     message: `O piloto open_notas_br só emite, consulta e cancela NFS-e Nacional; ${what} não está disponível nele. Nada foi enviado.`,
@@ -166,6 +176,9 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       if (error instanceof OpenNotasDocumentError) throw rejected(`${error.message}. Nada foi enviado ao provedor.`);
       throw error;
     }
+    // FIX-O2: o corpo do 0.7.0 não leva o CNPJ do prestador (o provedor emite pelo tenant da chave). Antes de
+    // transmitir, a chave tem de ser da empresa: certificado A1 ativo com a raiz do CNPJ do emitente.
+    await this.assertCredentialBelongsToEmitter(ctx);
     const response = await this.request(ctx, 'POST', OPEN_NOTAS_PATHS.emissions, { body, idempotencyKey: reference });
     const json = parseJson(response.bytes) ?? {};
 
@@ -200,7 +213,20 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
         const reconciled = await this.request(ctx, 'POST', OPEN_NOTAS_PATHS.reconcile(id), {});
         const json = parseJson(reconciled.bytes);
         if (reconciled.status === 200 && json) return this.outcome(ctx, mapOpenNotasStatus(json, 200, ctx.environment, ctx.emitterCnpj), json, 200);
-        if (reconciled.status !== 409 && reconciled.status !== 422) this.throwForTransportStatus(reconciled.status, 'reconciliação');
+        if (reconciled.status !== 409 && reconciled.status !== 422) {
+          this.throwForTransportStatus(reconciled.status, 'reconciliação');
+          // FIX-O2: erro da reconciliação nunca devolve o estado antigo calado.
+          if (reconciled.status === 502 && json && typeof json.tipo === 'string') {
+            const sefin = mapOpenNotasSefinError(json);
+            // `erro_envio` aqui quer dizer "não deu para perguntar à SEFIN": a nota segue em processamento (nunca
+            // "não enviada", que liberaria um reenvio de algo que pode ter sido emitido).
+            const status = sefin.status === 'erro_envio' ? { status: 'processando' as const } : sefin;
+            return this.outcome(ctx, status, json, 502, `reconciliacao_${json.tipo}`.slice(0, 100));
+          }
+          if (reconciled.status >= 500) {
+            return this.outcome(ctx, { status: 'situacao_incerta' }, json ?? {}, reconciled.status, `reconciliacao_http_${reconciled.status}`);
+          }
+        }
       }
     }
     return this.outcome(ctx, mapOpenNotasStatus(found, 200, ctx.environment, ctx.emitterCnpj), found, 200);
@@ -339,6 +365,19 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
     if (!ctx.credential.apiKey) throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED');
   }
 
+  /** FIX-O2: a chave é desta empresa? (certificado A1 ativo com a raiz do CNPJ do emitente). Nada sai se não for. */
+  private async assertCredentialBelongsToEmitter(ctx: ProviderContext): Promise<void> {
+    const response = await this.request(ctx, 'GET', OPEN_NOTAS_PATHS.certificates, {});
+    this.throwForTransportStatus(response.status, 'conferência do certificado');
+    const match = certificateCnpjMatch(response.status === 200 ? parseJsonValue(response.bytes) : null, ctx.emitterCnpj);
+    if (match === 'other') {
+      throw rejected('A chave do open_notas_br desta conexão é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Nada foi enviado; conecte a chave da própria empresa em Configurações fiscais.');
+    }
+    if (match === 'none') {
+      throw rejected('O open_notas_br não mostrou um certificado A1 ativo com o CNPJ desta empresa. Nada foi enviado; envie o certificado da empresa e tente de novo.');
+    }
+  }
+
   private checkedReference(reference: string): string {
     if (typeof reference !== 'string' || !REFERENCE_PATTERN.test(reference)) throw rejected('Referência da nota inválida para o open_notas_br (8 a 128 caracteres). Nada foi enviado.');
     return reference;
@@ -475,32 +514,52 @@ async function readWithLimit(response: Response, maxBytes: number): Promise<Buff
 
 /**
  * Validação da chave ao conectar a empresa (junção: `integration-provider.registry.ts`, provedor
- * `open_notas_br`): `GET /v1/me` — o próprio tenant, sem nota, sem dado de cliente, sem custo.
+ * `open_notas_br`): `GET /v1/me` — o próprio tenant, sem nota, sem dado de cliente, sem custo — e (FIX-O2)
+ * `GET /v1/me/certificados`: certificado A1 ativo de OUTRA raiz de CNPJ → a chave é de outra empresa, recusada.
+ * Sem certificado ainda (o A1 sobe depois, pela própria conexão) a chave entra; a emissão confere de novo e não
+ * transmite sem certificado da empresa.
  */
 export async function validateOpenNotasCredential(input: {
   mode: Exclude<OpenNotasMode, 'none'>;
   baseUrl: string;
   apiKey: string;
+  /** CNPJ do estabelecimento/empresa que está conectando a chave. */
+  expectedCnpj: string;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }): Promise<Record<string, never>> {
   const apiKey = input.apiKey.trim();
   if (apiKey.length < 8 || apiKey.length > 512) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
   const base = normalizeOpenNotasBaseUrl(input.baseUrl, input.mode === 'simulador' ? 'loopback' : 'private_or_tls');
-  let response: Response;
-  try {
-    response = await (input.fetch ?? globalThis.fetch)(new URL(`${base}${OPEN_NOTAS_PATHS.me}`), {
-      method: 'GET',
-      headers: { accept: 'application/json', 'x-api-key': apiKey },
-      redirect: 'error',
-      signal: AbortSignal.timeout(input.timeoutMs ?? 8_000),
+  const get = async (path: string): Promise<{ status: number; bytes: Buffer }> => {
+    let response: Response;
+    try {
+      response = await (input.fetch ?? globalThis.fetch)(new URL(`${base}${path}`), {
+        method: 'GET',
+        headers: { accept: 'application/json', 'x-api-key': apiKey },
+        redirect: 'error',
+        signal: AbortSignal.timeout(input.timeoutMs ?? 8_000),
+      });
+    } catch (error) {
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { cause: error });
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await readWithLimit(response, MAX_JSON_BYTES);
+    } catch (error) {
+      throw new ProviderError(error instanceof ResponseTooLarge ? 'FISCAL_PROVIDER_RESPONSE_TOO_LARGE' : 'FISCAL_PROVIDER_UNREACHABLE', { cause: error });
+    }
+    if (response.status === 401 || response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
+    return { status: response.status, bytes };
+  };
+  await get(OPEN_NOTAS_PATHS.me);
+  const certificates = await get(OPEN_NOTAS_PATHS.certificates);
+  if (certificateCnpjMatch(parseJsonValue(certificates.bytes), input.expectedCnpj) === 'other') {
+    throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED', {
+      message: 'Esta chave do open_notas_br é de outra empresa (o certificado A1 dela tem outra raiz de CNPJ). Use a chave da própria empresa.',
     });
-  } catch (error) {
-    throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { cause: error });
   }
-  await response.body?.cancel().catch(() => undefined);
-  if (response.status === 401 || response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
-  if (response.status !== 200) throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
   return {};
 }
 

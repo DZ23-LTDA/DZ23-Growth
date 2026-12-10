@@ -45,6 +45,8 @@ export class FiscalKeyError extends Error {
 }
 
 const KEY_SHAPE = /^[0-9]{6}[A-Z0-9]{12}[0-9]{26}$/u;
+/** Forma oficial da chave de 44 posições (sem conferir o DV). Uso só como dica; para aceitar, `isValidAccessKey`. */
+export const ACCESS_KEY_SHAPE: RegExp = KEY_SHAPE;
 const BASE_SHAPE = /^[0-9]{6}[A-Z0-9]{12}[0-9]{25}$/u;
 const MODELS: readonly AccessKeyModel[] = ['55', '65', '57', '58'];
 

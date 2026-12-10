@@ -16,6 +16,7 @@ import {
   startFocusNfeSimulator,
   type FocusNfeSimulator,
 } from '../scripts/simuladores/focus-nfe-simulador.js';
+import { simulatorSecretFingerprint } from '../scripts/simuladores/redigir-cabecalhos.js';
 
 /*
  * F4-D2: teste de CONTRATO da Focus NFe. O adaptador REAL (focus-provider.adapter.ts + focus-nfe.client.ts) roda
@@ -138,7 +139,11 @@ describe('contrato Focus NFe contra o simulador local', () => {
 
     const [post, get] = simulator.requests.slice(before);
     expect(post).toMatchObject({ method: 'POST', path: '/v2/nfe', query: { ref: reference } });
-    expect(post!.headers.authorization).toBe(`Basic ${Buffer.from(`${FOCUS_SIMULATOR_DEFAULT_TOKEN}:`).toString('base64')}`);
+    // FIX-O2: o simulador confere o token, mas guarda só a impressão digital (nunca o segredo em `requests`).
+    const basic = `Basic ${Buffer.from(`${FOCUS_SIMULATOR_DEFAULT_TOKEN}:`).toString('base64')}`;
+    expect(post!.headers.authorization).toBe(simulatorSecretFingerprint(basic));
+    expect(JSON.stringify(simulator.requests)).not.toContain(basic.slice('Basic '.length));
+    expect(JSON.stringify(simulator.requests)).not.toContain(FOCUS_SIMULATOR_DEFAULT_TOKEN);
     expect(post!.body).toMatchObject({ cnpj_emitente: CNPJ, valor_total: '123.45', items: [{ icms_aliquota: '18.0000', icms_valor: '22.22' }] });
     expect(JSON.stringify(post!.body)).not.toContain(FOCUS_SIMULATOR_DEFAULT_TOKEN);
     expect(get).toMatchObject({ method: 'GET', path: `/v2/nfe/${reference}`, query: { completa: '1' } });

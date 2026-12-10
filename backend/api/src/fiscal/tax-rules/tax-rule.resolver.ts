@@ -33,6 +33,8 @@ const TAX_LABELS: Readonly<Record<TaxKind, string>> = {
 
 export const taxKindLabel = (kind: TaxKind): string => TAX_LABELS[kind];
 
+const ESTABLISHMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
 const ruleRef = (rule: Pick<TaxRule, 'id' | 'version'>) => `${rule.id}@v${rule.version}`;
 
 function describeCriteria(match: TaxRuleMatch, jurisdiction: { uf: string | null; cityIbge: string | null }): string {
@@ -128,11 +130,17 @@ export function createTaxRuleResolver(dependencies: { repository: TaxRuleReposit
     throw new TaxRuleError('TAX_RULE_QUERY_INVALID', 'Resolvedor sem repositório ou sem relógio injetado.');
   }
   return {
-    async resolve(scope, query) {
+    async resolve(rawScope, query) {
       validateQuery(query);
-      if (!scope?.tenantId?.trim() || !scope.companyId?.trim() || !scope.establishmentId?.trim()) {
+      if (!rawScope?.tenantId?.trim() || !rawScope.companyId?.trim() || !rawScope.establishmentId?.trim()) {
         throw new TaxRuleError('TAX_RULE_QUERY_INVALID', 'Escopo sem inquilino, empresa ou estabelecimento.');
       }
+      // FIX-O2: o estabelecimento é um uuid; normalizado uma vez (sem espaços, minúsculo), como o da regra gravada.
+      const establishmentId = rawScope.establishmentId.trim().toLowerCase();
+      if (!ESTABLISHMENT_UUID.test(establishmentId)) {
+        throw new TaxRuleError('TAX_RULE_QUERY_INVALID', 'Estabelecimento do escopo inválido (uuid).');
+      }
+      const scope: TaxRuleResolverScope = { ...rawScope, establishmentId };
       const reference = dependencies.clock.now();
       if (!(reference instanceof Date) || Number.isNaN(reference.getTime())) throw new TaxRuleError('TAX_KNOWN_AT_INVALID', 'Relógio injetado inválido.');
       if (query.knownAt.getTime() > reference.getTime()) throw new TaxRuleError('TAX_KNOWN_AT_IN_FUTURE');

@@ -224,6 +224,24 @@ describe('F4-C1: resolvedor bi-temporal das regras tributárias', () => {
     expect(isVisibleAt(rule, '2026-12-20', at('2026-12-15T12:00:00.001Z'))).toBe(true);
     expect(instantKey(at('2026-12-15T12:00:00.123Z'))).toBe('2026-12-15T12:00:00.123000Z');
   });
+
+  it('FIX-O2: isVisibleAt recusa data do fato fora de AAAA-MM-DD (nunca compara texto torto)', () => {
+    const rule = { validFrom: '2026-01-01', validTo: null, recordedAt: '2026-12-01T00:00:00.000000Z', supersededAt: null };
+    for (const factDate of ['31/12/2026', '2026-1-5', '', '2026-02-30']) {
+      expect(() => isVisibleAt(rule, factDate, at('2026-12-20T00:00:00Z'))).toThrow(expect.objectContaining({ code: 'TAX_FACT_DATE_INVALID' }));
+    }
+  });
+
+  it('FIX-O2: estabelecimento do escopo precisa ser um uuid; caixa e espaços não mudam a regra escolhida', async () => {
+    const repository = new InMemoryTaxRuleRepository();
+    repository.record('empresa', companyRule({ ratePpm: 170000 }), at('2026-12-01T00:00:00Z'), OWNER);
+    repository.record('filial', companyRule({ ratePpm: 120000, scope: { kind: 'estabelecimento', establishmentId: SCOPE.establishmentId } }),
+      at('2026-12-01T00:00:00Z'), OWNER);
+    const resolver = createTaxRuleResolver({ repository, clock: fixedClock('2026-12-31T00:00:00Z') });
+    await expect(resolver.resolve({ ...SCOPE, establishmentId: 'filial-1' }, query())).rejects.toMatchObject({ code: 'TAX_RULE_QUERY_INVALID' });
+    const upper = await resolver.resolve({ ...SCOPE, establishmentId: ` ${SCOPE.establishmentId.toUpperCase()} ` }, query());
+    expect(upper).toMatchObject({ ok: true, rule: { id: 'filial', ratePpm: 120000 } });
+  });
 });
 
 describe('F4-C1: snapshot do cálculo', () => {
@@ -282,6 +300,32 @@ describe('F4-C1: snapshot do cálculo', () => {
     (wrongKind.result.totals as Record<string, { amountCents: number }>).icms!.amountCents = 1;
     await expect(repository.insert(undefined, wrongKind)).rejects.toMatchObject({ code: 'TAX_CALCULATION_INVALID' });
     await expect(repository.insert(undefined, snapshot({ rules: [] }))).rejects.toMatchObject({ code: 'TAX_CALCULATION_INVALID' });
+  });
+
+  it('FIX-O2: imposto com linhas nos itens e sem total em result.totals é recusado (prova completa)', async () => {
+    const repository = new InMemoryTaxCalculationRepository();
+    const missing = snapshot();
+    missing.result.totals = { productsCents: 66670 };
+    await expect(repository.insert(undefined, missing)).rejects.toMatchObject({ code: 'TAX_CALCULATION_INVALID' });
+    const withoutAmount = snapshot();
+    withoutAmount.result.totals = { icms: { baseCents: 66670 } };
+    await expect(repository.insert(undefined, withoutAmount)).rejects.toMatchObject({ code: 'TAX_CALCULATION_INVALID' });
+  });
+
+  it('FIX-O2: linha informativa entra no total de conferência e no total do seu imposto (regra única do snapshot)', async () => {
+    const repository = new InMemoryTaxCalculationRepository();
+    const informative = snapshot({
+      rules: [ruleRef, { id: 'cbs-teste', version: 1 }],
+      result: {
+        items: [{ itemId: 'i1', taxes: [
+          { taxKind: 'icms', cst: '00', baseCents: 66670, ratePpm: 170000, amountCents: 11334, ruleId: 'icms-xx', ruleVersion: 1, informative: false, withheld: false },
+          { taxKind: 'cbs', cst: '000', baseCents: 66670, ratePpm: 9000, amountCents: 600, ruleId: 'cbs-teste', ruleVersion: 1, informative: true, withheld: false },
+        ] }],
+        totals: { icms: { baseCents: 66670, amountCents: 11334 }, cbs: { baseCents: 66670, amountCents: 600 } },
+      },
+      totalCents: 11934,
+    });
+    await expect(repository.insert(undefined, informative)).resolves.toMatchObject({ replay: false });
   });
 
   it('o hash do insumo não depende da ordem das chaves', () => {
