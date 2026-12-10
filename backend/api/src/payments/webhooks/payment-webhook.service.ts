@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { businessToday } from '../../../../shared/src/finance.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { imputePayment } from '../../finance/ledger/settlement-imputation.js';
 import { ledgerProviderFeePort, providerFeeCents } from './provider-fee.js';
@@ -135,6 +137,8 @@ export interface SettlementPort<Tx> extends ProviderFeePort<Tx> {
   chargesAccount(tx: Tx, scope: FinanceScope): Promise<{ accountId: string; fallback: boolean } | null>;
   /** F3-AE: evento contábil do fato (pagamento sem título, estorno no provedor), na transação do aviso. */
   recordEvent(tx: Tx, scope: FinanceScope, request: AccountingEventRequest): Promise<AccountingEventRecordResult>;
+  /** F3-FIX16 (A2): fuso de negócio da empresa, na transação (o dia do pagamento é o dela). Sem isto: America/Sao_Paulo. */
+  timeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
 }
 
 export interface PaymentWebhookServiceDeps<Tx> {
@@ -220,12 +224,15 @@ function sameScope(a: FinanceScope, b: FinanceScope): boolean {
   return a.tenantId === b.tenantId && a.companyId === b.companyId;
 }
 
-/** Dia do pagamento em Brasília (data pura vem como está) e o instante para gravar. */
-export function paymentDay(paidAt: string): { paidOn: string; paidAtIso: string } {
+/**
+ * Dia do pagamento no fuso de negócio da EMPRESA (F3-FIX16/A2; F3-FUSO, padrão America/Sao_Paulo) — data pura vem como
+ * está — e o instante para gravar. Quem chama lê o fuso na transação da empresa (`SettlementPort.timeZone`).
+ */
+export function paymentDay(paidAt: string, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): { paidOn: string; paidAtIso: string } {
   if (DATE.test(paidAt)) return { paidOn: paidAt, paidAtIso: new Date(`${paidAt}T12:00:00.000-03:00`).toISOString() };
   const instant = new Date(paidAt);
   if (Number.isNaN(instant.getTime())) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
-  return { paidOn: businessToday(instant), paidAtIso: instant.toISOString() };
+  return { paidOn: businessToday(instant, timeZone), paidAtIso: instant.toISOString() };
 }
 
 /**
@@ -560,11 +567,16 @@ export class PaymentWebhookService<Tx = unknown> {
     return false;
   }
 
+  /** F3-FIX16 (A2): fuso de negócio da empresa na transação dela (padrão America/Sao_Paulo). */
+  private async zoneOf(tx: Tx, scope: FinanceScope): Promise<string> {
+    return this.deps.ledger.timeZone ? this.deps.ledger.timeZone(tx, scope) : DEFAULT_BUSINESS_TIME_ZONE;
+  }
+
   /** A baixa de um pagamento que o provedor confirmou (aviso ou reconsulta da rotina). */
   private async settleConfirmed(scope: FinanceScope, event: { eventId: string; providerChargeId: string; chargeId?: string }, context: EventContext,
     paidCents: number, paidAt: string, netCents?: number): Promise<PaymentWebhookOutcome> {
     if (!Number.isSafeInteger(paidCents) || paidCents < 1) throw new PaymentWebhookError('PAYMENT_WEBHOOK_SIGNATURE_INVALID');
-    const { paidOn, paidAtIso } = paymentDay(paidAt);
+    paymentDay(paidAt); // valida o instante antes de abrir a transação (o dia sai no fuso da empresa, lá dentro).
     const feeCents = providerFeeCents(paidCents, netCents);
     // F3-FIX10: líquido 0 (tarifa = bruto) também é inválido. O log leva só o provedor e o código (nada de valor, id ou pessoa).
     if (feeCents === null) this.warn({ event: 'payment_webhook.provider_fee_invalid', provider: context.key, code: netCents === 0 ? 'NET_ZERO_OR_FULL_FEE' : 'NET_OUT_OF_RANGE' },
@@ -572,6 +584,7 @@ export class PaymentWebhookService<Tx = unknown> {
     const fee = { grossCents: paidCents, netCents: netCents ?? paidCents, feeCents: feeCents ?? 0 };
 
     return this.deps.transaction(scope, async (tx) => {
+      const { paidOn, paidAtIso } = paymentDay(paidAt, await this.zoneOf(tx, scope));
       const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
       if (!seen) {
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
@@ -782,7 +795,7 @@ export class PaymentWebhookService<Tx = unknown> {
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
         return 'ignorado';
       }
-      const { paidOn, paidAtIso } = paymentDay(event.occurredAt);
+      const { paidOn, paidAtIso } = paymentDay(event.occurredAt, await this.zoneOf(tx, scope));
       await this.unapplied(tx, scope, {
         chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,
         amountCents: charge.paidCents ?? charge.amountCents, paidAt: paidAtIso, paidOn, reason: 'estorno_no_provedor',
@@ -854,7 +867,7 @@ export class PaymentWebhookService<Tx = unknown> {
       // devolvida ao cliente ou virou crédito do cliente). Resolve uma vez só (o banco barra a segunda).
       const refund = row.reason === 'estorno_no_provedor';
       await this.deps.ledger.recordEvent(tx, scope, {
-        type: 'payment.unapplied.resolved', occurredOn: businessToday(this.now()), competence: row.paidOn.slice(0, 7),
+        type: 'payment.unapplied.resolved', occurredOn: businessToday(this.now(), await this.zoneOf(tx, scope)), competence: row.paidOn.slice(0, 7),
         source: { domain: 'payments', entity: 'fin_unapplied_payments', entityId: row.id, eventId: `${row.id}:resolve` }, direction: 'receber',
         lines: [{ role: refund ? 'estorno_provedor' : 'recebido_sem_titulo', amountCents: refund ? row.amountCents : -row.amountCents, basis: null, categoryId: null,
           costCenterId: null, bankAccountId: null, ledgerEntryId: null }],
@@ -947,6 +960,7 @@ export function ledgerSettlementPort<Tx>(deps: { service: FinanceLedgerService<T
       return { settlementId: view.settlement.id, installmentStatus: view.installment.status };
     },
     recordEvent: (tx, scope, request) => deps.service.recordAccountingEvent(tx, scope, request),
+    timeZone: (tx, scope) => businessTimeZoneOf(deps.setup, tx, scope),
     async chargesAccount(tx, scope) {
       // Em sequência: as duas leituras usam a mesma conexão da transação.
       const settings = await deps.setup.getSettings(tx, scope);

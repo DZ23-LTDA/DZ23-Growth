@@ -82,6 +82,8 @@ export interface PartnerSimulator {
   failNextPixQrCode(mode: 'erro' | 'vazio'): void;
   /** Próximo cancelamento (pague-contas ou transferência) cai por rede: a conexão fecha sem resposta e nada muda. */
   dropNextCancel(): void;
+  /** Lote 21 (DeepSeek): próximo cancelamento responde 200 com o registro como estava (sem cancelar de fato). */
+  ignoreNextCancel(): void;
   /** Estado atual do pague-contas com este externalReference (cópia), ou null. */
   billByReference(externalReference: string): Json | null;
   /** Estado atual da transferência com este externalReference (cópia), ou null. */
@@ -247,6 +249,7 @@ export async function startPartnerSimulator(options: {
   let qrFailure: 'erro' | 'vazio' | null = null;
   let billSurchargeCents = 0;
   let dropCancel = false;
+  let ignoreCancel = false;
 
   const next = () => {
     sequence += 1;
@@ -464,6 +467,11 @@ export async function startPartnerSimulator(options: {
       response.socket?.destroy();
       return undefined;
     }
+    if (ignoreCancel && ((billCancel && method === 'POST') || (transferCancel && method === 'DELETE'))) {
+      ignoreCancel = false;
+      const found = billCancel ? bills.find((item) => item.id === billCancel[1]) : transfers.find((item) => item.id === transferCancel![1]);
+      return found ? send(response, 200, found) : send(response, 404, errors('not_found', 'Pagamento não encontrado.'));
+    }
     if (billCancel && method === 'POST') {
       const bill = bills.find((item) => item.id === billCancel[1]);
       if (!bill) return send(response, 404, errors('not_found', 'Pagamento de conta não encontrado.'));
@@ -496,6 +504,8 @@ export async function startPartnerSimulator(options: {
     if (transferCancel && method === 'DELETE') {
       const transfer = transfers.find((item) => item.id === transferCancel[1]);
       if (!transfer) return send(response, 404, errors('not_found', 'Transferência não encontrada.'));
+      // F3-FIX16: como no parceiro, só transferência ainda pendente é cancelada (já feita, falhou ou cancelada → recusa).
+      if (transfer.status !== 'PENDING') return send(response, 400, errors('invalid_action', 'Esta transferência não pode mais ser cancelada.'));
       Object.assign(transfer, { status: 'CANCELLED' });
       return send(response, 200, transfer);
     }
@@ -572,6 +582,9 @@ export async function startPartnerSimulator(options: {
     },
     dropNextCancel() {
       dropCancel = true;
+    },
+    ignoreNextCancel() {
+      ignoreCancel = true;
     },
     billByReference(externalReference) {
       // O mais recente: uma nova tentativa depois de cancelado cria outro registro com a mesma referência.

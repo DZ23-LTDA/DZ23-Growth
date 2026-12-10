@@ -447,6 +447,8 @@ export type FinanceLedgerErrorCode =
   | 'INSTALLMENT_STATUS_INVALID'
   | 'INSTALLMENT_HAS_SETTLEMENTS'
   | 'INSTALLMENT_IN_PAYMENT_BATCH'
+  | 'INSTALLMENT_IN_SCHEDULED_PAYMENT'
+  | 'SETTLEMENT_RECONCILED'
   | 'SETTLEMENT_EXCEEDS_OPEN'
   | 'SETTLEMENT_ALREADY_REVERSED'
   | 'SETTLEMENT_REVERSAL_MISMATCH';
@@ -475,6 +477,10 @@ export const FINANCE_LEDGER_ERRORS: Record<FinanceLedgerErrorCode, { status: num
   INSTALLMENT_STATUS_INVALID: { status: 409, message: 'Esta mudança de situação não é permitida para a parcela. Atualize a tela.' },
   INSTALLMENT_HAS_SETTLEMENTS: { status: 409, message: 'A parcela tem baixa. Estorne a baixa antes de cancelar.' },
   INSTALLMENT_IN_PAYMENT_BATCH: { status: 409, message: 'Esta parcela está num lote de pagamento em andamento: tire a parcela do lote ou cancele o lote antes de baixar à mão (evita pagar duas vezes).' },
+  // F3-FIX16 (A1/M1): a mensagem do banco (DETAIL) traz o número do lote e vira a mensagem do erro.
+  INSTALLMENT_IN_SCHEDULED_PAYMENT: { status: 409, message: 'Esta parcela está num pagamento agendado de um lote. Cancele o pagamento agendado antes.' },
+  // F3-FIX16 (M2): estornar baixa ligada a uma linha do extrato deixaria o extrato "tratado" sem o movimento no razão.
+  SETTLEMENT_RECONCILED: { status: 409, message: 'Esta baixa está conciliada com o extrato. Desfaça a conciliação antes de estornar.' },
   SETTLEMENT_EXCEEDS_OPEN: { status: 422, message: 'O valor baixado passa do que está em aberto na parcela. Confira o valor.' },
   SETTLEMENT_ALREADY_REVERSED: { status: 409, message: 'Esta baixa já foi estornada.' },
   SETTLEMENT_REVERSAL_MISMATCH: { status: 422, message: 'O estorno precisa repetir a baixa original: mesma parcela, conta, forma e valores.' },

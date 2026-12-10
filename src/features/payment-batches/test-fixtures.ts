@@ -129,6 +129,9 @@ export function makeBatchItem(overrides: Partial<PaymentBatchItem> = {}): Paymen
     failureReason: null,
     attemptedAt: null,
     settlementId: null,
+    cancelledAt: null,
+    cancelledBy: null,
+    cancelReason: null,
     createdAt: "2026-12-08T12:00:00.000Z",
     updatedAt: "2026-12-08T12:00:00.000Z",
     createdBy: OTHER,
@@ -364,6 +367,14 @@ export function batchesRoutes(server: FakeBatches, me: string = ME): ApiRoutes {
       const detail = detailOf(path);
       const { batch } = detail;
       const action = /\/([a-z]+)$/u.exec(path)?.[1];
+      const cancelLine = /\/items\/(\d+)\/cancel-scheduled$/u.exec(path);
+      if (cancelLine) {
+        const line = Number(cancelLine[1]);
+        const items = detail.items.map((item) => (item.line === line
+          ? { ...item, status: "cancelado" as BatchItemStatus, active: false, cancelledAt: "2026-12-09T12:00:00.000Z", cancelledBy: me, cancelReason: String(body.reason) }
+          : item));
+        return save({ ...detail, items });
+      }
       const resolveLine = /\/items\/(\d+)\/resolve$/u.exec(path);
       if (resolveLine) {
         const line = Number(resolveLine[1]);

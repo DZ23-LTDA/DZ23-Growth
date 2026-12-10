@@ -414,6 +414,11 @@ export class AsaasAdapter implements PartnerPaymentProvider {
         ? await this.call('POST', `/v3/bill/${encodeURIComponent(id)}/cancel`, deadline, { body: {} })
         : await this.call('DELETE', `/v3/transfers/${encodeURIComponent(id)}/cancel`, deadline);
       if (!isRecord(result)) throw invalidResponse();
+      // Lote 21 (DeepSeek): só vale como cancelado o que o parceiro devolve CANCELLED; 2xx com o pagamento ainda
+      // pendente liberaria a parcela e o parceiro pagaria no dia.
+      if (result.status !== 'CANCELLED') {
+        throw cancelUnconfirmed('O parceiro respondeu ao pedido de cancelamento, mas o pagamento não aparece cancelado lá. Confira no parceiro antes de qualquer nova tentativa.');
+      }
     });
   }
 

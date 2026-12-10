@@ -71,6 +71,10 @@ export interface BatchItemRow {
   failureReason: string | null;
   attemptedAt: string | null;
   settlementId: string | null;
+  /** F3-FIX16: trilha do cancelamento do item (quem, quando, motivo) — só no item cancelado pelo "Cancelar pagamento". */
+  cancelledAt: string | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -125,7 +129,8 @@ export type BatchPatch = Partial<Pick<BatchRow, 'status' | 'scheduledFor' | 'tot
   | 'provider' | 'itemsUpdatedBy' | 'attentionReason' | 'submittedAt' | 'submittedBy' | 'approvedAt' | 'sentAt' | 'sentBy' | 'finishedAt'
   | 'cancelledAt' | 'cancelledBy' | 'cancelReason'>> & { updatedBy: string };
 
-export type ItemPatch = Partial<Pick<BatchItemRow, 'status' | 'active' | 'provider' | 'providerPaymentId' | 'failureReason' | 'attemptedAt' | 'settlementId'>> & { updatedBy: string };
+export type ItemPatch = Partial<Pick<BatchItemRow, 'status' | 'active' | 'provider' | 'providerPaymentId' | 'failureReason' | 'attemptedAt' | 'settlementId'
+  | 'cancelledAt' | 'cancelledBy' | 'cancelReason'>> & { updatedBy: string };
 
 export interface BatchListFilter {
   status?: BatchStatus;
@@ -222,7 +227,7 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
       this.items.set(key(scope, item.id), {
         scope, id: lower(item.id), batchId: lower(item.batchId), line: item.line, installmentId: lower(item.installmentId), amountCents: item.amountCents,
         method: item.method, target: item.target, status: 'pendente', active: true, provider: null, providerPaymentId: null, failureReason: null,
-        attemptedAt: null, settlementId: null, createdAt: at, updatedAt: at, createdBy: item.createdBy,
+        attemptedAt: null, settlementId: null, cancelledAt: null, cancelledBy: null, cancelReason: null, createdAt: at, updatedAt: at, createdBy: item.createdBy,
       });
     }
   }
@@ -373,7 +378,8 @@ type BatchDbRow = {
 type ItemDbRow = {
   id: string; batch_id: string; line: number; installment_id: string; amount_cents: string; method: BatchPaymentMethod; target: string; status: BatchItemStatus;
   active: boolean; provider: string | null; provider_payment_id: string | null; failure_reason: string | null; attempted_at: Date | string | null;
-  settlement_id: string | null; created_at: Date | string; updated_at: Date | string; created_by: string;
+  settlement_id: string | null; cancelled_at: Date | string | null; cancelled_by: string | null; cancel_reason: string | null;
+  created_at: Date | string; updated_at: Date | string; created_by: string;
 };
 
 const BATCH_COLUMNS = sql.raw(`b.id::text AS id, b.number, b.bank_account_id::text AS bank_account_id, b.scheduled_for::text AS scheduled_for, b.status, b.description,
@@ -382,7 +388,7 @@ const BATCH_COLUMNS = sql.raw(`b.id::text AS id, b.number, b.bank_account_id::te
   b.created_at, b.updated_at, b.created_by, b.updated_by`);
 const ITEM_COLUMNS = sql.raw(`i.id::text AS id, i.batch_id::text AS batch_id, i.line, i.installment_id::text AS installment_id, i.amount_cents::text AS amount_cents,
   i.method, i.target, i.status, i.active, i.provider, i.provider_payment_id, i.failure_reason, i.attempted_at, i.settlement_id::text AS settlement_id,
-  i.created_at, i.updated_at, i.created_by`);
+  i.cancelled_at, i.cancelled_by, i.cancel_reason, i.created_at, i.updated_at, i.created_by`);
 
 function toBatch(row: BatchDbRow): BatchRow {
   return {
@@ -400,7 +406,8 @@ function toItem(row: ItemDbRow): BatchItemRow {
   return {
     id: row.id, batchId: row.batch_id, line: Number(row.line), installmentId: row.installment_id, amountCents: Number(row.amount_cents), method: row.method,
     target: row.target, status: row.status, active: row.active, provider: row.provider, providerPaymentId: row.provider_payment_id, failureReason: row.failure_reason,
-    attemptedAt: isoOrNull(row.attempted_at), settlementId: row.settlement_id, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at), createdBy: row.created_by,
+    attemptedAt: isoOrNull(row.attempted_at), settlementId: row.settlement_id, cancelledAt: isoOrNull(row.cancelled_at), cancelledBy: row.cancelled_by,
+    cancelReason: row.cancel_reason, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at), createdBy: row.created_by,
   };
 }
 
@@ -412,7 +419,7 @@ const BATCH_PATCH_COLUMNS: Record<Exclude<keyof BatchPatch, 'updatedBy'>, string
 };
 const ITEM_PATCH_COLUMNS: Record<Exclude<keyof ItemPatch, 'updatedBy'>, string> = {
   status: 'status', active: 'active', provider: 'provider', providerPaymentId: 'provider_payment_id', failureReason: 'failure_reason',
-  attemptedAt: 'attempted_at', settlementId: 'settlement_id',
+  attemptedAt: 'attempted_at', settlementId: 'settlement_id', cancelledAt: 'cancelled_at', cancelledBy: 'cancelled_by', cancelReason: 'cancel_reason',
 };
 
 /** Literal de array do Postgres só com valores simples (uuid, situação): nada que precise de aspas. */

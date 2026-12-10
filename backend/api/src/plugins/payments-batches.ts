@@ -42,6 +42,8 @@ import type { PartnerEnv } from '../payments/partner/index.js';
  *   POST  /api/finance/payment-batches/:id/send           {}                                        editar (envia lote aprovado)
  *   POST  /api/finance/payment-batches/:id/cancel         { reason }                                excluir
  *   POST  /api/finance/payment-batches/:id/items/:line/resolve  { outcome, providerPaymentId?, reason }  aprovar (item "a conferir")
+ *   POST  /api/finance/payment-batches/:id/items/:line/cancel-scheduled  { reason }  aprovar (F3-FIX16: cancela no parceiro o
+ *         pagamento agendado — ou o item ainda não enviado de lote já enviado — com quem, quando e motivo; libera a parcela)
  *   GET   /api/finance/payment-batches/approval-policies  (F3-FIX11: as mesmas faixas, só leitura)     payment_batches: criar
  *   GET   /api/finance/approval-policies                                                            finance_setup: ver
  *   PUT   /api/finance/approval-policies                  { policies[] }                            finance_setup: editar
@@ -89,6 +91,7 @@ const editBody = z.object({ items, scheduledFor: DATE.optional() }).strict();
 const approveBody = z.object({ itemsHash: z.string().regex(/^[0-9a-f]{64}$/u, 'Hash do lote inválido.'), reason: z.string().trim().min(1).max(500).optional() }).strict();
 const rejectBody = z.object({ reason: z.string().trim().min(3).max(500), itemsHash: z.string().regex(/^[0-9a-f]{64}$/u).optional() }).strict();
 const cancelBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
+const cancelScheduledBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 const resolveBody = z.object({ outcome: z.enum(['pago', 'nao_pago']), providerPaymentId: z.string().trim().min(1).max(255).optional(), reason: z.string().trim().min(3).max(500) }).strict();
 const policiesBody = z.object({
   policies: z.array(z.object({ minCents: z.number().int().min(0), maxCents: z.number().int().min(0).nullable(), requiredApprovals: z.number().int().min(1).max(3) }).strict()).min(1).max(10),
@@ -130,7 +133,9 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const E404 = errorEnvelope(404, ['PAYMENT_BATCH_NOT_FOUND', 'FINANCE_INSTALLMENT_NOT_FOUND', 'PAYMENT_BATCH_ITEM_NOT_FOUND'], 'Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil');
 const E409 = errorEnvelope(409, ['PAYMENT_BATCH_INSTALLMENT_NOT_PAYABLE', 'PAYMENT_BATCH_INSTALLMENT_IN_OTHER_BATCH', 'PAYMENT_BATCH_NOT_EDITABLE', 'PAYMENT_BATCH_NOT_SUBMITTABLE',
   'PAYMENT_BATCH_NOT_AWAITING_APPROVAL', 'PAYMENT_APPROVAL_DUPLICATE', 'PAYMENT_APPROVAL_STALE', 'PAYMENT_BATCH_NOT_APPROVED', 'PAYMENT_BATCH_BOLETO_OVERDUE',
-  'PAYMENT_BATCH_NEEDS_REVIEW', 'PAYMENT_BATCH_NOT_CANCELLABLE', 'PAYMENT_BATCH_ITEM_NOT_IN_REVIEW', 'PAYMENT_BATCH_CONFLICT'], 'Situação do lote não permite');
+  'PAYMENT_BATCH_NEEDS_REVIEW', 'PAYMENT_BATCH_NOT_CANCELLABLE', 'PAYMENT_BATCH_ITEM_NOT_IN_REVIEW', 'PAYMENT_BATCH_CONFLICT', 'PAYMENT_BATCH_ITEM_NOT_CANCELLABLE',
+  'PAYMENT_PARTNER_CANCEL_REFUSED', 'PAYMENT_BATCH_ITEM_CHANGED'], 'Situação do lote não permite');
+const E502 = errorEnvelope(502, ['PAYMENT_PARTNER_CANCEL_UNCONFIRMED'], 'O parceiro não confirmou o cancelamento (nada mudou no DZ23)');
 const E422 = errorEnvelope(422, ['PAYMENT_BATCH_INPUT_INVALID', 'PAYMENT_BATCH_ITEMS_INVALID', 'PAYMENT_BATCH_ACCOUNT_INVALID', 'IDEMPOTENCY_KEY_REUSED', 'APPROVAL_POLICY_INVALID'],
   'Regra do lote (details.items traz o erro de cada item)');
 const E503 = errorEnvelope(503, ['PAYMENT_PROVIDER_NOT_CONFIGURED', 'AUDIT_WRITE_FAILED'], 'Pronto, aguardando credencial; ou a trilha não gravou (nada gravado)');
@@ -161,6 +166,10 @@ const schemas = {
   cancel: { tags, security, params, summary: 'Cancela o lote antes do envio', description: 'Corpo { reason }. Depois do envio → 409. Exige payment_batches: excluir.', response: write },
   resolve: { tags, security, params: lineParamsSchema, summary: 'Resolve item "a conferir" depois de conferir no parceiro',
     description: 'Corpo { outcome: pago|nao_pago, providerPaymentId (obrigatório se pago), reason }. Pago dá baixa no razão. Exige payment_batches: aprovar.', response: write },
+  cancelScheduled: { tags, security, params: lineParamsSchema, summary: 'Cancela no parceiro o pagamento agendado de um item (F3-FIX16)',
+    description: 'Corpo { reason } (3 a 500). Item "agendado": o parceiro cancela e só então o item fica "cancelado" com quem, quando e motivo, e a parcela fica livre. '
+      + 'Parceiro recusa (já pago, processando) → 409 PAYMENT_PARTNER_CANCEL_REFUSED com o motivo e nada muda; sem confirmação → 502. Item pendente de lote já enviado: '
+      + 'cancelado sem chamar o parceiro. Exige payment_batches: aprovar.', response: { ...write, 502: E502 } },
   getPoliciesForCreators: { tags, security, summary: 'Alçadas de aprovação, para quem monta lote (só leitura)',
     description: 'As mesmas faixas de GET /api/finance/approval-policies ({ policies, isDefault }), para a tela dizer "precisa de N aprovações" antes de mandar. '
       + 'Exige payment_batches: criar (não exige finance_setup).', response: read },
@@ -381,6 +390,13 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
     const body = resolveBody.parse(request.body);
     return successResponse(await named(await guarded(async () => service.resolveItem(await contextOf(request, session), id, line,
       { outcome: body.outcome, reason: body.reason, ...(body.providerPaymentId ? { providerPaymentId: body.providerPaymentId } : {}) }))), request.id);
+  });
+
+  app.post('/api/finance/payment-batches/:id/items/:line/cancel-scheduled', { schema: schemas.cancelScheduled, config, preValidation: write('approve') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const { id, line } = lineParams.parse(request.params);
+    const body = cancelScheduledBody.parse(request.body);
+    return successResponse(await named(await guarded(async () => service.cancelScheduledItem(await contextOf(request, session), id, line, { reason: body.reason }))), request.id);
   });
 
   app.get('/api/finance/approval-policies', { schema: schemas.getPolicies, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {

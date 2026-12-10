@@ -121,6 +121,7 @@ export const FINANCE_ACCESS_MATRIX: Readonly<Record<string, MatrixRow>> = Object
   'POST /api/finance/payment-batches/:id/send': row(one('payment_batches', 'edit'), ['conta', 'centro']),
   'POST /api/finance/payment-batches/:id/cancel': row(one('payment_batches', 'delete'), ['conta', 'centro']),
   'POST /api/finance/payment-batches/:id/items/:line/resolve': row(one('payment_batches', 'approve'), ['conta', 'centro']),
+  'POST /api/finance/payment-batches/:id/items/:line/cancel-scheduled': row(one('payment_batches', 'approve'), ['conta', 'centro']),
   'GET /api/finance/payment-batches/approval-policies': row(one('payment_batches', 'create')),
   'GET /api/finance/approval-policies': row(one('finance_setup', 'view')),
   'PUT /api/finance/approval-policies': row(one('finance_setup', 'edit')),

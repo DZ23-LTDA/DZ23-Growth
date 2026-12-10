@@ -375,6 +375,20 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     return row ? structuredClone(strip(row)) : null;
   }
 
+  /**
+   * F3-FIX16 (M2): quem sabe das conciliações em memória (InMemoryReconciliationRepository) liga aqui a pergunta "esta
+   * baixa está conciliada?". Sem ninguém ligado → nunca.
+   */
+  private reconciledProbe: ((scope: FinanceScope, settlementId: string) => boolean) | null = null;
+
+  attachReconciliationProbe(probe: (scope: FinanceScope, settlementId: string) => boolean): void {
+    this.reconciledProbe = probe;
+  }
+
+  async settlementReconciled(_tx: unknown, scope: FinanceScope, settlementId: string): Promise<boolean> {
+    return this.reconciledProbe !== null && isLedgerUuid(settlementId) && this.reconciledProbe(scope, settlementId.toLowerCase());
+  }
+
   async findTransfer(_tx: unknown, scope: FinanceScope, id: string): Promise<TransferRow | null> {
     const row = isLedgerUuid(id) ? this.store(scope).transfers.get(id.toLowerCase()) : undefined;
     return row ? { ...row } : null;

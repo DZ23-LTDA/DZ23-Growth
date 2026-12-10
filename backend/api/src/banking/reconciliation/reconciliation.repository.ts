@@ -503,6 +503,12 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
 
   constructor(private readonly options: { ledger: FinanceLedgerRepository<unknown>; now?: () => Date }) {
     this.now = options.now ?? (() => new Date());
+    // F3-FIX16 (M2): o razão em memória pergunta aqui se a baixa está conciliada (o Postgres lê as tabelas).
+    const ledger = options.ledger as FinanceLedgerRepository<unknown> & { attachReconciliationProbe?: (probe: (scope: FinanceScope, settlementId: string) => boolean) => void };
+    ledger.attachReconciliationProbe?.((scope, settlementId) => {
+      const active = this.activeIds(scope);
+      return this.reconciliations.some((row) => sameScope(row, scope) && active.has(row.id) && row.items.some((item) => item.settlementId?.toLowerCase() === settlementId));
+    });
   }
 
   /** Para o teste: põe uma linha pendente do extrato; devolve o id. */

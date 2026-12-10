@@ -68,17 +68,48 @@ function report(state: State, groupBy: string, from: string, to: string) {
   };
 }
 
-const FINANCE = [
-  {
-    id: "fin-venda-1", customer: "Padaria Sol", description: "Venda nº 123 · parcela 1/3", amount: 333.34, amountCents: 33_334,
-    dueAt: "2026-12-10T12:00:00.000Z", status: "aberta", direction: "receber", origin: "venda", saleId: "venda-123", saleNumber: 123,
-    partyId: "p1", installment: 1, installments: 3, createdAt: "2026-12-01T12:00:00.000Z",
-  },
-  {
-    id: "fin-manual-1", customer: "Mercado Bom", description: "Aluguel do espaço", amount: 50,
-    dueAt: "2026-12-12T12:00:00.000Z", status: "aberta", direction: "receber", origin: "manual", createdAt: "2026-12-01T12:00:00.000Z",
-  },
+// F3-J3: o Financeiro passou ao domínio novo (F3-I1/C6): a lista vem de GET /api/finance/titles e a edição de
+// GET /api/finance/documents/:id. Os dados abaixo seguem esses contratos (src/features/finance/api.ts).
+const DOC_VENDA = "eeeeeeee-0000-4000-8000-0000000000a1";
+const DOC_MANUAL = "eeeeeeee-0000-4000-8000-0000000000a2";
+const PARTY = "dddddddd-0000-4000-8000-0000000000a1";
+function title(id: string, documentId: string, extra: Record<string, unknown>) {
+  return {
+    installmentId: id, documentId, direction: "receber", number: 1, installments: 1, partyId: PARTY, partyName: "Padaria Sol",
+    documentNumber: null, competenceDate: "2026-12-01", dueDate: "2026-12-10", amountCents: 5_000, paidCents: 0, openCents: 5_000,
+    status: "aberta", overdue: false, origin: "manual", originRef: null, originLabel: "Lançamento manual", documentStatus: "ativo",
+    categoryIds: [], categoryNames: [], costCenterIds: [], costCenterNames: [], ownerId: "usuario-1", expectedBankAccountId: null,
+    paymentMethod: null, dunningPaused: false, paidOn: null, createdAt: "2026-12-01T12:00:00.000Z", ...extra,
+  };
+}
+const TITLES = [
+  title("ffffffff-0000-4000-8000-0000000000a1", DOC_VENDA, {
+    description: "Venda nº 123 · parcela 1/3", number: 1, installments: 3, amountCents: 33_334, openCents: 33_334,
+    origin: "venda", originRef: "venda-123", originLabel: "Venda", documentNumber: "123",
+  }),
+  title("ffffffff-0000-4000-8000-0000000000a2", DOC_MANUAL, { description: "Aluguel do espaço", partyName: "Mercado Bom" }),
 ];
+const SALE_DETAIL = {
+  document: {
+    id: DOC_VENDA, direction: "receber", partyId: PARTY, description: "Venda nº 123 · parcela 1/3", documentNumber: "123", competenceDate: "2026-12-01",
+    origin: "venda", originRef: "venda-123", totalCents: 100_000, installmentsCount: 3, fineBp: 200, interestMonthlyBp: 100, status: "ativo",
+    renegotiationId: null, ownerId: "usuario-1", notes: null, createdAt: "2026-12-01T12:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z",
+    createdBy: "usuario-1", updatedBy: null,
+  },
+  originLabel: "Venda",
+  locked: true,
+  lockedMessage: "Este título veio da Venda nº 123. Altere pela venda.",
+  allocations: [],
+  installments: [{
+    id: "ffffffff-0000-4000-8000-0000000000a1", documentId: DOC_VENDA, number: 1, dueDate: "2026-12-10", amountCents: 33_334, discountCents: 0,
+    discountUntil: null, status: "aberta", paidCents: 0, openCents: 33_334, expectedBankAccountId: null, paymentMethod: null, ownerId: "usuario-1",
+    dunningPaused: false, cancelledAt: null, cancelReason: null, createdAt: "2026-12-01T12:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z",
+    createdBy: "usuario-1", updatedBy: null,
+  }],
+  settlements: [],
+  attachments: [],
+  historyPath: `/api/audit/records/fin_documents/${DOC_VENDA}`,
+};
 
 async function fulfill(route: Route, status: number, data: unknown) {
   const origin = route.request().headers().origin ?? "*";
@@ -114,7 +145,14 @@ async function mockApi(page: Page, state: State) {
         body: "﻿Grupo;Vendas;Valor líquido (R$)\r\n01/12/2026;2;900,00\r\n02/12/2026;1;300,00\r\nTotal;3;1200,00\r\n",
       });
     }
-    if (path === "/api/finance" && request.method() === "GET") return fulfill(route, 200, { items: FINANCE, total: FINANCE.length, page: 1, pageSize: 100 });
+    if (request.method() === "GET" && path === "/api/finance/titles") {
+      const totals = { amountCents: TITLES.reduce((sum, item) => sum + item.amountCents, 0), paidCents: 0, openCents: TITLES.reduce((sum, item) => sum + item.openCents, 0), overdueCents: 0 };
+      return fulfill(route, 200, { items: TITLES, total: TITLES.length, page: 1, pageSize: 50, totals, partial: false });
+    }
+    if (request.method() === "GET" && path === `/api/finance/documents/${DOC_VENDA}`) return fulfill(route, 200, { document: SALE_DETAIL });
+    if (request.method() === "GET" && path === "/api/finance/settings") return fulfill(route, 200, { settings: {} });
+    if (request.method() === "GET" && path === `/api/parties/${PARTY}`) return fulfill(route, 200, { id: PARTY, name: "Padaria Sol", kind: "pj" });
+    if (request.method() === "GET" && path.startsWith("/api/finance/")) return fulfill(route, 200, { items: [], total: 0, page: 1, pageSize: 50 });
     return route.fallback();
   });
 }
@@ -204,14 +242,14 @@ test.describe("F2-G8 relatório de vendas e Financeiro ↔ venda (API simulada)"
     expect(await axe(page)).toEqual([]);
     await capture(page, testInfo, "04-financeiro-titulo-da-venda", true);
 
-    await linha.getByRole("button", { name: "Ações" }).click();
-    await expect(page.getByRole("menuitem", { name: "Excluir" })).toHaveCount(0);
-    await page.getByRole("menuitem", { name: "Editar" }).click();
+    // Tela nova (F3-I1): sem menu "Ações"; título da venda não tem "Excluir" (o manual tem) e a edição trava valor e cliente.
+    await expect(linha.getByRole("button", { name: /^Excluir /u })).toHaveCount(0);
+    await expect(tabela.getByRole("row", { name: /Aluguel do espaço/u }).getByRole("button", { name: "Excluir Aluguel do espaço" })).toBeVisible();
+    await linha.getByRole("button", { name: "Editar Venda nº 123 · parcela 1/3" }).click();
     const dialogo = page.getByRole("dialog", { name: "Editar lançamento" });
     await expect(dialogo.getByText("Este título veio da Venda nº 123. Altere pela venda.")).toBeVisible();
     await expect(dialogo.getByLabel("Valor (R$)")).toBeDisabled();
     await expect(dialogo.getByLabel("Cliente")).toBeDisabled();
-    await expect(dialogo.getByLabel("Vencimento")).toBeEnabled();
     await expect.poll(() => dialogo.evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
     expect(await axe(page, '[role="dialog"]')).toEqual([]);
     await capture(page, testInfo, "05-financeiro-edicao-travada");

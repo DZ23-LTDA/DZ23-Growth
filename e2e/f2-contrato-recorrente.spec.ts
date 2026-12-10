@@ -135,7 +135,8 @@ test.describe("F2-J2 contrato recorrente com reajuste pelo IPCA", () => {
       await expect(page.getByText(CLIENTE).filter({ visible: true })).toHaveCount(1);
       await openRoute(page, "/dashboard/financeiro");
       await page.getByRole("tab", { name: "A receber" }).click();
-      await expect(page.getByText(/^Venda nº \d+ · parcela 1\/1$/u).filter({ visible: true })).toHaveCount(1);
+      // F3-J3: lista nova do Financeiro (F3-I1): um título "Venda nº N" (à vista, sem "· parcela 1/1").
+      await expect(page.getByRole("button", { name: /^Abrir Venda nº \d+$/u }).filter({ visible: true })).toHaveCount(1);
 
       const panel = await openContract(page, contratoA.id, contratoA.number);
       await expect(panel).toContainText("1 cobrança(s) gerada(s)");

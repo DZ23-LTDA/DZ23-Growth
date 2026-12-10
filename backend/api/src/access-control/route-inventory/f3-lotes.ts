@@ -4,7 +4,7 @@ import type { RouteAccessFragment } from './index.js';
 
 /**
  * F3-E8: pagamento em lote com aprovação por alçada. Antes do corpo, a rota exige `payment_batches.<ação>`
- * (create monta/altera/manda para aprovação; approve aprova, recusa e resolve item a conferir; edit envia
+ * (create monta/altera/manda para aprovação; approve aprova, recusa, resolve item a conferir e cancela pagamento agendado; edit envia
  * o lote aprovado; delete cancela) ou `finance_setup.<ação>` nas alçadas (perfil vazio: 403 ACCESS_*).
  * Depois, sobre o LOTE: conta de saída e centro de custo de todo item no escopo do perfil (senão 404).
  * Quem montou ou alterou a revisão atual não aprova (403 PAYMENT_APPROVER_IS_CREATOR) — regra repetida no
@@ -25,6 +25,8 @@ export const paymentBatchesRouteAccess: RouteAccessFragment = {
     'POST /api/finance/payment-batches/:id/send': deny([['payment_batches', 'edit']], `${BATCH} Só lote aprovado pela alçada; sem parceiro: 503.`),
     'POST /api/finance/payment-batches/:id/cancel': deny([['payment_batches', 'delete']], `${BATCH} Só antes do envio.`),
     'POST /api/finance/payment-batches/:id/items/:line/resolve': deny([['payment_batches', 'approve']], `${BATCH} Só item "a conferir" (o parceiro não confirmou o cancelamento).`),
+    'POST /api/finance/payment-batches/:id/items/:line/cancel-scheduled': deny([['payment_batches', 'approve']],
+      `${BATCH} F3-FIX16: cancela no parceiro o pagamento agendado (ou o item não enviado de lote já enviado), com motivo; recusa do parceiro → 409 e nada muda.`),
     'GET /api/finance/approval-policies': deny([['finance_setup', 'view']], 'F3-E8: alçadas de aprovação do pagamento em lote.'),
     'GET /api/finance/payment-batches/approval-policies': deny([['payment_batches', 'create']], 'F3-FIX11: as mesmas faixas, só leitura, para quem monta lote (sem exigir finance_setup).'),
     'PUT /api/finance/approval-policies': deny([['finance_setup', 'edit']], 'F3-E8: troca as faixas de alçada (sem sobreposição; o banco confere).'),

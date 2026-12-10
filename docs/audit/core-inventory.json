@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "671cb8a3501e59c2f480f1c90a840bc718458645",
+  "commit": "6750cc661adb5c9d3e2773f5186d366a0673bfd5",
   "branch": "dz23/f3-financeiro-bancos-cobranca",
   "mode": "tracked",
-  "file_count": 4241,
+  "file_count": 4247,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24624
+      "size": 24659
     },
     {
       "path": ".gitignore",
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 14450
+      "size": 14523
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -428,7 +428,7 @@
     },
     {
       "path": "backend/api/src/access-control/route-inventory/f3-lotes.ts",
-      "size": 2970
+      "size": 3313
     },
     {
       "path": "backend/api/src/access-control/route-inventory/f3-pix-automatico.ts",
@@ -1408,11 +1408,11 @@
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.repository.ts",
-      "size": 48178
+      "size": 49489
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.service.ts",
-      "size": 53880
+      "size": 54934
     },
     {
       "path": "backend/api/src/banking/reconciliation/reconciliation.types.ts",
@@ -2411,6 +2411,10 @@
       "size": 10914
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261203001902_f3_fix16_pagamento_agendado.sql",
+      "size": 27896
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2783,6 +2787,10 @@
       "size": 3306
     },
     {
+      "path": "backend/api/src/database/migration/scripts/down/20261203001902_f3_fix16_pagamento_agendado.sql",
+      "size": 10041
+    },
+    {
       "path": "backend/api/src/database/migration/status.ts",
       "size": 280
     },
@@ -3016,7 +3024,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/in-memory-ledger.repository.ts",
-      "size": 37008
+      "size": 37699
     },
     {
       "path": "backend/api/src/finance/ledger/index.ts",
@@ -3028,7 +3036,7 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.repository.ts",
-      "size": 39006
+      "size": 40539
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.schema.ts",
@@ -3036,11 +3044,11 @@
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.service.ts",
-      "size": 81945
+      "size": 82318
     },
     {
       "path": "backend/api/src/finance/ledger/ledger.types.ts",
-      "size": 37242
+      "size": 37834
     },
     {
       "path": "backend/api/src/finance/ledger/origin-locks.ts",
@@ -3748,11 +3756,11 @@
     },
     {
       "path": "backend/api/src/payments/batches/batches.repository.ts",
-      "size": 37320
+      "size": 38643
     },
     {
       "path": "backend/api/src/payments/batches/batches.service.ts",
-      "size": 70494
+      "size": 77605
     },
     {
       "path": "backend/api/src/payments/batches/index.ts",
@@ -3796,7 +3804,7 @@
     },
     {
       "path": "backend/api/src/payments/partner/asaas.adapter.ts",
-      "size": 43569
+      "size": 43984
     },
     {
       "path": "backend/api/src/payments/partner/index.ts",
@@ -3852,7 +3860,7 @@
     },
     {
       "path": "backend/api/src/payments/webhooks/payment-webhook.service.ts",
-      "size": 62123
+      "size": 64227
     },
     {
       "path": "backend/api/src/payments/webhooks/provider-fee.ts",
@@ -4096,7 +4104,7 @@
     },
     {
       "path": "backend/api/src/plugins/payments-batches.ts",
-      "size": 27897
+      "size": 30047
     },
     {
       "path": "backend/api/src/plugins/payments-charges.ts",
@@ -4632,7 +4640,7 @@
     },
     {
       "path": "backend/api/src/routes/finance/reconciliation.schemas.ts",
-      "size": 14184
+      "size": 14500
     },
     {
       "path": "backend/api/src/routes/finance/titles.handlers.ts",
@@ -4640,7 +4648,7 @@
     },
     {
       "path": "backend/api/src/routes/finance/titles.schemas.ts",
-      "size": 15672
+      "size": 15839
     },
     {
       "path": "backend/api/src/routes/imports/imports.schemas.ts",
@@ -5852,7 +5860,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 4103598
+      "size": 4128835
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -6096,7 +6104,7 @@
     },
     {
       "path": "backend/scripts/simuladores/parceiro-simulador.ts",
-      "size": 32934
+      "size": 33844
     },
     {
       "path": "backend/scripts/simuladores/pix-bcb-simulador.ts",
@@ -6608,7 +6616,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 39140
+      "size": 39234
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7663,6 +7671,18 @@
       "size": 13755
     },
     {
+      "path": "backend/tests/f3-fix16-migration.test.ts",
+      "size": 5002
+    },
+    {
+      "path": "backend/tests/f3-fix16.integration.test.ts",
+      "size": 22226
+    },
+    {
+      "path": "backend/tests/f3-fix16.test.ts",
+      "size": 16720
+    },
+    {
       "path": "backend/tests/f3-fix2-cobrancas-concorrencia-migration.test.ts",
       "size": 6456
     },
@@ -7855,6 +7875,10 @@
       "size": 16678
     },
     {
+      "path": "backend/tests/f3-producao-recusa-simulador.test.ts",
+      "size": 2503
+    },
+    {
       "path": "backend/tests/f3-recorrencias-migration.test.ts",
       "size": 12221
     },
@@ -7912,7 +7936,7 @@
     },
     {
       "path": "backend/tests/finance-access-matrix.rules.ts",
-      "size": 20141
+      "size": 20547
     },
     {
       "path": "backend/tests/finance-access-matrix.test.ts",
@@ -8268,7 +8292,7 @@
     },
     {
       "path": "backend/tests/helpers/reconciliation-service-contract.ts",
-      "size": 28390
+      "size": 32596
     },
     {
       "path": "backend/tests/helpers/sales-documents-cleanup.ts",
@@ -8860,7 +8884,7 @@
     },
     {
       "path": "backend/tests/partner-payments.contract.test.ts",
-      "size": 40750
+      "size": 41776
     },
     {
       "path": "backend/tests/party-access.test.ts",
@@ -8920,7 +8944,7 @@
     },
     {
       "path": "backend/tests/payment-batches.integration.test.ts",
-      "size": 30141
+      "size": 30622
     },
     {
       "path": "backend/tests/payment-fiscal-scope.test.ts",
@@ -9012,7 +9036,7 @@
     },
     {
       "path": "backend/tests/platform-admin-routes.test.ts",
-      "size": 18320
+      "size": 19732
     },
     {
       "path": "backend/tests/platform-aggregate.test.ts",
@@ -9452,7 +9476,7 @@
     },
     {
       "path": "backend/tests/route-policy-inventory.test.ts",
-      "size": 15350
+      "size": 15531
     },
     {
       "path": "backend/tests/rule-matcher.test.ts",
@@ -10116,7 +10140,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 405286
+      "size": 405587
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -10452,7 +10476,7 @@
     },
     {
       "path": "e2e/f2-acesso-vendedor.spec.ts",
-      "size": 13419
+      "size": 13508
     },
     {
       "path": "e2e/f2-catalogo.spec.ts",
@@ -10468,7 +10492,7 @@
     },
     {
       "path": "e2e/f2-contrato-recorrente.spec.ts",
-      "size": 10724
+      "size": 11037
     },
     {
       "path": "e2e/f2-corte-legado.spec.ts",
@@ -10496,7 +10520,7 @@
     },
     {
       "path": "e2e/f2-orcamento-venda-receber.spec.ts",
-      "size": 18459
+      "size": 19647
     },
     {
       "path": "e2e/f2-pdv-orcamentos.spec.ts",
@@ -10504,7 +10528,7 @@
     },
     {
       "path": "e2e/f2-relatorio-vendas.spec.ts",
-      "size": 13097
+      "size": 16527
     },
     {
       "path": "e2e/f2-vendas-formulario.spec.ts",
@@ -11388,7 +11412,7 @@
     },
     {
       "path": "requirements/F3.yaml",
-      "size": 32253
+      "size": 32492
     },
     {
       "path": "scripts/admin-master-host-contract.test.mjs",
@@ -14388,7 +14412,7 @@
     },
     {
       "path": "src/features/payment-batches/BatchApproval.tsx",
-      "size": 21717
+      "size": 24687
     },
     {
       "path": "src/features/payment-batches/BatchForm.test.tsx",
@@ -14420,7 +14444,7 @@
     },
     {
       "path": "src/features/payment-batches/api.ts",
-      "size": 13314
+      "size": 14051
     },
     {
       "path": "src/features/payment-batches/format.test.ts",
@@ -14436,7 +14460,7 @@
     },
     {
       "path": "src/features/payment-batches/hooks.ts",
-      "size": 6894
+      "size": 7606
     },
     {
       "path": "src/features/payment-batches/keys.ts",
@@ -14452,7 +14476,7 @@
     },
     {
       "path": "src/features/payment-batches/test-fixtures.ts",
-      "size": 23285
+      "size": 23392
     },
     {
       "path": "src/features/platform-admin/PlatformAdminRepository.test.ts",
@@ -15532,7 +15556,7 @@
     },
     {
       "path": "src/pages/PaymentBatchesPage.test.tsx",
-      "size": 43939
+      "size": 46988
     },
     {
       "path": "src/pages/PaymentBatchesPage.tsx",

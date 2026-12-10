@@ -7,6 +7,7 @@ import { useTenant } from "@/hooks/useTenant";
 import {
   approveBatch,
   cancelBatch,
+  cancelScheduledBatchItem,
   createBatch,
   editBatchItems,
   getBatch,
@@ -144,6 +145,16 @@ export function useResolveItem() {
   const invalidateFinance = useInvalidateFinance();
   return useMutation({
     mutationFn: (input: { id: string; line: number } & ResolveItemInput) => resolveBatchItem(input.id, input.line, { outcome: input.outcome, reason: input.reason, ...(input.providerPaymentId ? { providerPaymentId: input.providerPaymentId } : {}) }),
+    onSuccess: (detail) => { store(detail); void invalidateFinance(); },
+  });
+}
+
+/** F3-FIX16: "Cancelar pagamento agendado" (o lote volta com o item cancelado; a conta a pagar fica livre). */
+export function useCancelScheduledItem() {
+  const store = useStoreDetail();
+  const invalidateFinance = useInvalidateFinance();
+  return useMutation({
+    mutationFn: (input: { id: string; line: number; reason: string }) => cancelScheduledBatchItem(input.id, input.line, input.reason),
     onSuccess: (detail) => { store(detail); void invalidateFinance(); },
   });
 }

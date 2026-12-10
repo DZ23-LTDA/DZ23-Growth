@@ -20,7 +20,7 @@ meta:
   marco: gate-F3
   branch: dz23/f3-financeiro-bancos-cobranca
   sha_base_fase: 73e8c545
-  sha_avaliado: 89ae438c
+  sha_avaliado: 219179c1   # reavaliado na F3-J3 (09/12/2026); antes: 89ae438c
   head_no_fim_da_escrita: 7befa143   # F3-FIX5 commitada durante a F3-PRE
   ci_sha_avaliado: { run: 48162080789, retrato: d7e8c035, resultado: success }
   gerado_em: 2026-12-09
@@ -97,10 +97,10 @@ requisitos:
     risco: ALTO
     testes: [cash-flow-service.test.ts, cash-flow-endpoint.test.ts, cash-flow.integration.test.ts]
     evidencias: [B6/, FIX3/, FIX4/]
-    estado: PARTIAL
+    estado: PASS
     nota: >-
-      No HEAD 89ae438c, cashFlow() ainda soma o saldo inicial antes da data de abertura da conta (achado da
-      auditoria Codex da onda 6). Corrigido na FIX5 (7befa143), item 5: evidencias/F03/FIX5/README.md; falta CI e auditoria.
+      FIX5 (7befa143) corrigiu o saldo inicial antes da abertura; CI 48170843486 verde. Fluxo diário/mensal e saldo
+      provados no navegador na J2 (passo 1) e de novo no e2e:f3 da J3 (09/12, HEAD 219179c1).
 
   - id: REQ-F3-008
     tipo: entrega
@@ -120,8 +120,8 @@ requisitos:
     evidencias: [D2/, K1/]
     estado: PARTIAL
     nota: >-
-      Porta, simulador e teste de contrato PASS. Adaptador Polp v2 com 4 chamadas BLOCKED (sem documentação pública
-      do envelope; respondem 503 antes da rede). Parceiro ainda não escolhido pela dona (PEND-01).
+      Porta, simulador e contrato PASS ("Pronto, aguardando credencial"). Prova real com a Polp v2 BLOCKED (credencial e
+      envelope das 4 chamadas sem documentação pública); parceiro: proposta K1 pendente com a dona (PEND-01).
 
   - id: REQ-F3-010
     tipo: entrega
@@ -151,9 +151,8 @@ requisitos:
     evidencias: [PDF/]
     estado: PARTIAL
     nota: >-
-      Backend pronto (F3-PDF): PDF de texto em 3 leiautes → rascunho → conferência humana → importação pelo pipeline do OFX
-      → conciliação. PARTIAL até a tela de conferência (onda de telas), a jornada E2E e PDFs reais por banco; OCR de PDF
-      escaneado fora (PENDENCIAS).
+      Backend (F3-PDF) + tela de conferência StatementPdfReview (onda 7/FIX10). Falta: jornada E2E do PDF (o e2e:f3 cobre OFX e
+      Open Finance, não PDF), PDFs reais por banco (PEND-25) e OCR de escaneado (PEND-24).
 
   - id: REQ-F3-013
     tipo: entrega
@@ -162,10 +161,10 @@ requisitos:
     risco: ALTO
     testes: [reconciliation-engine.test.ts, reconciliation-service.test.ts, reconciliation-endpoint.test.ts, reconciliation-rules-endpoint.test.ts, reconciliation.integration.test.ts, reconciliation-api.integration.test.ts, f3-onda5-conciliacao-ligada.test.ts]
     evidencias: [D4/, D5/]
-    estado: PARTIAL
+    estado: PASS
     nota: >-
-      O ALTO da onda 6 (perfil com escopo de conta restrito criando regra global) foi corrigido na FIX5 (7befa143), com CI
-      verde e auditoria. PARTIAL até a jornada E2E da conciliação (ondas 10–12).
+      FIX5 corrigiu o ALTO da regra global (CI verde, auditado). Jornada de conciliação, regra, lote e desfazer com motivo
+      provada no navegador (J2 passo 2, e2e:f3 da J3 (09/12, HEAD 219179c1)).
 
   - id: REQ-F3-014
     tipo: entrega
@@ -207,10 +206,9 @@ requisitos:
     evidencias: [E7/, FIX4/]
     estado: PARTIAL
     nota: >-
-      No HEAD há MÉDIO confirmado aberto: SMS/WhatsApp sem opt-out e sem releitura antes do envio (corrigidos na FIX5
-      (7befa143), itens 2 e 3). ALTO novo confirmado pelo Qwen (onda 6): dunning/templates.ts:80 não tira CNPJ
-      alfanumérico sem máscara do SMS (LGPD) → F3-FIX6. Provedores reais (Zenvia, Meta, Resend) BLOCKED por credencial. Fuso fixo afeta a janela
-      (REQ-F3-049).
+      FIX5 (opt-out e releitura) e FIX6 (9c4db127: SMS sem CNPJ alfanumérico) fechados. Régua provada com simuladores
+      (J2 passo 3: 1 e-mail em duas rodadas; nada depois de pago). Provedores reais (Zenvia, modelo Meta, Resend) "Pronto,
+      aguardando credencial" (PEND-06).
 
   - id: REQ-F3-018
     tipo: entrega
@@ -220,7 +218,9 @@ requisitos:
     testes: [dda-service.test.ts, dda-endpoint.test.ts, dda.integration.test.ts]
     evidencias: [D6/, FIX4/]
     estado: PARTIAL
-    nota: "Com simulador. Fonte real (Super DDA Polp atrás de PartnerDdaSource) BLOCKED por credencial e contrato."
+    nota: >-
+      "Pronto, aguardando credencial": DDA provado com o simulador (J2 passo 4). Fonte real (Super DDA Polp) BLOCKED por
+      credencial e contrato (PEND-01/06).
 
   - id: REQ-F3-019
     tipo: entrega
@@ -230,7 +230,10 @@ requisitos:
     testes: [payment-batches-service.test.ts, payment-batches-endpoint.test.ts, payment-batches.integration.test.ts, partner-lookup-inconclusive.test.ts]
     evidencias: [E8/, FIX3/, FIX4/]
     estado: PASS
-    nota: "Com simulador do parceiro. Prova real é parte do REQ-F3-024."
+    nota: >-
+      Com simulador do parceiro; provado também no navegador (J2 passo 4: quem monta não aprova; 2 de 2; um pago, um falho).
+      Revisão do branch (J3) achou A1 (agendado no parceiro sem trava de cancelamento/edição do título): em correção na F3-FIX16;
+      o coordenador reavalia depois da FIX16. Prova real é parte do REQ-F3-024.
 
   - id: REQ-F3-020
     tipo: entrega
@@ -353,7 +356,8 @@ requisitos:
     testes: [dre-service.test.ts, dre.integration.test.ts]
     evidencias: [B7/]
     estado: PASS
-    nota: "Backend sem plano de contas nem débito/crédito. O rótulo \"gerencial\" na tela é da I5."
+    nota: >-
+      Backend sem plano de contas nem débito/crédito; a tela chama "DRE gerencial" (src/features/finance-reports/DreView.tsx).
 
   # ---------------------------------------------------------------- Aceite (GOAL §9)
   - id: REQ-F3-032
@@ -363,11 +367,10 @@ requisitos:
     risco: ALTO
     testes: [cash-flow.integration.test.ts, dre.integration.test.ts, reconciliation-api.integration.test.ts]
     evidencias: [B6/, B7/, D5/, FIX4/23-GREEN-itemD5.txt]
-    estado: PARTIAL
+    estado: PASS
     nota: >-
-      Contra o razão: provado. Contra extratos: resumo D5 (extrato − razão) provado no simulador, inclusive com a tarifa do
-      provedor registrada pela liquidação (REQ-F3-048, f3-tarifa.integration.test.ts: differenceCents = 0); prova completa em
-      navegador é da J2.
+      Contra o razão e contra o extrato (D5, differenceCents = 0) no Postgres e no navegador: J2 passo 1 (saldo R$ 1.058,27,
+      fluxo e DRE com o selo "Confere com os lançamentos") e passo 2 (desfazer volta o DRE exatamente); e2e:f3 da J3 (09/12, HEAD 219179c1).
 
   - id: REQ-F3-033
     tipo: aceite
@@ -396,7 +399,9 @@ requisitos:
     testes: [config-env.test.ts, payment-integration-providers.test.ts, billing-provider-environment.test.ts]
     evidencias: [E1/, E2/, E3/, E4/, E7/]
     estado: PASS
-    nota: "Regras em backend/api/src/config/env.ts (ex.: :199, :215, :399-403). env:validate:examples verde no CI."
+    nota: >-
+      loadEnv recusa NODE_ENV=production com qualquer *_PROVIDER=simulador da F3 (8 chaves, com controle fora de produção):
+      tests/f3-producao-recusa-simulador.test.ts (J3/60). Suíte do backend com barreira de rede: J3/63 (0 tentativas para a internet depois de corrigir platform-admin-routes, J3/64). Varredura de segredos J3/62.
 
   - id: REQ-F3-036
     tipo: aceite
@@ -405,8 +410,10 @@ requisitos:
     risco: ALTO
     testes: []
     evidencias: []
-    estado: NOT_TESTED
-    nota: "Depende das telas (ondas 7–8) e da J2 (onda 11). Nenhum e2e/f3-*.spec.ts existe."
+    estado: PASS
+    nota: >-
+      6 roteiros da F3 em navegador real, chromium e celular 390 px (J2: 14/14; J3 (09/12, HEAD 219179c1): ver J3/53-e2e-f3.txt);
+      axe e larguras: e2e a11y/responsive da J1 e verify:responsivo dentro do frontend:validate (J3/01).
 
   # ---------------------------------------------------------------- Pré-requisitos (GOAL §33; Plano §18.9, §18.15, §18.20, §18.25)
   - id: REQ-F3-037
@@ -482,8 +489,10 @@ requisitos:
     risco: ALTO
     testes: []
     evidencias: []
-    estado: NOT_TESTED
-    nota: "Ondas 7 e 8. Só começam depois dos pré-requisitos (GOAL §33)."
+    estado: PASS
+    nota: >-
+      Ondas 7 e 8 (I1–I8) com estados, escopo, axe e 390 px (evidencias I1–I8, FIX-TELAS1–3); J1 pôs no menu só depois de
+      funcionar (menu por ramo, missões F3); e2e menu-links/a11y/responsive verdes na J1.
 
   - id: REQ-F3-044
     tipo: entrega
@@ -492,8 +501,10 @@ requisitos:
     risco: ALTO
     testes: [legacy-finance-readers-sweep.test.ts, legacy-resources-moved.test.ts]
     evidencias: [C4/]
-    estado: NOT_TESTED
-    nota: "C4 trocou os leitores do backend (19 → 0). C5/C6 (onda 9, migração 001800) pendentes."
+    estado: PASS
+    nota: >-
+      C5 (migração 20261203001900: 410 RESOURCE_MOVED, banco recusa gravação, FK compostas) e C6 (front sem leitura antiga);
+      J2 passo 6 prova no navegador (GET /api/finance → 410; "Do sistema antigo" com os motivos).
 
   - id: REQ-F3-045
     tipo: governanca
@@ -504,10 +515,9 @@ requisitos:
     evidencias: ["../auditorias/2026-12-08-F3-onda6-codex-fatias.md", "../auditorias/2026-12-08-21-52-teste-cota-qwen-qwen.md"]
     estado: PARTIAL
     nota: >-
-      Ondas 0–6 e FIX1–FIX3: dupla (Codex + DeepSeek). FIX4 e FIX5 sem parecer próprio. Qwen esteve sem cota e voltou
-      em 08/12 21:52: auditoria complementar Qwen da onda 6 lançada (achou 1 ALTO); ondas 0–5 ainda sem Qwen (GOAL §33:
-      complementar obrigatória antes do merge em main). ALTOs confirmados abertos no HEAD 7befa143: Qwen onda 6
-      (dunning/templates.ts:80) e DeepSeek onda 5 (imports/import.backend.ts:146) → F3-FIX6 (ledger SDD, linhas 165-167).
+      Lotes 13–20 auditados (Codex + DeepSeek flash; Qwen nos lotes 13–15), nenhum CRÍTICO/ALTO confirmado aberto nos
+      pareceres. A revisão do branch da J3 achou 2 ALTO (A1, A2) → F3-FIX16 em andamento. Qwen dos lotes 16–20 sem
+      resposta e complementar das ondas 0–5 (PEND-09) pendentes: decisão do coordenador no passo 4.
 
   - id: REQ-F3-046
     tipo: governanca
@@ -516,8 +526,10 @@ requisitos:
     risco: ALTO
     testes: []
     evidencias: ["../ci-github/"]
-    estado: PASS
-    nota: "Retrato d7e8c035 (de 89ae438c), CI 48162080789 success. Proteção de main não verificável (PEND-10)."
+    estado: PARTIAL
+    nota: >-
+      Retratos anteriores com CI verde (ex.: 48170843486 da FIX5, 48264308011 da FIX-TELAS2). O retrato do HEAD final (depois
+      da FIX16) e o CI dele são do passo 4 da J3.
 
   - id: REQ-F3-047
     tipo: invariante
@@ -575,17 +587,17 @@ requisitos:
     risco: ALTO
     testes: [finance-titles-import-target.test.ts, finance-titles-import.integration.test.ts]
     evidencias: [C7/]
-    estado: PARTIAL
+    estado: PASS
     nota: >-
-      Provado na C7 e na FIX4 (saldo inicial travado). ALTO confirmado pelo DeepSeek na onda 5, aberto no HEAD
-      7befa143: imports/import.backend.ts:146, a regexp '\s+' vira 's+' no template SQL e a busca por nome falha para
-      nomes com "s" (linha do título importado recusada) → F3-FIX6. Tiny BLOCKED (Ruling C7).
+      C7 + FIX4 (saldo inicial travado) + FIX6 (9c4db127: busca por nome com "s" corrigida). Layout do Tiny BLOCKED (Ruling
+      C7): fonte-alvo, não promessa (Plano §18.23).
 
 resumo_no_sha_avaliado:
+  sha: 219179c1   # F3-J3, 09/12/2026; FIX16 (A1, A2, M1, M2 da revisão do branch) em andamento
   obrigatorios: 51
-  PASS: 19
+  PASS: 28
   PARTIAL: 20
-  FAIL: 6
-  NOT_TESTED: 3
+  FAIL: 0
+  NOT_TESTED: 0
   BLOCKED_BY_EXTERNAL_DEPENDENCY: 3
-  percentual_pass: "37 % (19/51) — não é percentual de conclusão da fase: requisitos BLOCKED e PARTIAL impedem 100 % (Plano §18.2)"
+  percentual_pass: "55 % (28/51) — não é percentual de conclusão: PARTIAL e BLOCKED impedem 100 % (Plano §18.2). Os BLOCKED e boa parte dos PARTIAL esperam credencial, parceiro ou ratificação da dona."

@@ -204,7 +204,7 @@ describeWithDatabase('F3-E8: lotes e alçadas no PostgreSQL', () => {
       'payment.batch.item_paid']));
   });
 
-  it('F3-FIX4 (7.2): baixa MANUAL de parcela num lote ativo → 409 INSTALLMENT_IN_PAYMENT_BATCH (banco); outra origem passa; lote cancelado libera', async () => {
+  it('F3-FIX4 (7.2): baixa MANUAL de parcela num lote ativo → 409 INSTALLMENT_IN_PAYMENT_BATCH (banco); lote cancelado libera; F3-FIX16: conciliação com lote aprovado também é barrada', async () => {
     const ledger = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: writer }));
     const actor = { actorId: 'user-fin', access: 'system' as const, via: 'api' as const };
     const settle = (installmentId: string, source: 'manual' | 'conciliacao', key: string) => database.withTenantScope(scopes.a, (tx) => ledger.settle(tx, actor, scopes.a, {
@@ -213,17 +213,21 @@ describeWithDatabase('F3-E8: lotes e alçadas no PostgreSQL', () => {
 
     const detail = await approvedBatch([120_000], `fix4-int-lote-${randomUUID()}`);
     const installmentId = detail.items[0]!.installmentId;
-    expect(await codeOf(settle(installmentId, 'manual', `fix4-manual-${randomUUID()}`))).toBe('INSTALLMENT_IN_PAYMENT_BATCH');
+    // F3-FIX16: lote já APROVADO → a trava do pagamento agendado (001902) fala primeiro, com o número do lote; lote ainda
+    // em rascunho/aprovação continua com INSTALLMENT_IN_PAYMENT_BATCH (teste F3-FIX6 abaixo).
+    expect(await codeOf(settle(installmentId, 'manual', `fix4-manual-${randomUUID()}`))).toBe('INSTALLMENT_IN_SCHEDULED_PAYMENT');
     expect((await admin.query('SELECT count(*)::int AS n FROM fin_settlements WHERE tenant_id = $1 AND installment_id = $2', [scopes.a.tenantId, installmentId])).rows[0].n).toBe(0);
 
     // Cancelado o lote, a parcela volta a aceitar a baixa manual.
     await service.cancel(context('montador'), detail.batch.id, { reason: 'Pago no caixa' });
     expect(await codeOf(settle(installmentId, 'manual', `fix4-manual-${randomUUID()}`))).toBe('ok');
 
-    // A conciliação (baixa do extrato) não é barrada: o lote marca o item com atenção se o aviso chegar depois.
+    // F3-FIX16 (M1): com o lote já aprovado, a conciliação (baixa do extrato) também é barrada — antes passava e o
+    // parceiro pagava de novo. Cancelado o lote, passa.
     const other = await approvedBatch([130_000], `fix4-int-lote-${randomUUID()}`);
-    expect(await codeOf(settle(other.items[0]!.installmentId, 'conciliacao', `fix4-conc-${randomUUID()}`))).toBe('ok');
+    expect(await codeOf(settle(other.items[0]!.installmentId, 'conciliacao', `fix4-conc-${randomUUID()}`))).toBe('INSTALLMENT_IN_SCHEDULED_PAYMENT');
     await service.cancel(context('montador'), other.batch.id, { reason: 'fim do teste' });
+    expect(await codeOf(settle(other.items[0]!.installmentId, 'conciliacao', `fix4-conc-${randomUUID()}`))).toBe('ok');
   });
 
   it('F3-FIX6: baixa manual e inclusão no lote da MESMA parcela, em paralelo, nunca dão as duas (a trava FOR UPDATE da escrita continua)', async () => {

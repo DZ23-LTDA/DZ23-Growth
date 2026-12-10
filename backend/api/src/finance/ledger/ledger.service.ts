@@ -687,6 +687,9 @@ export class FinanceLedgerService<Tx = unknown> {
     if (existing) return this.replaySettlement(tx, scope, existing, (row) => row.kind === 'estorno' && row.reversalOf === original.id && row.reason === reason);
 
     if (aggregate.settlements.some((row) => row.reversalOf === original.id)) throw new FinanceLedgerError('SETTLEMENT_ALREADY_REVERSED');
+    // F3-FIX16 (M2): baixa ligada a uma linha do extrato conciliada não é estornada aqui — o extrato ficaria "tratado" sem o
+    // movimento no razão. Desfazer a conciliação estorna a baixa_nova sozinho (o banco confere de novo).
+    if (await this.deps.ledger.settlementReconciled?.(tx, scope, original.id)) throw new FinanceLedgerError('SETTLEMENT_RECONCILED');
     if (installment.status === 'cancelada' || installment.status === 'renegociada') throw new FinanceLedgerError('INSTALLMENT_STATUS_INVALID');
     await this.lockAccounts(tx, scope, [original.bankAccountId]);
 

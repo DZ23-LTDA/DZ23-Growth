@@ -398,6 +398,59 @@ describe("Pagamentos em lote — mudar itens, enviar e pagar (F3-I6)", () => {
     expect(calls("POST", /resolve$/u)[0]!.body).toMatchObject({ outcome: "pago", providerPaymentId: "pay_123", reason: "Conferi no extrato do banco" });
   });
 
+  /* F3-FIX16 (A1): cancelar no parceiro o pagamento agendado de um item. */
+  const scheduledDetail = () => makeDetail({
+    batch: { id: B_ENVIADO, number: 9, status: "enviado", description: "Pago na sexta" },
+    items: [
+      makeBatchItem({ batchId: B_ENVIADO, status: "agendado", provider: "parceiro_asaas", providerPaymentId: "bill:abc123", description: "Aluguel de dezembro" }),
+      makeBatchItem({ id: "c2000000-0000-4000-8000-000000000002", batchId: B_ENVIADO, line: 2, installmentId: PAG_ENERGIA, amountCents: 500_000, method: "pix_chave", target: PIX_KEY,
+        description: "Energia elétrica de novembro", status: "pago" }),
+    ],
+    approvals: [makeApproval({ batchId: B_ENVIADO }), makeApproval({ batchId: B_ENVIADO, approverId: "usuario-4" })],
+  });
+
+  it("FIX16: item agendado tem 'Cancelar pagamento agendado'; pede confirmação e motivo e só então manda", async () => {
+    setup({ details: [scheduledDetail()] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Pago na sexta/u);
+    expect(within(panel).queryByRole("button", { name: /Cancelar pagamento agendado do item 2/u })).not.toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: /Cancelar pagamento agendado do item 1/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancelar o pagamento agendado" });
+    expect(within(dialog).getByText(/R\$\s*3\.000,00/u)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Sim, cancelar o pagamento" }));
+    expect(calls("POST", /cancel-scheduled$/u)).toHaveLength(0);
+    await user.type(within(dialog).getByLabelText("Motivo"), "Fornecedor mandou nota de crédito");
+    await user.click(within(dialog).getByRole("button", { name: "Sim, cancelar o pagamento" }));
+    await waitFor(() => expect(calls("POST", /items\/1\/cancel-scheduled$/u)).toHaveLength(1));
+    expect(calls("POST", /cancel-scheduled$/u)[0]!.body).toEqual({ reason: "Fornecedor mandou nota de crédito" });
+    expect(await within(panel).findByText(/Cancelado por você.*Fornecedor mandou nota de crédito/u)).toBeInTheDocument();
+    expect(toasts.success).toHaveBeenCalledWith("Pagamento agendado cancelado. A conta ficou livre.");
+  });
+
+  it("FIX16: o parceiro recusa (já pago) → a mensagem aparece na janela e nada muda", async () => {
+    setup({ details: [scheduledDetail()] }, "/dashboard/pagamentos", (fake) => {
+      fake.overrides.set(`POST /api/finance/payment-batches/${B_ENVIADO}/items/1/cancel-scheduled`, () => {
+        throw apiError(409, "PAYMENT_PARTNER_CANCEL_REFUSED", "O parceiro não cancelou: este pagamento já foi pago no parceiro. Nada mudou no DZ23.");
+      });
+    });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Pago na sexta/u);
+    await user.click(within(panel).getByRole("button", { name: /Cancelar pagamento agendado do item 1/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Cancelar o pagamento agendado" });
+    await user.type(within(dialog).getByLabelText("Motivo"), "Nota de crédito");
+    await user.click(within(dialog).getByRole("button", { name: "Sim, cancelar o pagamento" }));
+    expect(await within(dialog).findByText(/já foi pago no parceiro/u)).toBeInTheDocument();
+    expect(toasts.success).not.toHaveBeenCalled();
+  });
+
+  it("FIX16: sem payment_batches.approve não há 'Cancelar pagamento agendado'", async () => {
+    accessState.options = { denyActions: [["payment_batches", "approve"]] };
+    setup({ details: [scheduledDetail()] });
+    const user = userEvent.setup();
+    const panel = await openBatch(user, /Pago na sexta/u);
+    expect(within(panel).queryByRole("button", { name: /Cancelar pagamento agendado/u })).not.toBeInTheDocument();
+  });
+
   it("rascunho: 'Enviar para aprovação' manda e o lote passa a aguardar", async () => {
     setup();
     const user = userEvent.setup();

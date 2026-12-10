@@ -485,6 +485,17 @@ describe('contrato do parceiro (Asaas v3) contra o simulador local', () => {
       ]);
       expect((await errorOf(adapter().cancelPayment('outro:123'))).code).toBe('PAYMENT_PROVIDER_REJECTED');
     });
+
+    it('lote 21 (DeepSeek MÉDIO): resposta 2xx sem status CANCELLED não é cancelamento — recusa como não confirmado', async () => {
+      const bill = await adapter().payBoleto({ paymentId: uuid(330), linhaDigitavel: simulator.sampleLinhaDigitavel({ amountCents: 950, dueDate: '2027-04-10' }), amountCents: 950, scheduledFor: '2027-04-10', description: 'x' });
+      simulator.ignoreNextCancel();
+      expect((await errorOf(adapter().cancelPayment(bill.providerPaymentId))).code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+      expect(simulator.billByReference(uuid(330))?.status).not.toBe('CANCELLED');
+      const transfer = await adapter().payPix({ paymentId: uuid(331), pixKey: 'fornecedor@exemplo.test', amountCents: 950, scheduledFor: '2027-04-10', description: 'x' });
+      simulator.ignoreNextCancel();
+      expect((await errorOf(adapter().cancelPayment(transfer.providerPaymentId))).code).toBe('PAYMENT_CANCEL_UNCONFIRMED');
+      expect(simulator.transferByReference(uuid(331))?.status).toBe('PENDING');
+    });
   });
 
   describe('DDA', () => {

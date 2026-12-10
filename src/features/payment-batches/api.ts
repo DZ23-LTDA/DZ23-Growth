@@ -7,6 +7,7 @@
  *   PATCH /api/finance/payment-batches/:id/items                       (criar: nova revisão, aprovações antigas sem valor)
  *   POST  /api/finance/payment-batches/:id/{submit,approve,reject,send,cancel}
  *   POST  /api/finance/payment-batches/:id/items/:line/resolve         (aprovar: item "a conferir")
+ *   POST  /api/finance/payment-batches/:id/items/:line/cancel-scheduled (aprovar: F3-FIX16, cancela no parceiro o pagamento agendado)
  *   GET   /api/finance/payment-batches/approval-policies               (payment_batches.create; só para dizer "Precisa de N aprovações")
  *   GET   /api/finance/dda, POST /dda/sync, /dda/:id/{launch,link,ignore}   (F3-D6)
  *                                                                      (a lista responde 200 com `partner: { configured, message }` mesmo sem parceiro; só o "sincronizar" responde 503)
@@ -88,6 +89,10 @@ export interface PaymentBatchItem {
   failureReason: string | null;
   attemptedAt: string | null;
   settlementId: string | null;
+  /** F3-FIX16: trilha do cancelamento do pagamento agendado (quem, quando, motivo); `null`/ausente fora disso. */
+  cancelledAt?: string | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -224,6 +229,11 @@ export interface ResolveItemInput {
 
 export async function resolveBatchItem(id: string, line: number, input: ResolveItemInput): Promise<PaymentBatchDetail> {
   return unwrap<PaymentBatchDetail>(await api.post(`/api/finance/payment-batches/${enc(id)}/items/${line}/resolve`, input, SKIP));
+}
+
+/** F3-FIX16: cancela no parceiro o pagamento agendado do item (ou o item não enviado de um lote já enviado). */
+export async function cancelScheduledBatchItem(id: string, line: number, reason: string): Promise<PaymentBatchDetail> {
+  return unwrap<PaymentBatchDetail>(await api.post(`/api/finance/payment-batches/${enc(id)}/items/${line}/cancel-scheduled`, { reason }, SKIP));
 }
 
 /* ---------------------------------- alçadas (só leitura) ---------------------------------- */

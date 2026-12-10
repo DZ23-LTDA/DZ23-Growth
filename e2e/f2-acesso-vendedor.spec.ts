@@ -206,7 +206,8 @@ test.describe("F2-J2 acesso do vendedor e do contador", () => {
       await expect(page.getByRole("heading", { level: 1, name: "Relatórios" })).toBeVisible();
       const main = page.getByRole("main");
       await expect(main).toContainText(/A receber\s*R\$\s*200,00/u);
-      await expect(main.getByText(/^Venda nº \d+ · parcela 1\/1$/u).filter({ visible: true })).toHaveCount(2);
+      // F3-J3: no razão (F3-C1) o título à vista chama-se só "Venda nº N" (sem "· parcela 1/1").
+      await expect(main.getByText(/^Venda nº \d+$/u).filter({ visible: true })).toHaveCount(2);
       await expect(page.getByRole("region", { name: "Vendas" })).toHaveCount(0);
       // Não vende: "Nova venda" não está no menu Novo, e Vendas e o formulário pelo endereço dão
       // "sem permissão" (o perfil do contador não tem vendas).

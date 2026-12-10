@@ -263,6 +263,9 @@ export class ReconciliationService<Tx = unknown> {
       if (record.undone !== null || active.length === 0) throw new ReconciliationError('RECONCILIATION_ALREADY_UNDONE');
       const ledgerActor = this.ledgerActor(actor);
       await this.deps.savepoint(tx, async (inner) => {
+        // F3-FIX16 (M2): o "desfeito" é gravado ANTES dos estornos — a baixa conciliada só é estornada com a conciliação
+        // desfeita (o razão e o banco recusam o estorno de baixa ligada a conciliação ativa).
+        for (const row of active) await this.deps.store.insertUndo(inner, scope, row.id, reason, actor.actorId);
         const reversedTransfers = new Set<string>();
         for (const row of active) {
           if (row.kind === 'baixa_nova' || row.kind === 'titulo_novo') {
@@ -290,10 +293,7 @@ export class ReconciliationService<Tx = unknown> {
             }
           }
         }
-        for (const row of active) {
-          await this.deps.store.insertUndo(inner, scope, row.id, reason, actor.actorId);
-          await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
-        }
+        for (const row of active) await this.deps.store.setTransactionStatus(inner, scope, row.bankTransactionId, 'pendente', actor.actorId);
         // F3-AE: desfazer é um evento novo ligado à conciliação confirmada (nunca a edita). Conciliação de
         // antes da 001770 ganha o evento confirmado que faltou (autor 'migration') antes do desfazer.
         for (const row of active) {

@@ -97,6 +97,11 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   /** Documento com rateio, parcelas, baixas e anexos; `null` se não for desta empresa. */
   findDocument(tx: Tx, scope: FinanceScope, id: string): Promise<DocumentAggregate | null>;
   findSettlement(tx: Tx, scope: FinanceScope, id: string): Promise<SettlementRow | null>;
+  /**
+   * F3-FIX16 (M2): a baixa está ligada a uma conciliação ATIVA (linha do extrato conciliada, sem desfazer)? Opcional:
+   * repositório sem conciliação → nunca (o banco confere de novo no estorno: SETTLEMENT_RECONCILED).
+   */
+  settlementReconciled?(tx: Tx, scope: FinanceScope, settlementId: string): Promise<boolean>;
   findTransfer(tx: Tx, scope: FinanceScope, id: string): Promise<TransferRow | null>;
   /** F3-FIX2: renegociação desta empresa com as parcelas originais (replay da chave); `null` se não for dela. */
   findRenegotiation(tx: Tx, scope: FinanceScope, id: string): Promise<RenegotiationRow | null>;
@@ -111,7 +116,7 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
 
 // ---- Recusa do banco → erro do domínio ------------------------------------------------------------
 
-type PgErrorLike = { code?: string; constraint?: string; hint?: string; message?: string; cause?: PgErrorLike };
+type PgErrorLike = { code?: string; constraint?: string; hint?: string; detail?: string; message?: string; cause?: PgErrorLike };
 
 function pgError(error: unknown): PgErrorLike | null {
   let current = error as PgErrorLike | undefined;
@@ -142,6 +147,10 @@ export function translateFinanceLedgerError(error: unknown): unknown {
   const failure = pgError(error);
   if (!failure) return error;
   const hinted = failure.hint?.startsWith('DZ23_') ? failure.hint.slice('DZ23_'.length) : undefined;
+  // F3-FIX16: a trava do pagamento agendado diz o número do lote no DETAIL (texto do próprio banco, em pt-BR).
+  if (hinted === 'INSTALLMENT_IN_SCHEDULED_PAYMENT' && typeof failure.detail === 'string' && /^Esta parcela está [^\n]{10,200}$/u.test(failure.detail)) {
+    return new FinanceLedgerError('INSTALLMENT_IN_SCHEDULED_PAYMENT', failure.detail);
+  }
   if (hinted && hinted in FINANCE_LEDGER_ERRORS) return new FinanceLedgerError(hinted as FinanceLedgerErrorCode);
   if (failure.code === '23505') return new FinanceLedgerError(UNIQUE_ERRORS[failure.constraint ?? ''] ?? 'FINANCE_DUPLICATE_SOURCE');
   if (failure.code === '23503') return new FinanceLedgerError('FINANCE_REF_NOT_FOUND');
@@ -339,6 +348,18 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(finSettlements.tenantId, scope.tenantId), eq(finSettlements.companyId, scope.companyId), eq(finSettlements.id, id),
     )).limit(1);
     return row ? toSettlement(row) : null;
+  }
+
+  async settlementReconciled(tx: DatabaseTransaction, scope: FinanceScope, settlementId: string): Promise<boolean> {
+    if (!isLedgerUuid(settlementId)) return false;
+    const result = await tx.execute(sql`
+      SELECT 1 FROM public.fin_reconciliation_items AS i
+        JOIN public.fin_reconciliations AS r ON r.tenant_id = i.tenant_id AND r.company_id = i.company_id AND r.id = i.reconciliation_id
+       WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.settlement_id = ${settlementId.toLowerCase()}::uuid
+         AND NOT EXISTS (SELECT 1 FROM public.fin_reconciliation_undos AS u
+                          WHERE u.tenant_id = r.tenant_id AND u.company_id = r.company_id AND u.reconciliation_id = r.id)
+       LIMIT 1`);
+    return result.rows.length > 0;
   }
 
   async findTransfer(tx: DatabaseTransaction, scope: FinanceScope, id: string): Promise<TransferRow | null> {

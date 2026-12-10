@@ -86370,11 +86370,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -86413,7 +86413,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -87211,11 +87214,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -87254,7 +87257,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -88407,11 +88413,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -88450,7 +88456,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -88897,11 +88906,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -88940,7 +88949,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -89376,11 +89388,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -89419,7 +89431,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -89866,11 +89881,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -89909,7 +89924,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -90345,11 +90363,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -90388,7 +90406,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -90824,11 +90845,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -90867,7 +90888,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -91452,11 +91476,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -91495,7 +91519,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -92296,11 +92323,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -92339,7 +92366,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -93128,11 +93158,11 @@
             }
           },
           "409": {
-            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+            "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado)",
+                  "description": "409: A situação do título não permite (origem travada, baixa, estorno, anexo de título baixado; parcela em pagamento agendado de lote; baixa conciliada com o extrato)",
                   "type": "object",
                   "required": [
                     "success",
@@ -93171,7 +93201,10 @@
                             "FINANCE_ATTACHMENT_LOCKED",
                             "FINANCE_INSTALLMENT_ALREADY_RENEGOTIATED",
                             "FINANCE_IDEMPOTENCY_CONFLICT",
-                            "FINANCE_DUPLICATE_SOURCE"
+                            "FINANCE_DUPLICATE_SOURCE",
+                            "INSTALLMENT_IN_PAYMENT_BATCH",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT",
+                            "SETTLEMENT_RECONCILED"
                           ]
                         },
                         "message": {
@@ -94396,11 +94429,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -94435,7 +94468,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -94861,11 +94895,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -94900,7 +94934,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -95326,11 +95361,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -95365,7 +95400,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -95791,11 +95827,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -95830,7 +95866,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -96256,11 +96293,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -96295,7 +96332,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -96732,11 +96770,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -96771,7 +96809,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -97490,11 +97529,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -97529,7 +97568,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -97966,11 +98006,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -98005,7 +98045,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -98442,11 +98483,11 @@
             }
           },
           "409": {
-            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+            "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida)",
+                  "description": "409: A situação da linha, da baixa ou da regra não permite (já conciliada, baixa já ligada, regra repetida; parcela em pagamento agendado de lote)",
                   "type": "object",
                   "required": [
                     "success",
@@ -98481,7 +98522,8 @@
                             "RECONCILIATION_SUGGESTION_NOT_FOUND",
                             "RECONCILIATION_RULE_DUPLICATE",
                             "SETTLEMENT_ALREADY_REVERSED",
-                            "FINANCE_TRANSFER_ALREADY_REVERSED"
+                            "FINANCE_TRANSFER_ALREADY_REVERSED",
+                            "INSTALLMENT_IN_SCHEDULED_PAYMENT"
                           ]
                         },
                         "message": {
@@ -99241,7 +99283,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -100252,7 +100297,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -100716,7 +100764,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -101180,7 +101231,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -101644,7 +101698,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -102108,7 +102165,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -102572,7 +102632,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -103045,7 +103108,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {
@@ -103106,6 +103172,538 @@
                             "PAYMENT_BATCH_ACCOUNT_INVALID",
                             "IDEMPOTENCY_KEY_REUSED",
                             "APPROVAL_POLICY_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: Pronto, aguardando credencial; ou a trilha não gravou (nada gravado)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: Pronto, aguardando credencial; ou a trilha não gravou (nada gravado)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_PROVIDER_NOT_CONFIGURED",
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/payment-batches/{id}/items/{line}/cancel-scheduled": {
+      "post": {
+        "summary": "Cancela no parceiro o pagamento agendado de um item (F3-FIX16)",
+        "tags": [
+          "finance"
+        ],
+        "description": "Corpo { reason } (3 a 500). Item \"agendado\": o parceiro cancela e só então o item fica \"cancelado\" com quem, quando e motivo, e a parcela fica livre. Parceiro recusa (já pago, processando) → 409 PAYMENT_PARTNER_CANCEL_REFUSED com o motivo e nada muda; sem confirmação → 502. Item pendente de lote já enviado: cancelado sem chamar o parceiro. Exige payment_batches: aprovar.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "line",
+            "required": true,
+            "description": "Linha do item"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ batch, items, approvals, approvalsCount, previousApprovals }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ batch, items, approvals, approvalsCount, previousApprovals }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou quem montou/alterou o lote tenta aprovar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou quem montou/alterou o lote tenta aprovar",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "PAYMENT_APPROVER_IS_CREATOR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Lote, parcela ou item inexistente, de outra empresa ou fora do escopo de conta/centro do perfil",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_BATCH_NOT_FOUND",
+                            "FINANCE_INSTALLMENT_NOT_FOUND",
+                            "PAYMENT_BATCH_ITEM_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Situação do lote não permite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Situação do lote não permite",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_BATCH_INSTALLMENT_NOT_PAYABLE",
+                            "PAYMENT_BATCH_INSTALLMENT_IN_OTHER_BATCH",
+                            "PAYMENT_BATCH_NOT_EDITABLE",
+                            "PAYMENT_BATCH_NOT_SUBMITTABLE",
+                            "PAYMENT_BATCH_NOT_AWAITING_APPROVAL",
+                            "PAYMENT_APPROVAL_DUPLICATE",
+                            "PAYMENT_APPROVAL_STALE",
+                            "PAYMENT_BATCH_NOT_APPROVED",
+                            "PAYMENT_BATCH_BOLETO_OVERDUE",
+                            "PAYMENT_BATCH_NEEDS_REVIEW",
+                            "PAYMENT_BATCH_NOT_CANCELLABLE",
+                            "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra do lote (details.items traz o erro de cada item)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra do lote (details.items traz o erro de cada item)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_BATCH_INPUT_INVALID",
+                            "PAYMENT_BATCH_ITEMS_INVALID",
+                            "PAYMENT_BATCH_ACCOUNT_INVALID",
+                            "IDEMPOTENCY_KEY_REUSED",
+                            "APPROVAL_POLICY_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "502: O parceiro não confirmou o cancelamento (nada mudou no DZ23)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "502: O parceiro não confirmou o cancelamento (nada mudou no DZ23)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PAYMENT_PARTNER_CANCEL_UNCONFIRMED"
                           ]
                         },
                         "message": {
@@ -103764,7 +104362,10 @@
                             "PAYMENT_BATCH_NEEDS_REVIEW",
                             "PAYMENT_BATCH_NOT_CANCELLABLE",
                             "PAYMENT_BATCH_ITEM_NOT_IN_REVIEW",
-                            "PAYMENT_BATCH_CONFLICT"
+                            "PAYMENT_BATCH_CONFLICT",
+                            "PAYMENT_BATCH_ITEM_NOT_CANCELLABLE",
+                            "PAYMENT_PARTNER_CANCEL_REFUSED",
+                            "PAYMENT_BATCH_ITEM_CHANGED"
                           ]
                         },
                         "message": {

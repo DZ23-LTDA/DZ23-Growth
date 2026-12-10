@@ -327,4 +327,48 @@ export function reconciliationServiceContract(harness: () => ReconciliationHarne
     const blind = await h().run(fx.scope, (tx) => h().service.suggestions(tx, fx.scope, { titles: { receber: null, pagar: null }, bankAccountIds: [fx.accountY] }, [line]));
     expect(blind.has(line)).toBe(false);
   });
+
+  /* F3-FIX16 (M2): estornar uma baixa que está conciliada com o extrato é recusado — o extrato mostraria o dinheiro como
+   * tratado sem o movimento no razão. Primeiro desfaz a conciliação (que estorna a baixa_nova sozinha). */
+  it('F3-FIX16 (M2): estornar baixa conciliada (baixa_nova) → 409 "desfaça a conciliação antes"; a linha segue conciliada; desfazer funciona', async () => {
+    const fx = await fixture(h());
+    const title = await receivable(h(), fx, { cents: 30_000, due: '2027-03-10' });
+    const installmentId = title.installments[0]!.id;
+    const line = await h().addTransaction(fx.scope, { bankAccountId: fx.accountX, postedOn: '2027-03-10', amountCents: 30_000, description: 'PIX ACME' });
+    const view = await h().run(fx.scope, (tx) => h().service.confirm(tx, reconActor, fx.scope, { transactionId: line, kind: 'baixa_nova',
+      installments: [{ installmentId, principalCents: 30_000, fineCents: 0, interestCents: 0, discountCents: 0 }], idempotencyKey: `conc-${randomUUID()}` }));
+    const settlementId = view.items[0]!.settlementId!;
+    let failure: { code?: string; message?: string } = {};
+    try {
+      await h().run(fx.scope, (tx) => h().ledgerService.reverseSettlement(tx, ledgerActor, fx.scope, { settlementId, reason: 'Estorno pela tela do título', idempotencyKey: `est-${randomUUID()}` }));
+    } catch (error) {
+      failure = error as { code?: string; message?: string };
+    }
+    expect(failure.code).toBe('SETTLEMENT_RECONCILED');
+    expect(failure.message).toBe('Esta baixa está conciliada com o extrato. Desfaça a conciliação antes de estornar.');
+    let doc = await h().run(fx.scope, (tx) => h().ledger.findDocument(tx, fx.scope, title.document.id));
+    expect(doc!.settlements.map((row) => row.kind)).toEqual(['baixa']);
+    expect(await h().transactionStatus(fx.scope, line)).toBe('conciliada');
+
+    await h().run(fx.scope, (tx) => h().service.undo(tx, reconActor, fx.scope, { reconciliationId: view.id, reason: 'Baixa errada' }));
+    doc = await h().run(fx.scope, (tx) => h().ledger.findDocument(tx, fx.scope, title.document.id));
+    expect(doc!.settlements.map((row) => row.kind).sort()).toEqual(['baixa', 'estorno']);
+    expect(doc!.installments[0]!.status).toBe('aberta');
+    expect(await h().transactionStatus(fx.scope, line)).toBe('pendente');
+  });
+
+  it('F3-FIX16 (M2): baixa ligada por baixa_existente também não é estornada enquanto conciliada; desfeita a conciliação, o estorno passa', async () => {
+    const fx = await fixture(h());
+    const title = await receivable(h(), fx, { cents: 14_000, due: '2027-03-10' });
+    const webhook = await h().run(fx.scope, (tx) => h().ledgerService.settle(tx, webhookActor, fx.scope, { installmentId: title.installments[0]!.id, paidOn: '2027-03-10',
+      bankAccountId: fx.accountX, method: 'pix', source: 'cobranca', sourceRef: `cob-${randomUUID()}`, idempotencyKey: `aviso-${randomUUID()}` }));
+    const line = await h().addTransaction(fx.scope, { bankAccountId: fx.accountX, postedOn: '2027-03-10', amountCents: 14_000, description: 'PIX' });
+    const view = await h().run(fx.scope, (tx) => h().service.confirm(tx, reconActor, fx.scope, { transactionId: line, kind: 'baixa_existente', settlementIds: [webhook.settlement.id],
+      idempotencyKey: `conc-${randomUUID()}` }));
+    const reverse = () => h().run(fx.scope, (tx) => h().ledgerService.reverseSettlement(tx, ledgerActor, fx.scope, { settlementId: webhook.settlement.id, reason: 'Cliente pediu estorno',
+      idempotencyKey: `est-${webhook.settlement.id}` }));
+    expect(await codeOf(reverse())).toBe('SETTLEMENT_RECONCILED');
+    await h().run(fx.scope, (tx) => h().service.undo(tx, reconActor, fx.scope, { reconciliationId: view.id, reason: 'Liguei a linha errada' }));
+    expect(await codeOf(reverse())).toBe('NO_ERROR');
+  });
 }

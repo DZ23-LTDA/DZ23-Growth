@@ -17,7 +17,7 @@ import { useAuthStore } from "@/stores/authStore";
 
 import { financeErrorInfo, type PaymentBatchDetail, type PaymentBatchItem } from "./api";
 import { approvalsText, brl, dayBr, dayTimeBr, EDITABLE_STATUSES, METHOD_LABEL, summaryText } from "./format";
-import { useApproveBatch, useCancelBatch, usePaymentBatch, useRejectBatch, useResolveItem, useSendBatch, useSubmitBatch } from "./hooks";
+import { useApproveBatch, useCancelBatch, useCancelScheduledItem, usePaymentBatch, useRejectBatch, useResolveItem, useSendBatch, useSubmitBatch } from "./hooks";
 import { BatchStatusBadge, ItemStatusBadge } from "./StatusBadge";
 import { maskTarget } from "./target-check";
 
@@ -144,11 +144,14 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
   const send = useSendBatch();
   const submit = useSubmitBatch();
   const cancel = useCancelBatch();
+  const cancelScheduled = useCancelScheduledItem();
   const busyRef = useRef(false);
   const reasonId = useId();
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [reasoning, setReasoning] = useState<Reasoning>(null);
   const [resolving, setResolving] = useState<PaymentBatchItem | null>(null);
+  /** F3-FIX16: item cujo pagamento agendado vai ser cancelado no parceiro (pede confirmação e motivo). */
+  const [unscheduling, setUnscheduling] = useState<PaymentBatchItem | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [dialogProblem, setDialogProblem] = useState<string | null>(null);
   const [sent, setSent] = useState<string | null>(null);
@@ -206,6 +209,9 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
     const showApprovals = batch.status !== "rascunho" && batch.status !== "cancelado";
     const wipedApprovals = (batch.status === "aguardando_aprovacao" || batch.status === "rascunho") && detail.previousApprovals.some((row) => row.decision === "aprovado");
     const unfinished = detail.items.some((item) => item.status === "pendente" || item.status === "enviando");
+    // F3-FIX16: pagamento agendado no parceiro (ou item ainda não enviado de lote já enviado) pode ser cancelado por quem aprova.
+    const cancellable = (item: PaymentBatchItem) => item.status === "agendado"
+      || (item.status === "pendente" && (batch.status === "enviado" || batch.status === "interrompido"));
 
     const doApprove = () => void run(async () => {
       const updated = await approve.mutateAsync({ id: batch.id, itemsHash: batch.itemsHash });
@@ -267,8 +273,17 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
                 </p>
                 {sentLike || item.status !== "pendente" ? <p><ItemStatusBadge status={item.status} /></p> : null}
                 {item.failureReason ? <p className="break-words text-muted-foreground">{item.failureReason}</p> : null}
+                {item.status === "cancelado" && item.cancelReason ? (
+                  <p className="break-words text-muted-foreground">
+                    {`Cancelado por ${item.cancelledBy === me ? "você" : "outra pessoa"}${item.cancelledAt ? ` em ${dayTimeBr(item.cancelledAt)}` : ""}: ${item.cancelReason}`}
+                  </p>
+                ) : null}
                 {item.status === "verificar" && canApprove ? (
                   <Button type="button" variant="outline" size="sm" aria-label={`Conferir item ${item.line}`} onClick={() => setResolving(item)}>Conferir</Button>
+                ) : null}
+                {cancellable(item) && canApprove ? (
+                  <Button type="button" variant="outline" size="sm" aria-label={`Cancelar pagamento agendado do item ${item.line}`} disabled={pending}
+                    onClick={() => { setDialogProblem(null); setUnscheduling(item); }}>Cancelar pagamento agendado</Button>
                 ) : null}
               </li>
             ))}
@@ -361,6 +376,36 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
             toast.success("Lote cancelado.");
           }, { dialog: true })}
         />
+        <ReasonDialog
+          key={unscheduling?.id ?? "nenhum-agendado"}
+          open={unscheduling !== null}
+          onOpenChange={(next) => { if (!next) setUnscheduling(null); }}
+          title="Cancelar o pagamento agendado"
+          description={unscheduling ? (
+            <>
+              <span className="block">{`${unscheduling.partyName ?? unscheduling.description ?? `Item ${unscheduling.line}`} · ${brl(unscheduling.amountCents)}, do lote nº ${batch.number}.`}</span>
+              <span className="block">{unscheduling.status === "agendado"
+                ? "O DZ23 pede ao banco parceiro para cancelar este pagamento. Se o banco já pagou ou está pagando, ele recusa e nada muda aqui."
+                : "Este item ainda não foi enviado ao banco: ele sai do lote e não será pago."}</span>
+              <span className="block">Cancelado, a conta a pagar fica livre para baixar, renegociar ou entrar em outro lote.</span>
+            </>
+          ) : null}
+          minLength={3}
+          confirmLabel="Sim, cancelar o pagamento"
+          pendingLabel="Cancelando…"
+          pending={pending}
+          error={dialogProblem}
+          destructive
+          onSubmit={(reason) => {
+            const target = unscheduling;
+            if (!target) return;
+            void run(async () => {
+              await cancelScheduled.mutateAsync({ id: batch.id, line: target.line, reason });
+              setUnscheduling(null);
+              toast.success("Pagamento agendado cancelado. A conta ficou livre.");
+            }, { dialog: true });
+          }}
+        />
         <ResolveItemDialog key={resolving?.id ?? "nenhum"} batchId={batch.id} item={resolving} onOpenChange={(next) => { if (!next) setResolving(null); }} />
       </div>
     );
@@ -392,7 +437,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
   return (
     <SidePanel
       open={open}
-      onOpenChange={(next) => { if (!next) { setSent(null); setProblem(null); setConfirm(null); setReasoning(null); onClose(); } }}
+      onOpenChange={(next) => { if (!next) { setSent(null); setProblem(null); setConfirm(null); setReasoning(null); setUnscheduling(null); onClose(); } }}
       title={title}
       footer={footer}
     >

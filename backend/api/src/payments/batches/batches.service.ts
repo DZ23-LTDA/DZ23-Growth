@@ -127,6 +127,11 @@ const ERRORS = {
   PAYMENT_BATCH_NOT_CANCELLABLE: { status: 409, message: 'Lote já enviado não é cancelado aqui: cancele os pagamentos agendados no parceiro.' },
   PAYMENT_BATCH_ITEM_NOT_IN_REVIEW: { status: 409, message: 'Só item "a conferir" é resolvido à mão.' },
   PAYMENT_BATCH_ITEM_NOT_FOUND: { status: 404, message: 'Item não encontrado neste lote.' },
+  // F3-FIX16 (A1): cancelar o pagamento agendado no parceiro.
+  PAYMENT_BATCH_ITEM_NOT_CANCELLABLE: { status: 409, message: 'Só pagamento agendado no parceiro (ou item ainda não enviado de um lote já enviado) é cancelado aqui. Lote ainda não enviado: cancele o lote.' },
+  PAYMENT_PARTNER_CANCEL_REFUSED: { status: 409, message: 'O parceiro não cancelou o pagamento. Nada mudou no DZ23.' },
+  PAYMENT_PARTNER_CANCEL_UNCONFIRMED: { status: 502, message: 'O parceiro não confirmou o cancelamento. Nada mudou no DZ23: confira no painel do parceiro e tente de novo.' },
+  PAYMENT_BATCH_ITEM_CHANGED: { status: 409, message: 'O item mudou enquanto o cancelamento era pedido (pago, falhou ou já cancelado). Recarregue o lote e confira.' },
   IDEMPOTENCY_KEY_REUSED: { status: 422, message: 'Esta chave de idempotência já foi usada com outro lote. Gere uma chave nova.' },
   PAYMENT_BATCH_CONFLICT: { status: 409, message: 'O lote mudou ao mesmo tempo por outra pessoa. Recarregue e tente de novo.' },
 } as const;
@@ -594,6 +599,77 @@ export class PaymentBatchesService<Tx = unknown> {
     });
   }
 
+  /**
+   * F3-FIX16 (A1): "Cancelar pagamento agendado". Item 'agendado': pede ao parceiro o cancelamento (`cancelPayment`) FORA
+   * da transação; só com a confirmação (ou, se o pedido falhou, com a consulta dizendo que lá já está cancelado/falhou)
+   * o item vira 'cancelado' com quem, quando e motivo, e a parcela fica livre (a trava do banco, 001902, solta). Parceiro
+   * que recusa (já pago, processando) → 409 com o motivo e nada muda; sem resposta e sem como conferir → 502 e nada muda.
+   * Item 'pendente' de lote já enviado/interrompido (nunca foi ao parceiro) é cancelado aqui, sem chamar o parceiro.
+   */
+  async cancelScheduledItem(context: BatchesContext, id: string, line: number, input: { reason: string }): Promise<BatchDetail> {
+    const reason = requireText(input?.reason, 'Motivo', 500);
+    if (reason.length < 3) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Motivo: informe um texto de 3 a 500 caracteres.');
+    const target = await this.backend.transaction(context.scope, async (tx) => {
+      const batch = await this.visibleBatch(tx, context, id, true);
+      const item = (await this.repo.listItems(tx, context.scope, batch.id)).find((row) => row.line === line);
+      if (!item) throw fail('PAYMENT_BATCH_ITEM_NOT_FOUND');
+      const sentPending = item.status === 'pendente' && (batch.status === 'enviado' || batch.status === 'interrompido');
+      if (item.status !== 'agendado' && !sentPending) throw fail('PAYMENT_BATCH_ITEM_NOT_CANCELLABLE', { status: item.status, batchStatus: batch.status });
+      return { batch, item, viaPartner: item.status === 'agendado' };
+    });
+
+    let partnerOutcome: 'cancelado' | 'ja_cancelado' | null = null;
+    if (target.viaPartner) {
+      const providerPaymentId = target.item.providerPaymentId!;
+      const partner = await this.options.partner.resolve(context.scope);
+      try {
+        await partner.provider.cancelPayment(providerPaymentId);
+        partnerOutcome = 'cancelado';
+      } catch (error) {
+        const failure = error instanceof PaymentProviderError ? error : null;
+        // O pedido falhou: a consulta (só leitura) diz o que está lá agora.
+        let remote: PartnerPaymentResult['status'] | null = null;
+        if (partner.provider.getPayment) {
+          try {
+            const found = await partner.provider.getPayment(providerPaymentId);
+            if (found.providerPaymentId === providerPaymentId) remote = found.status;
+          } catch {
+            remote = null;
+          }
+        }
+        if (remote === 'falhou') {
+          partnerOutcome = 'ja_cancelado';
+        } else if (remote === 'pago') {
+          throw fail('PAYMENT_PARTNER_CANCEL_REFUSED', { providerStatus: 'pago' },
+            'O parceiro não cancelou: este pagamento já foi pago no parceiro. Nada mudou no DZ23; se o título não valia mais, peça a devolução ao fornecedor.');
+        } else if (failure?.code === 'PAYMENT_PROVIDER_REJECTED' || failure?.code === 'PAYMENT_PROVIDER_AUTH') {
+          const said = partnerReason(failure);
+          throw fail('PAYMENT_PARTNER_CANCEL_REFUSED', { providerStatus: remote },
+            `O parceiro não cancelou o pagamento${said ? `: ${said}` : '.'} Nada mudou no DZ23; o pagamento continua agendado lá.`);
+        } else {
+          throw fail('PAYMENT_PARTNER_CANCEL_UNCONFIRMED', { providerStatus: remote });
+        }
+      }
+    }
+
+    return this.backend.transaction(context.scope, async (tx) => {
+      const batch = await this.visibleBatch(tx, context, id, true);
+      const cancelledAt = this.now().toISOString();
+      const updated = await this.repo.updateItem(tx, context.scope, target.item.id, { status: 'cancelado', active: false, cancelledAt, cancelledBy: context.actorId,
+        cancelReason: reason, updatedBy: context.actorId }, { statuses: [target.item.status] });
+      if (!updated) {
+        const now = (await this.repo.listItems(tx, context.scope, batch.id)).find((row) => row.id === target.item.id);
+        throw fail('PAYMENT_BATCH_ITEM_CHANGED', { status: now?.status ?? null, partnerCancelled: partnerOutcome !== null });
+      }
+      await this.audit(context, tx, { action: 'payment.batch.item_cancel', resource: 'fin_payment_batch_items', recordId: target.item.id,
+        summary: `Lote nº ${batch.number}, linha ${line}: ${target.viaPartner ? 'pagamento agendado cancelado no parceiro' : 'item não enviado cancelado'}: ${reason}`.slice(0, 500),
+        before: { status: target.item.status, providerPaymentId: target.item.providerPaymentId },
+        after: { status: 'cancelado', cancelledBy: context.actorId, cancelledAt, reason, partner: partnerOutcome, installmentId: target.item.installmentId,
+          amountCents: target.item.amountCents } });
+      return this.detail(tx, context.scope, await this.finalize(tx, context.scope, batch.id, context.actorId, (event) => this.audit(context, tx, event)));
+    });
+  }
+
   /* ------------------------------------------- alçadas ---------------------------------------- */
 
   async getPolicies(context: BatchesContext): Promise<{ policies: Array<ApprovalPolicy & { id?: string }>; isDefault: boolean }> {
@@ -953,6 +1029,12 @@ export function maskPixKey(key: string): string {
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value)) return `${value.slice(0, 4)}…${value.slice(-4)}`;
   const digits = value.replace(/\D/gu, '');
   return digits.length >= 4 ? `…${digits.slice(-4)}` : '…';
+}
+
+/** F3-FIX16: o motivo da recusa do parceiro, quando ele disse (texto curto, sem quebra de linha). */
+function partnerReason(error: PaymentProviderError): string | null {
+  const said = error.providerMessage;
+  return typeof said === 'string' && said.trim().length > 0 ? said.replace(/\s+/gu, ' ').trim().slice(0, 200) : null;
 }
 
 function requireText(value: unknown, label: string, max: number): string {
