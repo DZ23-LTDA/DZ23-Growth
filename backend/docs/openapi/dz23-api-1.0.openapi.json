@@ -108802,6 +108802,1474 @@
         }
       }
     },
+    "/api/establishments": {
+      "get": {
+        "summary": "Lista os estabelecimentos (matriz e filiais) da empresa",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "Exige configurações fiscais: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "ESTABLISHMENT_PATCH_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Estabelecimento não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Estabelecimento não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_NOT_FOUND",
+                            "ESTABLISHMENT_HEAD_OFFICE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Cadastra estabelecimento (idempotente)",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "Corpo { idempotencyKey (16–128), name, cnpj (alfanumérico aceito), isHeadOffice?, stateRegistration? (\"ISENTO\" aceito), stateRegistrationUf?, municipalRegistration?, cityIbge (IBGE, 7 dígitos), uf, address { street, number, district, postalCode, complement? }, timeZone? (padrão: o da empresa) }. A primeira unidade é a matriz; uma só matriz; filial com a mesma raiz de CNPJ da matriz. Exige configurações fiscais: editar.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Registro gravado (ou o mesmo de antes, com a mesma chave)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Registro gravado (ou o mesmo de antes, com a mesma chave)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Registro criado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Registro criado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "ESTABLISHMENT_PATCH_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Estabelecimento não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Estabelecimento não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_NOT_FOUND",
+                            "ESTABLISHMENT_HEAD_OFFICE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito com o que já está gravado (matriz única, CNPJ repetido ou travado, chave reusada)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito com o que já está gravado (matriz única, CNPJ repetido ou travado, chave reusada)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_CNPJ_DUPLICATE",
+                            "ESTABLISHMENT_CNPJ_LOCKED",
+                            "ESTABLISHMENT_HEAD_OFFICE_EXISTS",
+                            "ESTABLISHMENT_HEAD_OFFICE_REQUIRED",
+                            "ESTABLISHMENT_HEAD_OFFICE_INACTIVE",
+                            "ESTABLISHMENT_IDEMPOTENCY_CONFLICT",
+                            "ESTABLISHMENT_KEY_IMMUTABLE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra do cadastro (CNPJ, raiz da filial, IE da UF, município da UF, CEP, fuso)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra do cadastro (CNPJ, raiz da filial, IE da UF, município da UF, CEP, fuso)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_INVALID",
+                            "ESTABLISHMENT_CNPJ_INVALID",
+                            "ESTABLISHMENT_CNPJ_ROOT_MISMATCH",
+                            "ESTABLISHMENT_CITY_UF_MISMATCH",
+                            "ESTABLISHMENT_STATE_REGISTRATION_INVALID",
+                            "ESTABLISHMENT_TIME_ZONE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/establishments/{id}": {
+      "get": {
+        "summary": "Estabelecimento",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "Exige configurações fiscais: ver. `missingFiscalData` lista o que falta para emitir.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "ESTABLISHMENT_PATCH_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Estabelecimento não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Estabelecimento não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_NOT_FOUND",
+                            "ESTABLISHMENT_HEAD_OFFICE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Altera estabelecimento",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "CNPJ trava depois da primeira nota do estabelecimento (409 ESTABLISHMENT_CNPJ_LOCKED); matriz não desativa; indicação de matriz não muda. Exige configurações fiscais: editar.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Registro gravado (ou o mesmo de antes, com a mesma chave)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Registro gravado (ou o mesmo de antes, com a mesma chave)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Registro criado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Registro criado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "ESTABLISHMENT_PATCH_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Estabelecimento não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Estabelecimento não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_NOT_FOUND",
+                            "ESTABLISHMENT_HEAD_OFFICE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito com o que já está gravado (matriz única, CNPJ repetido ou travado, chave reusada)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito com o que já está gravado (matriz única, CNPJ repetido ou travado, chave reusada)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_CNPJ_DUPLICATE",
+                            "ESTABLISHMENT_CNPJ_LOCKED",
+                            "ESTABLISHMENT_HEAD_OFFICE_EXISTS",
+                            "ESTABLISHMENT_HEAD_OFFICE_REQUIRED",
+                            "ESTABLISHMENT_HEAD_OFFICE_INACTIVE",
+                            "ESTABLISHMENT_IDEMPOTENCY_CONFLICT",
+                            "ESTABLISHMENT_KEY_IMMUTABLE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra do cadastro (CNPJ, raiz da filial, IE da UF, município da UF, CEP, fuso)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra do cadastro (CNPJ, raiz da filial, IE da UF, município da UF, CEP, fuso)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ESTABLISHMENT_INVALID",
+                            "ESTABLISHMENT_CNPJ_INVALID",
+                            "ESTABLISHMENT_CNPJ_ROOT_MISMATCH",
+                            "ESTABLISHMENT_CITY_UF_MISMATCH",
+                            "ESTABLISHMENT_STATE_REGISTRATION_INVALID",
+                            "ESTABLISHMENT_TIME_ZONE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/privacy/subject-requests": {
       "post": {
         "summary": "Registra um pedido do titular (LGPD art. 18) — protocolo LGPD-AAAA-000123 e prazo de 15 dias",

@@ -1,5 +1,7 @@
 /**
- * F2-A5: carrega as tabelas fiscais de referência (NCM, CEST, NBS, cClassTrib) no banco.
+ * F2-A5 / F4-B1: carrega as tabelas fiscais de referência (NCM, CEST, NBS, cClassTrib e, no manifesto
+ * `dz23-tabelas-fiscais/2`, CFOP, CSTs, IBGE, UF, LC 116, TIPI e indOp) no banco, com `attributes` e
+ * `parent_code` quando o CSV os traz. Cada tabela carregada deixa uma linha em fiscal_reference_loads.
  *
  *   npm run fiscal:tabelas:importar -- [--dir <pasta>] [--fechar-ausentes] [--data-referencia AAAA-MM-DD] [--so-conferir]
  *
@@ -40,7 +42,16 @@ async function main(): Promise<void> {
     console.log(JSON.stringify({
       ok: true,
       directory: data.directory,
-      tables: data.tables.map((table) => ({ type: table.type, file: table.file, sha256: table.sha256, rows: table.rows.length, sourceVersion: table.sourceVersion })),
+      manifestFormat: data.manifestFormat,
+      tables: data.tables.map((table) => ({
+        type: table.type,
+        file: table.file,
+        sha256: table.sha256,
+        rows: table.rows.length,
+        withAttributes: table.rows.filter((row) => Object.keys(row.attributes ?? {}).length > 0).length,
+        withParent: table.rows.filter((row) => row.parentCode != null).length,
+        sourceVersion: table.sourceVersion,
+      })),
     }, null, 2));
     return;
   }

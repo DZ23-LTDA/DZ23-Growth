@@ -168,6 +168,7 @@ import { registerBankingReconciliationRoutes, type BankingReconciliationPluginDe
 import { registerBankingDdaRoutes, type BankingDdaPluginDependencies } from './plugins/banking-dda.js';
 import { registerDunningRoutes, type DunningPluginDependencies } from './plugins/dunning.js';
 import { registerDunningDeliveryRoutes, type DunningDeliveryPluginDependencies } from './plugins/dunning-delivery.js';
+import { registerEstablishmentRoutes, type EstablishmentPluginDependencies } from './plugins/establishments.js';
 import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
@@ -286,6 +287,8 @@ export async function buildApp(
   dunning: DunningPluginDependencies = {},
   // F3-FIX4 (E7): aviso de entrega da régua (rota pública). Padrão: Postgres + segredos do ambiente (ZENVIA_WEBHOOK_TOKEN, META_APP_SECRET/WHATSAPP_APP_SECRET, RESEND_WEBHOOK_SECRET).
   dunningDelivery: DunningDeliveryPluginDependencies = {},
+  // F4-A3: estabelecimentos (app de teste: em memória). Padrão: Postgres.
+  establishments: EstablishmentPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -510,6 +513,7 @@ export async function buildApp(
   await registerDunningRoutes(app, dunning);
   // F3-FIX4 (E7): aviso de entrega da régua (Zenvia, Meta, Resend), corpo bruto, sem sessão.
   await registerDunningDeliveryRoutes(app, dunningDelivery);
+  await registerEstablishmentRoutes(app, establishments);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

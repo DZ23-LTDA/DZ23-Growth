@@ -1,8 +1,8 @@
-import { isFiscalCodeType, normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
+import { isFiscalLegacyCodeType, normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
 import { CnpjUserRateLimiter } from '../public-lookups/cnpj.lookup.js';
 import { pickRepresentative } from './fiscal-reference.repository.js';
 
-import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
+import type { FiscalCodeType, FiscalLegacyCodeType } from '../../../shared/src/fiscal-codes.js';
 import type { FiscalReferenceRepository } from './fiscal-reference.repository.js';
 
 export const FISCAL_REFERENCE_SEARCH_LIMIT = 20;
@@ -32,7 +32,7 @@ export class FiscalReferenceError extends Error {
   }
 }
 
-const TYPE_LABEL: Readonly<Record<FiscalCodeType, string>> = Object.freeze({
+const TYPE_LABEL: Readonly<Record<FiscalLegacyCodeType, string>> = Object.freeze({
   ncm: 'NCM (8 dígitos, ex.: 1006.30.21)',
   cest: 'CEST (7 dígitos, ex.: 01.001.00)',
   nbs: 'NBS (9 dígitos, ex.: 1.0101.11.00)',
@@ -59,8 +59,12 @@ export function sessionWithoutTenantError(): FiscalReferenceError {
   return new FiscalReferenceError('FISCAL_CODE_TENANT_REQUIRED', 'Abra uma empresa para consultar os códigos fiscais e tente de novo.', 403);
 }
 
-function parseType(raw: unknown): FiscalCodeType {
-  if (!isFiscalCodeType(raw)) {
+/**
+ * A consulta pública da F2 só atende os 4 tipos da F2. Os tipos da F4-B1 (CFOP, CST, IBGE...) já têm
+ * tabela e leitura por data no repositório, mas só abrem aqui na B6, com a rota própria.
+ */
+function parseType(raw: unknown): FiscalLegacyCodeType {
+  if (!isFiscalLegacyCodeType(raw)) {
     throw new FiscalReferenceError('FISCAL_CODE_TYPE_INVALID', 'Tipo de código desconhecido. Use ncm, cest, nbs ou cclasstrib.', 400);
   }
   return raw;

@@ -1,9 +1,9 @@
 {
   "repo": "dz23-ia",
-  "commit": "cef563bbb6b100a7fe3a49c480b2fa9bf0f1a050",
+  "commit": "f3391080136e52354d28251e92652f6f03413923",
   "branch": "dz23/f4-fiscal-notas-reforma",
   "mode": "tracked",
-  "file_count": 4255,
+  "file_count": 4291,
   "excluded_count": 0,
   "files": [
     {
@@ -28,7 +28,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "size": 24707
+      "size": 24808
     },
     {
       "path": ".gitignore",
@@ -92,7 +92,7 @@
     },
     {
       "path": "LEDGER.md",
-      "size": 21906
+      "size": 24478
     },
     {
       "path": "PENDENCIAS-PRADO.md",
@@ -100,7 +100,7 @@
     },
     {
       "path": "PENDENCIAS.md",
-      "size": 20567
+      "size": 20582
     },
     {
       "path": "README.md",
@@ -459,8 +459,12 @@
       "size": 2206
     },
     {
+      "path": "backend/api/src/access-control/route-inventory/f4-estabelecimentos.ts",
+      "size": 1221
+    },
+    {
       "path": "backend/api/src/access-control/route-inventory/index.ts",
-      "size": 4720
+      "size": 4817
     },
     {
       "path": "backend/api/src/access-control/workspace-resource-map.ts",
@@ -904,7 +908,7 @@
     },
     {
       "path": "backend/api/src/app.ts",
-      "size": 38657
+      "size": 38961
     },
     {
       "path": "backend/api/src/assets/asset.repository.ts",
@@ -2419,6 +2423,14 @@
       "size": 26866
     },
     {
+      "path": "backend/api/src/database/migration/scripts/20261210000200_f4_estabelecimentos.sql",
+      "size": 29658
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/20261210000250_f4_tabelas_fiscais_ampliadas.sql",
+      "size": 13457
+    },
+    {
       "path": "backend/api/src/database/migration/scripts/down/20261128100000_baseline_dz23_v1.sql",
       "size": 1884
     },
@@ -2799,6 +2811,14 @@
       "size": 17436
     },
     {
+      "path": "backend/api/src/database/migration/scripts/down/20261210000200_f4_estabelecimentos.sql",
+      "size": 2483
+    },
+    {
+      "path": "backend/api/src/database/migration/scripts/down/20261210000250_f4_tabelas_fiscais_ampliadas.sql",
+      "size": 3281
+    },
+    {
       "path": "backend/api/src/database/migration/status.ts",
       "size": 280
     },
@@ -2941,6 +2961,26 @@
     {
       "path": "backend/api/src/dunning/templates.ts",
       "size": 10658
+    },
+    {
+      "path": "backend/api/src/establishments/establishment.repository.ts",
+      "size": 11529
+    },
+    {
+      "path": "backend/api/src/establishments/establishment.service.ts",
+      "size": 20674
+    },
+    {
+      "path": "backend/api/src/establishments/establishment.types.ts",
+      "size": 8721
+    },
+    {
+      "path": "backend/api/src/establishments/in-memory-establishment.repository.ts",
+      "size": 6281
+    },
+    {
+      "path": "backend/api/src/establishments/index.ts",
+      "size": 1343
     },
     {
       "path": "backend/api/src/external-identity/drizzle-external-identity.repository.ts",
@@ -3144,11 +3184,11 @@
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-focus.service.ts",
-      "size": 18901
+      "size": 19111
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-focus.types.ts",
-      "size": 4750
+      "size": 4921
     },
     {
       "path": "backend/api/src/fiscal-focus/fiscal-product-import.service.ts",
@@ -3176,19 +3216,35 @@
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.import.ts",
-      "size": 17836
+      "size": 26577
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.repository.ts",
-      "size": 8658
+      "size": 17558
     },
     {
       "path": "backend/api/src/fiscal-reference/fiscal-reference.service.ts",
-      "size": 6969
+      "size": 7222
     },
     {
       "path": "backend/api/src/fiscal-reference/index.ts",
       "size": 143
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/fiscal-provider.port.ts",
+      "size": 7735
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/index.ts",
+      "size": 423
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/provider-errors.ts",
+      "size": 4574
+    },
+    {
+      "path": "backend/api/src/fiscal/providers/status-mapping.ts",
+      "size": 12531
     },
     {
       "path": "backend/api/src/imports/import.backend.ts",
@@ -4027,6 +4083,10 @@
       "size": 2661
     },
     {
+      "path": "backend/api/src/plugins/establishments.ts",
+      "size": 12065
+    },
+    {
       "path": "backend/api/src/plugins/finance-cash-flow.ts",
       "size": 12925
     },
@@ -4180,7 +4240,7 @@
     },
     {
       "path": "backend/api/src/plugins/public-fiscal-focus.ts",
-      "size": 21221
+      "size": 21111
     },
     {
       "path": "backend/api/src/plugins/public-inbox.ts",
@@ -5868,7 +5928,7 @@
     },
     {
       "path": "backend/docs/openapi/dz23-api-1.0.openapi.json",
-      "size": 4128835
+      "size": 4178901
     },
     {
       "path": "backend/docs/openapi/dz23-frontend-api.openapi.json",
@@ -6004,7 +6064,7 @@
     },
     {
       "path": "backend/scripts/importar-tabelas-fiscais.ts",
-      "size": 3580
+      "size": 4073
     },
     {
       "path": "backend/scripts/infra-diagnostics.ts",
@@ -6203,8 +6263,24 @@
       "size": 8539
     },
     {
+      "path": "backend/shared/src/fiscal-codes-ext.ts",
+      "size": 4018
+    },
+    {
       "path": "backend/shared/src/fiscal-codes.ts",
-      "size": 3040
+      "size": 7593
+    },
+    {
+      "path": "backend/shared/src/fiscal-dates.ts",
+      "size": 3372
+    },
+    {
+      "path": "backend/shared/src/fiscal-keys.ts",
+      "size": 4090
+    },
+    {
+      "path": "backend/shared/src/fiscal-math.ts",
+      "size": 6993
     },
     {
       "path": "backend/shared/src/index.ts",
@@ -6628,7 +6704,7 @@
     },
     {
       "path": "backend/tests/baseline-schema.test.ts",
-      "size": 39373
+      "size": 39666
     },
     {
       "path": "backend/tests/bcb-sgs.contract.test.ts",
@@ -7219,6 +7295,14 @@
       "size": 1530
     },
     {
+      "path": "backend/tests/establishments-endpoint.test.ts",
+      "size": 8930
+    },
+    {
+      "path": "backend/tests/establishments-service.test.ts",
+      "size": 12310
+    },
+    {
       "path": "backend/tests/evidence-database-url.test.ts",
       "size": 1816
     },
@@ -7528,7 +7612,7 @@
     },
     {
       "path": "backend/tests/f2-tabelas-fiscais-migration.test.ts",
-      "size": 7271
+      "size": 7285
     },
     {
       "path": "backend/tests/f2-vinculos-venda-receber-migration.test.ts",
@@ -7939,12 +8023,36 @@
       "size": 7127
     },
     {
+      "path": "backend/tests/f4-estabelecimentos-migration.test.ts",
+      "size": 11452
+    },
+    {
+      "path": "backend/tests/f4-estabelecimentos.integration.test.ts",
+      "size": 18485
+    },
+    {
+      "path": "backend/tests/f4-fiscal-own-only.test.ts",
+      "size": 3447
+    },
+    {
       "path": "backend/tests/f4-recursos-de-acesso-migration.test.ts",
       "size": 12559
     },
     {
       "path": "backend/tests/f4-recursos-de-acesso.integration.test.ts",
       "size": 16458
+    },
+    {
+      "path": "backend/tests/f4-sem-relogio-no-motor.test.ts",
+      "size": 9437
+    },
+    {
+      "path": "backend/tests/f4-tabelas-fiscais-ampliadas-migration.test.ts",
+      "size": 12195
+    },
+    {
+      "path": "backend/tests/f4-tabelas-fiscais-ampliadas.integration.test.ts",
+      "size": 23612
     },
     {
       "path": "backend/tests/fastify-auth-plugin.test.ts",
@@ -8039,20 +8147,48 @@
       "size": 6739
     },
     {
+      "path": "backend/tests/fiscal-codes-ext.test.ts",
+      "size": 8548
+    },
+    {
       "path": "backend/tests/fiscal-codes.test.ts",
-      "size": 3805
+      "size": 6462
+    },
+    {
+      "path": "backend/tests/fiscal-dates.test.ts",
+      "size": 6002
     },
     {
       "path": "backend/tests/fiscal-focus.test.ts",
       "size": 20898
     },
     {
+      "path": "backend/tests/fiscal-keys.test.ts",
+      "size": 8121
+    },
+    {
+      "path": "backend/tests/fiscal-math.test.ts",
+      "size": 10315
+    },
+    {
       "path": "backend/tests/fiscal-product-import-catalog.test.ts",
       "size": 8680
     },
     {
+      "path": "backend/tests/fiscal-provider-errors.test.ts",
+      "size": 4272
+    },
+    {
+      "path": "backend/tests/fiscal-provider-status-mapping.test.ts",
+      "size": 19329
+    },
+    {
       "path": "backend/tests/fiscal-reference-endpoint.test.ts",
       "size": 13513
+    },
+    {
+      "path": "backend/tests/fiscal-reference-import-f4.test.ts",
+      "size": 21027
     },
     {
       "path": "backend/tests/fiscal-reference-import.test.ts",
@@ -8212,7 +8348,7 @@
     },
     {
       "path": "backend/tests/helpers/app.ts",
-      "size": 30501
+      "size": 30911
     },
     {
       "path": "backend/tests/helpers/audit-fixture-cleanup.ts",
@@ -8273,6 +8409,10 @@
     {
       "path": "backend/tests/helpers/finance-setup-contract.ts",
       "size": 15207
+    },
+    {
+      "path": "backend/tests/helpers/fiscal-reference-fixture.ts",
+      "size": 4222
     },
     {
       "path": "backend/tests/helpers/in-memory-access.repository.ts",
@@ -9496,7 +9636,7 @@
     },
     {
       "path": "backend/tests/route-policy-inventory.test.ts",
-      "size": 15531
+      "size": 15735
     },
     {
       "path": "backend/tests/rule-matcher.test.ts",
@@ -10100,7 +10240,7 @@
     },
     {
       "path": "docs/adr/ADR-0002-datas.md",
-      "size": 13734
+      "size": 13914
     },
     {
       "path": "docs/adr/ADR-0003-accounting-event.md",
@@ -10111,12 +10251,16 @@
       "size": 30048
     },
     {
+      "path": "docs/adr/ADR-0005-estabelecimento.md",
+      "size": 12960
+    },
+    {
       "path": "docs/adr/ADR-0006-contrato-f3-f4-fiscal-financeiro.md",
       "size": 25116
     },
     {
       "path": "docs/adr/README.md",
-      "size": 2267
+      "size": 2344
     },
     {
       "path": "docs/agent-automations-domain-evidence.md",
@@ -10168,7 +10312,7 @@
     },
     {
       "path": "docs/audit/core-inventory.json",
-      "size": 406236
+      "size": 407076
     },
     {
       "path": "docs/auditoria-finalizacao-dz23.md",
@@ -11444,7 +11588,7 @@
     },
     {
       "path": "requirements/F4.yaml",
-      "size": 25406
+      "size": 25520
     },
     {
       "path": "scripts/admin-master-host-contract.test.mjs",
@@ -13464,7 +13608,7 @@
     },
     {
       "path": "src/features/catalog/FiscalCodeField.tsx",
-      "size": 5225
+      "size": 5480
     },
     {
       "path": "src/features/catalog/KitEditor.test.tsx",
@@ -14056,7 +14200,7 @@
     },
     {
       "path": "src/features/finance/SettleDialog.test.tsx",
-      "size": 9657
+      "size": 9945
     },
     {
       "path": "src/features/finance/SettleDialog.tsx",

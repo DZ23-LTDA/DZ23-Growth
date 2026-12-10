@@ -23,7 +23,11 @@ export interface FiscalCodeFieldProps {
 }
 
 const SEARCH_DELAY_MS = 300;
-const TYPE_NAMES: Record<FiscalCodeType, string> = { ncm: "NCM", cest: "CEST", nbs: "NBS", cclasstrib: "cClassTrib" };
+const TYPE_NAMES: Record<FiscalCodeType, string> = {
+  ncm: "NCM", cest: "CEST", nbs: "NBS", cclasstrib: "cClassTrib",
+  cfop: "CFOP", cst_icms: "CST do ICMS", csosn: "CSOSN", cst_ipi: "CST do IPI", cst_pis_cofins: "CST do PIS/COFINS",
+  cst_ibscbs: "CST do IBS/CBS", ibge_municipio: "Município (IBGE)", uf: "UF", lc116: "Item da LC 116", tipi: "TIPI", ind_op: "indOp",
+};
 
 /**
  * F2-G2 — código fiscal com busca por código ou descrição na tabela oficial (F2-A5,

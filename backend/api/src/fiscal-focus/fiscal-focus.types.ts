@@ -101,6 +101,11 @@ export interface FiscalDocumentRecord extends FiscalScope {
   cancelledAt?: Date;
 }
 
+/** F4 onda 0: `ownOnly` = perfil com "só os seus" em `fiscal`; só notas com `createdBy` = ator. */
+export interface FiscalOwnershipScope {
+  ownOnly?: boolean;
+}
+
 export interface FiscalDocumentView {
   id: string;
   providerId: FiscalProviderId;

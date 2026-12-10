@@ -365,8 +365,8 @@ requisitos:
     risco: CRÍTICO
     origem: ["Plano §18.12", "Foco de revisão 3"]
     tarefas: [D1, D2, D4, D5, E1, E5, L1]
-    testes: []
-    evidencias: []
+    testes: [fiscal-provider-status-mapping.test.ts, fiscal-provider-errors.test.ts]
+    evidencias: [D1/]
     estado: NOT_TESTED
     nota: "Hoje o fallback 'accepted' de focus-nfe.client.ts vira autorização; corrigido na D1."
 
@@ -377,8 +377,8 @@ requisitos:
     risco: ALTO
     origem: ["Plano §18.12", "Foco de revisão 3"]
     tarefas: [D1, D4, I5]
-    testes: []
-    evidencias: []
+    testes: [fiscal-provider-status-mapping.test.ts]
+    evidencias: [D1/]
     estado: NOT_TESTED
     nota: "Selo 'Simulação — sem valor fiscal' em tela e no DANFE de simulador."
 

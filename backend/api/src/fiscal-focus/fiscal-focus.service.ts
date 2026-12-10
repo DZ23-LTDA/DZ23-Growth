@@ -12,6 +12,7 @@ import type {
   FiscalDocumentRepository,
   FiscalDocumentType,
   FiscalDocumentView,
+  FiscalOwnershipScope,
   FiscalCertificateInput,
   FiscalCertificateResult,
   FiscalExtendedProviderClient,
@@ -87,8 +88,13 @@ export class FiscalFocusService {
     };
   }
 
-  async list(context: FiscalActorContext, limit = 100): Promise<FiscalDocumentView[]> {
-    return (await this.options.repository.list(context, limit)).map(toView);
+  /**
+   * F4 onda 0 (auditoria): com `ownOnly` (perfil com "só os seus" em `fiscal`), só as notas que a
+   * própria pessoa emitiu (`createdBy`). A rota decide pelo perfil; o serviço falha fechado.
+   */
+  async list(context: FiscalActorContext, limit = 100, scope: FiscalOwnershipScope = {}): Promise<FiscalDocumentView[]> {
+    const records = await this.options.repository.list(context, limit);
+    return records.filter((record) => !scope.ownOnly || record.createdBy === context.actorId).map(toView);
   }
 
   async uploadCertificate(
@@ -133,16 +139,17 @@ export class FiscalFocusService {
     }
   }
 
-  async get(context: FiscalActorContext, id: string): Promise<FiscalDocumentView> {
-    return toView(await this.requiredDocument(context, id));
+  async get(context: FiscalActorContext, id: string, scope: FiscalOwnershipScope = {}): Promise<FiscalDocumentView> {
+    return toView(await this.requiredDocument(context, id, scope));
   }
 
   async downloadArtifact(
     context: FiscalActorContext,
     id: string,
     kind: FiscalArtifactKind,
+    scope: FiscalOwnershipScope = {},
   ): Promise<FiscalArtifact> {
-    const record = await this.requiredDocument(context, id);
+    const record = await this.requiredDocument(context, id, scope);
     const runtime = await this.requiredProviderRuntime(context, record.providerId);
     const client = runtime.client as Partial<FiscalArtifactProviderClient>;
     if (typeof client.downloadArtifact !== 'function') {
@@ -399,8 +406,14 @@ export class FiscalFocusService {
     return runtime;
   }
 
-  private async requiredDocument(context: FiscalActorContext, id: string): Promise<FiscalDocumentRecord> {
-    const record = await this.options.repository.findById(context, id);
+  private async requiredDocument(
+    context: FiscalActorContext,
+    id: string,
+    scope: FiscalOwnershipScope = {},
+  ): Promise<FiscalDocumentRecord> {
+    const found = await this.options.repository.findById(context, id);
+    // Nota de outra pessoa com "só os seus": responde como inexistente (não revela que existe).
+    const record = found && (!scope.ownOnly || found.createdBy === context.actorId) ? found : undefined;
     if (!record) throw new FiscalFocusError('FISCAL_DOCUMENT_NOT_FOUND', 'Fiscal document not found.', 404);
     return record;
   }

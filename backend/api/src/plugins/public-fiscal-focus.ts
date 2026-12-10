@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { normalizeCnpj } from '../../../shared/src/cnpj.js';
-import { requireAccess } from '../access-control/require-access.js';
+import { canViewAllOf, requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
@@ -20,7 +20,7 @@ import { requireIntegrationScope } from './public-integration-connections.js';
 
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { ConfigService } from '../config/config.service.js';
-import type { FiscalIssueQuota } from '../fiscal-focus/index.js';
+import type { FiscalIssueQuota, FiscalOwnershipScope } from '../fiscal-focus/index.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
 import type { WorkspaceModuleAccess } from '../workspace-records/index.js';
@@ -301,7 +301,7 @@ export async function registerPublicFiscalFocusRoutes(
     const scope = requireIntegrationScope(request, false);
     const query = listQuerySchema.parse(request.query);
     return successResponse(
-      await service.list({ ...scope, requestId: request.id }, query.limit),
+      await service.list({ ...scope, requestId: request.id }, query.limit, await fiscalOwnership(request)),
       request.id,
     );
   });
@@ -327,13 +327,13 @@ export async function registerPublicFiscalFocusRoutes(
   app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const { id } = documentParamsSchema.parse(request.params);
-    return successResponse(await service.get({ ...scope, requestId: request.id }, id), request.id);
+    return successResponse(await service.get({ ...scope, requestId: request.id }, id, await fiscalOwnership(request)), request.id);
   });
 
   app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request, reply) => {
     const scope = requireIntegrationScope(request, false);
     const { id, kind } = artifactParamsSchema.parse(request.params);
-    const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind);
+    const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind, await fiscalOwnership(request));
     reply
       .header('Cache-Control', 'private, no-store')
       .header('Content-Type', artifact.contentType)
@@ -423,6 +423,11 @@ const protectedSchema = {
  * e conciliar `fiscal.edit`; cancelar `fiscal.delete`; o certificado digital é configuração da
  * empresa (`settings.edit`). As gravações continuam exigindo também dono/administrador.
  */
+/** F4 onda 0 (auditoria): quem não vê todas as notas (`canViewAllOf`) só vê as que emitiu. */
+async function fiscalOwnership(request: FastifyRequest): Promise<FiscalOwnershipScope> {
+  return { ownOnly: !(await canViewAllOf(request, 'fiscal')) };
+}
+
 function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: AccessTarget) {
   return {
     schema: protectedSchema,
