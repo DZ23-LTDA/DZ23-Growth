@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { FISCAL_CODE_PATTERNS, normalizeFiscalCode } from '../shared/src/fiscal-codes.js';
 import { isBacenCountryCode } from '../shared/src/pais-bacen.js';
 import { sha256Hex } from '../scripts/tabelas-fiscais/converter-ibge.js';
-import { CODES_OUTSIDE_CHECK_DIGIT, PAISES_BACEN_SOURCES, convertPaisesBacen, paisesBacenRowsFromOds } from '../scripts/tabelas-fiscais/converter-paises-bacen.js';
+import { CODES_OUTSIDE_CHECK_DIGIT, PAISES_BACEN_SOURCES, convertPaisesBacen, odsSheetRows, paisesBacenRowsFromOds } from '../scripts/tabelas-fiscais/converter-paises-bacen.js';
 
 /*
  * F4 (tradutor, ONB-T16): tabela `pais_bacen` (código de país do Banco Central, cPais da NF-e) — Tabela de Países da
@@ -56,6 +56,28 @@ describe('tabela pais_bacen versionada', () => {
     const header = ['cPais', 'Nome País', 'SITUAÇÃO', 'Data Início', 'Data Fim'];
     expect(() => convertPaisesBacen([header, ['1058', 'BRASIL', '', '2006-01-01', ''], ['1059', 'X', '', '2006-01-01', '']])).toThrow(/dígito verificador/u);
     expect(() => convertPaisesBacen([header, ['1058', 'BRASIL', '', '2006-01-01', ''], ['1058', 'BRAZIL', '', '2006-01-01', '']])).toThrow(/repetido/u);
+  });
+});
+
+/*
+ * FIX-CI-O12 (CodeQL js/incomplete-multi-character-sanitization): o texto da célula sai dos nós de texto do ODS, não de um
+ * "apaga tudo entre < e >" (que deixa sobrar marcação montada de pedaços). Marcação que sobra no texto decodificado — por
+ * entidade (&lt;) ou tag malformada — é arquivo corrompido ou adulterado: a conversão para, nada é gravado.
+ */
+describe('leitura das células do ODS (content.xml)', () => {
+  const sheet = (cells: string) => `<office:spreadsheet><table:table table:name="cPais_2"><table:table-row>${cells}</table:table-row></table:table></office:spreadsheet>`;
+  const cell = (inner: string) => `<table:table-cell office:value-type="string">${inner}</table:table-cell>`;
+
+  it('texto vem dos nós de texto: spans juntados, <text:s/> vira espaço e entidades decodificadas', () => {
+    expect(odsSheetRows(sheet(cell('<text:p>BRA<text:span text:style-name="T1">SIL</text:span></text:p>')
+      + cell('<text:p>COSTA<text:s/>RICA</text:p>') + cell('<text:p>TRINIDAD &amp; TOBAGO</text:p>')), 'cPais_2'))
+      .toEqual([['BRASIL', 'COSTA RICA', 'TRINIDAD & TOBAGO']]);
+  });
+
+  it('marcação que sobra no texto (entidade ou tag malformada montada de pedaços) → a conversão para', () => {
+    expect(() => odsSheetRows(sheet(cell('<text:p>&lt;script&gt;alert(1)&lt;/script&gt;</text:p>')), 'cPais_2')).toThrow(/marcação/u);
+    expect(() => odsSheetRows(sheet(cell('<text:p><<text:span>script>alert(1)</text:p>')), 'cPais_2')).toThrow(/marcação/u);
+    expect(() => odsSheetRows(sheet(cell('<text:p>BRA<scr<text:span/>ipt>SIL</text:p>')), 'cPais_2')).toThrow(/marcação/u);
   });
 });
 

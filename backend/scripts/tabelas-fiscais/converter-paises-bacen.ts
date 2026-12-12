@@ -80,6 +80,18 @@ function unescapeXml(text: string): string {
   });
 }
 
+/**
+ * Texto de uma célula: os nós de texto entre as tags (o `split` não junta pedaços de tag como um "apaga <...>" faria),
+ * `<text:s/>` vira espaço e as entidades são decodificadas por último. Sobrou `<` ou `>` no texto final (entidade ou tag
+ * malformada) → arquivo corrompido ou adulterado: para (nome de país não tem marcação).
+ */
+function cellText(inner: string, where: string): string {
+  const text = unescapeXml(inner.split(/<text:s\/>/u).map((part) => part.split(/<[^>]*>/u).join('')).join(' '))
+    .normalize('NFC').replace(/\s+/gu, ' ').trim();
+  if (/[<>]/u.test(text)) fail(`${where}: célula com marcação no texto.`);
+  return text;
+}
+
 /** Linhas (5 primeiras colunas) de uma aba do `content.xml` do ODS; células repetidas expandidas até 5. */
 export function odsSheetRows(contentXml: string, sheet: string): string[][] {
   const start = contentXml.indexOf(`<table:table table:name="${sheet}"`);
@@ -94,7 +106,7 @@ export function odsSheetRows(contentXml: string, sheet: string): string[][] {
       const repeat = Math.min(Number(/table:number-columns-repeated="(\d+)"/u.exec(attributes)?.[1] ?? '1'), 5);
       const date = /office:date-value="([^"]+)"/u.exec(attributes)?.[1];
       const number = /office:value="([^"]+)"/u.exec(attributes)?.[1];
-      const text = unescapeXml((cell[2] ?? '').replace(/<text:s\/>/gu, ' ').replace(/<[^>]+>/gu, '')).normalize('NFC').replace(/\s+/gu, ' ').trim();
+      const text = cellText(cell[2] ?? '', `linha ${rows.length + 1}, coluna ${values.length + 1}`);
       for (let index = 0; index < repeat && values.length < 5; index += 1) values.push(date ?? number ?? text);
     }
     rows.push(values);

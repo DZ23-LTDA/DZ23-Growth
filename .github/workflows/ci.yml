@@ -36,8 +36,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            backend/package-lock.json
       - run: npm ci
+      # FIX-CI-O12: desde o F1-FIX10 (951f2cbf) `scripts/lib/contrato-planos.mjs` roda o handler
+      # REAL de GET /api/billing/plans do backend (via jiti) para os verificadores locais e para
+      # `scripts/lib/barreira-rede.test.mjs`. Esse handler importa `security/` -> `jose`, que só
+      # existe nas dependências do backend. Sem este passo `npm run test:scripts` falha com
+      # "Cannot find module 'jose'" no Linux (no PC passa porque backend/node_modules já existe).
+      - name: Install backend dependencies used by root scripts
+        run: npm ci
+        working-directory: backend
       - name: Install Chromium runtime for production prerender
         run: npm exec -- playwright install --with-deps chromium
       - run: npm run typecheck

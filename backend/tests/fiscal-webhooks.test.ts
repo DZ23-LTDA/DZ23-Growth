@@ -297,8 +297,16 @@ describe('F4-D5: rota POST /api/fiscal/webhooks/:provider/:token', () => {
       headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
       payload: body,
     });
-    // Parou perto do teto (256 KB + a folga de leitura antecipada do stream), longe dos 8 MB.
-    expect(consumed).toBeLessThan(FISCAL_WEBHOOK_MAX_BYTES + 128 * 1024);
+    // O que prova o A10 (FIX-CI-O12): (1) o servidor leu até o teto; (2) PAROU de ler - depois da resposta nada mais
+    // sai da origem; (3) longe dos 8 MB. A folga acima do teto NÃO é leitura do produto: são os buffers internos dos
+    // streams (a origem e a requisição simulada do inject enchem até o highWaterMark mesmo sem ninguém consumir) e
+    // muda com a versão do Node/plataforma - medido 48 KB no Windows (Node 26) e 192 KB no Linux do CI (Node 22).
+    // Por isso o limite é o próprio bodyLimit da rota (4x o teto = 1 MB), e a prova de parada é a estabilidade.
+    const consumedAtResponse = consumed;
+    expect(consumedAtResponse).toBeGreaterThan(FISCAL_WEBHOOK_MAX_BYTES);
+    expect(consumedAtResponse).toBeLessThan(FISCAL_WEBHOOK_MAX_BYTES * 4);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    expect(consumed, 'depois da resposta o corpo não pode continuar sendo lido (drenado)').toBe(consumedAtResponse);
     expect(response.statusCode).toBe(400);
     expect(JSON.parse(response.body).error.code).toBe('FISCAL_WEBHOOK_INVALID');
     expect(response.headers.connection).toBe('close');

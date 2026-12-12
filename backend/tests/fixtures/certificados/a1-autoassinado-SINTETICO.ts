@@ -184,7 +184,8 @@ function pkcs12Kdf(password: string, salt: Buffer, id: number, iterations: numbe
 }
 
 function pfx(options: { leaf: Buffer; extra: Buffer[]; privateKey: KeyObject; password: string }): Buffer {
-  const keyId = createHash('sha1').update(options.leaf).digest();
+  // localKeyId só liga a chave ao certificado (qualquer octet string serve): SHA-256, sem SHA-1 (FIX-CI-O12, CodeQL).
+  const keyId = createHash('sha256').update(options.leaf).digest();
   const keyIdAttribute = set(seq(oid(OID.localKeyId), set(octet(keyId))));
   const certBag = (der: Buffer, attributes?: Buffer) => seq(
     oid(OID.certBag),

@@ -64,6 +64,30 @@
       "maxOccurrences": 1,
       "messageIncludes": "hashed insecurely",
       "rationale": "SHA-256 is the integrity digest of the canonical AccountingEvent payload (ADR-0003), recomputed by the database trigger; the payload carries only ids, amounts and dates (the actor is a user uuid), never a password or authentication secret."
+    },
+    {
+      "ruleId": "js/disabling-certificate-validation",
+      "uri": "backend/api/src/fiscal/certificates/pfx-metadata.ts",
+      "primaryLocationLineHash": "b0eaa024abd0af72:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Disabling certificate validation",
+      "rationale": "No network peer is involved: the TLS client is wired to an in-process TLS server through an in-memory duplex pair, only to make OpenSSL serialize the chain stored in the uploaded A1 PKCS#12 (Node has no PKCS#12 parser). Self-signed and incomplete chains must be read, so validation cannot run at the TLS layer; every link is then verified explicitly (X509Certificate issuer match + signature verify) and ICP-Brasil trust is enforced by the fiscal issuer. Nothing read here is trusted because of the handshake."
+    },
+    {
+      "ruleId": "js/insufficient-password-hash",
+      "uri": "backend/api/src/fiscal/delivery/selection-download.service.ts",
+      "primaryLocationLineHash": "f42e308ccacf3b84:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "hashed insecurely",
+      "rationale": "HMAC-SHA256 (key derived by HKDF from a secret of at least 32 bytes) signs the short-lived fiscal selection download link: tenant, company, document uuids, expiry and the owner restriction, which is the opaque actor id from toAuthenticatedActor, not a password. Nothing is stored or verified as a credential; same pattern as the accepted connect-state.ts entry."
+    },
+    {
+      "ruleId": "js/file-access-to-http",
+      "uri": "backend/tests/open-notas-v2-sha.test.ts",
+      "primaryLocationLineHash": "245a6b559776a7c8:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Outbound network request depends on",
+      "rationale": "Test-only: the request goes to the open_notas_br simulator the test itself starts on loopback (simulator.url); the file data is the versioned contract fixture (tests/fixtures/open-notas/contrato-v2.json) whose route templates are exercised to prove the simulator serves every contract route. No external host is ever contacted and no file content is sent as a body."
     }
   ]
 }

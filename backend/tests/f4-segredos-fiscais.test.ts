@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readdirSync } from 'node:fs';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,8 @@ import { inMemoryCertificateStore, scanCertificateExpiry } from '../api/src/fisc
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_MEMBERS, ACCESS_TEST_TENANT, accessTestMemberData, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { gerarA1Sintetico } from './fixtures/certificados/a1-autoassinado-SINTETICO.js';
+
+import type { Dirent } from 'node:fs';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../api/src/audit-trail/index.js';
@@ -169,18 +171,37 @@ describe('F4-D6: segredos fiscais nunca saem do backend', () => {
   });
 });
 
-/** Texto de todos os arquivos de evidência da D6 (quando a pasta existe; no CI não existe). */
+/**
+ * Texto de todos os arquivos de evidência da D6 (quando a pasta existe; no CI não existe). Sem "confere e depois abre"
+ * (CodeQL js/file-system-race, FIX-CI-O12): o tipo vem da própria listagem e o tamanho, do arquivo já aberto.
+ */
 function evidenceText(): string {
-  const dir = new URL('../../../evidencias/F04/D6/', import.meta.url);
-  if (!existsSync(dir)) return '';
   const parts: string[] = [];
-  const walk = (folder: URL) => {
-    for (const name of readdirSync(folder)) {
-      const entry = new URL(name, folder);
-      if (statSync(entry).isDirectory()) walk(new URL(`${name}/`, folder));
-      else if (statSync(entry).size < 20_000_000) parts.push(readFileSync(entry, 'latin1'));
+  const walk = (folder: URL, entries: Dirent[]) => {
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        const child = new URL(`${entry.name}/`, folder);
+        walk(child, readdirSync(child, { withFileTypes: true }));
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const fd = openSync(new URL(entry.name, folder), 'r');
+      try {
+        if (fstatSync(fd).size < 20_000_000) parts.push(readFileSync(fd, 'latin1'));
+      } finally {
+        closeSync(fd);
+      }
     }
   };
-  walk(dir);
+  const dir = new URL('../../../evidencias/F04/D6/', import.meta.url);
+  let root: Dirent[];
+  try {
+    root = readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    // Só a pasta raiz pode faltar (CI); qualquer outra falha da varredura reprova.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+  walk(dir, root);
   return parts.join('\n');
 }
