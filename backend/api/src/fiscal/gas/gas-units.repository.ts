@@ -12,7 +12,7 @@ import { gasConsumptionDec, normalizeDec } from './nfgas.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
-import type { GasConsumerUnit, GasReading, GasScope, GasUnitInput } from './nfgas.types.js';
+import type { GasCatalogItemType, GasConsumerUnit, GasReading, GasScope, GasUnitInput } from './nfgas.types.js';
 
 export type GasUnitValues = Omit<GasUnitInput, 'expectedRowVersion'>;
 export type GasReadingRow = GasReading & { keyHash: string; requestHash: string };
@@ -29,7 +29,8 @@ export interface GasRepository<Tx = unknown> {
   readingsOf(tx: Tx, scope: GasScope, unitId: string): Promise<GasReading[]>;
   findReadingByKey(tx: Tx, scope: GasScope, keyHash: string): Promise<GasReadingRow | null>;
   insertReading(tx: Tx, scope: GasScope, row: GasReadingRow, actorId: string): Promise<GasReadingInsert>;
-  productExists(tx: Tx, scope: GasScope, id: string): Promise<boolean>;
+  /** Tipo do item do catálogo desta empresa (`catalog_items.type`), ou `null` se não existe (ou foi apagado). FIX-O15 (7). */
+  productType(tx: Tx, scope: GasScope, id: string): Promise<GasCatalogItemType | null>;
   contractExists(tx: Tx, scope: GasScope, id: string): Promise<boolean>;
   billingCode(tx: Tx, scope: GasScope, salesDocumentId: string): Promise<string | null>;
 }
@@ -157,11 +158,11 @@ export class PostgresGasRepository implements GasRepository<DatabaseTransaction>
     }
   }
 
-  async productExists(tx: DatabaseTransaction, scope: GasScope, id: string): Promise<boolean> {
-    if (!UUID.test(id)) return false;
-    const rows = await this.rows<{ found: boolean }>(tx, sql`SELECT EXISTS (SELECT 1 FROM public.catalog_items AS c
-       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id = ${id}::uuid AND c.deleted_at IS NULL) AS found`);
-    return rows[0]?.found === true;
+  async productType(tx: DatabaseTransaction, scope: GasScope, id: string): Promise<GasCatalogItemType | null> {
+    if (!UUID.test(id)) return null;
+    const rows = await this.rows<{ type: GasCatalogItemType }>(tx, sql`SELECT c.type FROM public.catalog_items AS c
+       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.id = ${id}::uuid AND c.deleted_at IS NULL LIMIT 1`);
+    return rows[0]?.type ?? null;
   }
 
   async contractExists(tx: DatabaseTransaction, scope: GasScope, id: string): Promise<boolean> {
@@ -189,7 +190,8 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const STAMP = '2026-12-10T12:00:00.000Z';
 
 export interface InMemoryGasSeed {
-  products?: Record<string, GasScope>;
+  /** Itens do catálogo por id; sem `type`, o item é `produto` (como o gás da NFGas). */
+  products?: Record<string, GasScope & { type?: GasCatalogItemType }>;
   contracts?: Record<string, GasScope>;
 }
 
@@ -262,10 +264,10 @@ export class InMemoryGasRepository implements GasRepository<unknown> {
     return 'inserted';
   }
 
-  async productExists(_tx: unknown, scope: GasScope, id: string): Promise<boolean> {
-    if (!this.seed.products) return true;
+  async productType(_tx: unknown, scope: GasScope, id: string): Promise<GasCatalogItemType | null> {
+    if (!this.seed.products) return 'produto';
     const owner = this.seed.products[id.toLowerCase()];
-    return owner !== undefined && same(owner, scope);
+    return owner !== undefined && same(owner, scope) ? owner.type ?? 'produto' : null;
   }
 
   async contractExists(_tx: unknown, scope: GasScope, id: string): Promise<boolean> {

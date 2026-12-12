@@ -215,7 +215,9 @@ const ERRORS = {
   MDFE_CONCURRENT_UPDATE: { status: 409, message: 'O manifesto mudou enquanto você editava. Atualize a tela e faça a alteração de novo.' },
   MDFE_RNTRC_NOT_CONFIGURED: {
     status: 409,
-    message: 'O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento. Configure em Configurações fiscais; nada foi enviado.',
+    message: 'O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento. Peça ao suporte do emissor fiscal '
+      + 'para guardar o RNTRC deste estabelecimento no cofre do emissor fiscal; o DZ23 confere de novo na próxima tentativa. Se este modelo sai pela '
+      + 'Focus NFe, informe o RNTRC em Configurações fiscais > Transportador (RNTRC). Nada foi enviado.',
   },
   MDFE_NOT_AUTHORIZED: {
     status: 409,

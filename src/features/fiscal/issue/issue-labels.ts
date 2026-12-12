@@ -97,4 +97,17 @@ export function noteTitle(type: IssueDocumentType, number: string | null, series
   return `${MODEL_NAME[type]} nº ${number}${series ? ` · série ${series}` : ""}`;
 }
 
+const ITEM_UUID_IN_TEXT = /\bItem ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/giu;
+
+/**
+ * FIX-O15 (2b): a lacuna do servidor nasce como "Item <id>: informe o CST…" e o id é interno (um uuid). A tela mostra o nome do
+ * item quando a operação o conhece (`itemLabels`: id → descrição) e, sem ele, "Item da nota" — o mesmo critério da FIX-O13 no
+ * detalhe do cálculo: o id nunca aparece. Só troca texto; o servidor continua sendo quem diz o que falta.
+ */
+export function gapMessageText(gap: { itemId: string | null; message: string }, itemLabels: Record<string, string> = {}): string {
+  const labelOf = (id: string): string => itemLabels[id]?.trim() || "Item da nota";
+  const text = gap.itemId ? gap.message.split(`Item ${gap.itemId}`).join(labelOf(gap.itemId)) : gap.message;
+  return text.replace(ITEM_UUID_IN_TEXT, (_match, id: string) => labelOf(id));
+}
+
 export const documentPath = (id: string): string => `/dashboard/fiscal/${encodeURIComponent(id)}`;

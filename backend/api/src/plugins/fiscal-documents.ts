@@ -173,6 +173,21 @@ const originBody = z.union([
     origin: z.object({ kind: z.literal('contrato_ciclo'), id: CYCLE_ORIGIN_ID }).strict(),
   }).strict(),
 ]);
+const CYCLE_ORIGIN_FORMAT = '<id do contrato>:<id do ciclo>';
+const CYCLE_ORIGIN_FORMAT_MESSAGE = `A origem do ciclo do contrato é ${CYCLE_ORIGIN_FORMAT} (dois UUIDs separados por dois-pontos).`;
+
+/**
+ * FIX-O15 (10): com a origem `contrato_ciclo` e o id fora de `<contrato>:<ciclo>`, o `z.union` acima devolvia só o 400 genérico
+ * ("Request validation failed."). O mesmo 400 VALIDATION_ERROR agora diz o formato esperado; o resto do corpo segue no zod.
+ */
+function assertCycleOriginId(raw: object): void {
+  const origin = (raw as { origin?: unknown }).origin;
+  if (origin === null || typeof origin !== 'object' || (origin as { kind?: unknown }).kind !== 'contrato_ciclo') return;
+  if (CYCLE_ORIGIN_ID.safeParse((origin as { id?: unknown }).id).success) return;
+  throw Object.assign(new Error(CYCLE_ORIGIN_FORMAT_MESSAGE), {
+    statusCode: 400, code: 'VALIDATION_ERROR', details: { field: 'origin.id', expected: CYCLE_ORIGIN_FORMAT },
+  });
+}
 const retryBody = z.object({ idempotencyKey: KEY, previewHash: PREVIEW, manual: manualDraft.optional() }).strict();
 const refreshBody = z.object({}).strict();
 const listQuery = z.object({
@@ -362,6 +377,7 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
     const session = sessionOf(request, 'workspace:data:write');
     const raw = request.body;
     if (raw !== null && typeof raw === 'object' && 'origin' in raw) {
+      assertCycleOriginId(raw);
       const fromOrigin = originBody.parse(raw);
       const issued = await service.issue(await contextOf(request, session, 'create'), {
         origin: { kind: fromOrigin.origin.kind, id: fromOrigin.origin.id.toLowerCase() },

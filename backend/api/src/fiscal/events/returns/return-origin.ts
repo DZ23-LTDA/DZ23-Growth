@@ -74,6 +74,8 @@ export function fiscalReturnOriginReader(backend: FiscalReturnBackend<unknown>, 
 
 export function fiscalReturnComposer(base: FiscalDocumentComposer, establishments: ReturnEstablishments): FiscalDocumentComposer {
   return {
+    // FIX-O15: a leitura do emissor fora da transação (CT-e, MDF-e, DC-e) passa direto para o compositor de baixo.
+    ...(base.preflight ? { preflight: (scope, input) => base.preflight!(scope, input) } : {}),
     async compose(tx, input) {
       const composition = await base.compose(tx, input);
       if (!isReturnOriginKind(input.origin.kind)) return composition;

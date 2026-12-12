@@ -225,7 +225,9 @@ const ERRORS = {
   },
   FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED: {
     status: 409,
-    message: 'O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento. Configure em Configurações fiscais; nada foi enviado.',
+    message: 'O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento. Peça ao suporte do emissor fiscal '
+      + 'para guardar o RNTRC deste estabelecimento no cofre do emissor fiscal; o DZ23 confere de novo na próxima tentativa. Se este modelo sai pela '
+      + 'Focus NFe, informe o RNTRC em Configurações fiscais > Transportador (RNTRC). Nada foi enviado.',
   },
   FISCAL_TRANSPORT_TAX_NOT_AVAILABLE: {
     status: 409,

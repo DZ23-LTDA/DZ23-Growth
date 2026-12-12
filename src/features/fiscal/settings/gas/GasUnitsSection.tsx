@@ -1,5 +1,6 @@
 import { Loader2, Plus } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router";
 
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
@@ -13,11 +14,13 @@ import { useContracts, usePartyNames } from "@/features/sales/hooks";
 import { normalizeFiscalCode } from "../../../../../backend/shared/src/fiscal-codes";
 
 import { GAS_CONSUMPTION_CLASSES, GAS_EQUIPMENT, GAS_INSTALLATION_TYPES, GAS_METER_TYPES, type GasUnit } from "../../gas/api";
-import { useGasProducts, useGasUnits, useSaveGasUnit } from "../../gas/hooks";
+import { useGasProductOptions, useGasUnits, useSaveGasUnit } from "../../gas/hooks";
 import { cadastroErrorInfo, type CadastroErrorInfo } from "../../telecom/api";
 import { TransportProblemAlert } from "../../transport/shared";
 import { ReadOnlyNote, SectionLoading, SectionProblem, SettingsSection, SuccessNote } from "../shared";
 import { FIELD_ERROR } from "../text";
+
+const PRODUCTS_PATH = "/dashboard/produtos";
 
 type Errors = Partial<Record<"contract" | "product" | "code" | "city" | "cClass" | "serial" | "meterType" | "classDescription", string>>;
 
@@ -110,7 +113,8 @@ interface FormProps {
 
 function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
   const save = useSaveGasUnit();
-  const services = useGasProducts();
+  const { products, options: productOptions } = useGasProductOptions(unit?.productId ?? null);
+  const noProducts = products.isSuccess && productOptions.length === 0;
   const busyRef = useRef(false);
   const [contractId, setContractId] = useState(unit?.contractId ?? "");
   const [productId, setProductId] = useState(unit?.productId ?? "");
@@ -184,16 +188,27 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
           {error("contract")}
         </div>
         <div className="space-y-1">
-          <Field label="Produto do gás (mercadoria)">
-            <NativeSelect value={productId} disabled={!services.isSuccess} onChange={(event) => setProductId(event.target.value)} aria-invalid={errors.product ? true : undefined}>
-              <option value="">Escolha o produto</option>
-              {(services.data?.items ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </NativeSelect>
-          </Field>
-          {error("product")}
+          {noProducts ? (
+            // FIX-O15 (8b): sem produto cadastrado o seletor vazio não diz o que fazer.
+            <div className="space-y-1 rounded-md border border-border p-3 text-sm">
+              <p className="font-medium">Nenhum produto cadastrado para o gás</p>
+              <p className="text-muted-foreground">A NFGás fatura o gás como mercadoria. Cadastre o produto do gás em Produtos, com o NCM e a origem da mercadoria, e volte aqui para escolher.</p>
+              <Link to={PRODUCTS_PATH} className="font-medium text-primary underline underline-offset-4">Ir para Produtos</Link>
+            </div>
+          ) : (
+            <>
+              <Field label="Produto do gás (mercadoria)">
+                <NativeSelect value={productId} disabled={!products.isSuccess} onChange={(event) => setProductId(event.target.value)} aria-invalid={errors.product ? true : undefined}>
+                  <option value="">Escolha o produto</option>
+                  {productOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </NativeSelect>
+              </Field>
+              {error("product")}
+            </>
+          )}
           {/* FIX-O9 (15): sem a lista de produtos o select fica vazio — o aviso traz Tentar de novo. */}
-          {services.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
-          {services.isError ? <SectionProblem error={services.error} onRetry={() => void services.refetch()} /> : null}
+          {products.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
+          {products.isError ? <SectionProblem error={products.error} onRetry={() => void products.refetch()} /> : null}
         </div>
         <div className="space-y-1">
           <Field label="Código da unidade"><Input value={code} maxLength={15} autoComplete="off" onChange={(event) => setCode(event.target.value)} aria-invalid={errors.code ? true : undefined} /></Field>
@@ -244,7 +259,7 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
       </div>
       {problem ? <TransportProblemAlert info={problem} /> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={save.isPending || !services.isSuccess} aria-busy={save.isPending}>
+        <Button type="submit" disabled={save.isPending || !products.isSuccess || noProducts} aria-busy={save.isPending}>
           {save.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Salvar unidade
         </Button>

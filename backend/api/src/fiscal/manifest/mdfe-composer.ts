@@ -18,7 +18,7 @@ import { rntrcGateFor } from '../transport/carrier-settings.js';
 
 import type { FiscalEmitterChoice } from '../providers/router.js';
 import type { TaxCalculationSnapshotInput } from '../tax-engine/calculation.repository.js';
-import type { FiscalDocumentComposer, FiscalDocumentComposition } from '../issuance/fiscal-document.types.js';
+import type { FiscalComposePreflight, FiscalDocumentComposer, FiscalDocumentComposition } from '../issuance/fiscal-document.types.js';
 import type { ManifestBackend } from './manifest.repository.js';
 import type { MdfeOriginPayload } from './mdfe-origin-reader.js';
 
@@ -32,17 +32,25 @@ export interface MdfeComposerOptions {
  * DZ23 ou RNTRC da conexão da Focus). O que o portão leu da conexão (sim/não) só vale para a conferência: o corpo e o
  * `previewHash` saem do manifesto como lido.
  */
-async function assertComposableFor(payload: MdfeOriginPayload, scope: { tenantId: string; companyId: string }, emitter: FiscalEmitterChoice | undefined): Promise<void> {
+async function assertComposableFor(
+  payload: MdfeOriginPayload, scope: { tenantId: string; companyId: string }, emitter: FiscalEmitterChoice | undefined, preflight?: FiscalComposePreflight,
+): Promise<void> {
   if (payload.manifest.emitterType !== 'prestador_servico') {
     assertMdfeComposable(payload);
     return;
   }
-  const gate = await rntrcGateFor(payload.carrier, emitter, scope, payload.manifest.establishmentId, 'mdfe');
+  const gate = await rntrcGateFor(payload.carrier, emitter, scope, payload.manifest.establishmentId, 'mdfe', preflight);
   assertMdfeComposable({ ...payload, carrier: gate.carrier }, gate.provider);
 }
 
 export function createMdfeDocumentComposer(options: MdfeComposerOptions = {}): FiscalDocumentComposer {
   return {
+    // FIX-O15: o cofre do open_notas_br (HTTP) é lido antes da transação da emissão (o tipo do manifesto só se sabe dentro dela).
+    async preflight(scope, input) {
+      const reader = options.emitter?.openNotasRntrcConfigured;
+      if (!reader || input.type !== 'mdfe') return {};
+      return { openNotasRntrcConfigured: (await reader(scope, input.establishmentId, 'mdfe')) === true };
+    },
     async compose(_tx, input): Promise<FiscalDocumentComposition> {
       if (input.type !== 'mdfe') throw new FiscalIssuanceError('FISCAL_DOCUMENT_TYPE_INVALID', 'O compositor do MDF-e só compõe MDF-e (modelo 58).');
       if (input.origin.kind !== 'manifesto') {
@@ -55,7 +63,7 @@ export function createMdfeDocumentComposer(options: MdfeComposerOptions = {}): F
       if (payload.manifest.establishmentId !== input.establishmentId.toLowerCase()) {
         throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND', 'O manifesto é de outro estabelecimento. Emita pelo estabelecimento do manifesto.');
       }
-      await assertComposableFor(payload, input.scope, options.emitter);
+      await assertComposableFor(payload, input.scope, options.emitter, input.preflight);
 
       const previewHash = mdfePreviewHash(payload);
       const calculation: TaxCalculationSnapshotInput = {
@@ -94,16 +102,21 @@ export async function previewMdfeIssue<Tx>(
   backend: ManifestBackend<Tx>, ctx: { tenantId: string; companyId: string; actorId: string; ownOnly: boolean }, id: string, options: MdfeComposerOptions = {},
 ): Promise<{ type: 'mdfe'; origin: { kind: 'manifesto'; id: string }; establishmentId: string; previewHash: string; summary: Record<string, unknown> }> {
   const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
-  return backend.transaction(scope, async (tx) => {
-    const { row, payload } = await readManifestOrigin(backend, tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined);
-    await assertComposableFor(payload, scope, options.emitter);
-    return {
-      type: 'mdfe', origin: { kind: 'manifesto', id: row.id }, establishmentId: row.establishmentId, previewHash: mdfePreviewHash(payload), summary: mdfePreviewSummary(payload),
-    };
-  });
+  const { row, payload } = await backend.transaction(scope, (tx) => readManifestOrigin(backend, tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined));
+  // FIX-O15 (item 5 da auditoria): as conferências (e a pergunta ao emissor pelo cofre do RNTRC) depois de fechar a transação.
+  await assertComposableFor(payload, scope, options.emitter);
+  return {
+    type: 'mdfe', origin: { kind: 'manifesto', id: row.id }, establishmentId: row.establishmentId, previewHash: mdfePreviewHash(payload), summary: mdfePreviewSummary(payload),
+  };
 }
 
 /** MDF-e vai ao compositor do manifesto; todo outro modelo, ao compositor deles (C5, M1, M4...). */
 export function withMdfeComposer(base: FiscalDocumentComposer, mdfe: FiscalDocumentComposer): FiscalDocumentComposer {
-  return { compose: (tx, input) => (input.type === 'mdfe' ? mdfe.compose(tx, input) : base.compose(tx, input)) };
+  return {
+    compose: (tx, input) => (input.type === 'mdfe' ? mdfe.compose(tx, input) : base.compose(tx, input)),
+    async preflight(scope, input) {
+      const target = input.type === 'mdfe' ? mdfe : base;
+      return target.preflight ? target.preflight(scope, input) : {};
+    },
+  };
 }

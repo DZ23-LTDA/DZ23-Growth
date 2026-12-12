@@ -21,6 +21,9 @@ import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
+
+/** FIX-O15 (R-F4-31): o "RNTRC no cofre" vem do que o open_notas_br declara nas capacidades — aqui, o emissor declarado (ou não). */
+const emitterDeclaring = (declared: boolean) => ({ providerFor: async () => 'open_notas_br' as const, openNotasRntrcConfigured: async () => declared });
 import type { TransportActorContext, TransportServiceError, TransportServiceInput } from '../api/src/fiscal/transport/index.js';
 
 /*
@@ -250,7 +253,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     const provider = new FakeFiscalProvider();
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database), origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }),
-      composer: createCteDocumentComposer({ taxes: syntheticTransportTax() }), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider),
+      composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(true) }), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider),
       quota: fakeQuota(), clock,
     });
     const refused = await issuance.issue({ tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined }, {
@@ -265,7 +268,7 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     const provider = new FakeFiscalProvider();
     const backend = postgresFiscalIssuanceBackend(database);
     const issuance = new FiscalIssuanceService({
-      backend, origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }), composer: createCteDocumentComposer({ taxes: syntheticTransportTax() }),
+      backend, origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }), composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(true) }),
       calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock,
     });
     const fiscalCtx: FiscalActorContext = { tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
@@ -301,13 +304,30 @@ describeWithDatabase('F4-M1: prestações de transporte no PostgreSQL', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('FIX-O15: a coluna rntrc_configured = true no banco NÃO libera o CT-e; só o que o emissor declara vale (nada enviado)', async () => {
+    const { service: created } = await service.create(ctx(a), { ...carga(a), idempotencyKey: key() });
+    const stored = await admin.query<{ rntrc_configured: boolean }>('SELECT rntrc_configured FROM transport_carrier_settings WHERE establishment_id = $1', [a.establishmentId]);
+    expect(stored.rows[0]?.rntrc_configured).toBe(true);
+    const provider = new FakeFiscalProvider();
+    const issuance = new FiscalIssuanceService({
+      backend: postgresFiscalIssuanceBackend(database), origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }),
+      composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(false) }), calculations: new PostgresTaxCalculationRepository(),
+      providers: fakeResolver(provider), quota: fakeQuota(), clock,
+    });
+    const refused = await issuance.issue({ tenantId: a.tenantId, companyId: a.companyId, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined }, {
+      origin: { kind: 'prestacao_transporte', id: created.id }, type: 'cte', establishmentId: a.establishmentId, previewHash: 'ab'.repeat(32), idempotencyKey: key(),
+    }).then(() => null, (error: { code?: string }) => error);
+    expect(refused).toMatchObject({ code: 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED' });
+    expect(provider.issued).toHaveLength(0);
+  });
+
   it('ponta a ponta: prestação → CT-e autorizado pela D4 (leitor e compositor da M1) → a prestação trava no serviço e no banco', async () => {
     const { service: created } = await service.create(ctx(a), { ...carga(a), idempotencyKey: key() });
     const provider = new FakeFiscalProvider();
     const issuance = new FiscalIssuanceService({
       backend: postgresFiscalIssuanceBackend(database),
       origins: routeFiscalOriginReaders({ prestacao_transporte: cteOriginReader }),
-      composer: createCteDocumentComposer({ taxes: syntheticTransportTax() }),
+      composer: createCteDocumentComposer({ taxes: syntheticTransportTax(), emitter: emitterDeclaring(true) }),
       calculations: new PostgresTaxCalculationRepository(),
       providers: fakeResolver(provider),
       quota: fakeQuota(),

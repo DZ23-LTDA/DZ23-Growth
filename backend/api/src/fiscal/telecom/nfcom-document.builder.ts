@@ -18,6 +18,7 @@
  * Função pura: sem relógio (o `dhEmi` vem pronto do compositor), sem rede.
  */
 import { multiplyQuantity } from '../../../../shared/src/money.js';
+import { UF_IBGE } from '../providers/translation/dz23-document.js';
 import { chargedReformCents, utilityIbsCbsTotals } from '../tax-engine/utility/utility-tax.js';
 import { TelecomError, ufOfCity } from './nfcom.types.js';
 
@@ -150,7 +151,12 @@ export function buildNfcomDocument(input: NfcomDocumentInput): ProviderDocument 
     total.vTotDFe_cents = vProd + chargedReformCents(taxes.items);
   }
 
-  const ide: Out = { mod: '62', cMunFG: input.cMunFG, finNFCom: '0', tpFat: '0', verProc: NFCOM_PROCESS_VERSION };
+  // ide/cUF (obrigatório): código IBGE da UF do EMITENTE — a chave de acesso começa por ele. Sem UF no endereço, o
+  // enderEmit abaixo recusa com a mensagem de endereço incompleto.
+  const emitterUf = emitter.address?.uf;
+  const cUF = emitterUf ? UF_IBGE[emitterUf] : undefined;
+  if (emitterUf && !cUF) throw invalid('ide.cUF', 'a UF do endereço do emitente está fora da tabela do IBGE — corrija o estabelecimento');
+  const ide: Out = { cUF, mod: '62', cMunFG: input.cMunFG, finNFCom: '0', tpFat: '0', verProc: NFCOM_PROCESS_VERSION };
   if (prepaid > 0) ide.indPrePago = '1';
 
   const assinante: Out = {
@@ -158,9 +164,7 @@ export function buildNfcomDocument(input: NfcomDocumentInput): ProviderDocument 
     nContrato: fit(contract.number, 20), dContratoIni: contract.startDate,
   };
   if (subscriber.mainTerminal && subscriber.mainTerminalUf) {
-    const uf = subscriber.mainTerminalUf;
-    const code = Object.entries({ RO: '11', AC: '12', AM: '13', RR: '14', PA: '15', AP: '16', TO: '17', MA: '21', PI: '22', CE: '23', RN: '24', PB: '25', PE: '26',
-      AL: '27', SE: '28', BA: '29', MG: '31', ES: '32', RJ: '33', SP: '35', PR: '41', SC: '42', RS: '43', MS: '50', MT: '51', GO: '52', DF: '53' }).find(([sigla]) => sigla === uf)?.[1];
+    const code = UF_IBGE[subscriber.mainTerminalUf];
     if (!code) throw invalid('assinante.cUFPrinc', 'UF de habilitação do terminal fora da tabela do IBGE');
     assinante.NroTermPrinc = subscriber.mainTerminal;
     assinante.cUFPrinc = code;

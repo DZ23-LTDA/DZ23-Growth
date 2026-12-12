@@ -13,6 +13,7 @@ import {
   runFiscalWorker,
   saveEvidence,
   selectByText,
+  setEmitterRntrc,
   startTrace,
   stopTrace,
   user,
@@ -32,11 +33,14 @@ import { SIMULATION_SEAL, downloadNoteFile, openNote, recordedFileSha, waitNoteS
  *     fiscais começam por "Transporte (CT-e)" e "Manifestos (MDF-e)"; nenhum modelo sem motor em lugar nenhum;
  *   - frota (veículo de tração, dois condutores com o CPF só mascarado) e RNTRC do estabelecimento;
  *   - prestação GO→GO com duas NF-e → "Emitir CT-e" → prévia do SERVIDOR com o ICMS da regra SINTÉTICA (17 % de R$ 1.000,00 =
- *     R$ 170,00), IBS/CBS informativos e o selo de simulação → "Confirmar e emitir";
+ *     R$ 170,00), IBS/CBS informativos e o selo de simulação → "Confirmar e emitir": com o emissor SEM declarar o RNTRC no cofre
+ *     (FIX-O15, ONB-T29) a tela diz o que fazer e nada sai; com o emissor declarando → CT-e "Autorizada" (chave modelo 57) com o
+ *     selo → DACTE baixado com o hash gravado;
  *   - prestação GO→SP → a prévia mostra a lacuna do ICMS interestadual e NÃO deixa emitir;
- *   - manifesto → MDF-e autorizado (chave modelo 58) → DAMDFE baixado com o hash gravado → "Incluir condutor" (evento na linha do
- *     tempo) → "Encerrar" → "Encerrado" com protocolo; referência com QUEDA → "Situação incerta" → reconsulta → autorizado, um só.
- * O que o simulador e o contrato v2 não permitem provar (RNTRC no cofre do emissor) fica registrado no README da M9.
+ *   - manifesto de carga própria → MDF-e autorizado (chave modelo 58) → DAMDFE baixado com o hash gravado;
+ *   - manifesto de PRESTADOR com o CT-e autorizado → MDF-e autorizado → "Incluir condutor" (evento na linha do tempo) →
+ *     "Encerrar" → "Encerrado" com protocolo;
+ *   - referência com QUEDA no CT-e e no MDF-e → "Situação incerta" → reconsulta → autorizado, um só documento e um só pedido.
  */
 const ESTABLISHMENT = "Matriz Goiânia SINTETICO";
 const GOIANIA = "5208707";
@@ -97,10 +101,39 @@ async function newOwnCargoManifest(page: Page, nfeKey: string) {
   await expectDialogClosed(dialog, "manifesto");
 }
 
+/** FIX-O15: manifesto de PRESTADOR de serviço (ETC) com o CT-e autorizado na descarga, contratante e seguro SINTÉTICOS. */
+async function newProviderManifest(page: Page, cteKey: string) {
+  await openFiscalModel(page, "Manifestos (MDF-e)");
+  await page.getByRole("button", { name: "Novo manifesto" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Novo manifesto" });
+  await dialog.getByLabel("Tipo de emissão").selectOption("prestador_servico");
+  await dialog.getByLabel("Tipo de transportador").selectOption("etc");
+  await dialog.getByLabel("UF de início").selectOption("GO");
+  await dialog.getByLabel("UF de fim").selectOption("GO");
+  await dialog.getByLabel("Município de carregamento (IBGE)").fill(GOIANIA);
+  await dialog.getByLabel("Município de descarga 1 (IBGE)").fill(ANAPOLIS);
+  await dialog.getByLabel("Chaves dos CT-e do município 1 (uma por linha)").fill(cteKey);
+  await dialog.getByLabel("Veículo de tração").selectOption({ label: "ABC1D23" });
+  await dialog.getByRole("group", { name: "Condutores" }).getByText(/Condutor Um SINTETICO/u).click();
+  await dialog.getByLabel("Valor da carga (R$)").fill("20.000,00");
+  await dialog.getByLabel("Peso bruto").fill("1500");
+  await dialog.getByLabel("Contratante").selectOption({ label: REMETENTE });
+  await dialog.getByLabel("Seguradora", { exact: true }).fill("Seguradora SINTETICA");
+  await dialog.getByLabel("CNPJ da seguradora").fill(syntheticCnpj("334445550001"));
+  await dialog.getByLabel("Número da apólice").fill("AP-0001");
+  await dialog.getByLabel("Número da averbação").fill("AV-0001");
+  await dialog.getByRole("button", { name: "Salvar manifesto" }).click();
+  await expectDialogClosed(dialog, "manifesto de prestador");
+}
+
+/** Linha do manifesto de prestador (o de carga própria também é "GO → GO"). */
+const providerManifestRow = (page: Page) =>
+  page.getByRole("list", { name: "Manifestos de transporte" }).getByRole("listitem").filter({ hasText: "Prestador de serviço" }).first();
+
 test.describe("F4-M9 transporte: CT-e e MDF-e com o emissor próprio (simulador)", () => {
   test.skip(!F4_ENABLED, F4_SKIP_REASON);
 
-  test("transportadora C: frota, prestação, prévia do CT-e, lacuna interestadual e MDF-e autorizado, com condutor e encerrado", async ({ page, context }, testInfo) => {
+  test("transportadora C: frota, CT-e (sem e com o RNTRC declarado pelo emissor), DACTE, lacuna interestadual, MDF-e com o CT-e, condutor, encerramento e QUEDA", async ({ page, context }, testInfo) => {
     const company = companyFor("transporte", testInfo);
     const blocked = await blockExternalNetwork(context);
     const screenErrors = await watchScreenErrors(page);
@@ -159,14 +192,44 @@ test.describe("F4-M9 transporte: CT-e e MDF-e com o emissor próprio (simulador)
       await expect(preview).toContainText("Devido a GO, prestação interna.");
       await expect(preview).toContainText(SIMULATION_SEAL);
       await expect(preview.getByRole("list", { name: "Fontes das regras" })).toContainText(`Regra de operação "${ICMS_RULE}"`);
+      // Caminho negativo (FIX-O15, R-F4-31): o emissor padrão (open_notas_br) só aceita o RNTRC do cofre DELE (ONB-073), e o DZ23
+      // lê esse "sim/não" nas capacidades do emissor (ONB-T29). Sem a declaração, o portão segura o CT-e ANTES de enviar.
+      await setEmitterRntrc(page, company, false);
       await preview.getByRole("button", { name: "Confirmar e emitir" }).click();
-      summary.cteGoGo = { icms: "17 % sobre R$ 1.000,00 = R$ 170,00", resultado: (await preview.innerText()).split("\n").filter((line) => /RNTRC|Autorizada|Situação/u.test(line)) };
-      // O emissor padrão (open_notas_br) só aceita o RNTRC do cofre dele (ONB-073); o contrato v2 e o simulador não têm como
-      // declarar esse cofre, então o portão do DZ23 segura o CT-e ANTES de enviar — nada chega ao emissor.
       await expect(preview).toContainText("O RNTRC do transportador ainda não foi configurado no emissor para este estabelecimento.");
+      await expect(preview).toContainText("cofre do emissor fiscal");
+      summary.cteSemRntrcNoEmissor = (await preview.innerText()).split("\n").filter((line) => /RNTRC/u.test(line));
       expect((await issueRequests(page, company)).openNotas.filter((request) => request.path === "/v2/cte/documentos")).toEqual([]);
       expect(await transportDocuments(page, company, "cte")).toEqual([]);
       await preview.getByRole("button", { name: "Voltar" }).click();
+    });
+
+    let cteKey = "";
+    await test.step("com o RNTRC declarado pelo emissor → CT-e Autorizada (modelo 57) com o selo; DACTE com o hash gravado", async () => {
+      await setEmitterRntrc(page, company, true);
+      await openFiscalModel(page, "Transporte (CT-e)");
+      await rowWith(page.getByRole("list", { name: "Prestações de transporte" }), "Prestação GO → GO").getByRole("button", { name: "Emitir CT-e" }).click();
+      const preview = page.getByRole("dialog", { name: "Emitir CT-e" });
+      await expect(preview).toContainText(SIMULATION_SEAL);
+      await preview.getByRole("button", { name: "Confirmar e emitir" }).click();
+      const progress = preview.getByRole("status", { name: "Situação da nota" });
+      await expect(progress).toContainText("Autorizada", { timeout: 60_000 });
+      cteKey = (await progress.locator("dd").first().innerText()).trim();
+      expect(cteKey).toMatch(/^\d{44}$/u);
+      expect(cteKey.slice(20, 22)).toBe("57");
+      const cteId = /\/dashboard\/fiscal\/([0-9a-f-]{36})/u.exec((await progress.getByRole("link", { name: "Abrir a nota" }).getAttribute("href")) ?? "")![1]!;
+      await preview.getByRole("button", { name: "Fechar" }).click();
+      expect((await issueRequests(page, company)).openNotas.filter((request) => request.path === "/v2/cte/documentos")).toHaveLength(1);
+      await runFiscalWorker(page, company, "arquivo-fiscal-pendente");
+      await openNote(page, cteId);
+      await expect(page.locator("main")).toContainText(SIMULATION_SEAL);
+      const pdf = await downloadNoteFile(page, "Baixar PDF", testInfo.outputPath("dacte.pdf"));
+      expect(pdf.bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+      const kinds = await dbSelect<{ kind: string }>(page, company, "SELECT kind FROM public.fiscal_document_files WHERE document_id = $1", [cteId]);
+      const pdfKind = kinds.find((file) => /pdf|dacte|representacao/iu.test(file.kind))?.kind;
+      expect(pdfKind, `arquivos gravados: ${kinds.map((file) => file.kind).join(", ")}`).toBeTruthy();
+      expect(await recordedFileSha(page, company, cteId, pdfKind!)).toBe(pdf.sha256);
+      summary.cte = { chave: cteKey, dacteSha256: pdf.sha256, arquivo: pdfKind };
     });
 
     await test.step("prestação GO→SP: ICMS interestadual só com o ato oficial (RSF 22/1989); sem cálculo possível, não deixa emitir", async () => {
@@ -221,9 +284,28 @@ test.describe("F4-M9 transporte: CT-e e MDF-e com o emissor próprio (simulador)
       summary.mdfe = { chave: key, damdfeSha256: pdf.sha256, arquivo: pdfKind };
     });
 
-    await test.step("Incluir condutor → evento na linha do tempo; Encerrar → Encerrado com protocolo", async () => {
+    let providerMdfeId = "";
+    await test.step("manifesto de PRESTADOR com o CT-e autorizado → MDF-e autorizado (o RNTRC declarado pelo emissor vale)", async () => {
+      await newProviderManifest(page, cteKey);
+      const row = providerManifestRow(page);
+      await row.getByRole("button", { name: "Emitir MDF-e" }).click();
+      const preview = page.getByRole("dialog", { name: "Emitir MDF-e" });
+      await expect(preview).toContainText(SIMULATION_SEAL);
+      await preview.getByRole("button", { name: "Confirmar e emitir" }).click();
+      const progress = preview.getByRole("status", { name: "Situação da nota" });
+      await expect(progress).toContainText("Autorizada", { timeout: 60_000 });
+      const key = (await progress.locator("dd").first().innerText()).trim();
+      expect(key.slice(20, 22)).toBe("58");
+      providerMdfeId = /\/dashboard\/fiscal\/([0-9a-f-]{36})/u.exec((await progress.getByRole("link", { name: "Abrir a nota" }).getAttribute("href")) ?? "")![1]!;
+      await preview.getByRole("button", { name: "Fechar" }).click();
+      const sent = (await issueRequests(page, company)).openNotas.filter((request) => request.path === "/v2/mdfe/documentos");
+      const body = JSON.stringify(await dbSelect(page, company, "SELECT origin_kind, type FROM public.fiscal_documents WHERE id = $1", [providerMdfeId]));
+      summary.mdfePrestador = { chave: key, cte: cteKey, pedidosMdfe: sent.length, documento: body };
+    });
+
+    await test.step("Incluir condutor → evento na linha do tempo; Encerrar → Encerrado com protocolo (MDF-e do prestador)", async () => {
       await openFiscalModel(page, "Manifestos (MDF-e)");
-      const row = rowWith(page.getByRole("list", { name: "Manifestos de transporte" }), "Manifesto GO → GO");
+      const row = providerManifestRow(page);
       await row.getByRole("button", { name: "Incluir condutor" }).click();
       const add = page.getByRole("dialog", { name: "Incluir condutor" });
       await selectByText(add.getByLabel("Condutor"), "Condutor Dois SINTETICO");
@@ -233,7 +315,7 @@ test.describe("F4-M9 transporte: CT-e e MDF-e com o emissor próprio (simulador)
       summary.inclusaoCondutor = await add.getByRole("status", { name: "Resultado da inclusão" }).innerText();
       await add.getByRole("button", { name: "Fechar" }).first().click();
       await expect(row.getByRole("list", { name: "Condutores do manifesto" })).toContainText("Condutor Dois SINTETICO · ***.444.777-**");
-      await openNote(page, mdfeId);
+      await openNote(page, providerMdfeId);
       await expect(page.locator("main")).toContainText(/condutor/iu);
 
       await openFiscalModel(page, "Manifestos (MDF-e)");
@@ -270,12 +352,30 @@ test.describe("F4-M9 transporte: CT-e e MDF-e com o emissor próprio (simulador)
       summary.queda = { referencia: reference, documentos: 1, pedidosAoEmissor: 1 };
     });
 
+    await test.step("referência com QUEDA no CT-e → Situação incerta → reconsulta resolve sem segunda nota", async () => {
+      await newService(page, { cfop: "5353", endUf: "GO", endCity: ANAPOLIS, value: "1.500,00", keys: [nfe(105)] });
+      const services = await dbSelect<{ id: string }>(page, company, "SELECT id FROM public.transport_services ORDER BY created_at DESC LIMIT 1");
+      const reference = await forceProviderRule(page, company, { originKind: "prestacao_transporte", originId: services[0]!.id, type: "cte", attempt: 1, rule: "QUEDA" });
+      await rowWith(page.getByRole("list", { name: "Prestações de transporte" }), "R$ 1.500,00").getByRole("button", { name: "Emitir CT-e" }).click();
+      const preview = page.getByRole("dialog", { name: "Emitir CT-e" });
+      await preview.getByRole("button", { name: "Confirmar e emitir" }).click();
+      await expect(preview.getByRole("status", { name: "Situação da nota" })).toContainText(/Situação incerta/u, { timeout: 60_000 });
+      const documents = (await transportDocuments(page, company, "cte")).filter((doc) => doc.reference === reference);
+      expect(documents).toHaveLength(1);
+      await preview.getByRole("button", { name: "Fechar" }).click();
+      await runFiscalWorker(page, company, "reconsulta-fiscal");
+      await waitNoteStatus(page, documents[0]!.id, /Autorizada/u);
+      expect((await transportDocuments(page, company, "cte")).filter((doc) => doc.origin_id === services[0]!.id)).toHaveLength(1);
+      expect((await issueRequests(page, company)).openNotas.filter((request) => request.ref === reference)).toHaveLength(1);
+      summary.quedaCte = { referencia: reference, documentos: 1, pedidosAoEmissor: 1 };
+    });
+
     await expect(page.locator(SCREEN_ERROR_SELECTOR)).toHaveCount(0);
     const trace = await stopTrace(context, testInfo, "traco", company);
     Object.assign(summary, { errosDeTela: screenErrors, hostsDeForaBloqueados: [...new Set(blocked)] });
     const video = page.video();
     await page.close();
-    await saveEvidence(testInfo, "transporte-cte-mdfe", [trace, testInfo.outputPath("damdfe.pdf"), ...(video ? [await video.path()] : [])], summary);
+    await saveEvidence(testInfo, "transporte-cte-mdfe", [trace, testInfo.outputPath("dacte.pdf"), testInfo.outputPath("damdfe.pdf"), ...(video ? [await video.path()] : [])], summary);
     expect(screenErrors, "ScreenState de erro apareceu").toEqual([]);
     expect(summary.hostsDeForaBloqueados, "nenhum pedido para fora").toEqual([]);
   });

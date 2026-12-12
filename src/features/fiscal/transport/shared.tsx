@@ -12,7 +12,7 @@ export const FIELD_ERROR_CLASS = "text-xs text-danger";
  * Problema de uma ação: leva o foco para a mensagem (teclado e leitor de tela), mostra a regra do leiaute com a fonte, o que
  * falta para o cálculo e avisa quando repetir é seguro (rede caiu: a chave é a mesma).
  */
-export function TransportProblemAlert({ info, children }: { info: TransportErrorInfo; children?: ReactNode }) {
+export function TransportProblemAlert({ info, itemLabels, children }: { info: TransportErrorInfo; itemLabels?: Record<string, string>; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.focus();
@@ -30,7 +30,7 @@ export function TransportProblemAlert({ info, children }: { info: TransportError
           ))}
         </ul>
       ) : null}
-      {info.gaps.length > 0 ? <IssueGapsList gaps={info.gaps} /> : null}
+      {info.gaps.length > 0 ? <IssueGapsList gaps={info.gaps} itemLabels={itemLabels} /> : null}
       {info.certificateRemovalPending ? <CertificateRemovalNext /> : null}
       {info.uncertain ? <p className="text-foreground">Não deu para confirmar se o pedido chegou. Tentar de novo é seguro: a chave é a mesma.</p> : null}
       {children}

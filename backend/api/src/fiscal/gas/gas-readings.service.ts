@@ -63,7 +63,10 @@ export class GasUnitsService {
     return this.deps.backend.transaction(scope, async (tx) => {
       const repository = this.deps.backend.repository;
       if (!await repository.contractExists(tx, scope, input.contractId)) throw new GasError('GAS_CONTRACT_NOT_FOUND');
-      if (!await repository.productExists(tx, scope, input.productId)) throw new GasError('GAS_PRODUCT_NOT_FOUND');
+      const itemType = await repository.productType(tx, scope, input.productId);
+      if (itemType === null) throw new GasError('GAS_PRODUCT_NOT_FOUND');
+      // FIX-O15 (7): o item da NFGas é mercadoria (det.imposto.orig, MOC NFGas 1.00g): serviço e kit não servem.
+      if (itemType !== 'produto') throw new GasError('GAS_PRODUCT_NOT_GOODS', undefined, { productId: input.productId.toLowerCase(), itemType });
       const before = await repository.findUnitByContract(tx, scope, input.contractId);
       const { expectedRowVersion, ...values } = input;
       const saved = await repository.upsertUnit(tx, scope, { ...values, contractId: values.contractId.toLowerCase(), productId: values.productId.toLowerCase(),

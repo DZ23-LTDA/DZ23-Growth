@@ -61,7 +61,10 @@ export interface TransportEmitterSnapshot {
 }
 
 export interface TransportCarrierSettings {
-  /** RNTRC cadastrado no cofre do emissor (ONB-073). O número nunca vem para o DZ23. */
+  /**
+   * RNTRC no cofre do emissor (ONB-073). O número nunca vem para o DZ23. FIX-O15: do banco vem sempre `false`; quem preenche é
+   * o portão (`rntrcGateFor`) com o que o open_notas_br declara nas capacidades (ONB-T29).
+   */
   rntrcConfigured: boolean;
   /** FIX-O10 (5): RNTRC no cadastro do estabelecimento no DZ23 (sim/não) — só a Focus o usa; o open_notas_br lê do cofre. */
   rntrcRegistered?: boolean;
@@ -344,15 +347,15 @@ export class PostgresTransportServiceRepository implements TransportServiceRepos
   }
 
   async carrierSettings(tx: DatabaseTransaction, scope: TransportScope, establishmentId: string): Promise<TransportCarrierSettings> {
-    // FIX-O10 (5): as duas fontes SEPARADAS — rntrc_configured = o open_notas_br tem o número no cofre dele (ONB-073; o
-    // tradutor manda `rodo` vazio); rntrc IS NOT NULL = cadastro do estabelecimento no DZ23, que só a Focus usa. Quem decide é
-    // o portão do CT-e/MDF-e, pelo emissor do modelo (`rntrcSatisfied`).
-    const rows = await this.rows<{ rntrc_configured: boolean; rntrc_registered: boolean; os_registration_configured: boolean }>(tx, sql`SELECT
-      c.rntrc_configured, (c.rntrc IS NOT NULL) AS rntrc_registered, c.os_registration_configured
+    // FIX-O10 (5) + FIX-O15 (R-F4-31): rntrc IS NOT NULL = cadastro do estabelecimento no DZ23, que só a Focus usa. O "open_notas_br
+    // tem o número no cofre" (ONB-073) NÃO vem do banco: o portão do CT-e/MDF-e (`rntrcGateFor`) pergunta às capacidades do
+    // emissor na hora (ONB-T29). A coluna rntrc_configured não é lida (nunca foi gravada; seria segunda fonte da verdade).
+    const rows = await this.rows<{ rntrc_registered: boolean; os_registration_configured: boolean }>(tx, sql`SELECT
+      (c.rntrc IS NOT NULL) AS rntrc_registered, c.os_registration_configured
       FROM public.transport_carrier_settings AS c
       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.establishment_id = ${establishmentId}::uuid LIMIT 1`);
     return {
-      rntrcConfigured: rows[0]?.rntrc_configured === true, rntrcRegistered: rows[0]?.rntrc_registered === true,
+      rntrcConfigured: false, rntrcRegistered: rows[0]?.rntrc_registered === true,
       osRegistrationConfigured: rows[0]?.os_registration_configured === true,
     };
   }

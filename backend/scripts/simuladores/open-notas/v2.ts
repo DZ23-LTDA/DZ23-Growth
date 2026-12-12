@@ -152,9 +152,15 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     numeracao.set(chave, doc.numero + 1);
     const cnpj = String(doc.envelope.emitente.CNPJ ?? doc.envelope.emitente.CPF ?? doc.tenant.cnpj);
     if (doc.modelo.prova === 'chave44') {
-      const cUF = pegar(doc.envelope.documento, 'ide.cUF').find((item) => typeof item === 'string' && /^\d{2}$/u.test(item));
+      // cUF da chave = UF do EMITENTE: o ide.cUF informado; sem ele, os 2 primeiros dígitos do município IBGE do emitente
+      // (enderEmit.cMun) ou do fato gerador (ide.cMunFG); '52' só quando nada disso veio (FIX-O15 2c).
+      const ufIbge = (valor: unknown, formato: RegExp) => (typeof valor === 'string' && formato.test(valor) ? valor.slice(0, 2) : undefined);
+      const cUF = pegar(doc.envelope.documento, 'ide.cUF').map((item) => ufIbge(item, /^\d{2}$/u)).find(Boolean)
+        ?? pegar(doc.envelope.emitente, 'enderEmit.cMun').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean)
+        ?? pegar(doc.envelope.documento, 'ide.cMunFG').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean)
+        ?? '52';
       doc.chave = chave44Sintetica({
-        cUF: typeof cUF === 'string' ? cUF : '52', dhEmi: doc.envelope.dhEmi, cnpj, mod: doc.modelo.mod ?? '55', serie: doc.serie,
+        cUF, dhEmi: doc.envelope.dhEmi, cnpj, mod: doc.modelo.mod ?? '55', serie: doc.serie,
         numero: doc.numero, tpEmis: emContingencia(doc) ? '9' : '1',
       });
     } else if (doc.modelo.prova === 'chave50') {
@@ -570,6 +576,10 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
               })),
               ...MODELOS_SEM_MOTOR.map((modelo) => ({ modelo, motor: false })),
             ],
+            // F4-FIX-O15 (ONB-T29): RNTRC do transportador no cofre, por CNPJ do estabelecimento — só sim/não, nunca o número;
+            // sem nenhum declarado, o campo não vem (o DZ23 trata como não configurado).
+            ...(tenant.rntrcConfigurado.size > 0
+              ? { transportador: { rntrcConfigurado: Object.fromEntries([...tenant.rntrcConfigurado].map((cnpj) => [cnpj, true])) } } : {}),
           });
           return true;
         }

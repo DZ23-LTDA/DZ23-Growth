@@ -70,4 +70,33 @@ describe('F4-M9: emissão da NFCom e da NFGas pela origem do ciclo do contrato (
       expect(response.statusCode, `${type} ${id}: ${response.body}`).toBe(400);
     }
   });
+
+  // FIX-O15 (10): o id malformado caía no z.union e voltava o 400 genérico "Request validation failed."; agora o 400 (mesmo
+  // código VALIDATION_ERROR) diz em português o formato esperado.
+  it.each([
+    ['só o contrato', CONTRACT],
+    ['ciclo que não é UUID', `${CONTRACT}:x`],
+    ['separador errado', `${CONTRACT}/${CYCLE}`],
+    ['três partes', `${CONTRACT}:${CYCLE}:${CYCLE}`],
+    ['vazio', ''],
+    ['número', 42],
+  ])('origem contrato_ciclo malformada (%s) → 400 VALIDATION_ERROR com o formato esperado', async (_label, id) => {
+    const { context, provider } = await app();
+    for (const type of ['nfcom', 'nfgas']) {
+      const response = await sendAs(context.app, 'dono-1', issue(type, id as string));
+      const error = JSON.parse(response.body).error as { code?: string; message?: string; details?: Record<string, unknown> };
+      expect(response.statusCode, response.body).toBe(400);
+      expect(error.code).toBe('VALIDATION_ERROR');
+      expect(error.message).toBe('A origem do ciclo do contrato é <id do contrato>:<id do ciclo> (dois UUIDs separados por dois-pontos).');
+      expect(error.details).toMatchObject({ field: 'origin.id', expected: '<id do contrato>:<id do ciclo>' });
+    }
+    expect(provider.issued).toHaveLength(0);
+  });
+
+  it('as outras recusas do corpo continuam no 400 de validação de sempre (o aviso do ciclo é só para o id do ciclo)', async () => {
+    const { context } = await app();
+    const response = await sendAs(context.app, 'dono-1', issue('nfse', `${CONTRACT}:${CYCLE}`));
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body).error).toMatchObject({ code: 'VALIDATION_ERROR', message: 'Request validation failed.' });
+  });
 });

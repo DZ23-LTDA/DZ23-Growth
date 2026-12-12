@@ -151,7 +151,7 @@ export interface UtilityFake {
   fiscal: FakeFiscal;
   contracts: ContractSummary[];
   details: Map<string, ContractDetail>;
-  products: Array<{ id: string; name: string; type: "servico" }>;
+  products: Array<{ id: string; name: string; type: "produto" | "servico" }>;
   profiles: NfcomProfile[];
   subscribers: NfcomSubscriber[];
   units: GasUnit[];

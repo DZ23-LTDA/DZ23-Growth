@@ -214,7 +214,8 @@ export function createDceWiring(app: FastifyInstance, dependencies: FiscalDcePlu
     // F4-M9 (achado no navegador): sem injeção, o papel credenciado vem do emissor do modelo (ONB-181, `/v2/capacidades`) pelo
     // roteador; sem o conjunto de emissores montado (app de teste), continua pendente.
     capabilities: dependencies.capabilities ?? (app.hasDecorator('fiscalProviders')
-      ? liveDceRoleCapabilities(app.fiscalProviders.router) : pendingDceRoleCapabilities),
+      ? liveDceRoleCapabilities(app.fiscalProviders.router, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.dce_indisponivel') })
+      : pendingDceRoleCapabilities),
     originReader: createDceOriginReader({ backend }),
   };
 }

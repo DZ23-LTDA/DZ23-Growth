@@ -67,6 +67,11 @@ export interface OpenNotasSimulator {
    * o sufixo dela (a referência da D4 é determinística; o teste do serviço não escolhe o final).
    */
   forceRule(reference: string, rule: RegraTeste): void;
+  /**
+   * F4-FIX-O15 (ONB-T29): liga/desliga "RNTRC do transportador no cofre" do estabelecimento deste CNPJ no tenant de mesma raiz
+   * (8 primeiros caracteres) — só para o teste mostrar o caminho sem a declaração. Não muda rota do contrato v2.
+   */
+  setRntrcConfigured(cnpj: string, configured: boolean): void;
   close(): Promise<void>;
 }
 
@@ -74,7 +79,8 @@ export interface OpenNotasSimulatorOptions {
   port?: number;
   host?: string;
   /** `dcePapeis` (F4-M9, ONB-181): papéis credenciados da DC-e que `/v2/capacidades` declara para o tenant. */
-  tenants?: Array<{ apiKey: string; cnpj: string; name?: string; dcePapeis?: readonly string[] }>;
+  /** `rntrcConfigurado` (F4-FIX-O15, ONB-T29): CNPJs dos estabelecimentos com o RNTRC do transportador no cofre do serviço. */
+  tenants?: Array<{ apiKey: string; cnpj: string; name?: string; dcePapeis?: readonly string[]; rntrcConfigurado?: readonly string[] }>;
   /** Atraso do cenário ...LENTO (padrão 20 s). */
   slowDelayMs?: number;
   /** Segredo do aviso (ONB-060); sem segredo, o simulador não gera aviso. */
@@ -90,6 +96,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
   const tenants = new Map<string, TenantSimulado>();
   for (const tenant of options.tenants ?? [{ apiKey: OPEN_NOTAS_SIM_DEFAULT_API_KEY, cnpj: OPEN_NOTAS_SIM_DEFAULT_CNPJ }]) {
     tenants.set(tenant.apiKey, { apiKey: tenant.apiKey, cnpj: tenant.cnpj.toUpperCase(), name: tenant.name ?? 'Empresa SINTETICO', id: randomUUID(), nextNumber: 1,
+      rntrcConfigurado: new Set((tenant.rntrcConfigurado ?? []).map((cnpj) => cnpj.toUpperCase())),
       ...(tenant.dcePapeis ? { dcePapeis: Object.freeze([...tenant.dcePapeis]) } : {}) });
   }
   const requests: OpenNotasSimulatorRequest[] = [];
@@ -198,6 +205,15 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
     forceRule(reference: string, rule: RegraTeste) {
       if (!(REGRAS_TESTE as readonly string[]).includes(rule)) throw new Error(`OPEN_NOTAS_SIMULATOR_UNKNOWN_RULE:${String(rule)}`);
       regrasForcadas.set(reference, rule);
+    },
+    setRntrcConfigured(cnpj: string, configured: boolean) {
+      const normalized = cnpj.toUpperCase();
+      const owners = [...tenants.values()].filter((tenant) => tenant.cnpj.slice(0, 8) === normalized.slice(0, 8));
+      if (owners.length === 0) throw new Error('OPEN_NOTAS_SIMULATOR_UNKNOWN_CNPJ');
+      for (const tenant of owners) {
+        if (configured) tenant.rntrcConfigurado.add(normalized);
+        else tenant.rntrcConfigurado.delete(normalized);
+      }
     },
     close: () => new Promise<void>((resolvePromise) => {
       server.closeAllConnections();

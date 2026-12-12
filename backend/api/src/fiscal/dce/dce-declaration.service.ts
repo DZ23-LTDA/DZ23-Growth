@@ -172,28 +172,29 @@ export class DceDeclarationService<Tx = unknown> {
    */
   async preview(ctx: DceActorContext, id: string): Promise<DcePreview> {
     const scope = this.scopeOf(ctx);
-    return this.deps.backend.transaction(scope, async (tx) => {
-      const declaration = await this.deps.backend.declarations.find(tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined);
-      if (!declaration) throw new DceError('DCE_DECLARATION_NOT_FOUND');
-      const resolved = await resolveDce(this.deps.backend, tx, scope, declaration);
-      const issues = validateDce(resolved);
-      const credentialed = await dceRoleStatus(this.deps.capabilities, scope, declaration.establishmentId, resolved.emitterRole);
-      return {
-        declarationId: declaration.id,
-        previewHash: dcePreviewHash(resolved),
-        factDate: resolved.factDate,
-        totalCents: dceTotalCents(resolved.items),
-        items: resolved.items.map((item, index) => ({
-          nItem: index + 1, description: item.description, quantityDec: item.quantityDec, unitValueCents: item.unitValueCents, valueCents: safeValue(item),
-        })),
-        sender: { name: resolved.sender.name, document: maskedDceDocument(resolved.sender) },
-        recipient: { name: resolved.recipient.name, document: maskedDceDocument(resolved.recipient) },
-        issues,
-        canEmit: credentialed === true && !issues.some((issue) => issue.severity === 'erro'),
-        role: { role: resolved.emitterRole, credentialed, step: credentialed === true ? null : DCE_CREDENTIAL_STEPS[resolved.emitterRole] },
-        notice: DCE_NOTICE,
-      };
+    const { declaration, resolved } = await this.deps.backend.transaction(scope, async (tx) => {
+      const found = await this.deps.backend.declarations.find(tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined);
+      if (!found) throw new DceError('DCE_DECLARATION_NOT_FOUND');
+      return { declaration: found, resolved: await resolveDce(this.deps.backend, tx, scope, found) };
     });
+    const issues = validateDce(resolved);
+    // FIX-O15 (item 5 da auditoria): a pergunta ao emissor (capacidades por HTTP) depois de fechar a transação.
+    const credentialed = await dceRoleStatus(this.deps.capabilities, scope, declaration.establishmentId, resolved.emitterRole);
+    return {
+      declarationId: declaration.id,
+      previewHash: dcePreviewHash(resolved),
+      factDate: resolved.factDate,
+      totalCents: dceTotalCents(resolved.items),
+      items: resolved.items.map((item, index) => ({
+        nItem: index + 1, description: item.description, quantityDec: item.quantityDec, unitValueCents: item.unitValueCents, valueCents: safeValue(item),
+      })),
+      sender: { name: resolved.sender.name, document: maskedDceDocument(resolved.sender) },
+      recipient: { name: resolved.recipient.name, document: maskedDceDocument(resolved.recipient) },
+      issues,
+      canEmit: credentialed === true && !issues.some((issue) => issue.severity === 'erro'),
+      role: { role: resolved.emitterRole, credentialed, step: credentialed === true ? null : DCE_CREDENTIAL_STEPS[resolved.emitterRole] },
+      notice: DCE_NOTICE,
+    };
   }
 }
 

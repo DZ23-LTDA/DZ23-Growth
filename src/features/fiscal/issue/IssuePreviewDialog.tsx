@@ -148,7 +148,7 @@ function PreviewBody({ origin, type, nonce, itemLabels, issued, onClose, onRefre
           <section className="space-y-2 text-sm">
             <h3 className="font-semibold">Faltam dados para emitir a nota</h3>
             <p className="text-muted-foreground">Complete o que está abaixo e abra a prévia de novo. Enquanto faltar, a emissão fica bloqueada.</p>
-            <IssueGapsList gaps={info.gaps} onNavigate={onClose} />
+            <IssueGapsList gaps={info.gaps} onNavigate={onClose} itemLabels={itemLabels} />
           </section>
         ) : (
           <div role="alert" className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">
@@ -197,7 +197,7 @@ function PreviewBody({ origin, type, nonce, itemLabels, issued, onClose, onRefre
         {problem ? (
           <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <p className="font-medium">{problem.message}</p>
-            {problem.gaps.length > 0 ? <IssueGapsList gaps={problem.gaps} onNavigate={onClose} /> : null}
+            {problem.gaps.length > 0 ? <IssueGapsList gaps={problem.gaps} onNavigate={onClose} itemLabels={itemLabels} /> : null}
             {problem.stale ? <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Abrir a prévia de novo</Button> : null}
             {problem.alreadyIssued ? <p className="text-foreground">Feche esta janela: a nota existente aparece na operação.</p> : null}
             {problem.certificateRemovalPending ? <CertificateRemovalNext onNavigate={onClose} /> : null}

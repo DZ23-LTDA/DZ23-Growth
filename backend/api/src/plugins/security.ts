@@ -77,6 +77,20 @@ function allowCorsPreflightWithoutRateLimit(request: FastifyRequest): boolean {
   return request.method === 'OPTIONS';
 }
 
+/**
+ * FIX-O15 (2a): o texto padrão do @fastify/rate-limit é inglês ("Rate limit exceeded, retry in 1 second") e a
+ * tela o mostrava como veio. Mesmo formato do padrão (um Error com `statusCode`, então o status 429 e o código
+ * `RATE_LIMIT_EXCEEDED` do normalizador não mudam; o `Retry-After` é posto pelo plugin), só a mensagem é nossa.
+ */
+export function rateLimitError(statusCode: number, ttlMs: number): Error & { statusCode: number } {
+  const seconds = Math.max(1, Math.ceil(ttlMs / 1000));
+  const error = new Error(
+    `Muitos pedidos em pouco tempo. Aguarde ${seconds} ${seconds === 1 ? 'segundo' : 'segundos'} e tente de novo.`,
+  ) as Error & { statusCode: number };
+  error.statusCode = statusCode;
+  return error;
+}
+
 export async function registerSecurityPlugins(app: FastifyInstance, config: ConfigService): Promise<void> {
   const env = config.env;
   const corsOrigin = resolveCorsOrigin(config);
@@ -99,6 +113,7 @@ export async function registerSecurityPlugins(app: FastifyInstance, config: Conf
     timeWindow: env.RATE_LIMIT_WINDOW,
     allowList: allowCorsPreflightWithoutRateLimit,
     keyGenerator: async (request) => rateLimitKey(request, rateLimitJwt),
+    errorResponseBuilder: (_request, context) => rateLimitError(context.statusCode, context.ttl),
   });
   await app.register(compress);
   await app.register(jwt, {

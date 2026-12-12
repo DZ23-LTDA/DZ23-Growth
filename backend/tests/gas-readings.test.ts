@@ -78,3 +78,43 @@ describe('F4-M6: leituras do medidor', () => {
     expect(await failure(h.units.get(OTHER, unit.id))).toMatchObject({ code: 'GAS_UNIT_NOT_FOUND', statusCode: 404 });
   });
 });
+
+describe('FIX-O15 (7): o item da unidade consumidora tem de ser PRODUTO (mercadoria; det.imposto.orig, MOC NFGas 1.00g)', () => {
+  const SERVICE = '0c5a0000-0000-4000-8000-0000000c0003';
+  const KIT = '0c5a0000-0000-4000-8000-0000000c0004';
+
+  function typed() {
+    const repository = new InMemoryGasRepository({ contracts: { [CONTRACT]: SCOPE },
+      products: { [PRODUCT]: { ...SCOPE, type: 'produto' }, [SERVICE]: { ...SCOPE, type: 'servico' }, [KIT]: { ...SCOPE, type: 'kit' } } });
+    const backend = { repository, transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) };
+    const audits: string[] = [];
+    const ctx: GasActorContext = { ...SCOPE, actorId: 'user-SINTETICO', audit: async (event) => { audits.push(event.action); } };
+    return { repository, units: new GasUnitsService({ backend, clock: { now: () => new Date('2026-12-10T12:00:00.000Z') } }), ctx, audits };
+  }
+
+  it('serviço → 422 GAS_PRODUCT_NOT_GOODS com a mensagem do que fazer; nada gravado nem auditado', async () => {
+    const h = typed();
+    const error = await failure(h.units.upsert(h.ctx, { ...unitInput, productId: SERVICE }));
+    expect(error).toMatchObject({ code: 'GAS_PRODUCT_NOT_GOODS', statusCode: 422, details: { productId: SERVICE, itemType: 'servico' } });
+    expect(error.message).toBe('O item da unidade consumidora tem de ser um produto (mercadoria) com NCM e origem; serviço não serve para a NFGas. '
+      + 'Escolha o produto do gás.');
+    expect(h.repository.units).toHaveLength(0);
+    expect(h.audits).toEqual([]);
+  });
+
+  it('kit também é recusado (a NFGas leva o gás como mercadoria); produto grava; trocar a unidade para serviço é recusado', async () => {
+    const h = typed();
+    expect(await failure(h.units.upsert(h.ctx, { ...unitInput, productId: KIT }))).toMatchObject({ code: 'GAS_PRODUCT_NOT_GOODS', statusCode: 422 });
+    const { unit } = await h.units.upsert(h.ctx, unitInput);
+    expect(unit.productId).toBe(PRODUCT);
+    expect(await failure(h.units.upsert(h.ctx, { ...unitInput, productId: SERVICE, expectedRowVersion: 1 })))
+      .toMatchObject({ code: 'GAS_PRODUCT_NOT_GOODS', statusCode: 422 });
+    expect((await h.units.get(SCOPE, unit.id)).productId).toBe(PRODUCT);
+  });
+
+  it('item que não existe nesta empresa continua 404 GAS_PRODUCT_NOT_FOUND', async () => {
+    const h = typed();
+    expect(await failure(h.units.upsert(h.ctx, { ...unitInput, productId: '0c5a0000-0000-4000-8000-0000000c00ff' })))
+      .toMatchObject({ code: 'GAS_PRODUCT_NOT_FOUND', statusCode: 404 });
+  });
+});

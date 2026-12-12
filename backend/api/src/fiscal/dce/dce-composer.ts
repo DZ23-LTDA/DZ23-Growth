@@ -10,7 +10,7 @@
 
 import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, buildTaxCalculationSnapshot } from '../tax-engine/calculation.repository.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
-import { assertDceRoleCredentialed } from './dce-capabilities.js';
+import { assertDceRoleCredentialed, dceRolesFromCapabilitiesItem } from './dce-capabilities.js';
 import { buildDceDocument, dceTotalCents } from './dce-document.builder.js';
 import { dcePreviewHash } from './dce-resolver.js';
 import { assertDceDeclaration } from './dce-rules.js';
@@ -34,6 +34,11 @@ export function environmentFromResolver(resolver: Pick<FiscalProviderResolver, '
   };
 }
 
+/** FIX-O15: os papéis que o `preflight` já leu do emissor (`null` = não informou → pendente), sem perguntar de novo. */
+function rolesAlreadyRead(roles: readonly string[] | null): DceRoleCapabilities {
+  return { rolesFor: async () => (roles === null ? null : dceRolesFromCapabilitiesItem({ papeis: [...roles] })) };
+}
+
 export interface DceComposerOptions {
   capabilities: DceRoleCapabilities;
   environment: DceEnvironmentSource;
@@ -41,6 +46,11 @@ export interface DceComposerOptions {
 
 export function createDceFiscalDocumentComposer(options: DceComposerOptions): FiscalDocumentComposer {
   return {
+    // FIX-O15 (item 5 da auditoria): os papéis credenciados (`/v2/capacidades`, HTTP) são lidos antes da transação da emissão.
+    async preflight(scope, input) {
+      if (input.type !== 'dce') return {};
+      return { dceRoles: await options.capabilities.rolesFor(scope, input.establishmentId) };
+    },
     async compose(_tx, input): Promise<FiscalDocumentComposition> {
       if (input.type !== 'dce') throw new FiscalIssuanceError('FISCAL_DOCUMENT_TYPE_INVALID', 'O compositor da DC-e só compõe DC-e (modelo 99).');
       if (input.origin.kind !== 'declaracao_conteudo') throw new FiscalIssuanceError('FISCAL_ORIGIN_KIND_NOT_AVAILABLE', undefined, { originKind: input.origin.kind });
@@ -53,7 +63,9 @@ export function createDceFiscalDocumentComposer(options: DceComposerOptions): Fi
         throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND', 'A declaração é de outro estabelecimento. Emita pelo estabelecimento da declaração.');
       }
       assertDceDeclaration(resolved);
-      await assertDceRoleCredentialed(options.capabilities, input.scope, input.establishmentId, resolved.emitterRole);
+      const roles = input.preflight?.dceRoles;
+      const capabilities = roles === undefined ? options.capabilities : rolesAlreadyRead(roles);
+      await assertDceRoleCredentialed(capabilities, input.scope, input.establishmentId, resolved.emitterRole);
 
       const previewHash = dcePreviewHash(resolved);
       const environment = await options.environment.environmentFor(input.scope, {
@@ -94,5 +106,11 @@ export function createDceFiscalDocumentComposer(options: DceComposerOptions): Fi
 
 /** DC-e vai ao compositor da DC-e; todo outro modelo, ao compositor deles (C5 e as tarefas M*). */
 export function withDceComposer(base: FiscalDocumentComposer, dce: FiscalDocumentComposer): FiscalDocumentComposer {
-  return { compose: (tx, input) => (input.type === 'dce' ? dce.compose(tx, input) : base.compose(tx, input)) };
+  return {
+    compose: (tx, input) => (input.type === 'dce' ? dce.compose(tx, input) : base.compose(tx, input)),
+    async preflight(scope, input) {
+      const target = input.type === 'dce' ? dce : base;
+      return target.preflight ? target.preflight(scope, input) : {};
+    },
+  };
 }

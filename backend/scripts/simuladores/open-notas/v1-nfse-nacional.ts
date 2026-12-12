@@ -43,6 +43,11 @@ export interface TenantSimulado {
    * declarados no item `dce` de `/v2/capacidades`. Ausente = o serviço não informa (o DZ23 trata como credenciamento pendente).
    */
   dcePapeis?: readonly string[];
+  /**
+   * F4-FIX-O15 (ONB-T29): CNPJs de estabelecimentos do tenant cujo RNTRC do transportador está no cofre do serviço (ONB-073);
+   * `/v2/capacidades` declara `transportador.rntrcConfigurado[<CNPJ>] = true` só para eles (sim/não; o número nunca sai).
+   */
+  rntrcConfigurado: Set<string>;
 }
 
 type Status = 'pending' | 'processing' | 'authorized' | 'rejected' | 'error' | 'cancelled';

@@ -71,6 +71,8 @@ export interface UtilityIssueDialogProps {
   cycle: CycleRef;
   /** "Contrato nº 12 · dezembro de 2026". */
   label: string;
+  /** Nome de cada item da venda do ciclo (`itemId` → descrição), para a lacuna do servidor não citar o id interno do item. */
+  itemLabels?: Record<string, string>;
 }
 
 /**
@@ -79,7 +81,7 @@ export interface UtilityIssueDialogProps {
  * nasce com a prévia e vale para toda tentativa dela (clique duplo, rede que caiu); prévia nova = chave nova. Prévia vencida
  * refaz e pede a confirmação de novo. Lacuna de cálculo (inclusive "aguardando o ato oficial", como FUST e FUNTTEL) bloqueia emitir.
  */
-export function UtilityIssueDialog({ open, onOpenChange, model, cycle, label }: UtilityIssueDialogProps) {
+export function UtilityIssueDialog({ open, onOpenChange, model, cycle, label, itemLabels }: UtilityIssueDialogProps) {
   const [nonce, setNonce] = useState(0);
   const [issued, setIssued] = useState<FiscalDocument | null>(null);
   const models = useFiscalModels();
@@ -95,7 +97,7 @@ export function UtilityIssueDialog({ open, onOpenChange, model, cycle, label }: 
           <DialogDescription>Confira os impostos calculados pelo servidor. Nada é enviado até você confirmar.</DialogDescription>
         </DialogHeader>
         {simulated ? <p className="rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-xs font-medium text-foreground">Simulação — sem valor fiscal</p> : null}
-        <PreviewBody key={nonce} model={model} cycle={cycle} label={label} nonce={nonce} issued={issued} onClose={() => onOpenChange(false)} onRefresh={() => setNonce((value) => value + 1)} onIssued={setIssued} />
+        <PreviewBody key={nonce} model={model} cycle={cycle} label={label} itemLabels={itemLabels ?? {}} nonce={nonce} issued={issued} onClose={() => onOpenChange(false)} onRefresh={() => setNonce((value) => value + 1)} onIssued={setIssued} />
       </DialogContent>
     </Dialog>
   );
@@ -105,6 +107,7 @@ interface BodyProps {
   model: UtilityModel;
   cycle: CycleRef;
   label: string;
+  itemLabels: Record<string, string>;
   nonce: number;
   issued: FiscalDocument | null;
   onClose: () => void;
@@ -125,7 +128,7 @@ function FixLinks({ fixes, establishmentId, onClose }: { fixes: Fix[]; establish
   );
 }
 
-function PreviewBody({ model, cycle, label, nonce, issued, onClose, onRefresh, onIssued }: BodyProps) {
+function PreviewBody({ model, cycle, label, itemLabels, nonce, issued, onClose, onRefresh, onIssued }: BodyProps) {
   const preview = useUtilityPreview(model, cycle, nonce);
   const issue = useIssueUtility(model);
   // A chave nasce com a prévia e vale para toda tentativa dela; prévia nova (`nonce` novo, componente novo) = chave nova.
@@ -161,7 +164,7 @@ function PreviewBody({ model, cycle, label, nonce, issued, onClose, onRefresh, o
     const info = utilityErrorInfo(preview.error);
     return (
       <>
-        <TransportProblemAlert info={info}>
+        <TransportProblemAlert info={info} itemLabels={itemLabels}>
           <FixLinks fixes={fixesFor(model, info)} establishmentId={cycle.establishmentId} onClose={onClose} />
         </TransportProblemAlert>
         <DialogFooter>
@@ -214,7 +217,7 @@ function PreviewBody({ model, cycle, label, nonce, issued, onClose, onRefresh, o
         ) : null}
         <p className="rounded-md border border-border bg-muted/40 p-3">Ao confirmar, o documento é enviado ao emissor. Depois de autorizado, só se desfaz cancelando, dentro do prazo legal.</p>
         {problem ? (
-          <TransportProblemAlert info={problem}>
+          <TransportProblemAlert info={problem} itemLabels={itemLabels}>
             {problem.stale ? <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Abrir a prévia de novo</Button> : null}
             {problem.serverCode === "FISCAL_DOCUMENT_ALREADY_ISSUED" ? <p className="text-foreground">Feche esta janela: a nota existente aparece na lista.</p> : null}
             <FixLinks fixes={fixesFor(model, problem)} establishmentId={cycle.establishmentId} onClose={onClose} />

@@ -65,6 +65,12 @@ export interface CteComposerOptions {
 export function createCteDocumentComposer(options: CteComposerOptions = {}): FiscalDocumentComposer {
   const taxes = options.taxes ?? transportTaxNotAvailable;
   return {
+    // FIX-O15: o cofre do open_notas_br (HTTP) é lido antes da transação da emissão; só o CT-e e o Simplificado têm o portão.
+    async preflight(scope, input) {
+      const reader = options.emitter?.openNotasRntrcConfigured;
+      if (!reader || (input.type !== 'cte' && input.type !== 'cte_simplificado')) return {};
+      return { openNotasRntrcConfigured: (await reader(scope, input.establishmentId, input.type)) === true };
+    },
     async compose(tx, input): Promise<FiscalDocumentComposition> {
       if (!isTransportDocumentType(input.type)) throw new TransportServiceError('FISCAL_TRANSPORT_MODEL_MISMATCH', undefined, { type: input.type });
       if (input.origin.kind !== 'prestacao_transporte') {
@@ -86,7 +92,7 @@ export function createCteDocumentComposer(options: CteComposerOptions = {}): Fis
       }
 
       if (input.type === 'cte' || input.type === 'cte_simplificado') {
-        const gate = await rntrcGateFor(payload.carrier, options.emitter, input.scope, input.establishmentId, input.type);
+        const gate = await rntrcGateFor(payload.carrier, options.emitter, input.scope, input.establishmentId, input.type, input.preflight);
         if (!rntrcSatisfied(gate.carrier, gate.provider)) throw new TransportServiceError('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
       }
       if (input.type === 'cteos' && payload.service.osService !== 'transporte_valores' && !payload.carrier.osRegistrationConfigured) {
@@ -112,6 +118,10 @@ export function routeComposerByModel(transport: FiscalDocumentComposer, others: 
   return {
     compose(tx, input) {
       return isTransportDocumentType(input.type) ? transport.compose(tx, input) : others.compose(tx, input);
+    },
+    async preflight(scope, input) {
+      const target = isTransportDocumentType(input.type) ? transport : others;
+      return target.preflight ? target.preflight(scope, input) : {};
     },
   };
 }

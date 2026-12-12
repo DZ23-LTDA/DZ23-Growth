@@ -31,6 +31,7 @@ const A = { tenantId, companyId: companyA };
 const B = { tenantId, companyId: companyB };
 const PARTY = randomUUID();
 const PRODUCT = randomUUID();
+const SERVICE = randomUUID();
 const CONTRACT = randomUUID();
 
 type PgError = { code?: string; message?: string };
@@ -48,6 +49,8 @@ describeWithDatabase('F4-M6: unidades e leituras da NFGas no PostgreSQL', () => 
       VALUES ($1, $2, $3, 'pj', ARRAY['customer'], 'Condomínio SINTETICO', 'dono', 'dono', 'dono')`, [PARTY, tenantId, companyA]);
     await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, owner_id) VALUES ($1, $2, $3, 'produto', 'Gás SINTETICO', $4, 'dono')`,
       [PRODUCT, tenantId, companyA, `GAS-${randomUUID()}`]);
+    await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, owner_id) VALUES ($1, $2, $3, 'servico', 'Serviço SINTETICO', $4, 'dono')`,
+      [SERVICE, tenantId, companyA, `SERV-${randomUUID()}`]);
     await admin.query(`INSERT INTO public.sales_contracts (id, tenant_id, company_id, number, party_id, start_date, owner_id, created_by, updated_by)
       VALUES ($1, $2, $3, 61001, $4, '2026-01-01', 'dono', 'dono', 'dono')`, [CONTRACT, tenantId, companyA, PARTY]);
   });
@@ -74,6 +77,20 @@ describeWithDatabase('F4-M6: unidades e leituras da NFGas no PostgreSQL', () => 
     }
     throw new Error('esperava erro');
   }
+
+  it('FIX-O15 (7): serviço do catálogo na unidade consumidora → 422 GAS_PRODUCT_NOT_GOODS (lido de catalog_items.type), nada gravado', async () => {
+    const backend = postgresGasBackend(database);
+    const units = new GasUnitsService({ backend, clock: { now: () => new Date('2026-12-10T12:00:00.000Z') } });
+    const ctx = { ...A, actorId: 'user-SINTETICO', audit: async () => undefined };
+    const refused = await units.upsert(ctx, { contractId: CONTRACT, productId: SERVICE, unitCode: 'INST-SERV', installationType: '1', consumptionClass: '03',
+      classDescription: null, serviceAddressCityIbge: '3550308', cClass: '0100101', meter: { equipmentType: '1', meterType: '3', serial: 'MED-SERV' } })
+      .then(() => null, (error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'GAS_PRODUCT_NOT_GOODS', statusCode: 422, details: { itemType: 'servico' } });
+    const repository = new PostgresGasRepository();
+    expect(await backend.transaction(A, (tx) => repository.findUnitByContract(tx, A, CONTRACT))).toBeNull();
+    expect(await backend.transaction(A, (tx) => repository.productType(tx, A, PRODUCT))).toBe('produto');
+    expect(await backend.transaction(B, (tx) => repository.productType(tx, B, PRODUCT))).toBeNull();
+  });
 
   it('unidade e leitura na empresa A; B não lê; consumo de 4 casas do banco; CHECK e só-inserção', async () => {
     const backend = postgresGasBackend(database);

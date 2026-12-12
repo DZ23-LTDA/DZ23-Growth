@@ -122,19 +122,25 @@ export function transportBackend(seed = transportSeed()) {
  * FIX-O11: o portão do RNTRC do CT-e/MDF-e no app pergunta SEMPRE o emissor ao perfil do conjunto fiscal
  * (`app.fiscalProviders.profiles`). Nos testes do app com provedor falso, este conjunto em memória responde "sem perfil" (=
  * open_notas_br, só o cofre vale) em vez do Postgres. Passe em `buildTestApp(..., { fiscalWebhooks: openNotasEmitterRuntime() })`.
+ * FIX-O15 (R-F4-31): o "tem no cofre" vem das capacidades do emissor (ONB-T29) pelo roteador do conjunto — aqui um emissor em
+ * memória que só responde às capacidades: `rntrcAtEmitter` (padrão: declara) é o que ele diz do RNTRC; papéis da DC-e, nenhum.
+ * Emitir, consultar etc. continuam no provedor falso da emissão (`fiscalDocuments.providers`).
  */
-export function openNotasEmitterRuntime(): { runtime: FiscalProviderRuntime } {
-  return {
-    runtime: assembleFiscalProviderRuntime({
-      registry: { get: () => null, isSimulator: () => false, mode: () => 'desligado' },
-      connections: { credential: async () => null },
-      webhookConnections: { findConnection: async () => null },
-      establishments: { find: async () => null, list: async () => [], headOfficeCnpj: async () => null },
-      profiles: { current: async () => null },
-    }),
-  };
+export function openNotasEmitterRuntime(options: { rntrcAtEmitter?: boolean } = {}): { runtime: FiscalProviderRuntime } {
+  const runtime = assembleFiscalProviderRuntime({
+    registry: { get: () => null, isSimulator: () => false, mode: () => 'desligado' },
+    connections: { credential: async () => null },
+    webhookConnections: { findConnection: async () => null },
+    establishments: { find: async () => null, list: async () => [], headOfficeCnpj: async () => null },
+    profiles: { current: async () => null },
+  });
+  const capabilitiesOnly = { loadCapabilities: async () => ({ carrierRntrcConfigured: options.rntrcAtEmitter ?? true, dceRoles: null }) };
+  const router = {
+    ...runtime.router,
+    forIssue: async () => ({ providerId: 'open_notas_br', environment: 'simulacao', client: capabilitiesOnly, context: {} }),
+  } as unknown as FiscalProviderRuntime['router'];
+  return { runtime: { ...runtime, router } };
 }
-
 /**
  * Cálculo SINTETICO do transporte (configuração de teste, nunca lei): ICMS00 com 12 % sobre o valor da prestação e
  * IBS/CBS do ano-teste. Só para provar a montagem e o contrato; o cálculo real é da M2.

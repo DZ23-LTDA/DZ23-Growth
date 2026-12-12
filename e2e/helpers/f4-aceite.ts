@@ -124,6 +124,11 @@ export async function issueRequests(page: Page, company: F4Company) {
   return control<{ focus: Array<{ path: string; ref: string | null }>; openNotas: Array<{ path: string; ref: string | null }> }>(page, "/emissoes", { company: company.key });
 }
 
+/** F4-FIX-O15 (ONB-T29): o simulador do emissor declara (ou deixa de declarar) o RNTRC do transportador no cofre da empresa. */
+export async function setEmitterRntrc(page: Page, company: F4Company, configured: boolean) {
+  await control<{ configurado: boolean }>(page, "/emissor/rntrc", { company: company.key, configurado: configured });
+}
+
 /** Referência da tentativa (a mesma do backend) e, se pedido, a regra de teste do simulador nela (QUEDA, REJ…). */
 export async function forceProviderRule(page: Page, company: F4Company, input: {
   originKind: string; originId: string; type: string; attempt?: number; rule?: string; provider?: "open_notas_br" | "focus_nfe";

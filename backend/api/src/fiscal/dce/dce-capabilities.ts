@@ -8,6 +8,7 @@
  * DZ23 espera (`papeis` no item `dce`) e o padrão seguro enquanto o provedor não informa (credenciamento pendente).
  */
 
+import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { DCE_CREDENTIAL_STEPS, DCE_EMITTER_ROLES, DceError } from './dce.types.js';
 
 import type { DceScope } from './dce-data.js';
@@ -63,7 +64,7 @@ const readsLiveCapabilities = (client: unknown): client is LiveCapabilitiesReade
  * diz em `/v2/capacidades` (ONB-181). Falha fechada: outro emissor, roteador que recusa, emissor fora do ar ou item sem a lista
  * = `null` (credenciamento pendente; nada é enviado).
  */
-export function liveDceRoleCapabilities(router: DceEmitterRouter): DceRoleCapabilities {
+export function liveDceRoleCapabilities(router: DceEmitterRouter, log: { warn?(payload: { code: string; type: 'dce' }): void } = {}): DceRoleCapabilities {
   return {
     async rolesFor(scope, establishmentId) {
       try {
@@ -71,7 +72,10 @@ export function liveDceRoleCapabilities(router: DceEmitterRouter): DceRoleCapabi
         if (route.providerId !== 'open_notas_br' || !readsLiveCapabilities(route.client)) return null;
         const live = await route.client.loadCapabilities(route.context);
         return live.dceRoles ? dceRolesFromCapabilitiesItem({ papeis: [...live.dceRoles] }) : null;
-      } catch {
+      } catch (error) {
+        // FIX-O15 (item 6 da auditoria): o resultado continua "pendente", mas o log separa emissor fora do ar de papel pendente
+        // (só o código do erro: sem corpo, sem credencial).
+        log.warn?.({ code: capabilityErrorCode(error), type: 'dce' });
         return null;
       }
     },

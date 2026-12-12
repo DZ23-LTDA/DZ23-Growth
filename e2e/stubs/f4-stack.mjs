@@ -298,6 +298,8 @@ async function recordSignupForScreenOnboarding(env, companies, plan) {
       const company = companies[key];
       const owner = company.users.dono;
       const person = await client.query('SELECT id::text AS id FROM public.users WHERE lower(email) = lower($1)', [owner.email]);
+      // FIX-O15 (auditoria da M9, item 9): sem exatamente um usuário com o e-mail da dona, o cadastro concluído ficaria sem dono.
+      if (person.rowCount !== 1) throw new Error(`cadastro inicial da empresa ${key}: esperado 1 usuário dona com o e-mail da pilha, achados ${person.rowCount}`);
       await client.query(`INSERT INTO public.billing_onboarding_requests (id, checkout_session_id, owner_email, owner_name, company_name, tenant_slug, company_slug,
           plan_code, interval, status, tenant_id, company_id, user_id, metadata)
         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $5, 'enterprise', 'monthly', 'completed', $6, $7, $8, '{"origem":"pilha-f4-m9-SINTETICO"}'::jsonb)`,
@@ -447,6 +449,12 @@ function startControlServer({ env, run, simulators, reference, logLines }) {
       return { reference: ref };
     },
     'POST /emissoes': async (body) => issueRequests(simulators, companyOf(body.company).cnpj),
+    /** F4-FIX-O15 (ONB-T29): o simulador do emissor passa a declarar (ou não) o RNTRC no cofre do estabelecimento da empresa. */
+    'POST /emissor/rntrc': async (body) => {
+      if (typeof body.configurado !== 'boolean') throw Object.assign(new Error('configurado (boolean) obrigatório'), { status: 400 });
+      simulators.openNotas.setRntrcConfigured(companyOf(body.company).cnpj, body.configurado);
+      return { configurado: body.configurado };
+    },
     /** Passo 6: algum segredo da empresa (senhas, chave do emissor, senha do certificado, CSC) ou da execução nos logs da API? Só os NOMES. */
     'POST /segredos-no-log': async (body) => {
       const company = companyOf(body.company);
@@ -548,8 +556,10 @@ export async function startF4Stack() {
     focusToken,
     partnerWebhook,
     // F4-M9 (ONB-181): só a loja virtual F está credenciada para a DC-e, no papel de emissão própria.
+    // F4-FIX-O15 (ONB-T29): só a transportadora C declara o RNTRC do transportador no cofre (o CNPJ do estabelecimento = o da empresa).
     tenants: plan.map((item) => ({ apiKey: fiscal[item.key].openNotasKey, cnpj: item.cnpj, name: `Empresa F4 ${item.key} SINTETICO`,
-      ...(item.spec === 'lojavirtual' ? { dcePapeis: ['emissao_propria'] } : {}) })),
+      ...(item.spec === 'lojavirtual' ? { dcePapeis: ['emissao_propria'] } : {}),
+      ...(item.spec === 'transporte' ? { rntrcConfigurado: [item.cnpj] } : {}) })),
   });
   log('simuladores.ready', { focus: F4_PORTS.focus, openNotas: F4_PORTS.openNotas });
   const storage = await startObjectStorage();

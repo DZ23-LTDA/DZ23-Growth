@@ -176,6 +176,13 @@ function shortHash(...parts: string[]): string {
   return createHash('sha256').update(parts.join('\u0000'), 'utf8').digest('hex').slice(0, 32);
 }
 
+/** ONB-T29: `transportador.rntrcConfigurado` é um mapa CNPJ → booleano; só `true` do CNPJ do estabelecimento vale. */
+function carrierRntrcDeclared(json: unknown, emitterCnpj: string): boolean {
+  const carrier = isRecord(json) && isRecord(json.transportador) ? json.transportador : null;
+  const declared = carrier && isRecord(carrier.rntrcConfigurado) ? carrier.rntrcConfigurado : null;
+  return declared !== null && declared[emitterCnpj.toUpperCase()] === true;
+}
+
 function capabilityUnavailable(what: string): ProviderError {
   return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', { message: `O emissor open_notas_br não oferece ${what}. Nada foi enviado.` });
 }
@@ -189,6 +196,12 @@ export interface OpenNotasV2LiveCapabilities {
    * quando o item não traz a lista (o serviço não informou). Quem traduz para o papel do DZ23 é a porta da DC-e.
    */
   dceRoles: string[] | null;
+  /**
+   * F4-FIX-O15 (R-F4-31, pedido ONB-T29): o serviço declara ter o RNTRC do transportador no cofre dele (ONB-073) para o CNPJ
+   * do estabelecimento desta chamada (`transportador.rntrcConfigurado[<CNPJ>] === true`). Só sim/não: o número nunca vem.
+   * Campo ausente ou fora da forma = `false` (não configurado).
+   */
+  carrierRntrcConfigured: boolean;
 }
 
 export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
@@ -278,6 +291,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       },
       withoutEngine,
       dceRoles,
+      carrierRntrcConfigured: carrierRntrcDeclared(json, ctx.emitterCnpj),
     };
   }
 

@@ -362,6 +362,8 @@ export class FiscalIssuanceService<Tx = unknown> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     let consumed = false;
     let reserved: { row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> } | { replay: FiscalDocumentRow };
+    // FIX-O15 (item 5 da auditoria): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido ANTES da transação.
+    const preflight = this.deps.composer.preflight ? await this.deps.composer.preflight(scope, { type: plan.type, establishmentId: plan.establishmentId }) : undefined;
     try {
       reserved = await this.deps.backend.transaction(scope, async (tx) => {
         const replay = await this.repository.findByIdempotencyKey(tx, scope, plan.keyHash);
@@ -379,7 +381,9 @@ export class FiscalIssuanceService<Tx = unknown> {
           throw new FiscalIssuanceError('FISCAL_RETRY_SUPERSEDED', undefined, { documentId: latest.id });
         }
         const knownAt = this.now();
-        const composition = await this.deps.composer.compose(tx, { scope, actorId: ctx.actorId, origin, type: plan.type, purpose, establishmentId: plan.establishmentId, knownAt });
+        const composition = await this.deps.composer.compose(tx, {
+          scope, actorId: ctx.actorId, origin, type: plan.type, purpose, establishmentId: plan.establishmentId, knownAt, ...(preflight ? { preflight } : {}),
+        });
         if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
         // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
         const resend = latest ? await this.prepareSameReferenceResend(tx, ctx, latest, plan.previewHash) : null;

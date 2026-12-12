@@ -16,6 +16,7 @@
  * Função pura: sem relógio, sem rede.
  */
 import { multiplyQuantity } from '../../../../shared/src/money.js';
+import { UF_IBGE } from '../providers/translation/dz23-document.js';
 import { chargedReformCents, utilityIbsCbsTotals } from '../tax-engine/utility/utility-tax.js';
 import { assertGasUnit } from './gas-readings.service.js';
 import { GasError, normalizeDec } from './nfgas.types.js';
@@ -124,6 +125,12 @@ export function buildNfgasDocument(input: NfgasDocumentInput): ProviderDocument 
     tpClasse: input.unit.consumptionClass };
   if (input.unit.classDescription) instalacao.xClasse = fit(input.unit.classDescription, 200);
 
+  // ide/cUF (obrigatório): código IBGE da UF do EMITENTE — a chave de acesso começa por ele. Sem UF no endereço, o
+  // enderEmit abaixo recusa com a mensagem de endereço incompleto.
+  const emitterUf = emitter.address?.uf;
+  const cUF = emitterUf ? UF_IBGE[emitterUf] : undefined;
+  if (emitterUf && !cUF) throw invalid('ide.cUF', 'a UF do endereço do emitente está fora da tabela do IBGE — corrija o estabelecimento');
+
   const dest: Out = { xNome: fit(recipient.name, 60), [recipient.document.tipo === 'cnpj' ? 'CNPJ' : 'CPF']: recipient.document.valor };
   if (recipient.ie && digits(recipient.ie).length >= 2) dest.IE = digits(recipient.ie);
   dest.enderDest = addressOf(recipient.address, 'dest.enderDest');
@@ -133,7 +140,7 @@ export function buildNfgasDocument(input: NfgasDocumentInput): ProviderDocument 
     dhEmi: input.dhEmi,
     emitente: { CNPJ: emitter.cnpj, IE: digits(emitter.ie), xNome: fit(emitter.name, 60), enderEmit: addressOf(emitter.address, 'emit.enderEmit') },
     documento: {
-      ide: { mod: '76', cMunFG: input.cMunFG, finNFGas: '0', tpFat: '1', verProc: NFGAS_PROCESS_VERSION },
+      ide: { cUF, mod: '76', cMunFG: input.cMunFG, finNFGas: '0', tpFat: '1', verProc: NFGAS_PROCESS_VERSION },
       dest,
       instalacao,
       gMed: [gMed],

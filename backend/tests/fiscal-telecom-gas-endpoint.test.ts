@@ -20,6 +20,7 @@ import type { AccessTestMember, HttpMethod } from './helpers/access-members.js';
 const SCOPE = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
 const PRODUCT = '0c5a0000-0000-4000-8000-0000000d0001';
 const CONTRACT = '0c5a0000-0000-4000-8000-0000000d0002';
+const SERVICE = '0c5a0000-0000-4000-8000-0000000d0003';
 const UNKNOWN = '44444444-4444-4444-8444-444444444444';
 
 function preset(member: AccessTestMember): EffectiveAccess {
@@ -39,7 +40,7 @@ afterEach(async () => {
 
 async function buildFixture(options: { empty?: boolean } = {}) {
   const telecom = new InMemoryNfcomRepository({ products: { [PRODUCT]: SCOPE }, contracts: { [CONTRACT]: SCOPE } });
-  const gas = new InMemoryGasRepository({ products: { [PRODUCT]: SCOPE }, contracts: { [CONTRACT]: SCOPE } });
+  const gas = new InMemoryGasRepository({ products: { [PRODUCT]: SCOPE, [SERVICE]: { ...SCOPE, type: 'servico' } }, contracts: { [CONTRACT]: SCOPE } });
   const events: AuditEvent[] = [];
   const audit: AuditSink = { record: async (_request, event) => { events.push(event); } };
   const transaction = <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined);
@@ -133,6 +134,19 @@ describe('F4-M5/M6: cadastros', () => {
     expect(errorCode(backwards.body)).toBe('GAS_READING_BACKWARDS');
     const list = await send('contador-1', 'GET', `/api/fiscal/v2/gas/units/${id}/readings`);
     expect(data(list).items).toHaveLength(1);
+  });
+
+  it('FIX-O15 (7): unidade consumidora com SERVIÇO → 422 GAS_PRODUCT_NOT_GOODS em português, nada gravado', async () => {
+    const { send, events } = await buildFixture();
+    const refused = await send('admin-1', 'PUT', `/api/fiscal/v2/gas/contracts/${CONTRACT}/unit`, {
+      productId: SERVICE, unitCode: 'INST-SERV', installationType: '1', consumptionClass: '03', classDescription: null, serviceAddressCityIbge: '3550308',
+      cClass: '0100101', meter: { equipmentType: '1', meterType: '3', serial: 'MED-SINT-SERV' },
+    });
+    expect(refused.statusCode, refused.body).toBe(422);
+    expect(errorCode(refused.body)).toBe('GAS_PRODUCT_NOT_GOODS');
+    expect(JSON.parse(refused.body).error.message).toContain('Escolha o produto do gás.');
+    expect(data(await send('contador-1', 'GET', '/api/fiscal/v2/gas/units')).items).toHaveLength(0);
+    expect(events).toHaveLength(0);
   });
 });
 

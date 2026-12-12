@@ -47,7 +47,7 @@ test.describe("F4-M9 modelos sem motor", () => {
       const labels = await fiscalTypeLabels(page);
       await expectNoModelWithoutEngine(page, "Notas fiscais");
       summary.abas = labels;
-      // A lista de Integrações busca logotipos num CDN de fora (img.logo.dev), que o teste bloqueia: fica de fora (ver README da M9).
+      // A lista de Integrações não tem modelo fiscal; desde a FIX-O15 (achado A5) ela não busca mais logotipos fora do app.
       for (const path of [SETTINGS_PATH, "/dashboard/vendas", "/dashboard"]) {
         await openRoute(page, path);
         await expect(page.locator("main")).not.toHaveText("");

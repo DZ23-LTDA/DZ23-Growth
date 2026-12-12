@@ -6,7 +6,7 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
-import { useContract, useContracts, usePartyNames } from "@/features/sales/hooks";
+import { useContract, useContracts, usePartyNames, useSalesDocument } from "@/features/sales/hooks";
 import { competenceLabel } from "@/features/sales/sales-status";
 
 import { fiscalErrorInfo, type FiscalDocument } from "../api";
@@ -45,6 +45,10 @@ export function UtilityCycleIssue({ model }: { model: UtilityModel }) {
   const establishmentId = chosenEstablishment !== null && active.some((item) => item.id === chosenEstablishment) ? chosenEstablishment : (active[0]?.id ?? null);
   const [dialog, setDialog] = useState<CycleDialog | null>(null);
   const contract = items.find((item) => item.id === contractId) ?? null;
+  // FIX-O15 (2b): a venda do ciclo traz o nome de cada item; a lacuna do servidor cita o item pelo id, e a tela troca pelo nome.
+  const dialogSaleId = dialog ? (detail.data?.billings.find((billing) => billing.id === dialog.cycleId)?.salesDocumentId ?? null) : null;
+  const dialogSale = useSalesDocument(dialogSaleId);
+  const itemLabels = Object.fromEntries((dialogSale.data?.items ?? []).map((item) => [item.id, item.description]));
 
   if (!canView) {
     return <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as notas fiscais. Peça acesso a quem administra a empresa." />;
@@ -108,6 +112,7 @@ export function UtilityCycleIssue({ model }: { model: UtilityModel }) {
           model={model}
           cycle={{ contractId: contract.id, cycleId: dialog.cycleId, establishmentId }}
           label={dialog.label}
+          itemLabels={itemLabels}
         />
       ) : null}
     </div>

@@ -8,6 +8,7 @@ import {
   CARRIER_SETTINGS_ERROR_CODES,
   CarrierSettingsService,
   carrierSettingsErrorStatus,
+  liveOpenNotasRntrc,
   postgresCarrierSettingsStore,
 } from '../fiscal/transport/carrier-settings.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
@@ -37,6 +38,8 @@ export type FiscalCarrierPluginDependencies = {
   audit?: AuditSink;
   /** Nome de exibição de quem mudou (nunca e-mail). Padrão: perfis dos usuários. */
   actorNames?: FiscalActorNameResolver;
+  /** FIX-O15: o open_notas_br declara o RNTRC no cofre (sim/não)? Padrão: as capacidades do emissor pelo roteador. */
+  emitterRntrc?: (scope: CarrierScope, establishmentId: string) => Promise<boolean>;
 };
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
@@ -79,7 +82,8 @@ const schemas = {
   get: {
     tags, security, params: paramsSchema, summary: 'RNTRC do transportador do estabelecimento',
     description: 'Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, updatedAt, updatedByName } }. A emissão pela '
-      + 'Focus usa este RNTRC (sem ele, o da conexão da Focus). Exige configurações fiscais: ver.',
+      + 'Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor fiscal (open_notas_br) declara agora, nas '
+      + 'capacidades dele, ter o RNTRC deste estabelecimento no cofre (só sim/não). Exige configurações fiscais: ver.',
     response: { 200: ok('{ settings }'), 400: E400, 401: E401, 403: E403, 404: E404 },
   },
   put: {
@@ -105,7 +109,16 @@ const accessFirst = (action: Extract<AccessAction, 'view' | 'edit'>) => async (r
 };
 
 export async function registerFiscalCarrierRoutes(app: FastifyInstance, dependencies: FiscalCarrierPluginDependencies = {}): Promise<void> {
-  const service = new CarrierSettingsService(dependencies.store ?? (postgresCarrierSettingsStore(app.database) as CarrierSettingsStore<unknown>));
+  // FIX-O15 (R-F4-31): "o emissor tem o RNTRC no cofre" é o que o open_notas_br declara agora (capacidades, ONB-T29), lido
+  // depois da transação; sem o conjunto de emissores montado (app de teste), "não". A coluna rntrc_configured não é lida.
+  const emitterRntrc = dependencies.emitterRntrc ?? (app.hasDecorator('fiscalProviders')
+    ? (() => {
+      const read = liveOpenNotasRntrc(app.fiscalProviders.router, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.rntrc_indisponivel') });
+      return (scope: CarrierScope, establishmentId: string) => read(scope, establishmentId, 'cte');
+    })()
+    : undefined);
+  const service = new CarrierSettingsService(dependencies.store ?? (postgresCarrierSettingsStore(app.database) as CarrierSettingsStore<unknown>),
+    emitterRntrc ? { emitterRntrc } : {});
   const sink = dependencies.audit ?? auditSinkOf(app);
   const actorNames: FiscalActorNameResolver = dependencies.actorNames
     ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));

@@ -9,7 +9,6 @@ interface ImportMetaEnv {
   readonly VITE_ENABLE_LOGS?: string;
   readonly VITE_AUTH_TENANT_SLUG?: string;
   readonly VITE_AUTH_COMPANY_SLUG?: string;
-  readonly VITE_LOGODEV_PUBLISHABLE_KEY?: string;
   /** Host do Admin Master. Produção: adm.dz23.com.br; no PC: adm.dz23.localhost. */
   readonly VITE_ADMIN_HOST?: string;
 }

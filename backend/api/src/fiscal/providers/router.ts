@@ -129,6 +129,11 @@ export interface FiscalEmitterChoice {
    * não tem cadastro)? Só sim/não: o número não sai do roteador. Ausente = não se sabe (o portão não conta com ela).
    */
   focusConnectionHasRntrc?(scope: FiscalRoutingScope): Promise<boolean>;
+  /**
+   * FIX-O15 (R-F4-31; ONB-T29): o open_notas_br declara, nas capacidades dele, ter o RNTRC deste estabelecimento no cofre?
+   * Só sim/não, lido na hora (`liveOpenNotasRntrc`); falha fechada = `false`. Ausente = a montagem não sabe perguntar (testes).
+   */
+  openNotasRntrcConfigured?(scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind): Promise<boolean>;
 }
 
 /**
@@ -137,9 +142,11 @@ export interface FiscalEmitterChoice {
  */
 export function emitterChoiceFromProfiles(
   profiles: FiscalRoutingProfiles, connections?: FiscalProviderConnections,
+  openNotasRntrc?: (scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind) => Promise<boolean>,
 ): FiscalEmitterChoice {
   return {
     providerFor: async (scope, establishmentId, type) => chooseFiscalProvider(await profiles.current(scope, establishmentId), type),
+    ...(openNotasRntrc ? { openNotasRntrcConfigured: openNotasRntrc } : {}),
     ...(connections
       ? { focusConnectionHasRntrc: async (scope: FiscalRoutingScope) => Boolean((await connections.credential(scope, 'focus_nfe'))?.registrations?.rntrc) }
       : {}),

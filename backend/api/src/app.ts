@@ -184,7 +184,7 @@ import { FiscalArchiveService, postgresFiscalArchiveBackend } from './fiscal/arc
 import type { FiscalArchiveBackend } from './fiscal/archive/index.js';
 import { createCteDocumentComposer, createCteOriginReader, postgresTransportServiceBackend } from './fiscal/transport/index.js';
 import type { TransportServiceBackend } from './fiscal/transport/index.js';
-import { emitterChoiceFromProfiles } from './fiscal/providers/router.js';
+import { transportEmitterChoice } from './fiscal/transport/carrier-settings.js';
 import { createDceFiscalDocumentComposer, environmentFromResolver } from './fiscal/dce/index.js';
 import { registerFiscalTransportRoutes, type FiscalTransportPluginDependencies } from './plugins/fiscal-transport.js';
 import { createDceWiring, registerFiscalDceRoutes, type FiscalDcePluginDependencies } from './plugins/fiscal-dce.js';
@@ -645,9 +645,10 @@ export async function buildApp(
   // F4-M3: o MESMO backend do manifesto nas rotas e no leitor de origem do MDF-e (a prévia, a emissão e os eventos enxergam o mesmo estado).
   const manifestBackend = fiscalManifests.backend ?? (postgresManifestBackend(app.database,
     fiscalReferenceMunicipalityNames(new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(app.database) }))) as unknown as ManifestBackend<unknown>);
-  // FIX-O10 (5): o portão do RNTRC do CT-e/MDF-e pergunta o emissor do modelo (a MESMA escolha do roteador, pelo perfil do
-  // estabelecimento) só quando o cofre do open_notas_br está vazio e o cadastro do DZ23 tem o número.
-  const transportEmitter = emitterChoiceFromProfiles(app.fiscalProviders.profiles, app.fiscalProviders.connections);
+  // FIX-O10 (5) + FIX-O15 (R-F4-31): o portão do RNTRC do CT-e/MDF-e pergunta o emissor do modelo (a MESMA escolha do roteador,
+  // pelo perfil do estabelecimento); pelo open_notas_br, o "tem no cofre" vem das capacidades dele (ONB-T29), lido antes da
+  // transação da emissão (preflight do compositor).
+  const transportEmitter = transportEmitterChoice(app.fiscalProviders, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.rntrc_indisponivel') });
   const dce = createDceWiring(app, fiscalDce);
   // F4-H1: leitores de venda, contrato e PDV e o rascunho por modelo (estabelecimento da A3 e regras da C2), lidos na
   // transação da emissão. As MESMAS peças servem à rota da D4 e às rotas da venda (mesmo previewHash).

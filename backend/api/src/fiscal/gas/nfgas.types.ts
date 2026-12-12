@@ -17,6 +17,9 @@ export type GasEquipmentType = (typeof GAS_EQUIPMENT_TYPES)[number];
 export const GAS_METER_TYPES = ['1', '2', '3', '4'] as const;
 export type GasMeterType = (typeof GAS_METER_TYPES)[number];
 
+/** Tipo do item do catálogo (`catalog_items.type`). A unidade consumidora só aceita `produto` (FIX-O15, item 7). */
+export type GasCatalogItemType = 'produto' | 'servico' | 'kit';
+
 export interface GasScope {
   tenantId: string;
   companyId: string;
@@ -105,6 +108,9 @@ const ERRORS = {
   GAS_UNIT_NOT_FOUND: { status: 404, message: 'Unidade consumidora não encontrada nesta empresa.' },
   GAS_CONTRACT_NOT_FOUND: { status: 404, message: 'Contrato não encontrado nesta empresa.' },
   GAS_PRODUCT_NOT_FOUND: { status: 404, message: 'Item do catálogo não encontrado nesta empresa.' },
+  // FIX-O15 (7): a NFGas exige a origem da mercadoria do item (det.imposto.orig, MOC NFGas 1.00g), que só o produto tem.
+  GAS_PRODUCT_NOT_GOODS: { status: 422, message: 'O item da unidade consumidora tem de ser um produto (mercadoria) com NCM e origem; serviço não serve para a NFGas. '
+    + 'Escolha o produto do gás.' },
   GAS_VERSION_CONFLICT: { status: 409, message: 'A unidade consumidora mudou desde que você abriu (ou o código já está em uso). Abra de novo e repita a alteração.' },
   NFGAS_UNIT_MISSING: { status: 422, message: 'O contrato não tem a unidade consumidora (instalação e medidor) cadastrada. Cadastre em Configurações fiscais › Gás; nada foi enviado.' },
   NFGAS_READING_MISSING: { status: 422, message: 'Não há leitura do medidor na competência do ciclo. Registre a leitura do mês e emita de novo; nada foi enviado.' },

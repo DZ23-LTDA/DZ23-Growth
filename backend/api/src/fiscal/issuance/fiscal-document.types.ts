@@ -309,10 +309,26 @@ export interface FiscalDocumentComposition {
   cityIbge: string | null;
 }
 
+/**
+ * F4-FIX-O15 (item 5 da auditoria da M9): o que o compositor precisa perguntar ao EMISSOR (HTTP, até o tempo-limite dele) e que
+ * por isso é lido ANTES de abrir a transação do banco — nenhuma conexão fica presa esperando o emissor. Só sim/não e listas
+ * curtas, nunca credencial nem número de registro.
+ */
+export interface FiscalComposePreflight {
+  /** CT-e/MDF-e: o open_notas_br declara o RNTRC do transportador no cofre para o estabelecimento (ONB-073/ONB-T29). */
+  openNotasRntrcConfigured?: boolean;
+  /** DC-e: papéis credenciados que o emissor declara (ONB-181); `null` = não informou (pendente). */
+  dceRoles?: readonly string[] | null;
+}
+
 export interface FiscalDocumentComposer {
   compose(tx: unknown, input: {
     scope: FiscalScope; actorId: string; origin: FiscalOriginSnapshot; type: FiscalDocumentType; purpose: FiscalPurpose; establishmentId: string; knownAt: Date;
+    /** FIX-O15: o que o `preflight` leu do emissor antes da transação (ausente = o compositor pergunta ele mesmo). */
+    preflight?: FiscalComposePreflight;
   }): Promise<FiscalDocumentComposition>;
+  /** FIX-O15: leitura do emissor fora da transação, pelo modelo e estabelecimento da emissão. Ausente = nada a perguntar. */
+  preflight?(scope: FiscalScope, input: { type: FiscalDocumentType; establishmentId: string }): Promise<FiscalComposePreflight>;
 }
 
 /** Repositório do snapshot do cálculo (C1). */

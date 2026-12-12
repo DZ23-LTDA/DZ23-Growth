@@ -137184,6 +137184,7 @@
                             "GAS_INVALID",
                             "GAS_READING_BACKWARDS",
                             "GAS_READING_PREVIOUS_MISMATCH",
+                            "GAS_PRODUCT_NOT_GOODS",
                             "NFGAS_UNIT_MISSING",
                             "NFGAS_READING_MISSING",
                             "NFGAS_ITEM_WITHOUT_UNIT",
@@ -137944,6 +137945,7 @@
                             "GAS_INVALID",
                             "GAS_READING_BACKWARDS",
                             "GAS_READING_PREVIOUS_MISMATCH",
+                            "GAS_PRODUCT_NOT_GOODS",
                             "NFGAS_UNIT_MISSING",
                             "NFGAS_READING_MISSING",
                             "NFGAS_ITEM_WITHOUT_UNIT",
@@ -138412,6 +138414,7 @@
                             "GAS_INVALID",
                             "GAS_READING_BACKWARDS",
                             "GAS_READING_PREVIOUS_MISMATCH",
+                            "GAS_PRODUCT_NOT_GOODS",
                             "NFGAS_UNIT_MISSING",
                             "NFGAS_READING_MISSING",
                             "NFGAS_ITEM_WITHOUT_UNIT",
@@ -157016,7 +157019,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, updatedAt, updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). Exige configurações fiscais: ver.",
+        "description": "Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, updatedAt, updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor fiscal (open_notas_br) declara agora, nas capacidades dele, ter o RNTRC deste estabelecimento no cofre (só sim/não). Exige configurações fiscais: ver.",
         "parameters": [
           {
             "schema": {

@@ -21,7 +21,7 @@ import {
   postgresManifestBackend,
   previewMdfeIssue,
 } from '../fiscal/manifest/index.js';
-import { emitterChoiceFromProfiles } from '../fiscal/providers/router.js';
+import { transportEmitterChoice } from '../fiscal/transport/carrier-settings.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -322,7 +322,9 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
   app.post('/api/fiscal/v2/manifests/:id/preview', { schema: schemas.issuePreview, preValidation: accessFirst('create') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const ctx = await manifestCtx(request, session, 'create');
-    const emitter = dependencies.emitter ?? (app.hasDecorator('fiscalProviders') ? emitterChoiceFromProfiles(app.fiscalProviders.profiles, app.fiscalProviders.connections) : undefined);
+    // FIX-O15: o mesmo leitor do cofre do open_notas_br da emissão (capacidades, ONB-T29), perguntado fora da transação da prévia.
+    const emitter = dependencies.emitter ?? (app.hasDecorator('fiscalProviders')
+      ? transportEmitterChoice(app.fiscalProviders, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.rntrc_indisponivel') }) : undefined);
     return successResponse(await previewMdfeIssue(backend, ctx, idOf(request), emitter ? { emitter } : {}), request.id);
   });
 
