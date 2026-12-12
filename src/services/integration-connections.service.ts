@@ -8,6 +8,8 @@ import { api } from "@/lib/api";
 export const SELF_SERVICE_PROVIDER_IDS = [
   "evolution",
   "focus_nfe",
+  // F4-J2 (DEC-69): chave de API do emissor fiscal principal, por empresa (a URL do serviço é do servidor).
+  "open_notas_br",
   "resend",
   "smtp",
   "deepseek",

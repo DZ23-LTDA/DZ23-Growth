@@ -98,6 +98,10 @@ export function buildFiscalTabs(
   /** F4-M8a: `hasVehicles` — a empresa tem veículo cadastrado; só então o MDF-e de carga própria ganha aba (senão fica em "Mais tipos"). */
   options: { hasVehicles?: boolean } = {},
 ): FiscalTabs {
+  // F4-J2: quem não vê as notas EMITIDAS (o comprador, que só manifesta as recebidas) fica só com as abas extras que pode ver.
+  if (!can("fiscal", "view")) {
+    return { tabs: extras.filter((extra) => can(extra.access.resource, extra.access.action)).map((extra) => ({ id: extra.id, kind: "extra" as const, label: extra.label, extra })), more: [] };
+  }
   const layout = models ?? modelsForBranch(null, null);
   const primary = layout.primary.filter(hasEngine);
   const tabs: FiscalTab[] = [];

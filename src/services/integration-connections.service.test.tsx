@@ -51,6 +51,20 @@ describe("integration connection mutations", () => {
     );
   });
 
+  it("F4-J2: envia só a chave do emissor fiscal (open_notas_br) ao endpoint cifrado, sem URL (a URL é do servidor)", async () => {
+    mockedApi.put.mockResolvedValueOnce({ data: { id: "connection-open-notas", providerId: "open_notas_br", status: "connected", lastTestedAt: "2026-12-12T12:00:00.000Z" } });
+    const hook = renderHook(() => useIntegrationConnectionMutations("open_notas_br"), { wrapper });
+    const input = { apiKey: "onb-SINTETICO-chave-do-teste-0001" };
+
+    await hook.result.current.connect.mutateAsync(input);
+
+    expect(mockedApi.put).toHaveBeenCalledWith(
+      "/api/integration-connections/open_notas_br",
+      input,
+      expect.objectContaining({ retry: false, skipGlobalErrorHandler: true }),
+    );
+  });
+
   it("sends the Focus NFe token to its tenant credential endpoint", async () => {
     mockedApi.put.mockResolvedValueOnce({
       data: {

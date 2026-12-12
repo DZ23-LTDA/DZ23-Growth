@@ -37,7 +37,9 @@ function seesOnlyOwn(access: ReturnType<typeof useAccess>["access"]): boolean {
 export function FiscalPage() {
   usePageTitle("Notas fiscais");
   const { can, access } = useAccess();
-  const models = useFiscalModels();
+  // F4-J2: o comprador entra só pelas recebidas; sem ver as emitidas, nada de modelos, lista de emitidas nem aviso deles.
+  const seesIssued = can("fiscal", "view");
+  const models = useFiscalModels({ enabled: seesIssued });
   const [params] = useSearchParams();
   const [chosenTab, setChosenTab] = useState<string | null>(null);
 
@@ -77,7 +79,7 @@ export function FiscalPage() {
     />
   );
 
-  if (models.isPending) {
+  if (seesIssued && models.isPending) {
     return <div className="space-y-6">{header}<ScreenState kind="loading" title="Carregando as notas fiscais…" /></div>;
   }
 
@@ -85,7 +87,7 @@ export function FiscalPage() {
     <div className="space-y-6">
       {header}
       {seesOnlyOwn(access) ? <p className="text-sm text-muted-foreground">Você vê só as notas das suas próprias operações.</p> : null}
-      {models.isError ? (
+      {seesIssued && models.isError ? (
         <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <p>Não foi possível ler os tipos de nota da empresa. Mostramos os tipos mais comuns.</p>
           <Button type="button" size="sm" variant="outline" onClick={() => void models.refetch()}>Tentar de novo</Button>

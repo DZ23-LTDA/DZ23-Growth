@@ -221,7 +221,7 @@ function buildSave(rule: OperationRule, form: RuleForm): { errors: RuleErrors } 
       icms: service ? rule.icms : { ...rule.icms, cst: orNull(form.icmsCst), csosn: orNull(form.icmsCsosn), ratePpm: icmsRate, cBenef: orNull(form.cBenef) },
       // O servidor confere o cEnq contra o CST e a tabela oficial; aqui só vai o que foi digitado (vazio sai da versão nova).
       ipi: service ? rule.ipi : { cst: orNull(form.ipiCst), useTipi: rule.ipi.useTipi, ...(orNull(form.ipiCEnq) === null ? {} : { cEnq: form.ipiCEnq.trim() }) },
-      pisCofins: service ? rule.pisCofins : { cst: orNull(form.pisCofinsCst) },
+      pisCofins: { cst: orNull(form.pisCofinsCst) },
       iss: service ? { ...rule.iss, lc116: orNull(form.lc116), municipalTaxCode: orNull(form.municipalTaxCode), ratePpm: issRate } : rule.iss,
       ibsCbs: { ...rule.ibsCbs, cclasstrib: orNull(form.cclasstrib) },
       validFrom: form.validFrom,
@@ -334,6 +334,8 @@ function RuleDialog({ rule, onClose, onSaved, onReload }: DialogProps) {
               {textField("lc116", "Item da LC 116", { max: 4, inputMode: "numeric", hint: "4 dígitos, como 1701." })}
               {textField("municipalTaxCode", "Código tributário do município", { max: 20 })}
               {textField("issRate", "Alíquota de ISS (%)", { inputMode: "decimal" })}
+              {/* F4-J2: a nota de serviço também leva o PIS/COFINS (o servidor recusa sem o CST); antes, só a regra de produto tinha o campo. */}
+              {textField("pisCofinsCst", "CST de PIS/COFINS", { max: 2 })}
             </div>
           ) : (
             <>

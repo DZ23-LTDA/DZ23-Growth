@@ -84,7 +84,7 @@
     {
       "ruleId": "js/file-access-to-http",
       "uri": "backend/tests/open-notas-v2-sha.test.ts",
-      "primaryLocationLineHash": "245a6b559776a7c8:1",
+      "primaryLocationLineHash": "5146763b56800d12:1",
       "maxOccurrences": 1,
       "messageIncludes": "Outbound network request depends on",
       "rationale": "Test-only: the request goes to the open_notas_br simulator the test itself starts on loopback (simulator.url); the file data is the versioned contract fixture (tests/fixtures/open-notas/contrato-v2.json) whose route templates are exercised to prove the simulator serves every contract route. No external host is ever contacted and no file content is sent as a body."

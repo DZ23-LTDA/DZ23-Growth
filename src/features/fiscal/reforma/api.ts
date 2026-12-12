@@ -116,8 +116,12 @@ export async function simulateReformTaxes(input: ReformaSimulationInput): Promis
   return unwrap<{ preview: ReformaPreview }>(await api.post("/api/fiscal/preview", body, { skipGlobalErrorHandler: true })).preview;
 }
 
-export async function listOperationRules(): Promise<ReformaOperationRule[]> {
-  const data = unwrap<{ items?: ReformaOperationRule[] }>(await api.get("/api/fiscal/operation-rules", { skipGlobalErrorHandler: true }));
+/**
+ * F4-J2: o servidor exige a data (`on`, AAAA-MM-DD) e recusava a lista sem ela ("Request validation failed"), deixando o
+ * simulador fechado. Vale a data de hoje em Brasília, como nas configurações fiscais; o cálculo usa a data do fato gerador.
+ */
+export async function listOperationRules(on: string): Promise<ReformaOperationRule[]> {
+  const data = unwrap<{ items?: ReformaOperationRule[] }>(await api.get("/api/fiscal/operation-rules", { query: { on }, skipGlobalErrorHandler: true }));
   return Array.isArray(data?.items) ? data.items : [];
 }
 

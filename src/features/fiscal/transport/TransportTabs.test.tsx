@@ -88,9 +88,10 @@ describe("Notas fiscais — abas de transporte (F4-M8a, DEC-63)", () => {
 
   it("sem acesso às notas fiscais a frota nem é consultada", async () => {
     accessState.options = { denyActions: [["fiscal", "view"]] };
+    // F4-J2: sem ver as emitidas, a página fica só com as recebidas (nem "Todas").
     fake.fiscal.models = makeModels("comercio");
     renderFiscal(<FiscalPage />);
-    await screen.findByRole("tab", { name: "Todas" });
+    await screen.findByRole("tab", { name: "Recebidas" });
     expect(vehicleCalls()).toHaveLength(0);
   });
 

@@ -103,7 +103,8 @@ describe("Notas fiscais — página (F4-I1)", () => {
 
   it("sem acesso às notas fiscais, a aba Reforma Tributária não aparece", async () => {
     renderPage({ denyActions: [["fiscal", "view"]] });
-    await screen.findByRole("tab", { name: "Todas" });
+    // F4-J2: sem ver as emitidas, a página fica só com as recebidas (nem "Todas").
+    await screen.findByRole("tab", { name: "Recebidas" });
     expect(screen.queryByRole("tab", { name: "Reforma Tributária" })).toBeNull();
   });
 
@@ -260,5 +261,23 @@ describe("Notas fiscais — página (F4-I1)", () => {
     const small = renderPage();
     await screen.findByRole("link", { name: "Abrir a nota 1-101" });
     await expectNoAxeViolations(small.container);
+  });
+});
+
+describe("Notas fiscais — comprador (F4-J2)", () => {
+  beforeEach(() => {
+    server = newFake({ documents: [makeDoc({ number: "101", recipientPartyId: PESSOA_MARIA })] });
+    for (const fn of Object.values(mockedApi)) fn.mockReset();
+    routeApi(mockedApi, fiscalRoutes(server));
+    setViewport(1280);
+  });
+
+  it("sem ver as notas emitidas, abre direto em Recebidas, sem pedir a lista de emitidas nem os modelos, e sem aviso de erro", async () => {
+    renderPage({ deny: ["fiscal", "fiscal_setup"] });
+    expect(await screen.findByRole("tab", { name: "Recebidas" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(await screen.findByRole("heading", { name: "Nenhuma nota recebida ainda" })).toBeInTheDocument();
+    expect(mockedApi.get.mock.calls.some((call) => call[0] === "/api/fiscal/v2/documents" || call[0] === "/api/fiscal/v2/models")).toBe(false);
+    expect(screen.queryByText(/Não foi possível ler os tipos de nota/u)).toBeNull();
   });
 });

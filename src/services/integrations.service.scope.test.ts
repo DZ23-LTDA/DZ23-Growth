@@ -14,6 +14,8 @@ const V1_INTEGRATION_PROVIDERS = [
   "google_workspace",
   "deepseek",
   "ollama_cloud",
+  // F4-J2 (DEC-69): emissor fiscal principal, já no registro do backend desde a D5.
+  "open_notas_br",
 ];
 
 // Recursos do próprio DZ23 (painel API & Desenvolvedores), não provedores externos.
@@ -28,7 +30,7 @@ describe("escopo do catálogo de integrações (v1)", () => {
 
   it("não tem mais a entrada fiscal Notazz (DEC-37)", () => {
     expect(INTEGRATION_PROVIDERS.some((provider) => provider.id === "notazz")).toBe(false);
-    expect(INTEGRATION_PROVIDERS.filter((provider) => provider.category === "fiscal").map((provider) => provider.id)).toEqual(["focus_nfe"]);
+    expect(INTEGRATION_PROVIDERS.filter((provider) => provider.category === "fiscal").map((provider) => provider.id)).toEqual(["focus_nfe", "open_notas_br"]);
   });
 
   it("nenhum provedor aponta para a página duplicada de provedores WhatsApp", () => {

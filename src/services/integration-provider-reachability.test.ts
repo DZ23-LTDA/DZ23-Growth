@@ -28,6 +28,13 @@ describe("integration provider reachability", () => {
     expect(INTEGRATION_PROVIDERS.some((item) => (item.category as string) === "credit")).toBe(false);
   });
 
+  it("F4-J2: o emissor fiscal principal (open_notas_br, DEC-69) tem a conexão por chave na tela de Integrações", () => {
+    // A tela fiscal e o cartão de saúde mandam "conecte o emissor"; sem esta entrada, a chave da empresa não tinha onde entrar.
+    const provider = INTEGRATION_PROVIDERS.find((item) => item.id === "open_notas_br");
+    expect(provider).toMatchObject({ category: "fiscal", primaryAuth: "api_key" });
+    expect(isSelfServiceProvider("open_notas_br")).toBe(true);
+  });
+
   it("keeps every backend self-service contract represented and catalog overrides intentional", () => {
     const providers = new Map(INTEGRATION_PROVIDERS.map((provider) => [provider.id, provider]));
     const missing = SELF_SERVICE_PROVIDER_IDS.filter((providerId) => !providers.has(providerId));

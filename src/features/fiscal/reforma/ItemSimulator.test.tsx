@@ -350,3 +350,18 @@ describe("ItemSimulator — a data do fato começa no dia de hoje de Brasília (
     expect(await screen.findByLabelText("Data do fato gerador")).toHaveValue("2026-12-10");
   });
 });
+describe("ItemSimulator — regras pedidas com a data (F4-J2)", () => {
+  beforeEach(() => {
+    server = withReforma(newFake({ documents: [] }));
+    for (const fn of Object.values(mockedApi)) fn.mockReset();
+    routeApi(mockedApi, reformaRoutes(server));
+    setViewport(1280);
+  });
+
+  it("pede as regras de operação com a data (`on`), que o servidor exige: sem ela, o servidor recusa e o simulador não abre", async () => {
+    renderSimulator();
+    await screen.findByRole("option", { name: "Venda de mercadoria" });
+    const call = server.calls.find((item) => item.method === "GET" && item.path === "/api/fiscal/operation-rules");
+    expect(call?.query).toMatchObject({ on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) });
+  });
+});

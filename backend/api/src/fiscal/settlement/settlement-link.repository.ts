@@ -131,8 +131,13 @@ type FiscalDb = { id: string; canonical_status: string; document_cents: string |
 export class PostgresSettlementFiscalReader implements SettlementFiscalReader<DatabaseTransaction> {
   async document(tx: DatabaseTransaction, scope: AccountingScope, id: string): Promise<SettlementFiscalDocument | null> {
     if (!isUuid(id)) return null;
+    // F4-J2: a nota da venda/PDV autorizada no próprio pedido passa por aqui ANTES de o vínculo nota ↔ origem ser gravado (ele
+    // vem depois, de quem pediu a emissão); a própria nota guarda a origem (`origin_kind`/`origin_id`). O ciclo do contrato
+    // (id composto) continua só pelo vínculo.
     const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status, d.document_cents, d.fact_date::text AS fact_date, d.environment, d.purpose,
-        d.calculation_id::text AS calculation_id, o.sales_document_id::text AS sales_document_id, o.pos_sale_id::text AS pos_sale_id
+        d.calculation_id::text AS calculation_id,
+        COALESCE(o.sales_document_id::text, CASE WHEN d.origin_kind = 'venda' THEN lower(d.origin_id) END) AS sales_document_id,
+        COALESCE(o.pos_sale_id::text, CASE WHEN d.origin_kind = 'pdv' THEN lower(d.origin_id) END) AS pos_sale_id
       FROM public.fiscal_documents AS d
       LEFT JOIN public.fiscal_document_origins AS o ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.fiscal_document_id = d.id
       WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.id = ${id.toLowerCase()}::uuid AND d.model_version = 2`);
@@ -149,11 +154,13 @@ export class PostgresSettlementFiscalReader implements SettlementFiscalReader<Da
     // Ruling R-F4-18: o ambiente filtrado no banco é o mesmo conjunto de `financialEffectEnvironments()` (homologação nunca;
     // FIX-O9: em produção, simulação também não).
     const environments = sql.join(financialEffectEnvironments().map((environment) => sql`${environment}`), sql`, `);
+    // F4-J2: como em `document()`, a nota da venda/PDV vale também pela origem gravada nela (o vínculo pode ainda não existir).
     const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status, d.document_cents
-      FROM public.fiscal_document_origins AS o
-      JOIN public.fiscal_documents AS d ON d.tenant_id = o.tenant_id AND d.company_id = o.company_id AND d.id = o.fiscal_document_id
-      WHERE o.tenant_id = ${scope.tenantId}::uuid AND o.company_id = ${scope.companyId}::uuid
-        AND (o.sales_document_id = ${sale}::uuid OR o.pos_sale_id = ${pos}::uuid)
+      FROM public.fiscal_documents AS d
+      LEFT JOIN public.fiscal_document_origins AS o ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.fiscal_document_id = d.id
+      WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid
+        AND (COALESCE(o.sales_document_id::text, CASE WHEN d.origin_kind = 'venda' THEN lower(d.origin_id) END) = ${sale}
+          OR COALESCE(o.pos_sale_id::text, CASE WHEN d.origin_kind = 'pdv' THEN lower(d.origin_id) END) = ${pos})
         AND d.model_version = 2 AND d.purpose = 'normal' AND d.environment IN (${environments}) AND d.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada')
       ORDER BY d.created_at, d.id`);
     return (result.rows as Array<{ id: string; status: string; document_cents: string | number | null }>)

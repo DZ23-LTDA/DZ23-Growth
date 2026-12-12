@@ -99,7 +99,7 @@ export async function stopTrace(context: BrowserContext, testInfo: TestInfo, nam
 }
 
 /** Lê todas as entradas de um .zip (formato do traço do Playwright) e diz se alguma contém `needle`. */
-function zipContains(path: string, needle: string): boolean {
+export function zipContains(path: string, needle: string): boolean {
   const zip = readFileSync(path);
   const target = Buffer.from(needle, "utf8");
   let eocd = zip.length - 22;

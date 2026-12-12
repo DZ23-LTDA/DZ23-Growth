@@ -115,9 +115,10 @@ describe("Notas fiscais — abas de NFCom, NFGas e DC-e (F4-M8b, DEC-63)", () =>
 
   it("sem acesso às notas fiscais nada de NFCom, gás ou DC-e é consultado", async () => {
     accessState.options = { denyActions: [["fiscal", "view"]] };
+    // F4-J2: sem ver as emitidas, a página fica só com as recebidas (nem "Todas").
     fake.fiscal.models = makeModels("servicos", "telecom");
     renderFiscal(<FiscalPage />);
-    await screen.findByRole("tab", { name: "Todas" });
+    await screen.findByRole("tab", { name: "Recebidas" });
     const touched = mockedApi.get.mock.calls.some((call) => /\/(telecom|gas|dce)\//u.test(String(call[0])));
     expect(touched).toBe(false);
   });

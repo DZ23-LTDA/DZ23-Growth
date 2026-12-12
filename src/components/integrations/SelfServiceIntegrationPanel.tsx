@@ -27,6 +27,12 @@ const PROVIDER_STEPS: Partial<Record<SelfServiceProviderId, string[]>> = {
     "O DZ23 consultará as instâncias do servidor antes de cifrar e salvar a chave.",
   ],
   deepseek: ["Abra API Keys na plataforma DeepSeek.", "Crie uma chave dedicada ao DZ23.", "Cole a chave e valide o acesso real aos modelos."],
+  // F4-J2 (DEC-69): emissor fiscal principal. O endereço do serviço é do servidor; aqui entra só a chave da empresa.
+  open_notas_br: [
+    "Cadastre antes a matriz (CNPJ) em Configurações fiscais: a chave é conferida contra o CNPJ dela.",
+    "Peça ao emissor fiscal (open_notas_br) a chave de API da sua empresa.",
+    "Cole a chave abaixo e clique em Validar e conectar. Depois, envie o certificado A1 em Configurações fiscais.",
+  ],
   ollama_cloud: [
     "Entre em ollama.com, abra Settings › Keys e crie uma chave dedicada ao DZ23.",
     "Escolha o modelo de nuvem que a Sofia deve usar como alternativa ao DeepSeek.",

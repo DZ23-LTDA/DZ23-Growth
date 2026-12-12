@@ -201,3 +201,10 @@ describe("registro único de módulos", () => {
     }
   });
 });
+
+describe("F4-J2: Notas fiscais para quem só manifesta as recebidas", () => {
+  it("o comprador (só notas recebidas) entra em Notas fiscais: a entrada aceita ver as emitidas OU as recebidas", () => {
+    const notas = MODULE_REGISTRY.find((entry) => entry.id === "notas");
+    expect(notas?.access).toMatchObject({ resource: "fiscal", action: "view", orResources: ["fiscal_received"] });
+  });
+});

@@ -62,10 +62,17 @@ describe("abas de Notas fiscais por ramo (F4-I1, DEC-63)", () => {
 
   it("abas extras (Recebidas, Reforma) só entram para quem tem o acesso delas", () => {
     const extra: FiscalExtraTab = { id: "recebidas", label: "Recebidas", access: { resource: "fiscal_received", action: "view" }, render: () => null };
-    const allowed = build(makeModels("comercio"), (resource) => resource === "fiscal_received", [extra]);
+    const allowed = build(makeModels("comercio"), (resource) => resource === "fiscal" || resource === "fiscal_received", [extra]);
     expect(ids(allowed.tabs)).toEqual(["nfe", "nfce", ALL_TAB_ID, "recebidas"]);
-    const denied = build(makeModels("comercio"), () => false, [extra]);
+    const denied = build(makeModels("comercio"), (resource) => resource === "fiscal", [extra]);
     expect(ids(denied.tabs)).toEqual(["nfe", "nfce", ALL_TAB_ID]);
+  });
+
+  it("F4-J2: sem ver as notas emitidas (o comprador), só as abas extras que a pessoa pode ver — nada de lista de emitidas nem Mais tipos", () => {
+    const buyer = buildFiscalTabs(makeModels("comercio"), (resource) => resource === "fiscal_received");
+    expect(ids(buyer.tabs)).toEqual(["recebidas"]);
+    expect(buyer.more).toEqual([]);
+    expect(buildFiscalTabs(makeModels("comercio"), () => false)).toEqual({ tabs: [], more: [] });
   });
 
   it("a junção traz a aba Recebidas (F4-I4), só para quem vê as notas recebidas; o atendente não vê", () => {

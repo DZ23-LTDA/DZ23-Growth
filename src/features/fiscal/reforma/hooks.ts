@@ -1,8 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { hojeLocal } from "@/lib/date-br";
 
 import { useFiscalCompanyId } from "../hooks";
+
 import { listOperationRules, listSupplierTotals, simulateReformTaxes, type SupplierTotalsParams } from "./api";
 import { reformaKeys } from "./keys";
 
@@ -11,7 +13,7 @@ export function useOperationRules(enabled: boolean) {
   const companyId = useFiscalCompanyId();
   return useQuery({
     queryKey: reformaKeys.operationRules(companyId),
-    queryFn: listOperationRules,
+    queryFn: () => listOperationRules(hojeLocal()),
     staleTime: 60_000,
     retry: false,
     enabled,

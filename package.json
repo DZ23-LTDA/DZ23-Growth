@@ -45,6 +45,7 @@
     "e2e:first-use": "playwright test -c playwright.first-use.config.ts",
     "e2e:f2": "playwright test -c playwright.f2.config.ts",
     "e2e:f3": "playwright test -c playwright.f3.config.ts",
+    "e2e:f4": "playwright test -c playwright.f4.config.ts",
     "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
     "test:rotas-principais": "node --test scripts/lib/rotas-principais.test.mjs",
     "test:barreira-rede": "node --test scripts/lib/barreira-rede.test.mjs scripts/lib/alvo-e2e.test.mjs scripts/lib/logger-fora-do-vite.test.mjs",

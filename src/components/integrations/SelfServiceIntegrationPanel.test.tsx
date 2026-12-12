@@ -382,3 +382,19 @@ describe("SelfServiceIntegrationPanel Ollama Cloud", () => {
     expect(state.connect).not.toHaveBeenCalled();
   });
 });
+
+describe("SelfServiceIntegrationPanel emissor fiscal (F4-J2)", () => {
+  it("conecta o open_notas_br só com a chave da empresa, com os passos do emissor e sem campo de endereço", async () => {
+    const provider = getProvider("open_notas_br");
+    if (!provider || provider.id !== "open_notas_br") throw new Error("open_notas_br não está no catálogo.");
+    const user = userEvent.setup();
+    render(<SelfServiceIntegrationPanel provider={{ ...provider, id: "open_notas_br" }} />);
+
+    expect(screen.getByText(/a chave é conferida contra o CNPJ dela/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Abra o painel oficial/u)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/URL|Servidor/u)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Chave de API"), "onb-SINTETICO-chave-de-teste-0001");
+    await user.click(screen.getByRole("button", { name: "Validar e conectar" }));
+    expect(state.connect).toHaveBeenCalledWith({ apiKey: "onb-SINTETICO-chave-de-teste-0001" }, expect.anything());
+  });
+});

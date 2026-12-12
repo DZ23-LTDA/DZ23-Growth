@@ -278,6 +278,19 @@ describe("OperationRulesSection — regras por operação (F4-I5)", () => {
       expect(within(dialog).queryByLabelText("Código de enquadramento do IPI")).toBeNull();
     });
 
+    it("F4-J2: regra de serviço (NFS-e) tem o CST de PIS/COFINS, que a nota de serviço exige, e grava com o ISS", async () => {
+      fake.rules = [makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, pisCofins: { cst: null } })];
+      const user = userEvent.setup();
+      renderSection();
+      await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
+      const dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
+      await user.type(within(dialog).getByLabelText("CST de PIS/COFINS"), "01");
+      await user.type(within(dialog).getByLabelText("Alíquota de ISS (%)"), "5");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      await waitFor(() => expect(ruleWrites()).toHaveLength(1));
+      expect(ruleWrites()[0]!.body).toMatchObject({ documentType: "nfse", pisCofins: { cst: "01" }, iss: { ratePpm: 50000 } });
+    });
+
     it("sem violações de acessibilidade com o campo aberto e a lista de códigos, em 390 px", async () => {
       const user = userEvent.setup();
       setViewport(390);
