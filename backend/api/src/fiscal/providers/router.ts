@@ -25,6 +25,7 @@
 import { DOCUMENT_KINDS } from './fiscal-provider.port.js';
 import { ProviderError } from './provider-errors.js';
 
+import type { EmitterDeclaration } from './capability-error-code.js';
 import type {
   DocumentKind,
   FiscalEnvironment,
@@ -131,9 +132,10 @@ export interface FiscalEmitterChoice {
   focusConnectionHasRntrc?(scope: FiscalRoutingScope): Promise<boolean>;
   /**
    * FIX-O15 (R-F4-31; ONB-T29): o open_notas_br declara, nas capacidades dele, ter o RNTRC deste estabelecimento no cofre?
-   * Só sim/não, lido na hora (`liveOpenNotasRntrc`); falha fechada = `false`. Ausente = a montagem não sabe perguntar (testes).
+   * Só sim/não, lido na hora (`liveOpenNotasRntrc`); FIX-O16: leitura que falha = `EMITTER_UNAVAILABLE` (o portão bloqueia com
+   * mensagem própria). Ausente = a montagem não sabe perguntar (testes).
    */
-  openNotasRntrcConfigured?(scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind): Promise<boolean>;
+  openNotasRntrcConfigured?(scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind): Promise<EmitterDeclaration>;
 }
 
 /**
@@ -142,7 +144,7 @@ export interface FiscalEmitterChoice {
  */
 export function emitterChoiceFromProfiles(
   profiles: FiscalRoutingProfiles, connections?: FiscalProviderConnections,
-  openNotasRntrc?: (scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind) => Promise<boolean>,
+  openNotasRntrc?: (scope: FiscalRoutingScope, establishmentId: string, type: DocumentKind) => Promise<EmitterDeclaration>,
 ): FiscalEmitterChoice {
   return {
     providerFor: async (scope, establishmentId, type) => chooseFiscalProvider(await profiles.current(scope, establishmentId), type),

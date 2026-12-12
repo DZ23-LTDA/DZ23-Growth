@@ -6,6 +6,8 @@
  * em cada nota (regra 6). Sem as peças da emissão ligadas (`useFiscalAutoIssueRuntime`, chamado pelo `fiscal.main.ts`), não faz
  * nada. O log não leva nome, documento, chave de acesso nem valor de cliente.
  */
+import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js';
+
 import type { FinanceJob, FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { FiscalActorContext } from '../issuance/fiscal-document.types.js';
 import type { FiscalAutoIssueConsumer } from './auto-issue.consumer.js';
@@ -20,6 +22,19 @@ export interface FiscalAutoIssueJobRuntime {
   issueAudit: FiscalActorContext['audit'];
 }
 
+/**
+ * FIX-O18 (S1): o cursor parou num evento com erro. FIX-O19 (T1): falha "de saúde" (`FinanceJobDegradedError`) — o worker mantém a
+ * marca de frequência e a próxima rodada vem em `FISCAL_AUTO_ISSUE_EVERY_MS`, não a cada tick.
+ */
+export class AutoIssueJobError extends FinanceJobDegradedError {
+  declare readonly code: 'FISCAL_AUTO_ISSUE_RETRYING';
+
+  constructor(failed: number) {
+    super('FISCAL_AUTO_ISSUE_RETRYING', `A emissão automática parou em ${failed} evento(s) com erro e tenta de novo na próxima rodada.`);
+    this.name = 'AutoIssueJobError';
+  }
+}
+
 export function createFiscalAutoIssueJob(runtime: (ctx: FinanceJobContext) => Promise<FiscalAutoIssueJobRuntime | null>): FinanceJob {
   return {
     name: FISCAL_AUTO_ISSUE_JOB,
@@ -28,6 +43,9 @@ export function createFiscalAutoIssueJob(runtime: (ctx: FinanceJobContext) => Pr
       const built = await runtime(ctx);
       if (!built) return { processed: 0, failed: 0 };
       const report = await built.consumer.run(ctx.scope, { audit: built.audit, issueAudit: built.issueAudit });
+      // FIX-O18 (S1): o cursor parado por erro (passageiro do banco, ou ainda nas tentativas) deixa a rotina com falha na saúde
+      // (o que a rodada conseguiu já ficou gravado). Parado só esperando a reconsulta de uma nota ("pode ter saído") não é falha.
+      if (report.blocked && report.failed > 0) throw new AutoIssueJobError(report.failed);
       return { processed: report.processed, failed: report.failed };
     },
   };

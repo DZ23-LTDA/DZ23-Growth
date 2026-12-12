@@ -5,12 +5,14 @@
  *
  * - `fiscal_content_declarations` e `fiscal_content_declaration_items` (migração 20261210000625): RLS por empresa, FK
  *   composta para estabelecimento e pessoas, gatilho que trava a declaração depois que existe documento fiscal dela.
- * - Pessoas: leitura de `parties`/`party_addresses` (só o endereço principal ativo). Excluída ou anonimizada = não achada.
+ * - Pessoas: leitura de `parties`/`party_addresses` (um endereço ativo: principal → cobrança → entrega, FIX-O19/R-F4-41,
+ *   `party-address-order.ts`). Excluída ou anonimizada = não achada.
  */
 
 import { sql } from 'drizzle-orm';
 
 import { PostgresEstablishmentRepository } from '../../establishments/establishment.repository.js';
+import { partyAddressFiscalRank } from '../party-address-order.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -78,9 +80,12 @@ export interface DceEstablishmentReader<Tx> {
   find(tx: Tx, scope: DceScope, establishmentId: string): Promise<DceStoredEstablishment | null>;
 }
 
-/** Nome do município pelo código IBGE (tabela oficial); `null` = desconhecido. */
+/**
+ * Nome do município pelo código IBGE (tabela oficial); `null` = desconhecido. FIX-O18: com `tx` (o leitor de origem, dentro da
+ * transação da emissão), a leitura usa a MESMA transação — nenhuma conexão a mais do pool com ela aberta (M-1 do FIX-O17).
+ */
 export interface DceMunicipalityNames {
-  nameOf(scope: DceScope, cityIbge: string, factDate: string): Promise<string | null>;
+  nameOf(scope: DceScope, cityIbge: string, factDate: string, tx?: unknown): Promise<string | null>;
 }
 
 export interface DceBackend<Tx = unknown> {
@@ -220,7 +225,7 @@ export class PostgresDcePartyReader implements DcePartyReader<DatabaseTransactio
     if (!party) return null;
     const address = (await executor.execute(sql`SELECT street, number, complement, district, city, city_ibge, state, postal_code, country
       FROM public.party_addresses WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND party_id = ${partyId}::uuid AND deleted_at IS NULL
-      ORDER BY (kind = 'principal') DESC, "position", created_at LIMIT 1`)).rows[0] as
+      ORDER BY ${partyAddressFiscalRank(sql`kind`)}, "position", created_at, id LIMIT 1`)).rows[0] as
       { street: string | null; number: string | null; complement: string | null; district: string | null; city: string | null; city_ibge: string | null;
         state: string | null; postal_code: string | null; country: string } | undefined;
     return {
@@ -247,12 +252,28 @@ export class PostgresDceEstablishmentReader implements DceEstablishmentReader<Da
   }
 }
 
+const isExecutor = (tx: unknown): tx is Executor => typeof (tx as { execute?: unknown } | null | undefined)?.execute === 'function';
+
+/**
+ * FIX-O18: a mesma leitura de `FiscalReferenceRepository.findValid` (vigência na data do fato), na transação de quem chama. Erro do
+ * banco propaga (a transação dele já abortou; nada de fingir "sem nome").
+ */
+async function municipalityNameIn(tx: Executor, cityIbge: string, factDate: string): Promise<string | null> {
+  if (!/^\d{7}$/u.test(cityIbge) || !/^\d{4}-\d{2}-\d{2}$/u.test(factDate)) return null;
+  const result = await tx.execute(sql`SELECT description FROM public.fiscal_reference_codes
+    WHERE code_type = 'ibge_municipio' AND code = ${cityIbge} AND valid_from <= ${factDate}::date AND (valid_to IS NULL OR valid_to >= ${factDate}::date)
+    ORDER BY valid_from DESC LIMIT 1`);
+  const name = (result.rows[0] as { description?: string } | undefined)?.description?.trim();
+  return name ? name : null;
+}
+
 /** Nome do município pela tabela oficial `ibge_municipio` (B1/B6); sem carga ou sem o código, `null`. */
 export function fiscalReferenceMunicipalityNames(service: {
   lookup(scope: { tenantId: string }, input: { type: unknown; code: unknown; on?: unknown }): Promise<{ description: string }>;
 }): DceMunicipalityNames {
   return {
-    async nameOf(scope, cityIbge, factDate) {
+    async nameOf(scope, cityIbge, factDate, tx) {
+      if (isExecutor(tx)) return municipalityNameIn(tx, cityIbge, factDate);
       try {
         const found = await service.lookup({ tenantId: scope.tenantId }, { type: 'ibge_municipio', code: cityIbge, on: factDate });
         const name = found.description.trim();

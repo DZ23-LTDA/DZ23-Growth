@@ -33,7 +33,10 @@ export interface AccountingEventSink<Tx> {
 export type AccountingEventListFilter = {
   competence?: string;
   types?: readonly AccountingEventType[];
-  /** Cursor: só eventos com `seq` maior (texto de um bigint). */
+  /**
+   * Cursor: só eventos com `seq` maior (texto de um bigint). Consumidor que GUARDA o cursor não pode andar além do limite seguro
+   * (`event-cursor.ts`, FIX-O17): um `seq` menor de transação ainda aberta aparece depois de um maior.
+   */
   afterSeq?: string;
   /** 1 a 500 (padrão 100). */
   limit?: number;

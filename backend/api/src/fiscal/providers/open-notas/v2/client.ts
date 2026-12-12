@@ -586,6 +586,32 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     return Array.isArray(json?.eventos) ? json.eventos.filter(isRecord).map((item) => sanitizeOpenNotasV2(item)) : [];
   }
 
+  /**
+   * F4-FIX-O16 (I-3): o último evento de cancelamento do documento (`GET …/eventos`, item `tipo: cancelamento`), lido pela
+   * reconsulta da nota em `cancelamento_pendente`. `rejeitado` só com `estado: rejeitado` explícito; registrado só com a prova
+   * conferida (a mesma regra do pedido, `eventOutcomeFromV2`); sem item de cancelamento, `null` (nada a dizer: fica pendente).
+   */
+  async cancellationEvent(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderEventOutcome | null> {
+    const items = (await this.listEvents(ctx, req)).filter((item) => item.tipo === 'cancelamento');
+    // FIX-O18 (R3): vale o de MAIOR `nSeqEvento` numérico (a lista não promete ordem); empate: o que vem depois. FIX-O19 (T7): evento
+    // sem número nunca vence um numerado só por vir depois; e um cancelamento `registrado` COM a prova do evento vence qualquer
+    // recusa, de qualquer número (o cancelamento registrado na autoridade não volta a nota a "autorizada" por causa de uma recusa
+    // posterior, como a de duplicidade) — se a prova não puder ser conferida aqui, fica incerto, nunca recusado.
+    const sequenceOf = (item: Record<string, unknown>) => {
+      const value = typeof item.nSeqEvento === 'number' ? item.nSeqEvento : typeof item.nSeqEvento === 'string' && /^\d{1,3}$/u.test(item.nSeqEvento) ? Number(item.nSeqEvento) : -1;
+      return Number.isSafeInteger(value) && value >= 0 ? value : -1;
+    };
+    const latest = (candidates: ReadonlyArray<Record<string, unknown>>) => candidates
+      .reduce<Record<string, unknown> | undefined>((best, item) => (best === undefined || sequenceOf(item) >= sequenceOf(best) ? item : best), undefined);
+    // FIX-O20: `registrado` declarado vence a recusa mesmo sem a prova (aí fica incerto, abaixo); sem estado (ausente ou nulo), só com a prova.
+    const registered = items.filter((item) => item.estado === 'registrado' || (item.estado == null && isRecord(item.prova)));
+    // Entre os registrados, o que traz a prova vence o que não traz (a prova já disponível não se perde por um item posterior sem ela).
+    const last = latest(registered.filter((item) => isRecord(item.prova))) ?? latest(registered) ?? latest(items);
+    if (!last) return null;
+    const estado = typeof last.estado === 'string' ? last.estado : isRecord(last.prova) ? 'registrado' : 'situacao_incerta';
+    return eventOutcomeFromV2(req.type, { ...last, estado }, expectedEventCode(req.type, 'cancelamento'), ctx.environment);
+  }
+
   /** Próximo número, reservados e lacunas da série (ONB-023; o DZ23 só mostra e propõe inutilização onde vigente). */
   async series(ctx: ProviderContext, req: { type: DocumentKind; series: string }): Promise<Record<string, unknown>> {
     this.guardContext(ctx, req.type);

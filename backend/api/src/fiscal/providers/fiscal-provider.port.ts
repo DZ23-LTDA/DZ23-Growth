@@ -229,6 +229,13 @@ export interface FiscalProviderClientV2 {
     ctx: ProviderContext,
     req: { type: DocumentKind; reference: string; justification: string },
   ): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }>;
+  /**
+   * F4-FIX-O16 (I-3): a situação do EVENTO de cancelamento da nota, perguntada pela reconsulta da nota em `cancelamento_pendente`
+   * quando a consulta do DOCUMENTO ainda diz "autorizada". Só `rejeitado` explícito devolve a nota a autorizada (e limpa o pedido);
+   * `null` = o emissor não tem evento de cancelamento desta nota (ou não informa): a nota fica pendente. Opcional: o emissor que
+   * não lista eventos (a Focus NFe) não implementa — lá a recusa explícita chega só na resposta do próprio pedido.
+   */
+  cancellationEvent?(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderEventOutcome | null>;
   correctionLetter(ctx: ProviderContext, req: { reference: string; text: string }): Promise<ProviderEventOutcome>;
   voidNumbers(
     ctx: ProviderContext,

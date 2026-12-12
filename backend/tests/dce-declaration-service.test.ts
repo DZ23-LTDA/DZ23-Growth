@@ -141,7 +141,7 @@ describe('F4-M4: declaração de conteúdo (serviço)', () => {
     const created = await pending.service.create(pending.actor(), declarationInput());
     const view = await pending.service.preview(pending.actor(), created.id);
     expect(view.canEmit).toBe(false);
-    expect(view.role).toEqual({ role: 'marketplace', credentialed: false, step: DCE_CREDENTIAL_STEPS.marketplace });
+    expect(view.role).toEqual({ role: 'marketplace', credentialed: false, emitterUnavailable: false, step: DCE_CREDENTIAL_STEPS.marketplace });
     const unknown = dceHarness({ capabilities: { rolesFor: async () => null } });
     const other = await unknown.service.create(unknown.actor(), declarationInput());
     expect((await unknown.service.preview(unknown.actor(), other.id)).role).toMatchObject({ credentialed: null });

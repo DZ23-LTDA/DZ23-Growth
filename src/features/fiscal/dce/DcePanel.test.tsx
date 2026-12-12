@@ -186,6 +186,17 @@ describe("DcePanel — declarações de conteúdo (F4-M8b)", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/já tem uma DC-e emitida/u);
   });
 
+  it("FIX-O16: emissor fora do ar mostra 'não foi possível confirmar agora' (não 'credenciamento pendente') e não deixa emitir", async () => {
+    fake.dcePreview = makeDcePreview({ canEmit: false, role: { role: "proprio", credentialed: null, emitterUnavailable: true, step: null } });
+    renderFiscal(<DcePanel />);
+    const dialog = await openPreview();
+    expect(await within(dialog).findByText("Não foi possível confirmar agora com o emissor")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Credenciamento da DC-e pendente")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Conferir de novo" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Confirmar e emitir" })).toBeNull();
+    expect(issueCalls()).toHaveLength(0);
+  });
+
   it("DC-e sem credenciamento mostra o passo a passo e não deixa emitir", async () => {
     fake.dcePreview = makeDcePreview({ canEmit: false, role: { role: "proprio", credentialed: null, step: STEP } });
     renderFiscal(<DcePanel />);

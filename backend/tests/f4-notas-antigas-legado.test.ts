@@ -10,9 +10,9 @@ import type { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
 import type { IntegrationConnectionService } from '../api/src/integration-connections/index.js';
 
 /*
- * FIX-O9 (item 9): "Notas do sistema anterior". A leitura antiga (`GET /api/fiscal/documents`, mantida pela L1) devolve novas e
- * antigas misturadas, no máximo 200. Com `?legacy=true`: só `model_version = 1`, da mais nova para a mais antiga, paginada por
- * cursor opaco (`meta.nextCursor`, padrão do projeto; `null` no fim). Sem o parâmetro, nada muda. Dados SINTETICOS.
+ * FIX-O9 (item 9): "Notas do sistema anterior". Com `?legacy=true`: só `model_version = 1`, da mais nova para a mais antiga,
+ * paginada por cursor opaco (`meta.nextCursor`, padrão do projeto; `null` no fim). FIX-O16 (I-2): sem o parâmetro, a lista
+ * (no máximo 200, sem cursor) também só traz as notas antigas — a nota nova nunca aparece pela rota antiga. Dados SINTETICOS.
  */
 const context = { tenantId: '00000000-0000-4000-8000-000000000001', companyId: '00000000-0000-4000-8000-000000000011', actorId: 'dono-1', requestId: 'r-1' };
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 12, minute, 0));
@@ -55,15 +55,15 @@ describe('FIX-O9 (9): notas do sistema anterior (model_version 1) com cursor', (
     await expect(fiscal.listLegacyPage(context, 2, 'nao-e-cursor')).rejects.toMatchObject({ code: 'FISCAL_LEGACY_CURSOR_INVALID', statusCode: 400 });
   });
 
-  it('sem o filtro, a lista antiga continua igual (novas e antigas misturadas)', async () => {
+  it('FIX-O16 (I-2): sem o filtro, a lista antiga também só traz as notas do sistema anterior (as novas não aparecem)', async () => {
     const all = await service().list(context, 100);
-    expect(all.map((item) => item.reference)).toEqual(['REF-SINTETICO-2-7', 'REF-SINTETICO-2-6', 'REF-SINTETICO-1-5', 'REF-SINTETICO-1-4',
-      'REF-SINTETICO-1-3', 'REF-SINTETICO-1-2', 'REF-SINTETICO-1-1']);
+    expect(all.map((item) => item.reference)).toEqual(['REF-SINTETICO-1-5', 'REF-SINTETICO-1-4', 'REF-SINTETICO-1-3', 'REF-SINTETICO-1-2',
+      'REF-SINTETICO-1-1']);
   });
 });
 
 describe('FIX-O9 (9): rota GET /api/fiscal/documents?legacy=true', () => {
-  it('responde a página com meta.nextCursor; cursor inválido → 400; sem o parâmetro, como antes', async () => {
+  it('responde a página com meta.nextCursor; cursor inválido → 400; sem o parâmetro, a lista sem cursor', async () => {
     const app = await buildTestApp({}, {
       billing: cobrancaComPlano('business', ACCESS_TEST_TENANT, ACCESS_TEST_COMPANY),
       moduleAccess: new InMemoryWorkspaceModuleAccessService(new Set(['fiscal'])),

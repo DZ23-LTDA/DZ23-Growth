@@ -8,3 +8,13 @@ export function capabilityErrorCode(error: unknown): string {
   if (typeof code === 'string' && /^[A-Z0-9_]{2,80}$/u.test(code)) return code;
   return error instanceof Error && /^[A-Za-z]{1,60}$/u.test(error.name) ? error.name : 'UNKNOWN';
 }
+
+/**
+ * F4-FIX-O16 (item 1): a leitura das capacidades do emissor que FALHA (fora do ar, roteador que recusa) não é "não declarado":
+ * os leitores devolvem `EMITTER_UNAVAILABLE`. Continua falha fechada (bloqueia como "não declarado"), mas com mensagem própria
+ * ("não foi possível confirmar agora; tente de novo em instantes; nada foi enviado").
+ */
+export const EMITTER_UNAVAILABLE = 'unavailable' as const;
+export type EmitterUnavailable = typeof EMITTER_UNAVAILABLE;
+/** O que o emissor declarou: sim, não, ou não foi possível perguntar agora. */
+export type EmitterDeclaration = boolean | EmitterUnavailable;

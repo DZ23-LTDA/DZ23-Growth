@@ -55,10 +55,11 @@ describe('F4-M9: papel da DC-e credenciado no emissor (ONB-181)', () => {
     await expect(assertDceRoleCredentialed(pending, SCOPE, 'estab-dce', 'proprio')).rejects.toMatchObject({ code: 'FISCAL_CAPABILITY_UNAVAILABLE' });
   });
 
-  it('falha fechada: emissor que não é o open_notas_br, roteador que recusa ou emissor fora do ar = pendente', async () => {
+  // FIX-O16: roteador que recusa ou emissor fora do ar = INDISPONÍVEL (≠ pendente); continua bloqueando (DCE_EMITTER_UNAVAILABLE).
+  it('falha fechada: emissor que não é o open_notas_br = pendente; roteador que recusa ou emissor fora do ar = indisponível', async () => {
     expect(await liveDceRoleCapabilities(router(KEY_CREDENCIADA, CNPJ_SINTETICO, 'focus_nfe')).rolesFor(SCOPE, 'estab-dce')).toBeNull();
-    expect(await liveDceRoleCapabilities({ forIssue: async () => { throw new Error('FISCAL_PROVIDER_NOT_CONNECTED'); } }).rolesFor(SCOPE, 'estab-dce')).toBeNull();
+    expect(await liveDceRoleCapabilities({ forIssue: async () => { throw new Error('FISCAL_PROVIDER_NOT_CONNECTED'); } }).rolesFor(SCOPE, 'estab-dce')).toBe('unavailable');
     const offline = { forIssue: async () => ({ providerId: 'open_notas_br' as const, client: new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:9' }), context: ctx(KEY_CREDENCIADA, CNPJ_SINTETICO) }) };
-    expect(await liveDceRoleCapabilities(offline).rolesFor(SCOPE, 'estab-dce')).toBeNull();
+    expect(await liveDceRoleCapabilities(offline).rolesFor(SCOPE, 'estab-dce')).toBe('unavailable');
   });
 });

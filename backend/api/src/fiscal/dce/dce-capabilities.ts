@@ -8,15 +8,19 @@
  * DZ23 espera (`papeis` no item `dce`) e o padrão seguro enquanto o provedor não informa (credenciamento pendente).
  */
 
-import { capabilityErrorCode } from '../providers/capability-error-code.js';
+import { EMITTER_UNAVAILABLE, capabilityErrorCode } from '../providers/capability-error-code.js';
 import { DCE_CREDENTIAL_STEPS, DCE_EMITTER_ROLES, DceError } from './dce.types.js';
 
+import type { EmitterUnavailable } from '../providers/capability-error-code.js';
 import type { DceScope } from './dce-data.js';
 import type { DceEmitterRole } from './dce.types.js';
 
 export interface DceRoleCapabilities {
-  /** Papéis em que a empresa pode emitir DC-e neste estabelecimento; `null` = o provedor não informou (pendente). */
-  rolesFor(scope: DceScope, establishmentId: string): Promise<readonly DceEmitterRole[] | null>;
+  /**
+   * Papéis em que a empresa pode emitir DC-e neste estabelecimento; `null` = o provedor não informou (pendente).
+   * FIX-O16: `EMITTER_UNAVAILABLE` = não foi possível perguntar ao emissor agora (≠ pendente; bloqueia com mensagem própria).
+   */
+  rolesFor(scope: DceScope, establishmentId: string): Promise<readonly DceEmitterRole[] | null | EmitterUnavailable>;
 }
 
 /** Padrão enquanto o provedor não informa os papéis: nenhum papel credenciado. */
@@ -61,8 +65,8 @@ const readsLiveCapabilities = (client: unknown): client is LiveCapabilitiesReade
 
 /**
  * F4-M9 (achado no navegador): os papéis credenciados lidos do emissor do modelo `dce` no estabelecimento — o `open_notas_br`
- * diz em `/v2/capacidades` (ONB-181). Falha fechada: outro emissor, roteador que recusa, emissor fora do ar ou item sem a lista
- * = `null` (credenciamento pendente; nada é enviado).
+ * diz em `/v2/capacidades` (ONB-181). Falha fechada: outro emissor ou item sem a lista = `null` (credenciamento pendente; nada é
+ * enviado). FIX-O16: roteador que recusa ou emissor fora do ar = `EMITTER_UNAVAILABLE` (também bloqueia, com mensagem própria).
  */
 export function liveDceRoleCapabilities(router: DceEmitterRouter, log: { warn?(payload: { code: string; type: 'dce' }): void } = {}): DceRoleCapabilities {
   return {
@@ -73,24 +77,31 @@ export function liveDceRoleCapabilities(router: DceEmitterRouter, log: { warn?(p
         const live = await route.client.loadCapabilities(route.context);
         return live.dceRoles ? dceRolesFromCapabilitiesItem({ papeis: [...live.dceRoles] }) : null;
       } catch (error) {
-        // FIX-O15 (item 6 da auditoria): o resultado continua "pendente", mas o log separa emissor fora do ar de papel pendente
-        // (só o código do erro: sem corpo, sem credencial).
+        // FIX-O15 (item 6 da auditoria): o log separa emissor fora do ar de papel pendente (só o código do erro: sem corpo, sem
+        // credencial). FIX-O16: o resultado também separa — "indisponível", não "pendente".
         log.warn?.({ code: capabilityErrorCode(error), type: 'dce' });
-        return null;
+        return EMITTER_UNAVAILABLE;
       }
     },
   };
 }
 
-/** `true` credenciado; `false` o provedor informou e o papel não está; `null` o provedor não informou. */
-export async function dceRoleStatus(capabilities: DceRoleCapabilities, scope: DceScope, establishmentId: string, role: DceEmitterRole): Promise<boolean | null> {
+/**
+ * `true` credenciado; `false` o provedor informou e o papel não está; `null` o provedor não informou; FIX-O16:
+ * `EMITTER_UNAVAILABLE` não foi possível perguntar agora.
+ */
+export async function dceRoleStatus(
+  capabilities: DceRoleCapabilities, scope: DceScope, establishmentId: string, role: DceEmitterRole,
+): Promise<boolean | null | EmitterUnavailable> {
   const roles = await capabilities.rolesFor(scope, establishmentId);
-  if (roles === null) return null;
+  if (roles === null || roles === EMITTER_UNAVAILABLE) return roles;
   return roles.includes(role);
 }
 
 export async function assertDceRoleCredentialed(capabilities: DceRoleCapabilities, scope: DceScope, establishmentId: string, role: DceEmitterRole): Promise<void> {
-  if ((await dceRoleStatus(capabilities, scope, establishmentId, role)) === true) return;
+  const status = await dceRoleStatus(capabilities, scope, establishmentId, role);
+  if (status === true) return;
+  if (status === EMITTER_UNAVAILABLE) throw new DceError('DCE_EMITTER_UNAVAILABLE', undefined, { role });
   const step = DCE_CREDENTIAL_STEPS[role];
   throw new DceError('FISCAL_CAPABILITY_UNAVAILABLE', `Credenciamento da DC-e pendente: o emissor ainda não confirmou que esta empresa pode emitir a DC-e `
     + `no papel "${role}". Passo a passo (Manual DC-e, Anexo III): ${step} Nada foi enviado.`, { role, step });

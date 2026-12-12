@@ -199,7 +199,7 @@ export interface UtilityPreviewInput {
   establishmentId: string;
 }
 
-/** Porta da prévia da NFCom/NFGas para as rotas (lê o ciclo na transação e compõe sem gravar nada). */
+/** Porta da prévia da NFCom/NFGas para as rotas (lê o ciclo numa transação e compõe depois dela, sem gravar nada). */
 export interface UtilityPreviewPort {
   preview(scope: FiscalScope, actorId: string, input: UtilityPreviewInput): Promise<{ origin: FiscalOriginSnapshot; composition: UtilityComposition }>;
 }
@@ -210,13 +210,12 @@ export function createUtilityPreviewPort(parts: {
   compose(tx: unknown, request: UtilityComposeRequest): Promise<UtilityComposition>;
 }): UtilityPreviewPort {
   return {
-    preview(scope, actorId, input) {
+    async preview(scope, actorId, input) {
       const id = `${input.contractId.toLowerCase()}:${input.cycleId.toLowerCase()}`;
-      return parts.transaction(scope, async (tx) => {
-        const origin = await parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId });
-        const composition = await parts.compose(tx, { scope, actorId, origin, establishmentId: input.establishmentId.toLowerCase() });
-        return { origin, composition };
-      });
+      const origin = await parts.transaction(scope, (tx) => parts.origins.read(tx, scope, { kind: 'contrato_ciclo', id }, { actorId }));
+      // FIX-O17 (M-1): o cálculo (perfil, regras, tabelas) lê pelas conexões dele, com a transação da leitura já fechada.
+      const composition = await parts.compose(undefined, { scope, actorId, origin, establishmentId: input.establishmentId.toLowerCase() });
+      return { origin, composition };
     },
   };
 }

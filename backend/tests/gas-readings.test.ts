@@ -96,7 +96,8 @@ describe('FIX-O15 (7): o item da unidade consumidora tem de ser PRODUTO (mercado
     const h = typed();
     const error = await failure(h.units.upsert(h.ctx, { ...unitInput, productId: SERVICE }));
     expect(error).toMatchObject({ code: 'GAS_PRODUCT_NOT_GOODS', statusCode: 422, details: { productId: SERVICE, itemType: 'servico' } });
-    expect(error.message).toBe('O item da unidade consumidora tem de ser um produto (mercadoria) com NCM e origem; serviço não serve para a NFGas. '
+    // FIX-O16 (4): o texto diz só o que é conferido — o tipo do item no catálogo (produto/mercadoria); serviço e kit não servem.
+    expect(error.message).toBe('O item da unidade consumidora tem de ser um produto (mercadoria) do catálogo; serviço e kit não servem para a NFGas. '
       + 'Escolha o produto do gás.');
     expect(h.repository.units).toHaveLength(0);
     expect(h.audits).toEqual([]);

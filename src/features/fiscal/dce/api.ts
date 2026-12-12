@@ -73,7 +73,8 @@ export interface DcePreview {
   issues: DceIssue[];
   /** Sem erro de regra e papel credenciado: só então a emissão é oferecida. */
   canEmit: boolean;
-  role: { role: DceEmitterRole; credentialed: boolean | null; step: string | null };
+  /** FIX-O16: `emitterUnavailable` = não foi possível perguntar ao emissor agora (≠ credenciamento pendente). */
+  role: { role: DceEmitterRole; credentialed: boolean | null; emitterUnavailable?: boolean; step: string | null };
   notice: string;
 }
 

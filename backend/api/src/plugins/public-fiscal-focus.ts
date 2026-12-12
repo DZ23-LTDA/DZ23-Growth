@@ -37,7 +37,6 @@ const listQuerySchema = z.object({
   // FIX-O10 (2): o cursor só pagina a lista das notas antigas; sem `legacy=true` ele seria ignorado calado → 400.
   path: ['cursor'], message: 'cursor só vale com legacy=true (lista das notas do sistema anterior).',
 });
-const reconcileBodySchema = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
 const receivedInvoiceImportSchema = z.object({
   accessKey: z.string().regex(/^\d{44}$/u),
   businessUnitId: uuidSchema.optional(),
@@ -47,12 +46,28 @@ const receivedInvoiceImportSchema = z.object({
  * F4-L1 (REQ-F4-031, REQ-F4-120; adendo DEC-69 §5): a escrita antiga saiu. Emitir com payload cru (NF-e, NFC-e, NFS-e,
  * CT-e e MDF-e), cancelar e enviar o certificado pela rota antiga respondem 410 RESOURCE_MOVED com o caminho novo em
  * `details.next`, depois do perfil e do módulo e antes de ler o corpo: nada chega à Focus. A leitura antiga (lista,
- * detalhe, XML/DANFE e reconsulta das notas antigas) continua apontando para os mesmos documentos.
+ * detalhe e XML/DANFE) continua, só para as notas do sistema anterior (FIX-O16: `model_version = 1`; reconsulta e
+ * conciliação também respondem 410).
  */
 function legacyWriteMoved(next: string): FiscalFocusError {
   return new FiscalFocusError(
     'RESOURCE_MOVED',
     `A emissão pelo caminho antigo foi desligada: o servidor monta a nota a partir da operação e do cálculo fiscal. Use ${next}.`,
+    410,
+    { next },
+  );
+}
+
+/**
+ * FIX-O16 (I-2, R-F4-21): reconsultar uma nota (`/:id/refresh`) e conciliar as pendentes (`/reconcile`) pelo caminho antigo
+ * chamavam a Focus e regravavam a nota; alcançavam até nota nova (500 depois da chamada ao emissor). A nota antiga só é
+ * CONSULTADA ("Notas do sistema anterior": lista com `legacy=true`, detalhe e XML/DANFE); a situação das notas é acompanhada
+ * pelo caminho novo. Responde 410 depois do perfil e do módulo, sem ler o corpo nem chamar serviço ou emissor.
+ */
+function legacyRefreshMoved(next: string): FiscalFocusError {
+  return new FiscalFocusError(
+    'RESOURCE_MOVED',
+    `A reconsulta pelo caminho antigo foi desligada: as notas do sistema anterior ficam só para consulta. Use ${next}.`,
     410,
     { next },
   );
@@ -155,7 +170,7 @@ export async function registerPublicFiscalFocusRoutes(
     if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
-        'Complete the company CNPJ before importing a received invoice.',
+        'Preencha o CNPJ da empresa antes de importar uma nota recebida.',
         409,
       );
     }
@@ -163,7 +178,7 @@ export async function registerPublicFiscalFocusRoutes(
     if (!credential) {
       throw new FiscalFocusError(
         'FISCAL_RECEIVED_INVOICE_PROVIDER_REQUIRED',
-        'Connect Focus NFe to import products from a received invoice access key.',
+        'Conecte a Focus NFe para importar os produtos pela chave de acesso de uma nota recebida.',
         409,
       );
     }
@@ -193,10 +208,9 @@ export async function registerPublicFiscalFocusRoutes(
     throw legacyWriteMoved('/api/fiscal/v2/documents');
   });
 
-  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const body = reconcileBodySchema.parse(request.body ?? {});
-    return successResponse(await service.reconcileInvoices({ ...scope, requestId: request.id }, body.limit), request.id);
+  // FIX-O16 (I-2): conciliar as pendentes pelo caminho antigo saiu (410); o caminho novo acompanha a situação das notas.
+  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async () => {
+    throw legacyRefreshMoved('/api/fiscal/v2/documents');
   });
 
   app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
@@ -220,9 +234,9 @@ export async function registerPublicFiscalFocusRoutes(
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }),
     config: mutationConfig,
   }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const { id } = documentParamsSchema.parse(request.params);
-    return successResponse(await service.consult({ ...scope, requestId: request.id }, id), request.id);
+    // FIX-O16 (I-2): a reconsulta pelo caminho antigo saiu (410), como o cancelamento: sem validar o :id, sem serviço.
+    const parsed = documentParamsSchema.safeParse(request.params);
+    throw legacyRefreshMoved(parsed.success ? `/api/fiscal/v2/documents/${parsed.data.id}/refresh` : '/api/fiscal/v2/documents/:id/refresh');
   });
 
   app.post('/api/fiscal/documents/:id/cancel', {
@@ -243,11 +257,15 @@ const protectedSchema = {
 
 /**
  * F1-FIX13: o perfil de acesso decide ANTES do módulo, do corpo e da Focus NFe (403
- * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; consultar
- * e conciliar `fiscal.edit`; cancelar `fiscal.delete`; o certificado digital é configuração da
+ * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; reconsultar
+ * e conciliar `fiscal.edit` (410); cancelar `fiscal.delete`; o certificado digital é configuração da
  * empresa (`settings.edit`). As gravações continuam exigindo também dono/administrador.
  */
-/** F4 onda 0 (auditoria): quem não vê todas as notas (`canViewAllOf`) só vê as que emitiu. */
+/**
+ * F4 onda 0 (auditoria): quem não vê todas as notas (`canViewAllOf`) só vê as que emitiu. FIX-O16 (I-2): estas rotas só
+ * mostram notas do sistema anterior, e nelas o dono da origem é quem emitiu (`origin_owner_id = created_by`, migração
+ * 20261210000550) — a mesma regra do "só os seus" da v2.
+ */
 async function fiscalOwnership(request: FastifyRequest): Promise<FiscalOwnershipScope> {
   return { ownOnly: !(await canViewAllOf(request, 'fiscal')) };
 }
@@ -309,7 +327,7 @@ async function resolveFiscalImportBusinessUnitId(
   if (allowedBusinessUnitIds.length > 1) {
     throw new FiscalFocusError(
       'FISCAL_BUSINESS_UNIT_REQUIRED',
-      'Select the business unit for this received invoice import.',
+      'Escolha a unidade de negócio desta importação de nota recebida.',
       400,
     );
   }
@@ -317,7 +335,7 @@ async function resolveFiscalImportBusinessUnitId(
   if (await app.inventoryStock.hasBusinessUnits(scope)) {
     throw new FiscalFocusError(
       'FISCAL_BUSINESS_UNIT_REQUIRED',
-      'Select the business unit for this received invoice import.',
+      'Escolha a unidade de negócio desta importação de nota recebida.',
       400,
     );
   }

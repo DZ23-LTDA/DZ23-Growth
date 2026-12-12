@@ -248,8 +248,11 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const E404 = errorEnvelope(404, codesWith(404), 'Nota, origem ou estabelecimento não encontrado nesta empresa');
 // Junção O4: a emissão repassa os erros dos compositores do CT-e (M1) e da DC-e (M4).
 const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_CAPABILITY_UNAVAILABLE',
-  'FISCAL_TRANSPORT_MODEL_MISMATCH', 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED'],
-  'Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)');
+  'FISCAL_TRANSPORT_MODEL_MISMATCH', 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED', 'MDFE_RNTRC_NOT_CONFIGURED',
+  // FIX-O16: o emissor não pôde ser perguntado agora (RNTRC do transportador; papel da DC-e) — falha fechada, mensagem própria.
+  'FISCAL_TRANSPORT_EMITTER_UNAVAILABLE', 'MDFE_EMITTER_UNAVAILABLE', 'DCE_EMITTER_UNAVAILABLE'],
+  'Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, '
+  + 'emissor que não pôde confirmar agora o RNTRC ou o credenciamento)');
 const E422 = errorEnvelope(422, ['FISCAL_PROVIDER_REJECTED', 'DCE_DECLARATION_INVALID'], 'O emissor recusou o pedido antes de transmitir, ou a declaração está fora da regra');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'FISCAL_PROVIDER_UNAVAILABLE'], 'Trilha ou emissor fora do ar; nada foi gravado ou a situação foi mantida');
 

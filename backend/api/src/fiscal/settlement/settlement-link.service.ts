@@ -1,9 +1,21 @@
 import { allocateProportionally } from '../../../../shared/src/money.js';
 
-import { ACCOUNTING_WITHHOLDING_KINDS, fiscalModelHasAccountingEvent, fiscalTaxLinesFromSnapshot } from '../../accounting-events/index.js';
+import {
+  ACCOUNTING_WITHHOLDING_KINDS,
+  EVENT_TRANSIENT_MAX_ROUNDS,
+  EVENT_WATERMARK_ALERT_MS,
+  eventConsumerState,
+  eventErrorCode,
+  eventScopeKey,
+  fiscalModelHasAccountingEvent,
+  fiscalTaxLinesFromSnapshot,
+  isTransientDatabaseError,
+  safeEventCursorBound,
+} from '../../accounting-events/index.js';
 import { generatesFinancialEffect } from '../issuance/financial-effects.js';
 
 import type {
+  AccountingEventWatermark,
   AccountingScope,
   AccountingWithholdingKind,
   FiscalAccountingPort,
@@ -345,35 +357,200 @@ export const SETTLEMENT_LINK_EVENT_TYPES = ['finance.settlement.created', 'finan
 
 export interface SettlementConsumerBackend<Tx> {
   transaction<T>(scope: AccountingScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** FIX-O17: ponto de salvamento dentro da transação da página (o erro de um título não aborta a página inteira). */
+  savepoint<T>(tx: Tx, work: (tx: Tx) => Promise<T>): Promise<T>;
   readCursor(tx: Tx, scope: AccountingScope): Promise<string>;
   /** Anda o cursor de `from` para `to` (só para a frente); `false` = outro consumidor andou antes (a página é descartada). */
   advanceCursor(tx: Tx, scope: AccountingScope, from: string, to: string): Promise<boolean>;
-  /** Eventos dos tipos do consumidor depois de `afterSeq`, com os títulos da F3 que eles tocam. */
-  listEvents(tx: Tx, scope: AccountingScope, filter: { afterSeq: string; limit: number }): Promise<Array<{ seq: string; financeDocumentIds: string[] }>>;
+  /**
+   * Eventos dos tipos do consumidor depois de `afterSeq` e, com `upToSeq`, até ele (o limite seguro), com os títulos da F3 que
+   * eles tocam, em ordem de `seq`.
+   */
+  listEvents(tx: Tx, scope: AccountingScope, filter: { afterSeq: string; upToSeq?: string; limit: number }): Promise<Array<{ seq: string; financeDocumentIds: string[] }>>;
+  /** FIX-O17: o retrato do banco para o limite seguro do cursor (`accounting-events/event-cursor.ts`). */
+  eventWatermark(tx: Tx, scope: AccountingScope): Promise<AccountingEventWatermark>;
+  /**
+   * FIX-O18: aviso durável, na trilha de auditoria (sem tabela nova): o título ficou para trás (`fiscal.settlement_link.skipped`,
+   * com a empresa, o título e só o código do erro) ou voltou a ser conferido (`fiscal.settlement_link.recovered`).
+   */
+  recordSkipped(tx: Tx, scope: AccountingScope, input: { financeDocumentId: string; eventSeq: string; code: string }): Promise<void>;
+  recordRecovered(tx: Tx, scope: AccountingScope, financeDocumentId: string): Promise<void>;
+  /**
+   * Títulos deixados para trás ainda não conferidos de novo (último `skipped` sem `recovered` depois). FIX-O19 (T4): uma página de
+   * até `limit`, em ordem do id, começando DEPOIS de `afterId` e dando a volta (`openSkippedPage`, a mesma regra nos dois).
+   */
+  openSkipped(tx: Tx, scope: AccountingScope, page: { afterId: string | null; limit: number }): Promise<string[]>;
+  /** FIX-O19 (T4): quantos títulos estão abertos (sem limite; é o que a saúde da rotina mostra). */
+  countOpenSkipped(tx: Tx, scope: AccountingScope): Promise<number>;
 }
+
+/** FIX-O17: rodadas seguidas com erro inesperado no MESMO título de um evento antes de ele ficar para trás (com aviso). */
+export const SETTLEMENT_LINK_MAX_ATTEMPTS = 3;
+
+export type SettlementConsumerReport = {
+  /** Eventos que o cursor passou nesta rodada. */
+  events: number;
+  recomputed: number;
+  /** Títulos com erro inesperado nesta rodada (esperando a próxima ou deixados para trás). */
+  failed: number;
+  /** Títulos deixados para trás depois de `SETTLEMENT_LINK_MAX_ATTEMPTS` rodadas (o cursor seguiu; ficou no log com o código). */
+  skipped: number;
+  /** O cursor parou antes de um evento com erro (a próxima rodada tenta de novo). */
+  blocked: boolean;
+  /** FIX-O18: títulos deixados para trás (nesta ou em rodadas anteriores) que continuam sem conferência no fim da rodada. */
+  openSkipped: number;
+};
+
+/** Só o código estável do erro vai para o log (a mensagem crua pode trazer dado interno); o do banco pode vir na causa. */
+const stableCode = (error: unknown): string => eventErrorCode(error) ?? 'FISCAL_SETTLEMENT_LINK_UNEXPECTED_ERROR';
+
+/** FIX-O19 (T4): títulos deixados para trás reconferidos por rodada (em rodízio pelo id; a contagem para a saúde não tem limite). */
+export const SETTLEMENT_LINK_REVISIT_LIMIT = 100;
+
+/** FIX-O19 (T4): o último título reconferido por empresa, por backend (o rodízio continua dali na rodada seguinte). */
+const revisitCursors = new WeakMap<object, Map<string, string>>();
+const revisitCursorOf = (owner: object): Map<string, string> => {
+  let cursors = revisitCursors.get(owner);
+  if (!cursors) {
+    cursors = new Map();
+    revisitCursors.set(owner, cursors);
+  }
+  return cursors;
+};
 
 export class SettlementLinkConsumer<Tx = unknown> {
   constructor(private readonly deps: { backend: SettlementConsumerBackend<Tx>; service: Pick<SettlementLinkService<Tx>, 'recomputeForFinanceDocument'>; pageSize?: number;
-    maxPages?: number }) {}
+    maxPages?: number; clock?: { now(): Date }; logger?: { error(context: Record<string, unknown>, message: string): void } }) {}
 
-  /** Uma rodada: páginas do log a partir do cursor; cada página numa transação (o cursor anda junto com os vínculos). */
-  async run(scope: AccountingScope): Promise<{ events: number; recomputed: number }> {
-    let events = 0;
-    let recomputed = 0;
+  /**
+   * Uma rodada: páginas do log a partir do cursor, só até o limite seguro (FIX-O17: o mesmo da emissão automática — evento de
+   * transação ainda aberta nunca é pulado); cada página numa transação (o cursor anda junto com os vínculos). Cada título num
+   * ponto de salvamento: erro inesperado num título para a página ANTES do evento dele (o que veio antes fica gravado) até
+   * `SETTLEMENT_LINK_MAX_ATTEMPTS` rodadas seguidas; depois ele fica para trás, com aviso no log, e a fila segue.
+   */
+  async run(scope: AccountingScope): Promise<SettlementConsumerReport> {
+    const { backend } = this.deps;
+    const report: SettlementConsumerReport = { events: 0, recomputed: 0, failed: 0, skipped: 0, blocked: false, openSkipped: 0 };
+    const skippedNow = new Set<string>();
+    const state = eventConsumerState(backend);
+    const scopeKey = eventScopeKey(scope);
+    const pageSize = this.deps.pageSize ?? 200;
+    const cursor = await backend.transaction(scope, (tx) => backend.readCursor(tx, scope));
+    const nowMs = (this.deps.clock ?? { now: () => new Date() }).now().getTime();
+    const { bound, waitingMs } = await safeEventCursorBound({
+      state, key: scopeKey, cursor, nowMs, read: () => backend.transaction(scope, (tx) => backend.eventWatermark(tx, scope)),
+    });
+    if (waitingMs >= EVENT_WATERMARK_ALERT_MS) {
+      this.deps.logger?.error({ event: 'fiscal.settlement_link.waiting_open_transaction', cursor, waitingMs },
+        'conferência da liquidação esperando uma transação de escrita aberta há muito tempo no banco (o cursor não passa dela para não pular evento)');
+    }
     for (let page = 0; page < (this.deps.maxPages ?? 10); page += 1) {
-      const done = await this.deps.backend.transaction(scope, async (tx) => {
-        const from = await this.deps.backend.readCursor(tx, scope);
-        const rows = await this.deps.backend.listEvents(tx, scope, { afterSeq: from, limit: this.deps.pageSize ?? 200 });
-        if (rows.length === 0) return { last: true, events: 0, recomputed: 0 };
-        let count = 0;
-        for (const documentId of new Set(rows.flatMap((row) => row.financeDocumentIds))) count += await this.deps.service.recomputeForFinanceDocument(tx, scope, documentId);
-        if (!(await this.deps.backend.advanceCursor(tx, scope, from, rows.at(-1)!.seq))) return { last: true, events: 0, recomputed: 0 };
-        return { last: rows.length < (this.deps.pageSize ?? 200), events: rows.length, recomputed: count };
+      const done = await backend.transaction(scope, async (tx) => {
+        const from = await backend.readCursor(tx, scope);
+        if (BigInt(bound) <= BigInt(from)) return { last: true, events: 0, recomputed: 0, failed: 0, skipped: 0, blocked: false };
+        const rows = await backend.listEvents(tx, scope, { afterSeq: from, upToSeq: bound, limit: pageSize });
+        if (rows.length === 0) return { last: true, events: 0, recomputed: 0, failed: 0, skipped: 0, blocked: false };
+        const outcome = { events: 0, recomputed: 0, failed: 0, skipped: 0, blocked: false };
+        let reached = from;
+        // Cada título uma vez por página, na ordem do primeiro evento que o toca.
+        const handled = new Set<string>();
+        for (const row of rows) {
+          let stop = false;
+          for (const documentId of row.financeDocumentIds) {
+            if (handled.has(documentId)) continue;
+            const key = `${scopeKey}|${row.seq}|${documentId}`;
+            try {
+              outcome.recomputed += await backend.savepoint(tx, (inner) => this.deps.service.recomputeForFinanceDocument(inner, scope, documentId));
+              state.failures.delete(key);
+              state.transient.delete(key);
+            } catch (error) {
+              outcome.failed += 1;
+              const code = stableCode(error);
+              // FIX-O18 (S1): erro passageiro do banco não conta rodada nem descarta: a página para antes do evento e espera. FIX-O19
+              // (T2): até `EVENT_TRANSIENT_MAX_ROUNDS` rodadas seguidas; depois segue o caminho da desistência (trilha e a fila anda).
+              const transientRounds = isTransientDatabaseError(error) ? (state.transient.get(key) ?? 0) + 1 : 0;
+              let attempts: number;
+              if (transientRounds > 0) {
+                if (transientRounds <= EVENT_TRANSIENT_MAX_ROUNDS) {
+                  state.transient.set(key, transientRounds);
+                  this.deps.logger?.error({ event: 'fiscal.settlement_link.transient', eventSeq: row.seq, financeDocumentId: documentId, code, rounds: transientRounds },
+                    'conferência da liquidação: erro passageiro do banco neste título; a fila espera a próxima rodada (não conta como tentativa)');
+                  stop = true;
+                  break;
+                }
+                attempts = transientRounds;
+                this.deps.logger?.error({ event: 'fiscal.settlement_link.transient_exhausted', eventSeq: row.seq, financeDocumentId: documentId, code, rounds: transientRounds },
+                  'conferência da liquidação: o erro "passageiro" do banco se repetiu em rodadas demais neste título; ele fica para trás como erro inesperado');
+              } else {
+                attempts = (state.failures.get(key) ?? 0) + 1;
+                if (attempts < SETTLEMENT_LINK_MAX_ATTEMPTS) {
+                  state.failures.set(key, attempts);
+                  this.deps.logger?.error({ event: 'fiscal.settlement_link.failed', eventSeq: row.seq, financeDocumentId: documentId, code, attempts },
+                    'conferência da liquidação falhou neste título; a próxima rodada tenta de novo (o cursor parou antes do evento)');
+                  stop = true;
+                  break;
+                }
+              }
+              // FIX-O18: o aviso durável vai na MESMA transação em que o cursor passa do evento.
+              await backend.recordSkipped(tx, scope, { financeDocumentId: documentId, eventSeq: row.seq, code });
+              state.failures.delete(key);
+              state.transient.delete(key);
+              outcome.skipped += 1;
+              skippedNow.add(documentId);
+              this.deps.logger?.error({ event: 'fiscal.settlement_link.gave_up', eventSeq: row.seq, financeDocumentId: documentId, code, attempts },
+                'conferência da liquidação desistiu deste título depois de várias rodadas: o vínculo dele não foi recalculado e a fila seguiu');
+            }
+            handled.add(documentId);
+          }
+          if (stop) {
+            outcome.blocked = true;
+            break;
+          }
+          reached = row.seq;
+          outcome.events += 1;
+        }
+        if (!(await backend.advanceCursor(tx, scope, from, reached))) return { last: true, events: 0, recomputed: 0, failed: outcome.failed, skipped: 0, blocked: true };
+        return { last: outcome.blocked || rows.length < pageSize, ...outcome };
       });
-      events += done.events;
-      recomputed += done.recomputed;
+      report.events += done.events;
+      report.recomputed += done.recomputed;
+      report.failed += done.failed;
+      report.skipped += done.skipped;
+      report.blocked ||= done.blocked;
       if (done.last) break;
     }
-    return { events, recomputed };
+    report.openSkipped = await this.revisitSkipped(scope, skippedNow, report);
+    return report;
+  }
+
+  /**
+   * FIX-O18: os títulos deixados para trás em rodadas anteriores são conferidos de novo a cada rodada; o que der certo ganha
+   * `fiscal.settlement_link.recovered`. Devolve quantos continuam para trás (a rotina fica com falha na saúde enquanto houver algum).
+   * FIX-O19 (T3): a reconferência e o registro da volta no MESMO ponto de salvamento — um erro do banco ao gravar a volta de um título
+   * desfaz só o dele (antes abortava a transação e desfazia as voltas já gravadas). (T4): no máximo `SETTLEMENT_LINK_REVISIT_LIMIT`
+   * por rodada, em rodízio pelo id a partir do último reconferido (os que nunca consertam não escondem os demais); a contagem
+   * devolvida é a de TODOS os abertos.
+   */
+  private async revisitSkipped(scope: AccountingScope, skippedNow: ReadonlySet<string>, report: SettlementConsumerReport): Promise<number> {
+    const { backend } = this.deps;
+    const cursors = revisitCursorOf(backend);
+    const key = eventScopeKey(scope);
+    return backend.transaction(scope, async (tx) => {
+      for (const documentId of await backend.openSkipped(tx, scope, { afterId: cursors.get(key) ?? null, limit: SETTLEMENT_LINK_REVISIT_LIMIT })) {
+        cursors.set(key, documentId);
+        if (skippedNow.has(documentId)) continue;
+        try {
+          report.recomputed += await backend.savepoint(tx, async (inner) => {
+            const recomputed = await this.deps.service.recomputeForFinanceDocument(inner, scope, documentId);
+            await backend.recordRecovered(inner, scope, documentId);
+            return recomputed;
+          });
+        } catch (error) {
+          this.deps.logger?.error({ event: 'fiscal.settlement_link.still_failing', financeDocumentId: documentId, code: stableCode(error) },
+            'conferência da liquidação: o título deixado para trás continua falhando');
+        }
+      }
+      return backend.countOpenSkipped(tx, scope);
+    });
   }
 }

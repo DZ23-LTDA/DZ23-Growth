@@ -49,6 +49,19 @@ interface EventoSimulado {
   resposta: Record<string, unknown>;
 }
 
+/**
+ * FIX-O18 (R3): pedido de cancelamento que a autoridade recusou (fora do prazo, cStat 501). Fica na listagem de eventos
+ * (`GET …/eventos`, `estado: rejeitado` + `rejeicao`), como a reconsulta do DZ23 lê; o pedido em si continua respondendo a recusa.
+ */
+interface EventoRecusado {
+  tipo: string;
+  seq: number;
+  idempotencia: string;
+  hash: string;
+  recusa: Recusa;
+  rejeicao: { cStat: string; xMotivo: string };
+}
+
 interface DocSimulado {
   tenant: TenantSimulado;
   modelo: ModeloSimulado;
@@ -77,6 +90,7 @@ interface DocSimulado {
   xml: string | null;
   apurado: Record<string, number> | null;
   eventos: EventoSimulado[];
+  eventosRecusados: EventoRecusado[];
 }
 
 export interface OpcoesV2 {
@@ -110,6 +124,14 @@ export function problema(status: number, codigo: string, mensagem: string, extra
     retryable: RETRYABLE.has(codigo), origem: 'OPEN_NOTAS_BR_SIMULADOR',
     pode_ter_sido_processada: pode ?? false, detalhes: detalhes ?? [], ...resto,
   };
+}
+
+/**
+ * FIX-O19 (T8): o próximo `nSeqEvento` do documento para o tipo de evento — sequência única por documento e tipo (como o
+ * nSeqEvento da autoridade, por tpEvento), contando os registrados E os recusados: duas recusas seguidas não repetem o número.
+ */
+function proximoSeqEvento(doc: DocSimulado, tipo: string): number {
+  return doc.eventos.filter((item) => item.tipo === tipo).length + doc.eventosRecusados.filter((item) => item.tipo === tipo).length + 1;
 }
 
 function responder(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -146,19 +168,26 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
   /** A regra CONTING só vale onde o modelo tem contingência (ONB-043); nos outros, o simulador não inventa contingência. */
   const emContingencia = (doc: DocSimulado): boolean => doc.regra === 'CONTING' && doc.modelo.contingencia.length > 0;
 
+  /**
+   * cUF da chave = UF do EMITENTE: o ide.cUF informado; sem ele, os 2 primeiros dígitos do município IBGE do emitente
+   * (enderEmit.cMun) ou do fato gerador (ide.cMunFG) — FIX-O15 2c. FIX-O16 (6): sem nenhum deles, `undefined` e a recepção
+   * RECUSA (leiaute sem a UF do emitente), como o emissor real; antes caía em '52' fixo.
+   */
+  const ufDoEmitente = (envelope: Envelope): string | undefined => {
+    const ufIbge = (valor: unknown, formato: RegExp) => (typeof valor === 'string' && formato.test(valor) ? valor.slice(0, 2) : undefined);
+    return pegar(envelope.documento, 'ide.cUF').map((item) => ufIbge(item, /^\d{2}$/u)).find(Boolean)
+      ?? pegar(envelope.emitente, 'enderEmit.cMun').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean)
+      ?? pegar(envelope.documento, 'ide.cMunFG').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean);
+  };
+
   const reservar = (doc: DocSimulado): void => {
     const chave = chaveSerie(doc.tenant, doc.modelo.rota, doc.serie);
     doc.numero = numeracao.get(chave) ?? 1;
     numeracao.set(chave, doc.numero + 1);
     const cnpj = String(doc.envelope.emitente.CNPJ ?? doc.envelope.emitente.CPF ?? doc.tenant.cnpj);
     if (doc.modelo.prova === 'chave44') {
-      // cUF da chave = UF do EMITENTE: o ide.cUF informado; sem ele, os 2 primeiros dígitos do município IBGE do emitente
-      // (enderEmit.cMun) ou do fato gerador (ide.cMunFG); '52' só quando nada disso veio (FIX-O15 2c).
-      const ufIbge = (valor: unknown, formato: RegExp) => (typeof valor === 'string' && formato.test(valor) ? valor.slice(0, 2) : undefined);
-      const cUF = pegar(doc.envelope.documento, 'ide.cUF').map((item) => ufIbge(item, /^\d{2}$/u)).find(Boolean)
-        ?? pegar(doc.envelope.emitente, 'enderEmit.cMun').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean)
-        ?? pegar(doc.envelope.documento, 'ide.cMunFG').map((item) => ufIbge(item, /^[1-5]\d{6}$/u)).find(Boolean)
-        ?? '52';
+      // A UF já foi conferida na recepção (`ufDoEmitente`; sem ela o pedido é recusado antes de reservar).
+      const cUF = ufDoEmitente(doc.envelope) ?? '';
       doc.chave = chave44Sintetica({
         cUF, dhEmi: doc.envelope.dhEmi, cnpj, mod: doc.modelo.mod ?? '55', serie: doc.serie,
         numero: doc.numero, tpEmis: emContingencia(doc) ? '9' : '1',
@@ -327,6 +356,10 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     }
     conferir(envelope.documento, modelo.conferencias, envelope.emitente);
     conferirReferencias(modelo, envelope.documento);
+    if (modelo.prova === 'chave44' && ufDoEmitente(envelope) === undefined) {
+      throw new Recusa(422, 'PEDIDO_INVALIDO', 'UF do emitente ausente: informe ide.cUF (código IBGE da UF do emitente) ou enderEmit.cMun',
+        [{ campo: 'ide.cUF', problema: 'obrigatório' }]);
+    }
     const regra = regraDaReferencia(envelope.referencia, opcoes.regrasForcadas);
     const chavePerdido = chaveDoc(tenant, modelo.rota, envelope.referencia);
     if (regra === 'PERDIDO' && !perdidos.has(chavePerdido)) {
@@ -340,7 +373,7 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
       tenant, modelo, referencia: envelope.referencia, hash, envelope, estado: 'recebido', prova: null, provaEvento: null, rejeicao: null,
       erro: null, numero: 0, serie: serieDe(envelope), chave: null, codigoVerificacao: null, criadoEm: opcoes.agora(), autorizadoEm: null,
       reconsultas: 0, regra, emVoo: false, reenviavel: false, retransmissoes: 0,
-      substitui: envelope.substitui_referencia, substituidaPor: null, avisoSeq: 0, xml: null, apurado: null, eventos: [],
+      substitui: envelope.substitui_referencia, substituidaPor: null, avisoSeq: 0, xml: null, apurado: null, eventos: [], eventosRecusados: [],
     };
     documentos.set(chaveDoc(tenant, modelo.rota, doc.referencia), doc);
     if (anterior) anterior.substituidaPor = doc.referencia;
@@ -373,10 +406,27 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
       responder(response, 200, repetido.resposta);
       return;
     }
+    const recusado = doc.eventosRecusados.find((item) => item.idempotencia === idempotencia);
+    if (recusado) {
+      if (recusado.hash !== hash) throw new Recusa(409, 'IDEMPOTENCIA_CONFLITO', 'esta chave de evento já foi usada com outro corpo');
+      throw recusado.recusa;
+    }
     const agora = opcoes.agora();
-    const definicao: DefinicaoEvento = conferirEvento(doc.modelo.rota, body.tipo, body.dados, doc.estado, doc.autorizadoEm, agora);
+    let definicao: DefinicaoEvento;
+    try {
+      definicao = conferirEvento(doc.modelo.rota, body.tipo, body.dados, doc.estado, doc.autorizadoEm, agora);
+    } catch (erro) {
+      // FIX-O18 (R3): o cancelamento fora do prazo é recusado pela AUTORIDADE (o pedido chegou a ela): fica na listagem de eventos.
+      if (erro instanceof Recusa && erro.codigo === 'EVENTO_FORA_DO_PRAZO' && body.tipo === 'cancelamento') {
+        doc.eventosRecusados.push({
+          tipo: 'cancelamento', seq: proximoSeqEvento(doc, 'cancelamento'), idempotencia, hash, recusa: erro,
+          rejeicao: { cStat: '501', xMotivo: 'Rejeição: prazo de cancelamento superior ao previsto na legislação (SINTETICO)' },
+        });
+      }
+      throw erro;
+    }
     const tipo = String(body.tipo);
-    const seq = doc.eventos.filter((item) => item.tipo === tipo).length + 1;
+    const seq = proximoSeqEvento(doc, tipo);
     // FIX-O13 (item 7b): a NFS-e (Nacional e municipal) não tem nProt na AUTORIZAÇÃO, mas o evento registrado tem o número
     // dele (ONB-031 "protocolo do evento"; rota ONB-052 "XML do evento com o protocolo do evento"): a prova e o XML do
     // evento levam um protocolo SINTÉTICO de 15 dígitos (antes não levavam, e o DZ23 recusava o XML do cancelamento).
@@ -548,7 +598,11 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
       return true;
     }
     if (acao === '/eventos' && method === 'GET') {
-      responder(response, 200, { eventos: doc.eventos.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, prova: item.prova })) });
+      // FIX-O18 (R3): cada item diz o `estado` (registrado, com a prova; rejeitado, com a `rejeicao`), como o DZ23 lê.
+      responder(response, 200, { eventos: [
+        ...doc.eventosRecusados.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, estado: 'rejeitado', rejeicao: item.rejeicao })),
+        ...doc.eventos.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, estado: 'registrado', prova: item.prova })),
+      ] });
       return true;
     }
     if (tipoEvento && seqEvento && method === 'GET') {

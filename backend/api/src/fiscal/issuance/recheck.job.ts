@@ -16,6 +16,7 @@ import { ConfigService } from '../../config/config.service.js';
 import { returnFinanceEffects } from '../events/returns/return-origin.js';
 import { postgresFiscalFinanceContract, withSettlementEffects } from '../settlement/index.js';
 import { PostgresTaxCalculationRepository } from '../tax-engine/calculation.repository.js';
+import { workerFiscalQuota } from './billing-quota.js';
 import { postgresFiscalIssuanceBackend } from './fiscal-document.repository.js';
 import { FiscalIssuanceService } from './issuance.service.js';
 import { notReadyFiscalComposer } from './manual-origin.js';
@@ -90,6 +91,9 @@ export async function defaultFiscalRecheckRuntime(ctx: FinanceJobContext): Promi
     // F4-H3: a nota que a reconsulta autoriza ou cancela grava o AccountingEvent na mesma transação.
     accounting: withSettlementEffects(new FiscalAccountingRecorder({ calculations }), contract.settlement),
     returnEffects: returnFinanceEffects(contract.returns),
+    // FIX-O16 (I-1): a MESMA cota da API e da emissão automática. Sem ela, a nota que a reconsulta descobre que nunca saiu
+    // (`erro_envio`) não gravava a obrigação de devolução e as devoluções que ficaram para trás nunca eram cumpridas (R-F4-14).
+    quota: workerFiscalQuota(config, ctx.database),
   });
   return { service, audit };
 }

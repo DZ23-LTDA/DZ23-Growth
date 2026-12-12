@@ -93,7 +93,8 @@ export interface ManifestRepository<Tx = unknown> {
 
 /** Nome do município pelo código IBGE (tabela oficial `ibge_municipio` da B1); `null` = desconhecido. */
 export interface ManifestMunicipalityNames {
-  nameOf(scope: ManifestScope, cityIbge: string, factDate: string): Promise<string | null>;
+  /** FIX-O18: com `tx` (o leitor de origem, na transação da emissão), lê na MESMA transação (nenhuma conexão a mais do pool). */
+  nameOf(scope: ManifestScope, cityIbge: string, factDate: string, tx?: unknown): Promise<string | null>;
 }
 
 export interface ManifestBackend<Tx = unknown> {

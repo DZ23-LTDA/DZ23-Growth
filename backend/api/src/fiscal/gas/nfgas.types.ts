@@ -109,7 +109,8 @@ const ERRORS = {
   GAS_CONTRACT_NOT_FOUND: { status: 404, message: 'Contrato não encontrado nesta empresa.' },
   GAS_PRODUCT_NOT_FOUND: { status: 404, message: 'Item do catálogo não encontrado nesta empresa.' },
   // FIX-O15 (7): a NFGas exige a origem da mercadoria do item (det.imposto.orig, MOC NFGas 1.00g), que só o produto tem.
-  GAS_PRODUCT_NOT_GOODS: { status: 422, message: 'O item da unidade consumidora tem de ser um produto (mercadoria) com NCM e origem; serviço não serve para a NFGas. '
+  // FIX-O16 (4): o texto diz só o que a gravação confere — o tipo do item no catálogo (produto); NCM e origem não são conferidos aqui.
+  GAS_PRODUCT_NOT_GOODS: { status: 422, message: 'O item da unidade consumidora tem de ser um produto (mercadoria) do catálogo; serviço e kit não servem para a NFGas. '
     + 'Escolha o produto do gás.' },
   GAS_VERSION_CONFLICT: { status: 409, message: 'A unidade consumidora mudou desde que você abriu (ou o código já está em uso). Abra de novo e repita a alteração.' },
   NFGAS_UNIT_MISSING: { status: 422, message: 'O contrato não tem a unidade consumidora (instalação e medidor) cadastrada. Cadastre em Configurações fiscais › Gás; nada foi enviado.' },

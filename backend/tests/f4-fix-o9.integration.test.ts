@@ -25,7 +25,7 @@ import type { IntegrationConnectionService } from '../api/src/integration-connec
 /*
  * FIX-O9 no PostgreSQL real (banco descartável, papel dz23_app com RLS; dados SINTETICOS):
  *   - item 8: `count` das pendências da emissão automática com os mesmos filtros da lista (SQL novo);
- *   - item 9: "Notas do sistema anterior" — só model_version 1, por cursor; sem o filtro, a lista antiga como antes;
+ *   - item 9: "Notas do sistema anterior" — só model_version 1, por cursor; FIX-O16: sem o filtro também só as antigas;
  *   - item 10: RNTRC do transportador por estabelecimento (migração 20261210001440): grava/lê pelo dz23_app, o CHECK do
  *     TRNTRC recusa formato errado, o CT-e passa a ver o transportador habilitado e a Focus lê o do cadastro;
  *   - item 11: filtro por origem na lista de notas v2 (SQL novo);
@@ -127,7 +127,7 @@ describeWithDatabase('FIX-O9 no PostgreSQL', () => {
     await admin.end();
   });
 
-  it('item 9: ?legacy=true lista só model_version 1, da mais nova para a mais antiga, por cursor; sem o filtro, como antes', async () => {
+  it('item 9: ?legacy=true lista só model_version 1, da mais nova para a mais antiga, por cursor; FIX-O16: sem o filtro também', async () => {
     const service = new FiscalFocusService({
       repository: new DrizzleFiscalDocumentRepository(database),
       integrations: {} as unknown as IntegrationConnectionService, client: {} as unknown as FocusNfeClient,
@@ -137,8 +137,13 @@ describeWithDatabase('FIX-O9 no PostgreSQL', () => {
     expect(first.items.map((item) => item.id)).toEqual([legacyIds[2], legacyIds[1]]);
     const second = await service.listLegacyPage(context, 2, first.nextCursor);
     expect(second).toMatchObject({ items: [{ id: legacyIds[0] }], nextCursor: null });
+    // FIX-O16 (I-2): o repositório antigo prende `model_version = 1` em toda leitura — a nota v2 não sai nem na lista sem
+    // filtro nem no detalhe (404), e a resposta crua do emissor dela não vaza pela rota antiga.
     const all = await service.list(context, 100);
-    expect(all.map((item) => item.id).sort()).toEqual([...legacyIds, ...v2.map((item) => item.id)].sort());
+    expect(all.map((item) => item.id).sort()).toEqual([...legacyIds].sort());
+    for (const { id } of v2) {
+      await expect(service.get(context, id)).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_NOT_FOUND', statusCode: 404 });
+    }
   });
 
   it('item 11: filtro por origem (originKind e originId) na lista v2, com total do mesmo filtro', async () => {

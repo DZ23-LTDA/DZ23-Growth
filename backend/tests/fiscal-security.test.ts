@@ -98,22 +98,22 @@ describe('Focus NFe fiscal security boundaries', () => {
       apiKey: context.tenantId === tenantA.tenantId ? 'tenant-a-secret' : 'tenant-b-secret',
       baseUrl: 'https://homologacao.focusnfe.com.br',
     }));
-    const consult = vi.fn(async (credential: { apiKey: string }) => ({
-      httpStatus: 200,
-      providerStatus: 'autorizado',
-      payload: { status: 'autorizado', credentialMarker: credential.apiKey.slice(0, 8) },
+    // FIX-O16 (I-2): a reconsulta antiga saiu; o download do arquivo da nota antiga usa a credencial de cada empresa.
+    const downloadArtifact = vi.fn(async (credential: { apiKey: string }) => ({
+      contentType: 'application/xml' as const, filename: `${credential.apiKey.slice(0, 8)}.xml`, body: new Uint8Array([60]),
     }));
     const service = new FiscalFocusService({
       repository,
       integrations: { resolveRuntimeCredential } as unknown as IntegrationConnectionService,
-      client: { consult } as unknown as FocusNfeClient,
+      client: { downloadArtifact } as unknown as FocusNfeClient,
     });
 
-    const first = await service.consult(tenantA, '00000000-0000-4000-8000-0000000000a1');
-    const second = await service.consult(tenantB, '00000000-0000-4000-8000-0000000000b1');
+    const first = await service.downloadArtifact(tenantA, '00000000-0000-4000-8000-0000000000a1', 'xml');
+    const second = await service.downloadArtifact(tenantB, '00000000-0000-4000-8000-0000000000b1', 'xml');
 
-    expect(first.id).not.toBe(second.id);
-    expect(consult).toHaveBeenCalledTimes(2);
+    expect(first.filename).toBe('tenant-a.xml');
+    expect(second.filename).toBe('tenant-b.xml');
+    expect(downloadArtifact).toHaveBeenCalledTimes(2);
     expect(resolveRuntimeCredential).toHaveBeenNthCalledWith(1, tenantA, 'focus_nfe');
     expect(resolveRuntimeCredential).toHaveBeenNthCalledWith(2, tenantB, 'focus_nfe');
     expect(await service.list(tenantA)).toHaveLength(1);
@@ -122,10 +122,10 @@ describe('Focus NFe fiscal security boundaries', () => {
     expect(JSON.stringify(repository.auditEvents)).not.toMatch(/tenant-a-secret|tenant-b-secret/);
   });
 
-  it('does not let another tenant consult or download a known fiscal document id (F4-L1: o cancelamento é o da v2)', async () => {
+  it('does not let another tenant read or download a known fiscal document id (F4-L1: o cancelamento é o da v2)', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
     repository.seed(legacyRecord(tenantA, '00000000-0000-4000-8000-0000000000a2'));
-    const client = { consult: vi.fn(), downloadArtifact: vi.fn() };
+    const client = { downloadArtifact: vi.fn() };
     const service = new FiscalFocusService({
       repository,
       integrations: {
@@ -137,13 +137,12 @@ describe('Focus NFe fiscal security boundaries', () => {
       client: client as unknown as FocusNfeClient,
     });
 
-    await expect(service.consult(tenantB, '00000000-0000-4000-8000-0000000000a2')).rejects.toMatchObject({
+    await expect(service.get(tenantB, '00000000-0000-4000-8000-0000000000a2')).rejects.toMatchObject({
       code: 'FISCAL_DOCUMENT_NOT_FOUND',
     });
     await expect(service.downloadArtifact(tenantB, '00000000-0000-4000-8000-0000000000a2', 'xml')).rejects.toMatchObject({
       code: 'FISCAL_DOCUMENT_NOT_FOUND',
     });
-    expect(client.consult).not.toHaveBeenCalled();
     expect(client.downloadArtifact).not.toHaveBeenCalled();
   });
   it('rejects oversized provider responses without returning their contents', async () => {

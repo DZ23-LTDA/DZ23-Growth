@@ -103,7 +103,11 @@ export interface FiscalDocumentRecord extends FiscalScope {
   modelVersion?: 1 | 2;
 }
 
-/** F4 onda 0: `ownOnly` = perfil com "só os seus" em `fiscal`; só notas com `createdBy` = ator. */
+/**
+ * F4 onda 0: `ownOnly` = perfil com "só os seus" em `fiscal`; só notas com `createdBy` = ator. FIX-O16 (I-2): o caminho
+ * antigo só vê notas do sistema anterior, e nelas o dono da origem gravado pela F4 é o próprio `created_by`
+ * (migração 20261210000550: `origin_owner_id := created_by` na nota antiga) — a mesma regra do "só os seus" da v2.
+ */
 export interface FiscalOwnershipScope {
   ownOnly?: boolean;
 }
@@ -111,8 +115,6 @@ export interface FiscalOwnershipScope {
 export interface FiscalDocumentListFilter {
   /** Só as notas emitidas por esta pessoa. */
   createdBy?: string;
-  /** FIX-O9 (item 9): só as notas do sistema anterior (`model_version = 1`). */
-  legacyOnly?: boolean;
   /** FIX-O9 (item 9): página seguinte — só as criadas antes deste ponto (criação, id), na ordem da lista. */
   before?: { createdAt: Date; id: string };
 }
@@ -143,13 +145,13 @@ export interface FiscalAuditEvent extends FiscalActorContext {
 }
 
 /**
- * F4-L1: o repositório do caminho antigo só LÊ as notas antigas e atualiza o estado delas na reconsulta; não grava nota
- * nova nem reserva cancelamento (o banco também recusa inserir pelo caminho antigo, migração 20261210001430).
+ * F4-L1 / FIX-O16 (I-2): o repositório do caminho antigo só LÊ as notas do sistema anterior (`model_version = 1` em toda
+ * leitura; nota nova não existe aqui). Não grava nota (a reconsulta antiga saiu: 410) — só insere a trilha de auditoria do
+ * download. O banco também recusa inserir pelo caminho antigo (migração 20261210001430).
  */
 export interface FiscalDocumentRepository {
   findById(scope: FiscalScope, id: string): Promise<FiscalDocumentRecord | null>;
   /** `createdBy` filtra no próprio banco (antes do limite): "só os seus" nunca perde notas pela janela. FIX-O1. */
   list(scope: FiscalScope, limit: number, filter?: FiscalDocumentListFilter): Promise<FiscalDocumentRecord[]>;
-  update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord>;
   recordAudit(event: FiscalAuditEvent): Promise<void>;
 }

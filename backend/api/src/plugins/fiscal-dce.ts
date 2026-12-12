@@ -120,7 +120,7 @@ const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Pedido inválido (campo f
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, codesWith(404), 'Declaração, pessoa ou estabelecimento não encontrado nesta empresa');
-const E409 = errorEnvelope(409, codesWith(409), 'Declaração já tem DC-e emitida');
+const E409 = errorEnvelope(409, codesWith(409), 'Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora');
 const E422 = errorEnvelope(422, codesWith(422), 'A declaração está fora das regras da DC-e (Manual DC-e Anexo I e NT 2024.001 v1.40); detalhes com a fonte');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'Trilha fora do ar; nada foi gravado');
 const read = { 200: ok('Dados'), 400: E400, 401: E401, 403: E403, 404: E404 };
@@ -141,7 +141,8 @@ const schemas = {
     description: 'Mesmo corpo da criação. Com DC-e emitida: 409 DCE_DECLARATION_LOCKED. Exige notas fiscais: editar.' },
   preview: { tags, security, params, summary: 'Prévia da DC-e', response: write,
     description: 'Devolve o previewHash que a emissão exige, os itens, o total, erros e avisos com a fonte, o aviso de que a DC-e não substitui nota fiscal '
-      + 'e o credenciamento do papel. CPF mascarado; nada é enviado nem gravado. Exige notas fiscais: criar.' },
+      + 'e o credenciamento do papel (role { role, credentialed, emitterUnavailable, step }: emitterUnavailable = não foi possível perguntar ao '
+      + 'emissor agora, diferente de credenciamento pendente). CPF mascarado; nada é enviado nem gravado. Exige notas fiscais: criar.' },
 } as const;
 
 /* ------------------------------------------------------------------------------------------------

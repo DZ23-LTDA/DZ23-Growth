@@ -14,6 +14,7 @@
 import { sql } from 'drizzle-orm';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
+import { readAccountingEventWatermark } from '../../accounting-events/event-cursor.js';
 import { AUTO_ISSUE_CONSUMER, AUTO_ISSUE_EVENT_TYPES } from './auto-issue.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -27,6 +28,7 @@ import type {
   AutoIssueRevokeReason,
   AutoIssueSettingsRow,
   AutoIssueTrigger,
+  AutoIssueWatermark,
   FinanceDocumentOrigin,
   NewAutoIssuePending,
   StandingApprovalRow,
@@ -57,8 +59,10 @@ export interface AutoIssueRepository<Tx = unknown> {
   readCursor(tx: Tx, scope: FiscalScope): Promise<string>;
   /** Anda o cursor de `from` para `to` (só para a frente); `false` = outro consumidor andou antes. */
   advanceCursor(tx: Tx, scope: FiscalScope, from: string, to: string): Promise<boolean>;
-  /** Eventos do consumidor depois de `afterSeq`, gravados antes de `recordedBefore`, em ordem de `seq`. */
-  listEvents(tx: Tx, scope: FiscalScope, filter: { afterSeq: string; limit: number; recordedBefore: Date }): Promise<AutoIssueEvent[]>;
+  /** Eventos do consumidor depois de `afterSeq` e até `upToSeq` (limite seguro), gravados antes de `recordedBefore`, em ordem de `seq`. */
+  listEvents(tx: Tx, scope: FiscalScope, filter: { afterSeq: string; upToSeq: string; limit: number; recordedBefore: Date }): Promise<AutoIssueEvent[]>;
+  /** FIX-O16 (M-3): retrato do banco para o limite seguro do cursor (ver `AutoIssueWatermark`). */
+  eventWatermark(tx: Tx, scope: FiscalScope): Promise<AutoIssueWatermark>;
   /** O maior `seq` da empresa gravado antes de `recordedBefore` (qualquer tipo), ou `null`. */
   lastEventSeq(tx: Tx, scope: FiscalScope, recordedBefore: Date): Promise<string | null>;
   financeDocument(tx: Tx, scope: FiscalScope, id: string): Promise<FinanceDocumentOrigin | null>;
@@ -215,12 +219,13 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
     return result.rows.length > 0;
   }
 
+  /** FIX-O18 (R5): com estabelecimento, a pendência SEM estabelecimento também entra (o sino, `countOpenPendings`, já a conta). */
   async listPendings(tx: DatabaseTransaction, scope: FiscalScope, filter: PendingFilter) {
     const establishment = filter.establishmentId && isUuid(filter.establishmentId) ? filter.establishmentId.toLowerCase() : null;
     const result = await run(tx, sql`${PENDING_SELECT}
       WHERE p.tenant_id = ${scope.tenantId}::uuid AND p.company_id = ${scope.companyId}::uuid
         AND (${filter.status ?? null}::text IS NULL OR p.status = ${filter.status ?? null}::text)
-        AND (${establishment}::uuid IS NULL OR p.establishment_id = ${establishment}::uuid)
+        AND (${establishment}::uuid IS NULL OR p.establishment_id = ${establishment}::uuid OR p.establishment_id IS NULL)
       ORDER BY p.created_at DESC, p.id LIMIT ${filter.limit}`);
     return (result.rows as PendingDb[]).map(pendingOf);
   }
@@ -230,7 +235,7 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
     const result = await run(tx, sql`SELECT pg_catalog.count(*)::int AS total FROM public.fiscal_auto_issue_pendings AS p
       WHERE p.tenant_id = ${scope.tenantId}::uuid AND p.company_id = ${scope.companyId}::uuid
         AND (${filter.status ?? null}::text IS NULL OR p.status = ${filter.status ?? null}::text)
-        AND (${establishment}::uuid IS NULL OR p.establishment_id = ${establishment}::uuid)`);
+        AND (${establishment}::uuid IS NULL OR p.establishment_id = ${establishment}::uuid OR p.establishment_id IS NULL)`);
     return Number((result.rows[0] as { total?: number } | undefined)?.total ?? 0);
   }
 
@@ -275,14 +280,24 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
     return result.rows.length > 0;
   }
 
-  async listEvents(tx: DatabaseTransaction, scope: FiscalScope, filter: { afterSeq: string; limit: number; recordedBefore: Date }) {
+  async listEvents(tx: DatabaseTransaction, scope: FiscalScope, filter: { afterSeq: string; upToSeq: string; limit: number; recordedBefore: Date }) {
     const result = await run(tx, sql`SELECT e.seq::text AS seq, e.id::text AS id, e.event_type, e.recorded_at, e.payload -> 'refs' ->> 'documentId' AS document_id
       FROM public.accounting_events AS e
-      WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.seq > ${filter.afterSeq}::bigint
+      WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.seq > ${filter.afterSeq}::bigint AND e.seq <= ${filter.upToSeq}::bigint
         AND e.event_type = ANY (${textArray(AUTO_ISSUE_EVENT_TYPES)}) AND e.recorded_at < ${filter.recordedBefore.toISOString()}::timestamptz
       ORDER BY e.seq LIMIT ${filter.limit}`);
     return (result.rows as Array<{ seq: string; id: string; event_type: AutoIssueEvent['type']; recorded_at: Date | string; document_id: string | null }>)
       .map((row) => ({ seq: seqText(row.seq), id: row.id, type: row.event_type, recordedAt: iso(row.recorded_at)!, financeDocumentId: isUuid(row.document_id) ? row.document_id : null }));
+  }
+
+  /**
+   * FIX-O16 (M-3): `seq` é IDENTITY (nasce no INSERT, antes do COMMIT) e `recorded_at` é o início da transação, então um `seq`
+   * menor pode aparecer depois de um maior. O retrato (`pg_current_snapshot`, o mesmo do comando) diz quais transações de
+   * escrita ainda estão abertas; o `max(seq)` é lido no MESMO retrato.
+   */
+  async eventWatermark(tx: DatabaseTransaction, scope: FiscalScope): Promise<AutoIssueWatermark> {
+    // FIX-O17: o mesmo retrato de todo consumidor do log contábil (`accounting-events/event-cursor.ts`).
+    return readAccountingEventWatermark(tx, scope);
   }
 
   async lastEventSeq(tx: DatabaseTransaction, scope: FiscalScope, recordedBefore: Date) {
@@ -300,8 +315,19 @@ export class PostgresAutoIssueRepository implements AutoIssueRepository<Database
   }
 }
 
+const postgresBackends = new WeakMap<DatabaseService, AutoIssueBackend<DatabaseTransaction>>();
+
+/**
+ * Um backend por banco: o worker monta o runtime a cada rodada, e o consumidor guarda no processo, por backend, a marca do
+ * limite seguro e as tentativas de evento com erro (FIX-O16, M-3).
+ */
 export function postgresAutoIssueBackend(database: DatabaseService): AutoIssueBackend<DatabaseTransaction> {
-  return { repository: new PostgresAutoIssueRepository(), transaction: (scope, work) => database.withTenantScope(scope, work) };
+  let backend = postgresBackends.get(database);
+  if (!backend) {
+    backend = { repository: new PostgresAutoIssueRepository(), transaction: (scope, work) => database.withTenantScope(scope, work) };
+    postgresBackends.set(database, backend);
+  }
+  return backend;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -321,16 +347,34 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
   readonly events: Array<Scoped<AutoIssueEvent>> = [];
   readonly financeDocuments: Array<Scoped<FinanceDocumentOrigin & { id: string }>> = [];
   private nextSeq = 0n;
+  /** Transação que gravou cada evento (como o `xid` do Postgres): `seq` ainda não confirmado → id da transação aberta. */
+  private nextXid = 1n;
+  private readonly openSeqs = new Map<string, bigint>();
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
-  /** Grava um evento contábil SINTETICO (o `seq` é crescente). */
-  pushEvent(scope: FiscalScope, event: Omit<AutoIssueEvent, 'seq' | 'recordedAt'> & { recordedAt?: string }): AutoIssueEvent {
+  /**
+   * Grava um evento contábil SINTETICO (o `seq` é crescente). `open`: a transação que gravou ainda não confirmou (o `seq` já
+   * existe, mas ninguém vê o evento até `commitEvent`), como uma transação longa da F3 no Postgres.
+   */
+  pushEvent(scope: FiscalScope, event: Omit<AutoIssueEvent, 'seq' | 'recordedAt'> & { recordedAt?: string }, options: { open?: boolean } = {}): AutoIssueEvent {
     this.nextSeq += 1n;
+    const xid = this.nextXid;
+    this.nextXid += 1n;
     const stored: Scoped<AutoIssueEvent> = { ...event, seq: this.nextSeq.toString(), recordedAt: event.recordedAt ?? this.now().toISOString(), ...scope };
     this.events.push(stored);
+    if (options.open) this.openSeqs.set(stored.seq, xid);
     const { tenantId: _t, companyId: _c, ...view } = stored;
     return copy(view);
+  }
+
+  /** Confirma a transação do evento aberto (a partir daqui ele aparece na leitura). */
+  commitEvent(seq: string): void {
+    this.openSeqs.delete(seq);
+  }
+
+  private visible(item: AutoIssueEvent): boolean {
+    return !this.openSeqs.has(item.seq);
   }
 
   private cursorKey(scope: FiscalScope) {
@@ -395,14 +439,14 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
 
   async listPendings(_tx: unknown, scope: FiscalScope, filter: PendingFilter) {
     return this.pendings.filter((item) => sameScope(item, scope) && (!filter.status || item.status === filter.status)
-      && (!filter.establishmentId || item.establishmentId === filter.establishmentId.toLowerCase()))
+      && (!filter.establishmentId || item.establishmentId === filter.establishmentId.toLowerCase() || item.establishmentId === null))
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id.localeCompare(b.id)))
       .slice(0, filter.limit).map(({ tenantId: _t, companyId: _c, ...view }) => copy(view));
   }
 
   async countPendings(_tx: unknown, scope: FiscalScope, filter: Omit<PendingFilter, 'limit'>) {
     return this.pendings.filter((item) => sameScope(item, scope) && (!filter.status || item.status === filter.status)
-      && (!filter.establishmentId || item.establishmentId === filter.establishmentId.toLowerCase())).length;
+      && (!filter.establishmentId || item.establishmentId === filter.establishmentId.toLowerCase() || item.establishmentId === null)).length;
   }
 
   async countOpenPendings(_tx: unknown, scope: FiscalScope, establishmentId: string) {
@@ -438,14 +482,24 @@ export class InMemoryAutoIssueRepository implements AutoIssueRepository<unknown>
     return true;
   }
 
-  async listEvents(_tx: unknown, scope: FiscalScope, filter: { afterSeq: string; limit: number; recordedBefore: Date }) {
-    return this.events.filter((item) => sameScope(item, scope) && BigInt(item.seq) > BigInt(filter.afterSeq)
+  async listEvents(_tx: unknown, scope: FiscalScope, filter: { afterSeq: string; upToSeq: string; limit: number; recordedBefore: Date }) {
+    return this.events.filter((item) => sameScope(item, scope) && this.visible(item) && BigInt(item.seq) > BigInt(filter.afterSeq)
+      && BigInt(item.seq) <= BigInt(filter.upToSeq)
       && (AUTO_ISSUE_EVENT_TYPES as readonly string[]).includes(item.type) && Date.parse(item.recordedAt) < filter.recordedBefore.getTime())
       .slice(0, filter.limit).map(({ tenantId: _t, companyId: _c, ...view }) => copy(view));
   }
 
+  /** O mesmo retrato do Postgres: transações abertas (de todas as empresas) e o maior `seq` visível da empresa. */
+  async eventWatermark(_tx: unknown, scope: FiscalScope): Promise<AutoIssueWatermark> {
+    const xmax = this.nextXid;
+    const xmin = [...this.openSeqs.values()].reduce((oldest, xid) => (xid < oldest ? xid : oldest), xmax);
+    const maxSeq = this.events.filter((item) => sameScope(item, scope) && this.visible(item))
+      .reduce((max, item) => (BigInt(item.seq) > max ? BigInt(item.seq) : max), 0n);
+    return { xmin: xmin.toString(), xmax: xmax.toString(), maxSeq: maxSeq.toString() };
+  }
+
   async lastEventSeq(_tx: unknown, scope: FiscalScope, recordedBefore: Date) {
-    const rows = this.events.filter((item) => sameScope(item, scope) && Date.parse(item.recordedAt) < recordedBefore.getTime());
+    const rows = this.events.filter((item) => sameScope(item, scope) && this.visible(item) && Date.parse(item.recordedAt) < recordedBefore.getTime());
     return rows.length > 0 ? rows[rows.length - 1]!.seq : null;
   }
 

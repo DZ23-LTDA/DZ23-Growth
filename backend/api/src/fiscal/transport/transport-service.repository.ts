@@ -12,6 +12,7 @@
  */
 import { sql } from 'drizzle-orm';
 
+import { partyAddressFiscalRank } from '../party-address-order.js';
 import { TransportServiceError } from './transport-service.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -26,7 +27,10 @@ import type {
   TransportServiceRow,
 } from './transport-service.types.js';
 
-/** Pessoa da prestação como o CT-e precisa (cadastro F2 + endereço principal). Lida no servidor; nunca do navegador. */
+/**
+ * Pessoa da prestação como o CT-e precisa (cadastro F2 + um endereço: principal → cobrança → entrega, FIX-O19/R-F4-41). Lida no
+ * servidor; nunca do navegador.
+ */
 export interface TransportPartySnapshot {
   partyId: string;
   kind: 'pf' | 'pj' | 'estrangeiro';
@@ -319,7 +323,7 @@ export class PostgresTransportServiceRepository implements TransportServiceRepos
       FROM public.parties AS p
       LEFT JOIN LATERAL (SELECT * FROM public.party_addresses AS address
          WHERE address.tenant_id = p.tenant_id AND address.company_id = p.company_id AND address.party_id = p.id AND address.deleted_at IS NULL
-         ORDER BY (address.kind = 'principal') DESC, address.position, address.created_at LIMIT 1) AS a ON true
+         ORDER BY ${partyAddressFiscalRank(sql`address.kind`)}, address.position, address.created_at, address.id LIMIT 1) AS a ON true
       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
         AND p.id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
     return rows.map((row) => ({

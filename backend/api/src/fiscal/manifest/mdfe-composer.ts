@@ -13,6 +13,7 @@ import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, buildTaxCalculationSnapsho
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { dhEmiFor } from '../dh-emi.js';
 import { assertMdfeComposable, buildMdfeDocument, mdfePreviewHash, mdfePreviewSummary } from './mdfe-document.builder.js';
+import { ManifestError } from './manifest.types.js';
 import { readManifestOrigin } from './mdfe-origin-reader.js';
 import { rntrcGateFor } from '../transport/carrier-settings.js';
 
@@ -40,7 +41,13 @@ async function assertComposableFor(
     return;
   }
   const gate = await rntrcGateFor(payload.carrier, emitter, scope, payload.manifest.establishmentId, 'mdfe', preflight);
-  assertMdfeComposable({ ...payload, carrier: gate.carrier }, gate.provider);
+  try {
+    assertMdfeComposable({ ...payload, carrier: gate.carrier }, gate.provider);
+  } catch (error) {
+    // FIX-O16: mesma ordem das conferências; só a recusa do RNTRC muda quando o emissor não pôde ser perguntado.
+    if (gate.emitterUnavailable && (error as { code?: unknown }).code === 'MDFE_RNTRC_NOT_CONFIGURED') throw new ManifestError('MDFE_EMITTER_UNAVAILABLE');
+    throw error;
+  }
 }
 
 export function createMdfeDocumentComposer(options: MdfeComposerOptions = {}): FiscalDocumentComposer {
@@ -49,7 +56,8 @@ export function createMdfeDocumentComposer(options: MdfeComposerOptions = {}): F
     async preflight(scope, input) {
       const reader = options.emitter?.openNotasRntrcConfigured;
       if (!reader || input.type !== 'mdfe') return {};
-      return { openNotasRntrcConfigured: (await reader(scope, input.establishmentId, 'mdfe')) === true };
+      // FIX-O16: sim, não ou "indisponível" (a recusa diz "não foi possível confirmar agora").
+      return { openNotasRntrcConfigured: await reader(scope, input.establishmentId, 'mdfe') };
     },
     async compose(_tx, input): Promise<FiscalDocumentComposition> {
       if (input.type !== 'mdfe') throw new FiscalIssuanceError('FISCAL_DOCUMENT_TYPE_INVALID', 'O compositor do MDF-e só compõe MDF-e (modelo 58).');

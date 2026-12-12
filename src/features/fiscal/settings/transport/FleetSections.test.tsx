@@ -206,7 +206,7 @@ describe("CarrierSection — RNTRC do transportador por estabelecimento (FIX-O9 
   const putMock = () => (api as unknown as { put: Mock<(path: string, body?: unknown, options?: unknown) => Promise<unknown>> }).put;
   const carrierPath = `/api/fiscal/v2/carrier-settings/${ESTAB_MATRIZ}`;
   const settings = (rntrc: string | null, extra: Record<string, unknown> = {}) => ({
-    establishmentId: ESTAB_MATRIZ, rntrc, rntrcConfiguredAtEmitter: false, updatedAt: rntrc ? "2026-12-10T15:00:00.000Z" : null, updatedByName: rntrc ? "Dona SINTETICA" : null, ...extra,
+    establishmentId: ESTAB_MATRIZ, rntrc, rntrcConfiguredAtEmitter: false, rntrcEmitterUnavailable: false, updatedAt: rntrc ? "2026-12-10T15:00:00.000Z" : null, updatedByName: rntrc ? "Dona SINTETICA" : null, ...extra,
   });
 
   beforeEach(() => {
@@ -237,6 +237,43 @@ describe("CarrierSection — RNTRC do transportador por estabelecimento (FIX-O9 
     expect(await within(section).findByText(/RNTRC salvo/u)).toBeInTheDocument();
     expect(await within(section).findByText("12345678", { selector: "span" })).toBeInTheDocument();
     expect(within(section).getByText(/Dona SINTETICA/u)).toBeInTheDocument();
+  });
+
+  it("FIX-O16: emissor fora do ar mostra 'não foi possível confirmar agora' (nunca 'não') e deixa conferir de novo; o texto diz que é o emissor do CT-e", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    fake.forced.set(`GET ${carrierPath}`, () => {
+      reads += 1;
+      return ok({ settings: reads === 1 ? settings(null, { rntrcEmitterUnavailable: true }) : settings(null, { rntrcConfiguredAtEmitter: true }) });
+    });
+    renderFiscal(<CarrierSection establishment={ESTABLISHMENT} />);
+    const section = await screen.findByRole("region", { name: "Transportador (RNTRC)" });
+    expect(await within(section).findByText(/Não foi possível confirmar agora com o emissor do CT-e deste estabelecimento/u)).toBeInTheDocument();
+    expect(within(section).queryByText(/ainda não informou/u)).toBeNull();
+    await user.click(within(section).getByRole("button", { name: "Conferir de novo" }));
+    expect(await within(section).findByText("O emissor do CT-e deste estabelecimento informou que tem o RNTRC no cofre dele.")).toBeInTheDocument();
+  });
+
+  it("FIX-O16: emissor que ainda não declarou diz isso, pelo emissor do CT-e", async () => {
+    renderFiscal(<CarrierSection establishment={ESTABLISHMENT} />);
+    const section = await screen.findByRole("region", { name: "Transportador (RNTRC)" });
+    expect(await within(section).findByText("O emissor do CT-e deste estabelecimento ainda não informou ter o RNTRC no cofre dele.")).toBeInTheDocument();
+  });
+
+  it("FIX-O18 (R7): a situação lida é só a do emissor do CT-e — a tela não afirma nada do MDF-e (que pode sair por outro emissor)", async () => {
+    fake.forced.set(`GET ${carrierPath}`, () => ok({ settings: settings(null, { rntrcEmitterUnavailable: true }) }));
+    const view = renderFiscal(<CarrierSection establishment={ESTABLISHMENT} />);
+    const section = await screen.findByRole("region", { name: "Transportador (RNTRC)" });
+    const unavailable = await within(section).findByText(/Não foi possível confirmar agora com o emissor do CT-e/u);
+    expect(unavailable).toHaveTextContent("enquanto isso, o CT-e deste estabelecimento não é enviado");
+    expect(unavailable).toHaveTextContent("O MDF-e é conferido com o emissor dele na hora de emitir.");
+    expect(within(section).queryByText(/o CT-e e o MDF-e/u)).toBeNull();
+    view.unmount();
+    fake.forced.set(`GET ${carrierPath}`, () => ok({ settings: settings(null) }));
+    renderFiscal(<CarrierSection establishment={ESTABLISHMENT} />);
+    const missing = await screen.findByRole("region", { name: "Transportador (RNTRC)" });
+    expect(await within(missing).findByText("Sem o RNTRC, o CT-e volta com o aviso e nada é enviado. O MDF-e é conferido com o emissor dele na hora de emitir.")).toBeInTheDocument();
+    expect(within(missing).queryByText(/o CT-e e o MDF-e voltam/u)).toBeNull();
   });
 
   it("limpar o RNTRC manda nulo; sem permissão de editar, só lê", async () => {

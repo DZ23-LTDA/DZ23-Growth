@@ -49,6 +49,10 @@ function businessRouteResource(pathname: string): AccessResource | null {
   if (pathname === "/api/inventory/movements") return "inventory";
   if (pathname === "/api/pos/register/current" || pathname === "/api/pos/integration-outbox/status") return "pos";
   if (pathname === "/api/storage/documents") return "documents";
+  // F4-J3: notas RECEBIDAS são do recurso `fiscal_received` no servidor (route-inventory/f4-notas-recebidas.ts e
+  // f4-sino-fiscal.ts); só a configuração da captura é `fiscal_setup`. Antes do genérico `/api/fiscal/*` → `fiscal`.
+  if (pathname.startsWith("/api/fiscal/v2/received/settings/")) return "fiscal_setup";
+  if (pathname === "/api/fiscal/v2/received" || pathname.startsWith("/api/fiscal/v2/received/")) return "fiscal_received";
   if (pathname.startsWith("/api/fiscal/")) return "fiscal";
   // F1-FIX14: automação é configuração; ler o catálogo, as ferramentas, as operações e os limites
   // dos agentes exige ver a Sofia; a agenda do Google é agenda.
@@ -93,6 +97,8 @@ export function accessDecision(persona: Persona, pathname: string): Decision {
     return can(persona, "settings") ? null : { kind: "empty" };
   }
   if (STATIC_ROUTES_WITHOUT_PROFILE.has(pathname)) return null;
+  // F4-J3: os alvos de "Buscar agora" exigem EDITAR as recebidas (quem manifesta), como o servidor.
+  if (pathname === "/api/fiscal/v2/received/capture-targets") return can(persona, "fiscal_received", "edit") ? null : { kind: "deny" };
   const business = businessRouteResource(pathname);
   if (business) {
     if (!can(persona, business)) return { kind: "deny" };

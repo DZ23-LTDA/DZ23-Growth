@@ -257,19 +257,20 @@ describe('FiscalFocusService', () => {
 
   it('fails closed for a stored document from a removed fiscal provider', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
-    const focusConsult = vi.fn();
+    const focusDownload = vi.fn();
     const service = new FiscalFocusService({
       repository,
       integrations: integrationCredential(),
-      client: { consult: focusConsult } as unknown as FocusNfeClient,
+      client: { downloadArtifact: focusDownload } as unknown as FocusNfeClient,
     });
     // Linha antiga de um provedor removido; a limpeza dos dados é da tarefa C1.
     const legacy = { ...legacyRecord({ id: '00000000-0000-4000-8000-0000000000aa', reference: 'LEGACYPROVIDER1', providerStatus: 'processing' }),
       providerId: ['eno', 'tas'].join('') as unknown as 'focus_nfe' };
     repository.seed(legacy);
 
-    await expect(service.consult(context, legacy.id)).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_NOT_SUPPORTED' });
-    expect(focusConsult).not.toHaveBeenCalled();
+    // FIX-O16 (I-2): a reconsulta saiu; o download da nota antiga continua falhando fechado.
+    await expect(service.downloadArtifact(context, legacy.id, 'xml')).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_NOT_SUPPORTED' });
+    expect(focusDownload).not.toHaveBeenCalled();
   });
 
   it('isolates lookup by tenant and company', async () => {
@@ -284,31 +285,25 @@ describe('FiscalFocusService', () => {
     await expect(service.get(context, '00000000-0000-4000-8000-0000000000a1')).resolves.toMatchObject({ reference: 'SERVICE1' });
   });
 
-  it('consults an old document by the same provider reference with the tenant credential and audits without the secret', async () => {
+  it('downloads an old document file by the same provider reference with the tenant credential and audits without the secret', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
     const integrations = integrationCredential();
-    const consult = vi.fn(async () => ({ httpStatus: 200, providerStatus: 'autorizado', payload: { status: 'autorizado' } }));
-    const service = new FiscalFocusService({ repository, integrations, client: { consult } as unknown as FocusNfeClient });
+    const downloadArtifact = vi.fn(async () => ({ contentType: 'application/xml' as const, filename: 'nota.xml', body: new Uint8Array([60]) }));
+    const service = new FiscalFocusService({ repository, integrations, client: { downloadArtifact } as unknown as FocusNfeClient });
     repository.seed(legacyRecord({ type: 'nfce', reference: 'SALE125' }));
 
-    const refreshed = await service.consult(context, '00000000-0000-4000-8000-0000000000a1');
+    await expect(service.downloadArtifact(context, '00000000-0000-4000-8000-0000000000a1', 'xml')).resolves.toMatchObject({ filename: 'nota.xml' });
 
-    expect(refreshed).toMatchObject({ providerId: 'focus_nfe', status: 'autorizado', reference: 'SALE125' });
-    expect(consult).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'focus-secret-token' }), 'nfce', 'SALE125');
+    expect(downloadArtifact).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'focus-secret-token' }), 'nfce', 'SALE125', 'xml');
     expect(integrations.resolveRuntimeCredential).toHaveBeenCalledWith(context, 'focus_nfe');
-    expect(repository.auditEvents[0]).toMatchObject({ providerId: 'focus_nfe', operation: 'consult', outcome: 'success' });
+    expect(repository.auditEvents[0]).toMatchObject({ providerId: 'focus_nfe', operation: 'download_artifact', outcome: 'success' });
     expect(JSON.stringify(repository.records)).not.toContain('focus-secret-token');
     expect(JSON.stringify(repository.auditEvents)).not.toContain('focus-secret-token');
   });
 
-  it('reconciles only the old documents still pending', async () => {
-    const repository = new InMemoryFiscalDocumentRepository();
-    const consult = vi.fn(async () => ({ httpStatus: 200, providerStatus: 'autorizado', payload: {} }));
-    const service = new FiscalFocusService({ repository, integrations: integrationCredential(), client: { consult } as unknown as FocusNfeClient });
-    repository.seed(legacyRecord({ id: '00000000-0000-4000-8000-0000000000b1', reference: 'PENDING1', providerStatus: 'processing' }));
-    repository.seed(legacyRecord({ id: '00000000-0000-4000-8000-0000000000b2', reference: 'DONE1', providerStatus: 'autorizado' }));
-
-    await expect(service.reconcileInvoices(context)).resolves.toMatchObject({ inspected: 1, reconciled: 1, failed: 0 });
-    expect(consult).toHaveBeenCalledOnce();
+  it('FIX-O16 (I-2): a reconsulta e a conciliação das notas antigas saíram do serviço antigo', () => {
+    const methods = Object.getOwnPropertyNames(FiscalFocusService.prototype);
+    expect(methods).not.toContain('consult');
+    expect(methods).not.toContain('reconcileInvoices');
   });
 });

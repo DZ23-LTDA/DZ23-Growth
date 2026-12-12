@@ -23,6 +23,8 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   fiscal_document: ['fiscal'],
   fiscal_delivery_settings: ['fiscal_setup'],
   fiscal_batch_export: ['fiscal'],
+  // F4-FIX-O18: título da F3 que a conferência da liquidação deixou para trás (o id é do título: notas fiscais E contas a receber).
+  fiscal_settlement_link: ['fiscal', 'finance_receivables'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],

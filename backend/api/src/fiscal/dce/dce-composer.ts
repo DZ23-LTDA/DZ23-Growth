@@ -10,11 +10,13 @@
 
 import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, buildTaxCalculationSnapshot } from '../tax-engine/calculation.repository.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
+import { EMITTER_UNAVAILABLE } from '../providers/capability-error-code.js';
 import { assertDceRoleCredentialed, dceRolesFromCapabilitiesItem } from './dce-capabilities.js';
 import { buildDceDocument, dceTotalCents } from './dce-document.builder.js';
 import { dcePreviewHash } from './dce-resolver.js';
 import { assertDceDeclaration } from './dce-rules.js';
 
+import type { EmitterUnavailable } from '../providers/capability-error-code.js';
 import type { TaxCalculationSnapshotInput } from '../tax-engine/calculation.repository.js';
 import type { FiscalDocumentComposer, FiscalDocumentComposition, FiscalProviderResolver, FiscalScope } from '../issuance/fiscal-document.types.js';
 import type { FiscalEnvironment } from '../providers/fiscal-provider.port.js';
@@ -34,9 +36,12 @@ export function environmentFromResolver(resolver: Pick<FiscalProviderResolver, '
   };
 }
 
-/** FIX-O15: os papéis que o `preflight` já leu do emissor (`null` = não informou → pendente), sem perguntar de novo. */
-function rolesAlreadyRead(roles: readonly string[] | null): DceRoleCapabilities {
-  return { rolesFor: async () => (roles === null ? null : dceRolesFromCapabilitiesItem({ papeis: [...roles] })) };
+/**
+ * FIX-O15: os papéis que o `preflight` já leu do emissor (`null` = não informou → pendente), sem perguntar de novo.
+ * FIX-O16: `EMITTER_UNAVAILABLE` (não foi possível perguntar) passa adiante como está.
+ */
+function rolesAlreadyRead(roles: readonly string[] | null | EmitterUnavailable): DceRoleCapabilities {
+  return { rolesFor: async () => (roles === null || roles === EMITTER_UNAVAILABLE ? roles : dceRolesFromCapabilitiesItem({ papeis: [...roles] })) };
 }
 
 export interface DceComposerOptions {

@@ -219,6 +219,12 @@ const ERRORS = {
       + 'para guardar o RNTRC deste estabelecimento no cofre do emissor fiscal; o DZ23 confere de novo na próxima tentativa. Se este modelo sai pela '
       + 'Focus NFe, informe o RNTRC em Configurações fiscais > Transportador (RNTRC). Nada foi enviado.',
   },
+  // FIX-O16 (item 1): o emissor não respondeu à pergunta do RNTRC (fora do ar ou conexão recusada) ≠ "não declarou". Falha fechada.
+  MDFE_EMITTER_UNAVAILABLE: {
+    status: 409,
+    message: 'Não foi possível confirmar agora com o emissor fiscal se o RNTRC do transportador está guardado no cofre dele para este '
+      + 'estabelecimento. Tente de novo em instantes; se continuar, confira a conexão do emissor em Configurações fiscais. Nada foi enviado.',
+  },
   MDFE_NOT_AUTHORIZED: {
     status: 409,
     message: 'O evento só pode ser registrado em MDF-e autorizado. A situação do manifesto foi mantida.',

@@ -43,7 +43,7 @@ function personOf(stored: DceStoredParty, who: 'sender' | 'recipient'): DcePerso
 }
 
 async function issuerOf<Tx>(readers: Readers<Tx>, tx: Tx, scope: DceScope, establishment: DceStoredEstablishment, factDate: string): Promise<{ address: DceAddress }> {
-  const name = establishment.cityIbge ? await readers.municipalities.nameOf(scope, establishment.cityIbge, factDate) : null;
+  const name = establishment.cityIbge ? await readers.municipalities.nameOf(scope, establishment.cityIbge, factDate, tx) : null;
   return {
     address: {
       street: establishment.street ?? '', number: establishment.number ?? '', complement: establishment.complement, district: establishment.district ?? '',

@@ -131,7 +131,17 @@ function PreviewBody({ declarationId, establishmentId, nonce, issued, onClose, o
             ))}
           </ul>
         ) : null}
-        {!credentialed ? (
+        {!credentialed && data.role.emitterUnavailable === true ? (
+          // FIX-O16: o emissor não respondeu agora — não é credenciamento pendente.
+          <section aria-labelledby="dce-emissor-indisponivel" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3">
+            <h3 id="dce-emissor-indisponivel" className="font-semibold">Não foi possível confirmar agora com o emissor</h3>
+            <p>O emissor fiscal não respondeu à confirmação do credenciamento da DC-e. Tente de novo em instantes; emitir fica bloqueado até lá e nada foi enviado.</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void preview.refetch()} disabled={preview.isFetching} aria-busy={preview.isFetching}>
+              Conferir de novo
+            </Button>
+          </section>
+        ) : null}
+        {!credentialed && data.role.emitterUnavailable !== true ? (
           <section aria-labelledby="dce-credenciamento" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
             <h3 id="dce-credenciamento" className="font-semibold">Credenciamento da DC-e pendente</h3>
             <p>O emissor ainda não confirmou que esta empresa pode emitir a DC-e neste papel. Emitir fica bloqueado até a confirmação.</p>

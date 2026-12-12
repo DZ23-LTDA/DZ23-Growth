@@ -18,28 +18,26 @@ export class InMemoryFiscalDocumentRepository implements FiscalDocumentRepositor
     this.records.push(record);
   }
 
+  // FIX-O16 (I-2): como no banco, só as notas do sistema anterior (`model_version` 1) existem para o caminho antigo.
   async findById(scope: FiscalScope, id: string): Promise<FiscalDocumentRecord | null> {
-    return this.records.find((item) => matches(item, scope) && item.id === id) ?? null;
+    return this.records.find((item) => matches(item, scope) && isLegacy(item) && item.id === id) ?? null;
   }
   async list(scope: FiscalScope, limit: number, filter: FiscalDocumentListFilter = {}): Promise<FiscalDocumentRecord[]> {
     const before = filter.before;
     return this.records
-      .filter((item) => matches(item, scope) && (filter.createdBy === undefined || item.createdBy === filter.createdBy)
-        // FIX-O9 (item 9): notas do sistema anterior e página por (criação, id), na ordem da lista.
-        && (!filter.legacyOnly || (item.modelVersion ?? 1) === 1)
+      .filter((item) => matches(item, scope) && isLegacy(item) && (filter.createdBy === undefined || item.createdBy === filter.createdBy)
+        // FIX-O9 (item 9): página por (criação, id), na ordem da lista.
         && (before === undefined || item.createdAt.getTime() < before.createdAt.getTime()
           || (item.createdAt.getTime() === before.createdAt.getTime() && item.id < before.id)))
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (filter.legacyOnly ? b.id.localeCompare(a.id) : 0)).slice(0, limit);
-  }
-  async update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord> {
-    const index = this.records.findIndex((item) => matches(item, record) && item.id === record.id);
-    if (index < 0) throw new Error('FISCAL_DOCUMENT_WRITE_FAILED');
-    this.records[index] = record;
-    return record;
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id)).slice(0, limit);
   }
   async recordAudit(event: FiscalAuditEvent): Promise<void> {
     this.auditEvents.push(event);
   }
+}
+
+function isLegacy(record: FiscalDocumentRecord): boolean {
+  return (record.modelVersion ?? 1) === 1;
 }
 
 function matches(left: FiscalScope, right: FiscalScope): boolean {

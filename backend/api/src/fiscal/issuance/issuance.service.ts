@@ -3,11 +3,15 @@
  * REQ-F4-102/103). Regras que não dependem de HTTP; quem pode o quê é decidido na rota (`plugins/fiscal-documents.ts`).
  *
  * Fluxo de `issue` (Plano D4):
- *   T1 (transação da empresa): chave de idempotência (mesma chave + mesmo pedido = a mesma nota, sem gastar cota;
- *      outro pedido = 409) → lê a origem no servidor → "só os seus" → nota viva da origem? 409 com o id → compõe
- *      (perfil, regras, cálculo e corpo do provedor: C3/C4) → confere o `previewHash` (senão 409 FISCAL_PREVIEW_STALE)
- *      → grava o snapshot do cálculo (C1) → escolhe o provedor (D5) → reserva a nota `enviando` com referência
- *      determinística por tentativa → gasta a cota → trilha `fiscal.issue.reserve`.
+ *   Preparo (FIX-O17, M-1: fora da transação da emissão; cada passo pega a conexão dele e a devolve): chave de
+ *      idempotência (mesma chave + mesmo pedido = a mesma nota, sem gastar cota; outro pedido = 409) → lê a origem no
+ *      servidor → "só os seus" → nota viva da origem? 409 com o id → compõe (perfil, regras, cálculo e corpo do provedor:
+ *      C3/C4) → confere o `previewHash` (senão 409 FISCAL_PREVIEW_STALE) → escolhe o provedor (D5, com a guarda do
+ *      certificado) → confere e gasta a cota.
+ *   T1 (transação da empresa, só com a conexão dela): confere de novo a chave, a origem (igual à do preparo, senão 409
+ *      FISCAL_PREVIEW_STALE), "só os seus", a nota viva e a última tentativa → grava o snapshot do cálculo (C1) → reserva a
+ *      nota `enviando` com referência determinística por tentativa → trilha `fiscal.issue.reserve`. Falhou ou outro pedido
+ *      com a mesma chave reservou primeiro → a cota do preparo volta.
  *   Fora de transação: chama o provedor (nunca segura conexão de banco durante a rede).
  *   T2: estado pelo resultado, com a prova do modelo conferida DE NOVO aqui (o banco confere uma terceira vez) →
  *      evento `emissao` → `fiscal_audit_events` → trilha `fiscal.issue.result`. "Não saiu" → `erro_envio` e a cota volta;
@@ -29,6 +33,8 @@
  * gancho `archive` (G1) guarda os arquivos, fora da transação. O pedido de cancelamento é de `events/cancellation.service.ts`.
  */
 
+import { isDeepStrictEqual } from 'node:util';
+
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import {
   FISCAL_MODEL_INFO,
@@ -39,6 +45,7 @@ import {
 } from '../../../../shared/src/fiscal-document-models.js';
 import { cancellationProofFromOutcome } from '../events/cancellation-proof.js';
 import { contingencyTransitionEvent, keepsProviderRequest, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
+import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
@@ -61,6 +68,7 @@ import {
   isPendingFiscalStatus,
   isProviderNotFound,
   isProviderNotSent,
+  isLiveFiscalStatus,
   isRetryableFiscalStatus,
   isSendInFlight,
   nextRecheckDelayMs,
@@ -74,7 +82,9 @@ import type {
   FiscalAuditEventInput,
   FiscalCancellationEffectsPort,
   FiscalCalculationSink,
+  FiscalComposePreflight,
   FiscalDocumentComposer,
+  FiscalDocumentComposition,
   FiscalDocumentEvent,
   FiscalDocumentEventResult,
   FiscalDocumentList,
@@ -85,6 +95,7 @@ import type {
   FiscalDocumentV2,
   FiscalIssueQuotaPort,
   FiscalOriginReader,
+  FiscalOriginSnapshot,
   FiscalProviderResolver,
   FiscalReturnEffectsPort,
   FiscalScope,
@@ -93,7 +104,7 @@ import type {
 import type { CancellationEventProof } from '../events/cancellation-proof.js';
 import type { ProviderRequestVault } from './provider-request-vault.js';
 import type { FiscalOriginRef, ManualFiscalDraft } from './manual-origin.js';
-import type { ProviderOutcome } from '../providers/index.js';
+import type { ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
 import type { FiscalAccountingPort } from '../../accounting-events/fiscal-accounting.recorder.js';
 
 export interface FiscalIssuanceLogger {
@@ -147,6 +158,20 @@ export interface FiscalRetryInput {
 }
 
 export type FiscalIssueResult = { document: FiscalDocumentV2; replayed: boolean };
+
+/** O pedido de emissão (nova, tentativa nova ou reenvio), já validado. */
+type IssuePlan = {
+  origin: FiscalOriginRef; type: FiscalDocumentType; establishmentId: string; previewHash: string; keyHash: string; requestHash: string;
+  standingApprovalId: string | null; retryOf: FiscalDocumentRow | null;
+};
+type ResendReason = NonNullable<ReturnType<typeof sameReferenceResendReason>>;
+/** F4-E5: o reenvio com a mesma referência, com o emissor que emitiu e o corpo guardado (decididos no preparo). */
+type ResendPlan = { reason: ResendReason; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> };
+/** FIX-O17 (M-1): o que o preparo leu e decidiu fora da transação; `route` = o emissor da tentativa nova (sem reenvio). */
+type PreparedIssue = {
+  origin: FiscalOriginSnapshot; latest: FiscalDocumentRow | null; knownAt: Date; composition: FiscalDocumentComposition;
+  resend: ResendPlan | null; route: ResolvedFiscalProvider | null;
+};
 export type FiscalRecheckReport = { processed: number; failed: number; alerted: number };
 export type FiscalSystemAudit = (scope: FiscalScope, event: FiscalAuditEventInput, tx: unknown) => Promise<void>;
 
@@ -238,8 +263,20 @@ export function hasModelProof(type: FiscalDocumentType, proof: Proof): boolean {
   }
 }
 
-function environmentMatches(row: Pick<FiscalDocumentRow, 'environment'>, tpAmb: Proof['authorityEnvironment']): boolean {
-  if (tpAmb === null) return true;
+const DECLARED_ENVIRONMENTS: ReadonlySet<string> = new Set(['simulacao', 'homologacao', 'producao']);
+
+/**
+ * O ambiente do resultado é o da nota? `tpAmb` da prova quando há. FIX-O16 (M-4): sem `tpAmb` (NFS-e municipal), vale o `ambiente`
+ * que o emissor DECLARA no corpo (open_notas_br v2); declarado diferente = não confere. Sem nenhum dos dois (Focus: o host já é o
+ * do ambiente), confere como antes. FIX-O18 (R1): declarado fora do conjunto (`'PRODUCAO'`, `''`, `null`, número) também não confere.
+ */
+function environmentMatches(row: Pick<FiscalDocumentRow, 'environment'>, tpAmb: Proof['authorityEnvironment'], raw: Record<string, unknown> | undefined): boolean {
+  if (tpAmb === null) {
+    // FIX-O18 (R1): `ambiente` presente (até `null` ou vazio) só confere se for um dos reconhecidos E o da nota — falha fechada.
+    if (raw === undefined || !Object.hasOwn(raw, 'ambiente') || raw.ambiente === undefined) return true;
+    const declared = raw.ambiente;
+    return typeof declared === 'string' && DECLARED_ENVIRONMENTS.has(declared) && declared === row.environment;
+  }
   return tpAmb === '1' ? row.environment === 'producao' : row.environment !== 'producao';
 }
 
@@ -257,7 +294,7 @@ function normalizeOutcome(row: FiscalDocumentRow, outcome: ProviderOutcome): { s
   let status: CanonicalFiscalStatus = outcome.status;
   const proof = proofFrom(outcome);
   // Ambiente e autoridade do resultado têm de ser os da nota: simulação nunca vira homologação nem produção.
-  if (outcome.environment !== row.environment || outcome.authority !== row.authority || !environmentMatches(row, proof.authorityEnvironment)) {
+  if (outcome.environment !== row.environment || outcome.authority !== row.authority || !environmentMatches(row, proof.authorityEnvironment, record(outcome.raw))) {
     status = 'situacao_incerta';
   }
   if (status === 'autorizada' && !hasModelProof(row.type, proof)) status = 'situacao_incerta';
@@ -341,7 +378,7 @@ export class FiscalIssuanceService<Tx = unknown> {
       if (!row) throw new FiscalIssuanceError('FISCAL_DOCUMENT_NOT_FOUND');
       return { row } as const;
     });
-    if ('replay' in previous) return this.replayOrConflict(previous.replay, requestHash);
+    if ('replay' in previous) return this.replayOrConflict(ctx, previous.replay, requestHash);
     const row = previous.row;
     if (!isRetryableFiscalStatus(row.status)) throw new FiscalIssuanceError('FISCAL_RETRY_NOT_ALLOWED', undefined, { status: row.status });
     return this.reserveAndSend(ctx, {
@@ -350,46 +387,53 @@ export class FiscalIssuanceService<Tx = unknown> {
     });
   }
 
-  private replayOrConflict(existing: FiscalDocumentRow, requestHash: string): FiscalIssueResult {
+  /**
+   * Replay pela chave de idempotência. FIX-O16 (M-2): a nota gravada só volta a quem pode vê-la — em "só os seus", o dono da
+   * origem; outra pessoa recebe ACCESS_OWN_ONLY (como na emissão), antes de qualquer outra conferência.
+   */
+  private replayOrConflict(ctx: FiscalActorContext, existing: FiscalDocumentRow, requestHash: string): FiscalIssueResult {
+    if (ctx.ownOnly && existing.originOwnerId !== ctx.actorId) {
+      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action: 'create' }));
+    }
     if (existing.issueRequestHash !== requestHash) throw new FiscalIssuanceError('FISCAL_IDEMPOTENCY_CONFLICT');
     return { document: toFiscalDocumentView(existing), replayed: true };
   }
 
-  private async reserveAndSend(ctx: FiscalActorContext, plan: {
-    origin: FiscalOriginRef; type: FiscalDocumentType; establishmentId: string; previewHash: string; keyHash: string; requestHash: string;
-    standingApprovalId: string | null; retryOf: FiscalDocumentRow | null;
-  }): Promise<FiscalIssueResult> {
+  private async reserveAndSend(ctx: FiscalActorContext, plan: IssuePlan): Promise<FiscalIssueResult> {
     const scope: FiscalScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     let consumed = false;
     let reserved: { row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> } | { replay: FiscalDocumentRow };
+    // FIX-O16 (item 2): replay idempotente primeiro (como `retryAfterRejection`): a mesma chave devolve o resultado gravado SEM
+    // perguntar ao emissor — nem uma ida HTTP, nem um "indisponível" que transformasse o replay legítimo em erro.
+    const earlier = await this.deps.backend.transaction(scope, (tx) => this.repository.findByIdempotencyKey(tx, scope, plan.keyHash));
+    if (earlier) return this.replayOrConflict(ctx, earlier, plan.requestHash);
     // FIX-O15 (item 5 da auditoria): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido ANTES da transação.
+    // A transação abaixo confere a chave de novo (corrida entre dois pedidos com a mesma chave).
     const preflight = this.deps.composer.preflight ? await this.deps.composer.preflight(scope, { type: plan.type, establishmentId: plan.establishmentId }) : undefined;
+    // FIX-O17 (M-1): tudo o que abre conexão própria (cálculo da prévia, emissor + guarda do certificado, cota) é feito no preparo,
+    // FORA da transação da emissão; a transação só confere o estado do banco e grava.
+    const prepared = await this.prepareIssue(ctx, scope, plan, preflight);
     try {
+      await this.deps.quota?.consume(scope);
+      consumed = true;
       reserved = await this.deps.backend.transaction(scope, async (tx) => {
         const replay = await this.repository.findByIdempotencyKey(tx, scope, plan.keyHash);
         if (replay) return { replay };
+        // A origem de novo, na transação (a venda volta a ter a trava compartilhada; a devolução trava a original e confere o saldo).
         const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId });
-        if (ctx.ownOnly && origin.ownerUserId !== ctx.actorId) {
-          throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action: 'create' }));
+        const { purpose, key, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
+        // A decisão do preparo só vale para a MESMA operação e a MESMA última tentativa: mudou no meio, nada é gravado.
+        if (!isDeepStrictEqual(origin, prepared.origin)) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
+        if ((latest?.id ?? null) !== (prepared.latest?.id ?? null) || (latest?.rowVersion ?? null) !== (prepared.latest?.rowVersion ?? null)) {
+          // FIX-O18: outra emissão da origem confirmou entre o "nota viva?" e a "última tentativa" (comandos diferentes da mesma
+          // transação): é a nota viva — a resposta é a de sempre, com o id dela.
+          if (latest && isLiveFiscalStatus(latest.status)) throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: latest.id });
+          throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
         }
-        const purpose = purposeForOrigin(origin.kind);
-        const key = { originKind: origin.kind, originId: origin.id, type: plan.type, purpose };
-        const live = await this.repository.findLiveByOrigin(tx, scope, key);
-        if (live) throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: live.id });
-        const latest = await this.repository.findLatestAttempt(tx, scope, key);
-        if (plan.retryOf && latest && latest.id !== plan.retryOf.id) {
-          throw new FiscalIssuanceError('FISCAL_RETRY_SUPERSEDED', undefined, { documentId: latest.id });
-        }
-        const knownAt = this.now();
-        const composition = await this.deps.composer.compose(tx, {
-          scope, actorId: ctx.actorId, origin, type: plan.type, purpose, establishmentId: plan.establishmentId, knownAt, ...(preflight ? { preflight } : {}),
-        });
-        if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
+        const { composition, knownAt } = prepared;
         // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
-        const resend = latest ? await this.prepareSameReferenceResend(tx, ctx, latest, plan.previewHash) : null;
-        if (resend) {
-          await this.deps.quota?.consume(scope);
-          consumed = true;
+        if (latest && prepared.resend) {
+          const resend = await this.applySameReferenceResend(tx, ctx, latest, prepared.resend);
           await ctx.audit({
             action: 'fiscal.issue.resend', resource: 'fiscal_document', recordId: resend.row.id,
             summary: `Nota ${FISCAL_MODEL_INFO[resend.row.type].label} reenviada com a mesma referência (o emissor não a tinha recebido).`,
@@ -397,9 +441,8 @@ export class FiscalIssuanceService<Tx = unknown> {
           }, tx);
           return resend;
         }
+        const resolved = prepared.route!;
         const calculation = await this.deps.calculations.insert(tx, composition.calculation);
-        const resolved = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
-        await this.deps.quota?.assertAvailable(scope);
 
         const attempt = (latest?.attempt ?? 0) + 1;
         const replaces = latest && isRetryableFiscalStatus(latest.status) ? latest : null;
@@ -433,8 +476,6 @@ export class FiscalIssuanceService<Tx = unknown> {
         }
         // F4-E5 (retenção LGPD): a tentativa substituída não será mais reenviada — o corpo guardado dela sai agora.
         if (replaces?.providerRequestStored === true) await this.repository.clearProviderRequest(tx, scope, replaces.id, replaces.rowVersion, knownAt);
-        await this.deps.quota?.consume(scope);
-        consumed = true;
         await ctx.audit({
           action: 'fiscal.issue.reserve', resource: 'fiscal_document', recordId: row.id,
           summary: `Nota ${FISCAL_MODEL_INFO[row.type].label} reservada para envio (tentativa ${row.attempt}).`,
@@ -446,7 +487,11 @@ export class FiscalIssuanceService<Tx = unknown> {
       if (consumed) await this.refund(scope, 'fiscal_quota_refund_after_reservation_failure');
       throw error;
     }
-    if ('replay' in reserved) return this.replayOrConflict(reserved.replay, plan.requestHash);
+    if ('replay' in reserved) {
+      // Outro pedido com a mesma chave reservou primeiro (clique duplo): a cota gasta no preparo volta.
+      await this.refund(scope, 'fiscal_quota_refund_after_concurrent_replay');
+      return this.replayOrConflict(ctx, reserved.replay, plan.requestHash);
+    }
 
     const { row, resolved } = reserved;
     const sent = await this.send(resolved, row, reserved.document);
@@ -498,23 +543,85 @@ export class FiscalIssuanceService<Tx = unknown> {
   }
 
   /**
+   * FIX-O17 (M-1): o preparo da emissão, FORA da transação dela. Cada passo pega a conexão dele e a devolve antes do próximo: a
+   * origem numa transação curta; o cálculo da prévia (perfil, regras, tabelas), o emissor com a guarda do certificado e a cota
+   * pelas conexões deles. Antes, tudo isso rodava com a transação da emissão aberta: duas emissões ao mesmo tempo num pool
+   * pequeno (o do worker tem 2) seguravam uma conexão cada e esperavam a segunda até o tempo esgotar.
+   *
+   * As recusas saem na MESMA ordem de antes (dono, nota viva, tentativa substituída, cálculo, prévia velha, emissor/certificado,
+   * cota); a guarda do certificado continua falha fechada (lança aqui, nada é reservado nem gasto). A transação da emissão
+   * confere de novo o que é do banco — chave, origem, dono, nota viva e última tentativa — e só grava se nada mudou.
+   */
+  private async prepareIssue(ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan, preflight: FiscalComposePreflight | undefined): Promise<PreparedIssue> {
+    const read = await this.deps.backend.transaction(scope, async (tx) => {
+      const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId });
+      const { purpose, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
+      const sealed = latest && this.deps.requestVault && this.resendCandidate(latest, plan.previewHash) !== null
+        ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
+      return { origin, purpose, latest, sealed };
+    });
+    const knownAt = this.now();
+    // Sem transação aberta: quem lê o banco no cálculo usa a conexão dele (a leitura com `tx` cai na do próprio serviço).
+    const composition = await this.deps.composer.compose(undefined, {
+      scope, actorId: ctx.actorId, origin: read.origin, type: plan.type, purpose: read.purpose, establishmentId: plan.establishmentId, knownAt,
+      ...(preflight ? { preflight } : {}),
+    });
+    if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
+    const base = { origin: read.origin, latest: read.latest, knownAt, composition };
+    // F4-E5: a última tentativa não chegou (o emissor disse que não a tem): reenvia ESSA nota, mesma referência e corpo.
+    const resend = read.latest ? await this.planSameReferenceResend(ctx, read.latest, read.sealed, plan.previewHash) : null;
+    if (resend) return { ...base, resend, route: null };
+    const route = await this.deps.providers.forIssue(scope, { type: plan.type, establishmentId: plan.establishmentId, cityIbge: composition.cityIbge });
+    await this.deps.quota?.assertAvailable(scope);
+    return { ...base, resend: null, route };
+  }
+
+  /** "Só os seus", nota viva da origem e tentativa substituída — no preparo e de novo na transação da emissão. */
+  private async checkOrigin(tx: Tx, ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan, origin: FiscalOriginSnapshot) {
+    if (ctx.ownOnly && origin.ownerUserId !== ctx.actorId) {
+      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'fiscal', action: 'create' }));
+    }
+    const purpose = purposeForOrigin(origin.kind);
+    const key = { originKind: origin.kind, originId: origin.id, type: plan.type, purpose };
+    const live = await this.repository.findLiveByOrigin(tx, scope, key);
+    if (live) throw new FiscalIssuanceError('FISCAL_DOCUMENT_ALREADY_ISSUED', undefined, { documentId: live.id });
+    const latest = await this.repository.findLatestAttempt(tx, scope, key);
+    if (plan.retryOf && latest && latest.id !== plan.retryOf.id) {
+      throw new FiscalIssuanceError('FISCAL_RETRY_SUPERSEDED', undefined, { documentId: latest.id });
+    }
+    return { purpose, key, latest };
+  }
+
+  /**
    * F4-E5: a nota `erro_envio` volta a `enviando` para ser reenviada com a MESMA referência e o MESMO corpo, só quando: o
    * emissor disse que não a tem (ou que a autoridade não a recebeu), a prévia confirmada é a mesma da nota, o corpo da 1ª
    * transmissão está guardado e a conexão do emissor é a mesma do envio. Fora disso, `null`: segue a tentativa nova.
    */
-  private async prepareSameReferenceResend(
-    tx: Tx, ctx: FiscalActorContext, latest: FiscalDocumentRow, previewHash: string,
-  ): Promise<{ row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> } | null> {
+  private resendCandidate(latest: FiscalDocumentRow, previewHash: string): ResendReason | null {
     const reason = sameReferenceResendReason(latest);
     if (reason === null || latest.previewHash !== previewHash || latest.providerRequestStored !== true) return null;
-    if (!canTransition(latest.status, 'enviando', 'reenvio_mesma_referencia')) return null;
-    const sealed = this.deps.requestVault ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
+    return canTransition(latest.status, 'enviando', 'reenvio_mesma_referencia') ? reason : null;
+  }
+
+  /** FIX-O17 (M-1): o emissor que emitiu a nota e a cota, conferidos no preparo (fora da transação). */
+  private async planSameReferenceResend(
+    ctx: FiscalActorContext, latest: FiscalDocumentRow, sealed: Record<string, unknown> | null, previewHash: string,
+  ): Promise<ResendPlan | null> {
+    const reason = this.resendCandidate(latest, previewHash);
+    if (reason === null) return null;
     const document = sealed && this.deps.requestVault ? this.deps.requestVault.open(ctx, latest.id, sealed) : null;
     if (!document) return null;
     const resolved = await this.deps.providers.forDocument(ctx, latest);
     const connectionRef = resolved.context.credential.connectionRef ?? null;
     if (latest.providerConnectionRef == null || connectionRef !== latest.providerConnectionRef) return null;
     await this.deps.quota?.assertAvailable(ctx);
+    return { reason, resolved, document };
+  }
+
+  /** Na transação da emissão: a nota volta a `enviando` (a versão tem de ser a do preparo) e o reenvio entra na linha do tempo. */
+  private async applySameReferenceResend(
+    tx: Tx, ctx: FiscalActorContext, latest: FiscalDocumentRow, plan: ResendPlan,
+  ): Promise<{ row: FiscalDocumentRow; resolved: ResolvedFiscalProvider; document: Readonly<Record<string, unknown>> }> {
     const at = this.now();
     const updated = await this.repository.applyOutcome(tx, ctx, latest.id, latest.rowVersion, {
       status: 'enviando', providerStatus: 'enviando', providerHttpStatus: 0, providerResponse: {}, ...EMPTY_PROOF, rejection: null,
@@ -524,10 +631,10 @@ export class FiscalIssuanceService<Tx = unknown> {
     if (!updated) throw new FiscalIssuanceError('FISCAL_DOCUMENT_CONCURRENT_UPDATE');
     await this.repository.appendEvent(tx, ctx, {
       documentId: latest.id, kind: 'reenvio', result: 'processando', statusBefore: latest.status, statusAfter: 'enviando', protocol: null,
-      providerStatus: null, httpStatus: null, errorCode: null, message: sameReferenceResendMessage(reason), actorId: ctx.actorId, actorKind: ctx.actorKind,
+      providerStatus: null, httpStatus: null, errorCode: null, message: sameReferenceResendMessage(plan.reason), actorId: ctx.actorId, actorKind: ctx.actorKind,
       occurredAt: at.toISOString(),
     });
-    return { row: updated, resolved, document };
+    return { row: updated, resolved: plan.resolved, document: plan.document };
   }
 
   /** F4-E1 + G1: arquiva o que faltar (XML autorizado, PDF, XML do evento). Nunca lança: a rotina tenta de novo. */
@@ -620,6 +727,7 @@ export class FiscalIssuanceService<Tx = unknown> {
     let message: string | null = null;
     let result: FiscalDocumentEventResult;
     let cancelProof: CancellationEventProof | null = null;
+    let cancelRejected: ProviderEventOutcome | null = null;
 
     if (sent.outcome) {
       const normalized = normalizeOutcome(row, sent.outcome);
@@ -629,6 +737,15 @@ export class FiscalIssuanceService<Tx = unknown> {
         cancelProof = cancellationProofFromOutcome(row.type, sent.outcome);
         if (!cancelProof) normalized.status = 'cancelamento_pendente';
       }
+      // FIX-O16 (I-3): de `cancelamento_pendente`, o documento "autorizado" só volta a autorizada com a recusa EXPLÍCITA do evento
+      // (causa `resultado_cancelamento`, pedido limpo); sem ela, a nota fica pendente e a reconsulta continua.
+      if (row.status === 'cancelamento_pendente' && normalized.status === 'autorizada') {
+        if (sent.cancelEvent?.status === 'rejeitado') cancelRejected = sent.cancelEvent;
+        else {
+          normalized.status = 'cancelamento_pendente';
+          message = 'O emissor ainda mostra a nota autorizada, sem resposta do evento de cancelamento: o cancelamento continua pendente e o DZ23 consulta de novo.';
+        }
+      }
       providerStatus = sent.outcome.providerStatus.slice(0, MAX_PROVIDER_STATUS);
       providerHttpStatus = Number.isSafeInteger(sent.outcome.httpStatus) ? sent.outcome.httpStatus : 0;
       providerResponse = boundedResponse(sent.outcome.raw);
@@ -637,12 +754,12 @@ export class FiscalIssuanceService<Tx = unknown> {
         errorCode = 'FISCAL_CONSULT_OTHER_CONNECTION';
         message = 'O emissor respondeu que não tem esta nota (ou que ela não saiu), mas a consulta não foi feita pela mesma conexão '
           + '(conta e credencial) usada no envio: a situação foi mantida. Confira na conta do emissor usada no envio.';
-      } else if (canTransition(row.status, normalized.status, cause)) {
+      } else if (canTransition(row.status, normalized.status, cancelRejected ? 'resultado_cancelamento' : cause)) {
         status = normalized.status;
         proof = AUTHORIZED_FAMILY.includes(row.status) ? pickProof(row) : normalized.proof;
         rejection = normalized.rejection;
         result = eventResultOf(status);
-        message = rejection?.message ?? null;
+        message = rejection?.message ?? message;
       } else {
         result = 'falha';
         errorCode = 'FISCAL_TRANSITION_FORBIDDEN';
@@ -673,6 +790,8 @@ export class FiscalIssuanceService<Tx = unknown> {
       pendingSince: schedule.pendingSince, nextCheckAt: schedule.nextCheckAt, checkCount: schedule.checkCount, alertAt: schedule.alertAt,
       lastCheckedAt: schedule.lastCheckedAt,
       ...(becameCancelled ? { cancelledAt } : {}),
+      // FIX-O16 (I-3): recusa explícita do evento: o pedido sai, e um novo cancelamento (mesma chave inclusive) vai ao emissor.
+      ...(cancelRejected && status === 'autorizada' ? { cancelRequest: null } : {}),
       // F4-E5 (retenção LGPD): fora da incerteza (e fora do erro_envio que pede o reenvio), o corpo guardado sai junto.
       ...(row.providerRequestStored === true && !keepsProviderRequest({ status, providerStatus, providerResponse }) ? { clearProviderRequest: true } : {}),
     };
@@ -706,6 +825,15 @@ export class FiscalIssuanceService<Tx = unknown> {
       outcome: sent.outcome ? 'success' : 'failure', httpStatus: sent.outcome ? providerHttpStatus : null, errorCode, actorId: ctx.actorId,
       requestId: ctx.requestId ?? null,
     });
+    if (cancelRejected && status === 'autorizada') {
+      const code = (cancelRejected.rejection?.code ?? 'rejeitado').slice(0, 60);
+      const reason = (cancelRejected.rejection?.message ?? 'A autoridade recusou o cancelamento.').slice(0, MAX_MESSAGE);
+      await this.repository.appendEvent(tx, ctx, {
+        documentId: row.id, kind: 'cancelamento', result: 'rejeitado', statusBefore: row.status, statusAfter: 'autorizada', protocol: null,
+        providerStatus: providerStatus || null, httpStatus: providerHttpStatus, errorCode: code,
+        message: `A autoridade recusou o cancelamento: ${reason} A nota continua autorizada.`, actorId: ctx.actorId, actorKind: ctx.actorKind, occurredAt: at.toISOString(),
+      });
+    }
     if (becameCancelled && cancelledAt !== null) {
       // F4-E1: o evento de cancelamento homologado na linha do tempo (o XML dele é guardado pela G1) e os efeitos
       // (H4: retenções revertidas; o título NÃO é cancelado — ADR-0006 §2.4) na MESMA transação.
@@ -777,6 +905,15 @@ export class FiscalIssuanceService<Tx = unknown> {
         outcome: await resolved.client.consult(resolved.context, { type: row.type, reference: row.reference }), notReached: false,
         connectionRef: resolved.context.credential.connectionRef ?? null,
       };
+      // FIX-O16 (I-3): o documento ainda "autorizado" não tira a nota do cancelamento pendente; só a recusa EXPLÍCITA do evento.
+      if (row.status === 'cancelamento_pendente' && sent.outcome?.status === 'autorizada' && resolved.client.cancellationEvent) {
+        // Sem resposta do evento: fica pendente (falha fechada). FIX-O18 (R4): avisa no log, só com o código.
+        sent.cancelEvent = await resolved.client.cancellationEvent(resolved.context, { type: row.type, reference: row.reference }).catch((error: unknown) => {
+          this.deps.logger?.error({ event: 'fiscal.recheck.cancellation_event_unavailable', documentId: row.id, code: capabilityErrorCode(error) },
+            'aviso: não foi possível ler o evento de cancelamento no emissor agora; a nota continua com o cancelamento pendente');
+          return null;
+        });
+      }
     } catch (error) {
       sent = providerFailure(error);
     }
@@ -827,6 +964,11 @@ type SendResult = {
   outcome?: ProviderOutcome; error?: { code: string; message: string; statusCode?: number } & Error; notReached: boolean;
   /** F4-FIX-DS-D (item 7): identidade da conexão usada na consulta. */
   connectionRef?: string | null;
+  /**
+   * FIX-O16 (I-3): nota em `cancelamento_pendente` e a consulta do DOCUMENTO diz "autorizada": a situação do EVENTO de cancelamento
+   * (`client.cancellationEvent`). `undefined`/`null` = sem informação explícita (a nota fica pendente).
+   */
+  cancelEvent?: ProviderEventOutcome | null;
 };
 
 /** "Nunca saiu" dito pelo emissor na consulta: não encontrado (404 inequívoco) ou `erro_envio` explícito do open_notas_br. */

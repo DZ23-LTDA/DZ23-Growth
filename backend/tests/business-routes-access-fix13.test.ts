@@ -4,7 +4,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { FiscalFocusService } from '../api/src/fiscal-focus/index.js';
+import { FiscalFocusService, FocusNfeClient } from '../api/src/fiscal-focus/index.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -37,7 +37,7 @@ import type { WorkspaceModuleAccess } from '../api/src/workspace-records/index.j
  *   - gravações de notas fiscais (emitir, importar, conciliar, consultar, cancelar, certificado)
  *     cobertas por perfil; elas exigem também dono/administrador (INTEGRATION_MANAGEMENT_FORBIDDEN
  *     para o gerente, depois do perfil); F4-L1: emitir, cancelar e o certificado pela rota antiga respondem
- *     410 RESOURCE_MOVED depois do perfil, sem chamar serviço;
+ *     410 RESOURCE_MOVED depois do perfil, sem chamar serviço; FIX-O16 (I-2): reconsultar e conciliar também;
  *   - ordem: com os módulos desligados e sem licença, quem não tem a ação recebe 403 do PERFIL;
  *   - o token traz o papel do vínculo (papel do RBAC derivado do papel da empresa).
  */
@@ -145,12 +145,10 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
     list: vi.spyOn(context.app.workspaceRecords, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50 }),
     listAll: vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]),
   };
-  // Notas fiscais: nenhuma chamada sai para a Focus NFe (o serviço responde "chegou"). F4-L1: emitir, cancelar e o
-  // certificado saíram do serviço antigo (as rotas respondem 410 sem chamar serviço).
-  const fiscal = {
-    consult: vi.spyOn(FiscalFocusService.prototype, 'consult').mockRejectedValue(reached()),
-    reconcileInvoices: vi.spyOn(FiscalFocusService.prototype, 'reconcileInvoices').mockRejectedValue(reached()),
-  };
+  // Notas fiscais: nenhuma chamada sai para a Focus NFe. F4-L1: emitir, cancelar e o certificado saíram do serviço antigo;
+  // FIX-O16 (I-2): reconsultar e conciliar também (as rotas respondem 410 sem chamar serviço). A importação da nota
+  // recebida para antes (CNPJ da empresa). Os espiões contam qualquer chamada ao cliente da Focus NFe.
+  const fiscal = countCalls(FocusNfeClient.prototype);
   const app = context.app as unknown as Record<string, object>;
   const services = [
     app.inventoryStock!, app.inbox!, app.pos!, app.workspaceRecords!, app.documents!, app.companySettings!,
@@ -290,8 +288,9 @@ const fiscalReadRoutes: Route[] = [
 const fiscalWriteRoutes: Route[] = [
   { method: 'POST', url: '/api/fiscal/documents', payload: { type: 'nfe', reference: 'REF0001', payload: { natureza_operacao: 'Venda' } }, target: ['fiscal', 'create'], moved: true },
   { method: 'POST', url: '/api/fiscal/imports/received-nfe', payload: { accessKey: '3'.repeat(44) }, target: ['fiscal', 'create'], ownerRole: true },
-  { method: 'POST', url: '/api/fiscal/documents/reconcile', payload: {}, target: ['fiscal', 'edit'], ownerRole: true },
-  { method: 'POST', url: `/api/fiscal/documents/${id}/refresh`, payload: {}, target: ['fiscal', 'edit'], ownerRole: true },
+  // FIX-O16 (I-2): reconsultar e conciliar pela rota antiga saíram (410 depois do perfil, sem serviço nem Focus).
+  { method: 'POST', url: '/api/fiscal/documents/reconcile', payload: {}, target: ['fiscal', 'edit'], moved: true },
+  { method: 'POST', url: `/api/fiscal/documents/${id}/refresh`, payload: {}, target: ['fiscal', 'edit'], moved: true },
   { method: 'POST', url: `/api/fiscal/documents/${id}/cancel`, payload: { justification: 'Cancelamento de teste da FIX15' }, target: ['fiscal', 'delete'], moved: true },
   { method: 'POST', url: '/api/fiscal/certificate', payload: { filename: 'empresa.pfx', certificateBase64, password: 'senha-de-teste' }, target: ['settings', 'edit'], moved: true },
 ];
@@ -363,9 +362,8 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
           if (!presetAllows(member, 'sales', 'create')) expect(context.records.create).not.toHaveBeenCalled();
         }
         if (!presetAllows(member, 'pos', 'delete') && !presetAllows(member, 'sales', 'delete')) expect(context.records.delete).not.toHaveBeenCalled();
-        if (!OWNER_ROLE_MEMBERS.has(member)) {
-          for (const spy of Object.values(context.fiscal)) expect(spy).not.toHaveBeenCalled();
-        }
+        // Nenhum perfil chega à Focus NFe por estas rotas (FIX-O16: reconsultar e conciliar também saíram).
+        for (const spy of context.fiscal) expect(spy.mock.calls).toHaveLength(0);
         if (!presetAllows(member, 'inventory', 'create')) expect(context.inventory.recordManualMovement).not.toHaveBeenCalled();
         if (!presetAllows(member, 'inventory', 'view')) expect(context.inventory.listMovements).not.toHaveBeenCalled();
       } finally {
@@ -375,17 +373,21 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
     });
   });
 
-  it('o dono importa, concilia e consulta (o serviço fiscal é chamado); emitir, cancelar e o certificado antigos → 410 (F4-L1)', async () => {
+  it('o dono importa (chega ao serviço); emitir, cancelar, certificado (F4-L1), reconsultar e conciliar (FIX-O16) antigos → 410', async () => {
     const context = await appWithMembers();
     try {
       for (const route of fiscalWriteRoutes) {
+        const before = context.serviceCalls();
         const response = await send(context.app, 'dono-1', route);
         expect(response.statusCode, `${route.method} ${route.url}: ${response.body}`).not.toBe(403);
-        if (route.moved) expect(response.statusCode, `${route.method} ${route.url}`).toBe(410);
+        if (route.moved) {
+          expect(response.statusCode, `${route.method} ${route.url}`).toBe(410);
+          expect(context.serviceCalls(), `${route.method} ${route.url}`).toBe(before);
+        } else {
+          expect(context.serviceCalls(), `${route.method} ${route.url}`).toBeGreaterThan(before);
+        }
       }
-      for (const spy of [context.fiscal.reconcileInvoices, context.fiscal.consult]) {
-        expect(spy).toHaveBeenCalledTimes(1);
-      }
+      for (const spy of context.fiscal) expect(spy.mock.calls).toHaveLength(0);
     } finally {
       await context.close();
       vi.restoreAllMocks();

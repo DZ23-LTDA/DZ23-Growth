@@ -402,6 +402,30 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     try {
       const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal' }));
       expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+      // FIX-O18 (R3): a recusa da autoridade fica na listagem de eventos no formato que a reconsulta do DZ23 lê.
+      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
+    } finally {
+      simulator.advanceClock(-169 * 3_600_000);
+    }
+    // Registrado: o item da listagem não traz o documento (a chave da nota para conferir a prova) → incerto, falha fechada; quem
+    // conclui "cancelada" é a consulta do documento (`prova_evento`). Documento sem evento de cancelamento → null.
+    expect(await adapter().cancellationEvent(ctx(), { type: 'nfce', reference })).toMatchObject({ status: 'situacao_incerta' });
+    const intact = ref();
+    await adapter().issue(ctx(), { type: 'nfce', reference: intact, document: documentoV2('nfce') });
+    expect(await adapter().cancellationEvent(ctx(), { type: 'nfce', reference: intact })).toBeNull();
+  });
+
+  it('FIX-O19 (T8): recusas seguidas do cancelamento ganham números de evento distintos (sequência única do documento por tipo de evento)', async () => {
+    const old = ref();
+    await adapter().issue(ctx(), { type: 'cte', reference: old, document: documentoV2('cte') });
+    simulator.advanceClock(169 * 3_600_000);
+    try {
+      for (const justification of ['Cancelamento SINTETICO fora do prazo legal', 'Segunda tentativa SINTETICO de cancelamento fora do prazo']) {
+        const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification }));
+        expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+      }
+      const listed = await adapter().listEvents(ctx(), { type: 'cte', reference: old });
+      expect(listed.map((item) => [item.tipo, item.estado, item.nSeqEvento])).toEqual([['cancelamento', 'rejeitado', 1], ['cancelamento', 'rejeitado', 2]]);
     } finally {
       simulator.advanceClock(-169 * 3_600_000);
     }

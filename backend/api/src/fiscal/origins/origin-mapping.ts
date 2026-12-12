@@ -5,12 +5,14 @@
  * - Grupo do item pelo tipo no catálogo: produto e kit → produto (NF-e/NFC-e); serviço → serviço (NFS-e).
  * - Desconto: o da linha + a parte do desconto do cabeçalho que a venda já rateou para ela (`allocatedDiscountCents`);
  *   o cabeçalho do rascunho fica com desconto zero (nada de rateio em dobro).
- * - Destinatário: pessoa da venda (PF, PJ ou estrangeiro), endereço principal (UF e município IBGE) e o indicador de
+ * - Destinatário: pessoa da venda (PF, PJ ou estrangeiro), endereço principal (sem ele, o de cobrança e só então o de entrega —
+ *   FIX-O19, R-F4-41; UF e município IBGE) e o indicador de
  *   contribuinte do ICMS (indIEDest: contribuinte 1, isento 2, não contribuinte 9). Consumidor final: PF, ou PJ que não
  *   é contribuinte do ICMS (decisão registrada no relatório da H1; o contador revê na regra de operação).
  */
 
 import { normalizeFiscalCode } from '../../../../shared/src/fiscal-codes.js';
+import { pickFiscalPartyAddress } from '../party-address-order.js';
 import { ORIGIN_LINKS } from './origin.types.js';
 
 import type { SalesDocument } from '../../../../shared/src/sales.js';
@@ -36,7 +38,8 @@ export const TAXPAYER_CODE = { contribuinte: '1', isento: '2', nao_contribuinte:
 /** Destinatário a partir da pessoa da venda; `gaps` = o que falta para NF-e e NFS-e. */
 export function recipientFromParty(party: OriginParty): OriginRecipient {
   const kind = party.kind === 'pj' ? 'pj' : party.kind === 'pf' ? 'pf' : 'exterior';
-  const address = party.addresses.find((entry) => entry.kind === 'principal') ?? party.addresses[0];
+  // FIX-O19 (T6, R-F4-41): principal → cobrança → entrega (nunca a entrega só por estar na 1ª posição).
+  const address = pickFiscalPartyAddress(party.addresses);
   const icmsTaxpayer = TAXPAYER_CODE[party.taxpayerIndicator] ?? '9';
   const gaps: OriginGap[] = [];
   const gap = (field: string, what: string) => gaps.push({

@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { EMITTER_UNAVAILABLE } from '../providers/capability-error-code.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { dceRoleStatus } from './dce-capabilities.js';
 import { dceTotalCents, dceItemValueCents } from './dce-document.builder.js';
@@ -49,7 +50,12 @@ export interface DcePreview {
   issues: DceIssue[];
   /** Sem erro de regra e papel credenciado. */
   canEmit: boolean;
-  role: { role: DceEmitterRole; credentialed: boolean | null; step: string | null };
+  /**
+   * `credentialed`: `true` credenciado, `false` o emissor informou e o papel não está, `null` não informado. FIX-O16:
+   * `emitterUnavailable` = não foi possível perguntar ao emissor agora (a tela diz "não foi possível confirmar agora", não
+   * "credenciamento pendente"; `credentialed` fica `null` e sem passo do credenciamento).
+   */
+  role: { role: DceEmitterRole; credentialed: boolean | null; emitterUnavailable: boolean; step: string | null };
   notice: string;
 }
 
@@ -179,7 +185,9 @@ export class DceDeclarationService<Tx = unknown> {
     });
     const issues = validateDce(resolved);
     // FIX-O15 (item 5 da auditoria): a pergunta ao emissor (capacidades por HTTP) depois de fechar a transação.
-    const credentialed = await dceRoleStatus(this.deps.capabilities, scope, declaration.establishmentId, resolved.emitterRole);
+    const status = await dceRoleStatus(this.deps.capabilities, scope, declaration.establishmentId, resolved.emitterRole);
+    const emitterUnavailable = status === EMITTER_UNAVAILABLE;
+    const credentialed = emitterUnavailable ? null : status;
     return {
       declarationId: declaration.id,
       previewHash: dcePreviewHash(resolved),
@@ -192,7 +200,10 @@ export class DceDeclarationService<Tx = unknown> {
       recipient: { name: resolved.recipient.name, document: maskedDceDocument(resolved.recipient) },
       issues,
       canEmit: credentialed === true && !issues.some((issue) => issue.severity === 'erro'),
-      role: { role: resolved.emitterRole, credentialed, step: credentialed === true ? null : DCE_CREDENTIAL_STEPS[resolved.emitterRole] },
+      role: {
+        role: resolved.emitterRole, credentialed, emitterUnavailable,
+        step: credentialed === true || emitterUnavailable ? null : DCE_CREDENTIAL_STEPS[resolved.emitterRole],
+      },
       notice: DCE_NOTICE,
     };
   }

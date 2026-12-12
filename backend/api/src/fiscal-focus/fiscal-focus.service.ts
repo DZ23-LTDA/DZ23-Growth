@@ -29,10 +29,11 @@ export interface FiscalFocusServiceOptions {
 }
 
 /**
- * F4-L1: o serviço do caminho antigo ficou só com a LEITURA das notas antigas (prontidão, lista, detalhe, XML/DANFE,
- * reconsulta e conciliação das pendentes). Emitir com payload cru, cancelar e enviar o certificado saíram: as rotas
- * antigas respondem 410 com o caminho v2 (plugins/public-fiscal-focus.ts) e o banco recusa nota nova sem origem e
- * cálculo (migração 20261210001430).
+ * F4-L1: o serviço do caminho antigo ficou só com a LEITURA das notas antigas (prontidão, lista, detalhe, XML/DANFE).
+ * Emitir com payload cru, cancelar e enviar o certificado saíram: as rotas antigas respondem 410 com o caminho v2
+ * (plugins/public-fiscal-focus.ts) e o banco recusa nota nova sem origem e cálculo (migração 20261210001430).
+ * FIX-O16 (I-2, R-F4-21): a reconsulta e a conciliação (que chamavam a Focus e regravavam a nota) também saíram — a nota
+ * antiga só é consultada; o repositório só enxerga `model_version = 1`.
  */
 export class FiscalFocusService {
   private readonly now: () => Date;
@@ -62,7 +63,7 @@ export class FiscalFocusService {
    */
   async list(context: FiscalActorContext, limit = 100, scope: FiscalOwnershipScope = {}): Promise<FiscalDocumentView[]> {
     const records = await this.options.repository.list(context, limit, scope.ownOnly ? { createdBy: context.actorId } : {});
-    return records.filter((record) => !scope.ownOnly || record.createdBy === context.actorId).map(toView);
+    return records.filter((record) => (!scope.ownOnly || record.createdBy === context.actorId) && isLegacy(record)).map(toView);
   }
 
   /**
@@ -74,9 +75,9 @@ export class FiscalFocusService {
     Promise<{ items: FiscalDocumentView[]; nextCursor: string | null }> {
     const before = cursor === null ? undefined : decodeLegacyCursor(cursor);
     const records = await this.options.repository.list(context, limit + 1, {
-      legacyOnly: true, ...(scope.ownOnly ? { createdBy: context.actorId } : {}), ...(before ? { before } : {}),
+      ...(scope.ownOnly ? { createdBy: context.actorId } : {}), ...(before ? { before } : {}),
     });
-    const visible = records.filter((record) => (!scope.ownOnly || record.createdBy === context.actorId) && (record.modelVersion ?? 1) === 1);
+    const visible = records.filter((record) => (!scope.ownOnly || record.createdBy === context.actorId) && isLegacy(record));
     const page = visible.slice(0, limit);
     const last = page[page.length - 1];
     return { items: page.map(toView), nextCursor: visible.length > limit && last ? encodeLegacyCursor(last) : null };
@@ -98,7 +99,7 @@ export class FiscalFocusService {
     if (typeof client.downloadArtifact !== 'function') {
       throw new FiscalFocusError(
         'FISCAL_PROVIDER_ARTIFACT_UNSUPPORTED',
-        'The selected fiscal provider does not support secure document download.',
+        'O emissor desta nota não permite baixar o arquivo com segurança.',
         409,
       );
     }
@@ -117,47 +118,6 @@ export class FiscalFocusService {
     }
   }
 
-  async consult(context: FiscalActorContext, id: string): Promise<FiscalDocumentView> {
-    const record = await this.requiredDocument(context, id);
-    try {
-      const runtime = await this.requiredProviderRuntime(context, record.providerId);
-      const result = await runtime.client.consult(
-        runtime.credential, record.type, record.reference,
-      );
-      const updated = await this.options.repository.update({
-        ...record,
-        providerStatus: result.providerStatus,
-        providerHttpStatus: result.httpStatus,
-        providerResponse: { ...record.providerResponse, ...result.payload },
-        updatedAt: this.now(),
-      });
-      await this.audit(context, updated, 'consult', 'success', result.httpStatus);
-      return toView(updated);
-    } catch (error) {
-      await this.auditFailure(context, record.providerId, record.type, record.reference, 'consult', error, record.id);
-      throw error;
-    }
-  }
-
-  async reconcileInvoices(
-    context: FiscalActorContext,
-    limit = 50,
-  ): Promise<{ inspected: number; reconciled: number; failed: number; documents: FiscalDocumentView[] }> {
-    const candidates = (await this.options.repository.list(context, Math.min(limit, 200)))
-      .filter((record) => ['submitting', 'processing', 'cancelling', 'error'].includes(record.providerStatus))
-      .slice(0, limit);
-    const documents: FiscalDocumentView[] = [];
-    let failed = 0;
-    for (const record of candidates) {
-      try {
-        documents.push(await this.consult(context, record.id));
-      } catch {
-        failed += 1;
-      }
-    }
-    return { inspected: candidates.length, reconciled: documents.length, failed, documents };
-  }
-
   private async providerRuntime(
     context: FiscalActorContext,
     provider: FiscalProviderId,
@@ -166,7 +126,7 @@ export class FiscalFocusService {
     if (provider !== 'focus_nfe') {
       throw new FiscalFocusError(
         'FISCAL_PROVIDER_NOT_SUPPORTED',
-        'The selected fiscal provider is not available in this deployment.',
+        'O emissor desta nota antiga não está mais disponível.',
         409,
       );
     }
@@ -179,7 +139,7 @@ export class FiscalFocusService {
     if (!runtime) {
       throw new FiscalFocusError(
         'FISCAL_PROVIDER_NOT_CONNECTED',
-        'Connect and validate Focus NFe before performing fiscal operations.',
+        'Conecte e valide a Focus NFe para baixar o arquivo das notas do sistema anterior.',
         409,
       );
     }
@@ -192,9 +152,10 @@ export class FiscalFocusService {
     scope: FiscalOwnershipScope = {},
   ): Promise<FiscalDocumentRecord> {
     const found = await this.options.repository.findById(context, id);
-    // Nota de outra pessoa com "só os seus": responde como inexistente (não revela que existe).
-    const record = found && (!scope.ownOnly || found.createdBy === context.actorId) ? found : undefined;
-    if (!record) throw new FiscalFocusError('FISCAL_DOCUMENT_NOT_FOUND', 'Fiscal document not found.', 404);
+    // Nota de outra pessoa com "só os seus", ou nota nova (FIX-O16: segunda trava além do repositório): responde como
+    // inexistente (não revela que existe).
+    const record = found && isLegacy(found) && (!scope.ownOnly || found.createdBy === context.actorId) ? found : undefined;
+    if (!record) throw new FiscalFocusError('FISCAL_DOCUMENT_NOT_FOUND', 'Nota fiscal não encontrada.', 404);
     return record;
   }
 
@@ -243,6 +204,11 @@ export class FiscalFocusService {
   }
 }
 
+
+/** FIX-O16 (I-2): só a nota do sistema anterior (`model_version` 1; ausente = 1) é vista pelo caminho antigo. */
+function isLegacy(record: FiscalDocumentRecord): boolean {
+  return (record.modelVersion ?? 1) === 1;
+}
 
 export function toView(record: FiscalDocumentRecord): FiscalDocumentView {
   return {

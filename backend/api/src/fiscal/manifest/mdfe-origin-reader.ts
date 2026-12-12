@@ -73,7 +73,7 @@ export async function readManifestOrigin<Tx>(
 
   const cities = [...new Set([...row.loadingCities, ...row.unloading.map((item) => item.cityIbge), ...(emitter.cityIbge ? [emitter.cityIbge] : [])])];
   const cityNames: Record<string, string | null> = {};
-  for (const city of cities) cityNames[city] = await backend.municipalities.nameOf(scope, city, row.factDate);
+  for (const city of cities) cityNames[city] = await backend.municipalities.nameOf(scope, city, row.factDate, tx);
 
   const carrier = await backend.repository.carrierSettings(tx, scope, row.establishmentId);
   const { tenantId: _t, companyId: _c, createIdempotencyKeyHash: _k, createRequestHash: _h, lastUpdateKeyHash: _u, lastUpdateRequestHash: _r, status: _s, ...manifest } = row;

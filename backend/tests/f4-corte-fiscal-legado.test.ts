@@ -16,7 +16,8 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
  *   - A escrita antiga (`POST /api/fiscal/documents` com payload cru montado no navegador, inclusive CT-e e MDF-e,
  *     `POST /api/fiscal/documents/:id/cancel` e `POST /api/fiscal/certificate`) responde 410 RESOURCE_MOVED com o caminho
  *     novo em `details.next`, depois do perfil e antes de ler o corpo; nada chega à Focus.
- *   - A leitura antiga continua apontando para os mesmos documentos (lista, detalhe, XML/DANFE, reconsulta).
+ *   - A leitura antiga continua apontando para os mesmos documentos (lista, detalhe, XML/DANFE); FIX-O16 (I-2): só os do
+ *     sistema anterior (`model_version = 1`), e reconsultar/conciliar também respondem 410.
  *   - O que ficou sem uso no fiscal-focus saiu (emitir, cancelar, certificado e a gravação de nota nova no repositório).
  *   - Migração 20261210001430: gatilho que recusa nota nova sem origem/cálculo (regra por modelo) e o relatório das antigas.
  * CT-e e MDF-e NÃO são cortados no caminho novo (DEC-69): só a escrita antiga deles sai.
@@ -107,15 +108,15 @@ describe('F4-L1: leitura antiga continua apontando para os mesmos documentos', (
 });
 
 describe('F4-L1: o que ficou sem uso no fiscal-focus saiu', () => {
-  it('o serviço antigo não emite, não cancela e não envia certificado; só lê, baixa e reconsulta', () => {
+  it('o serviço antigo não emite, não cancela, não envia certificado nem reconsulta (FIX-O16); só lê e baixa', () => {
     const methods = Object.getOwnPropertyNames(fiscalFocus.FiscalFocusService.prototype);
-    for (const removed of ['issue', 'cancel', 'uploadCertificate']) expect(methods, removed).not.toContain(removed);
-    for (const kept of ['readiness', 'list', 'get', 'downloadArtifact', 'consult', 'reconcileInvoices']) expect(methods, kept).toContain(kept);
+    for (const removed of ['issue', 'cancel', 'uploadCertificate', 'consult', 'reconcileInvoices']) expect(methods, removed).not.toContain(removed);
+    for (const kept of ['readiness', 'list', 'listLegacyPage', 'get', 'downloadArtifact']) expect(methods, kept).toContain(kept);
   });
 
-  it('o repositório antigo não grava nota nova nem reserva cancelamento', () => {
+  it('o repositório antigo não grava nota (nem nova, nem a antiga: FIX-O16) nem reserva cancelamento', () => {
     const methods = Object.getOwnPropertyNames(fiscalFocus.DrizzleFiscalDocumentRepository.prototype);
-    for (const removed of ['insert', 'claimCancellation', 'deleteSubmittingReservation', 'findByReference', 'findByIssueIdempotencyKey']) {
+    for (const removed of ['insert', 'update', 'claimCancellation', 'deleteSubmittingReservation', 'findByReference', 'findByIssueIdempotencyKey']) {
       expect(methods, removed).not.toContain(removed);
     }
   });

@@ -68,8 +68,9 @@ export interface OpenNotasSimulator {
    */
   forceRule(reference: string, rule: RegraTeste): void;
   /**
-   * F4-FIX-O15 (ONB-T29): liga/desliga "RNTRC do transportador no cofre" do estabelecimento deste CNPJ no tenant de mesma raiz
-   * (8 primeiros caracteres) — só para o teste mostrar o caminho sem a declaração. Não muda rota do contrato v2.
+   * F4-FIX-O15 (ONB-T29): liga/desliga "RNTRC do transportador no cofre" do estabelecimento deste CNPJ no tenant dono dele —
+   * FIX-O16: o CNPJ COMPLETO do tenant (ou um que ele já declara), não a raiz — só para o teste mostrar o caminho sem a
+   * declaração. CNPJ de ninguém = erro. Não muda rota do contrato v2.
    */
   setRntrcConfigured(cnpj: string, configured: boolean): void;
   close(): Promise<void>;
@@ -208,7 +209,8 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
     },
     setRntrcConfigured(cnpj: string, configured: boolean) {
       const normalized = cnpj.toUpperCase();
-      const owners = [...tenants.values()].filter((tenant) => tenant.cnpj.slice(0, 8) === normalized.slice(0, 8));
+      // FIX-O16 (6): casa o CNPJ COMPLETO (o do tenant ou um que ele já declara), nunca a raiz: outro tenant da mesma raiz não muda.
+      const owners = [...tenants.values()].filter((tenant) => tenant.cnpj.toUpperCase() === normalized || tenant.rntrcConfigurado.has(normalized));
       if (owners.length === 0) throw new Error('OPEN_NOTAS_SIMULATOR_UNKNOWN_CNPJ');
       for (const tenant of owners) {
         if (configured) tenant.rntrcConfigurado.add(normalized);

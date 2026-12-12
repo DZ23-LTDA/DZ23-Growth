@@ -214,6 +214,12 @@ const ERRORS = {
     message: 'Credenciamento da DC-e pendente: o emissor ainda não confirmou que esta empresa pode emitir a DC-e neste papel. Veja o passo a passo do '
       + 'credenciamento (Manual DC-e, Anexo III) e tente de novo depois da confirmação. Nada foi enviado.',
   },
+  // FIX-O16 (item 1): o emissor não respondeu à pergunta dos papéis (fora do ar ou conexão recusada) ≠ credenciamento pendente.
+  DCE_EMITTER_UNAVAILABLE: {
+    status: 409,
+    message: 'Não foi possível confirmar agora com o emissor fiscal o credenciamento da DC-e desta empresa. Tente de novo em instantes; '
+      + 'se continuar, confira a conexão do emissor em Configurações fiscais. Nada foi enviado.',
+  },
 } as const;
 
 export type DceErrorCode = keyof typeof ERRORS;

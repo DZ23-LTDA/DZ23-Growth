@@ -13,6 +13,7 @@
  */
 
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
+import type { EmitterDeclaration, EmitterUnavailable } from '../providers/capability-error-code.js';
 import type {
   CanonicalFiscalStatus,
   DocumentKind,
@@ -315,10 +316,13 @@ export interface FiscalDocumentComposition {
  * curtas, nunca credencial nem número de registro.
  */
 export interface FiscalComposePreflight {
-  /** CT-e/MDF-e: o open_notas_br declara o RNTRC do transportador no cofre para o estabelecimento (ONB-073/ONB-T29). */
-  openNotasRntrcConfigured?: boolean;
-  /** DC-e: papéis credenciados que o emissor declara (ONB-181); `null` = não informou (pendente). */
-  dceRoles?: readonly string[] | null;
+  /**
+   * CT-e/MDF-e: o open_notas_br declara o RNTRC do transportador no cofre para o estabelecimento (ONB-073/ONB-T29).
+   * FIX-O16: `EMITTER_UNAVAILABLE` = não foi possível perguntar agora (bloqueia com mensagem própria).
+   */
+  openNotasRntrcConfigured?: EmitterDeclaration;
+  /** DC-e: papéis credenciados que o emissor declara (ONB-181); `null` = não informou (pendente); FIX-O16: `EMITTER_UNAVAILABLE`. */
+  dceRoles?: readonly string[] | null | EmitterUnavailable;
 }
 
 export interface FiscalDocumentComposer {

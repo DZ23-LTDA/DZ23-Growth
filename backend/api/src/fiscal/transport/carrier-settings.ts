@@ -19,11 +19,12 @@
 import { sql } from 'drizzle-orm';
 
 import { RNTRC_PATTERN } from '../fleet/fleet.types.js';
-import { capabilityErrorCode } from '../providers/capability-error-code.js';
+import { EMITTER_UNAVAILABLE, capabilityErrorCode } from '../providers/capability-error-code.js';
 import { emitterChoiceFromProfiles } from '../providers/router.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
+import type { EmitterDeclaration } from '../providers/capability-error-code.js';
 import type { DocumentKind, FiscalProviderId } from '../providers/fiscal-provider.port.js';
 import type { FiscalEmitterChoice, FiscalProviderConnections, FiscalRoutingProfiles } from '../providers/router.js';
 
@@ -36,6 +37,11 @@ export interface CarrierSettingsView {
   rntrc: string | null;
   /** O emissor (open_notas_br) declara AGORA ter o RNTRC no cofre dele (ONB-073/ONB-T29; lido na hora, fora da transação). */
   rntrcConfiguredAtEmitter: boolean;
+  /**
+   * FIX-O16 (item 1): não foi possível perguntar ao emissor agora (fora do ar ou conexão recusada); a tela mostra "não foi possível
+   * confirmar agora" em vez de "não". Quem é perguntado é o emissor do CT-e do estabelecimento (item 3).
+   */
+  rntrcEmitterUnavailable: boolean;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -74,11 +80,16 @@ export interface CarrierActorContext<Tx = unknown> {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const empty = (establishmentId: string): CarrierSettingsView => ({ establishmentId, rntrc: null, rntrcConfiguredAtEmitter: false, updatedAt: null, updatedBy: null });
+const empty = (establishmentId: string): CarrierSettingsView => ({
+  establishmentId, rntrc: null, rntrcConfiguredAtEmitter: false, rntrcEmitterUnavailable: false, updatedAt: null, updatedBy: null,
+});
 
 export interface CarrierSettingsOptions {
-  /** FIX-O15: o open_notas_br declara o RNTRC deste estabelecimento no cofre? (`liveOpenNotasRntrc`). Sem ele: "não". */
-  emitterRntrc?(scope: CarrierScope, establishmentId: string): Promise<boolean>;
+  /**
+   * FIX-O15: o open_notas_br declara o RNTRC deste estabelecimento no cofre? (`liveOpenNotasRntrc`). Sem ele: "não".
+   * FIX-O16: `EMITTER_UNAVAILABLE` = não foi possível perguntar agora.
+   */
+  emitterRntrc?(scope: CarrierScope, establishmentId: string): Promise<EmitterDeclaration>;
 }
 
 export class CarrierSettingsService<Tx = unknown> {
@@ -95,8 +106,8 @@ export class CarrierSettingsService<Tx = unknown> {
 
   /** FIX-O15: o "tem no cofre" vem do emissor, lido depois de fechar a transação (nunca da coluna). */
   private async withEmitter(scope: CarrierScope, settings: CarrierSettingsView): Promise<CarrierSettingsView> {
-    const configured = this.options.emitterRntrc ? (await this.options.emitterRntrc(scope, settings.establishmentId)) === true : false;
-    return { ...settings, rntrcConfiguredAtEmitter: configured };
+    const declared = this.options.emitterRntrc ? await this.options.emitterRntrc(scope, settings.establishmentId) : false;
+    return { ...settings, rntrcConfiguredAtEmitter: declared === true, rntrcEmitterUnavailable: declared === EMITTER_UNAVAILABLE };
   }
 
   async setRntrc(ctx: CarrierActorContext<Tx>, establishmentId: string, rntrc: string | null): Promise<{ settings: CarrierSettingsView; changed: boolean }> {
@@ -161,22 +172,36 @@ export function rntrcSatisfied(carrier: CarrierRntrcFlags, emitter: FiscalProvid
 }
 
 /**
+ * O resultado do portão: o emissor escolhido e o que ele sabe do transportador. FIX-O16: `emitterUnavailable` = pelo open_notas_br a
+ * pergunta ao emissor falhou — continua bloqueando (não configurado), mas a recusa tem código e mensagem próprios.
+ */
+export interface RntrcGate {
+  provider: FiscalProviderId;
+  carrier: CarrierRntrcFlags;
+  emitterUnavailable?: true;
+}
+
+/**
  * FIX-O10 (5) + FIX-O11: o emissor que decide o portão e o que ele sabe do transportador. Sem como saber o emissor, vale o
  * padrão (open_notas_br, DEC-69) — falha fechada. Pela Focus sem cadastro, pergunta à conexão da Focus (só sim/não); sem
  * como perguntar, a conexão não conta.
  */
 export async function rntrcGateFor(
   carrier: CarrierRntrcFlags, choice: FiscalEmitterChoice | undefined, scope: CarrierScope, establishmentId: string, type: DocumentKind,
-  preflight?: { openNotasRntrcConfigured?: boolean },
-): Promise<{ provider: FiscalProviderId; carrier: CarrierRntrcFlags }> {
+  preflight?: { openNotasRntrcConfigured?: EmitterDeclaration },
+): Promise<RntrcGate> {
   if (!choice) return { provider: 'open_notas_br', carrier };
   const provider = await choice.providerFor(scope, establishmentId, type);
   if (provider !== 'focus_nfe') {
     // FIX-O15 (R-F4-31): pelo open_notas_br o "tem no cofre" é o que o emissor declara — lido antes da transação (preflight da
     // emissão) ou agora; o que veio na origem não conta. Sem leitor (montagem de teste sem emissor): fica o da origem.
-    if (preflight?.openNotasRntrcConfigured !== undefined) return { provider, carrier: { ...carrier, rntrcConfigured: preflight.openNotasRntrcConfigured } };
-    if (!choice.openNotasRntrcConfigured) return { provider, carrier };
-    return { provider, carrier: { ...carrier, rntrcConfigured: (await choice.openNotasRntrcConfigured(scope, establishmentId, type)) === true } };
+    // FIX-O16: "indisponível" fica falha fechada (não configurado) e marcado, para a recusa dizer "não foi possível confirmar agora".
+    const declared = preflight?.openNotasRntrcConfigured !== undefined
+      ? preflight.openNotasRntrcConfigured
+      : choice.openNotasRntrcConfigured ? await choice.openNotasRntrcConfigured(scope, establishmentId, type) : undefined;
+    if (declared === undefined) return { provider, carrier };
+    const flags = { ...carrier, rntrcConfigured: declared === true };
+    return declared === EMITTER_UNAVAILABLE ? { provider, carrier: flags, emitterUnavailable: true } : { provider, carrier: flags };
   }
   if (carrier.rntrcRegistered === true || !choice.focusConnectionHasRntrc) return { provider, carrier };
   return { provider, carrier: { ...carrier, focusConnectionRntrc: (await choice.focusConnectionHasRntrc(scope)) === true } };
@@ -197,12 +222,13 @@ const readsCarrierCapabilities = (client: unknown): client is LiveCarrierCapabil
 
 /**
  * F4-FIX-O15 (R-F4-31; pedido ONB-T29): o open_notas_br declara ter o RNTRC do transportador no cofre para o estabelecimento?
- * Lê `/v2/capacidades` do emissor do modelo pelo roteador (como a DC-e da M9). Só sim/não: o número nunca vem. Falha fechada:
- * outro emissor, roteador que recusa, emissor fora do ar ou campo ausente = `false`; erro vira aviso no log só com o código.
+ * Lê `/v2/capacidades` do emissor do modelo pelo roteador (como a DC-e da M9). Só sim/não: o número nunca vem. Outro emissor ou
+ * campo ausente = `false` (não declarado). FIX-O16: roteador que recusa ou emissor fora do ar = `EMITTER_UNAVAILABLE` — o portão
+ * continua bloqueando (falha fechada), com mensagem própria; o erro vira aviso no log só com o código.
  */
 export function liveOpenNotasRntrc(
   router: RntrcEmitterRouter, log: { warn?(payload: { code: string; type: DocumentKind }): void } = {},
-): (scope: CarrierScope, establishmentId: string, type: DocumentKind) => Promise<boolean> {
+): (scope: CarrierScope, establishmentId: string, type: DocumentKind) => Promise<EmitterDeclaration> {
   return async (scope, establishmentId, type) => {
     try {
       const route = await router.forIssue(scope, { type, establishmentId, cityIbge: null });
@@ -210,7 +236,7 @@ export function liveOpenNotasRntrc(
       return (await route.client.loadCapabilities(route.context)).carrierRntrcConfigured === true;
     } catch (error) {
       log.warn?.({ code: capabilityErrorCode(error), type });
-      return false;
+      return EMITTER_UNAVAILABLE;
     }
   };
 }
@@ -232,7 +258,8 @@ type CarrierRow = { establishment_id: string; rntrc: string | null; updated_at: 
 const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
 const viewOf = (row: CarrierRow): CarrierSettingsView => ({
   // FIX-O15: o "tem no cofre" não vem do banco (`CarrierSettingsService` pergunta ao emissor).
-  establishmentId: row.establishment_id, rntrc: row.rntrc, rntrcConfiguredAtEmitter: false, updatedAt: iso(row.updated_at), updatedBy: row.updated_by,
+  establishmentId: row.establishment_id, rntrc: row.rntrc, rntrcConfiguredAtEmitter: false, rntrcEmitterUnavailable: false,
+  updatedAt: iso(row.updated_at), updatedBy: row.updated_by,
 });
 
 export function postgresCarrierSettingsStore(database: { withTenantScope<T>(scope: CarrierScope, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> }): CarrierSettingsStore<DatabaseTransaction> {

@@ -71,7 +71,9 @@ const RULES: Readonly<Record<CanonicalFiscalStatus, readonly Rule[]>> = Object.f
   ],
   cancelamento_pendente: [
     { to: 'cancelada', causes: CANCEL_RESULT },
-    { to: 'autorizada', causes: CANCEL_RESULT },
+    // FIX-O16 (I-3): só a resposta EXPLÍCITA do evento de cancelamento (recusado / não saiu) devolve a nota a autorizada; a
+    // consulta do DOCUMENTO dizendo "autorizada" não basta (o evento pode ser registrado depois) — a nota fica pendente.
+    { to: 'autorizada', causes: ['resultado_cancelamento'] },
   ],
   cancelada: [],
   rejeitada: [],

@@ -16,7 +16,7 @@
  *   cancelamento no caixa e o cancelamento do espelho (a sincronização roda depois), a venda cancelada no caixa não emite.
  */
 
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { catalogItems } from '../../catalog/catalog.schema.js';
 import { posSales } from '../../pos/pos.schema.js';
@@ -24,6 +24,7 @@ import { salesDocuments } from '../../sales/sales.schema.js';
 import { parties, partyAddresses } from '../../parties/parties.schema.js';
 import { DrizzleContractsRepository } from '../../recurring-contracts/contracts.repository.js';
 import { DrizzleSalesRepository } from '../../sales/sales.repository.js';
+import { partyAddressFiscalRank } from '../party-address-order.js';
 
 import type { SalesDocument } from '../../../../shared/src/sales.js';
 import type { CatalogItem, CatalogOrigin } from '../../catalog/catalog.types.js';
@@ -107,8 +108,11 @@ export function postgresFiscalOriginSources(database: DatabaseService): FiscalOr
       })
         .from(partyAddresses)
         .where(and(eq(partyAddresses.tenantId, scope.tenantId), eq(partyAddresses.companyId, scope.companyId), eq(partyAddresses.partyId, id),
-          isNull(partyAddresses.deletedAt), inArray(partyAddresses.kind, ['principal', 'cobranca', 'entrega'])));
-      addresses.sort((left, right) => (left.kind === 'principal' ? -1 : right.kind === 'principal' ? 1 : 0));
+          isNull(partyAddresses.deletedAt), inArray(partyAddresses.kind, ['principal', 'cobranca', 'entrega'])))
+        // FIX-O18: ordem determinística. Sem ela, a pessoa sem endereço principal mudava de destinatário entre duas leituras (o 1º
+        // da lista vinha na ordem física da tabela) — e a reconferência da origem na transação da emissão recusaria com "a operação
+        // mudou" sem nada ter mudado. FIX-O19 (T6, R-F4-41): principal → cobrança → entrega, depois posição, `created_at` e id.
+        .orderBy(partyAddressFiscalRank(partyAddresses.kind), asc(partyAddresses.position), asc(partyAddresses.createdAt), asc(partyAddresses.id));
       return {
         id: row.id, kind: row.kind, name: row.name,
         ...(row.documentKind && row.documentValue ? { document: { kind: row.documentKind, value: row.documentValue } } : {}),

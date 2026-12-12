@@ -116368,11 +116368,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
                   "type": "object",
                   "required": [
                     "success",
@@ -116413,7 +116413,11 @@
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
-                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED"
+                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "MDFE_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
+                            "MDFE_EMITTER_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -117671,11 +117675,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
                   "type": "object",
                   "required": [
                     "success",
@@ -117716,7 +117720,11 @@
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
-                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED"
+                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "MDFE_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
+                            "MDFE_EMITTER_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -118147,11 +118155,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+            "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente)",
+                  "description": "409: Conflito (nota viva da origem, prévia velha, chave reusada, tentativa não permitida, emissor não conectado, cálculo ou credenciamento pendente, emissor que não pôde confirmar agora o RNTRC ou o credenciamento)",
                   "type": "object",
                   "required": [
                     "success",
@@ -118192,7 +118200,11 @@
                             "FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE",
                             "FISCAL_CAPABILITY_UNAVAILABLE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
-                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED"
+                            "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "MDFE_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
+                            "MDFE_EMITTER_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -122006,6 +122018,7 @@
                             "FISCAL_TRANSPORT_CONCURRENT_UPDATE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
                             "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
                             "FISCAL_TRANSPORT_TAX_NOT_AVAILABLE",
                             "FISCAL_DELIVERY_PROOF_NOT_ALLOWED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -123016,6 +123029,7 @@
                             "FISCAL_TRANSPORT_CONCURRENT_UPDATE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
                             "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
                             "FISCAL_TRANSPORT_TAX_NOT_AVAILABLE",
                             "FISCAL_DELIVERY_PROOF_NOT_ALLOWED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -123485,6 +123499,7 @@
                             "FISCAL_TRANSPORT_CONCURRENT_UPDATE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
                             "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
                             "FISCAL_TRANSPORT_TAX_NOT_AVAILABLE",
                             "FISCAL_DELIVERY_PROOF_NOT_ALLOWED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -123954,6 +123969,7 @@
                             "FISCAL_TRANSPORT_CONCURRENT_UPDATE",
                             "FISCAL_TRANSPORT_MODEL_MISMATCH",
                             "FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED",
+                            "FISCAL_TRANSPORT_EMITTER_UNAVAILABLE",
                             "FISCAL_TRANSPORT_TAX_NOT_AVAILABLE",
                             "FISCAL_DELIVERY_PROOF_NOT_ALLOWED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -124776,11 +124792,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -124811,6 +124827,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -126071,11 +126088,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -126106,6 +126123,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -126540,11 +126558,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -126575,6 +126593,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -127232,11 +127251,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -127267,6 +127286,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -127656,11 +127676,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -127691,6 +127711,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -128125,11 +128146,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -128160,6 +128181,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -128549,11 +128571,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -128584,6 +128606,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -129018,11 +129041,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -129053,6 +129076,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -129442,11 +129466,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+            "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)",
+                  "description": "409: Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não pôde confirmar agora o RNTRC)",
                   "type": "object",
                   "required": [
                     "success",
@@ -129477,6 +129501,7 @@
                             "FISCAL_IDEMPOTENCY_CONFLICT",
                             "MDFE_CONCURRENT_UPDATE",
                             "MDFE_RNTRC_NOT_CONFIGURED",
+                            "MDFE_EMITTER_UNAVAILABLE",
                             "MDFE_NOT_AUTHORIZED",
                             "MDFE_ALREADY_CLOSED",
                             "MDFE_CLOSE_PENDING",
@@ -132818,11 +132843,11 @@
             }
           },
           "409": {
-            "description": "409: Declaração já tem DC-e emitida",
+            "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Declaração já tem DC-e emitida",
+                  "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
                   "type": "object",
                   "required": [
                     "success",
@@ -132850,7 +132875,8 @@
                           "type": "string",
                           "enum": [
                             "DCE_DECLARATION_LOCKED",
-                            "FISCAL_CAPABILITY_UNAVAILABLE"
+                            "FISCAL_CAPABILITY_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -133818,11 +133844,11 @@
             }
           },
           "409": {
-            "description": "409: Declaração já tem DC-e emitida",
+            "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Declaração já tem DC-e emitida",
+                  "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
                   "type": "object",
                   "required": [
                     "success",
@@ -133850,7 +133876,8 @@
                           "type": "string",
                           "enum": [
                             "DCE_DECLARATION_LOCKED",
-                            "FISCAL_CAPABILITY_UNAVAILABLE"
+                            "FISCAL_CAPABILITY_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -134005,7 +134032,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Devolve o previewHash que a emissão exige, os itens, o total, erros e avisos com a fonte, o aviso de que a DC-e não substitui nota fiscal e o credenciamento do papel. CPF mascarado; nada é enviado nem gravado. Exige notas fiscais: criar.",
+        "description": "Devolve o previewHash que a emissão exige, os itens, o total, erros e avisos com a fonte, o aviso de que a DC-e não substitui nota fiscal e o credenciamento do papel (role { role, credentialed, emitterUnavailable, step }: emitterUnavailable = não foi possível perguntar ao emissor agora, diferente de credenciamento pendente). CPF mascarado; nada é enviado nem gravado. Exige notas fiscais: criar.",
         "parameters": [
           {
             "schema": {
@@ -134277,11 +134304,11 @@
             }
           },
           "409": {
-            "description": "409: Declaração já tem DC-e emitida",
+            "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Declaração já tem DC-e emitida",
+                  "description": "409: Declaração já tem DC-e emitida, credenciamento pendente ou emissor que não pôde confirmar agora",
                   "type": "object",
                   "required": [
                     "success",
@@ -134309,7 +134336,8 @@
                           "type": "string",
                           "enum": [
                             "DCE_DECLARATION_LOCKED",
-                            "FISCAL_CAPABILITY_UNAVAILABLE"
+                            "FISCAL_CAPABILITY_UNAVAILABLE",
+                            "DCE_EMITTER_UNAVAILABLE"
                           ]
                         },
                         "message": {
@@ -157019,7 +157047,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, updatedAt, updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor fiscal (open_notas_br) declara agora, nas capacidades dele, ter o RNTRC deste estabelecimento no cofre (só sim/não). Exige configurações fiscais: ver.",
+        "description": "Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, rntrcEmitterUnavailable, updatedAt, updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor do CT-e deste estabelecimento (open_notas_br) declara agora, nas capacidades dele, ter o RNTRC no cofre (só sim/não). rntrcEmitterUnavailable = não foi possível perguntar a esse emissor agora (fora do ar ou conexão recusada): a situação não é \"não\", é \"não foi possível confirmar\". Exige configurações fiscais: ver.",
         "parameters": [
           {
             "schema": {

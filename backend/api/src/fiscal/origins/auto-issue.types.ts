@@ -12,8 +12,10 @@
 
 import { createHash } from 'node:crypto';
 
+import { EVENT_WATERMARK_ALERT_MS } from '../../accounting-events/event-cursor.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
 
+import type { AccountingEventWatermark } from '../../accounting-events/event-cursor.js';
 import type { FiscalScope } from '../issuance/fiscal-document.types.js';
 
 export const AUTO_ISSUE_TRIGGERS = ['ao_receber', 'ao_confirmar_venda'] as const;
@@ -39,9 +41,22 @@ export const AUTO_ISSUE_CONSUMER = 'fiscal';
 export const AUTO_ISSUE_ACTOR = 'sistema:emissao-automatica';
 /** Prefixo da chave de idempotência da nota automática: `auto:<id do evento>:<grupo>`. */
 export const AUTO_ISSUE_KEY_PREFIX = 'auto:';
-/** Folga antes de ler um evento (transação mais lenta que ainda pode gravar `seq` menor). */
+/**
+ * Folga antes de ler um evento. FIX-O16 (M-3): NÃO é ela que impede pular evento (uma transação mais longa que a folga ainda
+ * confirmaria um `seq` menor depois); quem impede é o limite seguro (`AutoIssueWatermark`). A folga só adia a leitura.
+ */
 export const AUTO_ISSUE_EVENT_GRACE_MS = 2 * 60_000;
 export const AUTO_ISSUE_PAGE = 100;
+/** FIX-O16 (M-3): rodadas seguidas com erro inesperado no MESMO evento antes de virar pendência e o cursor seguir. */
+export const AUTO_ISSUE_MAX_ATTEMPTS = 3;
+/** FIX-O16 (M-3): espera do limite seguro (transação aberta no banco) a partir da qual o log avisa a operação. */
+export const AUTO_ISSUE_WATERMARK_ALERT_MS = EVENT_WATERMARK_ALERT_MS;
+
+/**
+ * FIX-O16 (M-3): retrato do banco para o limite seguro do cursor. FIX-O17: o mesmo de todo consumidor do log contábil
+ * (`accounting-events/event-cursor.ts`).
+ */
+export type AutoIssueWatermark = AccountingEventWatermark;
 export const AUTO_ISSUE_PENDING_PREFIX = 'Nota não emitida automaticamente: ';
 
 export interface AutoIssueScope {

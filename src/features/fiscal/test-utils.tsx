@@ -156,7 +156,7 @@ export interface FakeFiscal {
   selection: FiscalSelectionLink;
   /** Contadores das notas recebidas (GET /api/fiscal/v2/received): quantas a manifestar e quantas vencem em 7 dias. */
   receivedCounters: { toManifest: number; dueIn7Days: number };
-  /** Notas do sistema anterior (GET /api/fiscal/documents, a API antiga de leitura): a lista traz também as v2; a tela filtra pelo provedor antigo. */
+  /** Notas do sistema anterior (GET /api/fiscal/documents, a API antiga de leitura): FIX-O16 (I-2): o servidor só devolve as antigas. */
   legacyDocuments: LegacyDocument[];
   /** `count` dos alertas de prazo das recebidas (GET /api/fiscal/v2/received/alerts): o sino usa o total do servidor. */
   receivedAlertsCount: number;

@@ -177,7 +177,8 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const E404 = errorEnvelope(404, [...codesWith(404), 'FISCAL_DOCUMENT_NOT_FOUND', 'FISCAL_ORIGIN_NOT_FOUND', 'FISCAL_ESTABLISHMENT_NOT_FOUND'],
   'Manifesto, MDF-e ou estabelecimento não encontrado nesta empresa');
 const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE'],
-  'Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado)');
+  'Conflito (MDF-e vivo, chave reusada, versão velha, MDF-e não autorizado ou já encerrado, prévia velha, RNTRC, emissor não conectado ou que não '
+  + 'pôde confirmar agora o RNTRC)');
 const E422 = errorEnvelope(422, codesWith(422), 'Fora da regra do MDF-e (MOC MDF-e 3.00b); detalhes com a fonte');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'FISCAL_PROVIDER_UNAVAILABLE'], 'Trilha ou emissor fora do ar; nada foi gravado');
 const read = { 200: ok('Dados'), 400: E400, 401: E401, 403: E403, 404: E404 };

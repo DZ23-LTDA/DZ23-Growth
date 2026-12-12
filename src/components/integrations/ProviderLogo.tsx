@@ -1,7 +1,6 @@
 import { cn } from "@/lib/utils";
 
 interface ProviderLogoProps {
-  providerId: string;
   providerName: string;
   initials: string;
   className?: string;
@@ -9,8 +8,8 @@ interface ProviderLogoProps {
 
 /**
  * Marca visual do provedor na lista de Integrações: as iniciais, em local. FIX-O15 (2d): antes buscava o logotipo em um CDN de fora
- * pelo navegador de quem usa o sistema; agora nada sai do app. `providerId` fica na assinatura para quando houver ativo próprio
- * em `public/` (um logotipo local por provedor entraria aqui, nunca uma URL de fora).
+ * pelo navegador de quem usa o sistema; agora nada sai do app. FIX-O16: sem `providerId` (não era usado); um logotipo local por
+ * provedor, se um dia houver, entra aqui com o ativo em `public/` — nunca uma URL de fora.
  */
 export function ProviderLogo({
   providerName,

@@ -69,7 +69,8 @@ export function createCteDocumentComposer(options: CteComposerOptions = {}): Fis
     async preflight(scope, input) {
       const reader = options.emitter?.openNotasRntrcConfigured;
       if (!reader || (input.type !== 'cte' && input.type !== 'cte_simplificado')) return {};
-      return { openNotasRntrcConfigured: (await reader(scope, input.establishmentId, input.type)) === true };
+      // FIX-O16: sim, não ou "indisponível" (a recusa diz "não foi possível confirmar agora").
+      return { openNotasRntrcConfigured: await reader(scope, input.establishmentId, input.type) };
     },
     async compose(tx, input): Promise<FiscalDocumentComposition> {
       if (!isTransportDocumentType(input.type)) throw new TransportServiceError('FISCAL_TRANSPORT_MODEL_MISMATCH', undefined, { type: input.type });
@@ -93,7 +94,9 @@ export function createCteDocumentComposer(options: CteComposerOptions = {}): Fis
 
       if (input.type === 'cte' || input.type === 'cte_simplificado') {
         const gate = await rntrcGateFor(payload.carrier, options.emitter, input.scope, input.establishmentId, input.type, input.preflight);
-        if (!rntrcSatisfied(gate.carrier, gate.provider)) throw new TransportServiceError('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+        if (!rntrcSatisfied(gate.carrier, gate.provider)) {
+          throw new TransportServiceError(gate.emitterUnavailable ? 'FISCAL_TRANSPORT_EMITTER_UNAVAILABLE' : 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+        }
       }
       if (input.type === 'cteos' && payload.service.osService !== 'transporte_valores' && !payload.carrier.osRegistrationConfigured) {
         throw new TransportServiceError('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED', 'O registro do transporte de passageiros (TAF ou registro estadual) ainda não foi '

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { eventConsumerState } from '../api/src/accounting-events/event-cursor.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FiscalAutoIssueConsumer } from '../api/src/fiscal/origins/auto-issue.consumer.js';
@@ -75,11 +76,12 @@ async function turnOn(scope: AutoIssueScope = { trigger: 'ao_receber', models: [
 }
 
 /** Título do financeiro da venda e o evento contábil da baixa (o que a F3 grava na mesma transação). */
-function settle(saleId: string, options: { type?: AutoIssueEvent['type']; at?: string; origin?: string; scope?: FiscalScope } = {}): AutoIssueEvent {
+function settle(saleId: string, options: { type?: AutoIssueEvent['type']; at?: string; origin?: string; scope?: FiscalScope; open?: boolean } = {}): AutoIssueEvent {
   const scope = options.scope ?? SCOPE;
   const financeDocumentId = randomUUID();
   auto.memory.financeDocuments.push({ id: financeDocumentId, origin: options.origin ?? 'venda', originRef: saleId, ...scope });
-  return auto.memory.pushEvent(scope, { id: randomUUID(), type: options.type ?? 'finance.settlement.created', financeDocumentId, recordedAt: options.at ?? '2026-12-20T12:30:00.000Z' });
+  return auto.memory.pushEvent(scope, { id: randomUUID(), type: options.type ?? 'finance.settlement.created', financeDocumentId,
+    recordedAt: options.at ?? '2026-12-20T12:30:00.000Z' }, { open: options.open ?? false });
 }
 
 async function run(scope: FiscalScope = SCOPE, at = '2026-12-20T13:00:00.000Z') {
@@ -293,6 +295,181 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     settle(sale.id, { at: '2026-12-20T12:59:30.000Z' });
     expect(await run()).toMatchObject({ processed: 0, issued: 0 });
     expect(await run(SCOPE, '2026-12-20T13:05:00.000Z')).toMatchObject({ processed: 1, issued: 1 });
+  });
+
+  it('FIX-O16 (M-3): evento de seq menor confirmado DEPOIS que um seq maior já foi lido é consumido (o cursor não pula)', async () => {
+    await turnOn();
+    const slow = await twoProducts();
+    const fast = await twoProducts();
+    // Transação longa da F3: o seq 1 já existe, mas só confirma depois (gravado bem antes da folga de 2 min).
+    const late = settle(slow.id, { at: '2026-12-20T12:30:00.000Z', open: true });
+    const early = settle(fast.id, { at: '2026-12-20T12:31:00.000Z' });
+    const first = await run();
+    // Enquanto a transação do seq 1 está aberta, o cursor não passa dele.
+    expect(first).toMatchObject({ processed: 0, issued: 0, cursor: '0' });
+    expect(auto.memory.cursorOf(SCOPE)).toBe('0');
+    // Outra transação começa depois da 1ª rodada (não segura o que já estava marcado).
+    const later = await twoProducts();
+    const third = settle(later.id, { at: '2026-12-20T12:59:00.000Z', open: true });
+    auto.memory.commitEvent(late.seq);
+    const second = await run(SCOPE, '2026-12-20T13:02:00.000Z');
+    expect(second).toMatchObject({ processed: 2, issued: 2, cursor: early.seq });
+    expect(await documentsOf(slow.id)).toHaveLength(1);
+    expect(await documentsOf(fast.id)).toHaveLength(1);
+    auto.memory.commitEvent(third.seq);
+    expect(await run(SCOPE, '2026-12-20T13:04:00.000Z')).toMatchObject({ processed: 1, issued: 1, cursor: third.seq });
+    expect(await documentsOf(later.id)).toHaveLength(1);
+  });
+
+  it('FIX-O16 (M-3): erro inesperado num evento não trava os demais e vira pendência visível ao dono (sem a mensagem crua)', async () => {
+    await turnOn();
+    const broken = await twoProducts();
+    const fine = await twoProducts();
+    build({ ...port, groups: async (context, origin) => {
+      if (origin.id === broken.id) throw new Error('falha SINTETICO com detalhe interno que não vai para a tela');
+      return port.groups(context, origin);
+    } });
+    const bad = settle(broken.id);
+    const good = settle(fine.id, { at: '2026-12-20T12:31:00.000Z' });
+    const reports = [];
+    for (const at of ['2026-12-20T13:00:00.000Z', '2026-12-20T13:02:00.000Z', '2026-12-20T13:04:00.000Z']) reports.push(await run(SCOPE, at));
+    // Tenta de novo algumas rodadas (falha passageira se resolve sozinha); depois segue para os próximos.
+    expect(reports.map((report) => report.failed)).toEqual([1, 1, 1]);
+    expect(reports[2]).toMatchObject({ processed: 2, issued: 1, pendings: 1, cursor: good.seq });
+    expect(await documentsOf(fine.id)).toHaveLength(1);
+    expect(await documentsOf(broken.id)).toEqual([]);
+    const pendings = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pendings).toEqual([expect.objectContaining({ kind: 'nao_emitida', reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR', eventId: bad.id,
+      originKind: 'venda', originId: broken.id, salesDocumentId: broken.id })]);
+    expect(pendings[0]!.message.startsWith(AUTO_ISSUE_PENDING_PREFIX)).toBe(true);
+    expect(pendings[0]!.message).not.toContain('detalhe interno');
+    // O sino de avisos fiscais conta a pendência.
+    expect(await auto.repository.countOpenPendings(undefined, SCOPE, MATRIZ)).toBe(1);
+    expect(pendingAudits.map((entry) => entry.action)).toEqual(['fiscal.auto_issue.pending']);
+  });
+
+  it('FIX-O18 (R4): a pendência de erro sai mesmo sem a matriz e sem a operação — e cada leitura que falhou vira aviso só com o código', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    const logs: Array<{ context: Record<string, unknown>; message: string }> = [];
+    const secret = 'detalhe interno SINTETICO que não vai para o log';
+    consumer = new FiscalAutoIssueConsumer({
+      backend: auto, approvals, clock: { now: () => now }, logger: { error: (context, message) => { logs.push({ context, message }); } },
+      port: {
+        ...port,
+        groups: async () => { throw new Error(secret); },
+        headOffice: async () => { throw Object.assign(new Error(secret), { code: 'ESTABLISHMENT_UNAVAILABLE' }); },
+        resolveOrigin: async () => { throw new Error(secret); },
+      },
+    });
+    settle(sale.id);
+    for (const at of ['2026-12-20T13:00:00.000Z', '2026-12-20T13:02:00.000Z', '2026-12-20T13:04:00.000Z']) await run(SCOPE, at);
+    const [pending] = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pending).toMatchObject({ reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR', establishmentId: null, originId: null });
+    expect(logs.find((entry) => entry.context.event === 'fiscal.auto_issue.pending_head_office_unavailable')?.context).toMatchObject({ code: 'ESTABLISHMENT_UNAVAILABLE' });
+    expect(logs.find((entry) => entry.context.event === 'fiscal.auto_issue.pending_origin_unavailable')?.context).toMatchObject({ code: 'Error' });
+    expect(JSON.stringify(logs)).not.toContain('detalhe interno');
+  });
+
+  it('FIX-O18 (S1): erro passageiro do banco (deadlock 40P01) não conta rodada: 5 rodadas sem pendência, o cursor espera; depois emite', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    let transient = true;
+    build({ ...port, groups: async (context, origin) => {
+      if (transient) throw Object.assign(new Error('deadlock SINTETICO'), { code: '40P01' });
+      return port.groups(context, origin);
+    } });
+    const event = settle(sale.id);
+    const ats = ['13:00', '13:02', '13:04', '13:06', '13:08'].map((at) => `2026-12-20T${at}:00.000Z`);
+    for (const at of ats) expect(await run(SCOPE, at)).toMatchObject({ processed: 0, failed: 1, pendings: 0, blocked: true, cursor: '0' });
+    expect(auto.memory.pendings).toEqual([]);
+    transient = false;
+    expect(await run(SCOPE, '2026-12-20T13:10:00.000Z')).toMatchObject({ processed: 1, issued: 1, pendings: 0, cursor: event.seq });
+  });
+
+  it('FIX-O19 (T2): 57014 em 30 rodadas seguidas espera; na 31ª vira a pendência de erro inesperado (com o código) e o cursor segue', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    const logs: Array<{ context: Record<string, unknown>; message: string }> = [];
+    consumer = new FiscalAutoIssueConsumer({
+      backend: auto, approvals, clock: { now: () => now }, logger: { error: (context, message) => { logs.push({ context, message }); } },
+      port: { ...port, groups: async () => { throw Object.assign(new Error('canceling statement due to statement timeout (SINTETICO)'), { code: '57014' }); } },
+    });
+    const event = settle(sale.id);
+    const minute = (n: number) => new Date(Date.parse('2026-12-20T13:00:00.000Z') + n * 120_000).toISOString();
+    for (let round = 0; round < 30; round += 1) expect(await run(SCOPE, minute(round))).toMatchObject({ processed: 0, pendings: 0, blocked: true, cursor: '0' });
+    expect(auto.memory.pendings).toEqual([]);
+    expect(await run(SCOPE, minute(30))).toMatchObject({ processed: 1, pendings: 1, cursor: event.seq });
+    const [pending] = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pending).toMatchObject({ reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR', eventId: event.id });
+    expect(pending!.message).toContain('código 57014');
+    expect(logs.filter((entry) => entry.context.event === 'fiscal.auto_issue.transient_exhausted'))
+      .toEqual([expect.objectContaining({ context: expect.objectContaining({ eventSeq: event.seq, code: '57014', rounds: 31 }) })]);
+  });
+
+  it('FIX-O19 (T2): rodadas passageiras e depois sucesso zeram o contador do evento; um 40P01 isolado não conta tentativa', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    let calls = 0;
+    build({ ...port, groups: async (context, origin) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('deadlock SINTETICO'), { code: '40P01' });
+      if (calls <= 3) throw new Error('falha comum SINTETICO');
+      return port.groups(context, origin);
+    } });
+    const event = settle(sale.id);
+    // 40P01 (não conta) + 2 falhas comuns (tentativas 1 e 2): nenhuma pendência; a 4ª rodada emite.
+    for (const at of ['13:00', '13:02', '13:04']) expect(await run(SCOPE, `2026-12-20T${at}:00.000Z`)).toMatchObject({ pendings: 0, blocked: true });
+    expect(await run(SCOPE, '2026-12-20T13:06:00.000Z')).toMatchObject({ processed: 1, issued: 1, pendings: 0, cursor: event.seq });
+    const { transient, failures } = eventConsumerState(auto.repository);
+    expect(transient.size).toBe(0);
+    expect(failures.size).toBe(0);
+  });
+
+  it('FIX-O19 (T8): o código do erro embrulhado (causa do Drizzle) vai para a pendência de erro inesperado', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    build({ ...port, groups: async () => { throw Object.assign(new Error('Failed query SINTETICO'), { cause: Object.assign(new Error('division by zero'), { code: '22012' }) }); } });
+    settle(sale.id);
+    for (const at of ['13:00', '13:02', '13:04']) await run(SCOPE, `2026-12-20T${at}:00.000Z`);
+    const [pending] = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pending!.message).toContain('código 22012');
+  });
+
+  it('FIX-O18 (S1): a rotina emissao-automatica fica com falha na saúde enquanto o cursor espera por erro (passageiro ou ainda tentando)', async () => {
+    const stub = (report: { processed: number; failed: number; blocked: boolean }) => createFiscalAutoIssueJob(async () => ({
+      consumer: { run: async () => ({ ...report, issued: 0, pendings: 0, cursor: '0' }) }, audit: async () => undefined, issueAudit: async () => undefined,
+    }));
+    const ctx = { scope: SCOPE } as unknown as Parameters<ReturnType<typeof createFiscalAutoIssueJob>['run']>[0];
+    expect(await stub({ processed: 2, failed: 0, blocked: false }).run(ctx)).toEqual({ processed: 2, failed: 0 });
+    expect(await stub({ processed: 1, failed: 0, blocked: true }).run(ctx)).toEqual({ processed: 1, failed: 0 });
+    await expect(stub({ processed: 0, failed: 1, blocked: true }).run(ctx)).rejects.toMatchObject({ code: 'FISCAL_AUTO_ISSUE_RETRYING' });
+  });
+
+  it('FIX-O18 (R5): a lista e a contagem por estabelecimento incluem a pendência SEM estabelecimento (como o sino)', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    build({ ...port, groups: async () => { throw new Error('falha SINTETICO'); }, headOffice: async () => { throw new Error('sem matriz SINTETICO'); } });
+    settle(sale.id);
+    for (const at of ['2026-12-20T13:00:00.000Z', '2026-12-20T13:02:00.000Z', '2026-12-20T13:04:00.000Z']) await run(SCOPE, at);
+    expect(await auto.repository.countOpenPendings(undefined, SCOPE, MATRIZ)).toBe(1);
+    expect(await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', establishmentId: MATRIZ, limit: 10 })).toHaveLength(1);
+    expect(await auto.repository.countPendings(undefined, SCOPE, { status: 'aberta', establishmentId: MATRIZ })).toBe(1);
+  });
+
+  it('FIX-O16 (M-3): falha passageira não vira pendência — a rodada seguinte emite', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    let calls = 0;
+    build({ ...port, groups: async (context, origin) => {
+      calls += 1;
+      if (calls === 1) throw new Error('conexão SINTETICO caiu');
+      return port.groups(context, origin);
+    } });
+    const event = settle(sale.id);
+    expect(await run()).toMatchObject({ processed: 0, failed: 1, blocked: true, cursor: '0' });
+    expect(await run(SCOPE, '2026-12-20T13:02:00.000Z')).toMatchObject({ processed: 1, issued: 1, pendings: 0, failed: 0, cursor: event.seq });
+    expect(auto.memory.pendings).toEqual([]);
   });
 
   it('rotina emissao-automatica do worker: sem as peças ligadas não faz nada; com elas, roda o consumidor da empresa da rodada', async () => {

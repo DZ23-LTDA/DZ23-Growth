@@ -19,6 +19,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { FiscalActorNameResolver } from '../fiscal/actor-names.js';
+import type { EmitterDeclaration } from '../fiscal/providers/capability-error-code.js';
 import type { CarrierScope, CarrierSettingsStore, CarrierSettingsView } from '../fiscal/transport/carrier-settings.js';
 
 /**
@@ -39,7 +40,7 @@ export type FiscalCarrierPluginDependencies = {
   /** Nome de exibição de quem mudou (nunca e-mail). Padrão: perfis dos usuários. */
   actorNames?: FiscalActorNameResolver;
   /** FIX-O15: o open_notas_br declara o RNTRC no cofre (sim/não)? Padrão: as capacidades do emissor pelo roteador. */
-  emitterRntrc?: (scope: CarrierScope, establishmentId: string) => Promise<boolean>;
+  emitterRntrc?: (scope: CarrierScope, establishmentId: string) => Promise<EmitterDeclaration>;
 };
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
@@ -81,9 +82,11 @@ const paramsSchema = { type: 'object', properties: { establishmentId: { type: 's
 const schemas = {
   get: {
     tags, security, params: paramsSchema, summary: 'RNTRC do transportador do estabelecimento',
-    description: 'Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, updatedAt, updatedByName } }. A emissão pela '
-      + 'Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor fiscal (open_notas_br) declara agora, nas '
-      + 'capacidades dele, ter o RNTRC deste estabelecimento no cofre (só sim/não). Exige configurações fiscais: ver.',
+    description: 'Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, rntrcEmitterUnavailable, updatedAt, '
+      + 'updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor do CT-e '
+      + 'deste estabelecimento (open_notas_br) declara agora, nas capacidades dele, ter o RNTRC no cofre (só sim/não). rntrcEmitterUnavailable = '
+      + 'não foi possível perguntar a esse emissor agora (fora do ar ou conexão recusada): a situação não é "não", é "não foi possível confirmar". '
+      + 'Exige configurações fiscais: ver.',
     response: { 200: ok('{ settings }'), 400: E400, 401: E401, 403: E403, 404: E404 },
   },
   put: {
@@ -114,6 +117,7 @@ export async function registerFiscalCarrierRoutes(app: FastifyInstance, dependen
   const emitterRntrc = dependencies.emitterRntrc ?? (app.hasDecorator('fiscalProviders')
     ? (() => {
       const read = liveOpenNotasRntrc(app.fiscalProviders.router, { warn: (payload) => app.log.warn(payload, 'fiscal.capacidades.rntrc_indisponivel') });
+      // FIX-O16 (item 3): a tela mostra a situação do emissor do CT-e do estabelecimento (o texto da tela e da rota dizem isso).
       return (scope: CarrierScope, establishmentId: string) => read(scope, establishmentId, 'cte');
     })()
     : undefined);

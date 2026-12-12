@@ -550,8 +550,10 @@ export interface CarrierSettings {
   establishmentId: string;
   /** RNTRC do transportador (8 dígitos, registro da ANTT) ou `null`. */
   rntrc: string | null;
-  /** O emissor declarou ter o RNTRC no cofre dele. */
+  /** O emissor do CT-e do estabelecimento declarou ter o RNTRC no cofre dele. */
   rntrcConfiguredAtEmitter: boolean;
+  /** FIX-O16: não foi possível perguntar ao emissor agora (fora do ar): a tela diz "não foi possível confirmar agora", não "não". */
+  rntrcEmitterUnavailable: boolean;
   updatedAt: string | null;
   updatedByName: string | null;
 }
@@ -562,6 +564,7 @@ function carrierOf(raw: unknown, establishmentId: string): CarrierSettings {
     establishmentId: data.establishmentId ?? establishmentId,
     rntrc: typeof data.rntrc === "string" ? data.rntrc : null,
     rntrcConfiguredAtEmitter: data.rntrcConfiguredAtEmitter === true,
+    rntrcEmitterUnavailable: data.rntrcEmitterUnavailable === true,
     updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
     updatedByName: typeof data.updatedByName === "string" ? data.updatedByName : null,
   };

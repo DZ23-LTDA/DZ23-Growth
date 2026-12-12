@@ -229,6 +229,12 @@ const ERRORS = {
       + 'para guardar o RNTRC deste estabelecimento no cofre do emissor fiscal; o DZ23 confere de novo na próxima tentativa. Se este modelo sai pela '
       + 'Focus NFe, informe o RNTRC em Configurações fiscais > Transportador (RNTRC). Nada foi enviado.',
   },
+  // FIX-O16 (item 1): o emissor não respondeu à pergunta do RNTRC (fora do ar ou conexão recusada) ≠ "não declarou". Falha fechada.
+  FISCAL_TRANSPORT_EMITTER_UNAVAILABLE: {
+    status: 409,
+    message: 'Não foi possível confirmar agora com o emissor fiscal se o RNTRC do transportador está guardado no cofre dele para este '
+      + 'estabelecimento. Tente de novo em instantes; se continuar, confira a conexão do emissor em Configurações fiscais. Nada foi enviado.',
+  },
   FISCAL_TRANSPORT_TAX_NOT_AVAILABLE: {
     status: 409,
     message: 'Cálculo do transporte ainda não disponível: o ICMS e o IBS/CBS do CT-e chegam com a tarefa do cálculo do transporte (M2). Nada foi enviado.',

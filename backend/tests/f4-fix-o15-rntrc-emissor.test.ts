@@ -83,18 +83,19 @@ describe('FIX-O15: o simulador declara o RNTRC no cofre por CNPJ e o adaptador v
     const warnings: Array<{ code: string }> = [];
     const warn = (payload: { code: string }) => { warnings.push(payload); };
     const refused = { forIssue: async () => { throw Object.assign(new Error('desligado'), { code: 'FISCAL_PROVIDER_NOT_CONNECTED' }); } };
-    expect(await liveOpenNotasRntrc(refused, { warn })(SCOPE, 'estab-o15', 'cte')).toBe(false);
+    // FIX-O16: falha de leitura = indisponível (≠ não declarado); o portão continua bloqueando, com mensagem própria.
+    expect(await liveOpenNotasRntrc(refused, { warn })(SCOPE, 'estab-o15', 'cte')).toBe('unavailable');
     const offline = { forIssue: async () => ({ providerId: 'open_notas_br' as const, client: new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:9' }), context: ctx(KEY_TRANSPORTADORA, CNPJ_SINTETICO) }) };
-    expect(await liveOpenNotasRntrc(offline, { warn })(SCOPE, 'estab-o15', 'cte')).toBe(false);
+    expect(await liveOpenNotasRntrc(offline, { warn })(SCOPE, 'estab-o15', 'cte')).toBe('unavailable');
     expect(warnings).toHaveLength(2);
     expect(warnings[0]).toEqual({ code: 'FISCAL_PROVIDER_NOT_CONNECTED', type: 'cte' });
     expect(JSON.stringify(warnings)).not.toContain(KEY_TRANSPORTADORA);
   });
 
-  it('DC-e (item 6 da auditoria): o mesmo aviso no log quando a leitura dos papéis falha; o resultado continua "pendente"', async () => {
+  it('DC-e (item 6 da auditoria): o mesmo aviso no log quando a leitura dos papéis falha; FIX-O16: o resultado é "indisponível"', async () => {
     const warnings: unknown[] = [];
     const refused = { forIssue: async () => { throw Object.assign(new Error('x'), { code: 'FISCAL_PROVIDER_NOT_CONNECTED' }); } };
-    expect(await liveDceRoleCapabilities(refused, { warn: (payload) => { warnings.push(payload); } }).rolesFor(SCOPE, 'estab-o15')).toBeNull();
+    expect(await liveDceRoleCapabilities(refused, { warn: (payload) => { warnings.push(payload); } }).rolesFor(SCOPE, 'estab-o15')).toBe('unavailable');
     expect(warnings).toEqual([{ code: 'FISCAL_PROVIDER_NOT_CONNECTED', type: 'dce' }]);
   });
 });

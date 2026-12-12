@@ -1,9 +1,12 @@
 import { sql } from 'drizzle-orm';
 
+import { readAccountingEventWatermark } from '../../accounting-events/event-cursor.js';
+import { DrizzleAuditTrailRepository } from '../../audit-trail/audit-trail.repository.js';
 import { financialEffectEnvironments, generatesFinancialEffect } from '../issuance/financial-effects.js';
 import { SETTLEMENT_LINK_CONSUMER, SETTLEMENT_LINK_EVENT_TYPES } from './settlement-link.service.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { AuditTrailInsertRow } from '../../audit-trail/audit-trail.repository.js';
 import type { AccountingEventReader, AccountingScope } from '../../accounting-events/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FiscalEnvironment } from '../providers/fiscal-provider.port.js';
@@ -191,10 +194,27 @@ export class PostgresSettlementFiscalReader implements SettlementFiscalReader<Da
 
 const textArray = (values: readonly string[]) => `{${values.join(',')}}`;
 
-/** Cursor `fiscal-liquidacao` e a leitura incremental do log (RLS da empresa da transação). */
+const postgresConsumerBackends = new WeakMap<DatabaseService, SettlementConsumerBackend<DatabaseTransaction>>();
+
+/**
+ * Cursor `fiscal-liquidacao` e a leitura incremental do log (RLS da empresa da transação). FIX-O17: um backend por banco — a rotina
+ * monta o consumidor a cada rodada, e ele guarda no processo, por backend, a marca do limite seguro e as tentativas de título com
+ * erro (como a emissão automática).
+ */
 export function postgresSettlementConsumerBackend(database: DatabaseService): SettlementConsumerBackend<DatabaseTransaction> {
+  let backend = postgresConsumerBackends.get(database);
+  if (!backend) {
+    backend = createPostgresSettlementConsumerBackend(database);
+    postgresConsumerBackends.set(database, backend);
+  }
+  return backend;
+}
+
+function createPostgresSettlementConsumerBackend(database: DatabaseService): SettlementConsumerBackend<DatabaseTransaction> {
+  const audit = new DrizzleAuditTrailRepository(database);
   return {
     transaction: (scope, work) => database.withTenantScope(scope, work),
+    savepoint: (tx, work) => tx.transaction(work),
     async readCursor(tx, scope) {
       await tx.execute(sql`INSERT INTO public.accounting_event_cursors (tenant_id, company_id, consumer)
         VALUES (${scope.tenantId}, ${scope.companyId}, ${SETTLEMENT_LINK_CONSUMER}) ON CONFLICT (tenant_id, company_id, consumer) DO NOTHING`);
@@ -209,14 +229,79 @@ export function postgresSettlementConsumerBackend(database: DatabaseService): Se
       return result.rows.length > 0;
     },
     async listEvents(tx, scope, filter) {
+      const upTo = filter.upToSeq === undefined ? sql`` : sql` AND e.seq <= ${filter.upToSeq}::bigint`;
       const result = await tx.execute(sql`SELECT e.seq::text AS seq, e.payload -> 'refs' ->> 'documentId' AS document_id
         FROM public.accounting_events AS e
-        WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.seq > ${filter.afterSeq}::bigint
+        WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.seq > ${filter.afterSeq}::bigint${upTo}
           AND e.event_type = ANY (${textArray(SETTLEMENT_LINK_EVENT_TYPES)}::text[])
         ORDER BY e.seq LIMIT ${filter.limit}`);
       return (result.rows as Array<{ seq: string; document_id: string | null }>)
         .map((row) => ({ seq: String(row.seq), financeDocumentIds: isUuid(row.document_id) ? [row.document_id.toLowerCase()] : [] }));
     },
+    eventWatermark: (tx, scope) => readAccountingEventWatermark(tx, scope),
+    recordSkipped: (tx, scope, input) => audit.insertInTransaction(tx, settlementAuditRow(scope, SETTLEMENT_LINK_SKIPPED_ACTION, input.financeDocumentId,
+      `Vínculo nota × título não recalculado pela conferência da liquidação: erro (código ${input.code}) repetido em rodadas seguidas. `
+      + 'A conferência seguiu para os próximos e tenta este título de novo a cada rodada; se continuar, avise o suporte.')),
+    recordRecovered: (tx, scope, financeDocumentId) => audit.insertInTransaction(tx, settlementAuditRow(scope, SETTLEMENT_LINK_RECOVERED_ACTION, financeDocumentId,
+      'Vínculo nota × título conferido de novo depois de ter ficado para trás.')),
+    async openSkipped(tx, scope, page) {
+      // FIX-O19 (T4): rodízio pelo id — primeiro os ids depois de `afterId`, depois a volta (a mesma regra de `openSkippedPage`).
+      const wrap = page.afterId === null ? sql`` : sql`(o.record_id COLLATE "C" <= ${page.afterId}), `;
+      const result = await tx.execute(sql`SELECT o.record_id FROM (${openSkippedQuery(scope)}) AS o
+        ORDER BY ${wrap}o.record_id COLLATE "C" LIMIT ${page.limit}`);
+      return (result.rows as Array<{ record_id: string }>).map((row) => row.record_id);
+    },
+    async countOpenSkipped(tx, scope) {
+      const result = await tx.execute(sql`SELECT pg_catalog.count(*)::int AS open FROM (${openSkippedQuery(scope)}) AS o`);
+      return Number((result.rows[0] as { open: number | string } | undefined)?.open ?? 0);
+    },
+  };
+}
+
+/** FIX-O18: títulos com o último registro "deixado para trás" (sem `recovered` depois) na trilha de auditoria da empresa. */
+function openSkippedQuery(scope: AccountingScope) {
+  return sql`SELECT a.record_id
+    FROM public.audit_trail AS a
+    WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId} AND a.resource = ${SETTLEMENT_LINK_AUDIT_RESOURCE}
+      AND a.action IN (${SETTLEMENT_LINK_SKIPPED_ACTION}, ${SETTLEMENT_LINK_RECOVERED_ACTION}) AND a.record_id IS NOT NULL
+    GROUP BY a.record_id
+    HAVING pg_catalog.max(a.occurred_at) FILTER (WHERE a.action = ${SETTLEMENT_LINK_SKIPPED_ACTION})
+      > COALESCE(pg_catalog.max(a.occurred_at) FILTER (WHERE a.action = ${SETTLEMENT_LINK_RECOVERED_ACTION}), '-infinity'::timestamptz)`;
+}
+
+/**
+ * FIX-O19 (T4): a página de reconferência — os ids em ordem (binária), começando depois de `afterId` e dando a volta, até `limit`.
+ * A mesma regra do Postgres (`ORDER BY (id <= afterId), id COLLATE "C"`): quem nunca conserta não esconde os demais.
+ */
+export function openSkippedPage(ids: readonly string[], page: { afterId: string | null; limit: number }): string[] {
+  const sorted = [...ids].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  const after = page.afterId;
+  const ordered = after === null ? sorted : [...sorted.filter((id) => id > after), ...sorted.filter((id) => id <= after)];
+  return ordered.slice(0, page.limit);
+}
+
+/** FIX-O18: títulos cujo último aviso é "deixado para trás" (a lista vem na ordem em que foram gravados). */
+export function openSkippedOf(entries: ReadonlyArray<{ action: string; financeDocumentId: string }>): string[] {
+  const last = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.action === SETTLEMENT_LINK_SKIPPED_ACTION || entry.action === SETTLEMENT_LINK_RECOVERED_ACTION) {
+      last.delete(entry.financeDocumentId);
+      last.set(entry.financeDocumentId, entry.action);
+    }
+  }
+  return [...last.entries()].filter(([, action]) => action === SETTLEMENT_LINK_SKIPPED_ACTION).map(([id]) => id);
+}
+
+/** FIX-O18: o aviso do título deixado para trás na trilha de auditoria (sistema; só a empresa, o título e o código do erro). */
+export const SETTLEMENT_LINK_AUDIT_RESOURCE = 'fiscal_settlement_link';
+export const SETTLEMENT_LINK_SKIPPED_ACTION = 'fiscal.settlement_link.skipped';
+export const SETTLEMENT_LINK_RECOVERED_ACTION = 'fiscal.settlement_link.recovered';
+export const SETTLEMENT_LINK_AUDIT_ACTOR = 'sistema:conferencia-liquidacao';
+
+function settlementAuditRow(scope: AccountingScope, action: string, financeDocumentId: string, summary: string): AuditTrailInsertRow {
+  return {
+    tenantId: scope.tenantId, companyId: scope.companyId, actorId: SETTLEMENT_LINK_AUDIT_ACTOR, actorKind: 'system', action,
+    resource: SETTLEMENT_LINK_AUDIT_RESOURCE, recordId: financeDocumentId.toLowerCase(), summary, changes: null, requestId: null, ipHash: null,
   };
 }
 
@@ -268,15 +353,48 @@ export class InMemorySettlementLinkStore {
   consumerBackend(events: AccountingEventReader<unknown>): SettlementConsumerBackend<unknown> {
     return {
       transaction: async (_scope, work) => work(undefined),
+      // FIX-O18 (S3): como o SAVEPOINT do Postgres — o que o título com erro gravou nos vínculos é desfeito; o resto da página fica.
+      // Limite: só os vínculos desta loja voltam (o financeiro em memória que um teste ligar não tem desfazer); o isolamento de
+      // verdade (erro do banco no meio da página) é provado em `f4-fix-o17.integration.test.ts`.
+      savepoint: async (tx, work) => {
+        const before = new Map([...this.rows.entries()].map(([key, row]) => [key, structuredClone(row)]));
+        try {
+          return await work(tx);
+        } catch (error) {
+          this.rows.clear();
+          for (const [key, row] of before) this.rows.set(key, row);
+          throw error;
+        }
+      },
       readCursor: async (_tx, scope) => this.cursors.get(this.key(scope)) ?? '0',
       advanceCursor: async (_tx, scope, from, to) => {
+        if (BigInt(to) <= BigInt(from)) return true;
         if ((this.cursors.get(this.key(scope)) ?? '0') !== from) return false;
         this.cursors.set(this.key(scope), to);
         return true;
       },
       listEvents: async (tx, scope, filter) => (await events.list(tx, scope, { afterSeq: filter.afterSeq, limit: filter.limit, types: SETTLEMENT_LINK_EVENT_TYPES })).items
+        .filter((event) => filter.upToSeq === undefined || BigInt(event.seq) <= BigInt(filter.upToSeq))
         .map((event) => ({ seq: event.seq, financeDocumentIds: isUuid(event.refs.documentId) ? [event.refs.documentId.toLowerCase()] : [] })),
+      // O log em memória grava e confirma junto (nenhuma transação aberta): o limite é o maior `seq` da empresa (`xmin = xmax`).
+      // O caso da transação aberta é provado com o log do `f4-fix-o17-cursor-liquidacao.test.ts` (xids) e no Postgres em
+      // `f4-fix-o17.integration.test.ts`.
+      eventWatermark: async (tx, scope) => {
+        let maxSeq = '0';
+        for (let page = await events.list(tx, scope, { limit: 500 }); ; page = await events.list(tx, scope, { afterSeq: page.nextAfterSeq!, limit: 500 })) {
+          maxSeq = page.items.at(-1)?.seq ?? maxSeq;
+          if (page.nextAfterSeq === null) break;
+        }
+        return { xmin: '1', xmax: '1', maxSeq };
+      },
+      recordSkipped: async (_tx, scope, input) => { this.audits.push({ key: this.key(scope), action: SETTLEMENT_LINK_SKIPPED_ACTION, financeDocumentId: input.financeDocumentId.toLowerCase(), code: input.code }); },
+      recordRecovered: async (_tx, scope, financeDocumentId) => { this.audits.push({ key: this.key(scope), action: SETTLEMENT_LINK_RECOVERED_ACTION, financeDocumentId: financeDocumentId.toLowerCase(), code: null }); },
+      openSkipped: async (_tx, scope, page) => openSkippedPage(openSkippedOf(this.audits.filter((entry) => entry.key === this.key(scope))), page),
+      countOpenSkipped: async (_tx, scope) => openSkippedOf(this.audits.filter((entry) => entry.key === this.key(scope))).length,
     };
   }
+
+  /** FIX-O18: os avisos que a conferência gravou (a trilha de auditoria em memória). */
+  readonly audits: Array<{ key: string; action: string; financeDocumentId: string; code: string | null }> = [];
 }
 

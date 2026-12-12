@@ -10,9 +10,18 @@
  *     (o MESMO cálculo da tela) e emissão da D4 com `standingApprovalId` e `idempotencyKey = auto:<evento>:<grupo>`;
  *   - lacuna (cadastro, regra faltando ou da empresa sem validação do contador, emissor não conectado, recusa) → NÃO emite: pendência
  *     "Nota não emitida automaticamente: <motivo>" e o cursor anda;
- *   - "pode ter saído" (nota em `enviando`, `processando`, `situacao_incerta`, contingência) ou erro inesperado → o cursor
- *     NÃO anda; a próxima rodada consulta a MESMA chave (a reconsulta da D4 resolve a nota) antes de seguir;
+ *   - "pode ter saído" (nota em `enviando`, `processando`, `situacao_incerta`, contingência) → o cursor NÃO anda; a próxima
+ *     rodada consulta a MESMA chave (a reconsulta da D4 resolve a nota) antes de seguir;
+ *   - erro inesperado → o cursor não anda e a próxima rodada tenta de novo, até `AUTO_ISSUE_MAX_ATTEMPTS` rodadas seguidas; aí
+ *     vira pendência "Nota não emitida automaticamente: erro inesperado…" (o sino conta) e o cursor segue para os próximos
+ *     (FIX-O16, M-3: um evento quebrado não para a emissão automática da empresa nem some só no log);
  *   - `finance.settlement.reversed` → nunca cancela: pendência "avalie cancelar ou devolver" para cada nota viva da operação.
+ * Limite seguro do cursor (FIX-O16, M-3): `seq` é IDENTITY (nasce no INSERT, antes do COMMIT), então uma transação longa da F3
+ * confirma um `seq` MENOR depois que um maior já ficou visível; ler só `seq > cursor` pularia esse evento para sempre. O cursor só
+ * anda até o maior `seq` que já não pode mais ganhar vizinho abaixo: sem transação de escrita aberta no banco, o maior visível; com
+ * transação aberta, a marca de uma rodada anterior (maior `seq` visível + `xmax` daquele retrato) só vale depois que todas as
+ * transações que existiam naquele retrato terminaram (`xmin` de agora ≥ `xmax` da marca). A marca fica no processo, por backend;
+ * reiniciar o worker só adia uma rodada. FIX-O17: o limite é o mesmo da conferência da liquidação (`accounting-events/event-cursor.ts`).
  * Configuração ligada numa filial (só a matriz emite enquanto a venda não tem estabelecimento) → pendência visível, nunca "done" mudo.
  * Evento gravado antes da autorização vigente não emite. Autorização revogada, de outro escopo ou de outro estabelecimento
  * → não emite (pendência "a autorização não confere").
@@ -20,13 +29,19 @@
  * Nada aqui lê o navegador; nenhuma rota chama este consumidor (só a rotina `emissao-automatica` do worker fiscal).
  */
 
+import {
+  EVENT_TRANSIENT_MAX_ROUNDS, eventConsumerState, eventErrorCode, eventScopeKey, isTransientDatabaseError, safeEventCursorBound,
+} from '../../accounting-events/event-cursor.js';
 import { isPendingFiscalStatus, isRetryableFiscalStatus } from '../issuance/state-machine.js';
+import { capabilityErrorCode } from '../providers/capability-error-code.js';
 import { autoIssuePendingId } from './auto-issue.repository.js';
 import {
   AUTO_ISSUE_ACTOR,
   AUTO_ISSUE_EVENT_GRACE_MS,
+  AUTO_ISSUE_MAX_ATTEMPTS,
   AUTO_ISSUE_PAGE,
   AUTO_ISSUE_PENDING_PREFIX,
+  AUTO_ISSUE_WATERMARK_ALERT_MS,
   autoIssueKey,
 } from './auto-issue.types.js';
 
@@ -84,6 +99,20 @@ function isDomainError(error: unknown): error is Domain {
 
 const MAX_MESSAGE = 1000;
 const clip = (text: string) => (text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE - 1)}…` : text);
+/**
+ * Só o código estável do erro vai para log e pendência (a mensagem crua pode trazer dado interno). FIX-O19 (T8): um só leitor de
+ * código, que procura também na causa (o Drizzle embrulha o erro do `pg`) — o mesmo da conferência da liquidação.
+ */
+const errorCode = eventErrorCode;
+
+/**
+ * Estado do processo por backend (o worker monta o runtime a cada rodada; o backend do banco é um só): a marca do limite seguro e
+ * as rodadas seguidas com erro (inesperado e passageiro) por evento. FIX-O17: o mesmo estado e o mesmo limite de todo consumidor do
+ * log contábil.
+ */
+const stateOf = eventConsumerState;
+const scopeKey = eventScopeKey;
+const minSeq = (a: string, b: string) => (BigInt(a) <= BigInt(b) ? a : b);
 
 export class FiscalAutoIssueConsumer<Tx = unknown> {
   constructor(private readonly deps: AutoIssueConsumerDeps<Tx>) {}
@@ -97,27 +126,33 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       enabled: (await backend.repository.listEnabledSettings(tx, scope)).length > 0,
     }));
     report.cursor = start.cursor;
+    const bound = await this.safeBound(scope, start.cursor);
     if (!start.enabled) {
-      // Nada ligado: o histórico não fica esperando (ligar depois nunca emite nota de recebimento antigo).
+      // Nada ligado: o histórico não fica esperando (ligar depois nunca emite nota de recebimento antigo). Mesmo aqui o cursor
+      // não passa do limite seguro: um evento ainda aberto pode ser de depois da autorização que está sendo gravada agora.
       report.cursor = await backend.transaction(scope, async (tx) => {
         const last = await backend.repository.lastEventSeq(tx, scope, recordedBefore);
-        if (last === null || BigInt(last) <= BigInt(start.cursor)) return start.cursor;
-        return (await backend.repository.advanceCursor(tx, scope, start.cursor, last)) ? last : start.cursor;
+        if (last === null) return start.cursor;
+        const target = minSeq(last, bound);
+        if (BigInt(target) <= BigInt(start.cursor)) return start.cursor;
+        return (await backend.repository.advanceCursor(tx, scope, start.cursor, target)) ? target : start.cursor;
       });
       return report;
     }
-    const events = await backend.transaction(scope, (tx) => backend.repository.listEvents(tx, scope, { afterSeq: start.cursor, limit: AUTO_ISSUE_PAGE, recordedBefore }));
+    const events = BigInt(bound) <= BigInt(start.cursor) ? [] : await backend.transaction(scope, (tx) => backend.repository.listEvents(tx, scope,
+      { afterSeq: start.cursor, upToSeq: bound, limit: AUTO_ISSUE_PAGE, recordedBefore }));
     let cursor = start.cursor;
     const ctx = this.actorContext(scope, options.issueAudit);
+    const { failures, transient } = stateOf(backend.repository);
     for (const event of events) {
       let outcome: Outcome;
       try {
         outcome = await this.handle(ctx, event, options.audit, report);
+        failures.delete(`${scopeKey(scope)}|${event.id}`);
+        transient.delete(`${scopeKey(scope)}|${event.id}`);
       } catch (error) {
         report.failed += 1;
-        this.deps.logger?.error({ event: 'fiscal.auto_issue.failed', eventSeq: event.seq, code: (error as { code?: string }).code ?? null },
-          'emissão automática parou neste evento; a próxima rodada tenta de novo (o cursor não andou)');
-        outcome = 'blocked';
+        outcome = await this.failed(scope, event, error, options.audit, report);
       }
       if (outcome === 'blocked') {
         report.blocked = true;
@@ -135,6 +170,107 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     }
     report.cursor = cursor;
     return report;
+  }
+
+  /**
+   * FIX-O16 (M-3): maior `seq` até onde o cursor pode andar sem pular evento de transação ainda aberta (ver o cabeçalho).
+   * Devolve o próprio cursor quando ainda não dá para andar (a marca desta rodada vale na próxima).
+   */
+  private async safeBound(scope: FiscalScope, cursor: string): Promise<string> {
+    const { backend } = this.deps;
+    const { bound, waitingMs } = await safeEventCursorBound({
+      state: stateOf(backend.repository), key: scopeKey(scope), cursor, nowMs: this.deps.clock.now().getTime(),
+      read: () => backend.transaction(scope, (tx) => backend.repository.eventWatermark(tx, scope)),
+    });
+    if (waitingMs >= AUTO_ISSUE_WATERMARK_ALERT_MS) {
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.waiting_open_transaction', cursor, waitingMs },
+        'emissão automática esperando uma transação de escrita aberta há muito tempo no banco (o cursor não passa dela para não pular evento)');
+    }
+    return bound;
+  }
+
+  /**
+   * FIX-O16 (M-3): erro inesperado num evento. Até `AUTO_ISSUE_MAX_ATTEMPTS` rodadas seguidas o cursor espera (falha passageira
+   * se resolve sozinha); depois vira pendência visível (o sino conta) e o cursor segue. Se nem a pendência grava, espera.
+   * FIX-O18 (S1) + FIX-O19 (T2): erro passageiro do banco tem contador próprio — não conta tentativa, mas depois de
+   * `EVENT_TRANSIENT_MAX_ROUNDS` rodadas seguidas no mesmo evento segue o mesmo caminho da desistência (pendência e o cursor anda).
+   */
+  private async failed(scope: FiscalScope, event: AutoIssueEvent, error: unknown, audit: AutoIssueAudit, report: AutoIssueRunReport): Promise<Outcome> {
+    const { failures, transient } = stateOf(this.deps.backend.repository);
+    const key = `${scopeKey(scope)}|${event.id}`;
+    const code = errorCode(error);
+    const transientRounds = isTransientDatabaseError(error) ? (transient.get(key) ?? 0) + 1 : 0;
+    let attempts: number;
+    if (transientRounds > 0) {
+      if (transientRounds <= EVENT_TRANSIENT_MAX_ROUNDS) {
+        transient.set(key, transientRounds);
+        this.deps.logger?.error({ event: 'fiscal.auto_issue.transient', eventSeq: event.seq, code, rounds: transientRounds },
+          'emissão automática: erro passageiro do banco neste evento; a fila espera a próxima rodada (não conta como tentativa)');
+        return 'blocked';
+      }
+      attempts = transientRounds;
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.transient_exhausted', eventSeq: event.seq, code, rounds: transientRounds },
+        'emissão automática: o erro "passageiro" do banco se repetiu em rodadas demais neste evento; segue como erro inesperado (pendência)');
+    } else {
+      attempts = (failures.get(key) ?? 0) + 1;
+      if (attempts < AUTO_ISSUE_MAX_ATTEMPTS) {
+        failures.set(key, attempts);
+        this.deps.logger?.error({ event: 'fiscal.auto_issue.failed', eventSeq: event.seq, code, attempts },
+          'emissão automática falhou neste evento; a próxima rodada tenta de novo (o cursor não andou)');
+        return 'blocked';
+      }
+    }
+    try {
+      const where = await this.whereBestEffort(scope, event);
+      await this.pending(scope, audit, report, {
+        kind: 'nao_emitida', establishmentId: where.establishmentId, event, dedupeKey: 'erro', reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR',
+        origin: where.origin, salesDocumentId: where.salesDocumentId, fiscalDocumentId: null, standingApprovalId: null,
+        message: `${AUTO_ISSUE_PENDING_PREFIX}erro inesperado ao processar este evento${code ? ` (código ${code})` : ''}, depois de ${attempts} tentativas. `
+          + 'A emissão automática seguiu para os próximos. Confira em Notas fiscais se a nota desta operação já saiu antes de emitir à mão.',
+      });
+    } catch (pendingError) {
+      // O contador continua esgotado: a próxima rodada vai direto à pendência de novo.
+      if (transientRounds > 0) transient.set(key, transientRounds);
+      else failures.set(key, attempts);
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.failed', eventSeq: event.seq, code, attempts, pendingCode: errorCode(pendingError) },
+        'emissão automática não conseguiu registrar a pendência deste evento; a próxima rodada tenta de novo (o cursor não andou)');
+      return 'blocked';
+    }
+    failures.delete(key);
+    transient.delete(key);
+    this.deps.logger?.error({ event: 'fiscal.auto_issue.gave_up', eventSeq: event.seq, code, attempts },
+      'emissão automática desistiu deste evento: virou pendência e o cursor segue');
+    return 'done';
+  }
+
+  /** Estabelecimento e operação do evento para a pendência de erro, quando dá para saber (o erro pode ter vindo daqui). */
+  private async whereBestEffort(scope: FiscalScope, event: AutoIssueEvent):
+    Promise<{ establishmentId: string | null; origin: AutoIssueOrigin | null; salesDocumentId: string | null }> {
+    const { backend, port } = this.deps;
+    const where: { establishmentId: string | null; origin: AutoIssueOrigin | null; salesDocumentId: string | null } =
+      { establishmentId: null, origin: null, salesDocumentId: null };
+    try {
+      const head = await port.headOffice(scope);
+      where.establishmentId = head ? head.id.toLowerCase() : null;
+    } catch (error) {
+      // sem a matriz: a pendência fica sem estabelecimento (o sino conta as sem estabelecimento em todos). FIX-O18 (R4): avisa no
+      // log, só com o código.
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.pending_head_office_unavailable', eventSeq: event.seq, code: capabilityErrorCode(error) },
+        'aviso: a pendência da emissão automática sai sem o estabelecimento (não foi possível ler a matriz agora)');
+    }
+    try {
+      const finance = event.financeDocumentId
+        ? await backend.transaction(scope, (tx) => backend.repository.financeDocument(tx, scope, event.financeDocumentId!)) : null;
+      if (finance && (finance.origin === 'venda' || finance.origin === 'contrato') && finance.originRef) {
+        const resolved = await port.resolveOrigin(scope, finance);
+        if (resolved && !('problem' in resolved)) Object.assign(where, { origin: resolved.origin, salesDocumentId: resolved.salesDocumentId });
+      }
+    } catch (error) {
+      // sem a operação: a pendência sai mesmo assim, com o evento. FIX-O18 (R4): avisa no log, só com o código.
+      this.deps.logger?.error({ event: 'fiscal.auto_issue.pending_origin_unavailable', eventSeq: event.seq, code: capabilityErrorCode(error) },
+        'aviso: a pendência da emissão automática sai sem a operação de origem (não foi possível lê-la agora)');
+    }
+    return where;
   }
 
   private actorContext(scope: FiscalScope, audit: FiscalActorContext['audit']): FiscalActorContext {
@@ -303,7 +439,7 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
   }
 
   private async pending(scope: FiscalScope, audit: AutoIssueAudit, report: AutoIssueRunReport, input: {
-    kind: AutoIssuePendingKind; establishmentId: string; event: AutoIssueEvent; dedupeKey: string; reasonCode: string; message: string;
+    kind: AutoIssuePendingKind; establishmentId: string | null; event: AutoIssueEvent; dedupeKey: string; reasonCode: string; message: string;
     origin: AutoIssueOrigin | null; salesDocumentId: string | null; fiscalDocumentId: string | null; standingApprovalId: string | null;
   }): Promise<void> {
     const { backend } = this.deps;

@@ -8,11 +8,11 @@
  */
 import { FiscalAccountingRecorder } from '../../accounting-events/index.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
-import { BillingRepositoryFactory, BillingService, InMemoryBillingRepository, createBillingPlansFromEnv } from '../../billing/index.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../../establishments/index.js';
 import { PostgresFiscalReferenceRepository } from '../../fiscal-reference/fiscal-reference.repository.js';
 import { postgresCertificateStore, withCertificateRemovalGuard } from '../certificates/index.js';
 import { dispatchFiscalOriginReaders } from '../dce/index.js';
+import { workerFiscalQuota } from '../issuance/billing-quota.js';
 import { FiscalIssuanceService, createTaxFiscalDocumentComposer, manualFiscalOriginReader, postgresFiscalIssuanceBackend, providerRequestVaultFromSecret } from '../issuance/index.js';
 import { FiscalProfileService, postgresFiscalProfileBackend } from '../profile/index.js';
 import { postgresFiscalFinanceContract, withSettlementEffects } from '../settlement/index.js';
@@ -71,9 +71,6 @@ export function postgresFiscalAutoIssueRuntime(ctx: FinanceJobContext, parts: { 
   const backend = postgresFiscalIssuanceBackend(database) as FiscalIssuanceBackend<unknown>;
   const origins = dispatchFiscalOriginReaders(salesFiscalOriginReaders(sources), manualFiscalOriginReader());
   const calculations = new PostgresTaxCalculationRepository();
-  const billing = new BillingService(new BillingRepositoryFactory(parts.config, database, {
-    fallbackRepository: new InMemoryBillingRepository({ plans: createBillingPlansFromEnv(parts.config.env) }),
-  }));
   // F4-H4: a nota que a emissão automática autoriza retém no título (contrato F3↔F4); a trilha da F3 grava como sistema.
   const contractTrail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(database), ipSalt: parts.config.env.AUDIT_IP_SALT, nodeEnv: parts.config.env.NODE_ENV });
   const contractRequest = { id: 'worker:emissao-automatica', ip: undefined, authenticated: false } as unknown as FastifyRequest;
@@ -86,11 +83,8 @@ export function postgresFiscalAutoIssueRuntime(ctx: FinanceJobContext, parts: { 
     composer: withOriginDrafts(createTaxFiscalDocumentComposer(preview), drafts),
     calculations,
     providers: withCertificateRemovalGuard(parts.providers, postgresCertificateStore(database)),
-    quota: {
-      assertAvailable: (scope) => billing.limits.assertMonthlyAvailable({ ...scope, key: 'fiscalDocumentsPerMonth' }),
-      consume: async (scope) => { await billing.limits.consume({ ...scope, key: 'fiscalDocumentsPerMonth' }); },
-      refund: (scope) => billing.limits.refund({ ...scope, key: 'fiscalDocumentsPerMonth' }),
-    },
+    // FIX-O16 (I-1): a mesma cota do worker de reconsulta e da API (`billing-quota.ts`).
+    quota: workerFiscalQuota(parts.config, database),
     clock,
     logger: { error: (payload, message) => ctx.logger.error(payload, message) },
     requestVault: providerRequestVaultFromSecret(parts.config.get('JWT_SECRET')),

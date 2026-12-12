@@ -5,7 +5,7 @@
  *
  * A resposta antiga traz a situação crua do emissor antigo e a resposta crua dele (`providerResponse`): a tela só LÊ número, série,
  * chave e valor dali, para mostrar; não calcula nem monta nada. FIX-O9 (d): a tela pede `?legacy=true` e o servidor devolve só as
- * notas do sistema anterior (`model_version` 1), por cursor; sem o parâmetro a rota continua como antes (novas e antigas).
+ * notas do sistema anterior (`model_version` 1), por cursor. FIX-O16 (I-2): a rota antiga só enxerga as notas antigas, com ou sem o parâmetro.
  */
 import { api } from "@/lib/api";
 

@@ -24,7 +24,8 @@ import type { IntegrationConnectionService } from '../api/src/integration-connec
  *   - nota v2 sem origem ou sem cálculo é recusada, inclusive MDF-e e DC-e (que gravam o cálculo sem imposto do motor);
  *   - regra explícita por modelo: cada um dos 11 modelos com motor aceita só as origens dele;
  *   - o caminho novo (serviço v2) continua emitindo;
- *   - as notas antigas (gravadas antes do corte) continuam listadas, baixáveis e reconsultáveis pela leitura antiga.
+ *   - as notas antigas (gravadas antes do corte) continuam listadas e baixáveis pela leitura antiga (FIX-O16: só elas; a
+ *     reconsulta antiga saiu).
  * Dados SINTETICOS.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
@@ -185,7 +186,7 @@ describeWithDatabase('F4-L1: corte do caminho antigo no PostgreSQL', () => {
     expect(document).toMatchObject({ status: 'autorizada', type: 'cte', origin: { kind: 'prestacao_transporte' } });
   });
 
-  it('nota antiga (gravada antes do corte) continua listada, baixável e reconsultável pela leitura antiga; fica marcada legacy', async () => {
+  it('nota antiga (gravada antes do corte) continua listada e baixável pela leitura antiga; fica marcada legacy; a v2 não aparece', async () => {
     const id = randomUUID();
     const key = syntheticAccessKey('55', 77);
     const row = await asPreCutLegacy(admin, async () => {
@@ -195,11 +196,10 @@ describeWithDatabase('F4-L1: corte do caminho antigo no PostgreSQL', () => {
     expect(row).toEqual({ model_version: 1, origin_kind: 'manual', origin_id: `legado:${id}`, canonical_status: 'autorizada' });
 
     const downloadArtifact = async () => ({ contentType: 'application/xml' as const, filename: 'nota.xml', body: new Uint8Array([60, 47, 62]) });
-    const consult = async () => ({ httpStatus: 200, providerStatus: 'cancelado', payload: { status: 'cancelado' } });
     const service = new FiscalFocusService({
       repository: new DrizzleFiscalDocumentRepository(database),
       integrations: { resolveRuntimeCredential: async () => ({ apiKey: 'token-SINTETICO', baseUrl: 'https://homologacao.focusnfe.com.br' }) } as unknown as IntegrationConnectionService,
-      client: { downloadArtifact, consult } as unknown as FocusNfeClient,
+      client: { downloadArtifact } as unknown as FocusNfeClient,
     });
     const context = { tenantId: companyA.tenantId, companyId: companyA.companyId, actorId: 'usuario-legado', requestId: 'l1' };
 
@@ -208,9 +208,13 @@ describeWithDatabase('F4-L1: corte do caminho antigo no PostgreSQL', () => {
     expect(await service.get(context, id)).toMatchObject({ id, status: 'autorizado' });
     const artifact = await service.downloadArtifact(context, id, 'xml');
     expect(Buffer.from(artifact.body).toString('utf8')).toBe('</>');
-    // Reconsultar uma nota antiga é ATUALIZAR a linha (o corte só recusa inserir): o estado canônico segue o mapeamento.
-    await expect(service.consult(context, id)).resolves.toMatchObject({ id, status: 'cancelado' });
+    // FIX-O16 (I-2): a reconsulta antiga saiu (a rota responde 410) — a linha antiga não é regravada por aqui; e a nota v2
+    // (a de `beforeAll`) não existe para a leitura antiga: fora da lista e 404 no detalhe e no download.
+    expect(listed.some((item) => item.id === calculationSource)).toBe(false);
+    for (const read of [() => service.get(context, calculationSource), () => service.downloadArtifact(context, calculationSource, 'xml')]) {
+      await expect(read()).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_NOT_FOUND', statusCode: 404 });
+    }
     const after = await asApp(companyA, () => app.query('SELECT model_version, canonical_status FROM fiscal_documents WHERE id = $1', [id]));
-    expect(after.rows[0]).toEqual({ model_version: 1, canonical_status: 'cancelamento_pendente' });
+    expect(after.rows[0]).toEqual({ model_version: 1, canonical_status: 'autorizada' });
   });
 });

@@ -12,7 +12,8 @@
  *   3. Marca de frequência `finance-slot:<rotina>:<inquilino>:<empresa>` no mesmo armazenamento dos
  *      leases, tomada por `everyMs` e NÃO devolvida no sucesso: a próxima instância (ou esta) só
  *      roda de novo depois de `everyMs`. Se a rotina lança, a marca é devolvida e a próxima rodada
- *      tenta de novo. `force` (CLI `--force`) ignora só a marca de frequência. Rotina diária (`oncePerBusinessDay`):
+ *      tenta de novo — menos `FinanceJobDegradedError` (FIX-O19: a rotina fez a rodada e só avisa que algo ficou para
+ *      trás; a falha conta na saúde e a marca fica). `force` (CLI `--force`) ignora só a marca de frequência. Rotina diária (`oncePerBusinessDay`):
  *      a marca dura até a próxima meia-noite LOCAL da empresa (uma vez por dia de negócio, sem deriva de horário).
  *   4. Erro de uma (rotina, empresa) entra no relatório (só o código) e não para as outras.
  *
@@ -23,6 +24,7 @@ import { sql } from 'drizzle-orm';
 
 import { BusinessDateError, DEFAULT_BUSINESS_TIME_ZONE, businessHourOf, businessToday, msUntilNextBusinessDay } from '../../../shared/src/business-date.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
+import { isFinanceJobDegraded } from './finance-job-degraded.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
@@ -257,8 +259,9 @@ export class FinanceWorkerRuntime {
             checkpoint: () => lease.checkpoint() });
           return { kind: 'ran' as const, processed: result.processed, failed: result.failed };
         } catch (error) {
-          // A marca volta: a próxima rodada tenta de novo.
-          if (slot) await this.deps.slots.release(slot).catch(() => false);
+          // A marca volta: a próxima rodada tenta de novo. FIX-O19 (T1): menos quando a rotina fez a rodada e só sinaliza que algo
+          // ficou para trás (`FinanceJobDegradedError`): a falha vai para a saúde e a próxima tentativa espera o intervalo normal.
+          if (slot && !isFinanceJobDegraded(error)) await this.deps.slots.release(slot).catch(() => false);
           return { kind: 'error' as const, code: errorCode(error), error };
         }
       });
