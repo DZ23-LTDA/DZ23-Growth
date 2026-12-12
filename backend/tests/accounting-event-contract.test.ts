@@ -47,7 +47,8 @@ const asRows = (rows: ReturnType<typeof documentEntries>): LedgerEntryRow[] => r
 
 describe('F3-AE: contrato AccountingEvent', () => {
   it('catálogo da ADR-0003 §2.2 com versão 1 em todos os tipos', () => {
-    expect(ACCOUNTING_EVENT_TYPES).toHaveLength(17);
+    // 17 da F3 + 6 da F4-H3 (4 fiscais e 2 de retenção, accounting-event-fiscal.test.ts).
+    expect(ACCOUNTING_EVENT_TYPES).toHaveLength(23);
     expect(new Set(Object.values(ACCOUNTING_EVENT_TYPE_VERSIONS))).toEqual(new Set([1]));
     for (const type of ['finance.document.created', 'finance.settlement.reversed', 'payment.unapplied.received', 'payment.batch.executed',
       'banking.reconciliation.undone'] as const) expect(ACCOUNTING_EVENT_TYPES).toContain(type);

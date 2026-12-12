@@ -9,6 +9,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../api/src/establishments/index.js';
 import { normalizeCnpj } from '../shared/src/cnpj.js';
 import { validEnv } from './helpers/env.js';
+import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -239,12 +240,13 @@ describeWithDatabase('F4-A3: estabelecimentos no PostgreSQL', () => {
 
     // Antes da nota: alterar a matriz reenviando o mesmo CNPJ (com ou sem máscara) passa.
     expect((await service.update(ctx, matriz.id, { cnpj: '77888999000181', name: 'Matriz SINTETICO' })).name).toBe('Matriz SINTETICO');
-    await admin.query(
+    // F4-L1: nota antiga (de antes do corte do caminho antigo): só o migrador grava, com o gatilho do corte desligado na transação.
+    await asPreCutLegacy(admin, () => admin.query(
       `INSERT INTO fiscal_documents (id, tenant_id, company_id, type, reference, issue_idempotency_key_hash, issue_request_hash, provider_status,
          provider_http_status, created_by, created_at, updated_at)
        VALUES ($1, $2::uuid, $3::uuid, 'nfe', 'SINTETICOA3', repeat('a', 64), repeat('b', 64), 'processando_autorizacao', 202, 'teste:f4-a3', now(), now())`,
       [randomUUID(), scope.tenantId, scope.companyId],
-    );
+    ));
     const locked = await service.update(ctx, matriz.id, { cnpj: '12ABC34501DE35' }).then(() => null, (error: unknown) => error);
     expect(locked).toBeInstanceOf(EstablishmentError);
     expect((locked as EstablishmentError).code).toBe('ESTABLISHMENT_CNPJ_LOCKED');

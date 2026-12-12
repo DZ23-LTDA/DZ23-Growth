@@ -48,6 +48,8 @@ export const salesDocuments = pgTable('sales_documents', {
   internalNotes: text('internal_notes'),
   fiscalNotes: text('fiscal_notes'),
   fiscalOperationNature: text('fiscal_operation_nature'),
+  /** F4-H1 (migração 20261210000850). */
+  fiscalOperationRuleId: uuid('fiscal_operation_rule_id'),
   origin: text('origin').$type<SalesOrigin>().notNull().default('manual'),
   sourceDocumentId: uuid('source_document_id'),
   opportunityId: uuid('opportunity_id'),

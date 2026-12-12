@@ -130,7 +130,7 @@ async function findRecord<Tx>(deps: Pick<Deps<Tx>, 'ledger'>, tx: Tx, scope: Fin
   const aggregate = await deps.ledger.findDocument(tx, scope, id);
   const installment = aggregate?.installments[0];
   const settlement = aggregate?.settlements.find((row) => row.kind === 'baixa');
-  if (!aggregate || !installment || !settlement) return null;
+  if (!aggregate || !installment || !settlement || settlement.bankAccountId === null) return null;
   const reversal = aggregate.settlements.find((row) => row.kind === 'estorno' && row.reversalOf === settlement.id);
   return { documentId: aggregate.document.id, installmentId: installment.id, settlementId: settlement.id, feeCents: aggregate.document.totalCents,
     bankAccountId: settlement.bankAccountId, categoryId: aggregate.allocations[0]!.categoryId, refundSettlementId: reversal?.id ?? null, replayed: true };
@@ -157,7 +157,7 @@ async function postFee<Tx>(deps: Deps<Tx>, tx: Tx, scope: FinanceScope, input: {
     interestCents: 0, discountCents: 0, source: 'cobranca', sourceRef: input.sourceRef, idempotencyKey: input.settlementKey,
   });
   return { documentId: document.document.id, installmentId: installment.id, settlementId: settled.settlement.id, feeCents: input.amountCents,
-    bankAccountId: settled.settlement.bankAccountId, categoryId: category.id.toLowerCase(), refundSettlementId: null, replayed: document.replayed && settled.replayed };
+    bankAccountId: input.bankAccountId.toLowerCase(), categoryId: category.id.toLowerCase(), refundSettlementId: null, replayed: document.replayed && settled.replayed };
 }
 
 const brl = (cents: number) => `R$ ${(cents / 100).toFixed(2).replace('.', ',')}`;

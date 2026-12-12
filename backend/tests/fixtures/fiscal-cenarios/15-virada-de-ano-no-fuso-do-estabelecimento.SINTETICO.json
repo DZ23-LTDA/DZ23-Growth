@@ -1,0 +1,202 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "15",
+  "titulo": "Virada de ano: nota de 31/12/2026 às 23h30 em São Paulo (02h30 de 01/01/2027 em UTC)",
+  "porque": "O fato gerador é a data no fuso do estabelecimento (31/12/2026), não a do servidor (já 2027 em UTC): vale a regra de 2026 (PIS/COFINS e CBS/IBS do ano-teste).",
+  "fonte": [
+    {
+      "act": "ADR-0002 e ADR-0004 do DZ23 (data do fato gerador no fuso do estabelecimento)",
+      "article": "ADR-0004 §2.1 (regra pela data do fato gerador, nunca pelo relógio do servidor)",
+      "url": ""
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    },
+    {
+      "act": "Lei Complementar nº 87, de 13 de setembro de 1996 (redação vigente)",
+      "article": "art. 13, I e § 1º (base do ICMS: valor da operação, frete e seguro; o desconto incondicional não entra) e § 2º (IPI fora da base entre contribuintes)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Lei nº 9.715, de 25 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º, I (PIS cumulativo de 0,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm"
+    },
+    {
+      "act": "Lei nº 9.718, de 27 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º (COFINS cumulativa de 3%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm"
+    }
+  ],
+  "relogio": "2027-01-01T03:00:00.000Z",
+  "regras": [
+    {
+      "id": "empresa.icms.interna.sp.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "ufOrigin": "SP",
+        "ufDestination": "SP"
+      },
+      "ratePpm": 180000
+    },
+    {
+      "id": "nacional.pis.cumulativo.lucro-presumido",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins.cumulativa.lucro-presumido",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 30000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "emitidoEm": {
+      "instante": "2027-01-01T02:30:00.000Z",
+      "fuso": "America/Sao_Paulo"
+    },
+    "knownAt": "2027-01-01T02:30:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 100000
+      }
+    ]
+  },
+  "esperado": {
+    "dataFato": "2026-12-31",
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "5102",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 100000,
+            "aliquotaPpm": 180000,
+            "valor": 18000,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 100000,
+            "aliquotaPpm": 6500,
+            "valor": 650,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 100000,
+            "aliquotaPpm": 30000,
+            "valor": 3000,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 78350,
+            "aliquotaPpm": 9000,
+            "valor": 705,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 78350,
+            "aliquotaPpm": 1000,
+            "valor": 78,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 78350,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 100000,
+      "documento": 100000,
+      "retido": 0,
+      "liquidoEsperado": 100000,
+      "impostos": {
+        "icms": 18000,
+        "pis": 650,
+        "cofins": 3000,
+        "cbs": 705,
+        "ibs_uf": 78,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

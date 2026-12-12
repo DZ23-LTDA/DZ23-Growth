@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
-import { fiscalCompanyCnpj, fiscalIssueBodySchema } from '../api/src/plugins/public-fiscal-focus.js';
+import { fiscalCompanyCnpj } from '../api/src/plugins/public-fiscal-focus.js';
 
 /**
  * F1-FIX2 item 1: a emissão pela Focus NFe não pode apagar as letras do CNPJ
@@ -12,25 +12,6 @@ import { fiscalCompanyCnpj, fiscalIssueBodySchema } from '../api/src/plugins/pub
 const ALFANUMERICO = '12ABC34501DE35';
 const ALFANUMERICO_COM_MASCARA = '12.ABC.345/01DE-35';
 const NUMERICO = '11222333000181';
-
-function nfsePayload(overrides: { prestador?: Record<string, unknown>; tomador?: Record<string, unknown> } = {}) {
-  return {
-    data_emissao: '2026-11-30T10:00:00-03:00',
-    natureza_operacao: '1',
-    optante_simples_nacional: true,
-    prestador: { cnpj: ALFANUMERICO, inscricao_municipal: '12345', codigo_municipio: 3550308, ...overrides.prestador },
-    tomador: {
-      cnpj: ALFANUMERICO,
-      razao_social: 'Cliente Ltda',
-      endereco: { logradouro: 'Rua Um', numero: '10', bairro: 'Centro', codigo_municipio: 3550308, uf: 'SP', cep: '01001000' },
-      ...overrides.tomador,
-    },
-    servico: {
-      discriminacao: 'Consultoria', valor_servicos: 100, aliquota: 2, item_lista_servico: '17.01',
-      codigo_tributario_municipio: '1701', iss_retido: false,
-    },
-  };
-}
 
 describe('F1-FIX2: CNPJ da empresa para a Focus NFe (emitente)', () => {
   it('mantém as letras do CNPJ alfanumérico, com ou sem máscara e em minúsculas', () => {
@@ -52,46 +33,13 @@ describe('F1-FIX2: CNPJ da empresa para a Focus NFe (emitente)', () => {
   });
 });
 
-describe('F1-FIX2: validação do payload enviado à Focus NFe', () => {
-  it('NFS-e aceita prestador e tomador com CNPJ alfanumérico', () => {
-    const result = fiscalIssueBodySchema.safeParse({ type: 'nfse', reference: 'NFSE1', payload: nfsePayload() });
-    expect(result.success).toBe(true);
-  });
-
-  it('NFS-e continua aceitando tomador com CPF numérico e prestador com CNPJ numérico', () => {
-    const result = fiscalIssueBodySchema.safeParse({
-      type: 'nfse',
-      reference: 'NFSE2',
-      payload: nfsePayload({ prestador: { cnpj: NUMERICO }, tomador: { cnpj: undefined, cpf: '12345678901' } }),
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it('NFS-e recusa CPF com letras e CNPJ com dígito verificador errado', () => {
-    const cpfComLetra = fiscalIssueBodySchema.safeParse({
-      type: 'nfse', reference: 'NFSE3', payload: nfsePayload({ tomador: { cnpj: undefined, cpf: '1234567890A' } }),
-    });
-    expect(cpfComLetra.success).toBe(false);
-    const cnpjErrado = fiscalIssueBodySchema.safeParse({
-      type: 'nfse', reference: 'NFSE4', payload: nfsePayload({ prestador: { cnpj: '12ABC34501DE36' } }),
-    });
-    expect(cnpjErrado.success).toBe(false);
-  });
-
-  it('MDF-e aceita CNPJ alfanumérico do emitente e recusa DV errado', () => {
-    const mdfe = (cnpj: string) => fiscalIssueBodySchema.safeParse({
-      type: 'mdfe',
-      reference: 'MDF1',
-      payload: {
-        data_emissao: '2026-11-30T10:00:00-03:00',
-        cnpj_emitente: cnpj,
-        modal_rodoviario: { rntrc: '12345678' },
-        veiculo_tracao: { placa: 'ABC1D23' },
-      },
-    });
-    expect(mdfe(ALFANUMERICO).success).toBe(true);
-    expect(mdfe(NUMERICO).success).toBe(true);
-    expect(mdfe('12ABC34501DE36').success).toBe(false);
+// F4-L1: a validação do payload cru (NFS-e e MDF-e) saiu com a rota antiga de emissão (410). O CNPJ alfanumérico do
+// emitente, do tomador e do destinatário agora é conferido no cadastro do estabelecimento e na montagem do documento pelo
+// servidor (establishments-service.test.ts "aceita CNPJ alfanumérico normalizado" / "recusa CNPJ com dígito errado…";
+// open-notas-mapper.test.ts "são válidos (numérico e alfanumérico)" / "CNPJ alfanumérico do emitente é aceito na chave").
+describe('F1-FIX2 → F4-L1: a rota antiga não valida mais payload cru', () => {
+  it('o esquema do corpo de emissão antigo saiu do plugin', async () => {
+    expect(Object.keys(await import('../api/src/plugins/public-fiscal-focus.js'))).not.toContain('fiscalIssueBodySchema');
   });
 });
 

@@ -158,7 +158,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
       const inserted = await tx.execute(sql`
         INSERT INTO public.catalog_items (
           id, tenant_id, company_id, type, format, name, sku, gtin, unit, sale_price, cost_price, category_id, description,
-          ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, gross_weight_kg, net_weight_kg, kit_pricing,
+          ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, ctribnac, gross_weight_kg, net_weight_kg, kit_pricing,
           active, owner_id, import_batch_id, is_demo, legacy_source, created_by, updated_by
         ) VALUES (
           COALESCE(${options.id ?? null}::uuid, pg_catalog.gen_random_uuid()), ${checked.tenantId}, ${checked.companyId}, ${prepared.type}, ${prepared.format}, ${prepared.name}, ${prepared.sku},
@@ -166,7 +166,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
           ${optionalMoney(prepared.costPriceCents)}::numeric, ${prepared.categoryId ?? null}::uuid, ${prepared.description ?? null},
           ${prepared.fiscal.ncm ?? null}, ${prepared.fiscal.cest ?? null}, ${prepared.fiscal.origin ?? null}::smallint,
           ${prepared.fiscal.nbs ?? null}, ${prepared.fiscal.cClassTrib ?? null}, ${prepared.fiscal.indOp ?? null},
-          ${prepared.fiscal.serviceCodeLc116 ?? null}, ${prepared.grossWeightKg ?? null}::numeric, ${prepared.netWeightKg ?? null}::numeric,
+          ${prepared.fiscal.serviceCodeLc116 ?? null}, ${prepared.fiscal.cTribNac ?? null}, ${prepared.grossWeightKg ?? null}::numeric, ${prepared.netWeightKg ?? null}::numeric,
           ${prepared.kit?.pricing ?? null}, ${prepared.active}, ${actorId}, ${prepared.importBatchId ?? null}::uuid, ${prepared.isDemo},
           ${prepared.legacySource ?? null}, ${actorId}, ${actorId}
         ) RETURNING id::text AS id
@@ -206,7 +206,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
           category_id = ${prepared.categoryId ?? null}::uuid, description = ${prepared.description ?? null},
           ncm = ${prepared.fiscal.ncm ?? null}, cest = ${prepared.fiscal.cest ?? null}, origin = ${prepared.fiscal.origin ?? null}::smallint,
           nbs = ${prepared.fiscal.nbs ?? null}, cclasstrib = ${prepared.fiscal.cClassTrib ?? null}, ind_op = ${prepared.fiscal.indOp ?? null},
-          service_code_lc116 = ${prepared.fiscal.serviceCodeLc116 ?? null},
+          service_code_lc116 = ${prepared.fiscal.serviceCodeLc116 ?? null}, ctribnac = ${prepared.fiscal.cTribNac ?? null},
           gross_weight_kg = ${prepared.grossWeightKg ?? null}::numeric, net_weight_kg = ${prepared.netWeightKg ?? null}::numeric,
           kit_pricing = ${prepared.kit?.pricing ?? null}, active = ${prepared.active},
           import_batch_id = ${prepared.importBatchId ?? null}::uuid, is_demo = ${prepared.isDemo}, updated_by = ${actorId}
@@ -466,7 +466,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
     const scopeFilter = sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
     const items = await tx.execute(sql`
       SELECT id::text AS id, type, format, name, sku, gtin, unit, sale_price::text AS sale_price, cost_price::text AS cost_price,
-             category_id::text AS category_id, description, ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116,
+             category_id::text AS category_id, description, ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, ctribnac,
              gross_weight_kg::text AS gross_weight_kg, net_weight_kg::text AS net_weight_kg, kit_pricing, active, owner_id,
              import_batch_id::text AS import_batch_id, is_demo, created_at, updated_at
         FROM public.catalog_items
@@ -723,6 +723,7 @@ function toItem(row: Row, variantRows: readonly Row[], componentRows: readonly R
   if (row.cclasstrib) fiscal.cClassTrib = String(row.cclasstrib);
   if (row.ind_op) fiscal.indOp = String(row.ind_op);
   if (row.service_code_lc116) fiscal.serviceCodeLc116 = String(row.service_code_lc116);
+  if (row.ctribnac) fiscal.cTribNac = String(row.ctribnac);
   const variants: CatalogVariant[] = variantRows.map((variant) => ({
     id: String(variant.id),
     attributes: (typeof variant.attributes === 'string' ? JSON.parse(variant.attributes) : variant.attributes) as Record<string, string>,

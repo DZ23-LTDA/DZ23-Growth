@@ -53,6 +53,8 @@ const HealthScorePage = lazyNamed(() => import("@/pages/HealthScorePage"), "Heal
 const MonitoringPage = lazyNamed(() => import("@/pages/MonitoringPage"), "MonitoringPage");
 const AccessProfilesPage = lazyNamed(() => import("@/pages/settings/AccessProfilesPage"), "AccessProfilesPage");
 const AuditPage = lazyNamed(() => import("@/pages/settings/AuditPage"), "AuditPage");
+const FiscalDocumentPage = lazyNamed(() => import("@/pages/FiscalDocumentPage"), "FiscalDocumentPage");
+const FiscalSettingsPage = lazyNamed(() => import("@/pages/settings/FiscalSettingsPage"), "FiscalSettingsPage");
 const SalesFormScreen = lazyNamed(() => import("@/features/sales/SalesFormScreen"), "SalesFormScreen");
 const SalesSettingsPage = lazyNamed(() => import("@/pages/settings/SalesSettingsPage"), "SalesSettingsPage");
 const FinanceSettingsPage = lazyNamed(() => import("@/pages/settings/FinanceSettingsPage"), "FinanceSettingsPage");
@@ -167,6 +169,8 @@ export const router = createBrowserRouter([
       ...buildModuleRoutes(MODULE_REGISTRY),
       // F2-G3: formulário único (orçamento, venda e venda recorrente).
       protectedRoute("dashboard/vendas/novo", <SalesFormScreen />, { access: { resource: "sales", action: "create" } }),
+      // F4-I2: detalhe da nota fiscal (a lista, a venda e o PDV apontam para cá).
+      protectedRoute("dashboard/fiscal/:id", <FiscalDocumentPage />, { access: { resource: "fiscal", action: "view" } }),
       ...migratedProtectedRoute("whatsapp", "dashboard/whatsapp", <WhatsappPage />, { access: { resource: "inbox" } }),
       // F0-B5: the duplicated WhatsApp providers page left; old links land on the WhatsApp page.
       { path: "whatsapp/provedores", element: <Navigate to="/dashboard/whatsapp" replace /> },
@@ -186,6 +190,8 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/configuracoes/vendas", <SalesSettingsPage />, { access: { resource: "settings", action: "view" } }),
       // F3-I7: configurações do financeiro.
       protectedRoute("dashboard/configuracoes/financeiro", <FinanceSettingsPage />, { access: { resource: "finance_setup", action: "view" } }),
+      // F4-I5: configurações fiscais (ler: fiscal_setup.view; gravar: edit; produção e envio automático: approve, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/fiscal", <FiscalSettingsPage />, { access: { resource: "fiscal_setup", action: "view" } }),
       // F2-H4: fila de pedidos de titulares (LGPD).
       protectedRoute("dashboard/configuracoes/privacidade-titulares", <PrivacyRequestsPage />, { access: { resource: "privacy_requests", action: "view" } }),
       // F2-G7: importar dados (planilha e migração de outro ERP); o servidor também exige create no destino.

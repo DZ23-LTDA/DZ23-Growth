@@ -169,6 +169,63 @@ import { registerBankingDdaRoutes, type BankingDdaPluginDependencies } from './p
 import { registerDunningRoutes, type DunningPluginDependencies } from './plugins/dunning.js';
 import { registerDunningDeliveryRoutes, type DunningDeliveryPluginDependencies } from './plugins/dunning-delivery.js';
 import { registerEstablishmentRoutes, type EstablishmentPluginDependencies } from './plugins/establishments.js';
+import { registerFiscalProfileRoutes, type FiscalProfilePluginDependencies } from './plugins/fiscal-profile.js';
+import { registerFiscalCertificateRoutes, type FiscalCertificatePluginDependencies } from './plugins/fiscal-certificates.js';
+import { registerFiscalDocumentRoutes, type FiscalDocumentPluginDependencies } from './plugins/fiscal-documents.js';
+import { registerFiscalWebhookRoutes, type FiscalWebhookPluginDependencies } from './plugins/fiscal-webhooks.js';
+import { registerFiscalModelRoutes, type FiscalModelsPluginDependencies } from './plugins/fiscal-models.js';
+import { registerFiscalFileRoutes, type FiscalFilePluginDependencies } from './plugins/fiscal-files.js';
+import { registerFiscalPreviewRoutes, defaultFiscalPreviewService, type FiscalPreviewPluginDependencies } from './plugins/fiscal-preview.js';
+import { createTaxFiscalDocumentComposer, manualFiscalOriginReader, postgresFiscalIssuanceBackend } from './fiscal/issuance/index.js';
+import type { FiscalIssuanceBackend } from './fiscal/issuance/index.js';
+import { fiscalIssuanceRouting } from './fiscal/issuance/origin-routing.js';
+import { postgresFiscalBranchReader } from './fiscal/catalog/index.js';
+import { FiscalArchiveService, postgresFiscalArchiveBackend } from './fiscal/archive/index.js';
+import type { FiscalArchiveBackend } from './fiscal/archive/index.js';
+import { createCteDocumentComposer, createCteOriginReader, postgresTransportServiceBackend } from './fiscal/transport/index.js';
+import type { TransportServiceBackend } from './fiscal/transport/index.js';
+import { emitterChoiceFromProfiles } from './fiscal/providers/router.js';
+import { createDceFiscalDocumentComposer, environmentFromResolver } from './fiscal/dce/index.js';
+import { registerFiscalTransportRoutes, type FiscalTransportPluginDependencies } from './plugins/fiscal-transport.js';
+import { createDceWiring, registerFiscalDceRoutes, type FiscalDcePluginDependencies } from './plugins/fiscal-dce.js';
+import { registerFiscalCancellationRoutes, type FiscalCancellationPluginDependencies } from './plugins/fiscal-cancellation.js';
+import { registerFiscalReceivedRoutes, type FiscalReceivedPluginDependencies } from './plugins/fiscal-received.js';
+import { createTransportTaxPort } from './fiscal/tax-engine/transport/index.js';
+import {
+  defaultTransportTaxPreviewService,
+  registerFiscalTransportPreviewRoutes,
+  type FiscalTransportPreviewPluginDependencies,
+} from './plugins/fiscal-transport-preview.js';
+import { registerFiscalCorrectionLetterRoutes, type FiscalCorrectionLetterPluginDependencies } from './plugins/fiscal-correction-letter.js';
+import { registerFiscalDeliveryRoutes, type FiscalDeliveryPluginDependencies } from './plugins/fiscal-delivery.js';
+import { registerFiscalVoidNumbersRoutes, type FiscalVoidNumbersPluginDependencies } from './plugins/fiscal-void-numbers.js';
+import { registerSalesFiscalRoutes, type SalesFiscalPluginDependencies } from './plugins/sales-fiscal.js';
+import { registerFiscalReturnRoutes, type FiscalReturnPluginDependencies } from './plugins/fiscal-returns.js';
+import { registerFiscalAutoIssueRoutes, type FiscalAutoIssuePluginDependencies } from './plugins/fiscal-auto-issue.js';
+import { registerFiscalRulesRoutes, type FiscalRulesPluginDependencies } from './plugins/fiscal-rules.js';
+import { registerFiscalReceivedPayableRoutes, type FiscalReceivedPayablePluginDependencies } from './plugins/fiscal-received-payables.js';
+import { registerFiscalBellRoutes, type FiscalBellPluginDependencies } from './plugins/fiscal-bell.js';
+import { postgresFiscalFinanceContract, withSettlementEffects, type SettlementLinkService } from './fiscal/settlement/index.js';
+import { returnFinanceEffects, type FinanceReturnPort } from './fiscal/events/returns/index.js';
+import { postgresCertificateStore, withCertificateRemovalGuard, type CertificateStore } from './fiscal/certificates/index.js';
+import { postgresFiscalReturnBackend, withFiscalReturns } from './fiscal/events/returns/index.js';
+import type { FiscalReturnBackend } from './fiscal/events/returns/index.js';
+import { AutoAccountingEventSink, FiscalAccountingRecorder } from './accounting-events/index.js';
+import { PostgresTaxCalculationRepository } from './fiscal/tax-engine/calculation.repository.js';
+import type { TaxCalculationRepository } from './fiscal/tax-engine/calculation.repository.js';
+import { postgresFiscalOriginSources, postgresOriginDraftDependencies, salesFiscalOriginReaders, withManualIdentification, type FiscalOriginSources } from './fiscal/origins/index.js';
+import { createMdfeDocumentComposer, createMdfeOriginReader, postgresManifestBackend } from './fiscal/manifest/index.js';
+import type { ManifestBackend } from './fiscal/manifest/index.js';
+import { fiscalReferenceMunicipalityNames } from './fiscal/dce/index.js';
+import { FiscalReferenceService, PostgresFiscalReferenceRepository } from './fiscal-reference/index.js';
+import { registerFiscalManifestRoutes, type FiscalManifestPluginDependencies } from './plugins/fiscal-manifests.js';
+import { registerFiscalFleetRoutes, type FiscalFleetPluginDependencies } from './plugins/fiscal-fleet.js';
+import { composeNfcom, createNfcomComposer, createUtilityPreviewPort } from './fiscal/telecom/index.js';
+import { composeNfgas, createNfgasComposer } from './fiscal/gas/index.js';
+import { defaultUtilityEngine, registerFiscalTelecomRoutes, type FiscalTelecomPluginDependencies } from './plugins/fiscal-telecom.js';
+import { registerFiscalGasRoutes, type FiscalGasPluginDependencies } from './plugins/fiscal-gas.js';
+import { registerFiscalCarrierRoutes, type FiscalCarrierPluginDependencies } from './plugins/fiscal-carrier.js';
+import { createOpenNotasReceivedClient, routerReceivedSource } from './fiscal/received/index.js';
 import { integrationPaymentConnections } from './payments/payment-connections.js';
 import type { PricingPluginDependencies } from './plugins/pricing.js';
 import type { PartiesPluginDependencies } from './plugins/parties.js';
@@ -289,6 +346,59 @@ export async function buildApp(
   dunningDelivery: DunningDeliveryPluginDependencies = {},
   // F4-A3: estabelecimentos (app de teste: em memória). Padrão: Postgres.
   establishments: EstablishmentPluginDependencies = {},
+  // F4-C2: perfil fiscal e regras por operação (app de teste: em memória). Padrão: Postgres.
+  fiscalProfile: FiscalProfilePluginDependencies = {},
+  // F4-D6: certificado A1 (só metadados) e CSC da NFC-e cifrado (app de teste: em memória). Padrão: Postgres + emissor pela porta v2.
+  fiscalCertificates: FiscalCertificatePluginDependencies = {},
+  // F4-D4: documentos fiscais v2 (app de teste injeta backend, provedores e relógio). Padrão: Postgres.
+  fiscalDocuments: FiscalDocumentPluginDependencies = {},
+  // F4-D5: provedores fiscais (registro + roteador DEC-69) e aviso do provedor. Padrão: Postgres + ambiente + cofre de integration_connections.
+  fiscalWebhooks: FiscalWebhookPluginDependencies = {},
+  // F4-M7: catálogo de modelos por ramo e subtipo (só leitura).
+  fiscalModels: FiscalModelsPluginDependencies = {},
+  // F4-G1: arquivo fiscal (XML/PDF guardados; app de teste injeta backend e armazenamento).
+  fiscalFiles: FiscalFilePluginDependencies = {},
+  // F4-C5: prévia e simulação de impostos (app de teste injeta serviço e relógio).
+  fiscalPreview: FiscalPreviewPluginDependencies = {},
+  // F4-M1: prestação de transporte (origem do CT-e) e comprovante de entrega. App de teste: em memória. Padrão: Postgres.
+  fiscalTransport: FiscalTransportPluginDependencies = {},
+  // F4-M4: declaração de conteúdo (origem da DC-e). App de teste: em memória. Padrão: Postgres + credenciamento pendente.
+  fiscalDce: FiscalDcePluginDependencies = {},
+  // F4-E1: cancelamento só com o protocolo do evento. Padrão: os mesmos documentos e o roteador da D5.
+  fiscalCancellation: FiscalCancellationPluginDependencies = {},
+  // F4-F1: notas recebidas (distribuição DF-e). App de teste: em memória. Padrão: Postgres + fonte pelo roteador da D5.
+  fiscalReceived: FiscalReceivedPluginDependencies = {},
+  // F4-M2: prévia de impostos da prestação de transporte; o MESMO serviço calcula o imposto do CT-e na emissão.
+  fiscalTransportPreview: FiscalTransportPreviewPluginDependencies = {},
+  // F4-E2: carta de correção (CC-e). App de teste: em memória. Padrão: Postgres + roteador da D5 + arquivo fiscal da G1.
+  fiscalCorrectionLetter: FiscalCorrectionLetterPluginDependencies = {},
+  // F4-M3: manifesto (origem do MDF-e) e eventos do MDF-e. App de teste: em memória. Padrão: Postgres.
+  fiscalManifests: FiscalManifestPluginDependencies = {},
+  // F4-M3: frota (veículos e condutores do MDF-e). App de teste: em memória. Padrão: Postgres.
+  fiscalFleet: FiscalFleetPluginDependencies = {},
+  // F4-E3: inutilização de numeração (NF-e e NFC-e), só onde o emissor oferece. App de teste: em memória. Padrão: Postgres.
+  fiscalVoidNumbers: FiscalVoidNumbersPluginDependencies = {},
+  // F4-G2: envio da nota ao cliente e ao contador e exportação por competência. App de teste: em memória. Padrão: Postgres.
+  fiscalDelivery: FiscalDeliveryPluginDependencies = {},
+  // F4-H1: nota a partir da venda, do ciclo do contrato e da venda do PDV. App de teste: em memória. Padrão: Postgres.
+  salesFiscal: Partial<SalesFiscalPluginDependencies> & { sources?: FiscalOriginSources<unknown> } = {},
+  // F4-E4: devolução e nota complementar (NF-e finalidade 4 e 2). App de teste: em memória. Padrão: Postgres.
+  fiscalReturns: FiscalReturnPluginDependencies = {},
+  // F4-H2: emissão automática ao receber, ligada pelo dono (configuração por estabelecimento e pendências). App de teste: em memória. Padrão: Postgres.
+  fiscalAutoIssue: FiscalAutoIssuePluginDependencies = {},
+  // F4-I5 (servidor): regras tributárias da empresa com fonte e quem validou, e as pendentes de ato oficial. App de teste: em memória. Padrão: Postgres.
+  fiscalRules: FiscalRulesPluginDependencies = {},
+  // F4-F3 + F4-H4: conta a pagar da nota recebida, vínculo nota × liquidação e o contrato F3↔F4 (retenção na autorização, estorno no
+  // cancelamento, devolução no financeiro). `contract: null` desliga o contrato (app de teste). Padrão: Postgres.
+  fiscalReceivedPayables: FiscalReceivedPayablePluginDependencies & { contract?: { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> } | null } = {},
+  // F4-PEND-SRV (item 5): fontes do sino fiscal (vendas sem nota viva, alertas de manifestação). Padrão: Postgres.
+  fiscalBell: FiscalBellPluginDependencies = {},
+  // F4-M5: NFCom do ciclo do contrato (perfil por serviço, assinante e prévia). App de teste: em memória. Padrão: Postgres.
+  fiscalTelecom: FiscalTelecomPluginDependencies = {},
+  // F4-M6: NFGas do ciclo do contrato e das leituras (unidade consumidora, leituras e prévia). App de teste: em memória. Padrão: Postgres.
+  fiscalGas: FiscalGasPluginDependencies = {},
+  // FIX-O9 (item 10): RNTRC do transportador por estabelecimento (ler e gravar, com a trilha). App de teste: em memória. Padrão: Postgres.
+  fiscalCarrier: FiscalCarrierPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -514,6 +624,190 @@ export async function buildApp(
   // F3-FIX4 (E7): aviso de entrega da régua (Zenvia, Meta, Resend), corpo bruto, sem sessão.
   await registerDunningDeliveryRoutes(app, dunningDelivery);
   await registerEstablishmentRoutes(app, establishments);
+  await registerFiscalProfileRoutes(app, fiscalProfile);
+  // F4-D5: provedores fiscais e o aviso do provedor (rota pública, corpo bruto). Antes da D6 e da D4.
+  await registerFiscalWebhookRoutes(app, fiscalWebhooks);
+  // F4-D6: certificado A1 e CSC (usa app.access, app.auditTrail, app.config e app.database).
+  await registerFiscalCertificateRoutes(app, { providers: app.fiscalProviders.certificateProviders, ...fiscalCertificates });
+  // F4-H2 (I5): o MESMO armazenamento de certificados guarda a emissão depois de remover o A1 (erro de certificado ausente).
+  const fiscalCertificateStore = fiscalCertificates.store ?? (postgresCertificateStore(app.database) as CertificateStore<unknown>);
+  // F4-D4: documentos fiscais v2 (depois de billing, access e auditTrail); o provedor sai do roteador da D5.
+  // F4-C5: prévia de impostos; o mesmo serviço compõe o documento na emissão (mesmo previewHash).
+  const fiscalPreviewService = fiscalPreview.service ?? defaultFiscalPreviewService(app, fiscalPreview.clock);
+  await registerFiscalPreviewRoutes(app, { ...fiscalPreview, service: fiscalPreviewService });
+  // Junção O4 (M1 + M4 + E1): as MESMAS peças nas rotas de origem, na emissão da D4 e no cancelamento — documentos,
+  // provedores, prestações e declarações compartilhados, para a prévia, a emissão e o cancelamento enxergarem o mesmo estado.
+  const fiscalDocumentsBackend = fiscalDocuments.backend ?? (postgresFiscalIssuanceBackend(app.database) as FiscalIssuanceBackend<unknown>);
+  const issuingProviders = fiscalDocuments.providers ?? withCertificateRemovalGuard(app.fiscalProviders.router, fiscalCertificateStore);
+  const transportBackend = fiscalTransport.backend ?? (postgresTransportServiceBackend(app.database) as unknown as TransportServiceBackend<unknown>);
+  // F4-M2: ICMS da prestação e IBS/CBS do CT-e — a prévia da prestação e a emissão usam o MESMO cálculo (mesmo previewHash).
+  const transportTaxPreviewService = fiscalTransportPreview.service ?? defaultTransportTaxPreviewService(app, fiscalTransportPreview.clock ?? fiscalPreview.clock);
+  // F4-M3: o MESMO backend do manifesto nas rotas e no leitor de origem do MDF-e (a prévia, a emissão e os eventos enxergam o mesmo estado).
+  const manifestBackend = fiscalManifests.backend ?? (postgresManifestBackend(app.database,
+    fiscalReferenceMunicipalityNames(new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(app.database) }))) as unknown as ManifestBackend<unknown>);
+  // FIX-O10 (5): o portão do RNTRC do CT-e/MDF-e pergunta o emissor do modelo (a MESMA escolha do roteador, pelo perfil do
+  // estabelecimento) só quando o cofre do open_notas_br está vazio e o cadastro do DZ23 tem o número.
+  const transportEmitter = emitterChoiceFromProfiles(app.fiscalProviders.profiles, app.fiscalProviders.connections);
+  const dce = createDceWiring(app, fiscalDce);
+  // F4-H1: leitores de venda, contrato e PDV e o rascunho por modelo (estabelecimento da A3 e regras da C2), lidos na
+  // transação da emissão. As MESMAS peças servem à rota da D4 e às rotas da venda (mesmo previewHash).
+  const salesFiscalSources = salesFiscal.sources ?? (postgresFiscalOriginSources(app.database) as unknown as FiscalOriginSources<unknown>);
+  const salesFiscalDrafts = salesFiscal.drafts ?? postgresOriginDraftDependencies(app.database, fiscalPreview.clock ?? { now: () => new Date() });
+  // F4-M5/M6: NFCom e NFGas do ciclo do contrato — o MESMO motor (perfil, regras, tabelas) e o MESMO rascunho da H1 na prévia e na emissão.
+  const utilityDeps = { drafts: salesFiscalDrafts, engine: fiscalTelecom.engine ?? defaultUtilityEngine(app, fiscalPreview.clock) };
+  const fiscalRoutingParts = fiscalIssuanceRouting({
+    nfcom: createNfcomComposer(utilityDeps),
+    nfgas: createNfgasComposer(utilityDeps),
+    origins: { prestacao_transporte: createCteOriginReader(transportBackend.repository), declaracao_conteudo: dce.originReader, manifesto: createMdfeOriginReader(manifestBackend),
+      ...salesFiscalOriginReaders(salesFiscalSources) },
+    transport: createCteDocumentComposer({ taxes: fiscalTransportPreview.taxes ?? createTransportTaxPort(transportTaxPreviewService), emitter: transportEmitter }),
+    dce: createDceFiscalDocumentComposer({ capabilities: dce.capabilities, environment: environmentFromResolver(issuingProviders) }),
+    base: createTaxFiscalDocumentComposer(fiscalPreviewService),
+    mdfe: createMdfeDocumentComposer({ emitter: transportEmitter }),
+    originDrafts: salesFiscalDrafts,
+    // ONB-T18: a emissão manual ganha a identificação do cadastro (pessoa e produtos), lida na transação da emissão.
+    manual: withManualIdentification(manualFiscalOriginReader(), salesFiscalSources),
+  });
+  // F4-E4: a devolução e a complementar são origens da MESMA emissão (pedido em `fiscal_return_requests`): a rota da D4 e a
+  // da venda também as leem (reconsulta e nova tentativa de uma devolução); o plugin da E4 liga as mesmas peças por cima.
+  const fiscalReturnBackend = fiscalReturns.backend ?? (postgresFiscalReturnBackend(app.database) as FiscalReturnBackend<unknown>);
+  const fiscalRouting = withFiscalReturns(fiscalRoutingParts, fiscalReturnBackend, salesFiscalDrafts);
+  // F4-H3: o AccountingEvent fiscal da emissão, da venda, da devolução, do cancelamento e das recebidas vai a UM destino (no
+  // app de teste, o MESMO log em memória: o estorno do cancelamento acha a autorização gravada pela emissão); cada rota lê o
+  // snapshot do cálculo pelo repositório de cálculo que ela já usa.
+  type CalculationReader = Pick<TaxCalculationRepository<unknown>, 'get'>;
+  const readerOf = (calculations: unknown): CalculationReader | null =>
+    (typeof (calculations as Partial<CalculationReader> | undefined)?.get === 'function' ? (calculations as CalculationReader) : null);
+  const fiscalCalculationReader = fiscalDocuments.calculationReader ?? readerOf(fiscalDocuments.calculations)
+    ?? (new PostgresTaxCalculationRepository() as unknown as CalculationReader);
+  const fiscalAccountingEvents = new AutoAccountingEventSink();
+  // F4-H4: o contrato F3↔F4 no Postgres (retenção/estorno embrulhando a porta contábil da H3, devolução pela E4); trilha como sistema.
+  const fiscalContractRequest = { id: 'sistema:contrato-fiscal', ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const fiscalContract = fiscalReceivedPayables.contract === undefined
+    ? postgresFiscalFinanceContract({
+      audit: async (event, tx, actor) => {
+        const sink = auditSinkOf(app);
+        if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+        await recordAuditMaybeInForeignTransaction(sink, fiscalContractRequest, { ...event, actorKind: 'system', actorId: actor.actorId }, tx);
+      },
+      calculations: fiscalCalculationReader as unknown as Parameters<typeof postgresFiscalFinanceContract>[0]['calculations'],
+    }) as unknown as { settlement: SettlementLinkService<unknown>; returns: FinanceReturnPort<unknown> }
+    : fiscalReceivedPayables.contract;
+  const fiscalAccountingFor = (calculations?: unknown) => {
+    const recorder = fiscalDocuments.accounting
+      ?? new FiscalAccountingRecorder({ calculations: readerOf(calculations) ?? fiscalCalculationReader, events: fiscalAccountingEvents });
+    return fiscalContract ? withSettlementEffects(recorder, fiscalContract.settlement) : recorder;
+  };
+  const fiscalAccounting = fiscalAccountingFor();
+  // F4-E1 item 4 + G1: o gancho "depois de autorizar/cancelar, arquivar" (baixa do provedor que emitiu; falha não desfaz a nota).
+  const fiscalStorage = fiscalFiles.storage ?? (app.hasDecorator('storage') ? app.storage : undefined);
+  const fiscalArchive = new FiscalArchiveService({
+    backend: fiscalFiles.backend ?? (postgresFiscalArchiveBackend(app.database) as FiscalArchiveBackend<unknown>),
+    storage: fiscalStorage ?? {
+      putObject: async () => { throw new Error('armazenamento não registrado'); },
+      createSignedDownloadUrl: async () => { throw new Error('armazenamento não registrado'); },
+    },
+    clock: fiscalFiles.clock ?? { now: () => new Date() },
+    providers: issuingProviders,
+    logger: { error: (payload, message) => app.log.error(payload, message), warn: (payload, message) => app.log.warn(payload, message) },
+  });
+  await registerFiscalDocumentRoutes(app, {
+    providers: issuingProviders,
+    accounting: fiscalAccounting,
+    origins: fiscalRouting.origins,
+    composer: fiscalRouting.composer,
+    archive: fiscalArchive,
+    ...(fiscalCancellation.effects ? { cancellation: fiscalCancellation.effects } : {}),
+    ...fiscalDocuments,
+    backend: fiscalDocumentsBackend,
+  });
+  // F4-H1: emitir nota a partir da venda, do ciclo do contrato e da venda do PDV (prévia + emissão da D4, as MESMAS peças).
+  const { sources: _salesFiscalSources, ...salesFiscalRest } = salesFiscal;
+  await registerSalesFiscalRoutes(app, {
+    backend: fiscalDocumentsBackend,
+    origins: fiscalDocuments.origins ?? fiscalRouting.origins,
+    composer: fiscalDocuments.composer ?? fiscalRouting.composer,
+    providers: issuingProviders,
+    preview: fiscalPreviewService,
+    archive: fiscalArchive,
+    drafts: salesFiscalDrafts,
+    accounting: fiscalAccountingFor(salesFiscal.calculations ?? fiscalDocuments.calculations),
+    ...(fiscalCancellation.effects ? { cancellation: fiscalCancellation.effects } : {}),
+    ...(fiscalDocuments.calculations ? { calculations: fiscalDocuments.calculations } : {}),
+    ...(fiscalDocuments.quota ? { quota: fiscalDocuments.quota } : {}),
+    ...(fiscalDocuments.clock ? { clock: fiscalDocuments.clock } : {}),
+    ...(fiscalDocuments.audit ? { audit: fiscalDocuments.audit } : {}),
+    ...salesFiscalRest,
+  });
+  // F4-M1: prestação de transporte e comprovante de entrega (emitir o CT-e é a rota da D4 acima, origem prestacao_transporte).
+  await registerFiscalTransportRoutes(app, { documents: fiscalDocumentsBackend, providers: issuingProviders, ...fiscalTransport, backend: transportBackend });
+  // F4-M2: prévia de impostos da prestação de transporte (mesmo leitor de origem e mesmo serviço da emissão).
+  await registerFiscalTransportPreviewRoutes(app, { ...fiscalTransportPreview, service: transportTaxPreviewService, backend: transportBackend });
+  // F4-M3: manifesto e eventos do MDF-e (emitir é a rota da D4 acima, origem manifesto) e a frota.
+  await registerFiscalManifestRoutes(app, { documents: fiscalDocumentsBackend, providers: issuingProviders, archive: fiscalArchive, ...fiscalManifests, backend: manifestBackend });
+  await registerFiscalFleetRoutes(app, fiscalFleet);
+  // F4-M4: declaração de conteúdo (emitir a DC-e é a rota da D4 acima, origem declaracao_conteudo).
+  await registerFiscalDceRoutes(app, { ...fiscalDce, backend: dce.backend, capabilities: dce.capabilities });
+  // F4-M5/M6: cadastros da NFCom e da NFGas e a prévia do ciclo (o MESMO leitor de origem e o MESMO cálculo da emissão da D4 acima).
+  const utilityPreview = (compose: typeof composeNfcom) => createUtilityPreviewPort({
+    origins: fiscalRoutingParts.origins, transaction: (scope, work) => fiscalDocumentsBackend.transaction(scope, work),
+    compose: (tx, request) => compose(utilityDeps, tx, request),
+  });
+  await registerFiscalTelecomRoutes(app, { preview: utilityPreview(composeNfcom), ...fiscalTelecom });
+  await registerFiscalGasRoutes(app, { preview: utilityPreview(composeNfgas), ...fiscalGas });
+  // F4-E1: cancelamento só com o protocolo do evento, sobre os MESMOS documentos e provedores da emissão.
+  await registerFiscalCancellationRoutes(app, {
+    backend: fiscalDocumentsBackend, providers: issuingProviders, archive: fiscalArchive, accounting: fiscalAccounting, ...fiscalCancellation,
+  });
+  // F4-E2: carta de correção (NF-e, CT-e, CT-e OS) sobre os MESMOS provedores da emissão; o XML do evento vai ao arquivo fiscal (G1).
+  await registerFiscalCorrectionLetterRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...fiscalCorrectionLetter });
+  // F4-E4: devolução e complementar pela MESMA emissão da D4 (documentos, origens, compositor, prévia da C5, rascunhos da H1,
+  // provedores, arquivo, efeitos do cancelamento e o gravador contábil da H3); o plugin liga a devolução sobre as peças da O4.
+  await registerFiscalReturnRoutes(app, {
+    backend: fiscalReturnBackend,
+    documents: fiscalDocumentsBackend,
+    origins: fiscalDocuments.origins ?? fiscalRoutingParts.origins,
+    composer: fiscalDocuments.composer ?? fiscalRoutingParts.composer,
+    preview: fiscalPreviewService,
+    drafts: salesFiscalDrafts,
+    providers: issuingProviders,
+    archive: fiscalArchive,
+    accounting: fiscalAccountingFor(fiscalReturns.calculations ?? fiscalDocuments.calculations),
+    ...(fiscalCancellation.effects ? { cancellation: fiscalCancellation.effects } : {}),
+    ...(readerOf(fiscalDocuments.calculations) ? { calculations: fiscalDocuments.calculations as NonNullable<FiscalReturnPluginDependencies['calculations']> } : {}),
+    ...(fiscalDocuments.quota ? { quota: fiscalDocuments.quota } : {}),
+    ...(fiscalDocuments.clock ? { clock: fiscalDocuments.clock } : {}),
+    ...(fiscalDocuments.audit ? { audit: fiscalDocuments.audit } : {}),
+    // F4-H4: a devolução de venda autorizada avisa o financeiro (abatimento ou crédito do cliente).
+    ...(fiscalContract ? { returnEffects: returnFinanceEffects(fiscalContract.returns) } : {}),
+    ...fiscalReturns,
+  });
+  // F4-E3: inutilização de numeração sobre os MESMOS provedores da emissão.
+  await registerFiscalVoidNumbersRoutes(app, { providers: issuingProviders, archive: fiscalArchive, ...fiscalVoidNumbers });
+  // F4-G1: arquivos da nota (lista e download com link curto).
+  await registerFiscalFileRoutes(app, fiscalFiles);
+  // F4-G2: envio ao cliente e ao contador, exportação por competência e o link público dos arquivos.
+  await registerFiscalDeliveryRoutes(app, fiscalDelivery);
+  // F4-F1: notas recebidas; a fonte é o cliente `/v2/recebidos` do `open_notas_br` pelo roteador da D5 (desligado → 503).
+  await registerFiscalReceivedRoutes(app, {
+    source: routerReceivedSource(app.fiscalProviders.router, createOpenNotasReceivedClient(env)),
+    accounting: fiscalAccounting,
+    ...fiscalReceived,
+  });
+  // F4-M7: catálogo de modelos por ramo e subtipo (usa app.access e o registro de provedores da D5).
+  await registerFiscalModelRoutes(app, { providers: app.fiscalProviders.registry, branch: postgresFiscalBranchReader(app.database), ...fiscalModels });
+  // F4-H2: emissão automática ao receber (configuração por estabelecimento, autorização do dono e pendências); quem emite é a
+  // rotina `emissao-automatica` do worker fiscal.
+  await registerFiscalAutoIssueRoutes(app, fiscalAutoIssue);
+  // F4-I5 (servidor): regras tributárias da empresa com fonte e quem validou, e as pendentes de ato oficial.
+  await registerFiscalRulesRoutes(app, fiscalRules);
+  // FIX-O9 (item 10): RNTRC do transportador por estabelecimento (a emissão pela Focus lê daqui; sem ele, da conexão).
+  await registerFiscalCarrierRoutes(app, fiscalCarrier);
+  // F4-F3 + F4-H4: conta a pagar sugerida da nota recebida e o vínculo nota × liquidação.
+  const { contract: _fiscalContract, ...fiscalReceivedPayablesRest } = fiscalReceivedPayables;
+  await registerFiscalReceivedPayableRoutes(app, fiscalReceivedPayablesRest);
+  // F4-PEND-SRV (item 5): sino fiscal (vendas confirmadas sem nota viva; alertas de manifestação das recebidas).
+  await registerFiscalBellRoutes(app, fiscalBell);
   await registerPrivacySubjectsRoutes(app, privacySubjects);
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);

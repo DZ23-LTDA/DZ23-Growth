@@ -1,9 +1,10 @@
-import { Bell, Building2, ChevronDown, LogOut, Settings, User } from "lucide-react";
-import { Link, useNavigate } from "react-router";
+import { Building2, ChevronDown, LogOut, Settings, User } from "lucide-react";
+import { useNavigate } from "react-router";
 import { toast } from "sonner";
 
 import { CompanySwitcher } from "@/components/layout/CompanySwitcher";
 import { NewRecordButton } from "@/components/layout/NewRecordButton";
+import { NotificationsBell } from "@/components/layout/NotificationsBell";
 import { TopbarSearch } from "@/components/layout/TopbarSearch";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,9 +18,6 @@ import {
 import { APP_ROUTES } from "@/config/routes";
 import { useAuth } from "@/hooks/useAuth";
 import { useProfileStore } from "@/stores/profileStore";
-
-/** Preferências de notificação (não há central de avisos própria nesta fase). */
-export const NOTIFICATIONS_ROUTE = "/dashboard/configuracoes?section=notificacoes";
 
 /**
  * Cabeçalho do app de empresa (F1-B4): empresa → busca → "Novo" → notificações → usuário.
@@ -38,11 +36,7 @@ export function Topbar() {
         </div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <NewRecordButton />
-          <Button asChild variant="ghost" size="icon" className="shrink-0">
-            <Link to={NOTIFICATIONS_ROUTE} aria-label="Notificações">
-              <Bell className="h-5 w-5" aria-hidden="true" />
-            </Link>
-          </Button>
+          <NotificationsBell />
           <UserMenu />
         </div>
       </div>

@@ -316,6 +316,26 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
   });
 });
 
+describe("F4-I7: cartão Notas fiscais no Início", () => {
+  it("F4-J1: com a virada para a F4 o cartão aparece para quem vê notas fiscais e continua escondido de quem não vê", async () => {
+    state.result = summary();
+    state.error = null;
+    const renderHome = () => {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      return render(<QueryClientProvider client={client}><MemoryRouter><DashboardPage /></MemoryRouter></QueryClientProvider>);
+    };
+    state.allow = ["tasks", "fiscal", "fiscal_received"];
+    const first = renderHome();
+    await screen.findByRole("heading", { name: "Visão geral" });
+    expect(await screen.findByRole("article", { name: /Notas fiscais/u })).toBeInTheDocument();
+    first.unmount();
+    state.allow = ["tasks"];
+    renderHome();
+    await screen.findByRole("heading", { name: "Visão geral" });
+    expect(screen.queryByRole("article", { name: /Notas fiscais/u })).toBeNull();
+  });
+});
+
 describe("F3-I8: as quatro respostas do financeiro no Início", () => {
   it("com a virada para a F3 a seção aparece (antes dela, `visibleFinanceAnswers` e `FinanceAnswers phase=F2` não mostram nada)", async () => {
     state.result = summary();

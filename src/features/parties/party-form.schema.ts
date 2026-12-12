@@ -9,6 +9,8 @@
 import { parseBrazilianNumber, toCents } from "@/lib/money";
 import { validateCpfOrCnpj } from "@/services/public-apis/validators.service";
 
+import { BACEN_COUNTRY_PATTERN, FOREIGN_TAX_ID_PATTERN, type ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
+
 import type { Party, PartyAddressKind, PartyKind, PartyRole, PartyWriteBody, TaxpayerIndicator } from "./api";
 
 export interface AddressFormValues {
@@ -22,6 +24,10 @@ export interface AddressFormValues {
   city: string;
   state: string;
   cityIbge?: string;
+  /** ISO 3166-1 alfa-2; vazio/ausente vale `BR`. Só aparece na tela para estrangeiro ou endereço fora do Brasil. */
+  country?: string;
+  /** Código do país na tabela do Banco Central (4 dígitos), escolhido na tabela oficial. */
+  countryBacen?: string;
 }
 
 export interface ContactFormValues {
@@ -58,12 +64,16 @@ export interface PartyFormValues {
   stateRegistration: string;
   stateRegistrationUf: string;
   municipalRegistration: string;
+  /** NIF de quem mora no exterior (só pessoa estrangeira); nunca junto do motivo. */
+  foreignTaxId: string;
+  /** Motivo de não ter o NIF; vazio = tem o NIF (ou não é estrangeiro). */
+  foreignTaxIdAbsenceReason: "" | ForeignTaxIdAbsenceReason;
 }
 
 export type PartyFormErrors = Partial<Record<string, string>>;
 
-export function emptyAddress(kind: PartyAddressKind = "principal"): AddressFormValues {
-  return { kind, postalCode: "", street: "", number: "", complement: "", district: "", city: "", state: "" };
+export function emptyAddress(kind: PartyAddressKind = "principal", country = "BR"): AddressFormValues {
+  return { kind, postalCode: "", street: "", number: "", complement: "", district: "", city: "", state: "", country, countryBacen: "" };
 }
 
 export function emptyContact(): ContactFormValues {
@@ -95,6 +105,8 @@ export function emptyPartyForm(role: PartyRole): PartyFormValues {
     stateRegistration: "",
     stateRegistrationUf: "",
     municipalRegistration: "",
+    foreignTaxId: "",
+    foreignTaxIdAbsenceReason: "",
   };
 }
 
@@ -146,6 +158,8 @@ export function partyToForm(party: Party): PartyFormValues {
       city: address.city ?? "",
       state: address.state ?? "",
       ...(address.cityIbge ? { cityIbge: address.cityIbge } : {}),
+      country: address.country ?? "BR",
+      countryBacen: address.countryBacen ?? "",
     })),
     contacts: party.contacts.map((contact) => ({
       ...(contact.id ? { id: contact.id } : {}),
@@ -163,6 +177,8 @@ export function partyToForm(party: Party): PartyFormValues {
     stateRegistration: party.stateRegistration ?? "",
     stateRegistrationUf: party.stateRegistrationUf ?? "",
     municipalRegistration: party.municipalRegistration ?? "",
+    foreignTaxId: party.foreignTaxId ?? "",
+    foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? "",
   };
 }
 
@@ -186,7 +202,13 @@ function parseDays(text: string): number | null | "invalid" {
   return days <= 3650 ? days : "invalid";
 }
 
-/** Erros por campo (`name`, `document`, `contacts.0.email`...). Objeto vazio = pode salvar. */
+/** País do endereço que não é o Brasil (a tela mostra então a sigla e o código do Banco Central). */
+export const isForeignAddress = (address: AddressFormValues): boolean => {
+  const country = (address.country ?? "").trim().toUpperCase();
+  return country !== "" && country !== "BR";
+};
+
+/** Erros por campo (`name`, `document`, `contacts.0.email`, `addresses.0.countryBacen`...). Objeto vazio = pode salvar. */
 export function validatePartyForm(values: PartyFormValues): PartyFormErrors {
   const errors: PartyFormErrors = {};
   if (!values.name.trim()) errors.name = "Informe o nome.";
@@ -211,6 +233,21 @@ export function validatePartyForm(values: PartyFormValues): PartyFormErrors {
   }
   if (parseMoneyCents(values.creditLimit) === "invalid") errors.creditLimit = "Valor inválido. Use, por exemplo, 1.500,00.";
   if (parseDays(values.paymentTermsDays) === "invalid") errors.paymentTermsDays = "Prazo em dias inteiros (0 a 3650).";
+
+  // ONB-T16: só o formato; o servidor confere o NIF, o motivo e se o código existe na tabela do Banco Central.
+  if (values.kind === "estrangeiro") {
+    const nif = values.foreignTaxId.trim();
+    if (nif && !FOREIGN_TAX_ID_PATTERN.test(nif)) errors.foreignTaxId = "O NIF tem até 40 caracteres, só letras, números e . : / - (espaço também).";
+    if (nif && values.foreignTaxIdAbsenceReason) errors.foreignTaxIdAbsenceReason = "Informe o NIF ou o motivo de não ter, não os dois.";
+  }
+  values.addresses.forEach((address, index) => {
+    if (!hasAddressData(address)) return;
+    const country = (address.country ?? "").trim();
+    if (country && !/^[A-Za-z]{2}$/u.test(country)) errors[`addresses.${index}.country`] = "Use a sigla do país com 2 letras, como US.";
+    else if (!country && values.kind === "estrangeiro") errors[`addresses.${index}.country`] = "Informe o país do endereço (sigla de 2 letras, como US).";
+    const bacen = (address.countryBacen ?? "").trim();
+    if (bacen && !BACEN_COUNTRY_PATTERN.test(bacen)) errors[`addresses.${index}.countryBacen`] = "O código do país no Banco Central tem 4 dígitos.";
+  });
 
   values.contacts.forEach((contact, index) => {
     if (!contact.name.trim()) errors[`contacts.${index}.name`] = "Informe o nome do contato.";
@@ -240,6 +277,11 @@ function addressBody(address: AddressFormValues): Record<string, unknown> {
     if (value) body[key] = value;
   }
   if (address.cityIbge) body.cityIbge = address.cityIbge;
+  // O servidor assume `BR` quando não vem país: só vai o que não é o Brasil. O código do Banco Central vai quando existe.
+  const country = (address.country ?? "").trim().toUpperCase();
+  if (country && country !== "BR") body.country = country;
+  const bacen = (address.countryBacen ?? "").trim();
+  if (bacen) body.countryBacen = bacen;
   return body;
 }
 
@@ -253,10 +295,16 @@ function contactBody(contact: ContactFormValues): Record<string, unknown> {
   return body;
 }
 
-/** Endereço sem nenhum dado além do tipo não vai para a API. */
-function hasAddressData(address: AddressFormValues): boolean {
-  return [address.postalCode, address.street, address.number, address.complement, address.district, address.city, address.state]
-    .some((value) => value.trim() !== "");
+/** Endereço sem nenhum dado além do tipo (e do Brasil, que é o padrão) não vai para a API. */
+export function hasAddressData(address: AddressFormValues): boolean {
+  return [address.postalCode, address.street, address.number, address.complement, address.district, address.city, address.state, address.countryBacen ?? ""]
+    .some((value) => value.trim() !== "") || isForeignAddress(address);
+}
+
+/** Posição, no formulário, do endereço que o servidor chama de `addresses[sentIndex]` (os vazios não são enviados). */
+export function formIndexOfSentAddress(values: PartyFormValues, sentIndex: number): number | null {
+  const found = values.addresses.flatMap((address, index) => (hasAddressData(address) ? [index] : []))[sentIndex];
+  return found === undefined ? null : found;
 }
 
 const OPTIONAL_TEXT = [
@@ -276,6 +324,13 @@ function commonBody(values: PartyFormValues, clear: boolean): PartyWriteBody {
     else if (clear) body.document = null;
   }
   body.taxpayerIndicator = values.taxpayerIndicator;
+  // ONB-T16: NIF OU o motivo de não ter (nunca os dois), só de pessoa estrangeira; nos outros, o PATCH limpa os dois.
+  const foreignTaxId = values.kind === "estrangeiro" ? trimmed(values.foreignTaxId) : undefined;
+  const absenceReason = values.kind === "estrangeiro" && !foreignTaxId && values.foreignTaxIdAbsenceReason ? values.foreignTaxIdAbsenceReason : undefined;
+  if (foreignTaxId) body.foreignTaxId = foreignTaxId;
+  else if (clear) body.foreignTaxId = null;
+  if (absenceReason) body.foreignTaxIdAbsenceReason = absenceReason;
+  else if (clear) body.foreignTaxIdAbsenceReason = null;
   const tags = tagsOf(values.tags);
   if (tags.length > 0 || clear) body.tags = tags;
   for (const key of OPTIONAL_TEXT) {

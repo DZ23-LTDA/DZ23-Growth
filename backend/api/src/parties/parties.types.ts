@@ -8,6 +8,8 @@
  * o repositório só garante o formato que o banco também garante.
  */
 
+import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
+
 export const PARTY_KINDS = ['pf', 'pj', 'estrangeiro'] as const;
 export type PartyKind = (typeof PARTY_KINDS)[number];
 
@@ -45,6 +47,11 @@ export interface PartyAddress {
   state?: string;
   /** ISO 3166-1 alfa-2; 'BR' por padrão. */
   country: string;
+  /**
+   * F4 (ONB-T16): código de país do Banco Central (cPais da NF-e, 4 dígitos, tabela `pais_bacen`), ESCOLHIDO no cadastro (não há
+   * de-para oficial ISO2 → BACEN). 1058 só com o país BR.
+   */
+  countryBacen?: string;
 }
 
 export interface PartyContact { id: string; name: string; role?: string; email?: string; phone?: string; isBilling: boolean }
@@ -59,6 +66,10 @@ export interface Party {
   stateRegistration?: string;
   stateRegistrationUf?: string;
   municipalRegistration?: string;
+  /** F4 (ONB-T16): NIF do estrangeiro (só pessoa `estrangeiro`; DPS: NIF; NF-e: idEstrangeiro). Nunca junto do motivo. */
+  foreignTaxId?: string;
+  /** F4 (ONB-T16): motivo de não ter o NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência. */
+  foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
   taxpayerIndicator: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -100,6 +111,8 @@ export interface PartyInput {
   stateRegistration?: string;
   stateRegistrationUf?: string;
   municipalRegistration?: string;
+  foreignTaxId?: string;
+  foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
   taxpayerIndicator?: TaxpayerIndicator;
   email?: string;
   phone?: string;
@@ -130,7 +143,7 @@ export interface PartyInput {
  */
 type Clearable<T> = { [K in keyof T]?: T[K] | null };
 export type PartyPatch = Clearable<Pick<PartyInput,
-  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration'
+  | 'tradeName' | 'document' | 'stateRegistration' | 'stateRegistrationUf' | 'municipalRegistration' | 'foreignTaxId' | 'foreignTaxIdAbsenceReason'
   | 'email' | 'phone' | 'mobile' | 'birthDate' | 'notes' | 'creditLimitCents' | 'defaultPriceListId'
   | 'defaultSalespersonId' | 'paymentTermsDays'>>
   & Partial<Pick<PartyInput, 'kind' | 'roles' | 'name' | 'taxpayerIndicator' | 'tags' | 'addresses' | 'contacts' | 'creditStatus' | 'active' | 'ownerId'>>;

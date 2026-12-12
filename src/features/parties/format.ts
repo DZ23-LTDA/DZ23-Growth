@@ -1,4 +1,6 @@
 /** F2-G1 — textos de exibição do domínio de pessoas (pt-BR, fuso de Brasília). */
+import type { ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
+
 import type {
   CreditRecommendation,
   Party,
@@ -48,6 +50,13 @@ export const ROLE_PLURAL: Record<PartyRole, string> = {
   customer: "clientes",
   supplier: "fornecedores",
   carrier: "transportadoras",
+};
+
+/** Motivo de não ter o NIF (DPS v1.01, cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência. */
+export const FOREIGN_TAX_ID_REASON_LABELS: Record<ForeignTaxIdAbsenceReason, string> = {
+  "0": "Não informado na nota de origem",
+  "1": "Dispensado do NIF",
+  "2": "Não exigência do NIF",
 };
 
 export const KIND_LABELS: Record<PartyKind, string> = {

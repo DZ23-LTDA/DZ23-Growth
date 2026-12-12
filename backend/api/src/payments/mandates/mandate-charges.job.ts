@@ -285,7 +285,7 @@ export class MandateChargesScheduler<Tx = unknown> {
     let failure: PaymentProviderError | null = null;
     try {
       result = await automatico.scheduleMandateCharge({ chargeId: charge.id, providerMandateId: mandate.providerMandateId!, dueDate: charge.dueDate!,
-        amountCents: charge.amountCents });
+        amountCents: charge.amountCents, ...(this.deps.timeZone ? { timeZone: this.deps.timeZone } : {}) });
     } catch (error) {
       failure = error instanceof PaymentProviderError ? error : new PaymentProviderError('PAYMENT_PROVIDER_UNAVAILABLE', 503);
     }

@@ -19,7 +19,8 @@ describe("BranchPreview (prévia do que muda ao escolher o ramo)", () => {
     const destaques = screen.getByRole("list", { name: "Em destaque para o seu ramo" });
     expect(destaques).toHaveTextContent("Agenda");
     expect(destaques).toHaveTextContent("Cobranças");
-    expect(destaques).toHaveTextContent("Clientes");
+    // F4-J1: Notas fiscais entra nos destaques de serviços (no lugar de Clientes; o limite é de quatro).
+    expect(destaques).toHaveTextContent("Notas fiscais");
   });
 
   it("mostra o nome que os itens passam a ter", () => {

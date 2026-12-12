@@ -32,6 +32,32 @@ import { ddaRouteAccess } from './f3-dda.js';
 import { dunningRouteAccess } from './f3-regua.js';
 import { dunningDeliveryRouteAccess } from './f3-regua-entrega.js';
 import { establishmentsRouteAccess } from './f4-estabelecimentos.js';
+import { fiscalProfileRouteAccess } from './f4-perfil-fiscal.js';
+import { fiscalCertificatesRouteAccess } from './f4-certificados.js';
+import { fiscalDocumentsRouteAccess } from './f4-documentos-fiscais.js';
+import { fiscalWebhooksRouteAccess } from './f4-webhooks-fiscais.js';
+import { fiscalModelsRouteAccess } from './f4-modelos.js';
+import { fiscalFilesRouteAccess } from './f4-arquivos-fiscais.js';
+import { fiscalPreviewRouteAccess } from './f4-previa-fiscal.js';
+import { fiscalTransportRouteAccess } from './f4-transporte.js';
+import { fiscalDceRouteAccess } from './f4-dce.js';
+import { fiscalTelecomRouteAccess } from './f4-telecom.js';
+import { fiscalGasRouteAccess } from './f4-gas.js';
+import { fiscalCarrierRouteAccess } from './f4-transportador.js';
+import { salesFiscalRouteAccess } from './f4-venda-nota.js';
+import { fiscalCancellationRouteAccess } from './f4-cancelamento.js';
+import { fiscalReceivedRouteAccess } from './f4-notas-recebidas.js';
+import { fiscalTransportPreviewRouteAccess } from './f4-transporte-previa.js';
+import { fiscalCorrectionLetterRouteAccess } from './f4-carta-correcao.js';
+import { fiscalDeliveryRouteAccess } from './f4-envio-fiscal.js';
+import { fiscalNumberVoidRouteAccess } from './f4-inutilizacao.js';
+import { fiscalManifestRouteAccess } from './f4-manifestos.js';
+import { focusConnectionRouteAccess } from './f4-conexao-focus.js';
+import { fiscalReturnRouteAccess } from './f4-devolucao.js';
+import { fiscalAutoIssueRouteAccess } from './f4-emissao-automatica.js';
+import { fiscalRulesRouteAccess } from './f4-regras-fiscais.js';
+import { fiscalReceivedPayablesRouteAccess } from './f4-recebidas-a-pagar.js';
+import { fiscalBellRouteAccess } from './f4-sino-fiscal.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -55,7 +81,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess, establishmentsRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess, establishmentsRouteAccess, fiscalProfileRouteAccess, fiscalCertificatesRouteAccess, fiscalDocumentsRouteAccess, fiscalWebhooksRouteAccess, fiscalModelsRouteAccess, fiscalFilesRouteAccess, fiscalPreviewRouteAccess, fiscalTransportRouteAccess, fiscalDceRouteAccess, fiscalCancellationRouteAccess, fiscalReceivedRouteAccess, fiscalTransportPreviewRouteAccess, fiscalCorrectionLetterRouteAccess, fiscalManifestRouteAccess, fiscalNumberVoidRouteAccess, fiscalDeliveryRouteAccess, salesFiscalRouteAccess, focusConnectionRouteAccess, fiscalReturnRouteAccess, fiscalAutoIssueRouteAccess, fiscalRulesRouteAccess, fiscalReceivedPayablesRouteAccess, fiscalBellRouteAccess, fiscalTelecomRouteAccess, fiscalGasRouteAccess, fiscalCarrierRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -14,6 +15,7 @@ import { useCatalogProducts } from "@/features/catalog/lookups";
 import { usePurchasesHooks } from "@/services/hooks";
 import { useRegisterMovement } from "@/services/hooks/useInventory";
 import { useAccess } from "@/features/access/useAccess";
+import { FISCAL_RECEIVED_PATH } from "@/features/fiscal/paths";
 
 const STATUSES: PurchaseStatus[] = ["Rascunho", "Enviado", "Recebido", "Cancelado"];
 const tone = (s: PurchaseStatus) => s === "Recebido" ? "green" : s === "Cancelado" ? "red" : s === "Enviado" ? "blue" : "gray";
@@ -148,6 +150,12 @@ export function PurchasesPage() {
 
   return (
     <>
+      {can("fiscal_received", "view") ? (
+        <p className="mb-3 text-sm text-muted-foreground">
+          Notas dos fornecedores?{" "}
+          <Link to={FISCAL_RECEIVED_PATH} className="font-medium text-primary underline underline-offset-4 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Notas fiscais recebidas</Link>
+        </p>
+      ) : null}
       <CrudTable<PurchaseOrder>
         title="Compras"
         description="Pedidos a fornecedores integrados a Financeiro, Estoque e Contatos."

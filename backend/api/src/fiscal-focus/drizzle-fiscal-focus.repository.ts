@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 
 import { fiscalAuditEvents, fiscalDocuments } from './fiscal-focus.schema.js';
 
@@ -24,72 +24,18 @@ export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository
     return rows[0] ? fromRow(rows[0]) : null;
   }
 
-  async findByReference(
-    scope: FiscalScope,
-    type: FiscalDocumentType,
-    reference: string,
-  ): Promise<FiscalDocumentRecord | null> {
-    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
-      eq(fiscalDocuments.tenantId, scope.tenantId),
-      eq(fiscalDocuments.companyId, scope.companyId),
-      eq(fiscalDocuments.type, type),
-      eq(fiscalDocuments.reference, reference),
-    )).limit(1));
-    return rows[0] ? fromRow(rows[0]) : null;
-  }
-
-  async findByIssueIdempotencyKey(
-    scope: FiscalScope,
-    keyHash: string,
-  ): Promise<FiscalDocumentRecord | null> {
-    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
-      eq(fiscalDocuments.tenantId, scope.tenantId),
-      eq(fiscalDocuments.companyId, scope.companyId),
-      eq(fiscalDocuments.issueIdempotencyKeyHash, keyHash),
-    )).limit(1));
-    return rows[0] ? fromRow(rows[0]) : null;
-  }
-
   async list(scope: FiscalScope, limit: number, filter: FiscalDocumentListFilter = {}): Promise<FiscalDocumentRecord[]> {
+    const before = filter.before;
     const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
       eq(fiscalDocuments.tenantId, scope.tenantId),
       eq(fiscalDocuments.companyId, scope.companyId),
       filter.createdBy === undefined ? undefined : eq(fiscalDocuments.createdBy, filter.createdBy),
-    )).orderBy(desc(fiscalDocuments.createdAt)).limit(limit));
+      // FIX-O9 (item 9): notas do sistema anterior (a coluna é da F4; o esquema antigo não a mapeia) e página por (criação, id).
+      filter.legacyOnly ? sql`${fiscalDocuments}.model_version = 1` : undefined,
+      before === undefined ? undefined : or(lt(fiscalDocuments.createdAt, before.createdAt),
+        and(eq(fiscalDocuments.createdAt, before.createdAt), lt(fiscalDocuments.id, before.id))),
+    )).orderBy(...(filter.legacyOnly ? [desc(fiscalDocuments.createdAt), desc(fiscalDocuments.id)] : [desc(fiscalDocuments.createdAt)])).limit(limit));
     return rows.map(fromRow);
-  }
-
-  async insert(record: FiscalDocumentRecord): Promise<boolean> {
-    const rows = await this.database.withTenantScope(scopeOf(record), (tx) => tx.insert(fiscalDocuments).values(toValues(record))
-      .onConflictDoNothing().returning({ id: fiscalDocuments.id }));
-    return rows.length === 1;
-  }
-
-  async deleteSubmittingReservation(record: FiscalDocumentRecord): Promise<void> {
-    await this.database.withTenantScope(scopeOf(record), (tx) => tx.delete(fiscalDocuments).where(and(
-      eq(fiscalDocuments.id, record.id),
-      eq(fiscalDocuments.tenantId, record.tenantId),
-      eq(fiscalDocuments.companyId, record.companyId),
-      eq(fiscalDocuments.providerStatus, 'submitting'),
-    )));
-  }
-
-  async claimCancellation(
-    record: FiscalDocumentRecord,
-    keyHash: string,
-    requestHash: string,
-  ): Promise<FiscalDocumentRecord | null> {
-    const rows = await this.database.withTenantScope(scopeOf(record), (tx) => tx.update(fiscalDocuments).set({
-      cancelIdempotencyKeyHash: keyHash,
-      cancelRequestHash: requestHash,
-      updatedAt: new Date(),
-    }).where(and(
-      eq(fiscalDocuments.tenantId, record.tenantId),
-      eq(fiscalDocuments.companyId, record.companyId),
-      eq(fiscalDocuments.id, record.id),
-      isNull(fiscalDocuments.cancelIdempotencyKeyHash),
-    )).returning());
-    return rows[0] ? fromRow(rows[0]) : null;
   }
 
   async update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord> {
@@ -131,28 +77,6 @@ export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository
 
 function scopeOf(scope: FiscalScope): { tenantId: string; companyId: string } {
   return { tenantId: scope.tenantId, companyId: scope.companyId };
-}
-
-function toValues(record: FiscalDocumentRecord): typeof fiscalDocuments.$inferInsert {
-  return {
-    id: record.id,
-    tenantId: record.tenantId,
-    companyId: record.companyId,
-    providerId: record.providerId,
-    type: record.type,
-    reference: record.reference,
-    issueIdempotencyKeyHash: record.issueIdempotencyKeyHash,
-    issueRequestHash: record.issueRequestHash,
-    providerStatus: record.providerStatus,
-    providerHttpStatus: record.providerHttpStatus,
-    providerResponse: record.providerResponse,
-    createdBy: record.createdBy,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    cancelIdempotencyKeyHash: record.cancelIdempotencyKeyHash ?? null,
-    cancelRequestHash: record.cancelRequestHash ?? null,
-    cancelledAt: record.cancelledAt ?? null,
-  };
 }
 
 function fromRow(row: typeof fiscalDocuments.$inferSelect): FiscalDocumentRecord {

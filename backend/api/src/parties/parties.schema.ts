@@ -1,5 +1,6 @@
 import { boolean, date, integer, numeric, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
+import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
 import type { PartyAddressKind, PartyCreditStatus, PartyDocumentKind, PartyKind, PartyRole, TaxpayerIndicator } from './parties.types.js';
 
 /**
@@ -20,6 +21,9 @@ export const parties = pgTable('parties', {
   stateRegistration: text('state_registration'),
   stateRegistrationUf: text('state_registration_uf'),
   municipalRegistration: text('municipal_registration'),
+  // F4 (ONB-T16, migração 20261210001383): NIF do estrangeiro ou o motivo de não ter (DPS cNaoNIF).
+  foreignTaxId: text('foreign_tax_id'),
+  foreignTaxIdAbsenceReason: text('foreign_tax_id_absence_reason').$type<ForeignTaxIdAbsenceReason>(),
   taxpayerIndicator: text('taxpayer_indicator').$type<TaxpayerIndicator>().notNull().default('nao_contribuinte'),
   email: text('email'),
   phone: text('phone'),
@@ -62,6 +66,8 @@ export const partyAddresses = pgTable('party_addresses', {
   cityIbge: text('city_ibge'),
   state: text('state'),
   country: text('country').notNull().default('BR'),
+  /** F4 (ONB-T16): código de país do Banco Central escolhido no cadastro (tabela `pais_bacen`). */
+  countryBacen: text('country_bacen'),
   position: integer('position').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

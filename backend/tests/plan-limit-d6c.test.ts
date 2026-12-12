@@ -10,17 +10,19 @@ import {
   createBillingPlansFromEnv,
 } from '../api/src/billing/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
-import { FiscalFocusError, FiscalFocusService, InMemoryFiscalDocumentRepository } from '../api/src/fiscal-focus/index.js';
+import { FiscalIssuanceService, inMemoryFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
+import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { PLAN_LIMITS } from '../shared/src/plan-matrix.js';
 import { createTenantContext } from '../api/src/tenant/index.js';
+import { accessTestMemberData, accessTestToken } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { validEnv } from './helpers/env.js';
+import { FakeFiscalProvider, SINTETICO_EST, calculations, fakeComposer, fakeOrigins, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 
 import type { BillingPlan, BillingPlanCode } from '../api/src/billing/index.js';
-import type { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
-import type { IntegrationConnectionService } from '../api/src/integration-connections/index.js';
+import type { FiscalActorContext } from '../api/src/fiscal/issuance/index.js';
 import type { InMemoryMembershipRepositoryData } from '../api/src/membership/index.js';
 
 /**
@@ -253,11 +255,13 @@ describe('PlanLimitService.withCountedLimit: trava por empresa', () => {
   });
 });
 
-const fiscalContext = {
-  tenantId: 'tenant-fiscal', companyId: 'company-fiscal', actorId: 'user-1', requestId: 'request-1',
-};
+const fiscalContext = { tenantId: 'tenant-fiscal', companyId: 'company-fiscal' };
 
-function fiscalSetup(issue: ReturnType<typeof vi.fn>) {
+/**
+ * F4-L1: a cota fiscal era conferida no serviço antigo (`FiscalFocusService.issue`, removido com o payload cru). As mesmas
+ * asserções agora valem para a emissão v2, com os limites REAIS do plano (PlanLimitService) na porta da cota.
+ */
+function fiscalSetup() {
   const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
   const planId = plans.find((plan) => plan.code === 'starter')!.id;
   const now = new Date().toISOString();
@@ -268,61 +272,63 @@ function fiscalSetup(issue: ReturnType<typeof vi.fn>) {
       planId, status: 'active', interval: 'monthly', currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(), cancelAtPeriodEnd: false, createdAt: now, updatedAt: now,
     }],
   }));
-  const repository = new InMemoryFiscalDocumentRepository();
-  const service = new FiscalFocusService({
-    repository,
-    integrations: { resolveRuntimeCredential: vi.fn(async () => ({ apiKey: 'focus-secret', baseUrl: 'https://homologacao.focusnfe.com.br' })) } as unknown as IntegrationConnectionService,
-    client: { issue } as unknown as FocusNfeClient,
-    issueQuota: {
+  const backend = inMemoryFiscalIssuanceBackend();
+  const provider = new FakeFiscalProvider();
+  const composer = fakeComposer();
+  const service = new FiscalIssuanceService({
+    backend, origins: fakeOrigins(), composer, calculations: calculations(), providers: fakeResolver(provider), clock: { now: () => new Date() },
+    quota: {
       assertAvailable: (scope) => limits.assertMonthlyAvailable({ ...scope, key: 'fiscalDocumentsPerMonth' }),
       consume: (scope) => limits.consume({ ...scope, key: 'fiscalDocumentsPerMonth' }).then(() => undefined),
       refund: (scope) => limits.refund({ ...scope, key: 'fiscalDocumentsPerMonth' }),
     },
   });
+  const actor: FiscalActorContext = { ...fiscalContext, actorId: 'user-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
   const used = () => limits.monthlyUsage({ ...fiscalContext, key: 'fiscalDocumentsPerMonth' });
-  return { limits, repository, service, used };
+  const request = (originId: string, idempotencyKey: string) => ({
+    origin: { kind: 'manual' as const, id: originId }, type: 'nfe' as const, establishmentId: SINTETICO_EST, previewHash: composer.previewHash(), idempotencyKey,
+  });
+  return { limits, backend, provider, service, actor, used, request };
 }
 
-const issued = { httpStatus: 202, providerStatus: 'processando_autorizacao', payload: { status: 'processando_autorizacao' } };
-const request = (reference: string, idempotencyKey: string) => ({
-  type: 'nfe' as const, reference, payload: { natureza_operacao: 'Venda' }, idempotencyKey,
-});
-
-describe('cota fiscal (item 4): debita quando a nota sai de fato', () => {
+describe('cota fiscal (item 4): debita quando a nota sai de fato (F4-L1: emissão v2)', () => {
   it('replay da mesma chave não gasta outra nota', async () => {
-    const { service, used } = fiscalSetup(vi.fn(async () => issued));
-    await service.issue(fiscalContext, request('NFEQUOTA1', 'fiscal-quota-key-0001'));
-    await service.issue(fiscalContext, request('NFEQUOTA1', 'fiscal-quota-key-0001'));
+    const { service, actor, used, request } = fiscalSetup();
+    const input = request(randomUUID(), 'fiscal-quota-key-0001');
+    await service.issue(actor, input);
+    await service.issue(actor, input);
     expect(await used()).toBe(1);
   });
 
-  it('provedor recusou antes de emitir (rejeição) devolve a nota', async () => {
-    const issue = vi.fn(async () => { throw new FiscalFocusError('FISCAL_PROVIDER_REJECTED', 'recusada', 422); });
-    const { service, used } = fiscalSetup(issue);
-    await expect(service.issue(fiscalContext, request('NFEQUOTA2', 'fiscal-quota-key-0002'))).rejects.toBeInstanceOf(FiscalFocusError);
+  it('pedido que não saiu (emissor fora do ar) devolve a nota', async () => {
+    const { provider, service, actor, used, request } = fiscalSetup();
+    provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_UNREACHABLE');
+    const { document } = await service.issue(actor, request(randomUUID(), 'fiscal-quota-key-0002'));
+    expect(document.status).toBe('erro_envio');
     expect(await used()).toBe(0);
   });
 
-  it('provedor sem resposta (timeout: pode ter emitido) não devolve', async () => {
-    const issue = vi.fn(async () => { throw new FiscalFocusError('FISCAL_PROVIDER_TIMEOUT', 'sem resposta', 504); });
-    const { service, used } = fiscalSetup(issue);
-    await expect(service.issue(fiscalContext, request('NFEQUOTA3', 'fiscal-quota-key-0003'))).rejects.toBeInstanceOf(FiscalFocusError);
+  it('emissor sem resposta (timeout: pode ter emitido) não devolve', async () => {
+    const { provider, service, actor, used, request } = fiscalSetup();
+    provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+    const { document } = await service.issue(actor, request(randomUUID(), 'fiscal-quota-key-0003'));
+    expect(document.status).toBe('situacao_incerta');
     expect(await used()).toBe(1);
   });
 
-  it('sem cota recusa com 402 antes de reservar a referência; a mesma chave funciona depois', async () => {
-    const issue = vi.fn(async () => issued);
-    const { limits, repository, service } = fiscalSetup(issue);
+  it('sem cota recusa com 402 antes de reservar; com a cota de volta, a mesma chave emite', async () => {
+    const { limits, backend, provider, service, actor, request } = fiscalSetup();
     for (let index = 0; index < PLAN_LIMITS.starter.fiscalDocumentsPerMonth; index += 1) {
       await limits.consume({ ...fiscalContext, key: 'fiscalDocumentsPerMonth' });
     }
-    await expect(service.issue(fiscalContext, request('NFEQUOTA4', 'fiscal-quota-key-0004')))
-      .rejects.toMatchObject({ code: 'PLAN_LIMIT_REACHED', statusCode: 402 });
-    expect(issue).not.toHaveBeenCalled();
-    expect(repository.records).toHaveLength(0);
+    const input = request(randomUUID(), 'fiscal-quota-key-0004');
+    await expect(service.issue(actor, input)).rejects.toMatchObject({ code: 'PLAN_LIMIT_REACHED', statusCode: 402 });
+    expect(provider.issued).toHaveLength(0);
+    expect(backend.memory.documents()).toHaveLength(0);
+    await limits.refund({ ...fiscalContext, key: 'fiscalDocumentsPerMonth' });
+    await expect(service.issue(actor, input)).resolves.toMatchObject({ replayed: false, document: { status: 'autorizada' } });
   });
 });
-
 function planWithLimits(code: BillingPlanCode, override: Partial<BillingPlan['limits']>) {
   const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
   return plans.map((plan) => (plan.code === code ? { ...plan, limits: { ...plan.limits, ...override } } : plan));
@@ -417,20 +423,29 @@ describe('402 por rota (item 5)', () => {
     expect(cheio.json()).toMatchObject({ code: 'PLAN_LIMIT_REACHED' });
   });
 
+  // F4-L1: a emissão pela rota antiga (payload cru) responde 410; o 402 vale na emissão v2, com a cota real do plano
+  // (`fiscalIssueQuota(app)`: o plugin usa a cobrança do app quando a dependência não traz outra porta).
   async function issueFiscal(billing: BillingService, prepare?: (billing: BillingService) => Promise<void>) {
     const access = new InMemoryWorkspaceModuleAccessService();
     access.enable({ tenantId: 'tenant_1', companyId: 'company-1' }, 'fiscal');
     await prepare?.(billing);
-    const context = await buildTestApp({}, { billing, moduleAccess: access });
+    const composer = fakeComposer();
+    const context = await buildTestApp({}, {
+      billing, moduleAccess: access, ...accessTestMemberData(),
+      fiscalDocuments: { backend: inMemoryFiscalIssuanceBackend(), composer, calculations: calculations(), providers: fakeResolver(new FakeFiscalProvider()), clock: { now: () => new Date() } },
+    } as Parameters<typeof buildTestApp>[1]);
     try {
       return await context.app.inject({
-        method: 'POST', url: '/api/fiscal/documents',
-        headers: { authorization: `Bearer ${await token('tenant_admin-1', 'tenant_admin')}`, 'idempotency-key': 'fiscal-402-route-test-0001' },
-        payload: { type: 'nfe', reference: 'NFE402ROUTE1', payload: { natureza_operacao: 'Venda' } },
+        method: 'POST', url: '/api/fiscal/v2/documents',
+        headers: { authorization: `Bearer ${await accessTestToken('dono-1')}`, 'idempotency-key': 'fiscal-402-route-test-0001' },
+        payload: {
+          idempotencyKey: 'fiscal-402-route-test-0001', previewHash: composer.previewHash(), type: 'nfe', establishmentId: SINTETICO_EST,
+          manualOperationId: '77777777-7777-4777-8777-777777777702',
+          manual: { factDate: '2026-12-10', recipientPartyId: null, items: [{ itemId: '1', description: 'Serviço SINTETICO', quantity: '1.0000', unitPriceCents: 10_000, productId: null }] },
+        },
       });
     } finally { await context.close(); }
   }
-
   it('emissão fiscal: sem assinatura → 402 BILLING_LICENSE_REQUIRED; cota do mês esgotada → 402 PLAN_LIMIT_REACHED', async () => {
     const semLicenca = await issueFiscal(semAssinatura());
     expect(semLicenca.statusCode).toBe(402);

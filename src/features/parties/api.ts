@@ -9,6 +9,8 @@ import { ApiError } from "@/lib/http/ApiError";
 
 import type { AccessResource } from "@/features/access/useAccess";
 
+import type { ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
+
 export const PARTY_ROLES = ["customer", "supplier", "carrier"] as const;
 export type PartyRole = (typeof PARTY_ROLES)[number];
 export type PartyKind = "pf" | "pj" | "estrangeiro";
@@ -34,7 +36,10 @@ export interface PartyAddress {
   city?: string;
   cityIbge?: string;
   state?: string;
+  /** ISO 3166-1 alfa-2 (`BR` quando o servidor não traz). */
   country?: string;
+  /** F4 (ONB-T16): país na tabela do Banco Central (4 dígitos, escolhido no cadastro; 1058 só com `BR`). */
+  countryBacen?: string;
 }
 
 export interface PartyContact {
@@ -56,6 +61,10 @@ export interface Party {
   stateRegistration?: string;
   stateRegistrationUf?: string;
   municipalRegistration?: string;
+  /** F4 (ONB-T16): NIF de quem mora no exterior (só `kind` estrangeiro; até 40 caracteres). Nunca junto do motivo. */
+  foreignTaxId?: string;
+  /** F4 (ONB-T16): motivo de não ter o NIF (0 não informado na nota de origem, 1 dispensado, 2 não exigência). */
+  foreignTaxIdAbsenceReason?: ForeignTaxIdAbsenceReason;
   taxpayerIndicator: TaxpayerIndicator;
   email?: string;
   phone?: string;

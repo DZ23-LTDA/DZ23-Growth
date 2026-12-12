@@ -18,10 +18,17 @@ export type FinanceDirection = (typeof FINANCE_DIRECTIONS)[number];
 export const INSTALLMENT_STATUSES = ['aberta', 'parcial', 'paga', 'cancelada', 'renegociada'] as const;
 export type InstallmentStatus = (typeof INSTALLMENT_STATUSES)[number];
 
-/** F3-TARIFA: `cobranca` = título gerado pela liquidação de uma cobrança (tarifa do provedor e a devolução dela; migração 001802). */
+/**
+ * F3-TARIFA: `cobranca` = título gerado pela liquidação de uma cobrança (tarifa do provedor e a devolução dela; migração 001802).
+ * F4-H4 (ADR-0006): `nota_fiscal` = crédito do cliente pela devolução de uma nota emitida; `nota_recebida` = conta a pagar
+ * lançada a partir de uma nota recebida (F4-F3). Só o fiscal cria títulos destas origens (migração 001370).
+ */
 export const FINANCE_ORIGINS = ['manual', 'venda', 'contrato', 'pdv', 'comissao', 'conciliacao', 'dda',
-  'importacao', 'migracao', 'renegociacao', 'recorrencia', 'agente', 'cobranca'] as const;
+  'importacao', 'migracao', 'renegociacao', 'recorrencia', 'agente', 'cobranca', 'nota_fiscal', 'nota_recebida'] as const;
 export type FinanceOrigin = (typeof FINANCE_ORIGINS)[number];
+
+/** F4-H4: origens que só o fiscal cria (via `fiscal` do razão). */
+export const FISCAL_FINANCE_ORIGINS = ['nota_fiscal', 'nota_recebida'] as const;
 
 /** Origens com referência única pelo índice `fin_documents_origin_key` (migração 000300). */
 export const ORIGIN_KEY_ORIGINS = ['venda', 'contrato', 'pdv', 'comissao'] as const;

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { applyNationalTaxRules, defaultOriginalsDirectory, readNationalTaxRulesFile } from '../api/src/fiscal/tax-rules/index.js';
+import { applyNationalTaxRules, readNationalTaxRulesFile } from '../api/src/fiscal/tax-rules/index.js';
+import { ORIGINALS_DIR, stubCatalog } from './helpers/regras-originais.js';
 
 import type { CatalogClient } from '../api/src/fiscal/tax-rules/index.js';
 
@@ -163,22 +163,31 @@ describe('F4-C1: loader das regras nacionais', () => {
     expect(statements[insert]!.values[1]).toBe(2);
   });
 
-  it('nacionais.json do repositório é válido e, com a pasta dos originais da K1 presente, os hashes batem', async () => {
-    const path = join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json');
-    const realOriginals = defaultOriginalsDirectory(BACKEND);
-    if (existsSync(realOriginals)) {
-      const file = await readNationalTaxRulesFile(path, { originalsDirectory: realOriginals });
+  it('nacionais.json do repositório é válido (originais sintéticos) e sem o arquivo guardado a carga é recusada', async () => {
+    const stub = await stubCatalog([join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json')]);
+    try {
+      const file = await readNationalTaxRulesFile(stub.paths[0]!, { originalsDirectory: stub.originalsDirectory });
       expect(file.rules.length).toBeGreaterThan(0);
       for (const entry of file.rules) {
         if (entry.content.source.status === 'oficial') expect(entry.documentFile).toMatch(/^regras-fiscais\//u);
         // Nada de domínio fora da lista oficial da K1 nem de alíquota sem fonte.
-        if (entry.content.source.url) expect(entry.content.source.url).toMatch(/^https:\/\/www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br)\//u);
+        // F4-C3: + Senado (texto das Resoluções 22/1989 e 13/2012) e normas da RFB (INs 1.234/2012 e 2.110/2022), K3.
+        if (entry.content.source.url) {
+          expect(entry.content.source.url)
+            .toMatch(/^https:\/\/(www\.(planalto\.gov\.br|nfe\.fazenda\.gov\.br|gov\.br|confaz\.fazenda\.gov\.br|cgibs\.gov\.br)|legis\.senado\.leg\.br|normasinternet2\.receita\.fazenda\.gov\.br)\//u);
+        }
         if (entry.content.source.status === 'pendente_fonte') expect(entry.content.ratePpm).toBeNull();
       }
-    } else {
-      // Sem a pasta dos originais (CI): confere a forma com uma pasta vazia — regra oficial sem arquivo recusaria.
-      await expect(readNationalTaxRulesFile(path, { originalsDirectory: join(dir, 'vazia') }))
+      // Regra oficial sem o arquivo guardado recusa a carga inteira.
+      await expect(readNationalTaxRulesFile(stub.paths[0]!, { originalsDirectory: stub.emptyDirectory }))
         .rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
+    } finally {
+      await stub.cleanup();
     }
+  });
+
+  it.skipIf(!ORIGINALS_DIR)('com os originais completos (DZ23_ORIGINAIS_DIR), os hashes de nacionais.json batem', async () => {
+    const file = await readNationalTaxRulesFile(join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json'), { originalsDirectory: ORIGINALS_DIR! });
+    expect(file.rules.length).toBeGreaterThan(0);
   });
 });

@@ -123,6 +123,50 @@ const FORWARD_MIGRATIONS = [
   '20261210000200_f4_estabelecimentos.sql', // F4-A3: f4-estabelecimentos-migration.test.ts, f4-estabelecimentos.integration.test.ts
   '20261210000250_f4_tabelas_fiscais_ampliadas.sql', // F4-B1: f4-tabelas-fiscais-ampliadas-migration.test.ts, f4-tabelas-fiscais-ampliadas.integration.test.ts
   '20261210000400_f4_regras_e_calculos.sql', // F4-C1: f4-regras-e-calculos-migration.test.ts, f4-regras-e-calculos.integration.test.ts
+  '20261210000500_f4_perfil_fiscal.sql', // F4-C2: f4-perfil-fiscal-migration.test.ts, f4-perfil-fiscal.integration.test.ts
+  '20261210000550_f4_documentos_fiscais_v2.sql', // F4-D4: f4-documentos-fiscais-v2-migration.test.ts, f4-documentos-fiscais-v2.integration.test.ts
+  '20261210000560_f4_certificados_e_segredos.sql', // F4-D6: f4-certificados-migration.test.ts, f4-certificados.integration.test.ts
+  '20261210000600_f4_arquivo_fiscal.sql', // F4-G1: f4-arquivo-fiscal-migration.test.ts, f4-arquivo-fiscal.integration.test.ts
+  '20261210000615_f4_subtipos_de_ramo.sql', // F4-M7: f4-subtipos-de-ramo-migration.test.ts, f4-subtipos-de-ramo.integration.test.ts
+  '20261210000620_f4_prestacoes_transporte.sql', // F4-M1: f4-prestacoes-transporte-migration.test.ts, f4-prestacoes-transporte.integration.test.ts
+  '20261210000625_f4_declaracao_de_conteudo.sql', // F4-M4: f4-declaracao-de-conteudo-migration.test.ts, f4-declaracao-de-conteudo.integration.test.ts
+  '20261210000660_f4_carta_de_correcao.sql', // F4-E2: f4-carta-correcao-migration.test.ts, f4-carta-correcao.integration.test.ts
+  '20261210000700_f4_inutilizacao.sql', // F4-E3: f4-inutilizacao-migration.test.ts, f4-inutilizacao.integration.test.ts
+  '20261210000720_f4_manifestos_frota.sql', // F4-M3: f4-manifestos-frota-migration.test.ts, f4-manifestos-frota.integration.test.ts
+  '20261210000730_f4_mdfe_carregamento_posterior.sql', // F4-M3: f4-mdfe-carregamento-posterior-migration.test.ts, f4-manifestos-frota.integration.test.ts
+  '20261210000750_f4_documentos_recebidos.sql', // F4-F1: f4-documentos-recebidos-migration.test.ts, f4-documentos-recebidos.integration.test.ts
+  '20261210000800_f4_manifestacao.sql', // F4-F2: f4-manifestacao-migration.test.ts, f4-manifestacao.integration.test.ts
+  '20261210000850_f4_vinculo_origem_nota.sql', // F4-H1: f4-vinculo-origem-nota-migration.test.ts, f4-vinculo-origem-nota.integration.test.ts
+  '20261210001100_f4_envios_fiscais.sql', // F4-G2: f4-envios-fiscais-migration.test.ts, f4-envios-fiscais.integration.test.ts
+  '20261210001200_f4_focus_por_modelo.sql', // F4-FOCUS-PONTE: f4-focus-por-modelo-migration.test.ts, f4-focus-ponte.integration.test.ts
+  '20261210001210_f4_fix_incerta_nao_localizada.sql', // FIX-DS-A: f4-fix-incerta-nao-localizada-migration.test.ts, f4-fix-incerta-nao-localizada.integration.test.ts
+  '20261210001220_f4_fix_inutilizacao_arquivo.sql', // FIX-DS-B: f4-fix-inutilizacao-arquivo-migration.test.ts, f4-inutilizacao.integration.test.ts
+  '20261210001221_f4_fix_envio.sql', // FIX-DS-B: f4-envios-fiscais.integration.test.ts
+  '20261210001222_f4_fix_recebidas.sql', // FIX-DS-B: f4-documentos-recebidos.integration.test.ts
+  '20261210001230_f4_fix_vinculo_origem_nota.sql', // FIX-DS-C: f4-fix-vinculo-origem-nota-migration.test.ts, f4-fix-vinculo-origem-nota.integration.test.ts
+  '20261210001240_f4_fix_guardas_banco.sql', // FIX-DS-D: f4-fix-guardas-banco-migration.test.ts, f4-fix-guardas-banco.integration.test.ts
+  '20261210001250_f4_servidor_das_telas.sql', // F4-SRV-TELAS: f4-servidor-das-telas.integration.test.ts
+  '20261210001300_f4_evento_contabil_fiscal.sql', // F4-H3: f4-evento-contabil-fiscal-migration.test.ts, f4-evento-contabil-fiscal.integration.test.ts
+  '20261210001310_f4_devolucao_complementar.sql', // F4-E4: f4-devolucao-complementar-migration.test.ts, f4-devolucao-complementar.integration.test.ts
+  '20261210001320_f4_contingencia.sql', // F4-E5: f4-contingencia-migration.test.ts, f4-contingencia.integration.test.ts
+  '20261210001330_f4_fix_auditoria_o6.sql', // FIX-CODEX-O6 (C9): f4-fix-auditoria-o6-migration.test.ts, f4-fix-auditoria-o6.integration.test.ts
+  '20261210001340_f4_ctribnac.sql', // F4 tradutor (ONB-T10): f4-ctribnac-migration.test.ts, f4-ctribnac.integration.test.ts
+  '20261210001345_f4_fix_guarda_eventos.sql', // F4-FIX-O7 (item 1): f4-fix-o7-guarda-eventos-migration.test.ts, f4-fix-o7-guarda-eventos.integration.test.ts
+  '20261210001360_f4_emissao_automatica.sql', // F4-H2: f4-emissao-automatica-migration.test.ts, f4-emissao-automatica.integration.test.ts
+  '20261210001370_f4_liquidacao_e_retencoes.sql', // F4-H4: f4-liquidacao-e-retencoes-migration.test.ts, f4-liquidacao-e-retencoes.integration.test.ts
+  '20261210001371_f4_recebida_a_pagar.sql', // F4-F3: f4-liquidacao-e-retencoes-migration.test.ts, f4-recebida-a-pagar.integration.test.ts
+  '20261210001380_f4_trilha_remocao_certificado.sql', // F4-PEND-SRV (item 2): f4-pend-srv-trilha-remocao-migration.test.ts, f4-pend-srv.integration.test.ts
+  '20261210001381_f4_busca_nota_v2.sql', // F4-PEND-SRV (item 4): f4-pend-srv-busca-migration.test.ts, f4-pend-srv.integration.test.ts
+  '20261210001382_f4_ipi_cenq.sql', // F4-PEND-SRV (item 7): ver evidencias/F04/PEND-SRV/item7, f4-cenq.integration.test.ts
+  '20261210001383_f4_destinatario_exterior.sql', // F4-PEND-SRV (item 8): ver evidencias/F04/PEND-SRV/item8, f4-exterior.integration.test.ts
+  '20261210001390_f4_lgpd_fiscal.sql', // F4-H5: privacy-fiscal.test.ts, f4-lgpd-fiscal.integration.test.ts
+  '20261210001400_f4_nfcom.sql', // F4-M5: f4-nfcom-migration.test.ts, f4-nfcom.integration.test.ts
+  '20261210001401_f4_nfgas.sql', // F4-M6: f4-nfgas-migration.test.ts, f4-nfgas.integration.test.ts
+  '20261210001410_f4_intencao_remocao_certificado.sql', // FIX-O8 (item 7): f4-intencao-remocao-certificado-migration.test.ts, f4-certificados.integration.test.ts
+  '20261210001420_f4_conferencia_privilegios.sql', // FIX-O8 (item 10): f4-conferencia-privilegios-migration.test.ts
+  '20261210001430_f4_corte_fiscal_legado.sql', // F4-L1: f4-corte-fiscal-legado.test.ts, f4-corte-fiscal-legado.integration.test.ts
+  '20261210001440_f4_rntrc_por_estabelecimento.sql', // FIX-O9 (item 10): f4-transportador-rntrc.test.ts, f4-fix-o9.integration.test.ts
+  '20261210001450_f4_conferencia_gatilhos_autoria.sql', // FIX-O9 (item 21): f4-migracao-privilegio-lista.test.ts, f4-fix-o9.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

@@ -520,6 +520,120 @@
         "descricoes_encurtadas_a_1000_caracteres": 24,
         "conferencia": "amostra de 53 linhas contra o texto do PDF por outro motor (xpdf) e conferência cruzada de todas as linhas (10.478 de 10.516 idênticas; as 38 divergências foram lidas uma a uma na geometria do PDF: o conversor estava certo em todas); ver evidencias/F04/B5/README.md"
       }
+    },
+    {
+      "tipo": "ctribnac",
+      "arquivo": "ctribnac.csv.gz",
+      "sha256": "f2cddf01054c237ddce0c9cc233192336f67339c732434fb4112a8a471187cd5",
+      "bytes": 9711,
+      "bytes_descompactado": 37739,
+      "linhas": 338,
+      "codigos_distintos": 338,
+      "source": "Portal Nacional da NFS-e (CGNFS-e/Receita Federal) — Anexo B, Lista de Serviços Nacional (código de tributação nacional do ISSQN, cTribNac)",
+      "source_version": "Anexo B NBS 2.0 / Lista de Serviços Nacional v1.01 (22/01/2026), aba LISTA.SERV.NAC., 338 códigos, capturado em 2026-12-10",
+      "vigencia": "A planilha não traz vigência por linha: valid_from = 2026-01-22 (data de publicação da v1.01 no Portal Nacional da NFS-e), sem fim",
+      "origem": {
+        "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx",
+        "arquivo_original": "anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx",
+        "baixado_em": "2026-12-10",
+        "sha256": "e74b0be8ad204e458932efb1716225a3fb5703a84e5475ce5c4c6789d1c61b1a",
+        "bytes": 85008
+      },
+      "conversao": "Uma linha por código da aba LISTA.SERV.NAC. (linhas com a coluna do código preenchida). code = ITEM, SUBITEM e DESDOBRO NACIONAL com 2 dígitos cada (XSD DPS v1.02, TSCodTribNac), conferido contra a coluna CÓDIGO DE TRIBUTAÇÃO NACIONAL; description = DESCRIÇÃO sem espaços repetidos; parent_code = item da LC 116 (4 dígitos) quando existe na tabela lc116; sem attributes.",
+      "detalhes": {
+        "aba": "LISTA.SERV.NAC.",
+        "codigos_na_fonte": 338,
+        "sem_pai_na_lc116": "990101",
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "cenq",
+      "arquivo": "cenq.csv.gz",
+      "sha256": "5c2ff765496f690ab2a6a4b1853313b23fdaaf16d0fe451667005daa2d828518",
+      "bytes": 6157,
+      "bytes_descompactado": 29110,
+      "linhas": 132,
+      "codigos_distintos": 132,
+      "source": "Portal Nacional da NF-e (ENCAT/Receita Federal) — MOC 7.0, Visão Geral, seção 8.9, Tabela 8-6 - Código de Enquadramento Legal do IPI (cEnq)",
+      "source_version": "MOC 7.0 Visão Geral, \"Versão 7.00 – Novembro de 2020\", págs. 136 a 150, 132 códigos, capturado em 2026-12-10",
+      "vigencia": "O MOC não traz vigência por código: valid_from = 2020-11-01 (versão 7.00 do MOC, novembro de 2020), sem fim",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=LrBx7WT9PuA=",
+        "arquivo_original": "moc__Manual_de_Orientação_ao_Contribuinte_-_MOC_-_versão_7.0_-_NF-e_e_NFC-e.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "f664dcf94b77cabb32311620d85a7eb02cdf86adb2d4632ce178af2572dd2ad1",
+        "bytes": 4304647
+      },
+      "conversao": "Uma linha por código da Tabela 8-6 (págs. 136 a 150 do PDF, lidas pelo pdf.js): code = Cód (3 dígitos); description = Descrição Enquadramento Legal do IPI (linhas quebradas juntadas, espaços repetidos tirados); attributes = {grupo} (Imunidade, Suspensão, Isenção, Redução ou Outros: o Grupo CST da tabela, conferido contra a faixa do código); sem parent_code. Regra de uso: MOC 7.0 Anexo I, O06-10 (rejeição 388): CST 02/52 → 301-399; 04/54 → 001-099; 05/55 → 101-199.",
+      "detalhes": {
+        "secao": "8.9",
+        "tabela": "8-6",
+        "paginas_pdf": "136-150",
+        "codigos_na_fonte": 132,
+        "imunidade": 7,
+        "suspensao": 65,
+        "isencao": 51,
+        "reducao": 8,
+        "outros": 1,
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "pais_bacen",
+      "arquivo": "pais_bacen.csv.gz",
+      "sha256": "5770beee9d8733f95be422812ece5ce0e944f0cbc305db05342551ecb55a832f",
+      "bytes": 2943,
+      "bytes_descompactado": 9578,
+      "linhas": 261,
+      "codigos_distintos": 261,
+      "source": "Portal Nacional da NF-e — Tabela de Países (código do Banco Central, cPais) relacionada à NT 2018.003 v1.01, aba Documentos > Diversos (MOC 7.0 Visão Geral, seção 8.3)",
+      "source_version": "Tabela de Países NT 2018.003 v1.01 (atualizada em 12/04/2019), aba cPais_2, 261 códigos, capturada em 2026-12-11",
+      "vigencia": "Data Início e Data Fim de cada país, como publicadas (valid_to = dia seguinte à Data Fim: o fim é exclusivo no DZ23)",
+      "origem": {
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=PfPDd6dW200=",
+        "arquivo_original": "tabela-paises-nt2018003-v1.01.ods",
+        "baixado_em": "2026-12-11",
+        "sha256": "76386b536812e13baf5f09f49c057e78650be387a96c576377c3998f39358a9f",
+        "bytes": 34190
+      },
+      "conversao": "Uma linha por código da aba cPais_2 (a v1.01; a aba cPais é a lista anterior e fica de fora): code = cPais com 4 dígitos (DV módulo 11 conferido; os 7 códigos fora do algoritmo são os listados no MOC 7.0, seção 8.3); description = Nome País; valid_from = Data Início; valid_to = Data Fim + 1 dia; attributes = {situacao} quando a planilha traz e {nome_anterior} nos 3 códigos com \"APENAS ALTERAÇÃO DE NOME\" (fica o nome novo).",
+      "detalhes": {
+        "aba": "cPais_2",
+        "linhas_na_aba": 264,
+        "codigos": 261,
+        "renomeados": "1988, 4499, 7544",
+        "fora_do_dv_modulo_11": "0153, 0200, 0420, 1504, 1508, 3595, 3599, 4525, 4885, 4985, 5780, 7370, 7600",
+        "ordem": "code crescente"
+      }
+    },
+    {
+      "tipo": "nfcom_cclass",
+      "arquivo": "nfcom_cclass.csv.gz",
+      "sha256": "dde7589950d955da48bdce6d026892d7d0895e23948ce6e6e9a54bc63e3873aa",
+      "bytes": 376,
+      "bytes_descompactado": 1318,
+      "linhas": 8,
+      "codigos_distintos": 8,
+      "source": "Portal da NFCom (SVRS/ENCAT) — Informe Técnico NFCom 2025.001 v1.01, \"Atualização tabela cClass\" (classificação do item da NFCom, MOC NFCom 1.00a Anexo I, campo 94)",
+      "source_version": "IT NFCom 2025.001 v1.01 (outubro de 2025), pág. 4, 8 códigos (7 novos + descrição alterada do 0600402), capturado em 2026-12-10",
+      "vigencia": "Implantação em produção da versão 1.01 no histórico do Informe (\"Até 13/10/2025\"): valid_from = 2025-10-13, sem fim [A CONFIRMAR a leitura da coluna]",
+      "origem": {
+        "url": "https://dfe-portal.svrs.rs.gov.br/NFCOM/Documentos (download_arquivo_estatico NFCOM 16 \"NFCom_Informe_Tecnico_2025_001_Atualizaçao Tabela cClass_v1.01.pdf\")",
+        "arquivo_original": "it-nfcom-2025-001-cclass-v1.01.pdf",
+        "baixado_em": "2026-12-10",
+        "sha256": "a19bcb8259a15cb3afb1240d3efcf9f679a98978a81b91f8bc0f863742fd5572",
+        "bytes": 903992
+      },
+      "conversao": "Uma linha por código da pág. 4 do PDF (lida pelo pdf.js): code = cClass (7 dígitos); description = descrição (linhas quebradas juntadas); attributes = {grupo (3 dígitos), grupo_descricao, deduz_do_total (código começando por 5, MOC NFCom Visão Geral 7.7)}; sem parent_code. Tabela PARCIAL: a tabela-base de cClass não tem arquivo oficial para baixar (PEND-58).",
+      "detalhes": {
+        "pagina_pdf": 4,
+        "codigos_na_fonte": 8,
+        "novos": 7,
+        "descricao_alterada": "0600402",
+        "tabela_parcial": true,
+        "ordem": "code crescente"
+      }
     }
   ],
   "originais_nao_convertidos": [

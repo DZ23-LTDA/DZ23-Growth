@@ -52,3 +52,18 @@ describe("ReceiptDialog", () => {
     expect(popup.close).toHaveBeenCalledOnce();
   });
 });
+
+describe("ReceiptDialog — ação fiscal (F4-I3)", () => {
+  it("mostra a ação de emitir NFC-e só quando a venda está concluída", () => {
+    const action = <button type="button">Emitir NFC-e</button>;
+    const { rerender } = render(<ReceiptDialog open onOpenChange={vi.fn()} sale={sale} customer="Cliente" company="Empresa" fiscalAction={action} />);
+    expect(screen.getByRole("button", { name: "Emitir NFC-e" })).toBeInTheDocument();
+    rerender(<ReceiptDialog open onOpenChange={vi.fn()} sale={{ ...sale, status: "cancelada" }} customer="Cliente" company="Empresa" fiscalAction={action} />);
+    expect(screen.queryByRole("button", { name: "Emitir NFC-e" })).not.toBeInTheDocument();
+  });
+
+  it("sem a ação fiscal o comprovante continua sem botão de nota", () => {
+    render(<ReceiptDialog open onOpenChange={vi.fn()} sale={sale} customer="Cliente" company="Empresa" />);
+    expect(screen.queryByRole("button", { name: /nota fiscal|NFC-e/u })).not.toBeInTheDocument();
+  });
+});

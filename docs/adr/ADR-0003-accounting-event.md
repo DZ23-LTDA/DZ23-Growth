@@ -362,3 +362,39 @@ junções. Evidências: `D:\IA-Workspace\DZ23\evidencias\F03\AE\README.md`.
     bancária lançada pela conciliação já gera título + baixa + conciliação.
 15. **Leitura da F8** = `PostgresAccountingEventRepository.list` (cursor `seq`, competência e tipos; 1–500 por página) e
     `findBySource`. Sem rota (a §5 deixa a rota para a F8). `accounting_event_cursors` nasce vazia.
+
+## 7. Adendo F4 (F4-H3, 11/12/2026): fatos fiscais e retenção na fonte
+
+Requisitos REQ-F4-052 e REQ-F4-050; plano da F4 (decisão 11, tarefa H3), adendo DEC-69 (§4, decisão 15) e ADR-0006
+(§2.2, §2.4). Migração `20261210001300_f4_evento_contabil_fiscal.sql` (+ `down/`, que recusa se já houver evento fiscal
+ou de retenção). Código: `backend/api/src/accounting-events/{accounting-event.ts,fiscal.events.ts,fiscal-accounting.recorder.ts}`.
+
+1. **Domínio `fiscal`** e tipos novos, todos `typeVersion` 1: `fiscal.document.authorized` (nota emitida autorizada),
+   `fiscal.document.returned` (nota de devolução autorizada, finalidade `devolucao`, com a nota devolvida em
+   `refs.returnedDocumentId`), `fiscal.document.cancelled` (estorno de um dos dois, `reversalOf` obrigatório) e
+   `fiscal.received.registered` (recebida autorizada com o XML completo guardado). Para a H4, no domínio `finance`:
+   `finance.withholding.recorded` e `finance.withholding.reversed` (estorno do primeiro).
+2. **Modelos com evento** (lista fechada `FISCAL_MODELS_WITH_ACCOUNTING_EVENT`): NF-e, NFC-e, NFS-e, NFS-e Nacional, CT-e,
+   CT-e OS, CT-e Simplificado, NFCom e NFGás. MDF-e, declaração de conteúdo e modelos sem motor não geram evento.
+3. **Linhas do evento fiscal** (todas fora do razão, `basis` e `ledgerEntryId` nulos): `valor_documento` (total gravado
+   na nota) e os tributos SOMADOS POR TIPO a partir do snapshot do cálculo (C1), nunca recalculados:
+   `tributo_destacado`, `tributo_informativo` (só destaque) e `tributo_retido` (retido pelo tomador). Cada linha de
+   tributo leva `taxKind` (catálogo do motor, `TAX_KINDS`). `totalCents` continua = Σ linhas (soma de controle do
+   contrato); o valor da nota é a linha `valor_documento`. Sinal: emitida +, devolução −, recebida −.
+4. **Retenção (H4)**: linha `retencao` com `basis: 'competencia'`, `ledgerEntryId` da linha do razão, sem conta, e o
+   mesmo `taxKind` de `refs.taxKind` (`iss`, `irrf`, `pis_retido`, `cofins_retido`, `csll`, `inss`). Entra no invariante 2
+   (Σ linhas com base = razão). Não confundir com `tributo_retido` do evento fiscal (informativo).
+5. **Ligações novas** (só ids, códigos e a chave de acesso): `fiscalDocumentId`, `accessKey`, `fiscalEnvironment`,
+   `fiscalModel`, `fiscalPurpose`, `calculationId`, `returnedDocumentId`, `receivedDocumentId`, `taxKind`.
+6. **Estabelecimento**: o envelope `establishmentId` deixa de ser só reservado — preenchido (uuid) nos eventos do
+   domínio `fiscal`, nulo nos demais (CHECK `accounting_events_establishment_check`). O fuso do evento fiscal é o do
+   estabelecimento (`company_establishments.time_zone`).
+7. **Relevância**: o evento fiscal é gravado em todos os ambientes; `isAccountingRelevant(event)` é `false` fora de
+   `producao` (a F8 filtra por ela). A retenção leva `refs.fiscalEnvironment` e segue a mesma regra.
+8. **Idempotência e transação**: o id do fato é estável (`<nota>:autorizacao`, `<nota>:cancelamento`,
+   `<recebida>:registro`); o id do evento sai por HKDF como antes. A porta `FiscalAccountingPort` é chamada pela emissão
+   (envio e reconsulta), pelo cancelamento e pela captura de recebidas NA MESMA transação do fato. Nota cancelada sem o
+   evento da autorização grava antes a autorização pelo snapshot (o mesmo evento) e depois o estorno.
+9. **Banco**: o gatilho `accounting_event_check` confere o que o TypeScript confere (papéis, tributo por linha, ligações,
+   evento fiscal com estabelecimento, ambiente e uma nota, retenção só por competência, tipo do original de cada
+   estorno — HINTs `DZ23_ACCOUNTING_EVENT_FISCAL` e `DZ23_ACCOUNTING_EVENT_REVERSAL_TYPE`).

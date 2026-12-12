@@ -3,8 +3,8 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, INSTALLMENT_STATUSES, ORIGIN_KEY_ORIGINS } from '../shared/src/finance.js';
-import { SETTLEMENT_SOURCES } from '../api/src/finance/ledger/ledger.types.js';
+import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, FISCAL_FINANCE_ORIGINS, INSTALLMENT_STATUSES, ORIGIN_KEY_ORIGINS } from '../shared/src/finance.js';
+import { NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES } from '../api/src/finance/ledger/ledger.types.js';
 
 /*
  * F3-B2: a migração 20261203000300 (texto). O comportamento no Postgres está em
@@ -131,7 +131,8 @@ describe(`F3-B2: migração ${name}`, () => {
     const documents = block(sql, 'CREATE TABLE public.fin_documents (', '\n);');
     // F3-TARIFA: a 001802 acrescentou 'cobranca' no fim da lista (f3-tarifa-migration.test.ts confere a lista inteira lá);
     // aqui, a 000300 tem a lista de antes.
-    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => origin !== 'cobranca'))})`);
+    // F4-H4: a 001370 acrescentou 'nota_fiscal' e 'nota_recebida' (f4-liquidacao-e-retencoes-migration.test.ts confere lá).
+    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => origin !== 'cobranca' && !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin)))})`);
     expect(documents).toContain(`direction = ANY (${list(['receber', 'pagar'])})`);
     expect(documents).toContain(`status = ANY (${list(['ativo', 'cancelado', 'renegociado'])})`);
     expect(documents).toContain('installments_count BETWEEN 1 AND 360');
@@ -145,7 +146,8 @@ describe(`F3-B2: migração ${name}`, () => {
     expect(installments).toContain("(status = 'aberta'::text AND paid_cents = 0)");
     expect(installments).toContain("(status = 'paga'::text AND paid_cents = amount_cents)");
     const settlements = block(sql, 'CREATE TABLE public.fin_settlements (', '\n);');
-    expect(settlements).toContain(`source = ANY (${list(SETTLEMENT_SOURCES)})`);
+    // F4-H4: a 001370 acrescentou as fontes sem caixa 'retencao' e 'devolucao' (conferidas em f4-liquidacao-e-retencoes-migration.test.ts).
+    expect(settlements).toContain(`source = ANY (${list(SETTLEMENT_SOURCES.filter((source) => !(NO_CASH_SETTLEMENT_SOURCES as readonly string[]).includes(source)))})`);
     expect(settlements).toContain(`method = ANY (${list(FINANCE_PAYMENT_METHODS)})`);
     expect(settlements).toContain('CONSTRAINT fin_settlements_reversal_of_key UNIQUE (reversal_of)');
     expect(settlements).toContain('total_cents = (((principal_cents + fine_cents) + interest_cents) - discount_cents)');

@@ -22,6 +22,8 @@ export const MISSION_IDS = [
   'extrato_importado',
   'primeiras_conciliadas',
   'primeira_cobranca',
+  // F4-PEND-SRV (I7): configure a emissão de notas (emissor ligado + certificado A1 ativo); vale a partir da F4.
+  'emissao_notas',
 ] as const;
 
 export type MissionId = (typeof MISSION_IDS)[number];
@@ -38,7 +40,7 @@ export type MissionsResponse = { missions: MissionView[]; done: number; total: n
 export type MissionPhase = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6' | 'F7' | 'F8' | 'F9' | 'F10' | 'F11';
 
 /** Fase atual para as missões. Um teste do front confere que é a mesma `CURRENT_PHASE` do registro. */
-export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F3';
+export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F4';
 
 /**
  * "Nada anunciado sem funcionar": uma missão só aparece a partir da fase em que a tela ou o
@@ -63,6 +65,8 @@ export const MISSION_AVAILABLE_FROM: Readonly<Record<MissionId, MissionPhase>> =
   extrato_importado: 'F3',
   primeiras_conciliadas: 'F3',
   primeira_cobranca: 'F3',
+  // F4-PEND-SRV (I7): o destino (Configurações fiscais) e as notas entram com a virada J1 da F4.
+  emissao_notas: 'F4',
 });
 
 /** Missões que valem para todo ramo. Sem ramo confirmado, só estas aparecem. */
@@ -71,17 +75,21 @@ export const COMMON_MISSIONS: readonly MissionId[] = Object.freeze(['empresa', '
 /** F3-I8: o caminho do dinheiro, na ordem em que a pessoa o percorre. */
 const FINANCE_MISSIONS = Object.freeze(['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'] as const);
 
+/** F4-PEND-SRV (I7): todo ramo emite nota (DEC-63: nada é bloqueado por ramo), então a missão fiscal vale para os quatro. */
+const FISCAL_MISSIONS = Object.freeze(['emissao_notas'] as const);
+
 /**
  * Conjunto de missões por ramo: as comuns mais as do ramo (plano F1, tarefa F2). F2-I1 acrescenta no
  * fim `primeiro_orcamento` (comércio, serviços e misto) e `primeira_venda` (os quatro ramos); as duas
  * só aparecem quando a fase atual chega a F2 (`MISSION_AVAILABLE_FROM`). F3-I8 acrescenta, depois delas e
- * em todo ramo (o financeiro é o mesmo para todos, DEC-63), as quatro do caminho do dinheiro.
+ * em todo ramo (o financeiro é o mesmo para todos, DEC-63), as quatro do caminho do dinheiro. F4-PEND-SRV (I7) acrescenta no fim,
+ * em todo ramo, emissao_notas (só aparece com a fase em F4).
  */
 export const MISSION_SETS: Readonly<Record<BusinessBranch, readonly MissionId[]>> = Object.freeze({
-  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
-  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
-  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', ...FINANCE_MISSIONS] as const),
-  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS] as const),
+  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
+  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
+  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
+  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
 });
 
 /**
@@ -106,6 +114,8 @@ export const MISSION_MODULE: Readonly<Record<MissionId, string | null>> = Object
   extrato_importado: null,
   primeiras_conciliadas: null,
   primeira_cobranca: null,
+  // F4-PEND-SRV (I7): o fiscal não depende de módulo desligável (Notas fiscais aparece para todo ramo).
+  emissao_notas: null,
 });
 
 const MISSION_ID_SET: ReadonlySet<string> = new Set(MISSION_IDS);

@@ -1,0 +1,57 @@
+/**
+ * F4-C3: PIS e COFINS pelo regime do perfil fiscal (C2). Exposto para reúso pelo CT-e, NFCom e NFGas (adendo DEC-69).
+ *
+ * - Simples (perfil `pisCofinsRegime = 'simples'` ou CRT 1/4): recolhidos no DAS, sem destaque na nota.
+ * - Cumulativo e não cumulativo: alíquota da regra (catálogo nacional com fonte, `nacionais.json`):
+ *   PIS cumulativo — Lei 9.715/1998, art. 8º, I (`planalto-lei-9715-1998/l9715.htm`); COFINS cumulativa — Lei 9.718/1998,
+ *   art. 8º; PIS não cumulativo — Lei 10.637/2002, art. 2º; COFINS não cumulativa — Lei 10.833/2003, art. 2º. As regras
+ *   nacionais são por REGIME TRIBUTÁRIO (lucro presumido → cumulativo; lucro real → não cumulativo); empresa com outra
+ *   combinação (ex.: lucro real com receita no cumulativo) precisa da regra própria (a nacional é recusada).
+ * - CST (MOC 7.0 Anexo I, Q06/S06) da regra de operação: 01 e 02 calculam; 04 a 09 sem contribuição; o resto (03 por
+ *   unidade, 49/99 outras) fica de fora e recusa.
+ * - Base: valor do item − desconto + frete + seguro + outras despesas (receita da operação). A exclusão do ICMS da
+ *   base (decisão do STF, Tema 69) não está nas fontes da K1: não é aplicada (o contador decide; ver decisões da C3).
+ */
+
+import { taxOf } from '../../../../shared/src/fiscal-math.js';
+import { itemLabel, lookupRule, rateOf, refOf } from './rule-lookup.js';
+
+import type { FiscalProfileVersion } from '../profile/fiscal-profile.types.js';
+import type { TaxRuleMatch } from '../tax-rules/tax-rule.types.js';
+import type { BoundTaxRuleResolve } from './calculation.types.js';
+import type { CalculationLog, RuleRef } from './rule-lookup.js';
+
+export const PIS_COFINS_TAXED_CSTS: readonly string[] = ['01', '02'];
+export const PIS_COFINS_UNTAXED_CSTS: readonly string[] = ['04', '05', '06', '07', '08', '09'];
+
+/** O perfil destaca PIS/COFINS na nota? (Simples recolhe no DAS.) */
+export function pisCofinsHighlighted(profile: Pick<FiscalProfileVersion, 'pisCofinsRegime' | 'crt'>): boolean {
+  return profile.pisCofinsRegime !== 'simples' && profile.crt !== '1' && profile.crt !== '4';
+}
+
+/** Combinação regime × apuração que as regras NACIONAIS cobrem. */
+const NATIONAL_PAIRING: Readonly<Record<string, string>> = { lucro_real: 'nao_cumulativo', lucro_presumido: 'cumulativo' };
+
+export function pisCofinsAmount(baseCents: number, ratePpm: number): number {
+  return taxOf(baseCents, ratePpm);
+}
+
+/** Alíquota de PIS ou COFINS do item pela regra vigente na data do fato. */
+export async function resolvePisCofinsRate(resolve: BoundTaxRuleResolve, query: { itemId: string; taxKind: 'pis' | 'cofins'; factDate: string;
+  knownAt: Date; ufOrigin: string; match: TaxRuleMatch; profile: Pick<FiscalProfileVersion, 'regime' | 'pisCofinsRegime'> }, log: CalculationLog):
+  Promise<{ ratePpm: number; ref: RuleRef } | null> {
+  const label = query.taxKind === 'pis' ? 'PIS' : 'COFINS';
+  const rule = await lookupRule(resolve, {
+    taxKind: query.taxKind, factDate: query.factDate, knownAt: query.knownAt, match: { ...query.match, regime: query.profile.regime },
+    jurisdiction: { uf: query.ufOrigin },
+  }, log, { itemId: query.itemId });
+  if (!rule) return null;
+  if (rule.scope.kind === 'nacional' && NATIONAL_PAIRING[query.profile.regime] !== query.profile.pisCofinsRegime) {
+    return log.gap('TAX_RULE_NOT_APPLICABLE', query.itemId, query.taxKind,
+      `${itemLabel(query.itemId)}: a regra nacional de ${label} (${rule.id}) vale para o regime ${query.profile.regime} na apuração `
+      + `${NATIONAL_PAIRING[query.profile.regime] ?? 'padrão'}, mas o perfil diz ${query.profile.pisCofinsRegime}. Cadastre a regra de ${label} da empresa (o contador valida).`,
+      [`${rule.id}@v${rule.version}`]);
+  }
+  const ratePpm = rateOf(rule, log, query.itemId);
+  return ratePpm === null ? null : { ratePpm, ref: refOf(rule) };
+}

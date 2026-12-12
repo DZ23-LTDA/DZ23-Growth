@@ -1,0 +1,36 @@
+{
+  "_comentario": "F4-D3b: retrato do contrato DZ23 -> open_notas_br v2 (planos/open-notas-br-requisitos-dz23.md, fora do repositório). Rotas da ONB-003, modelos da ONB-003, estados da ONB-030 e códigos de erro da ONB-080. O sha256 é o do arquivo do contrato em 10/12/2026; quando o open_notas_br publicar o /v2, o sha256 do openapi.json vai para openapi-v2.sha256.",
+  "contrato": "planos/open-notas-br-requisitos-dz23.md",
+  "sha256": "1f6e034b927b23d5e1f6d2f1b15d834db6556db21dda764cca2a58e357b74102",
+  "lido_em": "2026-12-10",
+  "rotas": [
+    "GET /v2/version",
+    "GET /v2/capacidades",
+    "POST /v2/{modelo}/documentos",
+    "GET /v2/{modelo}/documentos/{referencia}",
+    "POST /v2/{modelo}/documentos/{referencia}/reconsultar",
+    "GET /v2/{modelo}/documentos/{referencia}/xml",
+    "GET /v2/{modelo}/documentos/{referencia}/pdf",
+    "POST /v2/{modelo}/documentos/{referencia}/eventos",
+    "GET /v2/{modelo}/documentos/{referencia}/eventos",
+    "GET /v2/{modelo}/documentos/{referencia}/eventos/{tipo}/{sequencia}/xml",
+    "POST /v2/{modelo}/inutilizacoes",
+    "GET /v2/{modelo}/series/{serie}",
+    "GET /v2/{modelo}/status-servico",
+    "GET /v2/recebidos",
+    "POST /v2/recebidos/sincronizar",
+    "POST /v2/recebidos/{chave}/manifestacao",
+    "GET /v2/recebidos/{chave}/xml"
+  ],
+  "modelos": ["nfe", "nfce", "nfse-nacional", "nfse-municipal", "cte", "cteos", "cte-simplificado", "mdfe", "dce", "nfcom", "nfgas"],
+  "modelos_sem_motor": ["nf3e", "nfag", "bpe", "gtve"],
+  "estados": ["recebido", "processando", "autorizado", "rejeitado", "denegado", "em_contingencia", "cancelamento_pendente", "cancelado", "encerrado", "situacao_incerta", "erro_envio"],
+  "erros": [
+    "IDEMPOTENCIA_CONFLITO", "IDEMPOTENCIA_EM_ANDAMENTO", "IDEMPOTENCIA_CABECALHO_DIVERGENTE", "TENTATIVA_ANTERIOR_NAO_FINAL",
+    "TOTAL_DIVERGENTE", "TRIBUTO_INCONSISTENTE", "REGRA_LEIAUTE", "LEIAUTE_INDISPONIVEL_NA_DATA", "MODELO_SEM_MOTOR",
+    "CAPACIDADE_INDISPONIVEL", "EVENTO_INEXISTENTE_NO_MODELO", "EVENTO_FORA_DO_PRAZO", "EVENTO_NAO_PERMITIDO_NO_ESTADO",
+    "DOCUMENTO_SEM_XML_AUTORIZADO", "CERTIFICADO_AUSENTE", "CERTIFICADO_VENCIDO", "CERTIFICADO_CNPJ_BASE_DIVERGENTE",
+    "CSC_AUSENTE", "RNTRC_AUSENTE", "CREDENCIAL_MUNICIPAL_AUSENTE", "MUNICIPIO_NAO_ADERENTE", "MUNICIPIO_SEM_DRIVER",
+    "AMBIENTE_PRODUCAO_NAO_HABILITADO", "AUTORIZADOR_INACESSIVEL", "AUTORIZADOR_TIMEOUT", "COTA_EXCEDIDA"
+  ]
+}

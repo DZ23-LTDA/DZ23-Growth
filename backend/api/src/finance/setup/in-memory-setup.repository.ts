@@ -10,6 +10,7 @@ import {
   defaultBankAccountId,
   defaultCategoryId,
 } from './default-chart.js';
+import { FINANCE_SYSTEM_CATEGORY_ACTOR, FINANCE_SYSTEM_CATEGORY_POSITION, financeSystemCategoryId, financeSystemCategoryOf } from './system-categories.js';
 import {
   FinanceSetupError,
   accountInUseBySettings,
@@ -39,6 +40,7 @@ import type {
   UnknownRef,
 } from './setup.repository.js';
 import type { CategoryKind } from './setup.schema.js';
+import type { FinanceSystemCategoryKey } from './system-categories.js';
 
 type Store = {
   categories: Map<string, FinanceCategory>;
@@ -117,6 +119,21 @@ export class InMemoryFinanceSetupRepository implements FinanceSetupRepository<un
     const found = [...this.store(scope).categories.values()].find((category) => category.systemKey === key);
     if (!found) throw new FinanceSetupError('FINANCE_SYSTEM_CATEGORY_MISSING');
     return { ...found };
+  }
+
+  /** O mesmo que `dz23_private.f4_finance_system_category`: cria na primeira vez (nome já usado → "(sistema)"), depois devolve a mesma. */
+  async ensureSystemCategory(tx: unknown, scope: FinanceScope, key: FinanceSystemCategoryKey): Promise<FinanceCategory> {
+    const store = this.store(scope);
+    if (![...store.categories.values()].some((category) => category.systemKey === key)) {
+      const entry = financeSystemCategoryOf(key);
+      const taken = [...store.categories.values()].some((category) => category.parentId === null && nameKey(category.name) === nameKey(entry.name));
+      const id = financeSystemCategoryId(scope, key);
+      const stamp = this.now().toISOString();
+      store.categories.set(id, { id, parentId: null, name: taken ? `${entry.name} (sistema)` : entry.name, kind: entry.kind, dreGroup: entry.dreGroup, systemKey: key,
+        active: true, position: FINANCE_SYSTEM_CATEGORY_POSITION, legacySource: null, createdAt: stamp, updatedAt: stamp, createdBy: FINANCE_SYSTEM_CATEGORY_ACTOR,
+        updatedBy: null });
+    }
+    return this.categoryBySystemKey(tx, scope, key);
   }
 
   async saveCategory(_tx: unknown, scope: FinanceScope, input: CategoryInput, actorId: string): Promise<FinanceCategory> {

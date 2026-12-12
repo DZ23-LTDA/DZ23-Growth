@@ -24,6 +24,7 @@ const fiscalSchema = z.object({
   cClassTrib: shortText(32).optional(),
   indOp: shortText(40).optional(),
   serviceCodeLc116: shortText(16).optional(),
+  cTribNac: shortText(16).optional(),
 }).strict();
 
 const variantSchema = z.object({
@@ -148,7 +149,7 @@ const writeErrors = {
   ...common,
   404: errorEnvelope(404, ['CATALOG_ITEM_NOT_FOUND', 'CATEGORY_NOT_FOUND'], 'Item ou categoria não encontrado nesta empresa'),
   409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED'], 'Conflito com o que já está gravado'),
-  422: errorEnvelope(422, ['CATALOG_ITEM_INVALID', 'FISCAL_CODE_UNKNOWN', 'FISCAL_CODE_EXPIRED', 'TYPE_IMMUTABLE', 'VARIANT_NOT_FOUND', 'CATEGORY_INVALID', 'CATEGORY_NOT_FOUND', 'PRICE_ADJUSTMENT_INVALID', 'PRICE_ADJUSTMENT_NEGATIVE', 'PRICE_ADJUSTMENT_OUT_OF_RANGE', 'PRICE_ADJUSTMENT_TOO_LARGE'], 'Regra do catálogo ou código fiscal fora da tabela oficial'),
+  422: errorEnvelope(422, ['CATALOG_ITEM_INVALID', 'FISCAL_CODE_UNKNOWN', 'TYPE_IMMUTABLE', 'VARIANT_NOT_FOUND', 'CATEGORY_INVALID', 'CATEGORY_NOT_FOUND', 'PRICE_ADJUSTMENT_INVALID', 'PRICE_ADJUSTMENT_NEGATIVE', 'PRICE_ADJUSTMENT_OUT_OF_RANGE', 'PRICE_ADJUSTMENT_TOO_LARGE'], 'Regra do catálogo ou código fiscal fora da tabela oficial'),
   503: errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'CATALOG_FISCAL_UNAVAILABLE'], 'A trilha de auditoria ou a tabela fiscal não respondeu; nada foi gravado'),
 } as const;
 
@@ -156,7 +157,8 @@ const tags = ['Catalog'];
 const security = [{ bearerAuth: [] }];
 const ITEM_FIELDS_DOC = 'Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), '
   + 'salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; '
-  + 'conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 ("01.07") }, grossWeightKg/netWeightKg ("0.25"), '
+  + 'conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 ("01.07"), cTribNac (só serviço: código de tributação nacional, "01.07.01" ou 6 dígitos, '
+  + 'conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg ("0.25"), '
   + 'variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components '
   + '[{ componentItemId, componentVariantId?, quantity ("2"), unitPriceCents }] }, active.';
 
@@ -171,7 +173,7 @@ export const catalogRouteSchemas = {
   createItem: {
     tags, security,
     summary: 'Cadastra item do catálogo (idempotente)',
-    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED; FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.`,
+    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.`,
     response: writeErrors,
   },
   updateItem: {

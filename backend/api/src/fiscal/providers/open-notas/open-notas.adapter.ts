@@ -1,7 +1,8 @@
 /**
- * F4-D3: adaptador do `open_notas_br` atrás da porta `FiscalProviderClientV2` — piloto SÓ de NFS-e
- * Nacional (DEC-56). Focus NFe continua o provedor de tudo; o roteamento para cá só acontece para a
- * empresa marcada piloto (D5), nunca por padrão.
+ * F4-D3: adaptador do `open_notas_br` atrás da porta `FiscalProviderClientV2` — contrato v1 (API 0.7.0,
+ * `/v1/emissoes`), SÓ NFS-e Nacional. F4-D3b (DEC-69): o emissor principal de todos os modelos é o adaptador do
+ * contrato v2 (`v2/client.ts`, padrão `OPEN_NOTAS_BR_CONTRACT=2`); este fica para `OPEN_NOTAS_BR_CONTRACT=1` até o
+ * `open_notas_br` publicar o `/v2`.
  *
  * Contrato: `openapi.json` do open_notas_br 0.7.0, commit a8d5f96e (ver `OPEN_NOTAS_CONTRACT`):
  *   POST /v1/emissoes                         X-API-Key, Idempotency-Key = referência do DZ23
@@ -41,6 +42,7 @@ import {
   toOpenNotasEmission,
   type OpenNotasMapped,
 } from './open-notas.mapper.js';
+import { removeOpenNotasCertificate, uploadOpenNotasCertificate } from './certificates.js';
 import { normalizeOpenNotasBaseUrl, type OpenNotasMode } from './open-notas.config.js';
 import { ProviderError } from '../provider-errors.js';
 import { assertEnvironmentAuthority, authorityFor } from '../status-mapping.js';
@@ -49,6 +51,8 @@ import type {
   DocumentKind,
   FiscalProviderClientV2,
   ProviderCapabilities,
+  ProviderCertificateReceipt,
+  ProviderCertificateUpload,
   ProviderContext,
   ProviderDocument,
   ProviderEventOutcome,
@@ -163,6 +167,10 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
       contingency: 'nenhuma',
       // O open_notas_br assina avisos, mas o formato não foi conferido nesta tarefa: o DZ23 reconsulta.
       webhook: false,
+      // F4-D1b: o mesmo, por modelo (contrato v1; o v2 multi-modelo chega na D3b).
+      byModel: {
+        nfse_nacional: { events: ['cancelamento'], voidNumbers: { available: false, until: null }, received: false, contingency: [], pdf: true },
+      },
     };
   }
 
@@ -325,6 +333,26 @@ export class OpenNotasAdapter implements FiscalProviderClientV2 {
 
   async manifest(): Promise<ProviderEventOutcome> {
     throw capabilityUnavailable('a manifestação do destinatário');
+  }
+
+  /** F4-D5 (junção da D6, ONB-072): A1 para o cofre do open_notas_br (`POST /v1/me/certificados`). */
+  async uploadCertificate(ctx: ProviderContext, req: ProviderCertificateUpload): Promise<ProviderCertificateReceipt> {
+    this.guard(ctx, 'nfse_nacional');
+    return uploadOpenNotasCertificate(
+      { baseUrl: this.baseUrl, fetch: this.fetchImpl, timeoutMs: this.timeoutMs },
+      { apiKey: ctx.credential.apiKey, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) },
+      req,
+    );
+  }
+
+  /** F4-PEND-SRV (item 1): apaga o A1 no cofre do open_notas_br (`DELETE /v1/me/certificados/{id}`). */
+  async removeCertificate(ctx: ProviderContext, req: { providerCertificateRef: string | null; sha256Fingerprint: string }): Promise<{ removed: boolean }> {
+    this.guard(ctx, 'nfse_nacional');
+    return removeOpenNotasCertificate(
+      { baseUrl: this.baseUrl, fetch: this.fetchImpl, timeoutMs: this.timeoutMs },
+      { apiKey: ctx.credential.apiKey, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) },
+      req,
+    );
   }
 
   verifyWebhook(): ProviderWebhookNotice {

@@ -1,0 +1,113 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "02",
+  "titulo": "Simples Nacional com permissão de crédito (CSOSN 101)",
+  "porque": "Venda a contribuinte: o Simples informa o crédito de ICMS (pCredSN) que o comprador pode aproveitar; é informativo, não é cobrança nesta nota.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 123, de 14 de dezembro de 2006 (Simples Nacional)",
+      "article": "art. 13 (tributos no DAS) e art. 23, § 1º (crédito do ICMS informado na nota, pCredSN)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp123.htm"
+    },
+    {
+      "act": "Manual de Orientação ao Contribuinte 7.0 — Anexo I (leiaute da NF-e e da NFC-e)",
+      "article": "tabelas de CST do ICMS (N12), CSOSN (N12a), CST do IPI e do PIS/COFINS; CFOP do item",
+      "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E="
+    },
+    {
+      "act": "ADR-0001 e ADR-0004 do DZ23 (dinheiro e motor tributário)",
+      "article": "imposto por item com ABNT NBR 5891 (meio para o par); total = soma dos itens; rateio do cabeçalho pelo maior resto",
+      "url": ""
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.cbs.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": null
+    }
+  ],
+  "perfil": {
+    "regime": "simples_nacional",
+    "crt": "1",
+    "pisCofinsRegime": "simples",
+    "ibsCbsRegime": "simples"
+  },
+  "operacao": {
+    "name": "Venda a contribuinte (Simples) SINTETICO",
+    "icms": {
+      "cst": null,
+      "csosn": "101",
+      "ratePpm": 27900
+    },
+    "pisCofins": {
+      "cst": null
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "3",
+        "unitCents": 4000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "5102",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "101",
+            "base": 12000,
+            "aliquotaPpm": 27900,
+            "valor": 335,
+            "informativo": true,
+            "retido": false,
+            "regra": "operacao@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 12000,
+      "documento": 12000,
+      "retido": 0,
+      "liquidoEsperado": 12000,
+      "impostos": {
+        "icms": 335
+      }
+    }
+  }
+}

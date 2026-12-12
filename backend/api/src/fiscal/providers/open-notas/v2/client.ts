@@ -1,0 +1,706 @@
+/**
+ * F4-D3b (DEC-69): adaptador do `open_notas_br` no contrato v2 — o EMISSOR PRINCIPAL de todos os modelos com motor
+ * (NF-e, NFC-e, NFS-e municipal e Nacional, CT-e, CT-e OS, CT-e Simplificado, MDF-e, DC-e, NFCom, NFGas), atrás da porta
+ * `FiscalProviderClientV2`. O DZ23 só consome a API PÚBLICA do contrato (`planos/open-notas-br-requisitos-dz23.md`,
+ * ONB-002 a 091); nada aqui depende de detalhe interno do `open_notas_br`. O adaptador v1 (NFS-e Nacional, API 0.7.0,
+ * `/v1/emissoes`) continua ao lado (`open-notas.adapter.ts`) para `OPEN_NOTAS_BR_CONTRACT=1`.
+ *
+ * Rotas (ONB-003; `{modelo}` em `OPEN_NOTAS_V2_ROUTE`): ver `OPEN_NOTAS_V2_PATHS`.
+ *
+ * Regras:
+ *  - o pedido leva os tributos já calculados pelo DZ23, em inteiros (ONB-010 a 015); antes de enviar, as mesmas
+ *    conferências da ONB-013 (nada sai com total divergente ou tributo fora de base × alíquota);
+ *  - `Idempotency-Key` = `referencia` (ONB-020); tentativa nova depois de rejeição usa referência NOVA com
+ *    `substitui_referencia` (ONB-021); situação incerta → reconsulta (`/reconsultar`) antes de qualquer reenvio, e só
+ *    depois de a autoridade dizer "não existe" a D4 reenvia com a MESMA referência;
+ *  - estado sempre por `mapProviderStatus` (prova por modelo, D1b); rejeição é estado do documento, não erro HTTP;
+ *  - `pode_ter_sido_processada: true`, timeout e conexão caída depois de conectar = pode ter emitido;
+ *  - simulador só em loopback e só com ambiente `simulacao`; o modo real nunca com `simulacao`;
+ *  - a chave de API vem do contexto, vai só no cabeçalho e nunca em corpo, `raw`, erro ou log.
+ */
+import { createHash } from 'node:crypto';
+
+import { hasEngine } from '../../../../../../shared/src/fiscal-document-models.js';
+import {
+  DOCUMENT_KINDS,
+  MANIFEST_KINDS,
+  isDocumentKind,
+  type CanonicalFiscalStatus,
+  type DocumentKind,
+  type FiscalProviderClientV2,
+  type ManifestKind,
+  type ModelCapabilities,
+  type ProviderCapabilities,
+  type ProviderCertificateReceipt,
+  type ProviderCertificateUpload,
+  type ProviderContext,
+  type ProviderDocument,
+  type ProviderEventKind,
+  type ProviderFinality,
+  type ProviderEventOutcome,
+  type ProviderHealth,
+  type ReceivedSummary,
+} from '../../fiscal-provider.port.js';
+import { ProviderError } from '../../provider-errors.js';
+import { assertEnvironmentAuthority, authorityFor } from '../../status-mapping.js';
+import { isDz23FiscalDocument } from '../../translation/dz23-document.js';
+import { removeOpenNotasCertificate, uploadOpenNotasCertificate } from '../certificates.js';
+import { normalizeOpenNotasBaseUrl, type OpenNotasMode } from '../open-notas.config.js';
+import {
+  conferenciaOf,
+  emitterDocumentOf,
+  isOpenNotasV2Reference,
+  replacesOf,
+  toOpenNotasV2,
+} from './envelope.mapper.js';
+import { OpenNotasV2Error, errorFromProblem, handlingFor, readOpenNotasV2Problem } from './errors-v2.js';
+import { OPEN_NOTAS_V2_ROUTE, documentKindFromRoute } from './models/index.js';
+import { unitProblems } from './models/spec.js';
+import { eventOutcomeFromV2, outcomeFromV2, sanitizeOpenNotasV2, tpAmbMatchesEnvironment, type OpenNotasV2Outcome } from './status-v2.js';
+import { translateDz23ToOpenNotasV2 } from './translate/index.js';
+import { verifyOpenNotasV2Webhook, type OpenNotasV2WebhookNotice } from './webhook-v2.js';
+
+/** Prazo de cada chamada (o mesmo do v1 e da Focus). */
+export const OPEN_NOTAS_V2_TIMEOUT_MS = 15_000;
+const MAX_JSON_BYTES = 1024 * 1024;
+/** A-10: XML autorizado ou do evento até 1 MiB (plano F4, regras globais: o mesmo teto do leitor de XML). */
+const MAX_XML_BYTES = 1024 * 1024;
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,100}$/u;
+
+/** Rotas do contrato que este adaptador usa (o teste de contrato confere com a ONB-003). */
+export const OPEN_NOTAS_V2_PATHS = Object.freeze([
+  'GET /v2/version',
+  'GET /v2/capacidades',
+  'POST /v2/{modelo}/documentos',
+  'GET /v2/{modelo}/documentos/{referencia}',
+  'POST /v2/{modelo}/documentos/{referencia}/reconsultar',
+  'GET /v2/{modelo}/documentos/{referencia}/xml',
+  'GET /v2/{modelo}/documentos/{referencia}/pdf',
+  'POST /v2/{modelo}/documentos/{referencia}/eventos',
+  'GET /v2/{modelo}/documentos/{referencia}/eventos',
+  'GET /v2/{modelo}/documentos/{referencia}/eventos/{tipo}/{sequencia}/xml',
+  'POST /v2/{modelo}/inutilizacoes',
+  'GET /v2/{modelo}/series/{serie}',
+  'GET /v2/recebidos',
+  'POST /v2/recebidos/{chave}/manifestacao',
+] as const);
+
+/** Código do evento no leiaute de cada modelo (ONB-041). `null` = depende do modelo ou da escolha (RTC). */
+const EVENT_CODES: Readonly<Record<ProviderEventKind, string | null>> = Object.freeze({
+  cancelamento: '110111', carta_correcao: '110110', epec: null, encerramento: '110112', inclusao_condutor: '110114',
+  inclusao_dfe: '110115', pagamento_operacao: '110116', comprovante_entrega: '110180', cancelamento_comprovante_entrega: '110181',
+  informacoes_gtv: '110170', desacordo: '610110', cancelamento_desacordo: '610111', manifestacao: null, rtc: null,
+});
+
+/** tpEvento esperado na prova do evento (NFS-e: prova por data de processamento, sem tpEvento conferido). */
+export function expectedEventCode(type: DocumentKind, kind: ProviderEventKind): string | null {
+  if (type === 'nfse' || type === 'nfse_nacional') return null;
+  if (kind === 'epec') return type === 'nfe' ? '110140' : type === 'cte' || type === 'cte_simplificado' ? '110113' : null;
+  return EVENT_CODES[kind];
+}
+
+const model = (events: ProviderEventKind[], options: Partial<ModelCapabilities> = {}): ModelCapabilities => ({
+  events, voidNumbers: { available: false, until: null }, received: false, contingency: [], pdf: true, ...options,
+});
+
+/**
+ * O que o contrato v2 exige de cada modelo (ONB-041 eventos, ONB-042 inutilização, ONB-043 contingência, ONB-051 PDF,
+ * §4 recebidos). O que o serviço de fato faz para o tenant vem de `/v2/capacidades` (`loadCapabilities`).
+ */
+const CONTRACT_BY_MODEL: Readonly<Record<DocumentKind, ModelCapabilities>> = Object.freeze({
+  // F4-E4: devolução e complementar com NFref/refNFe e finNFe 1–4 (contrato ONB-102, `planos/open-notas-br-requisitos-dz23.md`).
+  nfe: model(['cancelamento', 'carta_correcao', 'epec', 'rtc', 'manifestacao'], { voidNumbers: { available: true, until: null }, received: true, contingency: ['svc', 'epec'],
+    finalities: ['devolucao', 'complementar'] }),
+  nfce: model(['cancelamento'], { voidNumbers: { available: true, until: null }, contingency: ['offline'] }),
+  nfse: model(['cancelamento']),
+  nfse_nacional: model(['cancelamento'], { received: true }),
+  cte: model(['cancelamento', 'carta_correcao', 'epec', 'comprovante_entrega', 'cancelamento_comprovante_entrega', 'desacordo', 'cancelamento_desacordo'], { received: true, contingency: ['svc', 'epec'] }),
+  cteos: model(['cancelamento', 'carta_correcao', 'informacoes_gtv', 'desacordo', 'cancelamento_desacordo']),
+  cte_simplificado: model(['cancelamento', 'carta_correcao', 'epec', 'comprovante_entrega', 'cancelamento_comprovante_entrega'], { contingency: ['svc', 'epec'] }),
+  mdfe: model(['cancelamento', 'encerramento', 'inclusao_condutor', 'inclusao_dfe', 'pagamento_operacao'], { contingency: ['offline'] }),
+  dce: model(['cancelamento'], { contingency: ['offline'] }),
+  nfcom: model(['cancelamento'], { contingency: ['offline'] }),
+  nfgas: model(['cancelamento'], { contingency: ['offline'] }),
+});
+
+/** Estados em que a consulta pergunta à autoridade (`/reconsultar`) — nunca reenvia. */
+const RECONSULT_STATES: ReadonlySet<string> = new Set(['recebido', 'processando', 'situacao_incerta', 'em_contingencia', 'cancelamento_pendente']);
+
+export interface OpenNotasV2AdapterOptions {
+  mode: Exclude<OpenNotasMode, 'none'>;
+  baseUrl: string;
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+  /** Só para medir latência, carimbar a saúde e conferir a janela do aviso; nunca decide estado de nota. */
+  now?: () => Date;
+  /** Segredos do aviso (o atual e, na rotação, o anterior). Sem segredo → o aviso é recusado (o DZ23 reconsulta). */
+  webhookSecrets?: readonly string[];
+}
+
+type HttpResult = { status: number; bytes: Buffer; headers: Headers };
+
+class ResponseTooLarge extends Error {}
+
+const PRE_SEND_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+function failedBeforeSending(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && PRE_SEND_ERROR_CODES.has(code)) return true;
+    const nested = (current as { errors?: unknown }).errors;
+    if (Array.isArray(nested) && nested.length > 0 && nested.every((item) => failedBeforeSending(item))) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseJson(bytes: Buffer): Record<string, unknown> | null {
+  if (bytes.length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(bytes.toString('utf8'));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function shortHash(...parts: string[]): string {
+  return createHash('sha256').update(parts.join('\u0000'), 'utf8').digest('hex').slice(0, 32);
+}
+
+function capabilityUnavailable(what: string): ProviderError {
+  return new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', { message: `O emissor open_notas_br não oferece ${what}. Nada foi enviado.` });
+}
+
+export interface OpenNotasV2LiveCapabilities {
+  capabilities: ProviderCapabilities;
+  /** Modelos que o serviço lista com `motor: false` (ONB-210). */
+  withoutEngine: string[];
+}
+
+export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
+  readonly id = 'open_notas_br' as const;
+  readonly contract = 2 as const;
+  private readonly mode: Exclude<OpenNotasMode, 'none'>;
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => Date;
+  private readonly webhookSecrets: readonly string[];
+
+  constructor(options: OpenNotasV2AdapterOptions) {
+    if (options.mode !== 'simulador' && options.mode !== 'real') throw new Error('OPEN_NOTAS_BR_MODE_INVALID');
+    this.mode = options.mode;
+    this.baseUrl = normalizeOpenNotasBaseUrl(options.baseUrl, options.mode === 'simulador' ? 'loopback' : 'private_or_tls');
+    this.timeoutMs = options.timeoutMs ?? OPEN_NOTAS_V2_TIMEOUT_MS;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.now = options.now ?? (() => new Date());
+    this.webhookSecrets = Object.freeze([...(options.webhookSecrets ?? [])]);
+  }
+
+  capabilities(): ProviderCapabilities {
+    const byModel: Partial<Record<DocumentKind, ModelCapabilities>> = {};
+    for (const type of DOCUMENT_KINDS) {
+      const item = CONTRACT_BY_MODEL[type];
+      byModel[type] = { ...item, events: [...item.events], voidNumbers: { ...item.voidNumbers }, contingency: [...item.contingency],
+        ...(item.finalities ? { finalities: [...item.finalities] } : {}) };
+    }
+    return {
+      documentTypes: [...DOCUMENT_KINDS],
+      cancel: true,
+      correctionLetter: true,
+      voidNumbers: true,
+      manifest: true,
+      receivedDistribution: true,
+      contingency: 'automatica_do_provedor',
+      webhook: this.webhookSecrets.length > 0,
+      byModel,
+    };
+  }
+
+  /** `GET /v2/capacidades`: o que o serviço faz para este tenant (por modelo), e os modelos sem motor. */
+  async loadCapabilities(ctx: ProviderContext): Promise<OpenNotasV2LiveCapabilities> {
+    this.guardContext(ctx, null);
+    const response = await this.request(ctx, 'GET', '/v2/capacidades', {});
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'leitura das capacidades');
+    const items = Array.isArray(json?.modelos) ? json.modelos.filter(isRecord) : [];
+    const byModel: Partial<Record<DocumentKind, ModelCapabilities>> = {};
+    const documentTypes: DocumentKind[] = [];
+    const withoutEngine: string[] = [];
+    for (const item of items) {
+      const route = typeof item.modelo === 'string' ? item.modelo : '';
+      if (item.motor !== true) {
+        if (route) withoutEngine.push(route);
+        continue;
+      }
+      const type = documentKindFromRoute(route);
+      if (!type) continue;
+      const contract = CONTRACT_BY_MODEL[type];
+      const events = Array.isArray(item.eventos) ? item.eventos.filter((event): event is ProviderEventKind => typeof event === 'string' && contract.events.includes(event as ProviderEventKind)) : [];
+      const voidBlock = isRecord(item.inutilizacao) ? item.inutilizacao : {};
+      const until = typeof voidBlock.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(voidBlock.ate) ? voidBlock.ate : null;
+      const contingency = Array.isArray(item.contingencia) ? item.contingencia.filter((value): value is 'svc' | 'epec' | 'offline' => value === 'svc' || value === 'epec' || value === 'offline') : [];
+      documentTypes.push(type);
+      // F4-E4: finalidades que o serviço diz fazer, só as do contrato (ONB-102); sem a lista, nenhuma.
+      const finalities = Array.isArray(item.finalidades)
+        ? item.finalidades.filter((value): value is ProviderFinality => typeof value === 'string' && (contract.finalities ?? []).includes(value as ProviderFinality)) : [];
+      byModel[type] = { events, voidNumbers: { available: voidBlock.disponivel === true, until }, received: item.recebidos === true, contingency, pdf: item.pdf === true,
+        ...(finalities.length > 0 ? { finalities } : {}) };
+    }
+    const all = Object.values(byModel);
+    return {
+      capabilities: {
+        documentTypes,
+        cancel: all.some((item) => item.events.includes('cancelamento')),
+        correctionLetter: all.some((item) => item.events.includes('carta_correcao')),
+        voidNumbers: all.some((item) => item.voidNumbers.available),
+        manifest: byModel.nfe?.events.includes('manifestacao') ?? false,
+        receivedDistribution: all.some((item) => item.received),
+        contingency: all.some((item) => item.contingency.length > 0) ? 'automatica_do_provedor' : 'nenhuma',
+        webhook: this.webhookSecrets.length > 0,
+        byModel,
+      },
+      withoutEngine,
+    };
+  }
+
+  async issue(
+    ctx: ProviderContext,
+    req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null },
+  ): Promise<OpenNotasV2Outcome> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    // NF-e, NFC-e e NFS-e chegam no documento interno do DZ23 (compositor da C5): traduzidos aqui para o envelope v2,
+    // antes de qualquer conferência (o que falta recusa com `FiscalTranslationError`, nada sai). O mesmo documento guardado
+    // dá o mesmo corpo no reenvio com a mesma referência (tradução pura).
+    const document = isDz23FiscalDocument(req.document) ? translateDz23ToOpenNotasV2(req.document, req.type) as unknown as ProviderDocument : req.document;
+    const emitter = emitterDocumentOf(document);
+    if (emitter !== null && emitter !== ctx.emitterCnpj.toUpperCase()) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'O emitente do documento é outro CNPJ, diferente da empresa desta conexão. Nada foi enviado.' });
+    }
+    // F4-D5 (PEND-51): a tentativa substituída vem da D4 em `replacesReference`; o campo do documento continua aceito, mas
+    // os dois juntos e diferentes é pedido incoerente (nada sai).
+    const fromDocument = replacesOf(document);
+    const fromRequest = req.replacesReference ?? null;
+    if (fromRequest !== null && fromDocument !== null && fromRequest !== fromDocument) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'A tentativa substituída veio diferente no pedido e no documento. Nada foi enviado.' });
+    }
+    const body = toOpenNotasV2(document, req.type, { reference, replaces: fromRequest ?? fromDocument, environment: ctx.environment });
+    const expected = conferenciaOf(document);
+    const response = await this.request(ctx, 'POST', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos`, { body, idempotencyKey: reference });
+    return this.documentResponse(ctx, req.type, reference, response, 'emissão', expected);
+  }
+
+  async consult(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<OpenNotasV2Outcome> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    const path = `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}`;
+    const current = await this.request(ctx, 'GET', path, {});
+    const json = parseJson(current.bytes);
+    if (current.status === 404) {
+      this.throwForProblem(current, json, 'consulta', ['DOCUMENTO_NAO_ENCONTRADO']);
+      const problem = readOpenNotasV2Problem(json);
+      // A-02: o serviço não tem documento com esta referência (que é também a chave de idempotência do envio) e não diz
+      // "pode ter sido processada": o envio nunca chegou lá → `erro_envio` com `nao_localizada` (a D4 libera a tentativa
+      // nova). Qualquer dúvida no problema mantém a incerteza. FIX-CODEX-O6 (C3): só com `pode_ter_sido_processada: false`
+      // DECLARADO (booleano, ONB-080); ausente, nulo ou de outro tipo não prova nada.
+      if (problem?.code === 'DOCUMENTO_NAO_ENCONTRADO' && problem.processedDeclared === false) {
+        return {
+          ...outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'erro_envio', providerStatus: 'nao_localizada' }),
+          rejection: { code: 'nao_localizada', message: 'O open_notas_br não tem documento com esta referência: o envio não chegou. A nota pode ser emitida de novo (tentativa nova).' },
+        };
+      }
+      return outcomeFromV2(ctx, req.type, json ?? {}, 404, { forced: 'situacao_incerta', providerStatus: 'nao_localizada' });
+    }
+    if (current.status !== 200 || !json) return this.documentResponse(ctx, req.type, reference, current, 'consulta');
+    if (typeof json.estado !== 'string' || !RECONSULT_STATES.has(json.estado)) return outcomeFromV2(ctx, req.type, json, 200, { reference });
+
+    const reconsulted = await this.request(ctx, 'POST', `${path}/reconsultar`, {});
+    const after = parseJson(reconsulted.bytes);
+    if (reconsulted.status === 200 && after) return outcomeFromV2(ctx, req.type, after, 200, { reference });
+    // FIX-O2: erro da reconsulta nunca devolve o estado antigo calado; diz o que houve.
+    const problem = readOpenNotasV2Problem(after);
+    if (reconsulted.status === 401 || reconsulted.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    if (problem && handlingFor(problem).kind === 'error' && problem.code !== 'AUTORIZADOR_INACESSIVEL' && problem.code !== 'COTA_EXCEDIDA') throw errorFromProblem(problem);
+    const label = `reconsulta_${problem?.code ?? `http_${reconsulted.status}`}`;
+    // Não deu para perguntar à autoridade: a nota segue como estava (nunca "não enviada").
+    if (problem?.code === 'AUTORIZADOR_INACESSIVEL' || problem?.code === 'COTA_EXCEDIDA') return outcomeFromV2(ctx, req.type, json, 200, { reference, providerStatus: label });
+    return outcomeFromV2(ctx, req.type, json, 200, { forced: 'situacao_incerta', providerStatus: label });
+  }
+
+  async cancel(
+    ctx: ProviderContext,
+    req: { type: DocumentKind; reference: string; justification: string },
+  ): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }> {
+    const justification = typeof req.justification === 'string' ? req.justification.trim() : '';
+    if (justification.length < 15 || justification.length > 255) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'A justificativa do cancelamento tem de ter de 15 a 255 caracteres.' });
+    }
+    const event = await this.registerEvent(ctx, {
+      type: req.type,
+      reference: req.reference,
+      kind: 'cancelamento',
+      idempotencyKey: `canc-${shortHash(req.reference, justification)}`,
+      data: { xJust: justification },
+    });
+    const after = await this.consult(ctx, { type: req.type, reference: req.reference });
+    return { ...event, documentStatus: after.status };
+  }
+
+  async correctionLetter(ctx: ProviderContext, req: { reference: string; text: string }): Promise<ProviderEventOutcome> {
+    // A porta não diz o modelo na CC-e: aqui é a da NF-e (CT-e usa registerEvent com `carta_correcao`).
+    const text = typeof req.text === 'string' ? req.text.trim() : '';
+    if (text.length < 15 || text.length > 1000) throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'A correção tem de ter de 15 a 1000 caracteres.' });
+    return this.registerEvent(ctx, { type: 'nfe', reference: req.reference, kind: 'carta_correcao', idempotencyKey: `cce-${shortHash(req.reference, text)}`, data: { xCorrecao: text } });
+  }
+
+  async voidNumbers(
+    ctx: ProviderContext,
+    req: { model: '55' | '65'; series: string; from: number; to: number; justification: string },
+  ): Promise<ProviderEventOutcome> {
+    const type: DocumentKind = req.model === '65' ? 'nfce' : 'nfe';
+    this.guardContext(ctx, type);
+    const justification = req.justification.trim();
+    if (!/^\d{1,3}$/u.test(req.series) || !Number.isSafeInteger(req.from) || !Number.isSafeInteger(req.to) || req.from < 1 || req.to < req.from
+      || justification.length < 15 || justification.length > 255) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Faixa de inutilização inválida (série, números ou justificativa de 15 a 255).' });
+    }
+    const idempotencia = `inut-${shortHash(type, req.series, String(req.from), String(req.to))}`;
+    const response = await this.request(ctx, 'POST', `/v2/${OPEN_NOTAS_V2_ROUTE[type]}/inutilizacoes`, {
+      body: { serie: req.series, numero_inicial: req.from, numero_final: req.to, justificativa: justification, idempotencia },
+      idempotencyKey: idempotencia,
+    });
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'inutilização');
+    if (!json) return { status: 'situacao_incerta', raw: {} };
+    const prova = isRecord(json.prova) ? json.prova : {};
+    const protocol = typeof prova.nProt === 'string' && /^\d{15}$/u.test(prova.nProt) ? prova.nProt : undefined;
+    // F4-FIX-O8 (item 6): a inutilização só é registrada com o `tpAmb` da prova igual ao ambiente pedido.
+    if (json.estado === 'registrado' && protocol && typeof prova.dhRecbto === 'string' && tpAmbMatchesEnvironment(prova.tpAmb, ctx.environment)) {
+      return { status: 'registrado', protocol, registeredAt: prova.dhRecbto, raw: sanitizeOpenNotasV2(json) };
+    }
+    return eventOutcomeFromV2(type, json, null, ctx.environment, { kind: 'inutilizacao' });
+  }
+
+  async downloadXml(
+    ctx: ProviderContext,
+    req: { type: DocumentKind; reference: string; event?: { kind: string; sequence: number } },
+  ): Promise<Uint8Array> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    let path = `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}`;
+    if (req.event) {
+      if (!/^[a-z_]{3,40}$/u.test(req.event.kind) || !Number.isSafeInteger(req.event.sequence) || req.event.sequence < 1) {
+        throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Evento inválido para baixar o XML.' });
+      }
+      path += `/eventos/${req.event.kind}/${req.event.sequence}`;
+    }
+    const response = await this.request(ctx, 'GET', `${path}/xml`, { accept: 'application/xml', maxBytes: MAX_XML_BYTES });
+    if (response.status !== 200) this.throwForProblem(response, parseJson(response.bytes), 'download do XML');
+    const declared = response.headers.get('x-sha256')?.trim().toLowerCase() ?? '';
+    const actual = createHash('sha256').update(response.bytes).digest('hex');
+    if (!/^[0-9a-f]{64}$/u.test(declared) || declared !== actual) {
+      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: 'O XML chegou diferente do hash informado pelo open_notas_br (X-Sha256). Nada foi guardado; o DZ23 baixa de novo.' });
+    }
+    if (!response.bytes.toString('utf8', 0, 200).trimStart().startsWith('<')) {
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'O open_notas_br devolveu um XML ilegível.' });
+    }
+    return new Uint8Array(response.bytes);
+  }
+
+  async downloadPdf(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<Uint8Array> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    const response = await this.request(ctx, 'GET', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}/pdf`, { accept: 'application/pdf', maxBytes: MAX_PDF_BYTES });
+    if (response.status !== 200) this.throwForProblem(response, parseJson(response.bytes), 'download do PDF');
+    if (response.bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: 'A representação em PDF não está disponível para este documento no open_notas_br.' });
+    }
+    return new Uint8Array(response.bytes);
+  }
+
+  async listReceived(ctx: ProviderContext, req: { cnpj: string; cursor: string | null }): Promise<{ items: ReceivedSummary[]; nextCursor: string | null }> {
+    this.guardContext(ctx, null);
+    const query = new URLSearchParams({ limite: '100' });
+    if (req.cursor !== null) {
+      if (!/^[A-Za-z0-9._~=-]{1,200}$/u.test(req.cursor)) throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Cursor de recebidos inválido.' });
+      query.set('cursor', req.cursor);
+    }
+    const response = await this.request(ctx, 'GET', `/v2/recebidos?${query.toString()}`, {});
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'leitura dos recebidos');
+    const items = Array.isArray(json?.itens) ? json.itens.filter(isRecord) : [];
+    return {
+      items: items.flatMap((item): ReceivedSummary[] => {
+        const accessKey = typeof item.chave === 'string' ? item.chave : '';
+        const issuer = isRecord(item.emitente) ? item.emitente : {};
+        if (!accessKey || typeof issuer.CNPJ !== 'string') return [];
+        const situation = item.situacao;
+        const manifestation = typeof item.manifestacao === 'string' && (MANIFEST_KINDS as readonly string[]).includes(item.manifestacao) ? item.manifestacao as ManifestKind : null;
+        return [{
+          accessKey,
+          issuerCnpj: issuer.CNPJ,
+          issuerName: typeof issuer.nome === 'string' ? issuer.nome.slice(0, 200) : null,
+          issuedAt: typeof item.emissao === 'string' ? item.emissao : null,
+          totalCents: typeof item.valor_cents === 'number' && Number.isSafeInteger(item.valor_cents) ? item.valor_cents : null,
+          status: situation === 'autorizada' || situation === 'cancelada' || situation === 'denegada' ? situation : 'desconhecida',
+          manifestation,
+          providerVersion: typeof item.nsu === 'string' ? item.nsu : null,
+        }];
+      }),
+      nextCursor: typeof json?.proximo_cursor === 'string' && json.proximo_cursor.length > 0 ? json.proximo_cursor : null,
+    };
+  }
+
+  async manifest(ctx: ProviderContext, req: { accessKey: string; kind: ManifestKind; justification?: string }): Promise<ProviderEventOutcome> {
+    this.guardContext(ctx, 'nfe');
+    if (!/^[0-9A-Z]{44}$/u.test(req.accessKey) || !(MANIFEST_KINDS as readonly string[]).includes(req.kind)) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Chave ou tipo de manifestação inválidos.' });
+    }
+    const justification = req.justification?.trim();
+    if (req.kind === 'nao_realizada' && (!justification || justification.length < 15 || justification.length > 255)) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Operação não realizada exige justificativa de 15 a 255 caracteres.' });
+    }
+    const idempotencia = `man-${shortHash(req.accessKey, req.kind)}`;
+    const response = await this.request(ctx, 'POST', `/v2/recebidos/${req.accessKey}/manifestacao`, {
+      body: { tipo: req.kind, ...(justification ? { justificativa: justification } : {}), idempotencia },
+      idempotencyKey: idempotencia,
+    });
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'manifestação');
+    return json ? eventOutcomeFromV2('nfe', json, null, ctx.environment, { kind: 'recebido', accessKey: req.accessKey }) : { status: 'situacao_incerta', raw: {} };
+  }
+
+  /** F4-D5 (junção da D6, ONB-072): A1 para o cofre do open_notas_br (`POST /v1/me/certificados`, mantida no v2). */
+  async uploadCertificate(ctx: ProviderContext, req: ProviderCertificateUpload): Promise<ProviderCertificateReceipt> {
+    this.guardContext(ctx, null);
+    return uploadOpenNotasCertificate(
+      { baseUrl: this.baseUrl, fetch: this.fetchImpl, timeoutMs: this.timeoutMs },
+      { apiKey: ctx.credential.apiKey, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) },
+      req,
+    );
+  }
+
+  /** F4-PEND-SRV (item 1): apaga o A1 no cofre do open_notas_br (`DELETE /v1/me/certificados/{id}`, mantida no v2). */
+  async removeCertificate(ctx: ProviderContext, req: { providerCertificateRef: string | null; sha256Fingerprint: string }): Promise<{ removed: boolean }> {
+    this.guardContext(ctx, null);
+    return removeOpenNotasCertificate(
+      { baseUrl: this.baseUrl, fetch: this.fetchImpl, timeoutMs: this.timeoutMs },
+      { apiKey: ctx.credential.apiKey, ...(ctx.requestId ? { requestId: ctx.requestId } : {}) },
+      req,
+    );
+  }
+
+  verifyWebhook(rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): OpenNotasV2WebhookNotice {
+    return verifyOpenNotasV2Webhook({ secrets: this.webhookSecrets }, rawBody, headers, this.now());
+  }
+
+  async healthCheck(ctx: ProviderContext): Promise<ProviderHealth> {
+    const started = this.now().getTime();
+    const report = (status: ProviderHealth['status'], message: string, measured = true): ProviderHealth => ({
+      status,
+      checkedAt: this.now().toISOString(),
+      latencyMs: measured ? Math.max(this.now().getTime() - started, 0) : null,
+      message,
+    });
+    try {
+      if (!ctx.credential.apiKey) return report('nao_configurado', 'Emissor fiscal (open_notas_br) pronto, aguardando a chave da empresa.', false);
+      this.guardContext(ctx, null);
+      const version = await this.request(null, 'GET', '/v2/version', {});
+      const body = parseJson(version.bytes);
+      if (version.status !== 200 || !body) return report('falha', 'O open_notas_br não respondeu a versão do contrato v2.');
+      if (body.contrato_dz23 !== 2) return report('degradado', 'O open_notas_br respondeu outra versão de contrato (esperado: 2).');
+      const capabilities = await this.request(ctx, 'GET', '/v2/capacidades', {});
+      if (capabilities.status === 401 || capabilities.status === 403) return report('falha', 'O open_notas_br recusou a chave da empresa.');
+      if (capabilities.status !== 200) return report('falha', 'O open_notas_br não confirmou as capacidades da empresa.');
+      return report('ok', this.mode === 'simulador' ? 'Simulador do open_notas_br (contrato v2) respondendo — sem valor fiscal.' : 'Emissor fiscal open_notas_br respondendo.');
+    } catch {
+      return report('falha', 'O serviço open_notas_br não respondeu.');
+    }
+  }
+
+  async registerEvent(
+    ctx: ProviderContext,
+    req: { type: DocumentKind; reference: string; kind: ProviderEventKind; idempotencyKey: string; data: Readonly<Record<string, unknown>> },
+  ): Promise<ProviderEventOutcome> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    if (req.kind === 'manifestacao' || !CONTRACT_BY_MODEL[req.type].events.includes(req.kind)) {
+      throw new OpenNotasV2Error('EVENTO_INEXISTENTE_NO_MODELO', { message: `Evento "${req.kind}" no modelo "${req.type}". Nada foi enviado.` });
+    }
+    if (typeof req.idempotencyKey !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(req.idempotencyKey)) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Chave de idempotência do evento inválida (8 a 100 caracteres).' });
+    }
+    const units = unitProblems(req.data, 'dados');
+    if (units.length > 0) throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Dados do evento fora das unidades do contrato.', details: units });
+    const response = await this.request(ctx, 'POST', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}/eventos`, {
+      body: { tipo: req.kind, idempotencia: req.idempotencyKey, dados: req.data },
+      idempotencyKey: req.idempotencyKey,
+    });
+    const json = parseJson(response.bytes);
+    if (response.status === 200 || response.status === 201) return eventOutcomeFromV2(req.type, json ?? {}, expectedEventCode(req.type, req.kind), ctx.environment);
+    const problem = readOpenNotasV2Problem(json);
+    if (problem && handlingFor(problem, response.status).kind === 'state') return { status: 'situacao_incerta', raw: sanitizeOpenNotasV2(json) };
+    this.throwForProblem(response, json, 'evento');
+    return { status: 'situacao_incerta', raw: sanitizeOpenNotasV2(json) };
+  }
+
+  /** Linha do tempo dos eventos do documento, com prova (ONB-040), sem segredo. */
+  async listEvents(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<Array<Record<string, unknown>>> {
+    this.guardContext(ctx, req.type);
+    const reference = this.checkedReference(req.reference);
+    const response = await this.request(ctx, 'GET', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/documentos/${reference}/eventos`, {});
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'eventos');
+    return Array.isArray(json?.eventos) ? json.eventos.filter(isRecord).map((item) => sanitizeOpenNotasV2(item)) : [];
+  }
+
+  /** Próximo número, reservados e lacunas da série (ONB-023; o DZ23 só mostra e propõe inutilização onde vigente). */
+  async series(ctx: ProviderContext, req: { type: DocumentKind; series: string }): Promise<Record<string, unknown>> {
+    this.guardContext(ctx, req.type);
+    if (!/^\d{1,3}$/u.test(req.series)) throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Série inválida.' });
+    const response = await this.request(ctx, 'GET', `/v2/${OPEN_NOTAS_V2_ROUTE[req.type]}/series/${req.series}`, {});
+    const json = parseJson(response.bytes);
+    this.throwForProblem(response, json, 'série');
+    return sanitizeOpenNotasV2(json);
+  }
+
+  // -------------------------------------------------------------------------------------------
+
+  /** Modelo, credencial e ambiente antes de qualquer chamada. */
+  private guardContext(ctx: ProviderContext, type: DocumentKind | null): void {
+    if (type !== null && (!isDocumentKind(type) || !hasEngine(type))) throw capabilityUnavailable(`o modelo "${String(type)}"`);
+    // Simulador ⇔ ambiente `simulacao`; o modo real nunca responde por simulação.
+    assertEnvironmentAuthority(ctx.environment, this.mode === 'simulador' ? 'simulador' : authorityFor(type ?? 'nfe', 'homologacao'));
+    if (!ctx.credential.apiKey) throw new ProviderError('FISCAL_PROVIDER_NOT_CONNECTED');
+  }
+
+  private checkedReference(reference: string): string {
+    if (!isOpenNotasV2Reference(reference)) {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'Referência da nota fora do formato do contrato (32 posições [A-Za-z0-9]).' });
+    }
+    return reference;
+  }
+
+  /** Resposta de emissão/consulta: estado do documento, estado por problema (incerto/processando) ou erro tipado. */
+  private documentResponse(ctx: ProviderContext, type: DocumentKind, reference: string, response: HttpResult, what: string, expected?: Record<string, number>): OpenNotasV2Outcome {
+    const json = parseJson(response.bytes);
+    if ((response.status === 200 || response.status === 201) && json && typeof json.estado === 'string') {
+      return outcomeFromV2(ctx, type, json, response.status, { reference, ...(expected ? { expected } : {}) });
+    }
+    const problem = readOpenNotasV2Problem(json);
+    if (problem) {
+      const handling = handlingFor(problem, response.status);
+      if (handling.kind === 'state') return outcomeFromV2(ctx, type, json ?? {}, response.status, { forced: handling.status, providerStatus: problem.code });
+    }
+    this.throwForProblem(response, json, what);
+    // 2xx sem estado ou 5xx sem problema: o pedido chegou e pode ter emitido.
+    return outcomeFromV2(ctx, type, json ?? {}, response.status, { forced: 'situacao_incerta', providerStatus: `http_${response.status}` });
+  }
+
+  /**
+   * Erro do contrato → erro tipado; credencial, rota e indisponibilidade → erro da porta. 5xx sem problema e 2xx passam
+   * (quem chama decide). `allow` = códigos que o chamador trata.
+   */
+  private throwForProblem(response: HttpResult, json: Record<string, unknown> | null, what: string, allow: readonly string[] = []): void {
+    if (response.status >= 200 && response.status < 300) return;
+    const problem = readOpenNotasV2Problem(json);
+    if (problem && allow.includes(problem.code)) return;
+    if (response.status === 401) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    // FIX-CODEX-O6 (C3): 5xx sem o "não foi processado" declarado não vira erro de "não saiu" (segue para a incerteza abaixo).
+    const undeclared5xx = response.status >= 500 && problem?.processedDeclared !== false;
+    if (problem && !problem.mayHaveBeenProcessed && !undeclared5xx) throw errorFromProblem(problem);
+    if (response.status === 403) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
+    if (response.status === 429 || response.status === 503) {
+      throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { message: `O open_notas_br está ocupado (${what}). O pedido não foi processado; tente de novo em alguns minutos.` });
+    }
+    if (response.status === 404 || response.status === 405) {
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br não reconheceu a rota de ${what}. Confira o endereço do serviço (OPEN_NOTAS_BR_BASE_URL) e a versão do contrato.` });
+    }
+    if (response.status >= 400 && response.status < 500) {
+      throw new ProviderError('FISCAL_PROVIDER_REJECTED', { message: `O open_notas_br recusou o pedido de ${what} sem dizer o motivo.` });
+    }
+    if (problem?.mayHaveBeenProcessed || response.status >= 500) {
+      if (what === 'emissão' || what === 'consulta') return; // documentResponse marca situacao_incerta
+      throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { message: `O open_notas_br respondeu com erro (${what}). O DZ23 reconsulta antes de qualquer repetição.` });
+    }
+  }
+
+  private async request(
+    ctx: ProviderContext | null,
+    method: 'GET' | 'POST',
+    path: string,
+    options: { body?: unknown; idempotencyKey?: string; accept?: string; maxBytes?: number },
+  ): Promise<HttpResult> {
+    const headers: Record<string, string> = { accept: options.accept ?? 'application/json' };
+    if (ctx) headers['x-api-key'] = ctx.credential.apiKey;
+    if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    if (ctx?.requestId) headers['x-request-id'] = ctx.requestId.slice(0, 128);
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(new URL(`${this.baseUrl}${path}`), {
+          method,
+          headers,
+          ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+          redirect: 'error',
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (timedOut) throw new ProviderError('FISCAL_PROVIDER_TIMEOUT', { cause: error });
+        if (failedBeforeSending(error)) throw new ProviderError('FISCAL_PROVIDER_UNREACHABLE', { cause: error });
+        throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { cause: error });
+      }
+      try {
+        const bytes = await readWithLimit(response, options.maxBytes ?? MAX_JSON_BYTES);
+        return { status: response.status, bytes, headers: response.headers };
+      } catch (error) {
+        if (error instanceof ResponseTooLarge) throw new ProviderError('FISCAL_PROVIDER_RESPONSE_TOO_LARGE');
+        if (timedOut) throw new ProviderError('FISCAL_PROVIDER_TIMEOUT', { cause: error });
+        throw new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST', { cause: error });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function readWithLimit(response: Response, maxBytes: number): Promise<Buffer> {
+  const declared = Number(response.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ResponseTooLarge();
+  }
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ResponseTooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}

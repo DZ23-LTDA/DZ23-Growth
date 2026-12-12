@@ -17,9 +17,10 @@
  */
 
 import { centsToDecimalString, decimalStringToCents, percentToPpm, ppmToPercentString } from '../../../../../shared/src/fiscal-math.js';
+import { isValidAccessKey } from '../../../../../shared/src/fiscal-keys.js';
 import { assertSafeCents } from '../../../../../shared/src/money.js';
 
-export type FocusPayloadErrorCode = 'FOCUS_PAYLOAD_INVALID' | 'FOCUS_PAYLOAD_KIND_UNAVAILABLE';
+export type FocusPayloadErrorCode = 'FOCUS_PAYLOAD_INVALID' | 'FOCUS_PAYLOAD_KIND_UNAVAILABLE' | 'FOCUS_PAYLOAD_UNMAPPED';
 
 export class FocusPayloadError extends Error {
   readonly code: FocusPayloadErrorCode;
@@ -36,11 +37,16 @@ export class FocusPayloadError extends Error {
 export interface FocusAddressInput {
   street?: string;
   number?: string;
+  /** `complemento_*` (tabela de campos da Focus: xCpl). */
+  complement?: string;
   district?: string;
   cityName?: string;
   cityCode?: string;
   uf?: string;
   zip?: string;
+  /** ONB-T16: `codigo_pais_*` (cPais, código do Banco Central) e `pais_*` (xPais) — só fora do Brasil (tabela de campos da Focus). */
+  countryCode?: string;
+  countryName?: string;
 }
 
 export interface FocusTaxGroupInput {
@@ -61,6 +67,27 @@ export interface FocusIbsCbsInput {
   ibsMunCents: number;
   cbsRatePpm: number;
   cbsCents: number;
+  /**
+   * gRed (redução da cClassTrib): `*_percentual_reducao_aliquota` (pRedAliq) e `*_aliquota_efetiva` (pAliqEfet) por tributo,
+   * da tabela oficial da Focus. As alíquotas acima são as cheias.
+   */
+  reductions?: { ibsUf?: { reductionPpm: number; effectiveRatePpm: number }; ibsMun?: { reductionPpm: number; effectiveRatePpm: number };
+    cbs?: { reductionPpm: number; effectiveRatePpm: number } };
+}
+
+/**
+ * Partilha do ICMS com a UF de destino (DIFAL, grupo ICMSUFDest) — campos `icms_*_uf_destino`, `fcp_*_uf_destino`,
+ * `icms_aliquota_interestadual`, `icms_percentual_partilha`, `icms_valor_uf_remetente` da tabela de campos da Focus.
+ */
+export interface FocusUfDestInput {
+  baseCents: number;
+  fcpBaseCents?: number;
+  fcpRatePpm?: number;
+  fcpCents?: number;
+  internalRatePpm: number;
+  interstateRatePpm: number;
+  sharePpm: number;
+  icmsCents: number;
 }
 
 export interface FocusNfeItemInput {
@@ -75,7 +102,33 @@ export interface FocusNfeItemInput {
   unitPriceCents: number;
   grossCents: number;
   discountCents?: number;
-  icms: FocusTaxGroupInput & { origin: string };
+  /** Rateio do cabeçalho (`valor_frete`, `valor_seguro`, `valor_outras_despesas` do item). */
+  freightCents?: number;
+  insuranceCents?: number;
+  otherCents?: number;
+  /** GTIN (`codigo_barras_comercial`); ausente = a Focus trata como sem GTIN. */
+  gtin?: string;
+  cest?: string;
+  /** `codigo_beneficio_fiscal` (cBenef). */
+  benefitCode?: string;
+  icms: FocusTaxGroupInput & {
+    origin: string;
+    /** `icms_modalidade_base_calculo` (modBC). */
+    modBC?: string;
+    /** `icms_reducao_base_calculo` (pRedBC). */
+    baseReductionPpm?: number;
+    /** CSOSN 101: `icms_aliquota_credito_simples` (pCredSN) e `icms_valor_credito_simples` (vCredICMSSN). */
+    simplesCredit?: { ratePpm: number; valueCents: number };
+    /** FCP próprio: `fcp_base_calculo` (só quando informada), `fcp_percentual`, `fcp_valor`. */
+    fcp?: { baseCents?: number; ratePpm: number; valueCents: number };
+    /**
+     * ICMS-ST (CST 10/70, CSOSN 201/202/203): `icms_modalidade_base_calculo_st` (modBCST), `icms_margem_valor_adicionado_st`
+     * (pMVAST), `icms_reducao_base_calculo_st` (pRedBCST), `icms_base_calculo_st` (vBCST), `icms_aliquota_st` (pICMSST) e`
+     * `icms_valor_st` (vICMSST) da tabela oficial `campos-nfe-NotaFiscalXML.html`.
+     */
+    st?: { modBCST: string; mvaPpm: number; baseReductionPpm?: number; baseCents: number; ratePpm: number; valueCents: number };
+  };
+  ufDest?: FocusUfDestInput;
   pis?: FocusTaxGroupInput;
   cofins?: FocusTaxGroupInput;
   ipi?: FocusTaxGroupInput & { legalFramework?: string };
@@ -87,6 +140,12 @@ export interface FocusNfePaymentInput {
   /** Código de `forma_pagamento` (tPag), dois dígitos. */
   method: string;
   amountCents: number;
+  /** `indicador_pagamento` (indPag): 0 à vista, 1 a prazo. */
+  indicator?: '0' | '1';
+  /** `descricao_pagamento` (xPag), só com forma 99. */
+  description?: string;
+  /** `tipo_integracao` (tpIntegra): 1 integrado, 2 não integrado. */
+  integration?: '1' | '2';
 }
 
 export interface FocusNfeTotalsInput {
@@ -103,6 +162,14 @@ export interface FocusNfeTotalsInput {
   cofinsCents?: number;
   ibsCents?: number;
   cbsCents?: number;
+  /** `fcp_valor_total`, `icms_valor_total_uf_destino`, `fcp_valor_total_uf_destino`, `icms_valor_total_uf_remetente`. */
+  fcpCents?: number;
+  icmsUfDestCents?: number;
+  fcpUfDestCents?: number;
+  icmsUfRemetCents?: number;
+  /** `icms_base_calculo_st` (vBCST) e `icms_valor_total_st` (vST) dos totais. */
+  stBaseCents?: number;
+  stCents?: number;
 }
 
 export interface FocusNfeDocumentInput {
@@ -114,9 +181,16 @@ export interface FocusNfeDocumentInput {
   documentType?: 0 | 1;
   /** NF-e: 1 normal, 2 complementar, 3 ajuste, 4 devolução. */
   purpose?: 1 | 2 | 3 | 4;
+  /**
+   * Chaves de acesso das notas referenciadas (refNFe): `notas_referenciadas[].chave_nfe` da tabela oficial da Focus
+   * (`campos-nfe-NotaFiscalXML.html`, NotaReferenciadaXML). Obrigatório na complementar (2) e na devolução (4).
+   */
+  referencedAccessKeys?: string[];
   destination: 1 | 2 | 3;
   finalConsumer?: 0 | 1;
   buyerPresence: 0 | 1 | 2 | 3 | 4 | 9;
+  /** `indicador_intermediario` (indIntermed, NT 2020.006): 0 sem intermediador. */
+  intermediaryIndicator?: 0 | 1;
   freightMode: 0 | 1 | 2 | 9;
   emitter: {
     cnpj: string;
@@ -128,10 +202,13 @@ export interface FocusNfeDocumentInput {
   };
   /** NFC-e: consumidor não identificado = sem destinatário. */
   recipient?: {
-    document: { type: 'cnpj' | 'cpf'; value: string };
+    /** `estrangeiro` → `id_estrangeiro_destinatario` (idEstrangeiro, 5 a 20; ONB-T16). */
+    document: { type: 'cnpj' | 'cpf' | 'estrangeiro'; value: string };
     name: string;
     stateRegistrationIndicator?: 1 | 2 | 9;
     stateRegistration?: string;
+    /** `email_destinatario`. */
+    email?: string;
     address?: FocusAddressInput;
   };
   items: FocusNfeItemInput[];
@@ -149,7 +226,8 @@ export interface FocusNfseDocumentInput {
   specialRegime?: '1' | '2' | '3' | '4' | '5' | '6';
   provider: { cnpj: string; municipalRegistration: string; cityCode?: string };
   taker?: {
-    document: { type: 'cnpj' | 'cpf'; value: string };
+    /** `estrangeiro` → `id_estrangeiro_destinatario` (idEstrangeiro, 5 a 20; ONB-T16). */
+    document: { type: 'cnpj' | 'cpf' | 'estrangeiro'; value: string };
     name: string;
     email?: string;
     municipalRegistration?: string;
@@ -158,6 +236,8 @@ export interface FocusNfseDocumentInput {
   service: {
     amountCents: number;
     deductionsCents?: number;
+    /** `desconto_incondicionado`. */
+    unconditionalDiscountCents?: number;
     issWithheld: boolean;
     issCents?: number;
     issWithheldCents?: number;
@@ -235,13 +315,26 @@ function optionalMoney(target: Record<string, unknown>, key: string, value: numb
 function address(target: Record<string, unknown>, suffix: string, value: FocusAddressInput | undefined): void {
   if (!value) return;
   const pairs: Array<[keyof FocusAddressInput, string]> = [
-    ['street', 'logradouro'], ['number', 'numero'], ['district', 'bairro'], ['cityName', 'municipio'],
-    ['cityCode', 'codigo_municipio'], ['uf', 'uf'], ['zip', 'cep'],
+    ['street', 'logradouro'], ['number', 'numero'], ['complement', 'complemento'], ['district', 'bairro'], ['cityName', 'municipio'],
+    ['cityCode', 'codigo_municipio'], ['uf', 'uf'], ['zip', 'cep'], ['countryCode', 'codigo_pais'], ['countryName', 'pais'],
   ];
   for (const [from, to] of pairs) {
     const item = value[from];
     if (item !== undefined) target[`${to}_${suffix}`] = text(item, `${suffix}.${from}`, 200);
   }
+}
+
+/** Partilha do ICMS com a UF de destino (tabela de campos da Focus, grupo ICMSUFDest). */
+function ufDestGroup(target: Record<string, unknown>, group: FocusUfDestInput, field: string): void {
+  target.icms_base_calculo_uf_destino = money(group.baseCents, `${field}.baseCents`);
+  optionalMoney(target, 'fcp_base_calculo_uf_destino', group.fcpBaseCents, `${field}.fcpBaseCents`);
+  if (group.fcpRatePpm !== undefined) target.fcp_percentual_uf_destino = percent(group.fcpRatePpm, `${field}.fcpRatePpm`);
+  target.icms_aliquota_interna_uf_destino = percent(group.internalRatePpm, `${field}.internalRatePpm`);
+  target.icms_aliquota_interestadual = percent(group.interstateRatePpm, `${field}.interstateRatePpm`);
+  target.icms_percentual_partilha = percent(group.sharePpm, `${field}.sharePpm`);
+  optionalMoney(target, 'fcp_valor_uf_destino', group.fcpCents, `${field}.fcpCents`);
+  target.icms_valor_uf_destino = money(group.icmsCents, `${field}.icmsCents`);
+  target.icms_valor_uf_remetente = money(0, `${field}.senderCents`);
 }
 
 function taxGroup(target: Record<string, unknown>, prefix: 'icms' | 'pis' | 'cofins' | 'ipi', group: FocusTaxGroupInput, field: string): void {
@@ -265,6 +358,12 @@ function ibsCbs(target: Record<string, unknown>, group: FocusIbsCbsInput, field:
   target.ibs_mun_valor = money(group.ibsMunCents, `${field}.ibsMunCents`);
   target.cbs_aliquota = percent(group.cbsRatePpm, `${field}.cbsRatePpm`);
   target.cbs_valor = money(group.cbsCents, `${field}.cbsCents`);
+  for (const [key, prefix] of [['ibsUf', 'ibs_uf'], ['ibsMun', 'ibs_mun'], ['cbs', 'cbs']] as const) {
+    const reduction = group.reductions?.[key];
+    if (!reduction) continue;
+    target[`${prefix}_percentual_reducao_aliquota`] = percent(reduction.reductionPpm, `${field}.reductions.${key}.reductionPpm`);
+    target[`${prefix}_aliquota_efetiva`] = percent(reduction.effectiveRatePpm, `${field}.reductions.${key}.effectiveRatePpm`);
+  }
 }
 
 function nfeItem(item: FocusNfeItemInput, index: number): Record<string, unknown> {
@@ -287,7 +386,34 @@ function nfeItem(item: FocusNfeItemInput, index: number): Record<string, unknown
     icms_origem: digits(item.icms.origin, `${field}.icms.origin`, 1),
   };
   optionalMoney(out, 'valor_desconto', item.discountCents, `${field}.discountCents`);
+  optionalMoney(out, 'valor_frete', item.freightCents, `${field}.freightCents`);
+  optionalMoney(out, 'valor_seguro', item.insuranceCents, `${field}.insuranceCents`);
+  optionalMoney(out, 'valor_outras_despesas', item.otherCents, `${field}.otherCents`);
+  if (item.gtin !== undefined) out.codigo_barras_comercial = digits(item.gtin, `${field}.gtin`, [8, 14]);
+  if (item.cest !== undefined) out.cest = digits(item.cest, `${field}.cest`, 7);
+  if (item.benefitCode !== undefined) out.codigo_beneficio_fiscal = text(item.benefitCode, `${field}.benefitCode`, 10);
   taxGroup(out, 'icms', item.icms, `${field}.icms`);
+  if (item.icms.modBC !== undefined) out.icms_modalidade_base_calculo = digits(item.icms.modBC, `${field}.icms.modBC`, 1);
+  if (item.icms.baseReductionPpm !== undefined) out.icms_reducao_base_calculo = percent(item.icms.baseReductionPpm, `${field}.icms.baseReductionPpm`);
+  if (item.icms.simplesCredit) {
+    out.icms_aliquota_credito_simples = percent(item.icms.simplesCredit.ratePpm, `${field}.icms.simplesCredit.ratePpm`);
+    out.icms_valor_credito_simples = money(item.icms.simplesCredit.valueCents, `${field}.icms.simplesCredit.valueCents`);
+  }
+  if (item.icms.fcp) {
+    optionalMoney(out, 'fcp_base_calculo', item.icms.fcp.baseCents, `${field}.icms.fcp.baseCents`);
+    out.fcp_percentual = percent(item.icms.fcp.ratePpm, `${field}.icms.fcp.ratePpm`);
+    out.fcp_valor = money(item.icms.fcp.valueCents, `${field}.icms.fcp.valueCents`);
+  }
+  if (item.icms.st) {
+    const st = item.icms.st;
+    out.icms_modalidade_base_calculo_st = digits(st.modBCST, `${field}.icms.st.modBCST`, 1);
+    out.icms_margem_valor_adicionado_st = percent(st.mvaPpm, `${field}.icms.st.mvaPpm`);
+    if (st.baseReductionPpm !== undefined) out.icms_reducao_base_calculo_st = percent(st.baseReductionPpm, `${field}.icms.st.baseReductionPpm`);
+    out.icms_base_calculo_st = money(st.baseCents, `${field}.icms.st.baseCents`);
+    out.icms_aliquota_st = percent(st.ratePpm, `${field}.icms.st.ratePpm`);
+    out.icms_valor_st = money(st.valueCents, `${field}.icms.st.valueCents`);
+  }
+  if (item.ufDest) ufDestGroup(out, item.ufDest, `${field}.ufDest`);
   if (item.pis) taxGroup(out, 'pis', item.pis, `${field}.pis`);
   if (item.cofins) taxGroup(out, 'cofins', item.cofins, `${field}.cofins`);
   if (item.ipi) {
@@ -324,7 +450,15 @@ function nfePayload(doc: FocusNfeDocumentInput): Record<string, unknown> {
     out.tipo_documento = String(doc.documentType ?? 1);
     out.finalidade_emissao = String(doc.purpose ?? 1);
     out.consumidor_final = String(doc.finalConsumer ?? 0);
+    const keys = doc.referencedAccessKeys ?? [];
+    if ((doc.purpose === 2 || doc.purpose === 4) && keys.length === 0) fail('referencedAccessKeys', 'complementar e devolução referenciam a chave da nota original');
+    if (keys.length > 500) fail('referencedAccessKeys', 'até 500 notas referenciadas');
+    if (keys.length > 0) out.notas_referenciadas = keys.map((key, index) => {
+      if (!isValidAccessKey(key)) fail(`referencedAccessKeys[${index}]`, 'chave de acesso com 44 posições e DV válido');
+      return { chave_nfe: key };
+    });
   }
+  if (doc.intermediaryIndicator !== undefined) out.indicador_intermediario = String(doc.intermediaryIndicator);
   if (doc.emitter.stateRegistration !== undefined) out.inscricao_estadual_emitente = text(doc.emitter.stateRegistration, 'emitter.stateRegistration', 14);
   if (doc.emitter.taxRegime !== undefined) out.regime_tributario_emitente = String(doc.emitter.taxRegime);
   if (doc.emitter.name !== undefined) out.nome_emitente = text(doc.emitter.name, 'emitter.name', 60);
@@ -333,21 +467,29 @@ function nfePayload(doc: FocusNfeDocumentInput): Record<string, unknown> {
   if (doc.recipient) {
     const document = doc.recipient.document;
     if (document.type === 'cnpj') out.cnpj_destinatario = cnpj(document.value, 'recipient.document');
+    else if (document.type === 'estrangeiro') out.id_estrangeiro_destinatario = text(document.value, 'recipient.document', 20);
     else out.cpf_destinatario = digits(document.value, 'recipient.document', 11);
     out.nome_destinatario = text(doc.recipient.name, 'recipient.name', 60);
     if (doc.recipient.stateRegistrationIndicator !== undefined) {
       out.indicador_inscricao_estadual_destinatario = String(doc.recipient.stateRegistrationIndicator);
     }
     if (doc.recipient.stateRegistration !== undefined) out.inscricao_estadual_destinatario = text(doc.recipient.stateRegistration, 'recipient.stateRegistration', 14);
+    if (doc.recipient.email !== undefined) out.email_destinatario = text(doc.recipient.email, 'recipient.email', 60);
     address(out, 'destinatario', doc.recipient.address);
   } else if (doc.kind === 'nfe') {
     fail('recipient', 'NF-e exige destinatário');
   }
   out.items = items;
-  out.formas_pagamento = doc.payments.map((payment, index) => ({
-    forma_pagamento: digits(payment.method, `payments[${index}].method`, 2),
-    valor_pagamento: money(payment.amountCents, `payments[${index}].amountCents`),
-  }));
+  out.formas_pagamento = doc.payments.map((payment, index) => {
+    const entry: Record<string, unknown> = {
+      forma_pagamento: digits(payment.method, `payments[${index}].method`, 2),
+      valor_pagamento: money(payment.amountCents, `payments[${index}].amountCents`),
+    };
+    if (payment.indicator !== undefined) entry.indicador_pagamento = payment.indicator;
+    if (payment.description !== undefined) entry.descricao_pagamento = text(payment.description, `payments[${index}].description`, 60);
+    if (payment.integration !== undefined) entry.tipo_integracao = payment.integration;
+    return entry;
+  });
   const totals = doc.totals;
   out.valor_produtos = money(totals.productsCents, 'totals.productsCents');
   out.valor_total = money(totals.totalCents, 'totals.totalCents');
@@ -362,6 +504,12 @@ function nfePayload(doc: FocusNfeDocumentInput): Record<string, unknown> {
   optionalMoney(out, 'valor_cofins', totals.cofinsCents, 'totals.cofinsCents');
   optionalMoney(out, 'ibs_valor_total', totals.ibsCents, 'totals.ibsCents');
   optionalMoney(out, 'cbs_valor_total', totals.cbsCents, 'totals.cbsCents');
+  optionalMoney(out, 'fcp_valor_total', totals.fcpCents, 'totals.fcpCents');
+  optionalMoney(out, 'icms_valor_total_uf_destino', totals.icmsUfDestCents, 'totals.icmsUfDestCents');
+  optionalMoney(out, 'fcp_valor_total_uf_destino', totals.fcpUfDestCents, 'totals.fcpUfDestCents');
+  optionalMoney(out, 'icms_valor_total_uf_remetente', totals.icmsUfRemetCents, 'totals.icmsUfRemetCents');
+  optionalMoney(out, 'icms_base_calculo_st', totals.stBaseCents, 'totals.stBaseCents');
+  optionalMoney(out, 'icms_valor_total_st', totals.stCents, 'totals.stCents');
   if (doc.additionalInfo !== undefined) out.informacoes_adicionais_contribuinte = text(doc.additionalInfo, 'additionalInfo', 5000);
   return out;
 }
@@ -376,6 +524,7 @@ function nfsePayload(doc: FocusNfseDocumentInput): Record<string, unknown> {
     codigo_municipio: digits(service.cityCode, 'service.cityCode', 7),
   };
   optionalMoney(servico, 'valor_deducoes', service.deductionsCents, 'service.deductionsCents');
+  optionalMoney(servico, 'desconto_incondicionado', service.unconditionalDiscountCents, 'service.unconditionalDiscountCents');
   optionalMoney(servico, 'valor_iss', service.issCents, 'service.issCents');
   optionalMoney(servico, 'valor_iss_retido', service.issWithheldCents, 'service.issWithheldCents');
   optionalMoney(servico, 'base_calculo', service.issBaseCents, 'service.issBaseCents');
@@ -412,7 +561,8 @@ function nfsePayload(doc: FocusNfseDocumentInput): Record<string, unknown> {
     if (doc.taker.address) {
       const endereco: Record<string, unknown> = {};
       const pairs: Array<[keyof FocusAddressInput, string]> = [
-        ['street', 'logradouro'], ['number', 'numero'], ['district', 'bairro'], ['cityCode', 'codigo_municipio'], ['uf', 'uf'], ['zip', 'cep'],
+        ['street', 'logradouro'], ['number', 'numero'], ['complement', 'complemento'], ['district', 'bairro'], ['cityCode', 'codigo_municipio'], ['uf', 'uf'],
+        ['zip', 'cep'],
       ];
       for (const [from, to] of pairs) {
         const item = doc.taker.address[from];

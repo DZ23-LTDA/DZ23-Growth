@@ -24,6 +24,11 @@ export interface CatalogFiscal {
   indOp?: string;
   /** Item da lista de serviços da LC 116/2003, "01.07". */
   serviceCodeLc116?: string;
+  /**
+   * Código de tributação nacional do ISSQN (cTribNac, 6 dígitos: item e subitem da LC 116 + desdobro nacional; Lista de
+   * Serviços Nacional, Anexo B da NFS-e Nacional). Só serviço; os 4 primeiros dígitos = o item da LC 116 do mesmo serviço.
+   */
+  cTribNac?: string;
 }
 
 /** Entrada: a origem chega como número qualquer e a regra confere (0 a 8). */
@@ -144,7 +149,9 @@ export type CatalogIssueCode =
   | 'KIT_COMPONENT_INACTIVE'
   | 'KIT_QUANTITY_INVALID'
   | 'NCM_MISSING'
-  | 'SERVICE_CODE_MISSING';
+  | 'SERVICE_CODE_MISSING'
+  | 'CTRIBNAC_NOT_SERVICE'
+  | 'CTRIBNAC_LC116_MISMATCH';
 
 export interface CatalogIssue {
   code: CatalogIssueCode;

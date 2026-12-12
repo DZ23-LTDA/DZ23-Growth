@@ -31,6 +31,13 @@ describe("router-derived production audit inventory", () => {
       auditable: true,
       auditPath: "/dashboard/configuracoes/integracoes/resend",
     }));
+    // F4-I2: o detalhe da nota é auditado com um id que não existe (só leitura: a tela diz "nota não encontrada").
+    expect(inventory).toContainEqual(expect.objectContaining({
+      path: "/dashboard/fiscal/:id",
+      scope: "authenticated",
+      auditable: true,
+      auditPath: "/dashboard/fiscal/00000000-0000-4000-8000-000000000000",
+    }));
     // A rota auditada abre um provedor que existe no catálogo da v1 e não inicia OAuth ao abrir.
     const resend = getProvider("resend");
     expect(resend?.id).toBe("resend");

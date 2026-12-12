@@ -11,10 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAccess } from "@/features/access/useAccess";
+import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
 import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 
-import { salesErrorInfo, type ContractAdjustmentRecord, type ContractStatus, type ContractSummary } from "./api";
+import { salesErrorInfo, type ContractAdjustmentRecord, type ContractBillingRow, type ContractStatus, type ContractSummary } from "./api";
 import { useContract, useContractAdjustments, useContractPreview, useContracts, useEditAdjustment, usePartyNames, useRejectAdjustment } from "./hooks";
 import { salesFormHref } from "./openSalesForm";
 import { ADJUSTMENT_INDEX_LABELS, brl, FREQUENCY_LABELS, percentToBp } from "./sales-form.schema";
@@ -166,6 +167,8 @@ function ContractBody({ contractId }: { contractId: string }) {
       {/* F3-I4: Pix Automático do contrato (se esconde sozinho sem charges.view). */}
       <PixMandateCard contractId={contractId} contractActive={contract.status === "ativo"} />
 
+      <ContractBillings contractId={contractId} billings={contract.billings} />
+
       <section aria-labelledby={`${baseId}-previa`} className="space-y-2">
         <h3 id={`${baseId}-previa`} className="font-semibold">Próximos 12 meses</h3>
         {!previewable ? (
@@ -201,6 +204,49 @@ function ContractBody({ contractId }: { contractId: string }) {
         )}
       </section>
     </div>
+  );
+}
+
+/** Quantas cobranças aparecem de início (cada uma consulta a nota do seu ciclo); "Ver todas" mostra o resto. */
+const BILLINGS_SHOWN = 6;
+
+/**
+ * F4-I3: cobranças já geradas do contrato, da mais nova para a mais velha. Cada ciclo gerado tem o seu "Emitir nota"
+ * (NFS-e da competência, com prévia do servidor) ou a nota ligada, quando já existe.
+ */
+function ContractBillings({ contractId, billings }: { contractId: string; billings: ContractBillingRow[] }) {
+  const baseId = useId();
+  const [all, setAll] = useState(false);
+  if (billings.length === 0) return null;
+  const sorted = [...billings].sort((a, b) => (a.competence < b.competence ? 1 : a.competence > b.competence ? -1 : 0));
+  const shown = all ? sorted : sorted.slice(0, BILLINGS_SHOWN);
+  return (
+    <section aria-labelledby={`${baseId}-cobrancas`} className="space-y-2">
+      <h3 id={`${baseId}-cobrancas`} className="font-semibold">Cobranças geradas</h3>
+      <ul aria-label="Cobranças geradas" className="divide-y divide-border rounded-md border border-border">
+        {shown.map((billing) => (
+          <li key={billing.id} className="space-y-2 p-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="font-medium">{competenceLabel(billing.competence)}</span>
+              <span className="tabular-nums text-muted-foreground">Vence {dateBr(billing.dueDate)} · {brl(billing.amountCents)}</span>
+            </div>
+            {billing.status === "cancelada" ? (
+              <p className="text-muted-foreground">Cancelada</p>
+            ) : billing.salesDocumentId ? (
+              <IssueFromOriginButton
+                origin={{ kind: "contrato_ciclo", contractId, cycleId: billing.id }}
+                type="nfse"
+                label="Emitir nota"
+                allowedTypes={["nfse", "nfse_nacional", "nfe"]}
+              />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {sorted.length > BILLINGS_SHOWN && !all ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => setAll(true)}>Ver todas as cobranças</Button>
+      ) : null}
+    </section>
   );
 }
 

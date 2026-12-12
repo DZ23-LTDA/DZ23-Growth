@@ -96,10 +96,18 @@ export function normalizeError(error: unknown): NormalizedError {
 function detailsOf(error: unknown): Record<string, unknown> {
   if (typeof error !== 'object' || error === null) return {};
   const candidate = (error as { details?: unknown }).details;
-
-  return typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
+  const providerCode = (error as { providerCode?: unknown }).providerCode;
+  const details = typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
     ? candidate as Record<string, unknown>
     : {};
+  // FIX-O9 (item 6): erro de provedor (código do contrato do emissor, ex.: OpenNotasV2Error) leva o `providerCode` à tela; a
+  // lista de detalhes dele (campo/item/tag, nunca segredo) vai em `items`.
+  if (typeof providerCode !== 'string' || providerCode === '' || 'providerCode' in details) return details;
+  return {
+    ...details,
+    providerCode,
+    ...(Array.isArray(candidate) && candidate.length > 0 ? { items: candidate } : {}),
+  };
 }
 
 /** A 5xx message reaches the client only when the error was built for it. */

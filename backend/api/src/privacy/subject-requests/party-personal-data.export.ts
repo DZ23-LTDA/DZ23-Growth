@@ -6,6 +6,7 @@ import type {
   ExportContract,
   ExportCreditCheck,
   ExportFinance,
+  ExportFiscal,
   ExportOpportunity,
   ExportPrivacyRequest,
   ExportReceivable,
@@ -24,6 +25,10 @@ import type {
  * F3-H1: seção `finance` — títulos a receber e a pagar (com as parcelas), baixas, cobranças, mensagens da
  * régua (só canal, situação e envio: o corpo nunca é guardado), Pix Automático e linhas de extrato da pessoa.
  * Depois da anonimização os registros continuam (guarda legal), com o rótulo no lugar do nome.
+ *
+ * F4-H5: seção `fiscal` — notas em que a pessoa é destinatária (lista, chave, número, valor, data, situação e os arquivos
+ * XML/PDF, entregues sob pedido), notas que ela emitiu contra a empresa (recebidas, pelo documento dela) e os envios da nota a
+ * ela (e-mail só mascarado). O NIF do estrangeiro sai no cadastro.
  */
 export const PERSONAL_DATA_EXPORT_FORMAT = 'dz23.lgpd.titular.v1';
 
@@ -44,7 +49,12 @@ export interface PartyPersonalDataExport {
   auditEvents: { count: number };
   /** F3-H1: o financeiro novo da pessoa (listas vazias quando não há nada). */
   finance: ExportFinance;
+  /** F4-H5: o fiscal da pessoa (listas vazias quando não há nada). */
+  fiscal: ExportFiscal;
 }
+
+/** F4-H5: sem nada fiscal da pessoa. */
+export const EMPTY_FISCAL_EXPORT: Readonly<ExportFiscal> = Object.freeze({ documents: [], received: [], deliveries: [] }) as Readonly<ExportFiscal>;
 
 export const EMPTY_FINANCE_EXPORT: Readonly<ExportFinance> = Object.freeze({
   titles: [], settlements: [], charges: [], dunningMessages: [], pixMandates: [], bankTransactions: [],
@@ -56,6 +66,10 @@ export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados 
   + 'Vendas, pedidos, contas a receber e o financeiro (títulos, baixas, cobranças, extrato e Pix Automático) são guardados pelo prazo '
   + 'de cada classe documental (no mínimo 5 anos, até 31/12 do 5º ano depois do fato; mais, enquanto houver título em aberto, cobrança, '
   + 'parcelamento ou processo) por obrigação fiscal e contábil (LGPD art. 16, I). '
+  // F4-H5: o fiscal.
+  + 'Cada nota fiscal em que a pessoa é destinatária (e cada uma que ela emitiu contra a empresa) e o XML dela são documentos fiscais: '
+  + 'ficam sem nenhuma alteração pelo prazo da guarda fiscal (até 31/12 do 5º ano depois da autorização; LGPD art. 16, I). '
+  + 'O XML e o PDF de cada nota saem sob pedido, pelo arquivo fiscal (a lista traz o identificador de cada arquivo). '
   + 'A trilha de auditoria aparece só como contagem.';
 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {
@@ -91,5 +105,6 @@ export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, no
     privacyRequests: source.privacyRequests.map((request) => ({ ...request })),
     auditEvents: { count: source.auditEvents },
     finance: structuredClone(source.finance ?? EMPTY_FINANCE_EXPORT) as ExportFinance,
+    fiscal: structuredClone(source.fiscal ?? EMPTY_FISCAL_EXPORT) as ExportFiscal,
   };
 }

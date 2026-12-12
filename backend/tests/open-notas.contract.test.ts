@@ -113,6 +113,10 @@ describe('contrato open_notas_br (NFS-e Nacional) contra o simulador local', () 
       receivedDistribution: false,
       contingency: 'nenhuma',
       webhook: false,
+      // F4-D1b: capacidade por modelo (mesmo conteúdo, por modelo).
+      byModel: {
+        nfse_nacional: { events: ['cancelamento'], voidNumbers: { available: false, until: null }, received: false, contingency: [], pdf: true },
+      },
     });
   });
 

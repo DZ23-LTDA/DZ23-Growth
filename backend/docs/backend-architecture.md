@@ -28,7 +28,6 @@ experience later.
 ```text
 backend/
   apps/
-  packages/
   api/
   workers/
   shared/

@@ -35,8 +35,3 @@ test("o verificador backend/scripts/sofia-local-multimodal-verify.py não existe
   assert.equal(existsSync(new URL("../backend/scripts/sofia-local-multimodal-verify.py", import.meta.url)), false);
 });
 
-// F0-E1: o inventário da auditoria de finalização não cita mais Dockerfile de fala como atual.
-test("docs/auditoria-finalizacao-dz23.md não lista Dockerfile de fala no inventário atual", () => {
-  const doc = readFileSync(new URL("../docs/auditoria-finalizacao-dz23.md", import.meta.url), "utf8");
-  assert.doesNotMatch(doc, /Dockerfiles separados para frontend, backend e fala/u);
-});

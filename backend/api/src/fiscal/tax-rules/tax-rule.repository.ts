@@ -42,7 +42,7 @@ export interface TaxRuleRepository {
 
 type Executor = { execute(query: SQL): Promise<{ rows: unknown[] }> };
 
-type RuleRow = {
+export type RuleRow = {
   rule_id: string; version: number; tax_kind: TaxKind; scope_kind: TaxRuleScope['kind']; scope_uf: string | null; scope_city_ibge: string | null;
   company_id: string | null; establishment_id: string | null; match: Record<string, unknown>; rate_ppm: number | null; base_reduction_ppm: number;
   mva_ppm: number | null; cst: string | null; csosn: string | null; cst_ibs_cbs: string | null; valid_from: string; valid_to: string | null;
@@ -54,14 +54,14 @@ type RuleRow = {
 /** Instante com microssegundo, em UTC (`AAAA-MM-DDTHH:MM:SS.ffffffZ`): forma comparável com `instantKey`. */
 const instantText = (column: SQL) => sql`pg_catalog.to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-const CATALOG_COLUMNS = sql`r.rule_id, r.version, r.tax_kind, r.scope_kind, r.scope_uf, r.scope_city_ibge, NULL::text AS company_id,
+export const CATALOG_COLUMNS = sql`r.rule_id, r.version, r.tax_kind, r.scope_kind, r.scope_uf, r.scope_city_ibge, NULL::text AS company_id,
   NULL::text AS establishment_id, r.match, r.rate_ppm, r.base_reduction_ppm, r.mva_ppm, r.cst, r.csosn, r.cst_ibs_cbs,
   r.valid_from::text AS valid_from, r.valid_to::text AS valid_to, ${instantText(sql`r.recorded_at`)} AS recorded_at,
   ${instantText(sql`r.superseded_at`)} AS superseded_at, r.source_status, r.source_act, r.source_url, r.source_article,
   r.source_published_on::text AS source_published_on, r.source_captured_on::text AS source_captured_on, r.source_document_sha256,
   r.validated_by, r.scenarios, r.notes`;
 
-const COMPANY_COLUMNS = sql`c.rule_id::text AS rule_id, c.version, c.tax_kind, c.scope_kind, NULL::text AS scope_uf, NULL::text AS scope_city_ibge,
+export const COMPANY_COLUMNS = sql`c.rule_id::text AS rule_id, c.version, c.tax_kind, c.scope_kind, NULL::text AS scope_uf, NULL::text AS scope_city_ibge,
   c.company_id, c.establishment_id::text AS establishment_id, c.match, c.rate_ppm, c.base_reduction_ppm, c.mva_ppm, c.cst, c.csosn,
   c.cst_ibs_cbs, c.valid_from::text AS valid_from, c.valid_to::text AS valid_to, ${instantText(sql`c.recorded_at`)} AS recorded_at,
   ${instantText(sql`c.superseded_at`)} AS superseded_at, c.source_status, c.source_act, c.source_url, c.source_article,

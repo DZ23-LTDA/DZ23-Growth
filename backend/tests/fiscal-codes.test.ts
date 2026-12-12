@@ -20,10 +20,12 @@ import type { FiscalCodeType } from '../shared/src/fiscal-codes.js';
  * existência na tabela oficial é da consulta (fiscal-reference.service.ts).
  */
 describe('fiscal-codes: tipos', () => {
-  it('são os 4 da F2 e os 11 da F4-B1, no fim, na ordem do CHECK da migração', () => {
+  it('são os 4 da F2, os 11 da F4-B1, o cTribNac, o cEnq e o país BACEN (tradutor), no fim, na ordem do CHECK da migração', () => {
     expect([...FISCAL_CODE_TYPES]).toEqual([
       'ncm', 'cest', 'nbs', 'cclasstrib',
       'cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cst_pis_cofins', 'cst_ibscbs', 'ibge_municipio', 'uf', 'lc116', 'tipi', 'ind_op',
+      'ctribnac', 'cenq', 'pais_bacen',
+      'nfcom_cclass',
     ]);
     expect(isFiscalCodeType('ncm')).toBe(true);
     expect(isFiscalCodeType('cclasstrib')).toBe(true);
@@ -115,6 +117,11 @@ describe('fiscal-codes: tipos novos da F4-B1 (forma e máscara oficial)', () => 
     ['lc116', '01.07', '0107', '01.07'],
     ['tipi', '1006.30.21', '10063021', '1006.30.21'],
     ['ind_op', '010101', '010101', '010101'],
+    ['ctribnac', '010701', '010701', '01.07.01'],
+    ['ctribnac', '01.07.01', '010701', '01.07.01'],
+    ['cenq', '999', '999', '999'],
+    ['pais_bacen', '1058', '1058', '1058'],
+    ['nfcom_cclass', '0801101', '0801101', '0801101'],
   ] as const)('%s aceita %j e o código canônico é %j (máscara %j)', (type, raw, canonical, masked) => {
     expect(normalizeFiscalCode(type, raw)).toBe(canonical);
     expect(formatFiscalCode(type, canonical)).toBe(masked);
@@ -128,6 +135,7 @@ describe('fiscal-codes: tipos novos da F4-B1 (forma e máscara oficial)', () => 
     ['uf', 'S'], ['uf', 'SPP'], ['uf', '35'], ['uf', 'S1'], ['uf', 'Sã'],
     ['lc116', '107'], ['lc116', '1.07'], ['lc116', '01.7'], ['lc116', '010.7'],
     ['tipi', '1006302'], ['ind_op', '01010'], ['ind_op', '0101010'], ['ind_op', '01.01.01'],
+    ['ctribnac', '10701'], ['ctribnac', '0107010'], ['ctribnac', '01.0701'], ['ctribnac', '1.07.01'], ['cenq', '99'], ['cenq', '9999'], ['cenq', '9.9'], ['pais_bacen', '105'], ['pais_bacen', '01058'],
   ] as const)('%s recusa %j', (type, raw) => {
     expect(normalizeFiscalCode(type, raw)).toBeNull();
   });
@@ -141,7 +149,7 @@ describe('fiscal-codes: tipos novos da F4-B1 (forma e máscara oficial)', () => 
     expect(FISCAL_CODE_PATTERNS.ncm).toBe('^[0-9]{8}$');
   });
 
-  it('o pai de cada tipo que tem pai (parent_code): município → UF e cClassTrib → CST IBS/CBS', () => {
-    expect(FISCAL_PARENT_TYPES).toEqual({ ibge_municipio: 'uf', cclasstrib: 'cst_ibscbs' });
+  it('o pai de cada tipo que tem pai (parent_code): município → UF, cClassTrib → CST IBS/CBS e cTribNac → item da LC 116', () => {
+    expect(FISCAL_PARENT_TYPES).toEqual({ ibge_municipio: 'uf', cclasstrib: 'cst_ibscbs', ctribnac: 'lc116' });
   });
 });

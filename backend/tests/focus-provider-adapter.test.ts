@@ -12,6 +12,7 @@ import {
   verifyFocusWebhook,
 } from '../api/src/fiscal/providers/focus/index.js';
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
+import { hasModelProof, proofFrom } from '../api/src/fiscal/issuance/index.js';
 
 /*
  * F4-D2: testes de unidade do adaptador Focus (sem rede: `fetch` falso) e das regras de ambiente do
@@ -125,6 +126,57 @@ describe('F4-D2: hosts da Focus (loopback só no modo simulador)', () => {
     await expect(adapter.consult(semToken, { type: 'nfe', reference: 'REF1' })).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_NOT_CONNECTED' });
     await expect(adapter.healthCheck(semToken)).resolves.toMatchObject({ status: 'nao_configurado', latencyMs: null });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+describe('FIX-O5: NFS-e Nacional pela Focus de ponta a ponta (mapa → adaptador → conferência da emissão)', () => {
+  // Chave SINTETICA de 50 posições (XSD v1.02 `TSChaveNFSe`); corpo no formato do exemplo "Autorizada" de
+  // reference_consultar_nfse_nacional.md (K1): a chave só vem dentro de `url` e do nome de `caminho_xml_nota_fiscal`.
+  const KEY = `355030822${CNPJ}${'74798'.padStart(13, '0')}26121234567893`;
+  const authorizedBody = (patch: Record<string, unknown> = {}) => ({
+    cnpj_prestador: CNPJ, ref: 'REF1', status: 'autorizado', numero: '74798', codigo_verificacao: 'ABC123',
+    data_emissao: '2026-12-10T11:25:14-03:00', url: `https://www.nfse.gov.br/consultapublica/?tpc=1&chave=${KEY}`,
+    caminho_xml_nota_fiscal: `/arquivos/${CNPJ}_1/202612/XMLsNFSe/NFS${KEY}-nfse.xml`, ...patch,
+  });
+  const consult = async (body: Record<string, unknown>) => {
+    const adapter = new FocusProviderAdapter({ fetch: vi.fn<typeof fetch>(async () => Response.json(body)) });
+    return adapter.consult(ctx('homologacao'), { type: 'nfse_nacional', reference: 'REF1' });
+  };
+
+  it('autorizada leva chave de 50, número, código, data de autorização e de processamento; a emissão aceita a prova', async () => {
+    const outcome = await consult(authorizedBody());
+    expect(outcome).toMatchObject({
+      status: 'autorizada', authority: 'sefin_nacional', environment: 'homologacao', accessKey: KEY, number: '74798',
+      verificationCode: 'ABC123', authorizedAt: '2026-12-10T11:25:14-03:00', processedAt: '2026-12-10T11:25:14-03:00',
+    });
+    const proof = proofFrom(outcome);
+    expect(proof).toMatchObject({ accessKey: KEY, number: '74798', processedAt: '2026-12-10T14:25:14.000Z' });
+    expect(hasModelProof('nfse_nacional', proof)).toBe(true);
+  });
+
+  it('só número + código de verificação (sem chave de 50): incerta e a emissão também recusa a prova', async () => {
+    const outcome = await consult(authorizedBody({ url: undefined, caminho_xml_nota_fiscal: undefined }));
+    expect(outcome.status).toBe('situacao_incerta');
+    expect(outcome.accessKey).toBeUndefined();
+    expect(hasModelProof('nfse_nacional', proofFrom({ ...outcome, status: 'autorizada' }))).toBe(false);
+  });
+
+  it('chave malformada não é gravada como chave da nota', async () => {
+    const malformed = `${KEY.slice(0, 30)}A${KEY.slice(31)}`;
+    const outcome = await consult(authorizedBody({ url: `https://www.nfse.gov.br/consultapublica/?tpc=1&chave=${malformed}`, caminho_xml_nota_fiscal: undefined }));
+    expect(outcome.status).toBe('situacao_incerta');
+    expect(outcome.accessKey).toBeUndefined();
+  });
+
+  it('NFS-e municipal inalterada: número + código de verificação bastam e não há chave', async () => {
+    const adapter = new FocusProviderAdapter({
+      fetch: vi.fn<typeof fetch>(async () => Response.json({ status: 'autorizado', numero: '1', codigo_verificacao: 'ABC123', data_emissao: '2026-12-10T10:00:00-03:00' })),
+    });
+    const outcome = await adapter.consult(ctx('homologacao'), { type: 'nfse', reference: 'REF1' });
+    expect(outcome).toMatchObject({ status: 'autorizada', number: '1', verificationCode: 'ABC123' });
+    expect(outcome.accessKey).toBeUndefined();
+    expect(outcome.processedAt).toBeUndefined();
+    expect(hasModelProof('nfse', proofFrom(outcome))).toBe(true);
   });
 });
 

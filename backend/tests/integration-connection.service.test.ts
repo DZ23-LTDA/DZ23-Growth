@@ -118,6 +118,7 @@ describe("IntegrationConnectionService", () => {
     ).resolves.toEqual({
       apiKey: "123456789:tenant-bot-secret",
       baseUrl: "https://api.deepseek.com",
+      connectionRef: expect.stringMatching(/^[0-9a-f-]{36}:[0-9a-f]{32}$/u),
     });
     await expect(
       service.resolveRuntimeCredential(
@@ -125,6 +126,20 @@ describe("IntegrationConnectionService", () => {
         "deepseek",
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it("F4-FIX-DS-D (item 7): a identidade da conexão muda ao gravar outra credencial, não ao testar, e não deriva do segredo", async () => {
+    const { service } = setup();
+    await service.save(scope, "deepseek", { apiKey: "sk-conta-A-SINTETICA" });
+    const first = (await service.resolveRuntimeCredential(scope, "deepseek"))!.connectionRef;
+    await service.test(scope, "deepseek");
+    expect((await service.resolveRuntimeCredential(scope, "deepseek"))!.connectionRef).toBe(first);
+    await service.save(scope, "deepseek", { apiKey: "sk-conta-B-SINTETICA" });
+    const second = (await service.resolveRuntimeCredential(scope, "deepseek"))!.connectionRef;
+    expect(second).not.toBe(first);
+    // Mesma conexão (o id não muda), outra credencial.
+    expect(second.split(":")[0]).toBe(first.split(":")[0]);
+    expect(second).not.toContain("conta-B");
   });
 
   it("retests the encrypted credential and records a safe error state", async () => {

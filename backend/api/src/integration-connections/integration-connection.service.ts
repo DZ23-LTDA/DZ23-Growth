@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { IntegrationConnectionRepository } from "./integration-connection.repository.js";
 import { integrationProviderIds } from "./integration-connection.types.js";
@@ -50,6 +50,17 @@ export interface IntegrationRuntimeConnection extends IntegrationScope {
   id: string;
   providerId: IntegrationProviderId;
   credential: IntegrationRuntimeCredential;
+}
+
+/**
+ * F4-FIX-DS-D (item 7): identidade da conexão + da credencial gravada. O hash é do envelope JÁ CIFRADO (sal, IV, texto
+ * cifrado, etiqueta e chave usada) e da URL — nunca do segredo em claro. Gravar a credencial de novo (outra conta, outro
+ * token ou a mesma chave recifrada) muda a identidade; testar a conexão não muda.
+ */
+export function integrationConnectionRef(record: Pick<IntegrationConnectionRecord, "id" | "credential" | "baseUrl">): string {
+  const envelope = record.credential;
+  const material = [envelope.keyId, envelope.salt, envelope.iv, envelope.ciphertext, envelope.authTag, record.baseUrl ?? ""].join("|");
+  return `${record.id}:${createHash("sha256").update(material, "utf8").digest("hex").slice(0, 32)}`;
 }
 
 function view(record: IntegrationConnectionRecord): IntegrationConnectionView {
@@ -106,6 +117,7 @@ export class IntegrationConnectionService {
         apiKey,
         ...(baseUrl ? { baseUrl } : {}),
         signal: new AbortController().signal,
+        scope: { tenantId: context.tenantId, companyId: context.companyId },
       });
       this.phase("save", "validation_completed", providerId);
       const timestamp = this.now();
@@ -194,6 +206,7 @@ export class IntegrationConnectionService {
         credentials,
         ...(baseUrl ? { baseUrl } : {}),
         signal: new AbortController().signal,
+        scope: { tenantId: context.tenantId, companyId: context.companyId },
       });
       const timestamp = this.now();
       const record = await this.options.repository.upsert({
@@ -285,6 +298,7 @@ export class IntegrationConnectionService {
           credentials,
           ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
           signal: new AbortController().signal,
+          scope: { tenantId: context.tenantId, companyId: context.companyId },
         });
       } else {
         const apiKey = this.options.crypto.decrypt(record.credential, encryptionContext);
@@ -293,6 +307,7 @@ export class IntegrationConnectionService {
           apiKey,
           ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
           signal: new AbortController().signal,
+          scope: { tenantId: context.tenantId, companyId: context.companyId },
         });
       }
       const { lastErrorCode: _lastErrorCode, ...recordWithoutError } = record;
@@ -376,14 +391,31 @@ export class IntegrationConnectionService {
       providerId,
       connectionId: record.id,
     };
-    if (this.options.crypto.isCredentialSet(record.credential, encryptionContext)) {
-      return undefined;
-    }
-    const apiKey = this.options.crypto.decrypt(record.credential, encryptionContext);
+    const apiKey = this.simpleKeyOf(record, encryptionContext);
+    if (apiKey === undefined) return undefined;
     return {
       apiKey,
       ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
+      connectionRef: integrationConnectionRef(record),
     };
+  }
+
+  /** Chave simples da conexão; de um conjunto, só quando o provedor declara `simpleKeyField`. */
+  private simpleKeyOf(
+    record: IntegrationConnectionRecord,
+    encryptionContext: Parameters<IntegrationCredentialCrypto["decrypt"]>[1],
+  ): string | undefined {
+    if (!this.options.crypto.isCredentialSet(record.credential, encryptionContext)) {
+      return this.options.crypto.decrypt(record.credential, encryptionContext);
+    }
+    const definition = this.options.providers.get(record.providerId);
+    if (!definition.simpleKeyField || !definition.credentialFields) return undefined;
+    const credentials = this.assertCredentialFields(
+      this.options.crypto.decryptCredentialSet(record.credential, encryptionContext),
+      definition.credentialFields,
+      definition.optionalCredentialFields,
+    );
+    return credentials[definition.simpleKeyField];
   }
 
   async resolveRuntimeCredentialSet(
@@ -397,10 +429,16 @@ export class IntegrationConnectionService {
       providerId,
       connectionId: record.id,
     };
-    if (!this.options.crypto.isCredentialSet(record.credential, encryptionContext)) {
-      return undefined;
-    }
     const definition = this.options.providers.get(providerId);
+    if (!this.options.crypto.isCredentialSet(record.credential, encryptionContext)) {
+      if (!definition.simpleKeyField) return undefined;
+      return {
+        credentials: Object.freeze({
+          [definition.simpleKeyField]: this.options.crypto.decrypt(record.credential, encryptionContext),
+        }),
+        ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
+      };
+    }
     if (!definition.credentialFields) return undefined;
     const credentials = this.assertCredentialFields(
       this.options.crypto.decryptCredentialSet(record.credential, encryptionContext),
@@ -427,17 +465,17 @@ export class IntegrationConnectionService {
       providerId,
       connectionId: record.id,
     };
-    if (this.options.crypto.isCredentialSet(record.credential, encryptionContext)) {
-      return undefined;
-    }
+    const apiKey = this.simpleKeyOf(record, encryptionContext);
+    if (apiKey === undefined) return undefined;
     return {
       id: record.id,
       tenantId: record.tenantId,
       companyId: record.companyId,
       providerId,
       credential: {
-        apiKey: this.options.crypto.decrypt(record.credential, encryptionContext),
+        apiKey,
         ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
+        connectionRef: integrationConnectionRef(record),
       },
     };
   }

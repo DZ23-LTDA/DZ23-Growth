@@ -21,6 +21,8 @@ const V1_INTEGRATION_PROVIDERS = [
   "pix_bcb",
   "parceiro_asaas",
   "stripe_connect",
+  // F4-D5 (DEC-69, decisão da F4): chave de API do emissor fiscal principal, por empresa.
+  "open_notas_br",
 ] as const;
 
 describe("escopo do registro de integrações (v1)", () => {

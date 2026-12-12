@@ -2,6 +2,7 @@ import type { BrowserContext, Page, Route } from "@playwright/test";
 import { ACCESS_ACTIONS, ACCESS_RESOURCES } from "../../backend/shared/src/access-control";
 import type { BusinessBranch } from "../../backend/shared/src/business-branch";
 import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
+import { fiscalFixtureFor } from "./fiscal-fixtures";
 
 /**
  * Sessão simulada do dono da empresa A (F1-I2; mesmo molde do `performance-shell.spec.ts` da I4).
@@ -149,6 +150,9 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   if (url.pathname.startsWith("/api/public/charges/")) {
     return json(200, { success: true, data: PUBLIC_CHARGE });
   }
+  // F4-J1: a nota fiscal do seed (lista, detalhe) e o que as telas fiscais leem para abrir (modelos, estabelecimento, contadores).
+  const fiscal = fiscalFixtureFor(url.pathname, branch);
+  if (fiscal !== undefined) return json(200, { success: true, data: fiscal });
   const fixture = OBJECT_FIXTURES[url.pathname];
   if (fixture) return json(200, { success: true, data: fixture(branch) });
   // Demais telas: lista vazia (estado "vazio" real de uma empresa recém-criada).

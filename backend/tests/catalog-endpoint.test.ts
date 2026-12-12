@@ -21,7 +21,15 @@ import { validEnv } from './helpers/env.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../api/src/audit-trail/index.js';
-import type { FiscalReferenceMatch, FiscalReferenceRepository, FiscalReferenceRow } from '../api/src/fiscal-reference/index.js';
+import type { FiscalCodeType } from '../shared/src/fiscal-codes.js';
+import type {
+  FiscalReferenceEntry,
+  FiscalReferenceMatch,
+  FiscalReferenceRepository,
+  FiscalReferenceRow,
+  FiscalReferenceSearchInput,
+  FiscalReferenceVigency,
+} from '../api/src/fiscal-reference/index.js';
 import type { PresetProfileKey } from '../api/src/access-control/access.types.js';
 import '../api/src/plugins/auth.js';
 
@@ -31,8 +39,8 @@ import '../api/src/plugins/auth.js';
  *   - perfil decide ANTES do corpo: vendedor (produtos só ver) não cria, não edita, não reajusta;
  *     perfil vazio recebe 403 ACCESS_* em toda rota do fragmento f2-catalogo (inventário);
  *   - códigos fiscais conferidos contra as tabelas oficiais da A5 (amostra oficial de 50 linhas):
- *     NCM/CEST/NBS/cClassTrib fora da tabela → 422 FISCAL_CODE_UNKNOWN; fora de vigência → 422
- *     FISCAL_CODE_EXPIRED; tabela vazia → aceito com aviso FISCAL_CODES_UNVERIFIED; máscara aceita;
+ *     NCM/CEST/NBS/cClassTrib fora da tabela → 422 FISCAL_CODE_UNKNOWN; fora de vigência → aceito com o
+ *     aviso FISCAL_CODE_NOT_VALID_ON (F4-B6); tabela vazia → aceito com aviso FISCAL_CODES_UNVERIFIED; máscara aceita;
  *   - aviso NCM_MISSING; kit com componente inativo 422; SKU repetido 409; em uso 409;
  *   - idempotência: mesma idempotencyKey devolve o mesmo item (um só); duplicar;
  *   - reajuste: prévia + aplicação mudam só os filtrados; mesma chave não reaplica; preço mudado
@@ -70,11 +78,16 @@ class MutableFiscalRepository implements FiscalReferenceRepository {
   private inner(): InMemoryFiscalReferenceRepository {
     return new InMemoryFiscalReferenceRepository(this.rows);
   }
-  search(input: Parameters<FiscalReferenceRepository['search']>[0]): Promise<FiscalReferenceMatch[]> {
-    return this.inner().search(input);
+  search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]>;
+  search(type: FiscalCodeType, q: string, on: string, tenantId: string): Promise<FiscalReferenceEntry[]>;
+  search(first: FiscalReferenceSearchInput | FiscalCodeType, q = '', on = '', tenantId = ''): Promise<FiscalReferenceMatch[] | FiscalReferenceEntry[]> {
+    return typeof first === 'string' ? this.inner().search(first, q, on, tenantId) : this.inner().search(first);
   }
-  findByCode(input: Parameters<FiscalReferenceRepository['findByCode']>[0]): Promise<FiscalReferenceMatch[]> {
+  findByCode(input: Parameters<FiscalReferenceRepository['findByCode']>[0]): Promise<FiscalReferenceVigency[]> {
     return this.inner().findByCode(input);
+  }
+  findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null> {
+    return this.inner().findValid(type, code, on, tenantId);
   }
   hasAny(type: Parameters<FiscalReferenceRepository['hasAny']>[0]): Promise<boolean> {
     return this.inner().hasAny(type);
@@ -133,7 +146,7 @@ async function buildFixture(options: FixtureOptions = {}) {
   await registerErrorHandlerPlugin(app);
   await registerCatalogRoutes(app, config, {
     backend: inMemoryCatalogBackend(repository),
-    fiscal: new FiscalReferenceService({ repository: fiscalRepository, now: () => TODAY }),
+    fiscal: new FiscalReferenceService({ repository: fiscalRepository }),
     audit: options.audit ?? new AuditTrailService({ repository: store, nodeEnv: 'test' }),
     now: () => clock(),
   });
@@ -265,13 +278,17 @@ describe('F2-B4: códigos fiscais conferidos contra as tabelas oficiais (A5)', (
     expect(response.body.error?.details?.fields.map((field: { field: string }) => field.field)).toEqual(['fiscal.cest', 'fiscal.nbs', 'fiscal.cClassTrib']);
   });
 
-  it('código que existe mas não vale hoje → 422 FISCAL_CODE_EXPIRED', async () => {
+  it('código que existe mas não vale hoje → 201 com o aviso FISCAL_CODE_NOT_VALID_ON (F4-B6: o cadastro não bloqueia)', async () => {
     const rows = sampleRows.map((row) => (row.type === 'ncm' && row.code === KNOWN.ncm ? { ...row, validTo: '2026-06-30' } : row));
     const { app } = await buildFixture({ fiscalRows: rows });
     const response = await call(app, 'dono', 'POST', '/api/catalog/items', product());
-    expect(response.status).toBe(422);
-    expect(response.body.error?.code).toBe('FISCAL_CODE_EXPIRED');
-    expect(response.body.error?.details?.fields).toEqual([{ field: 'fiscal.ncm', code: KNOWN.ncm, reason: 'expired' }]);
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    expect(response.body.data.warnings).toEqual([
+      expect.objectContaining({ code: 'FISCAL_CODE_NOT_VALID_ON', severity: 'warning', field: 'fiscal.ncm', message: expect.stringContaining('30/06/2026') }),
+    ]);
+    // A leitura do item repete o aviso.
+    const read = await call(app, 'dono', 'GET', `/api/catalog/items/${response.body.data.item.id}`);
+    expect(read.body.data.warnings.map((warning: { code: string }) => warning.code)).toEqual(['FISCAL_CODE_NOT_VALID_ON']);
   });
 
   it('tabela ainda não carregada: código de formato certo é aceito com aviso FISCAL_CODES_UNVERIFIED', async () => {
@@ -683,5 +700,43 @@ describe('F2-FIX15: variação em uso e ciclo de categoria pela API', () => {
       code: 'CATEGORY_CYCLE',
       message: 'A categoria-pai escolhida fica dentro desta categoria (formaria um ciclo). Escolha outra categoria-pai.',
     });
+  });
+});
+
+describe('F4 (ONB-T10): código de tributação nacional do serviço (cTribNac, Lista de Serviços Nacional)', () => {
+  const ctribRow = (code: string, parentCode: string | null): FiscalReferenceRow => ({
+    type: 'ctribnac', code, description: `Serviço ${code} SINTETICO`, validFrom: '2026-01-22', validTo: null,
+    source: 'Anexo B SINTETICO', sourceVersion: 'v1.01 SINTETICO', attributes: {}, parentCode,
+  });
+  const rows = () => [...sampleRows, ctribRow('010701', '0107'), ctribRow('010702', '0107'), ctribRow('010101', '0101')];
+  const service = (fiscal: Record<string, unknown>) => product({ type: 'servico', unit: 'H', fiscal });
+
+  it('serviço com cTribNac da tabela (com ou sem máscara) e coerente com a LC 116 é gravado só com dígitos', async () => {
+    const { app } = await buildFixture({ fiscalRows: rows() });
+    const response = await call(app, 'dono', 'POST', '/api/catalog/items', service({ serviceCodeLc116: '01.07', cTribNac: '01.07.02' }));
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    expect(response.body.data.item.fiscal).toMatchObject({ serviceCodeLc116: '01.07', cTribNac: '010702' });
+    expect(response.body.data.warnings).toEqual([]);
+  });
+
+  it('cTribNac fora da tabela → 422 FISCAL_CODE_UNKNOWN com o campo, nada gravado', async () => {
+    const { app, repository } = await buildFixture({ fiscalRows: rows() });
+    const response = await call(app, 'dono', 'POST', '/api/catalog/items', service({ serviceCodeLc116: '01.07', cTribNac: '010799' }));
+    expect(response.status).toBe(422);
+    expect(response.body.error?.code).toBe('FISCAL_CODE_UNKNOWN');
+    expect(response.body.error?.details?.fields).toEqual([{ field: 'fiscal.cTribNac', code: '010799', reason: 'not_found' }]);
+    expect((await repository.list(scopeA, { page: 1, pageSize: 50 })).total).toBe(0);
+  });
+
+  it('cTribNac de outro item da LC 116, em produto ou fora do formato → 422 CATALOG_ITEM_INVALID', async () => {
+    const { app } = await buildFixture({ fiscalRows: rows() });
+    const mismatch = await call(app, 'dono', 'POST', '/api/catalog/items', service({ serviceCodeLc116: '01.07', cTribNac: '010101' }));
+    expect(mismatch.status).toBe(422);
+    expect(mismatch.body.error?.details?.issues).toEqual([expect.objectContaining({ code: 'CTRIBNAC_LC116_MISMATCH', field: 'fiscal.cTribNac' })]);
+    const onProduct = await call(app, 'dono', 'POST', '/api/catalog/items', product({ fiscal: { ncm: KNOWN.ncm, cTribNac: '010701' } }));
+    expect(onProduct.status).toBe(422);
+    expect(onProduct.body.error?.details?.issues).toEqual([expect.objectContaining({ code: 'CTRIBNAC_NOT_SERVICE', field: 'fiscal.cTribNac' })]);
+    const badFormat = await call(app, 'dono', 'POST', '/api/catalog/items', service({ serviceCodeLc116: '01.07', cTribNac: '10701' }));
+    expect(badFormat.body.error?.details?.issues).toEqual([expect.objectContaining({ code: 'FISCAL_FORMAT_INVALID', field: 'fiscal.cTribNac' })]);
   });
 });

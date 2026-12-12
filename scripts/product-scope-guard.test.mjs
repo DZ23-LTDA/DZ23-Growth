@@ -104,14 +104,10 @@ const ARQUIVOS_REPO = [...CONTEUDO_REPO.keys()];
 
 test('legado: a varredura do repositório inteiro lê arquivos de fora das raízes de código', () => {
   assert.ok(ARQUIVOS_REPO.length >= 1000, `só ${ARQUIVOS_REPO.length} arquivos na varredura do repositório`);
-  for (const fora of ['BACKLOG.md', 'README.md', 'backend/docs/go-live-final-readiness.md']) {
+  for (const fora of ['README.md', 'backend/docs/technical-manual.md']) {
     if (existsSync(path.join(RAIZ, fora))) assert.ok(ARQUIVOS_REPO.includes(fora), `${fora} fora da varredura`);
   }
   assert.equal(ARQUIVOS_REPO.some((rel) => rel.startsWith('docs/') && rel.endsWith('.md')), false, 'docs/**/*.md é histórico e fica fora');
-  assert.equal(ARQUIVOS_REPO.some((rel) => rel.startsWith('docs/arquivo/')), false, 'docs/arquivo/ é histórico e fica fora');
-  if (existsSync(path.join(RAIZ, 'docs/audit/core-inventory.json'))) {
-    assert.ok(ARQUIVOS_REPO.includes('docs/audit/core-inventory.json'), 'JSON gerado em docs/ precisa ser varrido');
-  }
 });
 
 // F0-D9b: a varredura do legado não tem lista fechada de extensões. Unidades systemd, Python,

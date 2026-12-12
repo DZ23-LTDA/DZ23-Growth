@@ -21,7 +21,10 @@ describe('suggestBranchFromCnae — tabela por divisão e exceções por classe'
     ['4120400', 'servicos', 'obras_instalacoes', 'alta'],
     ['6920601', 'servicos', 'servicos_profissionais', 'alta'],
     ['9602501', 'servicos', 'servicos_gerais', 'alta'],
-    ['4930202', 'servicos', 'servicos_gerais', 'alta'],
+    // F4-M7: transporte rodoviário de carga ganhou subtipo próprio (antes caía em "servicos_gerais").
+    ['4930202', 'servicos', 'transporte_carga', 'alta'],
+    ['6110801', 'servicos', 'telecom', 'alta'],
+    ['3520401', 'industria', 'gas_canalizado', 'alta'],
   ] as const)('%s → %s/%s/%s', (cnae, branch, subtype, confidence) => {
     const result = suggestBranchFromCnae(cnae);
     expect(result).not.toBeNull();

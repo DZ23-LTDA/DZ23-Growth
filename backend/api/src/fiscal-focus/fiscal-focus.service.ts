@@ -1,5 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
-
 import { FiscalFocusError, fiscalErrorCode } from './fiscal-focus.errors.js';
 
 import type { IntegrationConnectionService } from '../integration-connections/index.js';
@@ -13,9 +11,6 @@ import type {
   FiscalDocumentType,
   FiscalDocumentView,
   FiscalOwnershipScope,
-  FiscalCertificateInput,
-  FiscalCertificateResult,
-  FiscalExtendedProviderClient,
   FiscalOperation,
   FiscalProviderClient,
   FiscalProviderCredential,
@@ -31,42 +26,14 @@ export interface FiscalFocusServiceOptions {
   /** Cliente da Focus NFe, o único provedor fiscal (D4). */
   client: FiscalProviderClient;
   now?: () => Date;
-  /**
-   * D18 (F0-D6c): cota de notas do mês da empresa. `assertAvailable` confere
-   * antes de reservar a referência (402 cedo, sem gastar); `consume` gasta só
-   * depois que o insert da reserva vence (replay não gasta); `refund` devolve
-   * quando o provedor recusa antes de emitir.
-   */
-  issueQuota?: FiscalIssueQuota;
-  /**
-   * F0-D6d (Qwen F): falhas de limpeza (desfazer a reserva, devolver a cota) ficam
-   * registradas aqui, só com código e nome do erro — nunca payload nem credencial.
-   */
-  logger?: FiscalServiceLogger;
 }
 
-export type FiscalServiceLogger = {
-  error(context: Record<string, unknown>, message: string): void;
-};
-
-export type FiscalIssueQuota = {
-  assertAvailable(scope: { tenantId: string; companyId: string }): Promise<void>;
-  consume(scope: { tenantId: string; companyId: string }): Promise<void>;
-  refund(scope: { tenantId: string; companyId: string }): Promise<void>;
-};
-
 /**
- * Falhas em que a nota com certeza não foi emitida: o provedor respondeu
- * recusando, ou a requisição nem saiu (FISCAL_PROVIDER_UNREACHABLE só para erro
- * de conexão antes de enviar: recusa, DNS). Timeout (504) e conexão caída depois
- * de conectar (FISCAL_PROVIDER_CONNECTION_LOST) podem ter emitido: não devolve.
+ * F4-L1: o serviço do caminho antigo ficou só com a LEITURA das notas antigas (prontidão, lista, detalhe, XML/DANFE,
+ * reconsulta e conciliação das pendentes). Emitir com payload cru, cancelar e enviar o certificado saíram: as rotas
+ * antigas respondem 410 com o caminho v2 (plugins/public-fiscal-focus.ts) e o banco recusa nota nova sem origem e
+ * cálculo (migração 20261210001430).
  */
-const NOT_ISSUED_CODES: ReadonlySet<string> = new Set([
-  'FISCAL_PROVIDER_REJECTED',
-  'FISCAL_PROVIDER_CREDENTIAL_REJECTED',
-  'FISCAL_PROVIDER_UNREACHABLE',
-]);
-
 export class FiscalFocusService {
   private readonly now: () => Date;
   constructor(private readonly options: FiscalFocusServiceOptions) {
@@ -98,46 +65,21 @@ export class FiscalFocusService {
     return records.filter((record) => !scope.ownOnly || record.createdBy === context.actorId).map(toView);
   }
 
-  async uploadCertificate(
-    context: FiscalActorContext,
-    input: FiscalCertificateInput,
-  ): Promise<FiscalCertificateResult> {
-    const provider = FISCAL_PROVIDER;
-    const runtime = await this.requiredProviderRuntime(context, provider);
-    const client = runtime.client as Partial<FiscalExtendedProviderClient>;
-    if (typeof client.uploadCertificate !== 'function') {
-      throw new FiscalFocusError(
-        'FISCAL_PROVIDER_CERTIFICATE_UNSUPPORTED',
-        'The selected fiscal provider does not support certificate upload.',
-        409,
-      );
-    }
-    try {
-      const result = await client.uploadCertificate(runtime.credential, input);
-      await this.options.repository.recordAudit({
-        ...context,
-        providerId: provider,
-        type: 'nfe',
-        reference: `certificate-${hash(input.cnpj)}`,
-        operation: 'certificate_upload',
-        outcome: 'success',
-        providerHttpStatus: result.providerHttpStatus,
-        occurredAt: this.now(),
-      });
-      return result;
-    } catch (error) {
-      await this.options.repository.recordAudit({
-        ...context,
-        providerId: provider,
-        type: 'nfe',
-        reference: `certificate-${hash(input.cnpj)}`,
-        operation: 'certificate_upload',
-        outcome: 'failure',
-        errorCode: fiscalErrorCode(error),
-        occurredAt: this.now(),
-      });
-      throw error;
-    }
+  /**
+   * FIX-O9 (item 9): "Notas do sistema anterior" — só `model_version = 1`, da mais nova para a mais antiga, por cursor opaco
+   * (base64url de [criação ISO, id], o padrão das listas paginadas do projeto); `nextCursor` `null` no fim. "Só os seus" igual
+   * à lista (WHERE antes do LIMIT).
+   */
+  async listLegacyPage(context: FiscalActorContext, limit: number, cursor: string | null, scope: FiscalOwnershipScope = {}):
+    Promise<{ items: FiscalDocumentView[]; nextCursor: string | null }> {
+    const before = cursor === null ? undefined : decodeLegacyCursor(cursor);
+    const records = await this.options.repository.list(context, limit + 1, {
+      legacyOnly: true, ...(scope.ownOnly ? { createdBy: context.actorId } : {}), ...(before ? { before } : {}),
+    });
+    const visible = records.filter((record) => (!scope.ownOnly || record.createdBy === context.actorId) && (record.modelVersion ?? 1) === 1);
+    const page = visible.slice(0, limit);
+    const last = page[page.length - 1];
+    return { items: page.map(toView), nextCursor: visible.length > limit && last ? encodeLegacyCursor(last) : null };
   }
 
   async get(context: FiscalActorContext, id: string, scope: FiscalOwnershipScope = {}): Promise<FiscalDocumentView> {
@@ -171,104 +113,6 @@ export class FiscalFocusService {
       return artifact;
     } catch (error) {
       await this.auditFailure(context, record.providerId, record.type, record.reference, 'download_artifact', error, record.id);
-      throw error;
-    }
-  }
-
-  async issue(
-    context: FiscalActorContext,
-    input: {
-      type: FiscalDocumentType;
-      reference: string;
-      payload: Record<string, unknown>;
-      idempotencyKey: string;
-    },
-  ): Promise<FiscalDocumentView> {
-    const keyHash = hash(input.idempotencyKey);
-    const requestHash = hash(stableJson({ type: input.type, reference: input.reference, payload: input.payload }));
-    const replay = await this.options.repository.findByIssueIdempotencyKey(context, keyHash);
-    if (replay) return this.assertReplay(replay, requestHash);
-    const referenceRecord = await this.options.repository.findByReference(
-      context, input.type, input.reference,
-    );
-    if (referenceRecord) {
-      if (referenceRecord.issueRequestHash === requestHash) return toView(referenceRecord);
-      throw new FiscalFocusError(
-        'FISCAL_REFERENCE_CONFLICT',
-        'This fiscal reference is already associated with another request.',
-        409,
-      );
-    }
-
-    const quotaScope = { tenantId: context.tenantId, companyId: context.companyId };
-    await this.options.issueQuota?.assertAvailable(quotaScope);
-    const provider = FISCAL_PROVIDER;
-    const runtime = await this.requiredProviderRuntime(context, provider);
-    const timestamp = this.now();
-    const reservation: FiscalDocumentRecord = {
-      id: randomUUID(),
-      tenantId: context.tenantId,
-      companyId: context.companyId,
-      providerId: provider,
-      type: input.type,
-      reference: input.reference,
-      issueIdempotencyKeyHash: keyHash,
-      issueRequestHash: requestHash,
-      providerStatus: 'submitting',
-      providerHttpStatus: 0,
-      providerResponse: {},
-      createdBy: context.actorId,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    };
-    if (!await this.options.repository.insert(reservation)) {
-      const concurrent = await this.options.repository.findByIssueIdempotencyKey(context, keyHash)
-        ?? await this.options.repository.findByReference(context, input.type, input.reference);
-      if (concurrent?.issueRequestHash === requestHash) return toView(concurrent);
-      throw new FiscalFocusError(
-        'FISCAL_IDEMPOTENCY_CONFLICT',
-        'The idempotency key or fiscal reference is already in use.',
-        409,
-      );
-    }
-    // A reserva venceu: só agora a nota gasta cota. Sem cota (corrida com outra
-    // emissão), desfaz a reserva para a mesma chave valer depois.
-    try {
-      await this.options.issueQuota?.consume(quotaScope);
-    } catch (error) {
-      // Qwen F: se desfazer a reserva falhar, o erro original (o 402) é o que sobe.
-      await this.options.repository.deleteSubmittingReservation(reservation).catch((cleanupError: unknown) => {
-        this.logCleanupFailure('fiscal_reservation_rollback_failed', cleanupError, 'Fiscal reservation rollback failed after quota refusal.');
-      });
-      throw error;
-    }
-    try {
-      const result = await runtime.client.issue(
-        runtime.credential, input.type, input.reference, input.payload,
-      );
-      const record = await this.options.repository.update({
-        ...reservation,
-        providerStatus: result.providerStatus,
-        providerHttpStatus: result.httpStatus,
-        providerResponse: result.payload,
-        updatedAt: this.now(),
-      });
-      await this.audit(context, record, 'issue', 'success', result.httpStatus);
-      return toView(record);
-    } catch (error) {
-      await this.options.repository.update({
-        ...reservation,
-        providerStatus: 'error',
-        providerHttpStatus: error instanceof FiscalFocusError ? error.statusCode : 500,
-        providerResponse: error instanceof FiscalFocusError ? (error.details ?? {}) : {},
-        updatedAt: this.now(),
-      }).catch(() => undefined);
-      await this.auditFailure(context, provider, input.type, input.reference, 'issue', error);
-      if (error instanceof FiscalFocusError && NOT_ISSUED_CODES.has(error.code)) {
-        await this.options.issueQuota?.refund(quotaScope).catch((refundError: unknown) => {
-          this.logCleanupFailure('fiscal_quota_refund_failed', refundError, 'Fiscal quota refund failed after provider refusal.');
-        });
-      }
       throw error;
     }
   }
@@ -314,71 +158,6 @@ export class FiscalFocusService {
     return { inspected: candidates.length, reconciled: documents.length, failed, documents };
   }
 
-  async cancel(
-    context: FiscalActorContext,
-    id: string,
-    input: { justification: string; idempotencyKey: string },
-  ): Promise<FiscalDocumentView> {
-    const record = await this.requiredDocument(context, id);
-    const keyHash = hash(input.idempotencyKey);
-    const requestHash = hash(stableJson({ id, justification: input.justification }));
-    if (record.cancelIdempotencyKeyHash) {
-      if (
-        record.cancelIdempotencyKeyHash === keyHash
-        && record.cancelRequestHash === requestHash
-      ) {
-        if (record.cancelledAt) return toView(record);
-        throw new FiscalFocusError(
-          'FISCAL_CANCEL_STATUS_UNCERTAIN',
-          'The cancellation request may have reached the fiscal provider. Refresh the document status before retrying.',
-          409,
-        );
-      }
-      throw new FiscalFocusError(
-        'FISCAL_CANCEL_IDEMPOTENCY_CONFLICT',
-        'This document already has a different cancellation request.',
-        409,
-      );
-    }
-    const claimed = await this.options.repository.claimCancellation(record, keyHash, requestHash);
-    if (!claimed) {
-      const concurrent = await this.requiredDocument(context, id);
-      if (
-        concurrent.cancelIdempotencyKeyHash === keyHash
-        && concurrent.cancelRequestHash === requestHash
-      ) return toView(concurrent);
-      throw new FiscalFocusError(
-        'FISCAL_CANCEL_IDEMPOTENCY_CONFLICT',
-        'This document already has a different cancellation request.',
-        409,
-      );
-    }
-    try {
-      const runtime = await this.requiredProviderRuntime(context, claimed.providerId);
-      const result = await runtime.client.cancel(
-        runtime.credential,
-        claimed.type,
-        claimed.reference,
-        input.justification,
-      );
-      const updated = await this.options.repository.update({
-        ...claimed,
-        providerStatus: result.providerStatus,
-        providerHttpStatus: result.httpStatus,
-        providerResponse: { ...claimed.providerResponse, ...result.payload },
-        cancelIdempotencyKeyHash: keyHash,
-        cancelRequestHash: requestHash,
-        cancelledAt: this.now(),
-        updatedAt: this.now(),
-      });
-      await this.audit(context, updated, 'cancel', 'success', result.httpStatus);
-      return toView(updated);
-    } catch (error) {
-      await this.auditFailure(context, claimed.providerId, claimed.type, claimed.reference, 'cancel', error, claimed.id);
-      throw error;
-    }
-  }
-
   private async providerRuntime(
     context: FiscalActorContext,
     provider: FiscalProviderId,
@@ -419,17 +198,6 @@ export class FiscalFocusService {
     return record;
   }
 
-  private assertReplay(record: FiscalDocumentRecord, requestHash: string): FiscalDocumentView {
-    if (record.issueRequestHash !== requestHash) {
-      throw new FiscalFocusError(
-        'FISCAL_IDEMPOTENCY_CONFLICT',
-        'The idempotency key was already used with another request.',
-        409,
-      );
-    }
-    return toView(record);
-  }
-
   private async audit(
     context: FiscalActorContext,
     record: FiscalDocumentRecord,
@@ -450,14 +218,6 @@ export class FiscalFocusService {
       ...(errorCode ? { errorCode } : {}),
       occurredAt: this.now(),
     });
-  }
-
-  private logCleanupFailure(event: string, error: unknown, message: string): void {
-    this.options.logger?.error({
-      event,
-      errorCode: fiscalErrorCode(error),
-      errorName: error instanceof Error ? error.name : typeof error,
-    }, message);
   }
 
   private async auditFailure(
@@ -499,15 +259,26 @@ export function toView(record: FiscalDocumentRecord): FiscalDocumentView {
   };
 }
 
-function hash(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
+const LEGACY_CURSOR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+const LEGACY_CURSOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** FIX-O9 (item 9): cursor opaco da lista das notas antigas (base64url de [criação ISO, id]). */
+function encodeLegacyCursor(record: Pick<FiscalDocumentRecord, 'createdAt' | 'id'>): string {
+  return Buffer.from(JSON.stringify([record.createdAt.toISOString(), record.id]), 'utf8').toString('base64url');
 }
 
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`;
+function decodeLegacyCursor(value: string): { createdAt: Date; id: string } {
+  const invalid = () => new FiscalFocusError('FISCAL_LEGACY_CURSOR_INVALID', 'A página pedida das notas do sistema anterior não é válida. Volte para a primeira página.', 400);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  } catch {
+    throw invalid();
   }
-  return JSON.stringify(value);
+  if (!Array.isArray(parsed) || parsed.length !== 2) throw invalid();
+  const [createdAt, id] = parsed as unknown[];
+  if (typeof createdAt !== 'string' || !LEGACY_CURSOR_TIME.test(createdAt) || typeof id !== 'string' || !LEGACY_CURSOR_ID.test(id)) throw invalid();
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime()) || date.toISOString() !== createdAt) throw invalid();
+  return { createdAt: date, id: id.toLowerCase() };
 }

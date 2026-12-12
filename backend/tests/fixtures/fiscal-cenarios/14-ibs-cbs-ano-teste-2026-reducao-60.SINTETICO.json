@@ -1,0 +1,197 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "14",
+  "titulo": "IBS/CBS do ano-teste 2026 com redução de 60% da cClassTrib (200035)",
+  "porque": "Em 2026 a CBS (0,9%) e o IBS (0,1%) são só destacados; a cClassTrib 200035 (higiene pessoal, Anexo VIII) reduz a alíquota em 60%: CBS efetiva 0,36% e IBS 0,04%.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    },
+    {
+      "act": "Nota Técnica 2025.002 v1.61 (RTC — IBS, CBS e IS na NF-e/NFC-e)",
+      "article": "UB27/UB28 (redução da cClassTrib aplicada à alíquota: pAliqEfet = p × (1 − pRed))",
+      "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=YtdheW9Fohk="
+    },
+    {
+      "act": "Lei Complementar nº 87, de 13 de setembro de 1996 (redação vigente)",
+      "article": "art. 13, I e § 1º (base do ICMS: valor da operação, frete e seguro; o desconto incondicional não entra) e § 2º (IPI fora da base entre contribuintes)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Lei nº 10.637, de 30 de dezembro de 2002 (texto compilado)",
+      "article": "art. 2º (PIS não cumulativo de 1,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm"
+    },
+    {
+      "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
+      "article": "art. 2º (COFINS não cumulativa de 7,6%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.icms.interna.sp.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "ufOrigin": "SP",
+        "ufDestination": "SP"
+      },
+      "ratePpm": 180000
+    },
+    {
+      "id": "nacional.pis.nao-cumulativo.lucro-real",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 16500
+    },
+    {
+      "id": "nacional.cofins.nao-cumulativa.lucro-real",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 76000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_real",
+    "crt": "3",
+    "pisCofinsRegime": "nao_cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "creme-dental",
+        "description": "Creme dental SINTETICO",
+        "ncm": "33061000",
+        "quantity": "10",
+        "unitCents": 1000,
+        "cclasstrib": "200035"
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "creme-dental",
+        "cfop": "5102",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 10000,
+            "aliquotaPpm": 180000,
+            "valor": 1800,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 10000,
+            "aliquotaPpm": 16500,
+            "valor": 165,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.nao-cumulativo.lucro-real@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 10000,
+            "aliquotaPpm": 76000,
+            "valor": 760,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.nao-cumulativa.lucro-real@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "200",
+            "base": 7275,
+            "aliquotaPpm": 3600,
+            "valor": 26,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "200",
+            "base": 7275,
+            "aliquotaPpm": 400,
+            "valor": 3,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "200",
+            "base": 7275,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 10000,
+      "documento": 10000,
+      "retido": 0,
+      "liquidoEsperado": 10000,
+      "impostos": {
+        "icms": 1800,
+        "pis": 165,
+        "cofins": 760,
+        "cbs": 26,
+        "ibs_uf": 3,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

@@ -22,7 +22,8 @@ export type FinanceServiceErrorCode =
   | 'FINANCE_TRANSFER_NOT_FOUND'
   | 'FINANCE_REVERSAL_OF_REVERSAL'
   | 'FINANCE_RENEGOTIATION_INVALID'
-  | 'FINANCE_BANK_ACCOUNT_INACTIVE';
+  | 'FINANCE_BANK_ACCOUNT_INACTIVE'
+  | 'FINANCE_SETTLEMENT_FROM_FISCAL';
 
 export const FINANCE_SERVICE_ERRORS: Record<FinanceServiceErrorCode, { status: number; message: string }> = {
   FINANCE_INPUT_INVALID: { status: 422, message: 'Dados do lançamento inválidos. Confira os campos e tente de novo.' },
@@ -57,6 +58,11 @@ export const FINANCE_SERVICE_ERRORS: Record<FinanceServiceErrorCode, { status: n
     message: 'Renegocie parcelas em aberto do mesmo cliente ou fornecedor, na mesma direção, com valor final maior que zero.',
   },
   FINANCE_BANK_ACCOUNT_INACTIVE: { status: 422, message: 'Esta conta está desativada. Reative a conta ou escolha outra.' },
+  // F4-H4: retenção na fonte e abatimento por devolução são baixas sem caixa do contrato fiscal (ADR-0006).
+  FINANCE_SETTLEMENT_FROM_FISCAL: {
+    status: 409,
+    message: 'Esta baixa veio da nota fiscal (retenção na fonte ou devolução) e não tem dinheiro em conta: ela só sai cancelando ou corrigindo a nota em Notas fiscais.',
+  },
 };
 
 export class FinanceServiceError extends Error {

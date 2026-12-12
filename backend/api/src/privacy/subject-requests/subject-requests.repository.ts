@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { toCents } from '../../../../shared/src/money.js';
 import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
-import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, privacyErrors } from './subject-requests.types.js';
+import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, EMPTY_FISCAL_COUNTS, EMPTY_FISCAL_SNAPSHOT, privacyErrors } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { PartyTraces } from './party-anonymizer.js';
@@ -13,9 +13,12 @@ import type {
   AnonymizationOutcome,
   ContractSnapshot,
   ExportFinance,
+  ExportFiscal,
   ExportReceivable,
   FinanceAnonymizationCounts,
   FinanceSnapshot,
+  FiscalAnonymizationCounts,
+  FiscalSnapshot,
   NewSubjectRequest,
   PartyPersonalDataSource,
   PrivacyParty,
@@ -259,13 +262,14 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     return this.database.withTenantScope(scope, async (tx) => {
       const partyResult = await tx.execute(sql`
         SELECT id::text AS id, kind, roles, name, trade_name, document_kind, document_value, state_registration, state_registration_uf,
-               municipal_registration, email, phone, mobile, birth_date::text AS birth_date, notes, tags, active,
+               municipal_registration, foreign_tax_id, foreign_tax_id_absence_reason, email, phone, mobile, birth_date::text AS birth_date, notes, tags, active,
                deleted_at IS NOT NULL AS deleted, anonymized_at, retention_until::text AS retention_until, created_at, updated_at
           FROM public.parties WHERE ${by(scope)} AND id = ${partyId}::uuid
       `);
       const party = partyResult.rows[0] as {
         id: string; kind: PartyKind; roles: PartyRole[]; name: string; trade_name: string | null; document_kind: string | null; document_value: string | null;
-        state_registration: string | null; state_registration_uf: string | null; municipal_registration: string | null; email: string | null; phone: string | null;
+        state_registration: string | null; state_registration_uf: string | null; municipal_registration: string | null;
+        foreign_tax_id: string | null; foreign_tax_id_absence_reason: string | null; email: string | null; phone: string | null;
         mobile: string | null; birth_date: string | null; notes: string | null; tags: string[]; active: boolean; deleted: boolean;
         anonymized_at: Date | string | null; retention_until: string | null; created_at: Date | string; updated_at: Date | string;
       } | undefined;
@@ -292,6 +296,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
          ORDER BY i.due_date, d.id, i.number
       `);
       const finance = await loadFinanceExport(tx, scope, partyId, party.document_value);
+      // F4-H5: o fiscal da pessoa (notas em que é destinatária, recebidas dela e envios).
+      const fiscal = await loadFiscalExport(tx, scope, partyId, party.document_value);
       const contracts = await tx.execute(sql`
         SELECT id::text AS id, number, status, start_date::text AS start_date
           FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY number
@@ -325,6 +331,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
           stateRegistration: party.state_registration,
           stateRegistrationUf: party.state_registration_uf,
           municipalRegistration: party.municipal_registration,
+          foreignTaxId: party.foreign_tax_id ?? null,
+          foreignTaxIdAbsenceReason: party.foreign_tax_id_absence_reason ?? null,
           email: party.email,
           phone: party.phone,
           mobile: party.mobile,
@@ -378,6 +386,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         })),
         auditEvents: Number((audit.rows[0] as { total: number }).total),
         finance,
+        fiscal,
       };
     });
   }
@@ -495,6 +504,17 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     }));
   }
 
+  async fiscalOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot> {
+    if (!UUID.test(partyId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return { ...EMPTY_FISCAL_SNAPSHOT, documents: [] };
+    const rows = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status,
+        COALESCE((d.authorized_at AT TIME ZONE 'America/Sao_Paulo')::date, d.fact_date)::text AS fact_date
+        FROM public.fiscal_documents AS d
+       WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.model_version = 2 AND d.recipient_party_id = ${partyId}::uuid
+       ORDER BY d.fact_date, d.id`);
+    const documents = (rows.rows as Array<{ id: string; status: string; fact_date: string }>).map((row) => ({ id: row.id, status: row.status, factDate: row.fact_date }));
+    return { documents, pendingDocuments: documents.filter((row) => FISCAL_IN_TRANSIT.has(row.status)).length };
+  }
+
   async anonymize(tx: DatabaseTransaction, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     const id = sql`${apply.partyId}::uuid`;
     // F2-FIX13: e-mail, telefones e endereços da pessoa (e dos contatos) lidos ANTES de apagar — para
@@ -506,6 +526,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       UPDATE public.parties
          SET name = ${apply.anonymizedName}, trade_name = NULL, document_kind = NULL, document_value = NULL,
              state_registration = NULL, state_registration_uf = NULL, municipal_registration = NULL,
+             foreign_tax_id = NULL, foreign_tax_id_absence_reason = NULL,
              taxpayer_indicator = 'nao_contribuinte', email = NULL, phone = NULL, mobile = NULL, birth_date = NULL,
              notes = NULL, tags = '{}'::text[], credit_limit = NULL, credit_status = 'sem_consulta', active = false,
              anonymized_at = ${apply.at.toISOString()}::timestamptz, retention_until = ${apply.partyRetentionUntil}::date,
@@ -575,6 +596,12 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       SELECT dz23_private.f3_anonymize_party_dda(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol}, ${apply.previousDocument?.value ?? null}::text) AS count
     `);
     finance.ddaBoletos = Number((ddaResult.rows[0] as { count: number | string }).count ?? 0);
+    // F4-H5: o fiscal — pela função SECURITY DEFINER da 001390 (pessoa já anonimizada, pedido em aberto): a nota e o XML ficam
+    // (o gatilho de guarda não muda); saem o corpo cifrado da 1ª transmissão das notas finais, o e-mail mascarado dos envios ao
+    // cliente e o nome/documento das pendências da emissão automática.
+    const fiscalResult = await tx.execute(sql`SELECT dz23_private.f4_anonymize_party_fiscal(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol},
+      ${apply.previousName}, ${apply.previousDocument?.value ?? null}::text) AS counts`);
+    const fiscal = fiscalCountsOf((fiscalResult.rows[0] as { counts: unknown }).counts);
     // Vendas: o documento fica (guarda legal); a gravação recalcula o search_text pelo gatilho, para o
     // nome antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
@@ -643,6 +670,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         quoteEmails: Number(quoteCounts.emails ?? 0),
         quoteDecisionEvents: Number(quoteCounts.events ?? 0),
         finance,
+        fiscal,
       },
     };
   }
@@ -694,6 +722,63 @@ function financeCountsOf(raw: unknown): FinanceAnonymizationCounts {
   const counts = { ...EMPTY_FINANCE_COUNTS };
   for (const key of Object.keys(counts) as Array<keyof FinanceAnonymizationCounts>) counts[key] = Number(parsed?.[key] ?? 0);
   return counts;
+}
+
+/** F4-H5: as contagens devolvidas pela função do fiscal (campo ausente = 0). */
+function fiscalCountsOf(raw: unknown): FiscalAnonymizationCounts {
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<Record<keyof FiscalAnonymizationCounts, unknown>> | null;
+  const counts = { ...EMPTY_FISCAL_COUNTS };
+  for (const key of Object.keys(counts) as Array<keyof FiscalAnonymizationCounts>) counts[key] = Number(parsed?.[key] ?? 0);
+  return counts;
+}
+
+/** F4-H5: notas em trânsito na autoridade (o corpo cifrado ainda pode servir ao reenvio): recusam a anonimização. */
+const FISCAL_IN_TRANSIT: ReadonlySet<string> = new Set(['rascunho', 'enviando', 'processando', 'situacao_incerta', 'em_contingencia', 'cancelamento_pendente']);
+
+/**
+ * F4-H5: o fiscal da pessoa para a exportação (só dela): as notas v2 em que é a destinatária (com os arquivos guardados, entregues
+ * sob pedido pelo arquivo fiscal), as notas que ela emitiu contra a empresa (recebidas, pelo documento) e os envios da nota a ela
+ * (e-mail só mascarado). Escopo que não é uuid (as tabelas fiscais guardam uuid) não tem nada fiscal.
+ */
+async function loadFiscalExport(tx: DatabaseTransaction, scope: SubjectScope, partyId: string, document: string | null): Promise<ExportFiscal> {
+  if (!UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return { documents: [], received: [], deliveries: [] };
+  const where = sql`d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.model_version = 2 AND d.recipient_party_id = ${partyId}::uuid`;
+  const documents = await tx.execute(sql`
+    SELECT d.id::text AS id, d.type, d.purpose, d.canonical_status AS status, d.number, d.series, d.access_key, d.fact_date::text AS fact_date,
+           d.authorized_at, d.document_cents::text AS document_cents, d.environment
+      FROM public.fiscal_documents AS d WHERE ${where} ORDER BY d.fact_date, d.created_at, d.id`);
+  const files = await tx.execute(sql`
+    SELECT f.id::text AS id, f.document_id::text AS document_id, f.kind FROM public.fiscal_document_files AS f
+     WHERE f.tenant_id = ${scope.tenantId}::uuid AND f.company_id = ${scope.companyId}::uuid
+       AND f.document_id IN (SELECT d.id FROM public.fiscal_documents AS d WHERE ${where})
+     ORDER BY f.document_id, f.kind, f.id`);
+  const filesOf = new Map<string, Array<{ id: string; kind: string }>>();
+  for (const row of files.rows as Array<{ id: string; document_id: string; kind: string }>) {
+    filesOf.set(row.document_id, [...(filesOf.get(row.document_id) ?? []), { id: row.id, kind: row.kind }]);
+  }
+  const deliveries = await tx.execute(sql`
+    SELECT x.document_id::text AS document_id, x.recipient_mask, x.outcome, x.created_at FROM public.fiscal_deliveries AS x
+     WHERE x.tenant_id = ${scope.tenantId}::uuid AND x.company_id = ${scope.companyId}::uuid AND x.recipient_kind = 'cliente'
+       AND x.document_id IN (SELECT d.id FROM public.fiscal_documents AS d WHERE ${where})
+     ORDER BY x.created_at, x.id`);
+  const compact = (document ?? '').replace(/[^0-9A-Za-z]/gu, '').toUpperCase();
+  const received = compact.length >= 11 ? await tx.execute(sql`
+    SELECT r.id::text AS id, r.access_key, r.issuer_name, r.total_cents::text AS total_cents, r.issued_at FROM public.fiscal_received_documents AS r
+     WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.issuer_cnpj = ${compact}
+     ORDER BY r.issued_at NULLS LAST, r.id`) : { rows: [] };
+  return {
+    documents: (documents.rows as Array<{ id: string; type: string; purpose: string; status: string; number: string | null; series: string | null; access_key: string | null;
+      fact_date: string; authorized_at: Date | string | null; document_cents: string; environment: string | null }>).map((row) => ({
+      id: row.id, type: row.type, purpose: row.purpose, status: row.status, number: row.number, series: row.series, accessKey: row.access_key, factDate: row.fact_date,
+      authorizedAt: isoOrNull(row.authorized_at), totalCents: Number(row.document_cents), environment: row.environment, files: filesOf.get(row.id) ?? [],
+    })),
+    received: (received.rows as Array<{ id: string; access_key: string; issuer_name: string | null; total_cents: string | null; issued_at: Date | string | null }>).map((row) => ({
+      id: row.id, accessKey: row.access_key, issuerName: row.issuer_name, totalCents: row.total_cents === null ? null : Number(row.total_cents), issuedAt: isoOrNull(row.issued_at),
+    })),
+    deliveries: (deliveries.rows as Array<{ document_id: string; recipient_mask: string; outcome: string; created_at: Date | string }>).map((row) => ({
+      documentId: row.document_id, recipientMask: row.recipient_mask, outcome: row.outcome, sentAt: iso(row.created_at),
+    })),
+  };
 }
 
 /** F3-FIX7a: documento sem máscara (só letras e dígitos, maiúsculas), dos dois lados; curto demais = nenhum. */
@@ -879,6 +964,8 @@ export interface InMemoryPrivacySubjectsOptions {
   contracts?: (scope: SubjectScope, partyId: string) => Promise<ContractSnapshot[]>;
   /** F3-H1: o financeiro novo da pessoa (padrão: nada). */
   finance?: (scope: SubjectScope, partyId: string) => Promise<FinanceSnapshot>;
+  /** F4-H5: as notas da pessoa (padrão: nenhuma). */
+  fiscal?: (scope: SubjectScope, partyId: string) => Promise<FiscalSnapshot>;
 }
 
 type StoredRequest = { scopeKey: string; request: SubjectRequest; idempotencyKey: string | null };
@@ -1036,13 +1123,17 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     return this.options.finance?.(scope, partyId) ?? { ...EMPTY_FINANCE_SNAPSHOT };
   }
 
+  async fiscalOf(_tx: unknown, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot> {
+    return this.options.fiscal?.(scope, partyId) ?? { ...EMPTY_FISCAL_SNAPSHOT, documents: [] };
+  }
+
   async anonymize(_tx: unknown, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome> {
     if (this.memory.anonymized.has(apply.partyId)) throw privacyErrors.alreadyAnonymized();
     const before = await this.options.parties.get(scope, apply.partyId);
     if (!before) throw privacyErrors.partyNotFound();
     await this.options.parties.update(undefined, scope, apply.partyId, {
       name: apply.anonymizedName, tradeName: null, document: null, stateRegistration: null, stateRegistrationUf: null,
-      municipalRegistration: null, taxpayerIndicator: 'nao_contribuinte', email: null, phone: null, mobile: null, birthDate: null,
+      municipalRegistration: null, foreignTaxId: null, foreignTaxIdAbsenceReason: null, taxpayerIndicator: 'nao_contribuinte', email: null, phone: null, mobile: null, birthDate: null,
       notes: null, tags: [], addresses: [], contacts: [], creditLimitCents: null, creditStatus: 'sem_consulta', active: false,
     }, apply.actorId);
     const at = apply.at.toISOString();
@@ -1050,7 +1141,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0, finance: { ...EMPTY_FINANCE_COUNTS } },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0, finance: { ...EMPTY_FINANCE_COUNTS }, fiscal: { ...EMPTY_FISCAL_COUNTS } },
     };
   }
 }
@@ -1070,6 +1161,8 @@ function exportSubjectOf(party: Party, anonymizedAt: string | null): PartyPerson
     stateRegistration: party.stateRegistration ?? null,
     stateRegistrationUf: party.stateRegistrationUf ?? null,
     municipalRegistration: party.municipalRegistration ?? null,
+    foreignTaxId: party.foreignTaxId ?? null,
+    foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? null,
     email: party.email ?? null,
     phone: party.phone ?? null,
     mobile: party.mobile ?? null,

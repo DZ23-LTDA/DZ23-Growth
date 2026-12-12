@@ -224,51 +224,35 @@ describe('FiscalFocusService', () => {
     expect(() => normalizeCompanySettingsPatch({ fiscalProvider: ['eno', 'tas'].join('') })).toThrow();
     expect(() => normalizeCompanySettingsPatch({ fiscalProvider: 'unknown' })).toThrow();
   });
-  it('uploads the certificate through the selected tenant provider and audits only a CNPJ hash', async () => {
-    const repository = new InMemoryFiscalDocumentRepository();
-    const uploadCertificate = vi.fn(async () => ({ providerStatus: 'accepted', providerHttpStatus: 204 }));
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client: { uploadCertificate } as unknown as FocusNfeClient,
-    });
-    const input = {
-      certificate: Uint8Array.from([0x30, ...Array.from({ length: 800 }, () => 1)]),
-      password: 'must-not-be-audited',
-      cnpj: '12345678000190',
-      filename: 'empresa.pfx',
+  /**
+   * F4-L1: o serviço antigo só lê as notas antigas. Emitir, cancelar e enviar certificado saíram (as rotas antigas
+   * respondem 410; o de-para das asserções está em evidencias/F04/L1/README.md).
+   */
+  function legacyRecord(overrides: Partial<{ id: string; reference: string; type: 'nfe' | 'nfce' | 'nfse'; providerStatus: string; companyId: string }> = {}) {
+    const now = new Date('2026-07-25T15:00:00.000Z');
+    return {
+      tenantId: context.tenantId,
+      companyId: overrides.companyId ?? context.companyId,
+      id: overrides.id ?? '00000000-0000-4000-8000-0000000000a1',
+      providerId: 'focus_nfe' as const,
+      type: overrides.type ?? 'nfe' as const,
+      reference: overrides.reference ?? 'SALE123',
+      issueIdempotencyKeyHash: 'a'.repeat(64),
+      issueRequestHash: 'b'.repeat(64),
+      providerStatus: overrides.providerStatus ?? 'processando_autorizacao',
+      providerHttpStatus: 202,
+      providerResponse: {},
+      createdBy: context.actorId,
+      createdAt: now,
+      updatedAt: now,
     };
+  }
 
-    await service.uploadCertificate(context, input);
-
-    expect(uploadCertificate).toHaveBeenCalledOnce();
-    expect(repository.auditEvents[0]).toMatchObject({ operation: 'certificate_upload', outcome: 'success' });
-    expect(JSON.stringify(repository.auditEvents)).not.toContain(input.password);
-    expect(JSON.stringify(repository.auditEvents)).not.toContain(input.cnpj);
-  });
-  it('issues every document through Focus NFe with the tenant credential', async () => {
-    const repository = new InMemoryFiscalDocumentRepository();
-    const focusIssue = vi.fn(async () => ({
-      httpStatus: 202,
-      providerStatus: 'processando_autorizacao',
-      payload: { status: 'processando_autorizacao' },
-    }));
-    const integrations = integrationCredential();
-    const service = new FiscalFocusService({
-      repository,
-      integrations,
-      client: { issue: focusIssue } as unknown as FocusNfeClient,
-    });
-
-    const document = await service.issue(context, {
-      type: 'nfe', reference: 'SALEFOCUS1', payload: { items: [] },
-      idempotencyKey: 'fiscal-focus-sale-1',
-    });
-
-    expect(document.providerId).toBe('focus_nfe');
-    expect(focusIssue).toHaveBeenCalledOnce();
-    expect(integrations.resolveRuntimeCredential).toHaveBeenCalledWith(context, 'focus_nfe');
-    expect(repository.auditEvents[0]?.providerId).toBe('focus_nfe');
+  it('o serviço antigo não emite, não cancela e não envia certificado (F4-L1)', () => {
+    const methods = Object.getOwnPropertyNames(FiscalFocusService.prototype);
+    expect(methods).not.toContain('issue');
+    expect(methods).not.toContain('cancel');
+    expect(methods).not.toContain('uploadCertificate');
   });
 
   it('fails closed for a stored document from a removed fiscal provider', async () => {
@@ -279,193 +263,52 @@ describe('FiscalFocusService', () => {
       integrations: integrationCredential(),
       client: { consult: focusConsult } as unknown as FocusNfeClient,
     });
-    const now = new Date('2026-11-27T12:00:00.000Z');
-    const legacy = {
-      tenantId: context.tenantId,
-      companyId: context.companyId,
-      id: '00000000-0000-4000-8000-0000000000aa',
-      // Linha antiga de um provedor removido; a limpeza dos dados é da tarefa C1.
-      providerId: ['eno', 'tas'].join('') as unknown as 'focus_nfe',
-      type: 'nfe' as const,
-      reference: 'LEGACYPROVIDER1',
-      issueIdempotencyKeyHash: 'a'.repeat(64),
-      issueRequestHash: 'b'.repeat(64),
-      providerStatus: 'processing',
-      providerHttpStatus: 202,
-      providerResponse: {},
-      createdBy: context.actorId,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await repository.insert(legacy);
+    // Linha antiga de um provedor removido; a limpeza dos dados é da tarefa C1.
+    const legacy = { ...legacyRecord({ id: '00000000-0000-4000-8000-0000000000aa', reference: 'LEGACYPROVIDER1', providerStatus: 'processing' }),
+      providerId: ['eno', 'tas'].join('') as unknown as 'focus_nfe' };
+    repository.seed(legacy);
 
     await expect(service.consult(context, legacy.id)).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_NOT_SUPPORTED' });
     expect(focusConsult).not.toHaveBeenCalled();
   });
 
-  it('issues once and replays the persisted response for the same idempotency request', async () => {
-    const repository = new InMemoryFiscalDocumentRepository();
-    const issue = vi.fn(async () => ({
-      httpStatus: 202,
-      providerStatus: 'processando_autorizacao',
-      payload: { status: 'processando_autorizacao' },
-    }));
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client: { issue } as unknown as FocusNfeClient,
-      now: () => new Date('2026-07-25T15:00:00.000Z'),
-    });
-    const request = {
-      type: 'nfe' as const,
-      reference: 'SALE123',
-      payload: { natureza_operacao: 'Venda' },
-      idempotencyKey: 'fiscal-sale-123-v1',
-    };
-
-    const first = await service.issue(context, request);
-    const replay = await service.issue(context, request);
-
-    expect(replay).toEqual(first);
-    expect(first.providerId).toBe('focus_nfe');
-    expect(repository.records[0]?.providerId).toBe('focus_nfe');
-    expect(repository.auditEvents[0]?.providerId).toBe('focus_nfe');
-    expect(issue).toHaveBeenCalledOnce();
-    expect(repository.auditEvents).toHaveLength(1);
-    expect(JSON.stringify(repository.records)).not.toContain('focus-secret-token');
-  });
-
-  it('rejects key reuse with a different fiscal request', async () => {
-    const repository = new InMemoryFiscalDocumentRepository();
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client: {
-        issue: vi.fn(async () => ({
-          httpStatus: 201,
-          providerStatus: 'autorizado',
-          payload: { status: 'autorizado' },
-        })),
-      } as unknown as FocusNfeClient,
-    });
-    await service.issue(context, {
-      type: 'nfe',
-      reference: 'SALE123',
-      payload: { valor_total: 10 },
-      idempotencyKey: 'same-idempotency-key',
-    });
-
-    await expect(service.issue(context, {
-      type: 'nfe',
-      reference: 'SALE124',
-      payload: { valor_total: 20 },
-      idempotencyKey: 'same-idempotency-key',
-    })).rejects.toBeInstanceOf(FiscalFocusError);
-  });
-
   it('isolates lookup by tenant and company', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client: {
-        issue: vi.fn(async () => ({
-          httpStatus: 201,
-          providerStatus: 'autorizado',
-          payload: {},
-        })),
-      } as unknown as FocusNfeClient,
-    });
-    const document = await service.issue(context, {
-      type: 'nfse',
-      reference: 'SERVICE1',
-      payload: { natureza_operacao: 'Servico' },
-      idempotencyKey: 'service-idempotency-1',
-    });
+    const service = new FiscalFocusService({ repository, integrations: integrationCredential(), client: {} as unknown as FocusNfeClient });
+    repository.seed(legacyRecord({ type: 'nfse', reference: 'SERVICE1' }));
 
     await expect(service.get(
       { ...context, companyId: '00000000-0000-4000-8000-000000000099' },
-      document.id,
+      '00000000-0000-4000-8000-0000000000a1',
     )).rejects.toMatchObject({ code: 'FISCAL_DOCUMENT_NOT_FOUND' });
+    await expect(service.get(context, '00000000-0000-4000-8000-0000000000a1')).resolves.toMatchObject({ reference: 'SERVICE1' });
   });
 
-  it('consults and cancels the same provider reference with idempotent cancellation', async () => {
+  it('consults an old document by the same provider reference with the tenant credential and audits without the secret', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
-    const client = {
-      issue: vi.fn(async () => ({ httpStatus: 201, providerStatus: 'autorizado', payload: {} })),
-      consult: vi.fn(async () => ({
-        httpStatus: 200, providerStatus: 'autorizado', payload: { status: 'autorizado' },
-      })),
-      cancel: vi.fn(async () => ({
-        httpStatus: 200, providerStatus: 'cancelado', payload: { status: 'cancelado' },
-      })),
-    } as unknown as FocusNfeClient;
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client,
-    });
-    const document = await service.issue(context, {
-      type: 'nfce',
-      reference: 'SALE125',
-      payload: { items: [], formas_pagamento: [] },
-      idempotencyKey: 'fiscal-sale-125-v1',
-    });
+    const integrations = integrationCredential();
+    const consult = vi.fn(async () => ({ httpStatus: 200, providerStatus: 'autorizado', payload: { status: 'autorizado' } }));
+    const service = new FiscalFocusService({ repository, integrations, client: { consult } as unknown as FocusNfeClient });
+    repository.seed(legacyRecord({ type: 'nfce', reference: 'SALE125' }));
 
-    await service.consult(context, document.id);
-    const cancelled = await service.cancel(context, document.id, {
-      justification: 'Emissao realizada em duplicidade',
-      idempotencyKey: 'cancel-sale-125-v1',
-    });
-    const replay = await service.cancel(context, document.id, {
-      justification: 'Emissao realizada em duplicidade',
-      idempotencyKey: 'cancel-sale-125-v1',
-    });
+    const refreshed = await service.consult(context, '00000000-0000-4000-8000-0000000000a1');
 
-    expect(cancelled.status).toBe('cancelado');
-    expect(replay).toEqual(cancelled);
-    expect(client.cancel).toHaveBeenCalledOnce();
+    expect(refreshed).toMatchObject({ providerId: 'focus_nfe', status: 'autorizado', reference: 'SALE125' });
+    expect(consult).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'focus-secret-token' }), 'nfce', 'SALE125');
+    expect(integrations.resolveRuntimeCredential).toHaveBeenCalledWith(context, 'focus_nfe');
+    expect(repository.auditEvents[0]).toMatchObject({ providerId: 'focus_nfe', operation: 'consult', outcome: 'success' });
+    expect(JSON.stringify(repository.records)).not.toContain('focus-secret-token');
+    expect(JSON.stringify(repository.auditEvents)).not.toContain('focus-secret-token');
   });
 
-  it('does not report a failed cancellation replay as successful', async () => {
+  it('reconciles only the old documents still pending', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
-    const client = {
-      issue: vi.fn(async () => ({
-        httpStatus: 201,
-        providerStatus: 'autorizado',
-        payload: { status: 'autorizado' },
-      })),
-      cancel: vi.fn(async () => {
-        throw new FiscalFocusError(
-          'FISCAL_PROVIDER_TIMEOUT',
-          'Provider timeout.',
-          504,
-        );
-      }),
-    } as unknown as FocusNfeClient;
-    const service = new FiscalFocusService({
-      repository,
-      integrations: integrationCredential(),
-      client,
-    });
-    const document = await service.issue(context, {
-      type: 'nfe',
-      reference: 'SALE126',
-      payload: { natureza_operacao: 'Venda' },
-      idempotencyKey: 'fiscal-sale-126-v1',
-    });
-    const request = {
-      justification: 'Emissao realizada em duplicidade',
-      idempotencyKey: 'cancel-sale-126-v1',
-    };
+    const consult = vi.fn(async () => ({ httpStatus: 200, providerStatus: 'autorizado', payload: {} }));
+    const service = new FiscalFocusService({ repository, integrations: integrationCredential(), client: { consult } as unknown as FocusNfeClient });
+    repository.seed(legacyRecord({ id: '00000000-0000-4000-8000-0000000000b1', reference: 'PENDING1', providerStatus: 'processing' }));
+    repository.seed(legacyRecord({ id: '00000000-0000-4000-8000-0000000000b2', reference: 'DONE1', providerStatus: 'autorizado' }));
 
-    await expect(service.cancel(context, document.id, request)).rejects.toMatchObject({
-      code: 'FISCAL_PROVIDER_TIMEOUT',
-    });
-    await expect(service.cancel(context, document.id, request)).rejects.toMatchObject({
-      code: 'FISCAL_CANCEL_STATUS_UNCERTAIN',
-      statusCode: 409,
-    });
-    expect(client.cancel).toHaveBeenCalledOnce();
+    await expect(service.reconcileInvoices(context)).resolves.toMatchObject({ inspected: 1, reconciled: 1, failed: 0 });
+    expect(consult).toHaveBeenCalledOnce();
   });
 });

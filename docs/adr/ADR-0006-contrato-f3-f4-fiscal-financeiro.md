@@ -301,3 +301,48 @@ Cada item traz **decisão**, **motivo** e **como testar**.
 | Crédito de devolução como título a pagar ao cliente (diverge do texto do plano) | Se a dona preferir outro modelo, a H4 muda só `finance/returns`; o contrato (porta) não muda. |
 | Cancelar a nota não cancela o título | A pessoa precisa decidir o título à mão (pendência visível). |
 | `settled_cents` = principal − desconto das baixas com caixa (sem multa e juros) | Se o contador quiser conferir o caixa bruto, muda o cálculo do vínculo, não a porta. |
+
+## Adendo R-F4-18 — ambiente da nota e efeito financeiro (FIX-O8, 11/12/2026)
+
+**Decisão.** Só gera efeito financeiro (título, abatimento da devolução, retenção na fonte, vínculo nota × liquidação) a nota
+em `producao` ou em `simulacao`. Nota em `homologacao` **nunca** gera efeito financeiro. Ambiente desconhecido também não gera
+(falha fechada).
+
+**Por quê.** `simulacao` é como o DZ23 opera enquanto não há a credencial real do emissor: o fluxo inteiro (venda → nota →
+financeiro) precisa funcionar ponta a ponta nesse modo. `homologacao` é o teste junto à SEFAZ/prefeitura, sem valor fiscal: uma
+nota de teste não pode mexer no dinheiro da empresa.
+
+**Regra única.** `generatesFinancialEffect(environment)` em `backend/api/src/fiscal/issuance/financial-effects.ts`
+(`FINANCIAL_EFFECT_ENVIRONMENTS = ['producao', 'simulacao']`), usada pelos três caminhos:
+
+| Caminho | Onde | Homologação |
+|---|---|---|
+| Devolução autorizada que abate no financeiro (§2.4) | `fiscal/events/returns/return-origin.ts` (`returnFinanceEffects`) | não chama a F3 |
+| Retenção e vínculo nota × liquidação (§2.2, §2.3) | `fiscal/settlement/settlement-link.service.ts` (e o espelho em memória; o SQL de `documentsOfSale` filtra o mesmo conjunto) | retenção `ignorada`, sem vínculo |
+| Conta a pagar da nota recebida (F4-F3) | `fiscal/received/payable-suggestion.service.ts` | 409 `FISCAL_RECEIVED_PAYABLE_HOMOLOGATION`; a sugestão avisa |
+
+**Ambiente da nota recebida.** É a coluna `environment` da própria `fiscal_received_documents`, gravada na captura com o
+ambiente da fonte (emissor/conexão) que entregou a nota — a nota não herda o ambiente do estabelecimento na hora de lançar.
+
+**Testes.** Os três ambientes nos três caminhos: `tests/fiscal-finance-contract.test.ts` (devolução e liquidação, e a checagem de
+que nenhum dos arquivos compara o ambiente à mão) e `tests/fiscal-received-payable.test.ts` (conta a pagar, serviço e rota);
+no Postgres, `tests/f4-recebida-a-pagar.integration.test.ts`.
+
+### Complemento FIX-O9 (item 4, 11/12/2026) — simulação nunca em produção
+
+**Condição de segurança.** Gerar efeito financeiro com a nota de `simulacao` só é seguro porque um deploy de produção **nunca**
+roda simulador fiscal. Isso é garantido e provado em três camadas:
+
+1. **Subida.** `NODE_ENV=production` com `FISCAL_SIMULATOR=on` (Focus) é recusado por `loadEnv`
+   (`FISCAL_SIMULATOR_FORBIDDEN_IN_PRODUCTION`); com `OPEN_NOTAS_BR_MODE=simulador` (open_notas_br), também
+   (`OPEN_NOTAS_BR_SIMULATOR_FORBIDDEN_IN_PRODUCTION`); sem o modo declarado, produção resolve `none` (nunca simulador). O único
+   caminho que produz o ambiente `simulacao` é o emissor em modo simulador (`providers/registry.ts`, `isSimulator`).
+2. **Registro de emissores.** Quem montar os emissores sem passar pelo `loadEnv` (worker, script) também recebe a recusa: cada
+   fábrica do registro falha com o código `*_SIMULATOR_FORBIDDEN_IN_PRODUCTION` em produção.
+3. **Defesa em profundidade.** `generatesFinancialEffect('simulacao')` só devolve verdadeiro com o processo **fora** de
+   produção. Em produção, uma nota `simulacao` (dado que não devia existir) **nunca** gera efeito financeiro e registra log de
+   erro estruturado (`event: fiscal_simulation_in_production`); o filtro do banco (`documentsOfSale`) usa
+   `financialEffectEnvironments()`, que em produção é só `['producao']`.
+
+**Testes.** `tests/f4-producao-recusa-simulador.test.ts` (as três camadas, com o controle fora de produção) e
+`tests/f3-producao-recusa-simulador.test.ts` (provedores da F3).

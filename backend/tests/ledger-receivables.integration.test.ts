@@ -98,6 +98,8 @@ describeWithDatabase('F3-C1: recebíveis da venda no razão (PostgreSQL)', () =>
     for (const company of [companyA, companyB]) {
       await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa F3-C1', 'active')", [company, tenantId, `company-f3c1-${company}`]);
       await database.withTenantScope({ tenantId, companyId: company }, (tx) => provisionFinanceDefaults(tx, { tenantId, companyId: company }));
+      // A conta padrão nasce aberta HOJE (relógio real); as datas deste teste são fixas: abre antes delas (determinístico).
+      await admin.query("UPDATE fin_bank_accounts SET opening_date = '2026-12-01' WHERE tenant_id = $1 AND company_id = $2", [tenantId, company]);
     }
     for (const [company, party, name, limit] of [[companyA, PARTY_FREE, 'Cliente Livre C1', null], [companyA, PARTY_LIMIT, 'Cliente Limite C1', '150.00'],
       [companyB, PARTY_B, 'Cliente B C1', null]] as const) {

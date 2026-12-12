@@ -37,6 +37,8 @@ export interface CreateChargeInput {
   terms: ChargeTerms;
   maxInstallments?: number;
   mandateId?: string;
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (IANA) para o "hoje" do provedor (Pix sem vencimento); ausente → America/Sao_Paulo. */
+  timeZone?: string;
 }
 
 export interface ProviderCharge {
@@ -99,7 +101,8 @@ export interface PixAutomaticoProvider {
     maxAmountCents: number | null;
   }): Promise<{ providerMandateId: string; authorizationPayload: string /* BR Code ou link */ }>;
   cancelMandate(providerMandateId: string): Promise<void>;
-  scheduleMandateCharge(input: { chargeId: string; providerMandateId: string; dueDate: string; amountCents: number }): Promise<ProviderCharge>;
+  /** F4-H5 (F3 B1): 	imeZone = fuso da empresa para a janela de dias até o vencimento (ausente → America/Sao_Paulo). */
+  scheduleMandateCharge(input: { chargeId: string; providerMandateId: string; dueDate: string; amountCents: number; timeZone?: string }): Promise<ProviderCharge>;
 }
 
 export type PaymentProviderErrorCode =

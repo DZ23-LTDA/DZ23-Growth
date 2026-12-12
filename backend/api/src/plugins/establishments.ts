@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { requireAccess } from '../access-control/require-access.js';
+import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { ESTABLISHMENT_ERROR_CODES, EstablishmentService, establishmentErrorStatus, postgresEstablishmentBackend } from '../establishments/index.js';
@@ -120,7 +120,7 @@ const codesWith = (status: number) => ESTABLISHMENT_ERROR_CODES.filter((code) =>
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', ...codesWith(400)], 'Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
-const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação');
+const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, codesWith(404), 'Estabelecimento não encontrado nesta empresa');
 const E409 = errorEnvelope(409, codesWith(409), 'Conflito com o que já está gravado (matriz única, CNPJ repetido ou travado, chave reusada)');
 const E422 = errorEnvelope(422, codesWith(422), 'Regra do cadastro (CNPJ, raiz da filial, IE da UF, município da UF, CEP, fuso)');
@@ -164,7 +164,7 @@ function sessionOf(request: FastifyRequest, permission: Permission): Session {
 /** Barreiras antes do corpo: sessão → empresa → RBAC → perfil. */
 const accessFirst = (action: Extract<AccessAction, 'view' | 'edit'>) => async (request: FastifyRequest) => {
   sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
-  await requireAccess(request, { resource: 'fiscal_setup', action });
+  await requireCompanyWideAccess(request, { resource: 'fiscal_setup', action }); // FIX-O9: configuração não tem dono
 };
 
 /* ------------------------------------------------------------------------------------------------

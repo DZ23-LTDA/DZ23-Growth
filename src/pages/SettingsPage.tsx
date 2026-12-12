@@ -19,7 +19,6 @@ import {
   Trash2,
   Bot,
   Code2,
-  FileCheck2,
   Plug,
   Upload,
   SearchCheck,
@@ -137,7 +136,6 @@ const SECTIONS = [
 
 const RELATED_SETTINGS = [
   { label: "Integrações", to: "/dashboard/configuracoes/integracoes", icon: Plug },
-  { label: "Fiscal e certificado", to: "/dashboard/fiscal", icon: FileCheck2 },
   { label: "Sofia", to: "/dashboard/sofia", icon: Bot },
   { label: "API para desenvolvedores", to: "/dashboard/desenvolvedores", icon: Code2 },
 ] as const;
@@ -149,9 +147,8 @@ const SETTINGS_GROUPS = [
   { label: "Sofia e automações", links: [
     { label: "Configurar Sofia", to: "/dashboard/sofia", icon: Bot },
   ] },
-  { label: "Operação", links: [
-    { label: "Fiscal e certificado", to: "/dashboard/fiscal", icon: FileCheck2 },
-  ] },
+  // "Operação" nasce das páginas próprias (SETTINGS_PAGE_LINKS): Fiscal e certificado, com o acesso conferido.
+  { label: "Operação", links: [] },
   { label: "Integrações", sections: ["api-keys"], links: [
     { label: "Integrador", to: "/dashboard/configuracoes/integracoes", icon: Plug },
     { label: "API para desenvolvedores", to: "/dashboard/desenvolvedores", icon: Code2 },

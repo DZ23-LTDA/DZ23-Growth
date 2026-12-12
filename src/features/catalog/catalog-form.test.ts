@@ -181,3 +181,24 @@ describe("erros da API campo a campo", () => {
     ])).toEqual({ sku: "SKU ruim", form: "sem campo" });
   });
 });
+
+describe("código de tributação nacional do serviço (cTribNac, ONB-T10)", () => {
+  const servico = { ...emptyCatalogForm("servico"), name: "Suporte", sku: "SUP", price: "80", serviceCodeLc116: "01.07" };
+
+  it("serviço leva o cTribNac só com dígitos; produto nunca leva", () => {
+    expect(toCatalogPayload({ ...servico, cTribNac: "01.07.02" }).fiscal).toEqual({ serviceCodeLc116: "01.07", cTribNac: "010702" });
+    expect(toCatalogPayload({ ...emptyCatalogForm("produto"), name: "Mesa", sku: "M", price: "1", ncm: "94036000", cTribNac: "01.07.02" }).fiscal)
+      .toEqual({ ncm: "94036000" });
+  });
+
+  it("recusa formato errado e código de outro item da LC 116", () => {
+    expect(validateCatalogForm({ ...servico, cTribNac: "10702" })["fiscal.cTribNac"]).toMatch(/6 dígitos/u);
+    expect(validateCatalogForm({ ...servico, cTribNac: "01.01.01" })["fiscal.cTribNac"]).toMatch(/item 01\.07/u);
+    expect(validateCatalogForm({ ...servico, cTribNac: "01.07.02" })["fiscal.cTribNac"]).toBeUndefined();
+  });
+
+  it("o item gravado volta com a máscara oficial", () => {
+    const form = formFromItem({ ...ITEM, type: "servico", format: "simples", variants: [], fiscal: { serviceCodeLc116: "01.07", cTribNac: "010702" } });
+    expect(form.cTribNac).toBe("01.07.02");
+  });
+});

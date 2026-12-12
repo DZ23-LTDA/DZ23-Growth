@@ -12,6 +12,8 @@ export const integrationProviderIds = [
   "pix_bcb",
   "parceiro_asaas",
   "stripe_connect",
+  // F4-D5 (DEC-69): chave de API do emissor fiscal principal, por empresa (a URL do serviço vem do ambiente).
+  "open_notas_br",
 ] as const;
 
 export type IntegrationProviderId = (typeof integrationProviderIds)[number];
@@ -29,6 +31,11 @@ export interface IntegrationCredentialInput {
 export interface IntegrationRuntimeCredential {
   apiKey: string;
   baseUrl?: string;
+  /**
+   * F4-FIX-DS-D (item 7): identidade da conexão e da credencial gravada (`<id da conexão>:<SHA-256 do envelope cifrado e
+   * da URL>`, 32 hex). Muda quando a credencial ou a URL são gravadas de novo; nunca deriva do segredo em claro.
+   */
+  connectionRef: string;
 }
 
 export type IntegrationCredentialSet = Readonly<Record<string, string>>;
@@ -140,6 +147,8 @@ export interface IntegrationValidationContext {
   apiKey: string;
   baseUrl?: string;
   signal: AbortSignal;
+  /** F4-D5: empresa que está conectando (o `open_notas_br` confere a chave contra o CNPJ dela). */
+  scope?: IntegrationScope;
 }
 
 export interface IntegrationCredentialSetValidationContext {
@@ -147,6 +156,8 @@ export interface IntegrationCredentialSetValidationContext {
   credentials: IntegrationCredentialSet;
   baseUrl?: string;
   signal: AbortSignal;
+  /** F4-D5: empresa que está conectando. */
+  scope?: IntegrationScope;
 }
 
 export interface IntegrationValidationResult {

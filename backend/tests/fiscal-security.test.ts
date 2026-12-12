@@ -80,34 +80,40 @@ describe('Focus NFe fiscal security boundaries', () => {
     );
   });
 
-  it('scopes equal idempotency keys and references independently per tenant and company', async () => {
+  /** F4-L1: nota antiga (de antes do corte) com a mesma referência nas duas empresas. */
+  function legacyRecord(scope: typeof tenantA, id: string) {
+    const now = new Date('2026-07-25T15:00:00.000Z');
+    return {
+      tenantId: scope.tenantId, companyId: scope.companyId, id, providerId: 'focus_nfe' as const, type: 'nfe' as const, reference: 'SAME123',
+      issueIdempotencyKeyHash: 'a'.repeat(64), issueRequestHash: 'b'.repeat(64), providerStatus: 'processando_autorizacao', providerHttpStatus: 202,
+      providerResponse: {}, createdBy: scope.actorId, createdAt: now, updatedAt: now,
+    };
+  }
+
+  it('scopes equal references independently per tenant and company and never stores the credential (F4-L1: leitura antiga)', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
+    repository.seed(legacyRecord(tenantA, '00000000-0000-4000-8000-0000000000a1'));
+    repository.seed(legacyRecord(tenantB, '00000000-0000-4000-8000-0000000000b1'));
     const resolveRuntimeCredential = vi.fn(async (context: typeof tenantA) => ({
       apiKey: context.tenantId === tenantA.tenantId ? 'tenant-a-secret' : 'tenant-b-secret',
       baseUrl: 'https://homologacao.focusnfe.com.br',
     }));
-    const issue = vi.fn(async (credential: { apiKey: string }) => ({
-      httpStatus: 201,
+    const consult = vi.fn(async (credential: { apiKey: string }) => ({
+      httpStatus: 200,
       providerStatus: 'autorizado',
       payload: { status: 'autorizado', credentialMarker: credential.apiKey.slice(0, 8) },
     }));
     const service = new FiscalFocusService({
       repository,
       integrations: { resolveRuntimeCredential } as unknown as IntegrationConnectionService,
-      client: { issue } as unknown as FocusNfeClient,
+      client: { consult } as unknown as FocusNfeClient,
     });
-    const request = {
-      type: 'nfe' as const,
-      reference: 'SAME123',
-      payload: { valor_total: 100 },
-      idempotencyKey: 'same-idempotency-key',
-    };
 
-    const first = await service.issue(tenantA, request);
-    const second = await service.issue(tenantB, request);
+    const first = await service.consult(tenantA, '00000000-0000-4000-8000-0000000000a1');
+    const second = await service.consult(tenantB, '00000000-0000-4000-8000-0000000000b1');
 
     expect(first.id).not.toBe(second.id);
-    expect(issue).toHaveBeenCalledTimes(2);
+    expect(consult).toHaveBeenCalledTimes(2);
     expect(resolveRuntimeCredential).toHaveBeenNthCalledWith(1, tenantA, 'focus_nfe');
     expect(resolveRuntimeCredential).toHaveBeenNthCalledWith(2, tenantB, 'focus_nfe');
     expect(await service.list(tenantA)).toHaveLength(1);
@@ -116,17 +122,10 @@ describe('Focus NFe fiscal security boundaries', () => {
     expect(JSON.stringify(repository.auditEvents)).not.toMatch(/tenant-a-secret|tenant-b-secret/);
   });
 
-  it('does not let another tenant consult or cancel a known fiscal document id', async () => {
+  it('does not let another tenant consult or download a known fiscal document id (F4-L1: o cancelamento é o da v2)', async () => {
     const repository = new InMemoryFiscalDocumentRepository();
-    const client = {
-      issue: vi.fn(async () => ({
-        httpStatus: 201,
-        providerStatus: 'autorizado',
-        payload: { status: 'autorizado' },
-      })),
-      consult: vi.fn(),
-      cancel: vi.fn(),
-    };
+    repository.seed(legacyRecord(tenantA, '00000000-0000-4000-8000-0000000000a2'));
+    const client = { consult: vi.fn(), downloadArtifact: vi.fn() };
     const service = new FiscalFocusService({
       repository,
       integrations: {
@@ -137,26 +136,16 @@ describe('Focus NFe fiscal security boundaries', () => {
       } as unknown as IntegrationConnectionService,
       client: client as unknown as FocusNfeClient,
     });
-    const document = await service.issue(tenantA, {
-      type: 'nfce',
-      reference: 'ISOLATED1',
-      payload: { valor_total: 100 },
-      idempotencyKey: 'isolated-idempotency-key',
-    });
 
-    await expect(service.consult(tenantB, document.id)).rejects.toMatchObject({
+    await expect(service.consult(tenantB, '00000000-0000-4000-8000-0000000000a2')).rejects.toMatchObject({
       code: 'FISCAL_DOCUMENT_NOT_FOUND',
     });
-    await expect(service.cancel(tenantB, document.id, {
-      justification: 'Documento emitido para outro tenant',
-      idempotencyKey: 'isolated-cancel-key',
-    })).rejects.toMatchObject({
+    await expect(service.downloadArtifact(tenantB, '00000000-0000-4000-8000-0000000000a2', 'xml')).rejects.toMatchObject({
       code: 'FISCAL_DOCUMENT_NOT_FOUND',
     });
     expect(client.consult).not.toHaveBeenCalled();
-    expect(client.cancel).not.toHaveBeenCalled();
+    expect(client.downloadArtifact).not.toHaveBeenCalled();
   });
-
   it('rejects oversized provider responses without returning their contents', async () => {
     const marker = 'provider-secret-marker';
     const client = new FocusNfeClient({

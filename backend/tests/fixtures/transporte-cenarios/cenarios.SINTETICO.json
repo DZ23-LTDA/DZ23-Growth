@@ -1,0 +1,210 @@
+{
+  "formato": "dz23-cenarios-transporte/1",
+  "aviso": "Cenários SINTETICOS para o contador validar (PEND-31). Alíquotas da empresa são configuração de teste, nunca lei. Valores calculados à mão (NBR 5891: empate vai para o par).",
+  "cenarios": [
+    {
+      "id": "T01",
+      "titulo": "CT-e de carga interna GO→GO (Goiânia → Anápolis), lucro presumido, CST 00",
+      "porque": "Início e fim em GO: prestação interna; alíquota interna é configuração da empresa (170000 ppm SINTETICO). Base = preço do serviço.",
+      "fontes": [
+        { "ato": "LC 87/1996", "artigo": "art. 11, II, a; art. 12, V; art. 13, III", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm" },
+        { "ato": "LC 214/2025", "artigo": "arts. 12, § 2º, V; 343; 346; 348", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm" },
+        { "ato": "NT CT-e 2025.001 v1.14b", "artigo": "grupo IBSCBS; §7 vTotDFe", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=k4vwqpRxU2M=" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": ["nacional.pis.cumulativo.lucro-presumido", "nacional.cofins.cumulativa.lucro-presumido", "nacional.cbs.ano-teste-2026", "nacional.ibs-uf.ano-teste-2026", "nacional.ibs-mun.ano-teste-2026"],
+      "entrada": { "service": { "serviceValueCents": 100000 } },
+      "esperado": {
+        "icms": { "ICMS00": { "CST": "00", "vBC_cents": 100000, "pICMS_ppm": 170000, "vICMS_cents": 17000 } },
+        "pis": 650, "cofins": 3000,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 79350, "cbs": 714, "ibsUf": 79, "ibsMun": 0 }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T02",
+      "titulo": "CT-e de carga interestadual GO→SP, CST 00, alíquota da RSF 22/1989 (12%)",
+      "porque": "Início em GO, fim em SP: interestadual; GO (Centro-Oeste) para SP usa a alíquota geral do art. 1º da RSF 22/1989.",
+      "fontes": [
+        { "ato": "Resolução do Senado 22/1989", "artigo": "art. 1º, caput", "link": "https://legis.senado.leg.br/norma/586152/publicacao/15646891" },
+        { "ato": "LC 87/1996", "artigo": "art. 11, II, a; art. 13, III", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": ["nacional.icms.interestadual.geral", "nacional.cbs.ano-teste-2026", "nacional.ibs-uf.ano-teste-2026"],
+      "entrada": { "service": { "cfop": "6353", "endUf": "SP", "endCityIbge": "3550308", "taker": { "uf": "SP", "icmsContributor": true } } },
+      "esperado": {
+        "icms": { "ICMS00": { "CST": "00", "vBC_cents": 100000, "pICMS_ppm": 120000, "vICMS_cents": 12000 } },
+        "pis": 650, "cofins": 3000,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 84350, "cbs": 759, "ibsUf": 84, "ibsMun": 0 }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T03",
+      "titulo": "CT-e de carga interestadual SP→GO (Sudeste para Centro-Oeste), 7%",
+      "porque": "Emitente e início em SP, fim em GO: par de 7% do parágrafo único, II, da RSF 22/1989.",
+      "fontes": [
+        { "ato": "Resolução do Senado 22/1989", "artigo": "art. 1º, parágrafo único, II", "link": "https://legis.senado.leg.br/norma/586152/publicacao/15646891" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.sp.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "SP", "ufDestination": "SP" }, "ratePpm": 180000 }],
+      "regrasOficiais": ["nacional.icms.interestadual.7.sp-go"],
+      "entrada": {
+        "establishment": { "uf": "SP", "cityIbge": "3550308" },
+        "service": { "cfop": "6353", "startUf": "SP", "startCityIbge": "3550308", "endUf": "GO", "endCityIbge": "5208707" }
+      },
+      "esperado": {
+        "icms": { "ICMS00": { "CST": "00", "vBC_cents": 100000, "pICMS_ppm": 70000, "vICMS_cents": 7000 } },
+        "pis": 650, "cofins": 3000,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 89350, "cbs": 804, "ibsUf": 89, "ibsMun": 0 }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T04",
+      "titulo": "CT-e com base reduzida (CST 20, pRedBC 33,33%) — empate pela NBR 5891",
+      "porque": "Redução de base configurada pela empresa na regra de operação (SINTETICO). 15.000 × 0,6667 = 10.000,5 → 10.000 (par).",
+      "fontes": [
+        { "ato": "MOC CT-e 4.00 Anexo I", "artigo": "ICMS20 (campos 204–209)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=6aFNuknaWsc=" },
+        { "ato": "ABNT NBR 5891", "artigo": "arredondamento (A6, shared/src/fiscal-math.ts)", "link": "" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": [],
+      "entrada": { "service": { "serviceValueCents": 15000 }, "operation": { "icms": { "cst": "20", "baseReductionPpm": 333300 } } },
+      "esperado": {
+        "icms": { "ICMS20": { "CST": "20", "pRedBC_ppm": 333300, "vBC_cents": 10000, "pICMS_ppm": 170000, "vICMS_cents": 1700 } },
+        "pis": 98, "cofins": 450,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 12752, "cbs": 115, "ibsUf": 13, "ibsMun": 0 }],
+        "vTotDFe": 15000
+      }
+    },
+    {
+      "id": "T05",
+      "titulo": "CT-e isento pela regra da empresa (CST 40)",
+      "porque": "A isenção é decisão da regra de operação (o contador informa o dispositivo); grupo ICMS45 sem valor.",
+      "fontes": [{ "ato": "MOC CT-e 4.00 Anexo I", "artigo": "ICMS45 (campos 210–211)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=6aFNuknaWsc=" }],
+      "regrasEmpresa": [],
+      "regrasOficiais": ["nacional.cbs.ano-teste-2026"],
+      "entrada": { "operation": { "icms": { "cst": "40" } } },
+      "esperado": {
+        "icms": { "ICMS45": { "CST": "40" } },
+        "pis": 650, "cofins": 3000,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 96350, "cbs": 867, "ibsUf": 96, "ibsMun": 0 }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T06",
+      "titulo": "Transportadora do Simples Nacional",
+      "porque": "CRT 1: ICMS no DAS (ICMSSN, indSN 1); IBS/CBS do Simples não se aplica no ano-teste (art. 348, III, c) — sem grupo IBSCBS.",
+      "fontes": [
+        { "ato": "MOC CT-e 4.00 Anexo I", "artigo": "ICMSSN (campos 231–233)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=6aFNuknaWsc=" },
+        { "ato": "LC 214/2025", "artigo": "art. 348, III, c", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm" },
+        { "ato": "NT CT-e 2026.005 v1.01", "artigo": "item 2.2 (CRT 1 sem regime regular: não informar)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=U8zlPsEGk4o=" }
+      ],
+      "regrasEmpresa": [],
+      "regrasOficiais": ["nacional.cbs.ano-teste-2026.simples-nacional"],
+      "entrada": { "establishment": { "profile": { "regime": "simples_nacional", "crt": "1", "pisCofinsRegime": "simples", "ibsCbsRegime": "simples" } } },
+      "esperado": {
+        "icms": { "ICMSSN": { "CST": "90", "indSN": "1" } },
+        "pis": 0, "cofins": 0,
+        "ibsCbs": [{ "partId": "prestacao", "semGrupo": true }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T07",
+      "titulo": "CT-e OS de passageiros GO→DF (tomador contribuinte), 12%",
+      "porque": "Interestadual pela RSF 22/1989; IBS no local de início do transporte de passageiros (LC 214, art. 11, VI).",
+      "fontes": [
+        { "ato": "LC 214/2025", "artigo": "art. 11, VI", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm" },
+        { "ato": "Resolução do Senado 22/1989", "artigo": "art. 1º, caput", "link": "https://legis.senado.leg.br/norma/586152/publicacao/15646891" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": ["nacional.icms.interestadual.geral"],
+      "entrada": {
+        "documentType": "cteos",
+        "service": { "kind": "pessoas_valores", "osService": "transporte_pessoas", "cfop": "6353", "endUf": "DF", "endCityIbge": "5300108", "serviceValueCents": 250000,
+          "taker": { "uf": "GO", "icmsContributor": true } }
+      },
+      "esperado": {
+        "icms": { "ICMS00": { "CST": "00", "vBC_cents": 250000, "pICMS_ppm": 120000, "vICMS_cents": 30000 } },
+        "pis": 1625, "cofins": 7500,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 210875, "cbs": 1898, "ibsUf": 211, "ibsMun": 0, "localUf": "GO" }],
+        "vTotDFe": 250000
+      }
+    },
+    {
+      "id": "T08",
+      "titulo": "CT-e Simplificado com duas entregas (det/IBSCBS por entrega)",
+      "porque": "ICMS da prestação no imp; IBS/CBS por entrega, base rateada pelo valor da entrega com maior resto (soma exata) [decisão DZ23].",
+      "fontes": [
+        { "ato": "NT CT-e 2024.002 v1.05", "artigo": "det 1–999; total", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=Y1psoH3SyAA=" },
+        { "ato": "NT CT-e 2025.001 v1.14b", "artigo": "IBSCBS no det do simplificado", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=k4vwqpRxU2M=" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": ["nacional.cbs.ano-teste-2026"],
+      "entrada": {
+        "documentType": "cte_simplificado",
+        "service": { "kind": "carga_simplificado", "serviceValueCents": 90001,
+          "deliveries": [{ "deliveryId": "1", "valueCents": 60000, "endCityIbge": "5201108" }, { "deliveryId": "2", "valueCents": 30001, "endCityIbge": "5201108" }] }
+      },
+      "esperado": {
+        "icms": { "ICMS00": { "CST": "00", "vBC_cents": 90001, "pICMS_ppm": 170000, "vICMS_cents": 15300 } },
+        "pis": 585, "cofins": 2700,
+        "ibsCbs": [
+          { "partId": "1", "vBC": 47610, "cbs": 428, "ibsUf": 48, "ibsMun": 0 },
+          { "partId": "2", "vBC": 23806, "cbs": 214, "ibsUf": 24, "ibsMun": 0 }
+        ],
+        "vTotDFe": 90001
+      }
+    },
+    {
+      "id": "T09",
+      "titulo": "Prestação SP→SP (Campinas) por transportadora de GO: ICMSOutraUF",
+      "porque": "O ICMS é devido a SP, UF de início (LC 87, art. 11, II, a); grupo ICMSOutraUF; alíquota de SP só por regra da empresa (RICMS informado pelo contador; 180000 ppm SINTETICO).",
+      "fontes": [
+        { "ato": "LC 87/1996", "artigo": "art. 11, II, a", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm" },
+        { "ato": "MOC CT-e 4.00 Anexo I", "artigo": "ICMSOutraUF (campos 225–230)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=6aFNuknaWsc=" }
+      ],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.sp.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "SP", "ufDestination": "SP" }, "ratePpm": 180000 }],
+      "regrasOficiais": [],
+      "entrada": { "service": { "startUf": "SP", "startCityIbge": "3550308", "endUf": "SP", "endCityIbge": "3509502", "taker": { "uf": "SP", "icmsContributor": true } } },
+      "esperado": {
+        "icms": { "ICMSOutraUF": { "CST": "90", "vBCOutraUF_cents": 100000, "pICMSOutraUF_ppm": 180000, "vICMSOutraUF_cents": 18000 } },
+        "pis": 650, "cofins": 3000,
+        "ibsCbs": [{ "partId": "prestacao", "vBC": 78350, "cbs": 705, "ibsUf": 78, "ibsMun": 0, "localUf": "SP" }],
+        "vTotDFe": 100000
+      }
+    },
+    {
+      "id": "T10",
+      "titulo": "Recusa: fato gerador em 2027 (CBS de referência ainda sem resolução do Senado)",
+      "porque": "LC 214, art. 347 e 349, I: a CBS de 2027 depende de resolução do Senado não publicada (PEND-36): regra pendente_fonte → recusa.",
+      "fontes": [{ "ato": "LC 214/2025", "artigo": "arts. 347 e 349, I", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm" }],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": [],
+      "entrada": { "factDate": "2027-01-05" },
+      "esperado": { "recusa": { "code": "TAX_RULE_PENDING_OFFICIAL_SOURCE", "contem": "nacional.cbs.referencia-2027" } }
+    },
+    {
+      "id": "T11",
+      "titulo": "Recusa: interestadual GO→DF para tomador não contribuinte",
+      "porque": "A partilha com a UF de término (ICMSUFFim) ainda não é calculada pelo DZ23: recusa com o motivo.",
+      "fontes": [{ "ato": "MOC CT-e 4.00 Anexo I", "artigo": "ICMSUFFim (campos 236–243)", "link": "https://www.cte.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=6aFNuknaWsc=" }],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": [],
+      "entrada": { "service": { "cfop": "6353", "endUf": "DF", "endCityIbge": "5300108", "taker": { "uf": "DF", "icmsContributor": false } } },
+      "esperado": { "recusa": { "code": "TAX_CALCULATION_UNSUPPORTED", "contem": "ICMSUFFim" } }
+    },
+    {
+      "id": "T12",
+      "titulo": "Recusa: prestação dentro do mesmo município",
+      "porque": "LC 87, art. 12, V: fato gerador só no transporte interestadual e intermunicipal; dentro do município é ISS (LC 116, item 16).",
+      "fontes": [{ "ato": "LC 87/1996", "artigo": "art. 12, V", "link": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm" }],
+      "regrasEmpresa": [{ "id": "empresa.icms.interna.go.SINTETICO", "taxKind": "icms", "match": { "ufOrigin": "GO", "ufDestination": "GO" }, "ratePpm": 170000 }],
+      "regrasOficiais": [],
+      "entrada": { "service": { "endCityIbge": "5208707" } },
+      "esperado": { "recusa": { "code": "TAX_CALCULATION_UNSUPPORTED", "contem": "art. 12, V" } }
+    }
+  ]
+}

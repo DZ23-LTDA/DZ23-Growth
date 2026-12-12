@@ -248,7 +248,7 @@ function normalizeCatalogInput(input: CatalogItemInput): CatalogItemInput {
 function normalizeFiscal(fiscal: CatalogFiscalInput | undefined): CatalogFiscalInput {
   const result: CatalogFiscalInput = {};
   if (!fiscal) return result;
-  for (const key of ['ncm', 'cest', 'nbs', 'cClassTrib', 'indOp', 'serviceCodeLc116'] as const) {
+  for (const key of ['ncm', 'cest', 'nbs', 'cClassTrib', 'indOp', 'serviceCodeLc116', 'cTribNac'] as const) {
     const value = trim(fiscal[key]);
     if (value) result[key] = value;
   }

@@ -89,7 +89,7 @@ describeWithDatabase('F2-B4: API do catálogo no PostgreSQL', () => {
     await registerErrorHandlerPlugin(instance);
     await registerCatalogRoutes(instance, config, {
       backend: postgresCatalogBackend(database),
-      fiscal: new FiscalReferenceService({ repository: new InMemoryFiscalReferenceRepository(sample), now: () => TODAY }),
+      fiscal: new FiscalReferenceService({ repository: new InMemoryFiscalReferenceRepository(sample) }),
       audit,
       now: () => TODAY.getTime(),
     });

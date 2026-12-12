@@ -18,17 +18,18 @@ const F3_MISSIONS = ["conta_bancaria", "extrato_importado", "primeiras_conciliad
 
 describe("catálogo de missões (F1-F2)", () => {
   it("os ids e os conjuntos vêm da fonte única compartilhada com o servidor", () => {
-    // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2); F3-I8: + 4 do financeiro (valem a partir da F3).
-    expect(MISSION_IDS).toHaveLength(15);
+    // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2); F3-I8: + 4 do financeiro (valem a partir da F3);
+    // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4).
+    expect(MISSION_IDS).toHaveLength(16);
     expect(COMMON_MISSIONS).toEqual(["empresa", "equipe", "primeiro_cliente", "whatsapp"]);
-    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_MISSIONS]);
+    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_MISSIONS, "emissao_notas"]);
     for (const id of MISSION_IDS) expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
   });
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
-    // F2-J1 e F3-J1: as duas viram juntas.
-    expect(MISSIONS_CURRENT_PHASE).toBe("F3");
+    // F2-J1, F3-J1 e F4-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F4");
   });
 
   it("F2-J1: orçamento e venda já valem", () => {
@@ -52,7 +53,9 @@ describe("catálogo de missões (F1-F2)", () => {
     // Missão de fase futura (F2-I1: orçamento e venda) nem aparece antes da virada; as demais apontam tela pronta.
     for (const id of MISSION_IDS.filter((mission) => isAvailable(MISSION_AVAILABLE_FROM[mission]))) {
       const url = new URL(missionHref(id), "https://dz23.local");
-      const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname);
+      // As telas dentro de Configurações (F4-J1: a da emissão de notas) pertencem ao módulo Configurações.
+      const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname)
+        ?? MODULE_REGISTRY.find((entry) => entry.id === "configuracoes" && url.pathname.startsWith(`${entry.path}/`));
       expect(module, `${id} → ${url.pathname}`).toBeDefined();
       expect(isAvailable(module!.availableFrom), id).toBe(true);
       expect(isAvailable(MISSION_AVAILABLE_FROM[id]), id).toBe(true);
@@ -129,7 +132,9 @@ describe("missões do financeiro (F3-I8)", () => {
     expect(missionHref("primeira_cobranca")).toBe("/dashboard/cobrancas?novo=1");
     for (const id of F3_MISSIONS) {
       const url = new URL(missionHref(id), "https://dz23.local");
-      const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname);
+      // As telas dentro de Configurações (F4-J1: a da emissão de notas) pertencem ao módulo Configurações.
+      const module = MODULE_REGISTRY.find((entry) => entry.path === url.pathname)
+        ?? MODULE_REGISTRY.find((entry) => entry.id === "configuracoes" && url.pathname.startsWith(`${entry.path}/`));
       expect(module, `${id} → ${url.pathname}`).toBeDefined();
       // A tela de destino chega na mesma fase da missão (a virada J1 liga as duas).
       expect(module!.availableFrom, id).toBe(MISSION_AVAILABLE_FROM[id]);
@@ -138,12 +143,36 @@ describe("missões do financeiro (F3-I8)", () => {
 
   it("valem para todo ramo, no fim da lista; sem ramo confirmado continuam só as comuns", () => {
     for (const branch of ["comercio", "servicos", "industria", "misto"] as const) {
-      expect(MISSION_SETS[branch].slice(-4), branch).toEqual([...F3_MISSIONS]);
+      expect(MISSION_SETS[branch].slice(-5, -1), branch).toEqual([...F3_MISSIONS]);
     }
     for (const id of F3_MISSIONS) expect(COMMON_MISSIONS).not.toContain(id);
   });
 
   it("nenhuma depende de módulo que a empresa possa desligar (o financeiro é essencial)", () => {
     for (const id of F3_MISSIONS) expect(MISSION_MODULE[id], id).toBeNull();
+  });
+});
+
+describe("missão da emissão de notas (F4-PEND-SRV, I7)", () => {
+  it("vale a partir da F4, em todo ramo, no fim, sem módulo desligável; com a virada (F4-J1) aparece, e na F3 não", () => {
+    expect(MISSION_AVAILABLE_FROM.emissao_notas).toBe("F4");
+    expect(isAvailable(MISSION_AVAILABLE_FROM.emissao_notas)).toBe(true);
+    expect(isAvailable(MISSION_AVAILABLE_FROM.emissao_notas, "F3")).toBe(false);
+    expect(isAvailable(MISSION_AVAILABLE_FROM.emissao_notas, "F4")).toBe(true);
+    expect(MISSION_MODULE.emissao_notas).toBeNull();
+    for (const branch of ["comercio", "servicos", "industria", "misto"] as const) expect(MISSION_SETS[branch].at(-1), branch).toBe("emissao_notas");
+    expect(COMMON_MISSIONS).not.toContain("emissao_notas");
+  });
+
+  it("título, 'por que importa' em uma frase e botão que abre as Configurações fiscais (dentro de Configurações, que está no registro)", () => {
+    const entry = MISSION_CATALOG.emissao_notas;
+    expect(entry.title).toBe("Configure a emissão de notas");
+    expect(entry.why).toMatch(/^[A-ZÀ-Ú].+\.$/u);
+    expect(entry.why.split(". ").length).toBe(1);
+    expect(entry.actionLabel.length).toBeGreaterThan(2);
+    expect(missionHref("emissao_notas")).toBe("/dashboard/configuracoes/fiscal");
+    const configuracoes = MODULE_REGISTRY.find((module) => module.id === "configuracoes");
+    expect(configuracoes?.path).toBe("/dashboard/configuracoes");
+    expect(missionHref("emissao_notas").startsWith(`${configuracoes!.path}/`)).toBe(true);
   });
 });

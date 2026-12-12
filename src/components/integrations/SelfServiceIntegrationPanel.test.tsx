@@ -253,6 +253,59 @@ describe("SelfServiceIntegrationPanel Evolution: URL insegura", () => {
   });
 });
 
+describe("SelfServiceIntegrationPanel Focus NFe: RNTRC do transportador", () => {
+  function renderFocus() {
+    const provider = getProvider("focus_nfe");
+    if (!provider || provider.id !== "focus_nfe") throw new Error("Focus NFe provider is not catalogued.");
+    render(<SelfServiceIntegrationPanel provider={{ ...provider, id: "focus_nfe" }} />);
+    return {
+      tokenField: screen.getByLabelText(provider.advancedApiKey?.label ?? "API Key ou token"),
+      rntrcField: screen.getByLabelText("RNTRC do transportador (opcional)"),
+      submit: screen.getByRole("button", { name: "Validar e conectar" }),
+    };
+  }
+
+  it("sem RNTRC envia só a chave, como antes", async () => {
+    const user = userEvent.setup();
+    const { tokenField, submit } = renderFocus();
+
+    expect(screen.getByText(/Só para emitir CT-e e MDF-e pela Focus NFe/)).toBeInTheDocument();
+    await preencher(user, tokenField, "focus-token-sintetico-123");
+    await user.click(submit);
+
+    expect(state.connect).toHaveBeenCalledWith(
+      { apiKey: "focus-token-sintetico-123" },
+      expect.objectContaining({ onSuccess: expect.any(Function), onError: expect.any(Function) }),
+    );
+  });
+
+  it("com RNTRC envia a chave e o RNTRC juntos", async () => {
+    const user = userEvent.setup();
+    const { tokenField, rntrcField, submit } = renderFocus();
+
+    await preencher(user, tokenField, "focus-token-sintetico-123");
+    await preencher(user, rntrcField, "12345678");
+    await user.click(submit);
+
+    expect(state.connect).toHaveBeenCalledWith(
+      { credentials: { apiKey: "focus-token-sintetico-123", rntrc: "12345678" } },
+      expect.objectContaining({ onSuccess: expect.any(Function), onError: expect.any(Function) }),
+    );
+  });
+
+  it("RNTRC com 7 dígitos deixa o botão desabilitado", async () => {
+    const user = userEvent.setup();
+    const { tokenField, rntrcField, submit } = renderFocus();
+
+    await preencher(user, tokenField, "focus-token-sintetico-123");
+    expect(submit).toBeEnabled();
+    await preencher(user, rntrcField, "1234567");
+
+    expect(submit).toBeDisabled();
+    expect(state.connect).not.toHaveBeenCalled();
+  });
+});
+
 describe("SelfServiceIntegrationPanel Ollama Cloud", () => {
   it("conecta modelo e chave do Ollama Cloud sem pedir URL de servidor próprio", async () => {
     const provider = getProvider("ollama_cloud");

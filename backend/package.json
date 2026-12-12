@@ -9,6 +9,8 @@
   "scripts": {
     "simulador:serasa": "tsx scripts/simuladores/serasa-simulador.ts",
     "fiscal:regras:importar": "node dist/scripts/importar-regras-fiscais.js",
+    "simulador:open-notas": "tsx scripts/simuladores/open-notas-simulador.ts --port 4680",
+    "worker:fiscal": "node dist/api/src/scheduler/fiscal.main.js",
     "simulador:focus": "tsx scripts/simuladores/focus-nfe-simulador.ts --port 4670",
     "simulador:nfse-nacional": "tsx scripts/simuladores/nfse-nacional-simulador.ts --port 4680",
     "simulador:bcb": "tsx scripts/simuladores/bcb-sgs-simulador.ts",

@@ -233,6 +233,155 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     localStorage.clear();
   });
 
+  describe("pessoa no exterior (ONB-T16)", () => {
+    const COUNTRIES = [{ code: "2496", description: "ESTADOS UNIDOS" }, { code: "1058", description: "BRASIL" }];
+    beforeEach(() => {
+      routeApi(mockedApi, {
+        get: (path, arg) => {
+          if (path === "/api/price-lists") return ok({ items: [] });
+          if (path === "/api/salespeople") return ok({ items: [] });
+          if (path === "/api/lookups/fiscal-codes") {
+            const term = String((arg as { query: { q: string } }).query.q).toLowerCase();
+            return ok({ items: COUNTRIES.filter((item) => item.code.includes(term) || item.description.toLowerCase().includes(term)) });
+          }
+          throw new Error(`GET inesperado ${path}`);
+        },
+      });
+    });
+
+    it("pessoa física e empresa, com endereço no Brasil, não veem NIF, motivo, país nem código do Banco Central", async () => {
+      const user = userEvent.setup();
+      renderForm();
+      await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+      expect(screen.queryByLabelText("NIF (identificação fiscal no exterior)")).toBeNull();
+      expect(screen.queryByLabelText("Motivo de não ter o NIF")).toBeNull();
+      expect(screen.queryByLabelText("País (sigla de 2 letras)")).toBeNull();
+      expect(screen.queryByLabelText("País (Banco Central)")).toBeNull();
+      await user.click(screen.getByRole("radio", { name: "Empresa" }));
+      expect(screen.queryByLabelText("NIF (identificação fiscal no exterior)")).toBeNull();
+    });
+
+    it("estrangeiro: NIF ou motivo (nunca os dois), país do endereço escolhido na tabela do Banco Central e tudo vai no POST", async () => {
+      const user = userEvent.setup();
+      mockedApi.post.mockResolvedValue(ok(makeParty({ kind: "estrangeiro" })));
+      renderForm();
+      await user.click(screen.getByRole("radio", { name: "Estrangeiro" }));
+      await preencher(user, screen.getByLabelText("Nome"), "Acme Inc");
+      const nif = screen.getByLabelText("NIF (identificação fiscal no exterior)");
+      const motivo = screen.getByLabelText("Motivo de não ter o NIF");
+      expect(nif).toHaveAttribute("maxlength", "40");
+      expect(within(motivo).getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Tenho o NIF", "Não informado na nota de origem", "Dispensado do NIF", "Não exigência do NIF",
+      ]);
+      await preencher(user, nif, "US-123.45/6");
+      // Escolher um motivo troca o NIF: o campo esvazia e fica desligado.
+      await user.selectOptions(motivo, "1");
+      expect(nif).toHaveValue("");
+      expect(nif).toBeDisabled();
+      await user.selectOptions(motivo, "");
+      expect(nif).toBeEnabled();
+      await preencher(user, nif, "US-123.45/6");
+
+      await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+      await preencher(user, screen.getByLabelText("País (sigla de 2 letras)"), "us");
+      await preencher(user, screen.getByLabelText("País (Banco Central)"), "estados");
+      await user.click(await screen.findByRole("button", { name: /2496.*ESTADOS UNIDOS/u }));
+      expect(screen.getByLabelText("País (Banco Central)")).toHaveValue("2496");
+      await preencher(user, screen.getByLabelText("Rua"), "5th Avenue");
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+
+      await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(1));
+      const body = mockedApi.post.mock.calls[0]![1] as Record<string, unknown>;
+      expect(body).toMatchObject({ kind: "estrangeiro", foreignTaxId: "US-123.45/6", addresses: [{ street: "5th Avenue", country: "US", countryBacen: "2496" }] });
+      expect(body).not.toHaveProperty("foreignTaxIdAbsenceReason");
+      expect(body).not.toHaveProperty("document");
+    });
+
+    it("estrangeiro sem NIF: o motivo escolhido vai no lugar do NIF", async () => {
+      const user = userEvent.setup();
+      mockedApi.post.mockResolvedValue(ok(makeParty({ kind: "estrangeiro" })));
+      renderForm();
+      await user.click(screen.getByRole("radio", { name: "Estrangeiro" }));
+      await preencher(user, screen.getByLabelText("Nome"), "Acme Inc");
+      await user.selectOptions(screen.getByLabelText("Motivo de não ter o NIF"), "2");
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(1));
+      const body = mockedApi.post.mock.calls[0]![1] as Record<string, unknown>;
+      expect(body).toMatchObject({ kind: "estrangeiro", foreignTaxIdAbsenceReason: "2" });
+      expect(body).not.toHaveProperty("foreignTaxId");
+    });
+
+    it("edição de estrangeiro traz o motivo, o país e o código do Banco Central já preenchidos", () => {
+      renderForm({
+        party: makeParty({
+          kind: "estrangeiro", document: undefined, name: "Acme Inc", foreignTaxIdAbsenceReason: "0",
+          addresses: [{ id: "a1", kind: "principal", street: "5th Avenue", country: "US", countryBacen: "2496" }],
+        }),
+      });
+      expect(screen.getByLabelText("Motivo de não ter o NIF")).toHaveValue("0");
+      expect(screen.getByLabelText("NIF (identificação fiscal no exterior)")).toBeDisabled();
+      expect(screen.getByLabelText("País (sigla de 2 letras)")).toHaveValue("US");
+      expect(screen.getByLabelText("País (Banco Central)")).toHaveValue("2496");
+    });
+
+    it("formato do país e do código do Banco Central é conferido no campo antes de enviar", async () => {
+      const user = userEvent.setup();
+      renderForm();
+      await user.click(screen.getByRole("radio", { name: "Estrangeiro" }));
+      await preencher(user, screen.getByLabelText("Nome"), "Acme Inc");
+      await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+      await preencher(user, screen.getByLabelText("Rua"), "5th Avenue");
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      const country = screen.getByLabelText("País (sigla de 2 letras)");
+      expect(country).toHaveAttribute("aria-invalid", "true");
+      expect(country).toHaveAccessibleDescription(/Informe o país do endereço \(sigla de 2 letras, como US\)\./u);
+      expect(country).toHaveFocus();
+      expect(mockedApi.post).not.toHaveBeenCalled();
+    });
+
+    it("PARTY_INVALID aponta o campo pelo details.field: NIF, motivo e o país do endereço", async () => {
+      const user = userEvent.setup();
+      renderForm({
+        party: makeParty({ kind: "estrangeiro", document: undefined, name: "Acme Inc", foreignTaxId: "US-1", addresses: [{ id: "a1", kind: "principal", street: "5th Avenue", country: "US", countryBacen: "1058" }] }),
+      });
+      mockedApi.patch.mockRejectedValueOnce(apiError(400, "PARTY_INVALID", "NIF do estrangeiro: até 40 letras, dígitos, ponto, dois-pontos, barra, hífen ou espaço.", { field: "foreignTaxId" }));
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      const nif = screen.getByLabelText("NIF (identificação fiscal no exterior)");
+      await waitFor(() => expect(nif).toHaveAttribute("aria-invalid", "true"));
+      expect(nif).toHaveAccessibleDescription(/NIF do estrangeiro: até 40 letras/u);
+      expect(nif).toHaveFocus();
+
+      mockedApi.patch.mockRejectedValueOnce(apiError(400, "PARTY_INVALID", "O código do país do Banco Central não bate com o país do endereço (1058 é o Brasil).", { field: "addresses[0].countryBacen" }));
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      const bacen = screen.getByLabelText("País (Banco Central)");
+      await waitFor(() => expect(bacen).toHaveAttribute("aria-invalid", "true"));
+      expect(bacen).toHaveAccessibleDescription(/não bate com o país do endereço/u);
+      expect(bacen).toHaveFocus();
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      mockedApi.patch.mockRejectedValueOnce(apiError(400, "PARTY_INVALID", "Informe o NIF ou o motivo de não ter, não os dois.", { field: "foreignTaxIdAbsenceReason" }));
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      const reason = screen.getByLabelText("Motivo de não ter o NIF");
+      await waitFor(() => expect(reason).toHaveAttribute("aria-invalid", "true"));
+      expect(reason).toHaveFocus();
+    });
+
+    it("PARTY_INVALID de outro campo continua no aviso geral", async () => {
+      const user = userEvent.setup();
+      renderForm({ party: makeParty() });
+      mockedApi.patch.mockRejectedValueOnce(apiError(400, "PARTY_INVALID", "Prazo de pagamento entre 0 e 3650 dias.", { field: "paymentTermsDays" }));
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Prazo de pagamento entre 0 e 3650 dias.");
+    });
+
+    it("sem violações de acessibilidade com os campos do exterior (axe)", async () => {
+      const user = userEvent.setup();
+      renderForm();
+      await user.click(screen.getByRole("radio", { name: "Estrangeiro" }));
+      await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+      await expectNoAxeViolations(screen.getByRole("dialog", { name: "Novo cliente" }));
+    });
+  });
   it("sem violações de acessibilidade (axe)", async () => {
     renderForm();
     await screen.findByRole("option", { name: "Atacado" });

@@ -1,11 +1,63 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+
+/*
+ * F4-FIX-O7 (parte 2): integrações que APAGAM, recarregam ou derrubam (down/up) as tabelas fiscais de referência
+ * GLOBAIS (`fiscal_reference_codes` e `fiscal_reference_loads`, sem inquilino, carga só pelo migrador). Não dá para
+ * isolá-las com dado próprio: a tabela é uma só para o banco inteiro e uma delas testa o down/up da própria tabela.
+ * Rodam no grupo 0, UMA de cada vez (`fileParallelism: false`); o resto só começa depois (grupo 1, `groupOrder`), então
+ * nenhuma outra suíte lê a tabela enquanto uma destas a esvazia — com qualquer `--maxWorkers`.
+ * Mesma classe: integração f4/fiscal que APLICA um down/ de verdade (DDL global no meio da rodada — `f4-subtipos-de-ramo`
+ * troca a CHECK de `companies`) também roda aqui. Suíte nova que escreva nessas tabelas ou aplique down entra nesta lista
+ * (o teste `vitest-config-tabelas-globais.test.ts` confere).
+ */
+const GLOBAL_FISCAL_REFERENCE_SUITES = [
+  'tests/f4-tabelas-fiscais-ampliadas.integration.test.ts',
+  'tests/fiscal-tabelas-cfop-cst.integration.test.ts',
+  'tests/fiscal-reference.integration.test.ts',
+  'tests/fiscal-reference-on-date.integration.test.ts',
+  'tests/f4-cclasstrib-oficial.integration.test.ts',
+  'tests/f4-ctribnac.integration.test.ts',
+  'tests/f4-cenq.integration.test.ts',
+  'tests/f4-exterior.integration.test.ts',
+  'tests/f4-subtipos-de-ramo.integration.test.ts',
+];
+
+/**
+ * O `--exclude` da linha de comando (`test:rapido`, `test:coverage` do CI) só é aplicado à raiz pelo vitest 4: os projetos
+ * em linha não o recebem. Repassamos o que veio na linha de comando para os dois projetos.
+ */
+const CLI_EXCLUDE = process.argv.flatMap((arg, index, all) => {
+  if (arg === '--exclude') return all[index + 1] ? [all[index + 1]!] : [];
+  return arg.startsWith('--exclude=') ? [arg.slice('--exclude='.length)] : [];
+});
 
 export default defineConfig({
   test: {
     environment: 'node',
     globals: false,
-    include: ['tests/**/*.test.ts'],
+    // Sem `include` aqui: o `extends: true` dos projetos juntaria as listas (cada projeto diz o seu).
     testTimeout: 20000,
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'tabelas-fiscais-globais',
+          include: GLOBAL_FISCAL_REFERENCE_SUITES,
+          exclude: [...configDefaults.exclude, ...CLI_EXCLUDE],
+          fileParallelism: false,
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'geral',
+          include: ['tests/**/*.test.ts'],
+          exclude: [...configDefaults.exclude, ...GLOBAL_FISCAL_REFERENCE_SUITES, ...CLI_EXCLUDE],
+          sequence: { groupOrder: 1 },
+        },
+      },
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json'],

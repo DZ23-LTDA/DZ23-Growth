@@ -30,6 +30,15 @@ test("resolve o apelido @/ do src (telas da F2 fora do menu entram na lista)", a
   assert.ok(caminhos.some((caminho) => caminho.startsWith("/dashboard/configuracoes/") && caminho.includes("import")), "falta Importar dados");
 });
 
+// F4-J1: o fiscal entra na lista: a lista de notas vem do menu; o detalhe (nota do seed) e as Configurações fiscais, como extras.
+test("o fiscal está nas rotas principais: lista (menu), detalhe da nota do seed e Configurações fiscais", async () => {
+  const rotas = await carregarRotasPrincipais();
+  const porCaminho = new Map(rotas.map((rota) => [rota.path, rota]));
+  assert.equal(porCaminho.get("/dashboard/fiscal")?.origin, "menu");
+  assert.equal(porCaminho.get("/dashboard/fiscal/aaaaaaaa-0000-4000-8000-0000000000f4")?.origin, "extra");
+  assert.equal(porCaminho.get("/dashboard/configuracoes/fiscal")?.origin, "extra");
+});
+
 test("chamada de API vai para a simulação em qualquer host — nunca sai da máquina", () => {
   assert.equal(destinoDaRequisicao("https://api.dz23.com.br/api/auth/me", "127.0.0.1"), "api");
   assert.equal(destinoDaRequisicao("http://127.0.0.1:18095/api/auth/refresh", "127.0.0.1"), "api");

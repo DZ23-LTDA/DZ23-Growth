@@ -22,6 +22,16 @@ describe("OnboardingPage usa BRANCH_SUBTYPES do backend/shared (F1-FIX3 item 8)"
     }
   });
 
+  it("F4-M7: todo subtipo (inclusive transporte, telecom e gás canalizado) tem nome e explicação na tela", () => {
+    for (const subtype of BUSINESS_SUBTYPES) {
+      expect(source, subtype).toMatch(new RegExp(`\\b${subtype}: \\{ label: "[^"]+", description: "[^"]+" \\}`, "u"));
+    }
+  });
+
+  it("F4-M7: a explicação de 'Outros serviços' não promete mais o transporte (agora tem subtipo próprio)", () => {
+    expect(source).not.toMatch(/servicos_gerais: \{[^}]*transporte/u);
+  });
+
   it("a tabela compartilhada cobre todos os subtipos, cada um num ramo só; misto não tem", () => {
     const all = Object.values(BRANCH_SUBTYPES).flat();
     expect([...all].sort()).toEqual([...BUSINESS_SUBTYPES].sort());

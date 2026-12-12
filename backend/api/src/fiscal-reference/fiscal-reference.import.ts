@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
+import { businessToday } from '../../../shared/src/business-date.js';
 import {
   FISCAL_CODE_TYPES,
   FISCAL_LEGACY_CODE_TYPES,
@@ -13,7 +14,6 @@ import {
   normalizeFiscalCode,
 } from '../../../shared/src/fiscal-codes.js';
 import { isIsoDateString } from './fiscal-reference.repository.js';
-import { todayInBrazil } from './fiscal-reference.service.js';
 
 import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
 import type { FiscalAttributeScalar, FiscalAttributeValue, FiscalAttributes, FiscalReferenceRow } from './fiscal-reference.repository.js';
@@ -482,7 +482,7 @@ export async function importFiscalReferenceDirectory(
   options: FiscalReferenceImportOptions = {},
 ): Promise<FiscalReferenceImportSummary> {
   const data = await readFiscalReferenceDirectory(directory);
-  const referenceDate = options.referenceDate ?? data.referenceDate ?? todayInBrazil(new Date());
+  const referenceDate = options.referenceDate ?? data.referenceDate ?? businessToday(new Date());
   if (!isIsoDateString(referenceDate)) fail('FISCAL_IMPORT_MANIFEST_INVALID', 'Data de referência deve ser AAAA-MM-DD.');
   const summary: FiscalReferenceImportSummary = { directory: data.directory, tables: [] };
 

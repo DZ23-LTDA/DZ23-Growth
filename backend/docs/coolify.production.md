@@ -76,7 +76,7 @@ Configure values in Coolify only:
 - `APP_PUBLIC_URL=https://app.dz23.com.br`
 - `AUTH_PUBLIC_URL=https://auth.dz23.com.br`
 - `API_INTERNAL_URL`
-- `CORS_ORIGIN=https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,https://id-preview--1d487777-f455-4d97-b056-e2cd70cc8671.lovable.app,http://localhost:8080,http://localhost:5173`
+- `CORS_ORIGIN=https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,http://localhost:8080,http://localhost:5173`
 - `DATABASE_URL`
 - `REDIS_URL`
 - `JWT_SECRET`

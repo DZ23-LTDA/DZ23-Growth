@@ -72,6 +72,8 @@ const clamp = (value: number) => Math.max(0, Math.min(99, value));
 
 const SOURCE_LABEL: Record<SettlementCandidate['source'], string> = {
   manual: 'baixa manual', conciliacao: 'conciliação', cobranca: 'cobrança paga', pdv: 'PDV', lote: 'pagamento em lote', migracao: 'migração', renegociacao: 'renegociação',
+  // F4-H4: baixas sem caixa da nota fiscal (não casam com o extrato: não têm conta).
+  retencao: 'retenção na fonte', devolucao: 'abatimento por devolução',
 };
 
 /** O que pagar da parcela na data da linha: o devido (multa, juros, desconto) ou só o aberto. */

@@ -91,26 +91,6 @@ export function buildSofiaProjectProfile(route: SofiaChannelRoute): SofiaProject
     ],
   };
 
-  if (project.includes('sign')) {
-    return {
-      ...base,
-      brandName,
-      audience: 'Empresas que precisam organizar contratos, documentos e assinaturas.',
-      positioning: 'Assistente de documentos e contratos com foco em rastreabilidade, seguranca e produtividade.',
-      primaryGoal: 'Orientar fluxo documental, status e proximas acoes sem dar parecer juridico definitivo.',
-      offers: [
-        'Gestao de documentos, contratos, trilhas de auditoria e automacoes de assinatura.',
-        'Resumo e classificacao de documentos quando permitido pelo tenant.',
-        'Acompanhamento de pendencias e proximas acoes.',
-      ],
-      hardLimits: [
-        'Nao dar parecer juridico definitivo.',
-        'Nao alterar contrato, assinatura ou status critico sem fluxo autorizado.',
-        ...base.hardLimits,
-      ],
-    };
-  }
-
   if (project.includes('connect')) {
     return {
       ...base,
@@ -164,7 +144,6 @@ function normalizeProject(project: string): string {
 }
 
 function defaultBrandName(project: string): string {
-  if (project.includes('sign')) return 'DZ23 Sign';
   if (project.includes('connect')) return 'DZ23 Connect';
   return 'DZ23 Growth Command Center';
 }

@@ -23,21 +23,31 @@ export const BUSINESS_SUBTYPES = [
   'assistencia_tecnica',
   'obras_instalacoes',
   'servicos_gerais',
+  // servicos, subtipos fiscais (F4-M7): decidem quais modelos de nota ficam à vista; não criam item de menu
+  'transporte_carga',
+  'transporte_passageiros',
+  'telecom',
   // industria
   'fabricacao_leve',
+  // industria, subtipo fiscal (F4-M7)
+  'gas_canalizado',
 ] as const;
 export type BusinessSubtype = (typeof BUSINESS_SUBTYPES)[number];
 
 /**
  * Subtipos de cada ramo (F1-A4; F1-FIX3 item 8: fonte única, aqui). `misto` não tem subtipo.
  * Usada pela validação do backend (company-settings.validation) e pelo cadastro no navegador
- * (OnboardingPage). A migração 20261201100000 repete esta tabela numa CHECK de company_settings;
- * o teste backend/tests/company-branch.test.ts confere que as duas batem.
+ * (OnboardingPage). A CHECK `company_settings_business_subtype_check` repete esta tabela: a migração
+ * 20261201100000 a criou com os subtipos da F1 e a 20261210000615 (F4-M7) a trocou pela lista de hoje;
+ * os testes company-branch.test.ts e f4-subtipos-de-ramo-migration.test.ts conferem que as duas batem.
  */
 export const BRANCH_SUBTYPES: Readonly<Record<BusinessBranch, readonly BusinessSubtype[]>> = Object.freeze({
   comercio: Object.freeze(['varejo', 'atacado', 'alimentacao_varejo', 'loja_virtual'] as const),
-  servicos: Object.freeze(['servicos_profissionais', 'assistencia_tecnica', 'obras_instalacoes', 'servicos_gerais'] as const),
-  industria: Object.freeze(['fabricacao_leve'] as const),
+  servicos: Object.freeze([
+    'servicos_profissionais', 'assistencia_tecnica', 'obras_instalacoes', 'servicos_gerais',
+    'transporte_carga', 'transporte_passageiros', 'telecom',
+  ] as const),
+  industria: Object.freeze(['fabricacao_leve', 'gas_canalizado'] as const),
   misto: Object.freeze([] as const),
 });
 

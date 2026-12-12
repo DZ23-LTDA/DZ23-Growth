@@ -124,8 +124,7 @@ Supported channel foundation:
 All channels normalize into one Sofia brain contract with tenant/company route
 resolution and audit.
 
-For go-live evidence, use `docs/dz23-final-go-live-checklist.md` and the
-sanitized `npm run go-live:evidence` helper after real provider-origin events.
+For go-live evidence, use the sanitized `npm run go-live:evidence` helper after real provider-origin events.
 
 ## Observability
 

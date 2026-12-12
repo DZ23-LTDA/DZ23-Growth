@@ -10,7 +10,6 @@ Arquivos principais:
 
 - `api/src/security/rbac`
 - `api/src/security/permissions`
-- `api/src/security/policies`
 
 ## Roles
 

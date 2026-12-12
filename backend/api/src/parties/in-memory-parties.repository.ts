@@ -199,6 +199,8 @@ function toParty(id: string, party: NormalizedParty, createdAt: string, updatedA
     stateRegistration: party.stateRegistration ?? undefined,
     stateRegistrationUf: party.stateRegistrationUf ?? undefined,
     municipalRegistration: party.municipalRegistration ?? undefined,
+    foreignTaxId: party.foreignTaxId ?? undefined,
+    foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason ?? undefined,
     taxpayerIndicator: party.taxpayerIndicator,
     email: party.email ?? undefined,
     phone: party.phone ?? undefined,
@@ -218,6 +220,7 @@ function toParty(id: string, party: NormalizedParty, createdAt: string, updatedA
       cityIbge: address.cityIbge ?? undefined,
       state: address.state ?? undefined,
       country: address.country,
+      countryBacen: address.countryBacen ?? undefined,
     })),
     contacts: party.contacts.map((contact) => dropUndefined({
       id: contact.id ?? randomUUID(),

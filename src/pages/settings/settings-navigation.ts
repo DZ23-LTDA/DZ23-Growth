@@ -1,9 +1,12 @@
 import type { LucideIcon } from "lucide-react";
-import { BadgePercent, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
+import { BadgePercent, FileCheck2, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
 import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
+import { FISCAL_SETUP_PATH } from "@/features/fiscal/paths";
 import { IMPORT_DATA_PATH } from "@/features/imports/paths";
 
 export { IMPORT_DATA_PATH };
+/** F4-I5: Configurações › Fiscal (certificado A1, regime, ambiente, regras). */
+export const FISCAL_SETTINGS_PATH = FISCAL_SETUP_PATH;
 import type { AccessAction, AccessResource } from "../../../backend/shared/src/access-control";
 
 export function normalizeSettingsSection<T extends string>(
@@ -27,7 +30,7 @@ export function normalizeSettingsSection<T extends string>(
 // Cada tarefa que cria uma página acrescenta UMA entrada em SETTINGS_PAGE_LINKS.
 // ---------------------------------------------------------------------------
 
-export type SettingsPageGroup = "Conta e empresa" | "Segurança e privacidade";
+export type SettingsPageGroup = "Conta e empresa" | "Operação" | "Segurança e privacidade";
 
 export interface SettingsPageLink {
   id: string;
@@ -83,6 +86,16 @@ export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
     icon: Wallet,
     group: "Conta e empresa",
     access: { resource: "finance_setup", action: "view" },
+  },
+  {
+    // F4-I5: certificado A1, regime por vigência, ambiente, regras por operação e envio automático. Ver exige fiscal_setup.view
+    // (a rota); gravar exige edit; trocar para produção e ligar o envio automático exigem approve (o servidor confere).
+    id: "fiscal",
+    label: "Fiscal e certificado",
+    to: FISCAL_SETTINGS_PATH,
+    icon: FileCheck2,
+    group: "Operação",
+    access: { resource: "fiscal_setup", action: "view" },
   },
   {
     // F2-H4: fila de pedidos do titular (LGPD art. 18). Ver exige privacy_requests.view (a rota);

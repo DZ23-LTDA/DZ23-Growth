@@ -1,6 +1,6 @@
 // Guarded service worker registration.
-// Follows the Lovable PWA skill: never register in dev/preview/iframe,
-// support ?sw=off kill-switch, unregister stale registrations when refused.
+// Never registers in dev/iframe/auth flows, supports the ?sw=off kill-switch
+// and unregisters stale registrations when refused.
 
 const SW_URL = "/sw.js";
 
@@ -12,11 +12,6 @@ function isRefusedContext(): boolean {
     return true;
   }
   if (/^\/(?:auth|checkout|onboarding\/first-login|first-login)(?:\/|$)/.test(window.location.pathname)) return true;
-  const host = window.location.hostname;
-  if (host.startsWith("id-preview--") || host.startsWith("preview--")) return true;
-  if (host === "lovableproject.com" || host.endsWith(".lovableproject.com")) return true;
-  if (host === "lovableproject-dev.com" || host.endsWith(".lovableproject-dev.com")) return true;
-  if (host === "beta.lovable.dev" || host.endsWith(".beta.lovable.dev")) return true;
   if (new URLSearchParams(window.location.search).get("sw") === "off") return true;
   return false;
 }

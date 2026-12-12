@@ -188,6 +188,44 @@ describe('detector do relógio (autoteste com trechos SINTETICOS)', () => {
   });
 });
 
+/*
+ * F4-FIX-O8 (item 9): `fiscal/origins/` (leitores da origem da nota: venda, PDV, contrato, pessoa, produto e o compositor)
+ * também não lê o relógio para dados da nota — a vigência de tabela (ex.: o nome do país, `pais_bacen`) é a da DATA DO
+ * FATO. Regras completas em todo arquivo; nos da emissão automática (`auto-issue.*`: consumidor do log contábil,
+ * autorização e pendências), que carimbam o INSTANTE da gravação (`pg_catalog.now()` da linha, `this.now()` do repositório
+ * em memória, conta com o relógio injetado), só as regras de DATA: `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME*`,
+ * `*_timestamp(`, `Date.now(` e `businessToday()` sem argumento.
+ */
+const ORIGINS_ROOT = join(FISCAL_ROOT, 'origins');
+const INSTANT_ONLY_RULES = new Set(['new Date(', 'now()']);
+const FACT_DATE_RULES = CLOCK_RULES.filter(({ rule }) => !INSTANT_ONLY_RULES.has(rule));
+
+function originsFindings(): string[] {
+  const findings: string[] = [];
+  for (const file of listSources(ORIGINS_ROOT)) {
+    const bookkeeping = /(?:^|[\\/])auto-issue\.[^\\/]+$/u.test(file);
+    const code = stripComments(readFileSync(file, 'utf8'), file.endsWith('.sql'));
+    const source = readFileSync(file, 'utf8');
+    for (const { rule, pattern } of bookkeeping ? FACT_DATE_RULES : CLOCK_RULES) {
+      for (const match of code.matchAll(pattern)) {
+        const line = code.slice(0, match.index ?? 0).split('\n').length;
+        findings.push(`${relative(BACKEND_ROOT, file).replace(/\\/gu, '/')}:${line} [${rule}] ${source.split('\n')[line - 1]!.trim().slice(0, 120)}`);
+      }
+    }
+  }
+  return findings;
+}
+
+describe('F4-FIX-O8 item 9: nenhum relógio nos leitores da origem da nota (fiscal/origins)', () => {
+  it('a pasta existe e tem arquivos (o vigia não passa vazio)', () => {
+    expect(listSources(ORIGINS_ROOT).length).toBeGreaterThan(5);
+  });
+
+  it('backend/api/src/fiscal/origins não lê o relógio para dado da nota', () => {
+    expect(originsFindings(), 'leia a vigência na data do fato (factDate); nada de CURRENT_DATE/now() do servidor').toEqual([]);
+  });
+});
+
 describe('F4: nenhum relógio no motor tributário (tax-rules, tax-engine, profile)', () => {
   it.each(WATCHED_DIRECTORIES)('backend/api/src/fiscal/%s não lê o relógio', (directory) => {
     const findings: string[] = [];

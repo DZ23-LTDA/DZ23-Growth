@@ -284,7 +284,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
     const billingType = input.kind === 'boleto_pix' ? 'BOLETO' : 'PIX';
     if (typeof input.chargeId !== 'string' || input.chargeId.length < 8 || input.chargeId.length > 100) throw rejected('Identificador da cobrança inválido.');
     if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > MAX_BOLETO_CENTS) throw rejected('Valor da cobrança inválido.');
-    const dueDate = input.dueDate ?? (input.kind === 'pix' ? businessToday(this.now()) : null);
+    const dueDate = input.dueDate ?? (input.kind === 'pix' ? businessToday(this.now(), input.timeZone) : null);
     if (!isValidDate(dueDate)) throw rejected('Boleto precisa de vencimento válido (AAAA-MM-DD).');
     const document = input.payer.document?.value.replace(/\D/gu, '') ?? '';
     if (!/^\d{11}$|^\d{14}$/u.test(document)) throw rejected('O parceiro exige CPF ou CNPJ do pagador. Complete o cadastro da pessoa e gere de novo.');
@@ -384,7 +384,7 @@ export class AsaasAdapter implements PartnerPaymentProvider {
         if (decimalToCents(existing.value) === input.amountCents) return found;
         return this.refuseDivergentPayment(found, deadline, 'Já existe no parceiro um Pix com este identificador e outro valor.');
       }
-      const immediate = input.scheduledFor <= businessToday(this.now());
+      const immediate = input.scheduledFor <= businessToday(this.now(), input.timeZone);
       const created = await this.call('POST', '/v3/transfers', deadline, {
         body: {
           value: centsToDecimal(input.amountCents),

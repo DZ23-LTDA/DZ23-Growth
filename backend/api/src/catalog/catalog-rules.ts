@@ -37,6 +37,7 @@ const FISCAL_PATTERNS = {
   nbs: /^\d{9}$/u,
   cClassTrib: /^\d{6}$/u,
   serviceCodeLc116: /^\d{2}\.\d{2}$/u,
+  cTribNac: /^\d{6}$/u,
 } as const;
 
 const messages: Record<CatalogIssueCode, string> = {
@@ -69,12 +70,35 @@ const messages: Record<CatalogIssueCode, string> = {
   KIT_QUANTITY_INVALID: 'Informe uma quantidade maior que zero, com até 4 casas.',
   NCM_MISSING: 'Sem NCM: a nota fiscal vai pedir. Preencha quando puder.',
   SERVICE_CODE_MISSING: 'Sem código de serviço (LC 116 ou NBS): a nota de serviço vai pedir. Preencha quando puder.',
+  CTRIBNAC_NOT_SERVICE: 'O código de tributação nacional (cTribNac) é só de serviço. Tire o código ou mude o tipo para serviço.',
+  CTRIBNAC_LC116_MISMATCH: 'O código de tributação nacional não é do item da LC 116 deste serviço: os 4 primeiros dígitos têm de ser o item e o subitem (ex.: 01.07 → 01.07.01). Escolha um código do mesmo item.',
 };
 
 const WARNINGS = new Set<CatalogIssueCode>(['NCM_MISSING', 'SERVICE_CODE_MISSING']);
 
 export function catalogIssueMessage(code: CatalogIssueCode): string {
   return messages[code];
+}
+
+/** `2026-06-30` → `30/06/2026`. */
+function brazilianDate(iso: string): string {
+  const [year, month, day] = iso.split('-');
+  return `${day}/${month}/${year}`;
+}
+
+/**
+ * F4-B6: texto do aviso FISCAL_CODE_NOT_VALID_ON (NCM, CEST, NBS ou cClassTrib que não vale na data). A conferência
+ * depende da tabela oficial e é do serviço; aqui só a frase, com a data consultada e a vigência em DD/MM/AAAA.
+ * `code` já vem com a máscara oficial. Sem vigência (código fora da tabela inteira) diz que não consta.
+ */
+export function catalogFiscalNotValidOnMessage(input: { label: string; code: string; on: string; validFrom?: string | null; validTo?: string | null }): string {
+  const subject = `${input.label} ${input.code}`;
+  const next = 'Você pode salvar, mas a nota fiscal não sai com ele: escolha o código vigente na data da operação (busque pela descrição).';
+  if (!input.validFrom) return `O ${subject} não consta na tabela oficial em ${brazilianDate(input.on)}. ${next}`;
+  const range = input.validTo
+    ? `vigente de ${brazilianDate(input.validFrom)} até ${brazilianDate(input.validTo)}`
+    : `vigente desde ${brazilianDate(input.validFrom)}`;
+  return `O ${subject} não vale em ${brazilianDate(input.on)} (${range}). ${next}`;
 }
 
 export function catalogIssue(code: CatalogIssueCode, field?: string): CatalogIssue {
@@ -237,6 +261,12 @@ function checkFiscal(item: CatalogItemInput, add: Add): void {
   }
   if (present(fiscal.indOp) && text(fiscal.indOp).length > CATALOG_LIMITS.indOp) add('FISCAL_FORMAT_INVALID', 'fiscal.indOp');
 
+  if (present(fiscal.cTribNac) && FISCAL_PATTERNS.cTribNac.test(text(fiscal.cTribNac))) {
+    if (item.type !== 'servico') add('CTRIBNAC_NOT_SERVICE', 'fiscal.cTribNac');
+    else if (present(fiscal.serviceCodeLc116) && text(fiscal.serviceCodeLc116).replace('.', '') !== text(fiscal.cTribNac).slice(0, 4)) {
+      add('CTRIBNAC_LC116_MISMATCH', 'fiscal.cTribNac');
+    }
+  }
   if (item.type === 'servico') {
     if (!present(fiscal.serviceCodeLc116) && !present(fiscal.nbs)) add('SERVICE_CODE_MISSING', 'fiscal.serviceCodeLc116');
   } else if (!present(fiscal.ncm)) {

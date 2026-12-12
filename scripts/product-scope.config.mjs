@@ -126,8 +126,7 @@ export const FORBIDDEN_PATTERNS = [
 // F0-D9 (A25): identificadores do ambiente ANTIGO que não podem voltar ao código: o projeto do
 // Supabase Cloud usado antes da v1 e o IP do servidor antigo. Diferente dos padrões acima, esta
 // varredura olha o repositório inteiro (arquivos versionados e novos ainda não versionados), não só
-// as raízes de código; só a documentação histórica (docs/, que inclui docs/arquivo/) e o próprio
-// guarda podem citar esses valores.
+// as raízes de código; só a documentação em Markdown (docs/) e o próprio guarda podem citar esses valores.
 // F0-D9b: entre os octetos do IP vale qualquer forma de "ponto" que aparece em código e
 // configuração: ponto puro, ponto escapado em regex (\.) ou em string (\\.), hífen de hostname
 // (ec2-150-230-...), sublinhado, %2E de URL codificada e [.] de texto "desarmado". Octeto colado a
@@ -140,11 +139,10 @@ export const LEGACY_ENVIRONMENT_PATTERNS = [
   { id: 'servidor-antigo', regex: new RegExp(String.raw`(?<!\d)${IP_ANTIGO}(?!\d)`, 'i'), motivo: 'Servidor antigo (Coolify) desativado: nada aponta para ele (F0).' },
 ];
 
-// F0-D9b: liberados só a documentação histórica (Markdown em docs/ e tudo em docs/arquivo/) e o
-// próprio guarda. Arquivo gerado em docs/ (ex.: docs/audit/core-inventory.json) é varrido.
+// F0-D9b: liberados só a documentação (Markdown em docs/) e o próprio guarda.
+// Qualquer outro arquivo em docs/ (JSON, YAML etc.) é varrido.
 export const LEGACY_ENVIRONMENT_ALLOWED = [
   'docs/**/*.md',
-  'docs/arquivo/**',
   'scripts/product-scope.config.mjs',
   'scripts/product-scope-guard.test.mjs',
   'scripts/product-scope.config.test.mjs',

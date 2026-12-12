@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { businessToday } from '../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { formatFiscalCode } from '../../../shared/src/fiscal-codes.js';
 import { IMPORT_LIMITS, IMPORT_SOURCES, ImportError, isFormulaLike } from './import.types.js';
 import { parseSpreadsheet } from './parsers/index.js';
@@ -579,6 +581,11 @@ export class ImportService<Tx = unknown> {
     if (!fiscal || !definition.fiscalCodes) return;
     const tables = new Map<string, boolean>();
     const verdicts = new Map<string, 'ok' | 'unknown' | 'expired'>();
+    // F4-B6: a consulta fiscal é pela data (o serviço não assume "hoje"); a importação confere no dia de hoje de
+    // Brasília (mesma convenção dos alvos de importação do financeiro), com o relógio injetado do serviço.
+    // F4-H5 (F3 B1): o dia de hoje da EMPRESA (fuso dela), não o de Brasília.
+    const timeZone = await this.backend.transaction(scope, (tx) => businessTimeZoneOf(this.backend.repository, tx, scope));
+    const on = businessToday(new Date(this.now()), timeZone);
     for (const entry of prepared) {
       if (entry.errors.length > 0 || entry.outcome.normalized === null) continue;
       for (const item of definition.fiscalCodes(entry.outcome.normalized)) {
@@ -588,7 +595,7 @@ export class ImportService<Tx = unknown> {
         let verdict = verdicts.get(cacheKey);
         if (verdict === undefined) {
           try {
-            verdict = (await fiscal.lookup({ tenantId: scope.tenantId }, { type: item.type, code: item.code })).valid ? 'ok' : 'expired';
+            verdict = (await fiscal.lookup({ tenantId: scope.tenantId }, { type: item.type, code: item.code, on })).valid ? 'ok' : 'expired';
           } catch (error) {
             if ((error as { code?: unknown } | null)?.code !== 'FISCAL_CODE_NOT_FOUND') throw error;
             verdict = 'unknown';

@@ -99,6 +99,8 @@ export interface FiscalDocumentRecord extends FiscalScope {
   cancelIdempotencyKeyHash?: string;
   cancelRequestHash?: string;
   cancelledAt?: Date;
+  /** FIX-O9 (item 9): 1 = nota do sistema anterior (caminho antigo), 2 = nota do caminho novo. Ausente = 1 (memória). */
+  modelVersion?: 1 | 2;
 }
 
 /** F4 onda 0: `ownOnly` = perfil com "só os seus" em `fiscal`; só notas com `createdBy` = ator. */
@@ -109,6 +111,10 @@ export interface FiscalOwnershipScope {
 export interface FiscalDocumentListFilter {
   /** Só as notas emitidas por esta pessoa. */
   createdBy?: string;
+  /** FIX-O9 (item 9): só as notas do sistema anterior (`model_version = 1`). */
+  legacyOnly?: boolean;
+  /** FIX-O9 (item 9): página seguinte — só as criadas antes deste ponto (criação, id), na ordem da lista. */
+  before?: { createdAt: Date; id: string };
 }
 
 export interface FiscalDocumentView {
@@ -136,27 +142,14 @@ export interface FiscalAuditEvent extends FiscalActorContext {
   occurredAt: Date;
 }
 
+/**
+ * F4-L1: o repositório do caminho antigo só LÊ as notas antigas e atualiza o estado delas na reconsulta; não grava nota
+ * nova nem reserva cancelamento (o banco também recusa inserir pelo caminho antigo, migração 20261210001430).
+ */
 export interface FiscalDocumentRepository {
   findById(scope: FiscalScope, id: string): Promise<FiscalDocumentRecord | null>;
-  findByReference(
-    scope: FiscalScope,
-    type: FiscalDocumentType,
-    reference: string,
-  ): Promise<FiscalDocumentRecord | null>;
-  findByIssueIdempotencyKey(
-    scope: FiscalScope,
-    keyHash: string,
-  ): Promise<FiscalDocumentRecord | null>;
   /** `createdBy` filtra no próprio banco (antes do limite): "só os seus" nunca perde notas pela janela. FIX-O1. */
   list(scope: FiscalScope, limit: number, filter?: FiscalDocumentListFilter): Promise<FiscalDocumentRecord[]>;
-  insert(record: FiscalDocumentRecord): Promise<boolean>;
-  /** Desfaz a reserva ainda em 'submitting' (nada foi enviado ao provedor). F0-D6c. */
-  deleteSubmittingReservation(record: FiscalDocumentRecord): Promise<void>;
-  claimCancellation(
-    record: FiscalDocumentRecord,
-    keyHash: string,
-    requestHash: string,
-  ): Promise<FiscalDocumentRecord | null>;
   update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord>;
   recordAudit(event: FiscalAuditEvent): Promise<void>;
 }

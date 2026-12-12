@@ -22,7 +22,8 @@ function localizarFimDoDiretorio(bytes: Buffer): number {
   return falhar('xlsx: não é um arquivo zip (fim do diretório central ausente).');
 }
 
-function lerEntradasDoZip(bytes: Buffer): Map<string, () => Buffer> {
+/** Entradas do zip (xlsx e ods), cada uma descompactada só quando pedida. */
+export function lerEntradasDoZip(bytes: Buffer): Map<string, () => Buffer> {
   const fim = localizarFimDoDiretorio(bytes);
   const total = bytes.readUInt16LE(fim + 10);
   const tamanhoDiretorio = bytes.readUInt32LE(fim + 12);

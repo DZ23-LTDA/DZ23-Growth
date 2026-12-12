@@ -19,7 +19,11 @@ export interface FiscalCodeFieldProps {
   error?: string;
   /** Aviso que não bloqueia (ex.: NCM ausente). */
   warning?: string;
+  /** Ajuda fixa sob o campo (ex.: a faixa que o CST pede); lida junto do campo pelo leitor de tela. */
+  hint?: string;
   placeholder?: string;
+  /** Id do campo de texto (para levar o foco a ele quando o servidor recusa o valor). */
+  inputId?: string;
 }
 
 const SEARCH_DELAY_MS = 300;
@@ -27,6 +31,8 @@ const TYPE_NAMES: Record<FiscalCodeType, string> = {
   ncm: "NCM", cest: "CEST", nbs: "NBS", cclasstrib: "cClassTrib",
   cfop: "CFOP", cst_icms: "CST do ICMS", csosn: "CSOSN", cst_ipi: "CST do IPI", cst_pis_cofins: "CST do PIS/COFINS",
   cst_ibscbs: "CST do IBS/CBS", ibge_municipio: "Município (IBGE)", uf: "UF", lc116: "Item da LC 116", tipi: "TIPI", ind_op: "indOp",
+  ctribnac: "código de tributação nacional",
+  cenq: "Enquadramento do IPI (cEnq)", pais_bacen: "País (tabela do Banco Central)", nfcom_cclass: "Classificação do item da NFCom",
 };
 
 /**
@@ -35,11 +41,12 @@ const TYPE_NAMES: Record<FiscalCodeType, string> = {
  * com a máscara oficial e mostra a descrição. Código completo digitado não consulta (economiza o
  * limite de 30 buscas por minuto); quem confere se ele existe na tabela é o servidor, ao salvar.
  */
-export function FiscalCodeField({ type, label, value, onChange, error, warning, placeholder }: FiscalCodeFieldProps) {
+export function FiscalCodeField({ type, label, value, onChange, error, warning, hint, placeholder, inputId: inputIdProp }: FiscalCodeFieldProps) {
   const baseId = useId();
-  const inputId = `${baseId}-input`;
+  const inputId = inputIdProp ?? `${baseId}-input`;
   const errorId = `${baseId}-erro`;
   const warningId = `${baseId}-aviso`;
+  const hintId = `${baseId}-ajuda`;
   const statusId = `${baseId}-status`;
   const [chosen, setChosen] = useState<{ code: string; description: string } | null>(null);
 
@@ -77,21 +84,22 @@ export function FiscalCodeField({ type, label, value, onChange, error, warning, 
         <Input
           value={value}
           autoComplete="off"
-          placeholder={placeholder ?? `Código ou descrição do ${TYPE_NAMES[type]}`}
+          placeholder={placeholder ?? `Código ou descrição (${TYPE_NAMES[type]})`}
           aria-invalid={error ? true : undefined}
-          aria-describedby={describedBy(error && errorId, !error && warning && warningId, status && statusId)}
+          aria-describedby={describedBy(error && errorId, !error && warning && warningId, hint && hintId, status && statusId)}
           onChange={(event) => onChange(event.target.value)}
         />
       </Field>
       <FieldError id={errorId} message={error} />
       {!error ? <FieldWarning id={warningId}>{warning}</FieldWarning> : null}
+      {hint ? <p id={hintId} className="text-xs text-muted-foreground">{hint}</p> : null}
       {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
       <p id={statusId} role="status" aria-live="polite" className="flex items-center gap-1.5 text-xs text-muted-foreground empty:hidden">
         {status && search.isFetching ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         {status}
       </p>
       {showResults && search.isSuccess && !search.isFetching && results.length > 0 ? (
-        <ul aria-label={`Códigos ${TYPE_NAMES[type]} encontrados`} className="max-h-56 overflow-y-auto rounded-md border border-border bg-background">
+        <ul aria-label={`Códigos encontrados (${TYPE_NAMES[type]})`} className="max-h-56 overflow-y-auto rounded-md border border-border bg-background">
           {results.map((option) => (
             <li key={option.code} className="border-b border-border last:border-0">
               <button

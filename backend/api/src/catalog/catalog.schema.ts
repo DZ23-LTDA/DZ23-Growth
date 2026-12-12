@@ -45,6 +45,8 @@ export const catalogItems = pgTable('catalog_items', {
   cclasstrib: text('cclasstrib'),
   indOp: text('ind_op'),
   serviceCodeLc116: text('service_code_lc116'),
+  /** F4 (ONB-T10): código de tributação nacional do ISSQN (cTribNac, 6 dígitos), migração 20261210001340. */
+  cTribNac: text('ctribnac'),
   grossWeightKg: numeric('gross_weight_kg', { precision: 14, scale: 4 }),
   netWeightKg: numeric('net_weight_kg', { precision: 14, scale: 4 }),
   kitPricing: text('kit_pricing').$type<KitPricing>(),

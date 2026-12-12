@@ -50,6 +50,11 @@ export type MissionFacts = {
   hasReconciliation: boolean;
   /** F3-I8/FIX11: cobrança gerada no provedor (Pix, boleto ou link): nem 'criando' nem 'falhou'. */
   hasCharge: boolean;
+  /**
+   * F4-PEND-SRV (I7): emissão de notas configurada — emissor fiscal ligado (conexão validada do open_notas_br ou da Focus)
+   * E pelo menos um certificado A1 ativo (o último enviado de um estabelecimento ativo, não removido e não vencido).
+   */
+  hasFiscalSetup: boolean;
 };
 
 export function emptyMissionFacts(): MissionFacts {
@@ -69,6 +74,7 @@ export function emptyMissionFacts(): MissionFacts {
     hasStatementImport: false,
     hasReconciliation: false,
     hasCharge: false,
+    hasFiscalSetup: false,
   };
 }
 
@@ -89,6 +95,7 @@ const MISSION_FACT: Readonly<Record<MissionId, keyof MissionFacts>> = Object.fre
   extrato_importado: 'hasStatementImport',
   primeiras_conciliadas: 'hasReconciliation',
   primeira_cobranca: 'hasCharge',
+  emissao_notas: 'hasFiscalSetup',
 });
 
 /** O que o servidor sabe da empresa para calcular as missões. */

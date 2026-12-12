@@ -200,7 +200,8 @@ export type ContractErrorCode =
   | 'CONTRACT_ADJUSTMENT_INVALID'
   | 'CONTRACT_ADJUSTMENT_NOT_FOUND'
   | 'CONTRACT_TRANSITION_INVALID'
-  | 'CONTRACT_FINANCE_REF_NOT_FOUND';
+  | 'CONTRACT_FINANCE_REF_NOT_FOUND'
+  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT';
 
 const messages: Record<ContractErrorCode, string> = {
   CONTRACT_INVALID: 'Contrato inválido: confira a pessoa, a data de início, o dia de vencimento (1 a 31), o fim (data depois do início ou de 1 a 1.000 cobranças), o desconto e o reajuste (mês de 1 a 12).',
@@ -219,6 +220,8 @@ const messages: Record<ContractErrorCode, string> = {
   CONTRACT_TRANSITION_INVALID: 'Essa mudança de situação não é permitida: rascunho só ativa, ativo suspende ou encerra, suspenso retoma ou encerra, e encerrado é final. Atualize a tela e confira a situação do contrato.',
   // F3-C5: categoria, centro de custo e conta do contrato ligados por FK composta aos cadastros do razão.
   CONTRACT_FINANCE_REF_NOT_FOUND: 'A categoria financeira, o centro de custo ou a conta bancária do contrato não existe no Financeiro desta empresa. Escolha um cadastro da lista (Financeiro > Configurações) e tente de novo.',
+  // F4-FIX-DS-D (item 10): o mesmo código da trava da venda (gatilho do banco 20261210001240).
+  SALE_LOCKED_BY_FISCAL_DOCUMENT: 'Esta cobrança do contrato tem nota fiscal em andamento ou autorizada. Para cancelar a cobrança, cancele a nota antes (Notas fiscais › a nota › Cancelar).',
 };
 
 /** Erro de domínio `{ code, message }` com próxima ação, para a API (D3) responder 404/409/422. */

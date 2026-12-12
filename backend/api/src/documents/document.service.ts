@@ -12,6 +12,16 @@ const uploadUrlTtlSeconds = 300;
 const maxDownloadTtlSeconds = 900;
 const maxShareTtlSeconds = 30 * 24 * 60 * 60;
 const idempotencyPattern = /^[A-Za-z0-9._:-]{16,128}$/u;
+/** F4-G1: prefixo dos objetos do arquivo fiscal (só-inserção, guardados pelo servidor). */
+const fiscalArchivePrefix = 'fiscal/';
+
+/**
+ * F4-G1: guarda legal fiscal. Diz se o objeto ou o conteúdo (sha256) do documento é de um arquivo fiscal ainda sob
+ * guarda (XML/PDF de nota; prazo da matriz, PEND-32 aberta → nunca expira). Erro dela recusa a exclusão (falha fechada).
+ */
+export interface DocumentRetentionGuard {
+  isUnderLegalRetention(scope: DocumentScope, target: { objectKey: string; sha256: string }): Promise<boolean>;
+}
 
 export class DocumentService {
   private readonly crypto: IntegrationCredentialCrypto;
@@ -24,6 +34,8 @@ export class DocumentService {
   storageQuota?: StorageQuotaPort;
   /** F0-D6e: registra falha da limpeza de cota (só nome/código). Ligado pelo plugin. */
   logger?: QuotaCleanupLogger;
+  /** F4-G1: guarda legal do arquivo fiscal (ligada pelo plugin); sem ela vale só a regra do prefixo `fiscal/`. */
+  retentionGuard?: DocumentRetentionGuard;
 
   constructor(
     private readonly repository: DocumentRepository,
@@ -200,6 +212,11 @@ export class DocumentService {
     if (document.status === 'deleted') {
       await this.storageQuota?.release(quotaResource({ ...document, id: document.uploadSessionId }));
       return document;
+    }
+    // F4-G1: documento sob guarda legal fiscal não se apaga durante o prazo (nem o objeto, nem a linha).
+    if (document.objectKey.startsWith(fiscalArchivePrefix)
+      || await this.retentionGuard?.isUnderLegalRetention({ tenantId: input.tenantId, companyId: input.companyId }, { objectKey: document.objectKey, sha256: document.sha256 })) {
+      throw new DocumentError('DOCUMENT_UNDER_LEGAL_RETENTION', 'Documento sob guarda legal fiscal (XML ou PDF de nota): não pode ser apagado durante o prazo legal.', 409);
     }
     try { await this.storage.deleteObject(document.objectKey); }
     catch { throw new DocumentError('DOCUMENT_STORAGE_UNAVAILABLE', 'Document storage is temporarily unavailable.', 503); }

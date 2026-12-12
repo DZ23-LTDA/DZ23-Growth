@@ -157,7 +157,13 @@ describe("Atalhos N + letra (F1-G3, risco 5)", () => {
     expect(local()).toBe("/dashboard");
   });
 
-  it("tipo ainda indisponível (N N nota fiscal, só na F4) não faz nada", () => {
+  it("F4-J1: N N (nota fiscal) leva às vendas, de onde a nota é emitida, para quem pode criar nota; sem fiscal.create não faz nada", () => {
+    const first = renderShell();
+    press("n");
+    press("n");
+    expect(local()).toBe("/dashboard/vendas");
+    first.unmount();
+    access.can = (resource, action) => !(resource === "fiscal" && action === "create");
     renderShell();
     press("n");
     press("n");
@@ -230,8 +236,9 @@ describe("Atalhos N + letra (F1-G3, risco 5)", () => {
     renderShell();
     act(() => openNewRecord("tarefa"));
     expect(local()).toBe("/dashboard");
+    // F4-J1: a nota fiscal vale na fase atual; aqui só a permissão de criar decide (liberada neste teste).
     act(() => openNewRecord("nota"));
-    expect(local()).toBe("/dashboard");
+    expect(local()).toBe("/dashboard/vendas");
     // F2-J1: N K vai direto ao formulário único no modo contrato.
     act(() => openNewRecord("contrato"));
     expect(local()).toBe("/dashboard/vendas/novo?novo=contrato");

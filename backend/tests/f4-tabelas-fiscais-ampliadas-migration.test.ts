@@ -29,6 +29,9 @@ function block(source: string, start: string, end: string): string {
 }
 
 const quoted = (text: string): string[] => [...text.matchAll(/'([^']*)'/gu)].map((match) => match[1]!);
+/** Os 15 tipos que a B1 pôs (o cTribNac veio depois, na 20261210001340_f4_ctribnac.sql). */
+/** Os tipos até o indOp (B1); ctribnac (0001340) e os seguintes vêm depois, em migrações próprias. */
+const B1_TYPES = FISCAL_CODE_TYPES.slice(0, FISCAL_CODE_TYPES.indexOf('ind_op') + 1);
 
 describe(`migração ${name}`, () => {
   it('existe, roda na transação do motor, como migrador, com lock_timeout curto e search_path fixo', () => {
@@ -58,14 +61,14 @@ describe(`migração ${name}`, () => {
     expect(sql).not.toMatch(/REFERENCES public\.fiscal_reference_codes/u);
   });
 
-  it('o CHECK do tipo traz os 15 tipos, na ordem de FISCAL_CODE_TYPES, e o da forma traz um padrão por tipo', () => {
+  it('o CHECK do tipo traz os 15 tipos da B1, na ordem de FISCAL_CODE_TYPES, e o da forma traz um padrão por tipo', () => {
     const types = block(sql, 'ADD CONSTRAINT fiscal_reference_codes_type_check CHECK (code_type IN (', '));');
-    expect(quoted(types)).toEqual([...FISCAL_CODE_TYPES]);
+    expect(quoted(types)).toEqual(B1_TYPES);
     const code = block(sql, 'ADD CONSTRAINT fiscal_reference_codes_code_check CHECK (', '\n  );');
-    for (const type of FISCAL_CODE_TYPES) {
+    for (const type of B1_TYPES) {
       expect(code, type).toContain(`(code_type = '${type}' AND code ~ '${FISCAL_CODE_PATTERNS[type]}')`);
     }
-    expect((code.match(/code_type = '/gu) ?? []).length).toBe(FISCAL_CODE_TYPES.length);
+    expect((code.match(/code_type = '/gu) ?? []).length).toBe(B1_TYPES.length);
     // Os 4 padrões da F2 continuam idênticos.
     for (const legacy of f2.match(/\(code_type = '\w+' AND code ~ '[^']+'\)/gu) ?? []) expect(code).toContain(legacy);
     expect(sql).toContain('DROP CONSTRAINT fiscal_reference_codes_type_check');
@@ -86,7 +89,7 @@ describe(`migração ${name}`, () => {
     ]) expect(table).toContain(`\n    ${column}`);
     expect(table, 'sem inquilino: dado público').not.toMatch(/tenant_id|company_id/u);
     expect(table).toContain('CONSTRAINT fiscal_reference_loads_pkey PRIMARY KEY (load_id)');
-    expect(quoted(block(table, 'CONSTRAINT fiscal_reference_loads_type_check CHECK (code_type IN (', '))'))).toEqual([...FISCAL_CODE_TYPES]);
+    expect(quoted(block(table, 'CONSTRAINT fiscal_reference_loads_type_check CHECK (code_type IN (', '))'))).toEqual(B1_TYPES);
     expect(table).toContain("file_sha256 ~ '^[0-9a-f]{64}$'");
     expect(table).toMatch(/row_count >= 1/u);
     expect(table).toMatch(/inserted_rows >= 0 AND updated_rows >= 0 AND closed_rows >= 0/u);

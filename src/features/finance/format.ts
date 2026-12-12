@@ -57,6 +57,8 @@ export const ORIGIN_LABELS: Record<FinanceOrigin, string> = {
   recorrencia: "Conta fixa",
   agente: "Assistente",
   cobranca: "Tarifa de cobrança",
+  nota_fiscal: "Crédito de devolução (nota fiscal)",
+  nota_recebida: "Nota fiscal recebida",
 };
 
 export const STATUS_LABELS: Record<InstallmentStatus | "vencida", string> = {

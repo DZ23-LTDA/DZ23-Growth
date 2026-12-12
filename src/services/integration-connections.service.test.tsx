@@ -78,6 +78,22 @@ describe("integration connection mutations", () => {
     );
   });
 
+  it("envia token e RNTRC da Focus NFe ao endpoint de conjunto cifrado", async () => {
+    mockedApi.put.mockResolvedValueOnce({
+      data: { id: "connection-focus-nfe", providerId: "focus_nfe", status: "connected", lastTestedAt: "2026-12-10T12:00:00.000Z" },
+    });
+    const hook = renderHook(() => useIntegrationConnectionMutations("focus_nfe"), { wrapper });
+    const input = { credentials: { apiKey: "focus-nfe-token-secure-1234567890", rntrc: "12345678" } };
+
+    await hook.result.current.connect.mutateAsync(input);
+
+    expect(mockedApi.put).toHaveBeenCalledWith(
+      "/api/integration-connections/focus_nfe/credentials",
+      input,
+      expect.objectContaining({ retry: false, skipGlobalErrorHandler: true }),
+    );
+  });
+
   it("sends the Ollama Cloud model and key only to its secure tenant endpoint", async () => {
     mockedApi.put.mockResolvedValueOnce({
       data: {

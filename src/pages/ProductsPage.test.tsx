@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractNfeAccessKey } from "@/services/fiscal.service";
+import { extractNfeAccessKey } from "@/features/catalog/received-invoice-import";
 
 describe("extractNfeAccessKey", () => {
   it("reads the 44 digit key from plain text and a SEFAZ QR URL", () => {

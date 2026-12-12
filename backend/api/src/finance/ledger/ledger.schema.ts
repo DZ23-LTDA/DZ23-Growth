@@ -110,7 +110,8 @@ export const finSettlements = pgTable('fin_settlements', {
   kind: text('kind').$type<SettlementKind>().notNull(),
   reversalOf: uuid('reversal_of'),
   paidOn: date('paid_on', { mode: 'string' }).notNull(),
-  bankAccountId: uuid('bank_account_id').notNull(),
+  // F4-H4 (001370): nula só na baixa sem caixa (`retencao`, `devolucao`); o banco confere pela fonte.
+  bankAccountId: uuid('bank_account_id'),
   principalCents: money('principal_cents').notNull(),
   fineCents: money('fine_cents').notNull().default(0),
   interestCents: money('interest_cents').notNull().default(0),

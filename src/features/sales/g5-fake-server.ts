@@ -6,6 +6,7 @@
 import { apiError, ok, type ApiRoutes } from "@/test/parties";
 
 import type { SalesDocument } from "../../../backend/shared/src/sales";
+import type { IssuedDocument } from "../fiscal/issue/api";
 import type { ContractAdjustmentRecord, ContractDetail, ContractPreviewEntry, SalesDocumentDetail } from "./api";
 import { CLIENTE_ID } from "./g5-test-utils";
 
@@ -14,6 +15,8 @@ export interface FakeSalesServer {
   contracts: ContractDetail[];
   adjustments: Record<string, ContractAdjustmentRecord[]>;
   preview: ContractPreviewEntry[];
+  /** F4-I3: notas fiscais das operações; `GET .../fiscal-documents` devolve só as da origem do caminho, como o servidor. */
+  fiscalDocuments: IssuedDocument[];
   calls: Array<{ method: string; path: string; body?: unknown; query?: Record<string, unknown> }>;
   /** Respostas forçadas por "MÉTODO caminho" (lança o erro ou devolve o valor). */
   overrides: Map<string, (body: unknown) => unknown>;
@@ -21,12 +24,13 @@ export interface FakeSalesServer {
   hold: { promise: Promise<void> | null; release: () => void };
 }
 
-export function newServer(partial: Partial<Pick<FakeSalesServer, "docs" | "contracts" | "adjustments" | "preview">> = {}): FakeSalesServer {
+export function newServer(partial: Partial<Pick<FakeSalesServer, "docs" | "contracts" | "adjustments" | "preview" | "fiscalDocuments">> = {}): FakeSalesServer {
   return {
     docs: partial.docs ?? [],
     contracts: partial.contracts ?? [],
     adjustments: partial.adjustments ?? {},
     preview: partial.preview ?? [],
+    fiscalDocuments: partial.fiscalDocuments ?? [],
     calls: [],
     overrides: new Map(),
     hold: { promise: null, release: () => undefined },
@@ -48,6 +52,20 @@ function listedDoc(doc: SalesDocumentDetail): SalesDocument {
 
 let nextNumber = 100;
 
+/** Origem (`kind` + `id`, como o servidor grava na nota) que o caminho de `.../fiscal-documents` representa; `null` = não é um deles. */
+function originOfPath(path: string): { kind: string; id: string } | null {
+  const sale = /^\/api\/sales\/([^/]+)\/fiscal-documents$/u.exec(path);
+  if (sale) return { kind: "venda", id: decodeURIComponent(sale[1]!) };
+  const cycle = /^\/api\/recurring-contracts\/([^/]+)\/cycles\/([^/]+)\/fiscal-documents$/u.exec(path);
+  if (cycle) return { kind: "contrato_ciclo", id: `${decodeURIComponent(cycle[1]!)}:${decodeURIComponent(cycle[2]!)}` };
+  const pos = /^\/api\/pos\/sales\/([^/]+)\/fiscal-documents$/u.exec(path);
+  if (pos) return { kind: "pdv", id: decodeURIComponent(pos[1]!) };
+  return null;
+}
+
+/** Notas ainda valendo (as rejeitadas, denegadas, não enviadas e canceladas ficam só no histórico). */
+const LIVE_STATUSES = new Set(["rascunho", "enviando", "processando", "autorizada", "cancelamento_pendente", "situacao_incerta", "em_contingencia"]);
+
 export function salesRoutes(server: FakeSalesServer): ApiRoutes {
   const forced = (method: string, path: string, body: unknown) => {
     const handler = server.overrides.get(`${method} ${path}`);
@@ -59,6 +77,11 @@ export function salesRoutes(server: FakeSalesServer): ApiRoutes {
       server.calls.push({ method: "GET", path, ...(query ? { query } : {}) });
       const f = forced("GET", path, undefined);
       if (f.hit) return f.value;
+      const origin = originOfPath(path);
+      if (origin) {
+        const documents = server.fiscalDocuments.filter((doc) => doc.origin.kind === origin.kind && doc.origin.id === origin.id);
+        return ok({ documents, live: documents.filter((doc) => LIVE_STATUSES.has(doc.status)) });
+      }
       if (path === "/api/sales/documents") {
         const items = server.docs.filter((doc) => doc.kind === query?.kind).map(listedDoc);
         return ok({ items, total: items.length, page: 1, pageSize: 50 });

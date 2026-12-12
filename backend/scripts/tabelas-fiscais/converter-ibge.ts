@@ -31,7 +31,7 @@ export type ConvertedRow = {
 };
 
 export type SourceMeta = {
-  tipo: 'uf' | 'ibge_municipio' | 'lc116';
+  tipo: 'uf' | 'ibge_municipio' | 'lc116' | 'ctribnac' | 'cenq' | 'pais_bacen' | 'nfcom_cclass';
   arquivo: string;
   /** Início de vigência de todas as linhas (a fonte não traz data por linha). */
   validFrom: string;

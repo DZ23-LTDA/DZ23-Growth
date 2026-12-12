@@ -45,6 +45,8 @@ export interface SalesDocumentDraft {
   internalNotes?: string;
   fiscalNotes?: string;
   fiscalOperationNature?: string;
+  /** F4-H1: regra de operação da C2 para a nota. */
+  fiscalOperationRuleId?: string;
   origin?: SalesOrigin;
   sourceDocumentId?: string;
   opportunityId?: string;
@@ -65,7 +67,7 @@ type Nullable<T> = { [K in keyof T]?: T[K] | null };
 export type SalesDocumentPatch =
   Partial<Pick<SalesDocumentDraft, 'partyId' | 'issueDate' | 'items' | 'freightCents' | 'otherCostsCents' | 'installments' | 'ownerId'>>
   & Nullable<Pick<SalesDocumentDraft, 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId'
-    | 'costCenterId' | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature'
+    | 'costCenterId' | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'fiscalOperationRuleId'
     | 'opportunityId' | 'contractId' | 'approvedDiscountBy'>>;
 
 export type SalesDocumentSummary = Omit<SalesDocument, 'items' | 'installments'> & { itemCount: number };

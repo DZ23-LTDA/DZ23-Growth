@@ -1,0 +1,62 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { isValidAccessKey } from '../shared/src/fiscal-keys.js';
+import { isLegallyValid } from '../api/src/fiscal/providers/index.js';
+import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
+import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
+import { nfcom as modeloSimulado } from '../scripts/simuladores/open-notas/modelos/nfcom.js';
+import { telecomHarness } from './helpers/utility-fixtures.js';
+
+import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
+
+/*
+ * F4-M5 (REQ-F4-112): contrato da NFCom — ciclo do contrato → enriquecedor e compositor da M5 → adaptador v2 do
+ * open_notas_br → simulador 4680 (campos obrigatórios do MOC NFCom 1.00a Anexo I). Simulação: ambiente `simulacao`,
+ * autoridade `simulador`, nunca nota válida. Dados SINTETICOS; nenhuma rede real.
+ */
+const API_KEY = 'onb-SINTETICO-chave-m5-nfcom-0001';
+const EMITTER = '12345678000195';
+const SCOPE = { tenantId: 'tenant-SINTETICO-m5c', companyId: 'company-SINTETICO-m5c-A' };
+let simulator: OpenNotasSimulator;
+let seq = 0;
+const ref = () => `M5NFCOMSINT${String(++seq).padStart(6, '0')}`.padEnd(32, 'X');
+
+beforeAll(async () => { simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: API_KEY, cnpj: EMITTER }] }); });
+afterAll(async () => { await simulator.close(); });
+
+const ctx = (): ProviderContext => ({ tenantId: SCOPE.tenantId, companyId: SCOPE.companyId, establishmentId: 'estab-m5', emitterCnpj: EMITTER,
+  environment: 'simulacao', credential: { apiKey: API_KEY, baseUrl: simulator.url } });
+const adapter = () => new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url });
+
+describe('contrato v2: NFCom contra o simulador 4680', () => {
+  it('NFCom autorizada com chave modelo 62', async () => {
+    const h = await telecomHarness(SCOPE);
+    const cycle = await h.cycle('2026-11', [{ itemId: h.internet.id, quantity: '1', unitPriceCents: 9990 }, { itemId: h.roteador.id, quantity: '1', unitPriceCents: 1500 }]);
+    h.setup(cycle);
+    const composition = await h.compose(cycle.origin);
+    const outcome = await adapter().issue(ctx(), { type: 'nfcom', reference: ref(), document: composition.document });
+    expect(outcome.status).toBe('autorizada');
+    expect(outcome).toMatchObject({ environment: 'simulacao', authority: 'simulador' });
+    expect(isLegallyValid(outcome)).toBe(false);
+    expect(isValidAccessKey(outcome.accessKey!)).toBe(true);
+    expect(outcome.accessKey!.slice(20, 22)).toBe('62');
+    expect(outcome.protocol).toMatch(/^9\d{15}$/u);
+    const post = simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v2/nfcom/documentos').at(-1);
+    const body = post?.body as { documento: Record<string, unknown> };
+    expect(body.documento).toMatchObject({ assinante: { iCodAssinante: 'ASS-001' }, gFat: { CompetFat: '202611' } });
+    expect(JSON.stringify(body)).not.toMatch(/"(vProd|vNF|pICMS|vICMS)":/u);
+  });
+
+  it('o simulador recusa a NFCom sem o grupo do assinante (campo obrigatório do leiaute)', async () => {
+    const h = await telecomHarness(SCOPE);
+    const cycle = await h.cycle('2026-12', [{ itemId: h.internet.id, quantity: '1', unitPriceCents: 9990 }]);
+    h.setup(cycle);
+    const composition = await h.compose(cycle.origin);
+    const document = structuredClone(composition.document) as { documento: Record<string, unknown> };
+    delete document.documento.assinante;
+    const error = await adapter().issue(ctx(), { type: 'nfcom', reference: ref(), document }).then(() => null, (failure: { code?: string; message?: string }) => failure);
+    expect(error).not.toBeNull();
+    expect(modeloSimulado.conferencias.obrigatorios).toEqual(expect.arrayContaining(['assinante.iCodAssinante', 'assinante.tpAssinante', 'assinante.tpServUtil']));
+    expect(modeloSimulado.conferencias.obrigatoriosPorItem).toEqual(expect.arrayContaining(['prod.cClass', 'prod.uMed', 'prod.qFaturada_dec']));
+  });
+});

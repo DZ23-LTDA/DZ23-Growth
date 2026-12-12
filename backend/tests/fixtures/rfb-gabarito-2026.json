@@ -1,0 +1,1838 @@
+{
+  "origem": {
+    "repositorio": "https://github.com/ReceitaFederal/calculadora-rtc-regime-regular",
+    "versao": "1.7.3",
+    "commit": "0d4b073da96db8d015e50736d1552bbc7623224e",
+    "dataCommit": "2026-11-26",
+    "copiadoEm": "2026-12-11",
+    "fontesGuardadas": "Fora do repositório, ao lado dele: referencia/tabelas-fiscais/originais/rfb-calculadora-rtc-regime-regular/ (FONTE.txt com URL, commit e SHA-256 de cada arquivo usado)",
+    "aviso": "Valem como gabarito só os casos de 2026 (CBS 0,9%, IBS UF 0,1%, IBS municipal 0), o arredondamento (ABNT NBR 5891, HALF_EVEN, ADR003 da RFB), a base de cálculo e as reduções por cClassTrib. NÃO usar: Imposto Seletivo, CBS/IBS de 2027 em diante e as alíquotas fixas dos CST 010, 220 e 221 — nos repositórios da RFB esses dados são simulados (AvisoDadosSimuladosService). Unidades deste arquivo: dinheiro em centavos inteiros; alíquota e redução em ppm (1% = 10.000). Valores esperados transcritos dos testes da RFB, sem ajuste."
+  },
+  "inventario": {
+    "casosDeCalculo": {
+      "existentes": 64,
+      "incluidos": 20,
+      "excluidos": 44
+    },
+    "reducoesPorCClassTrib": {
+      "existentes": 57,
+      "incluidas": 57
+    }
+  },
+  "casos": [
+    {
+      "id": "RFB-000001-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_1.java"
+      ],
+      "descricao": "Tributação integral (CST 000, cClassTrib 000001), base 200,00 em 2026: CBS 0,9% e IBS UF 0,1%, IBS municipal zero.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "24021000",
+          "nbs": null,
+          "valorCentavos": 20000
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 20000,
+            "cbs": {
+              "aliquotaPpm": 9000,
+              "valorCentavos": 180
+            },
+            "ibsUf": {
+              "aliquotaPpm": 1000,
+              "valorCentavos": 20
+            },
+            "ibsMun": {
+              "aliquotaPpm": 0,
+              "valorCentavos": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "RFB-200002-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200002_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200002/Teste_200002_1.java"
+      ],
+      "descricao": "Alíquota zero por redução de 100% (CST 200, cClassTrib 200002), base 200,00 em 2026: alíquota nominal publicada, valor zero.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "200",
+          "cClassTrib": "200002",
+          "ncm": "24021000",
+          "nbs": null,
+          "valorCentavos": 20000
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 20000,
+            "cbs": {
+              "aliquotaPpm": 9000,
+              "valorCentavos": 0
+            },
+            "ibsUf": {
+              "aliquotaPpm": 1000,
+              "valorCentavos": 0
+            },
+            "ibsMun": {
+              "aliquotaPpm": 0,
+              "valorCentavos": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "RFB-200032-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200032_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200032/Teste_200032_1.java"
+      ],
+      "descricao": "Redução de 60% (CST 200, cClassTrib 200032), base 200,00 em 2026: alíquota efetiva 0,36% e 0,04%, valores 0,72 e 0,08.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "200",
+          "cClassTrib": "200032",
+          "ncm": "24021000",
+          "nbs": null,
+          "valorCentavos": 20000
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 20000,
+            "cbs": {
+              "aliquotaPpm": 9000,
+              "reducaoPpm": 600000,
+              "aliquotaEfetivaPpm": 3600,
+              "valorCentavos": 72
+            },
+            "ibsUf": {
+              "aliquotaPpm": 1000,
+              "reducaoPpm": 600000,
+              "aliquotaEfetivaPpm": 400,
+              "valorCentavos": 8
+            },
+            "ibsMun": {
+              "aliquotaPpm": 0,
+              "reducaoPpm": 600000,
+              "aliquotaEfetivaPpm": 0,
+              "valorCentavos": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "RFB-ARRED-T1",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (t1EmpateParaOPar)"
+      ],
+      "descricao": "Base 25,00 em 2026: 0,225 e 0,025 empatam e vão para o par (ABNT NBR 5891): CBS 0,22, IBS UF 0,02; vIBS = soma das partes.",
+      "contexto": {
+        "dataFato": "2026-10-20",
+        "modelo": "nfe",
+        "uf": "SP",
+        "municipioIbge": "3550308"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 2500
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 2500,
+            "cbs": {
+              "aliquotaPpm": 9000,
+              "valorCentavos": 22
+            },
+            "ibsUf": {
+              "aliquotaPpm": 1000,
+              "valorCentavos": 2
+            },
+            "ibsCentavos": 2
+          }
+        ],
+        "totais": {
+          "cbsCentavos": 22,
+          "ibsCentavos": 2
+        }
+      }
+    },
+    {
+      "id": "RFB-ARRED-T3",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T3.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (t3TotaisSomaDosItensPublicados)"
+      ],
+      "descricao": "Dois itens de 14,00 em 2026: cada item arredondado (0,13 e 0,01); o total é a soma dos itens publicados (0,26 e 0,02), não 28,00 × alíquota.",
+      "contexto": {
+        "dataFato": "2026-10-20",
+        "modelo": "nfe",
+        "uf": "SP",
+        "municipioIbge": "3550308"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 1400
+        },
+        {
+          "id": "2",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 1400
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "cbs": {
+              "valorCentavos": 13
+            },
+            "ibsUf": {
+              "valorCentavos": 1
+            },
+            "ibsCentavos": 1
+          },
+          {
+            "cbs": {
+              "valorCentavos": 13
+            },
+            "ibsUf": {
+              "valorCentavos": 1
+            },
+            "ibsCentavos": 1
+          }
+        ],
+        "totais": {
+          "baseCentavos": 2800,
+          "cbsCentavos": 26,
+          "ibsUfCentavos": 2,
+          "ibsCentavos": 2
+        }
+      }
+    },
+    {
+      "id": "RFB-ARRED-ISSUE-TOTAL-CBS",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/issue_total_cbs.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (issueTotalCbsSomaDosItens)"
+      ],
+      "descricao": "Itens de 2.315,79 e 690,52 em 2026: CBS 20,84 + 6,21 = 27,05 e IBS UF 2,32 + 0,69 = 3,01 (total = soma dos itens).",
+      "contexto": {
+        "dataFato": "2026-11-12",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4313409"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "95030010",
+          "nbs": null,
+          "valorCentavos": 231579
+        },
+        {
+          "id": "2",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "95030010",
+          "nbs": null,
+          "valorCentavos": 69052
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "cbs": {
+              "valorCentavos": 2084
+            },
+            "ibsUf": {
+              "valorCentavos": 232
+            }
+          },
+          {
+            "cbs": {
+              "valorCentavos": 621
+            },
+            "ibsUf": {
+              "valorCentavos": 69
+            }
+          }
+        ],
+        "totais": {
+          "baseCentavos": 300631,
+          "cbsCentavos": 2705,
+          "ibsUfCentavos": 301,
+          "ibsCentavos": 301
+        }
+      },
+      "mapeamento": "O pedido da RFB traz tributacaoRegular (CST 000, cClassTrib 000000) num item de CST 000; isso não altera o grupo principal conferido. O DZ23 não recebe esse grupo. dhFatoGerador 2026-11-12T03:00Z = 12/11/2026 em Brasília."
+    },
+    {
+      "id": "RFB-BASE-N1",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/N1_base_unificada.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosPedagioBasesArredondamento.java (n1BaseUnificadaComDuasCasas)"
+      ],
+      "descricao": "Base unificada da NF-e em 2026: 1.000,00 + frete 10,00 − PIS 9,25 − COFINS 46,25 = 954,50.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "freteCentavos": 1000,
+          "tributosExcluidosCentavos": {
+            "pis": 925,
+            "cofins": 4625
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 95450
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base. vProd→valor, vFrete→frete, vPIS/vCOFINS→tributos excluídos."
+    },
+    {
+      "id": "RFB-BASE-UNIF-NFE",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveCalcularBCParaNFe)"
+      ],
+      "descricao": "Base unificada da NF-e em 2026: 1.000 + frete 50 + seguro 20 − desconto 40 − ICMS 180 = 850,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "freteCentavos": 5000,
+          "seguroCentavos": 2000,
+          "descontoCentavos": 4000,
+          "tributosExcluidosCentavos": {
+            "icms": 18000
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 85000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-UNIF-DTO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveCalcularViaInputDTO)"
+      ],
+      "descricao": "Base unificada da NF-e em 2026: 1.000 − desconto 40 − ICMS 180 = 780,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "descontoCentavos": 4000,
+          "tributosExcluidosCentavos": {
+            "icms": 18000
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 78000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-UNIF-SERVICO-ISS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveIgnorarCamposNaoAplicaveis, natureza SERVICO)"
+      ],
+      "descricao": "Base unificada de serviço em 2026: 1.000 − ISS 20 = 980,00 (o ISS sai da base, LC 214, art. 12, § 2º).",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": null,
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "iss": 2000
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 98000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base. Serviço em NF-e (tipoDocumento 55): item sem NCM."
+    },
+    {
+      "id": "RFB-BASE-UNIF-ZERO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveTratarNullsComoZero)"
+      ],
+      "descricao": "Base unificada com todos os componentes zerados em 2026: 0,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 0
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 0
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-NFSE-DESCONTO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_cadaCampoNaoIntegraCorretamente, desconto)"
+      ],
+      "descricao": "Base da NFS-e em 2026: serviço 1.000 − desconto incondicional 100 = 900,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 100000,
+          "descontoCentavos": 10000
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 90000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-NFSE-ISS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_cadaCampoNaoIntegraCorretamente, ISS)"
+      ],
+      "descricao": "Base da NFS-e em 2026: serviço 1.000 − ISS 80 = 920,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "iss": 8000
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 92000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-NFSE-PIS-COFINS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_transicao2026Para2027_PisCofinsLancaExcecaoEm2027, parte de 2026)"
+      ],
+      "descricao": "Base da NFS-e em 2026: serviço 1.000 − PIS 16,50 − COFINS 76,00 = 907,50 (PIS e COFINS ainda existem em 2026).",
+      "contexto": {
+        "dataFato": "2026-12-31",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "pis": 1650,
+            "cofins": 7600
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 90750
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base. \"Último dia de 2026\" no teste da RFB: data do fato 31/12/2026."
+    },
+    {
+      "id": "RFB-BASE-NFSE-ZERO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_todosCamposZeroRetornaZero)"
+      ],
+      "descricao": "Base da NFS-e com todos os campos zerados em 2026: 0,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 0
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 0
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-NFSE-NEGATIVA",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_baseNegativaLancaExcecao)"
+      ],
+      "descricao": "Base da NFS-e em 2026 com desconto 200 sobre serviço de 100: a RFB recusa (base negativa); o DZ23 também recusa.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 10000,
+          "descontoCentavos": 20000
+        }
+      ],
+      "esperado": {
+        "recusa": true
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-NFSE-UNIFICADA-C1",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/basecalculo/Teste_BaseCalculoUnificadaNfse_Controller.java (cenario1_comum_nao_optante)"
+      ],
+      "descricao": "Base unificada da NFS-e em 2026, situação comum, não optante: 100 − desconto 5 − ISS 5 − PIS 5 − COFINS 5 = 80,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfse",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": null,
+          "nbs": "114052200",
+          "valorCentavos": 10000,
+          "descontoCentavos": 500,
+          "tributosExcluidosCentavos": {
+            "iss": 500,
+            "pis": 500,
+            "cofins": 500
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 8000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-CIBS-ICMS-2026",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularCibs.java (teste_icmsNaoIntegraBase_2026)"
+      ],
+      "descricao": "Base da CBS/IBS em 2026: bem 1.000 − ICMS 150 = 850,00.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "icms": 15000
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 85000
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base."
+    },
+    {
+      "id": "RFB-BASE-CIBS-PIS-COFINS-2026",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularCibs.java (teste_ano2026_PisCofinsDeduzidos)"
+      ],
+      "descricao": "Base da CBS/IBS em 2026: bem 1.000 − PIS 16,50 − COFINS 76,00 − PIS-Importação 5,00 − COFINS-Importação 10,00 = 892,50.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "pis": 2150,
+            "cofins": 8600
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 89250
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base. O DZ23 tem um campo de PIS e um de COFINS por item (na NF-e de importação o PIS/COFINS-Importação vai nesses mesmos campos): PIS 16,50 + 5,00 = 21,50 e COFINS 76,00 + 10,00 = 86,00."
+    },
+    {
+      "id": "RFB-BASE-CIBS-SIMULTANEA-2026",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularCibs.java (teste_pisCofinsDeducaoSimultanea2026)"
+      ],
+      "descricao": "Base da CBS/IBS em 2026: 1.000 − PIS 16,50 − COFINS 76 − PIS-Imp. 5 − COFINS-Imp. 10 − ICMS 100 − ISS 50 = 742,50.",
+      "contexto": {
+        "dataFato": "2026-01-01",
+        "modelo": "nfe",
+        "uf": "RS",
+        "municipioIbge": "4314902"
+      },
+      "itens": [
+        {
+          "id": "1",
+          "cst": "000",
+          "cClassTrib": "000001",
+          "ncm": "84713012",
+          "nbs": null,
+          "valorCentavos": 100000,
+          "tributosExcluidosCentavos": {
+            "icms": 10000,
+            "iss": 5000,
+            "pis": 2150,
+            "cofins": 8600
+          }
+        }
+      ],
+      "esperado": {
+        "itens": [
+          {
+            "baseCentavos": 74250
+          }
+        ]
+      },
+      "mapeamento": "Serviço de base da RFB (sem item): o DZ23 calcula a base no próprio item. cClassTrib 000001 e NCM/NBS SINTETICOS, sem efeito na base. PIS/COFINS-Importação somados aos campos de PIS/COFINS do item (21,50 e 86,00), como no caso anterior."
+    }
+  ],
+  "reducoes": [
+    {
+      "cst": "011",
+      "cClassTrib": "011001",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "011",
+      "cClassTrib": "011002",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "011",
+      "cClassTrib": "011003",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse",
+        "recusa": "REFORM_CST_NOT_SUPPORTED"
+      }
+    },
+    {
+      "cst": "011",
+      "cClassTrib": "011004",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 0,
+      "pRedAliqIbsUfPpm": 0,
+      "pRedAliqIbsMunPpm": 0,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "011",
+      "cClassTrib": "011005",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 300000,
+      "pRedAliqIbsUfPpm": 300000,
+      "pRedAliqIbsMunPpm": 300000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200001",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200002",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200003",
+      "ncm": "10063011",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200004",
+      "ncm": "90181100",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200005",
+      "ncm": "39269030",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200006",
+      "ncm": "90181100",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200007",
+      "ncm": "83024100",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200008",
+      "ncm": "87089910",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200009",
+      "ncm": "30049069",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200010",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200011",
+      "ncm": "29362812",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200012",
+      "ncm": "30049069",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200013",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200014",
+      "ncm": "07020000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200015",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200016",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200017",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200018",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200019",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200020",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200021",
+      "ncm": null,
+      "nbs": "114109000",
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200023",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200025",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200026",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 800000,
+      "pRedAliqIbsUfPpm": 800000,
+      "pRedAliqIbsMunPpm": 800000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200027",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 700000,
+      "pRedAliqIbsUfPpm": 700000,
+      "pRedAliqIbsMunPpm": 700000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200028",
+      "ncm": null,
+      "nbs": "122012000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200029",
+      "ncm": null,
+      "nbs": "123011100",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200030",
+      "ncm": "39269030",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200031",
+      "ncm": "87089910",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200032",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200033",
+      "ncm": "29362812",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200034",
+      "ncm": "03073100",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200035",
+      "ncm": "34011190",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200036",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200037",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200038",
+      "ncm": "31010000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200039",
+      "ncm": null,
+      "nbs": "111031000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200040",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200041",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200042",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200043",
+      "ncm": null,
+      "nbs": "115012000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200044",
+      "ncm": null,
+      "nbs": "115012000",
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200045",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200046",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 500000,
+      "pRedAliqIbsUfPpm": 500000,
+      "pRedAliqIbsMunPpm": 500000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200047",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 400000,
+      "pRedAliqIbsUfPpm": 400000,
+      "pRedAliqIbsMunPpm": 400000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200048",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 400000,
+      "pRedAliqIbsUfPpm": 400000,
+      "pRedAliqIbsMunPpm": 400000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200049",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 400000,
+      "pRedAliqIbsUfPpm": 400000,
+      "pRedAliqIbsMunPpm": 400000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200050",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 400000,
+      "pRedAliqIbsUfPpm": 400000,
+      "pRedAliqIbsMunPpm": 400000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CCLASSTRIB_NOT_ALLOWED"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200051",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 400000,
+      "pRedAliqIbsUfPpm": 400000,
+      "pRedAliqIbsMunPpm": 400000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200052",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 300000,
+      "pRedAliqIbsUfPpm": 300000,
+      "pRedAliqIbsMunPpm": 300000,
+      "motor": {
+        "modelo": "nfse"
+      }
+    },
+    {
+      "cst": "200",
+      "cClassTrib": "200053",
+      "ncm": "24021000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 1000000,
+      "pRedAliqIbsUfPpm": 1000000,
+      "pRedAliqIbsMunPpm": 1000000,
+      "motor": {
+        "modelo": "nfe"
+      }
+    },
+    {
+      "cst": "515",
+      "cClassTrib": "515001",
+      "ncm": "31010000",
+      "nbs": null,
+      "pRedAliqCbsPpm": 600000,
+      "pRedAliqIbsUfPpm": 600000,
+      "pRedAliqIbsMunPpm": 600000,
+      "motor": {
+        "modelo": "nfe",
+        "recusa": "REFORM_CST_NOT_SUPPORTED"
+      }
+    }
+  ],
+  "excluidos": [
+    {
+      "id": "RFB-000001-2",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_2.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_2.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-000001-3",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_3.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_3.java"
+      ],
+      "motivo": "CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-000001-4",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_4.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_4.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-000001-5",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_5.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_5.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). (2028)"
+    },
+    {
+      "id": "RFB-000001-6",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_6.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_6.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). (2028) Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-000001-7",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_7.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_7.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). (2028) CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-000001-8",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_000001_8.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_8.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). (2028) Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-000001-9",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_9.java"
+      ],
+      "motivo": "Base da CBS/IBS composta com o Imposto Seletivo (2027). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-000001-EQUIVALENCIA",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_000001/Teste_000001_EquivalenciaAliquotasNominais.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). O teste confere a exigência das alíquotas nominais no pedido."
+    },
+    {
+      "id": "RFB-011002-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_011002_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_011002/Teste_011002_1.java"
+      ],
+      "motivo": "2026, CST 011 (alíquotas uniformes reduzidas em 60%): na tabela oficial carregada no DZ23 (IT 2025.002 v1.71) a cClassTrib 011002 tem ind_nfe = 0 e ind_nfse = 0 (não vale em NF-e nem NFS-e) e o CST 011 está fora do cálculo automático do DZ23 (REFORM_CST_NOT_SUPPORTED). O pRedAliq de 60% confere na seção de reduções."
+    },
+    {
+      "id": "RFB-200002-2",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200002_2.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200002/Teste_200002_2.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-200002-3",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200002_3.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200002/Teste_200002_3.java"
+      ],
+      "motivo": "CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-200002-4",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200002_4.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200002/Teste_200002_4.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-200032-2",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200032_2.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200032/Teste_200032_2.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-200032-3",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200032_3.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200032/Teste_200032_3.java"
+      ],
+      "motivo": "CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-200032-4",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_200032_4.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_200032/Teste_200032_4.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). CST 550 (suspensão) com grupo de tributação regular (gTribRegular): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, o contador informa); a RFB devolve o grupo principal zerado e a tributação regular à parte."
+    },
+    {
+      "id": "RFB-510002-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_510002_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_510002/Teste_510002_1.java"
+      ],
+      "motivo": "2026, CST 510 (diferimento): o DZ23 recusa de propósito (REFORM_CST_NOT_SUPPORTED, grupo de diferimento não montado; o contador informa)."
+    },
+    {
+      "id": "RFB-620001-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/Teste_620001_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/cbsibs/cclasstrib_620001/Teste_620001_1.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). CST 620 (monofasia): o DZ23 recusa de propósito (grupo de monofasia não montado)."
+    },
+    {
+      "id": "RFB-TOTAIS-1",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/totais/Teste_totais_1.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/totais/Teste_totais_1.java"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). Inclui monofasia (CST 620)."
+    },
+    {
+      "id": "RFB-VARIOS-ITENS",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/varios_itens/Teste_Varios_Itens.json",
+        "src/test/resources/saidas/Teste_Varios_Itens.json"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial). Os valores não entram; só o pRedAliq publicado por cClassTrib (dado da tabela, não da alíquota simulada) foi aproveitado na seção reducoes."
+    },
+    {
+      "id": "RFB-COMPRAS-GOVERNAMENTAIS",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/compras-governamentais/",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/calculoscorretos/comprasgovernamentais/"
+      ],
+      "motivo": "6 cenários de compra governamental (redutor e redistribuição de alíquota, LC 214, art. 472): o motor do DZ23 não tem o grupo gCompraGov (fora do escopo atual); alíquotas de 2027 nos cenários."
+    },
+    {
+      "id": "RFB-ROC",
+      "fonte": [
+        "src/test/resources/roc/"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). 3 pedidos de exemplo (00001 a 00003), com suspensão, IS e cClassTrib de financeiras."
+    },
+    {
+      "id": "RFB-MEMORIA-OBSERVABILIDADE",
+      "fonte": [
+        "src/test/resources/entradas/calculoscorretos/memoria-calculo/entrada.json",
+        "src/test/resources/entradas/calculoscorretos/observabilidade/"
+      ],
+      "motivo": "Conferem texto da memória de cálculo e o envelope de erros da API da RFB, não valores: sem equivalente no contrato do DZ23."
+    },
+    {
+      "id": "RFB-INDICADORES-GRED",
+      "fonte": [
+        "src/test/resources/entradas/indicadores/",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/indicadores/"
+      ],
+      "motivo": "4 casos de 2026 que só conferem a PRESENÇA do grupo de redução (gRed), sem valor esperado; o cst515 é diferimento (recusado de propósito) e o tributacaoRegular é suspensão (idem). A redução por cClassTrib é conferida na seção reducoes."
+    },
+    {
+      "id": "RFB-ARRED-T2",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T2.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (t2VIbsSomaDasPartesPublicadas)"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte)."
+    },
+    {
+      "id": "RFB-ARRED-T4",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T4.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (t4ValorPelaAliquotaEfetivaPublicada)"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). A regra que o caso prova (valor = base × alíquota efetiva publicada com 4 casas) é a mesma do DZ23 (effectiveRatePpm) e está coberta pelo RFB-200032-1."
+    },
+    {
+      "id": "RFB-ARRED-T5",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T5.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosArredondamento.java (t5CompraDaUniao)"
+      ],
+      "motivo": "Fato gerador em 2027 ou depois: as alíquotas de CBS/IBS desse período nos repositórios da RFB são simuladas (informadas no pedido, aliquotasNominais); o DZ23 recusa 2027+ até o ato oficial (pendente_fonte). Compra governamental (fora do motor do DZ23)."
+    },
+    {
+      "id": "RFB-ARRED-T6-PEDAGIO",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T6_pedagio.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosPedagioBasesArredondamento.java (t6PedagioParcelasSomamOTotal)"
+      ],
+      "motivo": "2026, rateio do pedágio por trecho (maior resto): o motor do DZ23 não tem cálculo de pedágio por trechos (fora do escopo atual)."
+    },
+    {
+      "id": "RFB-PEDAGIO",
+      "fonte": [
+        "src/test/resources/entradas/pedagio/entrada.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/pedagio/"
+      ],
+      "motivo": "2026, pedágio por trechos: idem RFB-ARRED-T6-PEDAGIO."
+    },
+    {
+      "id": "RFB-ARRED-T10",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/T10_base_unificada.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosPedagioBasesArredondamento.java (t10BaseUnificadaComDuasCasas)"
+      ],
+      "motivo": "2026, frete de 10,005 (3 casas): o DZ23 recebe dinheiro em centavos inteiros e recusa casas a mais (decimalStringToCents: FISCAL_DECIMAL_PRECISION), nunca arredonda calado — premissa diferente, não defeito."
+    },
+    {
+      "id": "RFB-ARRED-RG12",
+      "fonte": [
+        "src/test/resources/entradas/arredondamento/RG12_base_unificada_nfse.json",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_CasosFixosPedagioBasesArredondamento.java (rg12BaseUnificadaNfse)"
+      ],
+      "motivo": "2026, NFS-e de locação de imóvel com copropriedade (33,33%): o DZ23 não calcula a base proporcional da locação (fora do escopo atual)."
+    },
+    {
+      "id": "RFB-ARRED-LOTE",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/Teste_LoteArredondamento.java",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/arredondamento/GeradorLoteArredondamento.java"
+      ],
+      "motivo": "Notas sorteadas com semente fixa e conferência só de invariantes na resposta da calculadora da RFB: sem valor esperado escrito; reproduzir exigiria executar o código da RFB (proibido neste lote)."
+    },
+    {
+      "id": "RFB-ARRED-UTILS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/shared/Teste_ArredondamentoUtils.java"
+      ],
+      "motivo": "Teste do utilitário isolado da RFB (multiplicações sem a alíquota efetiva publicada, rateio, formatação): não passa pelo cálculo do item. A regra HALF_EVEN que ele fixa está coberta pelos casos RFB-ARRED-*."
+    },
+    {
+      "id": "RFB-BASE-CIBS-OUTROS-ANOS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularCibs.java",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/basecalculo/Teste_BaseCalculoCibs_Controller.java"
+      ],
+      "motivo": "Casos de base de 2027, 2032, 2033 e 2034 (e recusa de PIS/COFINS a partir de 2027, de ICMS/ISS a partir de 2033): fora de 2026."
+    },
+    {
+      "id": "RFB-BASE-CIBS-IPI-COSIP-2026",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularCibs.java (teste_todosOsCamposDeducaoSimultanea)",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/basecalculo/Teste_BaseCalculoCibs_Controller.java (teste_todosCamposQueNaoIntegram)"
+      ],
+      "motivo": "2026, deduz IPI e COSIP do valor do bem: no DZ23 o IPI não está no valor do item (vProd da NF-e não inclui IPI) e a COSIP não é componente do item — premissa de montagem do insumo diferente, não defeito."
+    },
+    {
+      "id": "RFB-BASE-UNIF-NFCE",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveCalcularBCParaNFCe)"
+      ],
+      "motivo": "2026, confere que a base unificada IGNORA vII e vICMSUFDest na NFC-e (filtragem de campos por modelo no serviço da RFB); o motor do DZ23 recebe só os componentes já montados para o modelo."
+    },
+    {
+      "id": "RFB-BASE-UNIF-BEM-ISS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveIgnorarCamposNaoAplicaveis, natureza BEM)",
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveRetornarAvisosQuandoCamposIgnorados)"
+      ],
+      "motivo": "2026, confere que o vISSQN é IGNORADO (com aviso) em bem: filtragem de campos do serviço da RFB; no DZ23 quem monta o insumo do item decide os tributos excluídos."
+    },
+    {
+      "id": "RFB-BASE-UNIF-NEGATIVA",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/basecalculo/BaseCalculoUnificadaServiceTest.java (deveCalcularBCNegativa)"
+      ],
+      "motivo": "2026, a base unificada da RFB devolve −100,00; o DZ23 recusa base negativa (REFORM_INPUT_INVALID), como o próprio serviço de base da CBS/IBS da RFB (Teste_BaseCalculoService_CalcularCibs.teste_baseNegativaLancaExcecao) e o da NFS-e (incluído como RFB-BASE-NFSE-NEGATIVA)."
+    },
+    {
+      "id": "RFB-BASE-NFSE-REEMBOLSO-DEDUCAO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java (teste_calculoCorretoEm2026_PisCofinsnaoIntegram e teste_cadaCampoNaoIntegraCorretamente: vCalcReeRepRes, vCalcDedRedIBSCBS)"
+      ],
+      "motivo": "2026, reembolso/repasse/ressarcimento (vCalcReeRepRes) e dedução/redução da NFS-e (vCalcDedRedIBSCBS): o DZ23 não tem esses componentes no item (747,50, 950,00 e 925,00 não entram)."
+    },
+    {
+      "id": "RFB-BASE-NFSE-OUTROS-ANOS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_NfseService_CalcularBaseCalculo.java"
+      ],
+      "motivo": "Casos de base da NFS-e de 2027, 2030 e 2033: fora de 2026."
+    },
+    {
+      "id": "RFB-BASE-NFSE-UNIFICADA-OUTROS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/basecalculo/Teste_BaseCalculoUnificadaNfse_Controller.java",
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/nfse/Teste_nfse_3_calcularBaseCalculo.java"
+      ],
+      "motivo": "Base unificada da NFS-e com salão-parceiro, locação 9903, documentos de ajuste (tpAjusteBC), base do Simples Nacional, MEI e valores de 3 casas: situações e componentes que o motor do DZ23 não recebe."
+    },
+    {
+      "id": "RFB-BASE-IS",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/testesintegracao/basecalculo/Teste_BaseCalculoIS_Controller.java",
+        "src/test/java/br/gov/serpro/rtc/testesunitarios/service/Teste_BaseCalculoService_CalcularISMercadorias.java"
+      ],
+      "motivo": "Tem Imposto Seletivo: dados simulados na RFB e IS BLOCKED no DZ23 (sem fonte oficial)."
+    },
+    {
+      "id": "RFB-ALIQUOTA-PADRAO",
+      "fonte": [
+        "src/test/java/br/gov/serpro/rtc/domain/service/calculotributo/Teste_CalculoCbsIbsService_BuscarAliquotaPadrao.java"
+      ],
+      "motivo": "Alíquota de referência ± ajuste com repositório simulado (mock): mecanismo das alíquotas de 2027+ e valores fictícios; em 2026 a alíquota vem da regra do catálogo do DZ23 (CBS 0,9%, IBS UF 0,1%, IBS municipal 0), conferida em todos os casos incluídos."
+    },
+    {
+      "id": "RFB-SIMPLES-NACIONAL",
+      "fonte": [
+        "https://github.com/ReceitaFederal/calculadora-rtc-simples-nacional (a926d5a7): src/test/java/.../Teste_SimplesNacionalCalculoService.java"
+      ],
+      "motivo": "Simples Nacional: a alíquota vem do PGDAS-D informada no pedido e a parametrização por tipo de receita bruta é da NT 2026.005 (2027+). Em 2026 o DZ23 não destaca IBS/CBS no Simples (LC 214, art. 348, III, c). Fica para a F9."
+    }
+  ]
+}

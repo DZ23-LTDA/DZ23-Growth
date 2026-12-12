@@ -22,10 +22,22 @@
  *       LC 116          4 dígitos; máscara oficial item.subitem       01.07
  *       TIPI            8 dígitos (a NCM da TIPI)                     1006.30.21
  *       indOp (NFS-e)   6 dígitos                                     010101
+ *   F4 tradutor (ONB-T10, acréscimo no fim):
+ *       cTribNac        6 dígitos = item e subitem da LC 116 + desdobro   01.07.01 (Anexo B da NFS-e Nacional)
+ *   F4 tradutor (ONB-T13):
+ *       cEnq            3 dígitos (enquadramento legal do IPI)           999 (MOC 7.0 Visão Geral, Tabela 8-6)
+ *   F4 tradutor (ONB-T16):
+ *       País BACEN      4 dígitos com o verificador (cPais da NF-e)      1058 (Tabela de Países, NT 2018.003)
+ *   F4-M5 (NFCom):
+ *       cClass NFCom    7 dígitos (classificação do item da NFCom)       0801101 (Informe Técnico NFCom 2025.001)
  */
 export const FISCAL_CODE_TYPES = [
   'ncm', 'cest', 'nbs', 'cclasstrib',
   'cfop', 'cst_icms', 'csosn', 'cst_ipi', 'cst_pis_cofins', 'cst_ibscbs', 'ibge_municipio', 'uf', 'lc116', 'tipi', 'ind_op',
+  'ctribnac',
+  'cenq',
+  'pais_bacen',
+  'nfcom_cclass',
 ] as const;
 
 export type FiscalCodeType = (typeof FISCAL_CODE_TYPES)[number];
@@ -66,6 +78,10 @@ const SHAPES: Readonly<Record<FiscalCodeType, FiscalCodeShape>> = Object.freeze(
   lc116: { pattern: '^[0-9]{4}$', mask: /^\d{2}\.\d{2}$/u, format: (d) => `${d.slice(0, 2)}.${d.slice(2)}`, hint: '4 dígitos (item e subitem, ex.: 01.07)' },
   tipi: { pattern: '^[0-9]{8}$', mask: ncmMask, format: ncmFormat, hint: '8 dígitos' },
   ind_op: { pattern: '^[0-9]{6}$', mask: null, format: digitsOnly, hint: '6 dígitos' },
+  ctribnac: { pattern: '^[0-9]{6}$', mask: /^\d{2}\.\d{2}\.\d{2}$/u, format: (d) => `${d.slice(0, 2)}.${d.slice(2, 4)}.${d.slice(4)}`, hint: '6 dígitos (item, subitem e desdobro, ex.: 01.07.01)' },
+  cenq: { pattern: '^[0-9]{3}$', mask: null, format: digitsOnly, hint: '3 dígitos (código de enquadramento legal do IPI, ex.: 999)' },
+  pais_bacen: { pattern: '^[0-9]{4}$', mask: null, format: digitsOnly, hint: '4 dígitos (código de país do Banco Central, ex.: 1058)' },
+  nfcom_cclass: { pattern: '^[0-9]{7}$', mask: null, format: digitsOnly, hint: '7 dígitos (classificação do item da NFCom, ex.: 0801101)' },
 });
 
 const CANONICAL: Readonly<Record<FiscalCodeType, RegExp>> = Object.freeze(
@@ -84,6 +100,7 @@ export const FISCAL_CODE_PATTERNS: Readonly<Record<FiscalCodeType, string>> = Ob
 export const FISCAL_PARENT_TYPES: Readonly<Partial<Record<FiscalCodeType, FiscalCodeType>>> = Object.freeze({
   ibge_municipio: 'uf',
   cclasstrib: 'cst_ibscbs',
+  ctribnac: 'lc116',
 });
 
 /** Entrada maior que isto nem é examinada (nenhum código com máscara passa de 12 caracteres). */

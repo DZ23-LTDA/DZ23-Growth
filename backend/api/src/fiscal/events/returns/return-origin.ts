@@ -1,0 +1,126 @@
+/**
+ * F4-E4: a devolução e a complementar entram na emissão da D4 como ORIGEM (`devolucao` / `complementar`, id = pedido) e o
+ * documento ganha a referência à nota original — nada de rota de emissão paralela.
+ *
+ * - Leitor de origem: lê o pedido na transação da emissão; na devolução, TRAVA a nota original e confere de novo o saldo
+ *   (soma das devoluções com nota viva + esta ≤ faturado; 409 FISCAL_RETURN_EXCEEDS_ORIGINAL), então duas devoluções
+ *   concorrentes da mesma nota nunca passam do faturado. Monta `payload.fiscal` (o rascunho da C5) com as mesmas regras da
+ *   prévia: mesmo insumo, mesmo `previewHash`.
+ * - Compositor: o da emissão (C5) calcula; aqui se acrescenta ao corpo do provedor a IDENTIFICAÇÃO (ONB-T18: emitente do
+ *   cadastro do estabelecimento; destinatário, itens e pagamentos da original congelada no pedido), a referência à chave original
+ *   (`referencias`, NF-e grupo BA — NFref/refNFe, MOC 7.0 Anexo I), o sentido (`tipoOperacao`, tpNF: entrada/saída pelo
+ *   CFOP) e, na devolução de compra, o fornecedor (`contraparte`).
+ * - `withFiscalReturns(routing, backend, establishments)`: embrulha o despachante e o compositor da junção O4 (`fiscalIssuanceRouting`).
+ */
+
+import { generatesFinancialEffect } from '../../issuance/financial-effects.js';
+import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
+import { identificationFor } from '../../origins/origin-identification.js';
+import { assertWithinInvoiced, buildComplementaryDraft, buildReturnDraft, directionOfCfop } from './return-rules.js';
+
+import type { FiscalDocumentComposer, FiscalOriginReader, FiscalOriginSnapshot, FiscalReturnEffectsPort } from '../../issuance/fiscal-document.types.js';
+import type { OriginDraftDependencies } from '../../origins/origin-composer.js';
+import type { Dz23Identification } from '../../providers/translation/dz23-document.js';
+import type { FinanceReturnPort, FiscalReturnBackend, ReturnIdentity, ReturnRequestRow } from './return.types.js';
+
+/** Cadastro do estabelecimento (A3) para o emitente da devolução/complementar (as mesmas peças da H1). */
+export type ReturnEstablishments = Pick<OriginDraftDependencies, 'establishment'>;
+
+export const RETURN_ORIGIN_KINDS = ['devolucao', 'complementar'] as const;
+export const isReturnOriginKind = (kind: string): kind is (typeof RETURN_ORIGIN_KINDS)[number] => (RETURN_ORIGIN_KINDS as readonly string[]).includes(kind);
+
+/** Onde o snapshot da origem leva a referência (lido pelo compositor). */
+interface ReturnPayloadInfo {
+  accessKey: string;
+  model: '55' | '65';
+  counterpart: { document: string; name: string | null } | null;
+  reason: string | null;
+  /** ONB-T18: identificação da original congelada no pedido (`null` = pedido anterior: a tradução recusa com o motivo). */
+  identity: ReturnIdentity | null;
+}
+
+/** O rascunho da C5 do pedido (devolução: com o saldo de AGORA; complementar: o complemento). */
+export function draftOfRequest(request: ReturnRequestRow, prior: ReturnRequestRow['lines']) {
+  return request.kind === 'devolucao'
+    ? buildReturnDraft(request.original, request.lines, prior, request.operationRuleId)
+    : buildComplementaryDraft(request.original, request.complement!, request.operationRuleId);
+}
+
+export function fiscalReturnOriginReader(backend: FiscalReturnBackend<unknown>, base: FiscalOriginReader): FiscalOriginReader {
+  return {
+    async read(tx, scope, origin, actor): Promise<FiscalOriginSnapshot> {
+      if (!isReturnOriginKind(origin.kind)) return base.read(tx, scope, origin, actor);
+      const request = await backend.requests.findById(tx, scope, origin.id);
+      if (!request || request.kind !== origin.kind) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+      const original = { documentId: request.originalDocumentId, receivedId: request.originalReceivedId };
+      let prior: ReturnRequestRow['lines'] = [];
+      if (request.kind === 'devolucao') {
+        await backend.requests.lockOriginal(tx, scope, original);
+        prior = await backend.requests.liveReturnedLines(tx, scope, original, request.id);
+        assertWithinInvoiced(request.original, request.lines, prior);
+      }
+      const info: ReturnPayloadInfo = {
+        accessKey: request.originalAccessKey, model: request.original.model === 'nfce' ? '65' : '55', counterpart: request.original.counterpart,
+        reason: request.complement?.reason ?? null, identity: request.original.identity ?? null,
+      };
+      return {
+        kind: request.kind, id: request.id, ownerUserId: request.ownerUserId, factDate: request.factDate,
+        recipientPartyId: request.original.recipientPartyId, referencedDocumentId: request.originalDocumentId,
+        payload: { fiscal: draftOfRequest(request, prior), retorno: info },
+      };
+    },
+  };
+}
+
+export function fiscalReturnComposer(base: FiscalDocumentComposer, establishments: ReturnEstablishments): FiscalDocumentComposer {
+  return {
+    async compose(tx, input) {
+      const composition = await base.compose(tx, input);
+      if (!isReturnOriginKind(input.origin.kind)) return composition;
+      const info = (input.origin.payload as { retorno?: ReturnPayloadInfo }).retorno;
+      if (!info) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
+      const items = (composition.document as { itens?: Array<{ cfop?: string | null }> }).itens ?? [];
+      const direction = directionOfCfop(items[0]?.cfop ?? null);
+      let identificacao: Dz23Identification | undefined;
+      if (info.identity) {
+        const establishment = await establishments.establishment(input.scope, input.establishmentId, tx);
+        if (!establishment) throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND');
+        identificacao = identificationFor({ presenca: 'nao_presencial', ...info.identity, informacoesAdicionais: null }, establishment, input.knownAt);
+      }
+      return {
+        ...composition,
+        document: {
+          ...composition.document,
+          ...(identificacao ? { identificacao } : {}),
+          referencias: [{ chaveAcesso: info.accessKey, modelo: info.model }],
+          tipoOperacao: direction ?? 'saida',
+          ...(info.counterpart ? { contraparte: { documento: info.counterpart.document, nome: info.counterpart.name } } : {}),
+          ...(info.reason ? { motivoComplemento: info.reason } : {}),
+        },
+      };
+    },
+  };
+}
+
+/** Junção O4: as peças da emissão v2 com a devolução e a complementar ligadas. */
+export function withFiscalReturns<T extends { origins: FiscalOriginReader; composer: FiscalDocumentComposer }>(routing: T, backend: FiscalReturnBackend<unknown>,
+  establishments: ReturnEstablishments): T {
+  return { ...routing, origins: fiscalReturnOriginReader(backend, routing.origins), composer: fiscalReturnComposer(routing.composer, establishments) };
+}
+
+/**
+ * ADR-0006 §2.4: a devolução de VENDA autorizada avisa a F3 (H4: abatimento ou crédito do cliente, `FinanceReturnService`).
+ * Devolução de compra (nota recebida, sem nota original do DZ23) não é crédito de cliente: não chama a F3 (o lado do
+ * fornecedor fica com a pessoa, na conta a pagar da nota recebida). Ruling R-F4-18 (`generatesFinancialEffect`): nota de
+ * HOMOLOGAÇÃO nunca mexe no financeiro; simulação e produção abatem.
+ */
+export function returnFinanceEffects(finance: FinanceReturnPort<unknown>): FiscalReturnEffectsPort {
+  return {
+    async onReturnAuthorized(tx, scope, document) {
+      if (document.origin.kind !== 'devolucao' || document.referencedDocumentId === null || !generatesFinancialEffect(document.environment)) return;
+      await finance.recordReturn(tx, scope, {
+        fiscalDocumentId: document.id, originalDocumentId: document.referencedDocumentId, amountCents: document.totals.documentCents, factDate: document.factDate,
+      });
+    },
+  };
+}

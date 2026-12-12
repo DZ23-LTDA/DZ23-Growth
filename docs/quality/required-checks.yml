@@ -8,7 +8,7 @@
 #
 # Estado da proteção de `main` (09/12/2026): `gh api repos/DZ23-LTDA/DZ23-Growth/branches/main/protection`
 # respondeu 404 "Not Found" e `/rulesets` respondeu []. Ou não há proteção, ou o token não tem permissão de
-# administrador para ler. Estado: NOT_VERIFIABLE (ver PEND-10 em PENDENCIAS.md).
+# administrador para ler. Estado: NOT_VERIFIABLE (pendência PEND-10, mantida no estado do projeto fora do repositório).
 
 workflow:
   file: .github/workflows/ci.yml

@@ -517,7 +517,7 @@ export const EVENT_CATALOG: { name: WebhookEventName; description: string; modul
   { name: "appointment.created", description: "Agendamento criado", module: "Agenda" },
   { name: "whatsapp.message.received", description: "Mensagem recebida no WhatsApp", module: "WhatsApp" },
   { name: "whatsapp.message.sent", description: "Mensagem enviada no WhatsApp", module: "WhatsApp" },
-  { name: "document.signed", description: "Documento assinado no DZ23 Sign", module: "DZ23 Sign" },
+  { name: "document.signed", description: "Documento assinado", module: "Documentos" },
   { name: "sofia.insight.created", description: "Novo insight gerado pela Sofia", module: "Sofia AI" },
   { name: "module.activated", description: "Módulo ativado", module: "Marketplace" },
   { name: "module.deactivated", description: "Módulo desativado", module: "Marketplace" },

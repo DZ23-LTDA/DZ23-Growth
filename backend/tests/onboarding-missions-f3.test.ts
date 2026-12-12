@@ -47,7 +47,8 @@ describe('missões do financeiro (F3-I8)', () => {
       expect(MISSION_IDS, id).toContain(id);
       expect(isMissionId(id), id).toBe(true);
     }
-    expect(MISSION_IDS).toHaveLength(15);
+    // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4).
+    expect(MISSION_IDS).toHaveLength(16);
   });
 
   it('valem a partir da F3; as da F1 e da F2 não mudam de fase', () => {
@@ -57,8 +58,8 @@ describe('missões do financeiro (F3-I8)', () => {
     expect(MISSION_AVAILABLE_FROM.empresa).toBe('F1');
   });
 
-  it('F3-J1: a fase atual das missões é F3', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F3');
+  it('F4-J1: a fase atual das missões é F4 (as do financeiro, da F3, continuam valendo)', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F4');
   });
 
   it('na fase F2 (antes da virada) nenhuma das quatro aparece, em nenhum ramo; na fase atual (F3) todas aparecem', () => {
@@ -73,7 +74,8 @@ describe('missões do financeiro (F3-I8)', () => {
   it('com a fase F3 aparecem nos quatro ramos, no fim da lista e na ordem do caminho do dinheiro', () => {
     for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) {
       expect(missionSetFor(branch, 'F3').slice(-4), branch).toEqual([...F3_MISSIONS]);
-      expect(MISSION_SETS[branch].slice(-4), branch).toEqual([...F3_MISSIONS]);
+      // F4-PEND-SRV (I7): no conjunto inteiro, emissao_notas (F4) vem depois delas.
+      expect(MISSION_SETS[branch].slice(-5, -1), branch).toEqual([...F3_MISSIONS]);
     }
     for (const id of F3_MISSIONS) expect(isMissionAvailable(id, 'F3'), id).toBe(true);
   });

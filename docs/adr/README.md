@@ -1,7 +1,6 @@
 # Registros de decisão de arquitetura (ADR)
 
-Pasta criada na F3-PRE (09/12/2026). Antes dela o repositório não tinha pasta de ADR
-(`docs/architecture/` só tinha `ADMIN_MASTER_ARCHITECTURE.md`). O Plano Mestre V3.1 §18.25 recomenda `ADRs/`;
+Pasta criada na F3-PRE (09/12/2026). O Plano Mestre V3.1 §18.25 recomenda `ADRs/`;
 o pedido da F3-PRE manda gravar em `docs/`. Por isso o padrão fica: `docs/adr/ADR-NNNN-<assunto>.md`, numeração
 crescente e sem reaproveitar números.
 

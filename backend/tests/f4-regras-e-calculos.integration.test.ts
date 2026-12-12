@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,13 +13,13 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import {
   applyNationalTaxRules,
   createTaxRuleResolver,
-  defaultOriginalsDirectory,
   PostgresTaxRuleRepository,
   readNationalTaxRulesFile,
   recordCompanyTaxRuleVersion,
 } from '../api/src/fiscal/tax-rules/index.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { stubCatalog } from './helpers/regras-originais.js';
 
 import type { TaxCalculationSnapshotInput } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 
@@ -223,6 +222,12 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
 
   it('regras da empresa: versão nova pelo repositório e resolvedor com knownAt antigo devolve a versão antiga', async () => {
     const ruleId = randomUUID();
+    const resolver = createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(database), clock: { now: () => new Date('2030-01-01T00:00:00Z') } });
+    const query = { taxKind: 'icms' as const, factDate: '2026-12-10', match: { ufOrigin: 'SP', ufDestination: 'SP' } };
+    // Isolamento entre rodadas no mesmo banco: o catálogo nacional é global e só-inserção (uma rodada anterior, deste ou de
+    // outro arquivo, pode ter carregado o nacionais.json real). O que a empresa B enxerga ANTES da regra da A é a linha de base;
+    // depois da regra da A, B tem de enxergar exatamente a mesma coisa (num banco novo: TAX_RULE_NOT_FOUND).
+    const baselineB = await resolver.resolve(companyB, { ...query, knownAt: new Date('2029-01-01T00:00:00Z') });
     const v1 = await database.withTenantScope(companyA, (tx) => recordCompanyTaxRuleVersion(tx, companyA,
       { ruleId, expectedVersion: null, content: companyContent(companyA, { ratePpm: 170000 }) }, 'teste:contador-SINTETICO'));
     expect(v1).toMatchObject({ id: ruleId, version: 1, ratePpm: 170000, supersededAt: null, source: { status: 'configurada_empresa' } });
@@ -242,11 +247,9 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
       { version: 2, superseded_by: null, superseded_at: null },
     ]);
 
-    const resolver = createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(database), clock: { now: () => new Date('2030-01-01T00:00:00Z') } });
     // Entre a v1 e a v2 (o teste espera 30 ms entre as duas gravações): o milissegundo seguinte ao da v1.
     const between = new Date(Date.parse(v1.recordedAt) + 1);
     expect(between.getTime()).toBeLessThan(Date.parse(v2.recordedAt));
-    const query = { taxKind: 'icms' as const, factDate: '2026-12-10', match: { ufOrigin: 'SP', ufDestination: 'SP' } };
     const old = await resolver.resolve(companyA, { ...query, knownAt: between });
     expect(old).toMatchObject({ ok: true, rule: { version: 1, ratePpm: 170000 } });
     const now = await resolver.resolve(companyA, { ...query, knownAt: new Date('2029-01-01T00:00:00Z') });
@@ -262,7 +265,14 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
       "UPDATE fiscal_company_tax_rules SET superseded_at = recorded_at, superseded_by = 'invasor' WHERE rule_id = $1", [ruleId])).rowCount);
     expect(otherClose).toBe(0);
     const resolverB = await resolver.resolve(companyB, { ...query, knownAt: new Date('2029-01-01T00:00:00Z') });
-    expect(resolverB).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND' });
+    expect(resolverB).toEqual(baselineB);
+    if (resolverB.ok) {
+      // Catálogo nacional já carregado: B vê a regra nacional, nunca a da A nem regra de empresa.
+      expect(resolverB.rule.id).not.toBe(ruleId);
+      expect(['nacional', 'uf', 'municipio']).toContain(resolverB.rule.scope.kind);
+    } else {
+      expect(resolverB).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND' });
+    }
     // Empresa B não grava regra com o escopo da A (RLS do INSERT).
     const forged = await asApp(companyB, () => pgFailure(app.query(`
       INSERT INTO fiscal_company_tax_rules (tenant_id, company_id, rule_id, version, tax_kind, scope_kind, valid_from, source_status, source_act,
@@ -388,25 +398,36 @@ describeWithDatabase('F4-C1: regras tributárias e cálculos no PostgreSQL', () 
     expect(file).toEqual({ f: 'regras-fiscais/ato-SINTETICO.htm' });
   });
 
-  it('nacionais.json real (com os originais da K1) carrega e o resolvedor recusa o que ainda não tem fonte', async () => {
-    const originals = defaultOriginalsDirectory(BACKEND);
-    if (!existsSync(originals)) {
-      // CI sem a pasta da K1: a carga real é recusada (nunca entra regra oficial sem o arquivo).
-      await expect(readNationalTaxRulesFile(join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json'), { originalsDirectory: join(dir, 'vazia') }))
-        .rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
-      return;
-    }
-    const file = await readNationalTaxRulesFile(join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json'), { originalsDirectory: originals });
+  async function carregaCatalogoRealEResolve(catalogPath: string, originalsDirectory: string): Promise<void> {
+    const file = await readNationalTaxRulesFile(catalogPath, { originalsDirectory });
     const summary = await inAdminTransaction(() => applyNationalTaxRules(admin, file, 'teste:f4-c1'));
     expect(summary.inserted.length + summary.unchanged.length + summary.corrected.length).toBe(file.rules.length);
     const resolver = createTaxRuleResolver({ repository: new PostgresTaxRuleRepository(database), clock: { now: () => new Date('2030-01-01T00:00:00Z') } });
     const knownAt = new Date('2029-12-31T00:00:00Z');
     const pisReal = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2026-12-10', knownAt, match: { regime: 'lucro_real' } });
     expect(pisReal).toMatchObject({ ok: true, rule: { source: { status: 'oficial' } } });
+    // F4-C3: PEND-49 resolvida pela K3 — o PIS cumulativo virou regra oficial (Lei 9.715/1998, art. 8º, I).
     const pisPresumido = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2026-12-10', knownAt, match: { regime: 'lucro_presumido' } });
-    expect(pisPresumido).toMatchObject({ ok: false, code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE' });
+    expect(pisPresumido).toMatchObject({ ok: true, rule: { ratePpm: 6500, source: { status: 'oficial', act: expect.stringContaining('9.715') } } });
+    // O que ainda não tem fonte continua recusando: a DIFAL a não contribuinte sem regra da empresa.
+    const difal = await resolver.resolve(companyA, { taxKind: 'icms_difal', factDate: '2026-12-10', knownAt,
+      match: { recipientIcmsTaxpayer: '9', finalConsumer: true, ufDestination: 'BA' }, jurisdiction: { uf: 'BA' } });
+    expect(difal).toMatchObject({ ok: false, code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE' });
     // Fim da vigência pela LC 214/2025: em 2027 a regra de PIS não vale mais.
     const pis2027 = await resolver.resolve(companyA, { taxKind: 'pis', factDate: '2027-01-05', knownAt, match: { regime: 'lucro_real' } });
     expect(pis2027).toMatchObject({ ok: false, code: 'TAX_RULE_NOT_FOUND' });
+  }
+
+  it('nacionais.json real (originais sintéticos) carrega, o resolvedor recusa o que ainda não tem fonte e sem o arquivo a carga é recusada', async () => {
+    const nacionais = join(BACKEND, 'data', 'regras-fiscais', 'nacionais.json');
+    const stub = await stubCatalog([nacionais]);
+    try {
+      // Nunca entra regra oficial sem o arquivo guardado.
+      await expect(readNationalTaxRulesFile(stub.paths[0]!, { originalsDirectory: stub.emptyDirectory }))
+        .rejects.toMatchObject({ code: 'TAX_RULE_SOURCE_HASH_MISMATCH' });
+      await carregaCatalogoRealEResolve(stub.paths[0]!, stub.originalsDirectory);
+    } finally {
+      await stub.cleanup();
+    }
   });
 });

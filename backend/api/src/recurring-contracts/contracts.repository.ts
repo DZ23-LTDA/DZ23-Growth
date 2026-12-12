@@ -436,6 +436,8 @@ async function guard<T>(operation: PromiseLike<T>): Promise<T> {
     if (failure?.code === '23503' && constraint && FOREIGN_KEY_ERRORS[constraint]) throw new ContractError(FOREIGN_KEY_ERRORS[constraint]!);
     // F2-D3: o gatilho trg_sales_contracts_guard (001450) recusa transição fora da tabela (23514, sem constraint).
     if (failure?.code === '23514' && failure.message === 'CONTRACT_TRANSITION_INVALID') throw new ContractError('CONTRACT_TRANSITION_INVALID');
+    // F4-FIX-DS-D (item 10): o gatilho trg_sales_contract_billings_fiscal_lock (001240) recusa cancelar a cobrança com nota viva.
+    if (failure?.code === '42501' && failure.message === 'SALE_LOCKED_BY_FISCAL_DOCUMENT') throw new ContractError('SALE_LOCKED_BY_FISCAL_DOCUMENT');
     if (failure?.code === '23514' && constraint) {
       const match = CHECK_ERRORS.find(([prefix]) => constraint.startsWith(prefix));
       if (match) throw new ContractError(match[1]);

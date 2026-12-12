@@ -19,6 +19,10 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   audit: ['audit'],
   session: ['audit'],
   company: ['settings'],
+  // F4-G2: trilha do envio da nota (nota fiscal), da configuração do envio automático e das exportações por competência.
+  fiscal_document: ['fiscal'],
+  fiscal_delivery_settings: ['fiscal_setup'],
+  fiscal_batch_export: ['fiscal'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { checkedTimeZone, companyTimeZoneSql } from '../../companies/business-time-zone.js';
+import { checkedTimeZone, companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -139,6 +139,8 @@ export type InsertOutcome = 'inserted' | 'live_conflict' | 'uncertain_conflict' 
 export type ChargeUpdateGuard = { attemptedAt: string | null } | { sendingAt: string };
 
 export interface ChargesRepository<Tx = DatabaseTransaction> {
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (sem isto: America/Sao_Paulo). */
+  businessTimeZone?(tx: Tx, scope: FinanceScope): Promise<string>;
   /** `lock: true` (F3-FIX4) trava a linha da parcela (`FOR UPDATE`) até o fim da transação. */
   installmentContext(tx: Tx, scope: FinanceScope, installmentId: string, options?: { lock?: boolean }): Promise<ChargeInstallmentContext | null>;
   insert(tx: Tx, scope: FinanceScope, row: NewCharge): Promise<InsertOutcome>;
@@ -242,6 +244,10 @@ function visibilityConditions(visibility: ChargeVisibility): SQL[] {
 
 export class DrizzleChargesRepository implements ChargesRepository<DatabaseTransaction>, ChargePublicScopeResolver {
   constructor(private readonly database?: DatabaseService) {}
+
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
 
   async resolvePublicScope(tokenHash: string): Promise<FinanceScope | null> {
     if (!HASH.test(tokenHash) || !this.database) return null;

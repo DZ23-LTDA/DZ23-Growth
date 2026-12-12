@@ -45,7 +45,7 @@ describe("Menu Novo (F1-G3)", () => {
     state.branch = "nao_definido";
   });
 
-  it("lista só os tipos com formulário funcionando na F3, com o atalho ao lado", async () => {
+  it("lista só os tipos com formulário funcionando na F4, com o atalho ao lado", async () => {
     renderMenu();
     const { menu } = await openMenu();
     const nomes = within(menu).getAllByRole("menuitem").map((item) => item.textContent);
@@ -68,8 +68,17 @@ describe("Menu Novo (F1-G3)", () => {
       "Nova transferênciaN T",
       "Nova cobrançaN B",
       "Importar extratoN I",
+      // F4-J1: a nota fiscal entra com a virada da F4 (para quem pode criar nota).
+      "Nova nota fiscalN N",
     ]);
+  });
+
+  it("F4-J1: sem fiscal.create o menu Novo não lista Nova nota fiscal (N N)", async () => {
+    state.can = (resource, action) => !(resource === "fiscal" && action === "create");
+    renderMenu();
+    const { menu } = await openMenu();
     expect(within(menu).queryByRole("menuitem", { name: /nota fiscal/iu })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /Novo cliente/u })).toBeInTheDocument();
   });
 
   it("F2-J1: sem create em fornecedores e vendas, Novo fornecedor, Nova venda e Novo orçamento somem", async () => {

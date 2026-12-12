@@ -11,7 +11,10 @@ const FORMATTER = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit",
 });
 
-/** Dia corrente em Brasília no formato AAAA-MM-DD. */
+/**
+ * Dia corrente em Brasília no formato AAAA-MM-DD. Nas telas fiscais é só SUGESTÃO de valor padrão de campo (FIX-O9 item 17):
+ * o servidor confere a data pelo fuso do estabelecimento; instante de evento (hora) vai sem fuso e o servidor converte.
+ */
 export function hojeLocal(now: Date = new Date()): string {
   return FORMATTER.format(now);
 }

@@ -588,7 +588,6 @@ describe('CLI scripts', () => {
     expect(script).toContain('invalidLoginOrigin: "https://app.dz23.com.br"');
     expect(script).toContain('canonicalRedirectCheck("marketing private route"');
     expect(script).toContain('canonicalRedirectCheck("apex private route"');
-    expect(script).not.toContain('id-preview--1d487777-f455-4d97-b056-e2cd70cc8671.lovable.app');
     expect(script).not.toContain('"http://localhost:8080"');
     expect(script).not.toContain('"http://localhost:5173"');
   });

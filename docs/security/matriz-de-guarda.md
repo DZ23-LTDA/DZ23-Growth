@@ -2,7 +2,7 @@
 
 - **Situação:** **implementado (prazos técnicos a validar)** — F3-GUARDA + F3-EXPURGO, 09/12/2026, migração
   `20261203001800_f3_guarda_por_classe.sql`. Proposta técnica da F3-PRE (09/12/2026). **Não é parecer jurídico nem
-  contábil.** Todo prazo marcado "a validar" depende de contador e advogado (PEND-07 em `PENDENCIAS.md`); enquanto isso o
+  contábil.** Todo prazo marcado "a validar" depende de contador e advogado (pendência PEND-07, mantida no estado do projeto fora do repositório); enquanto isso o
   código usa o **mínimo legal citado** na própria matriz e marca a origem do valor. Nenhum número foi inventado.
 - **Base de código:** HEAD `36c57bf5` + F3-GUARDA (sem commit; o coordenador faz). Evidências: `evidencias/F03/GUARDA/`.
 - **Por que existe:** o Plano §18.15 proíbe "um prazo genérico de 5 ou 10 anos a todos os dados". Até a F3-GUARDA a LGPD
@@ -31,7 +31,7 @@
 | 2 razão | lançamentos só-inserção | **nada**; conta como pendente de decisão (eliminação por período inteiro e por empresa, depois de exportar: dona + contador) |
 | 3 extrato | linhas mascaradas na anonimização; do arquivo OFX/CSV o DZ23 **nunca guardou o conteúdo**, só o nome e o SHA-256 | apaga o registro de guarda da linha; o **nome do arquivo** vira `arquivo original eliminado ao fim da guarda (LGPD)` e o **hash fica** |
 | 4 aviso do provedor | o **corpo bruto nunca é gravado** (`provider_webhook_events` só tem `payload_sha256`; não há coluna de corpo) | nada a eliminar; conta os avisos que passaram dos 180 dias |
-| 5 nota fiscal | — (F4) | — |
+| 5 nota fiscal | — (F4). F4-E5: `fiscal_documents.provider_request` (corpo da 1ª transmissão ao emissor, com CPF e endereço) fica **cifrado** (AES-256-GCM, como as credenciais) e **só enquanto a nota pode precisar do reenvio com a mesma referência** (pendente, ou não enviada que o emissor disse não ter); o serviço apaga na saída da incerteza e o CHECK `fiscal_documents_provider_request_retention_check` recusa o corpo em qualquer outro estado. Nunca sai em rota, log, trilha ou evento | nada a eliminar do corpo do envio (já apagado quando a nota fica final); o resto da classe 5 segue a F4 |
 | 6 contrato / Pix Automático | registro de guarda | apaga o registro de guarda vencido (trava: contrato ativo/suspenso, mandato vivo) |
 | 7 cadastro | o cadastro já anonimizado (rótulo) | nada a mais (o nome só existia nos registros de guarda) |
 | 8 auditoria | `audit_trail` | **nada** (não é lida nem mexida) |

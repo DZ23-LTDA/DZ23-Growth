@@ -1,0 +1,250 @@
+{
+  "fonte": "IBGE/CONCLA - Servico de dados do IBGE, API de CNAE v2 (CNAE 2.3 classes)",
+  "url": "https://servicodados.ibge.gov.br/api/v2/cnae/classes",
+  "baixadoEm": "2026-12-10T14:19:25Z",
+  "arquivoOriginal": "D:/IA-Workspace/DZ23/evidencias/F04/M7/fontes/ibge-cnae-api-v2-classes.json",
+  "sha256DoOriginal": "79a99d49b0c5a578c50860485970e025762e5e9ea346e486b5e0105266b4c846",
+  "observacao": "Recorte das divisoes 35 (so a classe 3520), 49, 50, 51, 52 e 61, copiado sem alteracao do original. Serve so para o teste conferir que cada prefixo de cnae-branch-table.ts existe na tabela oficial (PEND-56).",
+  "classes": [
+    {
+      "classe": "35204",
+      "codigo4": "3520",
+      "descricao": "PRODUÇÃO DE GÁS; PROCESSAMENTO DE GÁS NATURAL; DISTRIBUIÇÃO DE COMBUSTÍVEIS GASOSOS POR REDES URBANAS",
+      "divisao": "35"
+    },
+    {
+      "classe": "49116",
+      "codigo4": "4911",
+      "descricao": "TRANSPORTE FERROVIÁRIO DE CARGA",
+      "divisao": "49"
+    },
+    {
+      "classe": "49124",
+      "codigo4": "4912",
+      "descricao": "TRANSPORTE METROFERROVIÁRIO DE PASSAGEIROS",
+      "divisao": "49"
+    },
+    {
+      "classe": "49213",
+      "codigo4": "4921",
+      "descricao": "TRANSPORTE RODOVIÁRIO COLETIVO DE PASSAGEIROS, COM ITINERÁRIO FIXO, MUNICIPAL E EM REGIÃO METROPOLITANA",
+      "divisao": "49"
+    },
+    {
+      "classe": "49221",
+      "codigo4": "4922",
+      "descricao": "TRANSPORTE RODOVIÁRIO COLETIVO DE PASSAGEIROS, COM ITINERÁRIO FIXO, INTERMUNICIPAL, INTERESTADUAL E INTERNACIONAL",
+      "divisao": "49"
+    },
+    {
+      "classe": "49230",
+      "codigo4": "4923",
+      "descricao": "TRANSPORTE RODOVIÁRIO DE TÁXI",
+      "divisao": "49"
+    },
+    {
+      "classe": "49248",
+      "codigo4": "4924",
+      "descricao": "TRANSPORTE ESCOLAR",
+      "divisao": "49"
+    },
+    {
+      "classe": "49299",
+      "codigo4": "4929",
+      "descricao": "TRANSPORTE RODOVIÁRIO COLETIVO DE PASSAGEIROS, SOB REGIME DE FRETAMENTO, E OUTROS TRANSPORTES RODOVIÁRIOS NÃO ESPECIFICADOS ANTERIORMENTE",
+      "divisao": "49"
+    },
+    {
+      "classe": "49302",
+      "codigo4": "4930",
+      "descricao": "TRANSPORTE RODOVIÁRIO DE CARGA",
+      "divisao": "49"
+    },
+    {
+      "classe": "49400",
+      "codigo4": "4940",
+      "descricao": "TRANSPORTE DUTOVIÁRIO",
+      "divisao": "49"
+    },
+    {
+      "classe": "49507",
+      "codigo4": "4950",
+      "descricao": "TRENS TURÍSTICOS, TELEFÉRICOS E SIMILARES",
+      "divisao": "49"
+    },
+    {
+      "classe": "50114",
+      "codigo4": "5011",
+      "descricao": "TRANSPORTE MARÍTIMO DE CABOTAGEM",
+      "divisao": "50"
+    },
+    {
+      "classe": "50122",
+      "codigo4": "5012",
+      "descricao": "TRANSPORTE MARÍTIMO DE LONGO CURSO",
+      "divisao": "50"
+    },
+    {
+      "classe": "50211",
+      "codigo4": "5021",
+      "descricao": "TRANSPORTE POR NAVEGAÇÃO INTERIOR DE CARGA",
+      "divisao": "50"
+    },
+    {
+      "classe": "50220",
+      "codigo4": "5022",
+      "descricao": "TRANSPORTE POR NAVEGAÇÃO INTERIOR DE PASSAGEIROS EM LINHAS REGULARES",
+      "divisao": "50"
+    },
+    {
+      "classe": "50301",
+      "codigo4": "5030",
+      "descricao": "NAVEGAÇÃO DE APOIO",
+      "divisao": "50"
+    },
+    {
+      "classe": "50912",
+      "codigo4": "5091",
+      "descricao": "TRANSPORTE POR NAVEGAÇÃO DE TRAVESSIA",
+      "divisao": "50"
+    },
+    {
+      "classe": "50998",
+      "codigo4": "5099",
+      "descricao": "TRANSPORTES AQUAVIÁRIOS NÃO ESPECIFICADOS ANTERIORMENTE",
+      "divisao": "50"
+    },
+    {
+      "classe": "51111",
+      "codigo4": "5111",
+      "descricao": "TRANSPORTE AÉREO DE PASSAGEIROS REGULAR",
+      "divisao": "51"
+    },
+    {
+      "classe": "51129",
+      "codigo4": "5112",
+      "descricao": "TRANSPORTE AÉREO DE PASSAGEIROS NÃO REGULAR",
+      "divisao": "51"
+    },
+    {
+      "classe": "51200",
+      "codigo4": "5120",
+      "descricao": "TRANSPORTE AÉREO DE CARGA",
+      "divisao": "51"
+    },
+    {
+      "classe": "51307",
+      "codigo4": "5130",
+      "descricao": "TRANSPORTE ESPACIAL",
+      "divisao": "51"
+    },
+    {
+      "classe": "52117",
+      "codigo4": "5211",
+      "descricao": "ARMAZENAMENTO",
+      "divisao": "52"
+    },
+    {
+      "classe": "52125",
+      "codigo4": "5212",
+      "descricao": "CARGA E DESCARGA",
+      "divisao": "52"
+    },
+    {
+      "classe": "52214",
+      "codigo4": "5221",
+      "descricao": "CONCESSIONÁRIAS DE RODOVIAS, PONTES, TÚNEIS E SERVIÇOS RELACIONADOS",
+      "divisao": "52"
+    },
+    {
+      "classe": "52222",
+      "codigo4": "5222",
+      "descricao": "TERMINAIS RODOVIÁRIOS E FERROVIÁRIOS",
+      "divisao": "52"
+    },
+    {
+      "classe": "52231",
+      "codigo4": "5223",
+      "descricao": "ESTACIONAMENTO DE VEÍCULOS",
+      "divisao": "52"
+    },
+    {
+      "classe": "52290",
+      "codigo4": "5229",
+      "descricao": "ATIVIDADES AUXILIARES DOS TRANSPORTES TERRESTRES NÃO ESPECIFICADAS ANTERIORMENTE",
+      "divisao": "52"
+    },
+    {
+      "classe": "52311",
+      "codigo4": "5231",
+      "descricao": "GESTÃO DE PORTOS E TERMINAIS",
+      "divisao": "52"
+    },
+    {
+      "classe": "52320",
+      "codigo4": "5232",
+      "descricao": "ATIVIDADES DE AGENCIAMENTO MARÍTIMO",
+      "divisao": "52"
+    },
+    {
+      "classe": "52397",
+      "codigo4": "5239",
+      "descricao": "ATIVIDADES AUXILIARES DOS TRANSPORTES AQUAVIÁRIOS NÃO ESPECIFICADAS ANTERIORMENTE",
+      "divisao": "52"
+    },
+    {
+      "classe": "52401",
+      "codigo4": "5240",
+      "descricao": "ATIVIDADES AUXILIARES DOS TRANSPORTES AÉREOS",
+      "divisao": "52"
+    },
+    {
+      "classe": "52508",
+      "codigo4": "5250",
+      "descricao": "ATIVIDADES RELACIONADAS À ORGANIZAÇÃO DO TRANSPORTE DE CARGA",
+      "divisao": "52"
+    },
+    {
+      "classe": "61108",
+      "codigo4": "6110",
+      "descricao": "TELECOMUNICAÇÕES POR FIO",
+      "divisao": "61"
+    },
+    {
+      "classe": "61205",
+      "codigo4": "6120",
+      "descricao": "TELECOMUNICAÇÕES SEM FIO",
+      "divisao": "61"
+    },
+    {
+      "classe": "61302",
+      "codigo4": "6130",
+      "descricao": "TELECOMUNICAÇÕES POR SATÉLITE",
+      "divisao": "61"
+    },
+    {
+      "classe": "61418",
+      "codigo4": "6141",
+      "descricao": "OPERADORAS DE TELEVISÃO POR ASSINATURA POR CABO",
+      "divisao": "61"
+    },
+    {
+      "classe": "61426",
+      "codigo4": "6142",
+      "descricao": "OPERADORAS DE TELEVISÃO POR ASSINATURA POR MICRO-ONDAS",
+      "divisao": "61"
+    },
+    {
+      "classe": "61434",
+      "codigo4": "6143",
+      "descricao": "OPERADORAS DE TELEVISÃO POR ASSINATURA POR SATÉLITE",
+      "divisao": "61"
+    },
+    {
+      "classe": "61906",
+      "codigo4": "6190",
+      "descricao": "OUTRAS ATIVIDADES DE TELECOMUNICAÇÕES",
+      "divisao": "61"
+    }
+  ]
+}

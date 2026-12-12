@@ -13,12 +13,14 @@ import {
   type FiscalProviderId,
   type ProviderOutcome,
 } from '../api/src/fiscal/providers/index.js';
+import { accessKeyCheckDigit } from '../shared/src/fiscal-keys.js';
 
 /*
  * F4-D1: mapeamento das respostas do provedor para o estado canônico da nota.
  *
  * Regra (REQ-F4-031): "autorizada" só sai com status explícito de autorização E protocolo E chave de
- * acesso válida (NF-e/NFC-e) ou número + código de verificação (NFS-e). Tudo o que não prova a
+ * acesso válida (NF-e/NFC-e), número + código de verificação (NFS-e municipal) ou chave de 50 + número + data
+ * (NFS-e Nacional, FIX-O5). Tudo o que não prova a
  * autorização vira "processando" ou "situacao_incerta" — nunca "accepted" = autorizada.
  *
  * Os corpos abaixo são SINTETICOS e seguem os exemplos da documentação pública da Focus NFe baixada na K1
@@ -38,8 +40,28 @@ const NFE_KEY_BAD_DV = '35261211222333000181550010000001231123456781';
 const NFE_KEY_ALFA = '35261212ABC34501DE35550010000001231123456781';
 const NFCE_KEY_ALFA = '35261212ABC34501DE35650010000001231123456784';
 const NFE_KEY_ALFA_BAD_DV = '35261212ABC34501DE35550010000001231123456782';
+// F4-D1b: chave SINTETICA de CT-e (modelo 57), DV pela regra da A6.
+const CTE_KEY_BASE = '3526121122233300018157001000000123112345678';
+const CTE_KEY = `${CTE_KEY_BASE}${accessKeyCheckDigit(CTE_KEY_BASE)}`;
 const AUTH_PROTOCOL = '135260000012345';
 const CANCEL_PROTOCOL = '135260000067890';
+// FIX-O5: chave SINTETICA de NFS-e Nacional (XSD v1.02 `TSChaveNFSe`, 50 posições): município 3550308, ambiente
+// gerador 2, inscrição CNPJ (2) 11222333000181, número 74798 (13), AAMM 2612, código 123456789 e DV.
+const NFSEN_KEY = `355030822${'11222333000181'}${'74798'.padStart(13, '0')}26121234567893`;
+// Formatos do exemplo "Autorizada" de reference_consultar_nfse_nacional.md (K1): a chave vem no parâmetro `chave` da
+// `url` do portal nacional e no nome do arquivo `NFS{chave}-nfse.xml`.
+const nfsenUrl = (key: string) => `https://www.nfse.gov.br/consultapublica/?tpc=1&chave=${key}`;
+const nfsenXmlPath = (key: string) => `/arquivos/11222333000181_1/202612/XMLsNFSe/NFS${key}-nfse.xml`;
+
+function focusNfsenAuthorized(patch: Record<string, unknown> = {}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    cnpj_prestador: '11222333000181', ref: 'SINTETICO-ref-0001', numero_rps: '1', serie_rps: '1', tipo_rps: '1',
+    status: 'autorizado', numero: '74798', codigo_verificacao: 'ABC123', data_emissao: '2026-12-10T11:25:14-03:00',
+    url: nfsenUrl(NFSEN_KEY), caminho_xml_nota_fiscal: nfsenXmlPath(NFSEN_KEY), ...patch,
+  };
+  for (const [field, value] of Object.entries(body)) if (value === undefined) delete body[field];
+  return body;
+}
 
 type Row = {
   name: string;
@@ -238,11 +260,73 @@ const rows: Row[] = [
     raw: { ...SINTETICO, status: 'autorizado', numero: '1' },
     expected: 'situacao_incerta',
   },
+  // FIX-O5: NFS-e Nacional pela Focus só vira autorizada com a prova do catálogo (`chave50_dhproc`): chave de 50
+  // posições (a Focus a devolve dentro de `url` e no nome de `caminho_xml_nota_fiscal`) + número + data (`data_emissao`).
   {
-    name: 'NFS-e Nacional autorizada com número e código de verificação → autorizada',
+    name: 'FIX-O5: NFS-e Nacional com número e código de verificação mas SEM chave de 50 → situacao_incerta',
     provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
-    raw: { ...SINTETICO, status: 'autorizado', numero: '74798', codigo_verificacao: 'ABC123' },
+    raw: { ...SINTETICO, status: 'autorizado', numero: '74798', codigo_verificacao: 'ABC123', data_emissao: '2026-12-10T11:25:14-03:00' },
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave de 50 válida (url + XML) + número + data → autorizada',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized(),
     expected: 'autorizada',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave só na url (sem caminho do XML) → autorizada',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'homologacao',
+    raw: focusNfsenAuthorized({ caminho_xml_nota_fiscal: undefined }),
+    expected: 'autorizada',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave de 50 malformada (letra no bloco numérico) → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ url: nfsenUrl(`${NFSEN_KEY.slice(0, 30)}A${NFSEN_KEY.slice(31)}`), caminho_xml_nota_fiscal: undefined }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave de 49 posições → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ url: nfsenUrl(NFSEN_KEY.slice(0, 49)), caminho_xml_nota_fiscal: undefined }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave de NF-e (44) no lugar da de 50 → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ url: nfsenUrl(NFE_KEY), caminho_xml_nota_fiscal: undefined }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave da url diferente da do XML → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ caminho_xml_nota_fiscal: nfsenXmlPath(`${NFSEN_KEY.slice(0, 49)}8`) }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave válida mas SEM data (data_emissao) → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ data_emissao: undefined }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com data ilegível → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ data_emissao: 'ontem' }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional com chave válida mas SEM número → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ numero: undefined }),
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional de homologação (ambiente 2) lida em produção → situacao_incerta',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'producao',
+    raw: focusNfsenAuthorized({ protocolo_nota_fiscal: { ambiente: '2' } }),
+    expected: 'situacao_incerta',
   },
   {
     name: 'cancelado sem protocolo do evento → cancelamento_pendente',
@@ -255,6 +339,20 @@ const rows: Row[] = [
     provider: 'focus_nfe', type: 'nfce', httpStatus: 200, environment: 'homologacao',
     raw: { ...SINTETICO, status: 'cancelado', status_sefaz: '135', mensagem_sefaz: 'Evento registrado e vinculado a NF-e', numero_protocolo: CANCEL_PROTOCOL },
     expected: 'cancelada',
+  },
+  // FIX-O5 (varredura): a Focus não documenta prova do evento de cancelamento da NFS-e (o cancelamento devolve só
+  // {status: "cancelado"}; reference_cancelar_nfse*.md). `numero_protocolo` solto não é a prova do catálogo.
+  {
+    name: 'FIX-O5: NFS-e municipal "cancelado" com numero_protocolo não documentado → cancelamento_pendente',
+    provider: 'focus_nfe', type: 'nfse', httpStatus: 200, environment: 'homologacao',
+    raw: { ...SINTETICO, status: 'cancelado', numero: '1', codigo_verificacao: 'ABC123', numero_protocolo: 'qualquer-texto' },
+    expected: 'cancelamento_pendente',
+  },
+  {
+    name: 'FIX-O5: NFS-e Nacional "cancelado" com numero_protocolo não documentado → cancelamento_pendente',
+    provider: 'focus_nfe', type: 'nfse_nacional', httpStatus: 200, environment: 'homologacao',
+    raw: { ...focusNfsenAuthorized(), status: 'cancelado', numero_protocolo: '1' },
+    expected: 'cancelamento_pendente',
   },
   {
     name: 'cancelado com cStat contraditório (573) → situacao_incerta',
@@ -297,6 +395,44 @@ const rows: Row[] = [
     name: 'open_notas_br sem vocabulário documentado ainda: "autorizado" → situacao_incerta',
     provider: 'open_notas_br', type: 'nfse_nacional', httpStatus: 200, environment: 'homologacao',
     raw: { status: 'autorizado', numero: '1', codigo_verificacao: 'ABC123' },
+    expected: 'situacao_incerta',
+  },
+  // F4-D1b (DEC-69): vocabulário v2 do open_notas_br (ONB-030) com o bloco `prova` (ONB-031/032).
+  {
+    name: 'D1b: open_notas_br v2 NF-e "autorizado" com prova completa (cStat, nProt 15, chave 55, tpAmb, dhRecbto) → autorizada',
+    provider: 'open_notas_br', type: 'nfe', httpStatus: 200, environment: 'homologacao',
+    raw: { estado: 'autorizado', ambiente: 'homologacao', autoridade: 'sefaz', prova: { cStat: '100', nProt: AUTH_PROTOCOL, chave: NFE_KEY, tpAmb: '2', dhRecbto: '2026-12-10T10:00:00-03:00' } },
+    expected: 'autorizada',
+  },
+  {
+    name: 'D1b: open_notas_br v2 CT-e "autorizado" com chave de NF-e (modelo 55) → situacao_incerta',
+    provider: 'open_notas_br', type: 'cte', httpStatus: 200, environment: 'homologacao',
+    raw: { estado: 'autorizado', prova: { cStat: '100', nProt: AUTH_PROTOCOL, chave: NFE_KEY, tpAmb: '2', dhRecbto: '2026-12-10T10:00:00-03:00' } },
+    expected: 'situacao_incerta',
+  },
+  {
+    name: 'D1b: open_notas_br v2 CT-e "autorizado" com chave modelo 57 e protocolo de 15 dígitos → autorizada',
+    provider: 'open_notas_br', type: 'cte', httpStatus: 200, environment: 'homologacao',
+    raw: { estado: 'autorizado', prova: { cStat: '100', nProt: AUTH_PROTOCOL, chave: CTE_KEY, tpAmb: '2', dhRecbto: '2026-12-10T10:00:00-03:00' } },
+    expected: 'autorizada',
+  },
+  {
+    name: 'D1b: open_notas_br v2 "recebido" → enviando',
+    provider: 'open_notas_br', type: 'mdfe', httpStatus: 201, environment: 'homologacao',
+    raw: { estado: 'recebido' },
+    expected: 'enviando',
+  },
+  {
+    name: 'D1b: open_notas_br v2 "rejeitado" → rejeitada com cStat e xMotivo literais da autoridade',
+    provider: 'open_notas_br', type: 'nfe', httpStatus: 201, environment: 'homologacao',
+    raw: { estado: 'rejeitado', rejeicao: { cStat: '598', xMotivo: 'Rejeição: Total da NF difere do somatório (SINTETICO)' } },
+    expected: 'rejeitada',
+    rejection: { code: '598', message: 'Rejeição: Total da NF difere do somatório (SINTETICO)' },
+  },
+  {
+    name: 'D1b: Focus com tipo CT-e (modelo que ela não emite) → situacao_incerta',
+    provider: 'focus_nfe', type: 'cte', httpStatus: 200, environment: 'homologacao',
+    raw: { status: 'autorizado', status_sefaz: '100', chave_nfe: CTE_KEY, protocolo: AUTH_PROTOCOL },
     expected: 'situacao_incerta',
   },
 ];

@@ -4,6 +4,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { computeExpectedCashAmount } from './pos.domain.js';
 import { PosError } from './pos.errors.js';
+import { assertPosSaleWithoutLiveFiscalDocument } from './pos-fiscal-lock.js';
 import { buildPosOutboxDiagnostic, buildPosOutboxEffectKey } from './pos.integration-outbox.js';
 import { DrizzlePosCatalogPort, resolvePosSaleItems } from './pos-catalog.port.js';
 import { InventoryStockService } from '../inventory/index.js';
@@ -385,6 +386,8 @@ export class PosRepository implements PosSalesSyncStore {
       if (sale.status === 'cancelada') {
         return sale;
       }
+      // F4-H1: venda com NFC-e viva não cancela no caixa (409 SALE_LOCKED_BY_FISCAL_DOCUMENT).
+      await assertPosSaleWithoutLiveFiscalDocument(db, scope, sale.id);
 
       const now = new Date();
       const rows = await db.update(posSales).set({

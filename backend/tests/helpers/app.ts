@@ -136,6 +136,55 @@ import type { DunningDeliveryPluginDependencies } from '../../api/src/plugins/du
 import { DunningDeliveryService, InMemoryDunningDeliveryStore } from '../../api/src/dunning/delivery-receipts.js';
 import type { EstablishmentPluginDependencies } from '../../api/src/plugins/establishments.js';
 import { inMemoryEstablishmentBackend } from '../../api/src/establishments/index.js';
+import type { FiscalProfilePluginDependencies } from '../../api/src/plugins/fiscal-profile.js';
+import { inMemoryFiscalProfileBackend } from '../../api/src/fiscal/profile/index.js';
+import type { FiscalCertificatePluginDependencies } from '../../api/src/plugins/fiscal-certificates.js';
+import { inMemoryCertificateStore } from '../../api/src/fiscal/certificates/index.js';
+import type { FiscalDocumentPluginDependencies } from '../../api/src/plugins/fiscal-documents.js';
+import type { FiscalWebhookPluginDependencies } from '../../api/src/plugins/fiscal-webhooks.js';
+import type { FiscalModelsPluginDependencies } from '../../api/src/plugins/fiscal-models.js';
+import type { FiscalFilePluginDependencies } from '../../api/src/plugins/fiscal-files.js';
+import type { FiscalPreviewPluginDependencies } from '../../api/src/plugins/fiscal-preview.js';
+import type { FiscalTransportPluginDependencies } from '../../api/src/plugins/fiscal-transport.js';
+import { inMemoryTransportServiceBackend, transportTaxNotAvailable } from '../../api/src/fiscal/transport/index.js';
+import type { FiscalTransportPreviewPluginDependencies } from '../../api/src/plugins/fiscal-transport-preview.js';
+import type { FiscalCorrectionLetterPluginDependencies } from '../../api/src/plugins/fiscal-correction-letter.js';
+import type { FiscalDeliveryPluginDependencies } from '../../api/src/plugins/fiscal-delivery.js';
+import type { FiscalVoidNumbersPluginDependencies } from '../../api/src/plugins/fiscal-void-numbers.js';
+import type { SalesFiscalPluginDependencies } from '../../api/src/plugins/sales-fiscal.js';
+import type { FiscalReturnPluginDependencies } from '../../api/src/plugins/fiscal-returns.js';
+import type { FiscalAutoIssuePluginDependencies } from '../../api/src/plugins/fiscal-auto-issue.js';
+import type { FiscalRulesPluginDependencies } from '../../api/src/plugins/fiscal-rules.js';
+import { inMemoryAutoIssueBackend } from '../../api/src/fiscal/origins/auto-issue.repository.js';
+import { inMemoryCompanyTaxRulesBackend } from '../../api/src/fiscal/tax-rules/index.js';
+import type { FiscalReceivedPayablePluginDependencies } from '../../api/src/plugins/fiscal-received-payables.js';
+import type { FiscalBellPluginDependencies } from '../../api/src/plugins/fiscal-bell.js';
+import type { FiscalTelecomPluginDependencies } from '../../api/src/plugins/fiscal-telecom.js';
+import type { FiscalGasPluginDependencies } from '../../api/src/plugins/fiscal-gas.js';
+import type { FiscalCarrierPluginDependencies } from '../../api/src/plugins/fiscal-carrier.js';
+import { InMemoryNfcomRepository } from '../../api/src/fiscal/telecom/index.js';
+import { InMemoryGasRepository } from '../../api/src/fiscal/gas/index.js';
+import { inMemoryCarrierSettingsStore } from '../../api/src/fiscal/transport/carrier-settings.js';
+import { inMemorySalesWithoutDocument } from '../../api/src/fiscal/alerts/sales-without-document.js';
+import { inMemoryFiscalManifestationBackend } from '../../api/src/fiscal/received/index.js';
+import { inMemoryReceivedPayableBackend, inMemoryReceivedProductImportBackend } from '../../api/src/fiscal/received/index.js';
+import { InMemorySettlementLinkStore } from '../../api/src/fiscal/settlement/index.js';
+import { inMemoryFiscalReturnBackend } from '../../api/src/fiscal/events/returns/index.js';
+import type { InMemoryFiscalIssuanceBackend } from '../../api/src/fiscal/issuance/index.js';
+import { InMemoryFiscalOriginLinkRepository, inMemoryFiscalOriginSources, originDraftDependenciesFrom } from '../../api/src/fiscal/origins/index.js';
+import type { FiscalOriginSources } from '../../api/src/fiscal/origins/index.js';
+import { EstablishmentService } from '../../api/src/establishments/index.js';
+import { FiscalProfileService } from '../../api/src/fiscal/profile/index.js';
+import { InMemoryContractsRepository } from '../../api/src/recurring-contracts/in-memory-contracts.repository.js';
+import { inMemoryManifestBackend } from '../../api/src/fiscal/manifest/index.js';
+import type { ManifestBackend } from '../../api/src/fiscal/manifest/index.js';
+import type { FiscalManifestPluginDependencies } from '../../api/src/plugins/fiscal-manifests.js';
+import type { FiscalFleetPluginDependencies } from '../../api/src/plugins/fiscal-fleet.js';
+import type { FiscalDcePluginDependencies } from '../../api/src/plugins/fiscal-dce.js';
+import { inMemoryDceBackend } from '../../api/src/fiscal/dce/index.js';
+import type { FiscalCancellationPluginDependencies } from '../../api/src/plugins/fiscal-cancellation.js';
+import type { FiscalReceivedPluginDependencies } from '../../api/src/plugins/fiscal-received.js';
+import { inMemoryFiscalReceivedBackend } from '../../api/src/fiscal/received/index.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -191,6 +240,57 @@ export type BuildTestAppOptions = {
   dunningDelivery?: DunningDeliveryPluginDependencies;
   /** F4-A3: estabelecimentos (padrão: em memória). */
   establishments?: EstablishmentPluginDependencies;
+  /** F4-C2: perfil fiscal (padrão: em memória). */
+  fiscalProfile?: FiscalProfilePluginDependencies;
+  /** F4-D6: certificados (padrão: em memória). */
+  fiscalCertificates?: FiscalCertificatePluginDependencies;
+  /** F4-D4: documentos fiscais v2 (padrão do plugin). */
+  fiscalDocuments?: FiscalDocumentPluginDependencies;
+  /** F4-D5: provedores fiscais e aviso do provedor (padrão do plugin). */
+  fiscalWebhooks?: FiscalWebhookPluginDependencies;
+  /** F4-M7: catálogo de modelos (padrão do plugin). */
+  fiscalModels?: FiscalModelsPluginDependencies;
+  /** F4-G1: arquivo fiscal (padrão do plugin). */
+  fiscalFiles?: FiscalFilePluginDependencies;
+  /** F4-C5: prévia de impostos (padrão do plugin). */
+  fiscalPreview?: FiscalPreviewPluginDependencies;
+  /** F4-M1: prestação de transporte (padrão: em memória). */
+  fiscalTransport?: FiscalTransportPluginDependencies;
+  /** F4-M4: declaração de conteúdo da DC-e (padrão: em memória, credenciamento pendente). */
+  fiscalDce?: FiscalDcePluginDependencies;
+  /** F4-E1: cancelamento (padrão: os mesmos documentos e provedores da emissão). */
+  fiscalCancellation?: FiscalCancellationPluginDependencies;
+  /** F4-F1: notas recebidas (padrão: em memória, sem estabelecimento; fonte do roteador, desligada no teste). */
+  fiscalReceived?: FiscalReceivedPluginDependencies;
+  /** F4-M2: prévia de impostos do transporte. Padrão no app de teste: a porta da emissão segue "não disponível". */
+  fiscalTransportPreview?: FiscalTransportPreviewPluginDependencies;
+  /** F4-E2: carta de correção (padrão do plugin: sem banco no teste, o teste injeta backend, provedores e relógio). */
+  fiscalCorrectionLetter?: FiscalCorrectionLetterPluginDependencies;
+  /** F4-M3: manifesto e eventos do MDF-e (padrão: em memória; o leitor de origem da emissão usa o MESMO backend). */
+  fiscalManifests?: FiscalManifestPluginDependencies;
+  /** F4-M3: frota (padrão: a frota do mesmo backend em memória do manifesto). */
+  fiscalFleet?: FiscalFleetPluginDependencies;
+  /** F4-E3: inutilização de numeração (o teste injeta backend, provedores e relógio). */
+  fiscalVoidNumbers?: FiscalVoidNumbersPluginDependencies;
+  /** F4-G2: envio ao cliente e ao contador e exportação por competência (o teste injeta backend e canal). */
+  fiscalDelivery?: FiscalDeliveryPluginDependencies;
+  /** F4-H1: nota a partir da venda, do contrato e do PDV (o teste injeta emissão, prévia, fontes e rascunho). */
+  salesFiscal?: Partial<SalesFiscalPluginDependencies> & { sources?: FiscalOriginSources<unknown> };
+  /** F4-E4: devolução e complementar (padrão: pedidos em memória sobre os documentos em memória do teste, quando houver). */
+  fiscalReturns?: FiscalReturnPluginDependencies;
+  /** F4-H2: emissão automática (padrão: em memória; estabelecimentos do MESMO backend de estabelecimentos). */
+  fiscalAutoIssue?: FiscalAutoIssuePluginDependencies;
+  /** F4-I5: regras tributárias da empresa (padrão: em memória, vazio). */
+  fiscalRules?: FiscalRulesPluginDependencies;
+  /** F4-F3 + F4-H4: conta a pagar da nota recebida e vínculo nota × liquidação (padrão: em memória; o contrato F3↔F4 desligado). */
+  fiscalReceivedPayables?: FiscalReceivedPayablePluginDependencies;
+  /** F4-PEND-SRV (item 5): sino fiscal (padrão: vendas sem nota vazias e alertas de manifestação em memória). */
+  fiscalBell?: FiscalBellPluginDependencies;
+  /** F4-M5: cadastros da NFCom (padrão: em memória). */
+  fiscalTelecom?: FiscalTelecomPluginDependencies;
+  /** F4-M6: unidades consumidoras e leituras da NFGas (padrão: em memória). */
+  fiscalGas?: FiscalGasPluginDependencies;
+  fiscalCarrier?: FiscalCarrierPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -339,6 +439,9 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     store: inMemorySalesStore(),
     lookups: { parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), pricing: new InMemoryPricingRepository() },
   };
+  // F4-A3/C2/H1: estabelecimentos e perfil fiscal em memória, os MESMOS nas rotas deles e no rascunho da nota da venda.
+  const establishmentsDependencies = options.establishments ?? { backend: inMemoryEstablishmentBackend() };
+  const fiscalProfileDependencies = options.fiscalProfile ?? { backend: inMemoryFiscalProfileBackend({ clock: { now: () => new Date() } }) };
   // F3-D3: as conexões de Open Finance gravam no MESMO extrato da importação de arquivo (D1).
   const statementsDefault = new InMemoryStatementsRepository();
   // F3-PDF: com extrato em memória, o rascunho do PDF também fica em memória (sem isso o padrão é o Drizzle).
@@ -352,6 +455,10 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     }),
     attachments: new InMemoryFinanceAttachmentStore(),
   };
+  // F4-M3: um só backend em memória para o manifesto, o leitor de origem do MDF-e e a frota.
+  const manifests = inMemoryManifestBackend();
+  const fiscalDocumentsBackend = options.fiscalDocuments?.backend as Partial<InMemoryFiscalIssuanceBackend> | undefined;
+  const memoryFiscalDocuments = fiscalDocumentsBackend?.memory ? (fiscalDocumentsBackend as InMemoryFiscalIssuanceBackend) : null;
   const app = await buildApp(
     config,
     database,
@@ -466,7 +573,91 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     // F3-FIX4 (E7): aviso de entrega em memória, sem segredo (cada provedor responde 503).
     options.dunningDelivery ?? { service: new DunningDeliveryService({ store: new InMemoryDunningDeliveryStore(), secrets: { zenviaToken: null, metaAppSecret: null, resendWebhookSecret: null } }) },
     // F4-A3: estabelecimentos em memória.
-    options.establishments ?? { backend: inMemoryEstablishmentBackend() },
+    establishmentsDependencies,
+    // F4-C2: perfil fiscal e regras por operação em memória.
+    fiscalProfileDependencies,
+    // F4-D6: certificados em memória.
+    options.fiscalCertificates ?? { store: inMemoryCertificateStore() },
+    // F4-D4: documentos fiscais v2.
+    options.fiscalDocuments ?? {},
+    // F4-D5: provedores fiscais e aviso do provedor.
+    options.fiscalWebhooks ?? {},
+    // F4-M7: catálogo de modelos por ramo.
+    { branch: undefined, ...(options.fiscalModels ?? {}) }, // sem leitor de ramo do Postgres no app de teste
+    // F4-G1: arquivo fiscal.
+    options.fiscalFiles ?? {},
+    // F4-C5: prévia de impostos.
+    options.fiscalPreview ?? {},
+    // F4-M1: prestação de transporte em memória (o leitor de origem da emissão usa o MESMO repositório).
+    { backend: inMemoryTransportServiceBackend(), ...(options.fiscalTransport ?? {}) },
+    // F4-M4: declaração de conteúdo (DC-e) em memória.
+    { backend: inMemoryDceBackend() as unknown as NonNullable<FiscalDcePluginDependencies['backend']>, ...(options.fiscalDce ?? {}) },
+    // F4-E1: cancelamento.
+    options.fiscalCancellation ?? {},
+    // F4-F1: notas recebidas em memória.
+    { backend: inMemoryFiscalReceivedBackend({ establishments: [] }), ...(options.fiscalReceived ?? {}) },
+    // F4-M2: o app de teste mantém a emissão de CT-e sem cálculo (FISCAL_ENGINE_NOT_READY, como o fiscal-origin-routing espera),
+    // salvo quando o teste injeta `taxes` ou `service`.
+    { taxes: transportTaxNotAvailable, ...(options.fiscalTransportPreview ?? {}) },
+    // F4-E2: carta de correção.
+    options.fiscalCorrectionLetter ?? {},
+    // F4-M3: manifesto e frota em memória (a frota padrão é a do backend do manifesto).
+    { backend: manifests as unknown as ManifestBackend<unknown>, ...(options.fiscalManifests ?? {}) },
+    { backend: { fleet: manifests.fleet, transaction: manifests.transaction }, ...(options.fiscalFleet ?? {}) },
+    // F4-E3: inutilização de numeração.
+    options.fiscalVoidNumbers ?? {},
+    // F4-G2: envio e exportação.
+    options.fiscalDelivery ?? {},
+    // F4-H1: nota a partir da venda, do contrato e do PDV em memória (as mesmas vendas, pessoas e catálogo das rotas de vendas).
+    {
+      sources: inMemoryFiscalOriginSources({
+        sales: (salesDependencies.store ?? inMemorySalesStore()).repository,
+        parties: salesDependencies.lookups?.parties ?? new InMemoryPartiesRepository(),
+        catalog: salesDependencies.lookups?.catalog ?? new InMemoryCatalogRepository(),
+        contracts: new InMemoryContractsRepository(),
+      }),
+      drafts: originDraftDependenciesFrom({
+        establishments: new EstablishmentService(establishmentsDependencies.backend ?? inMemoryEstablishmentBackend()) as unknown as EstablishmentService<unknown>,
+        profiles: new FiscalProfileService({ backend: fiscalProfileDependencies.backend ?? inMemoryFiscalProfileBackend({ clock: { now: () => new Date() } }),
+          clock: { now: () => new Date() } }) as unknown as FiscalProfileService<unknown>,
+        clock: { now: () => new Date() },
+      }),
+      links: new InMemoryFiscalOriginLinkRepository(),
+      ...(options.salesFiscal ?? {}),
+    },
+    // F4-E4: devolução e complementar — os pedidos ficam em memória sobre os MESMOS documentos em memória do teste.
+    { ...(memoryFiscalDocuments ? { backend: inMemoryFiscalReturnBackend(memoryFiscalDocuments) } : {}), ...(options.fiscalReturns ?? {}) },
+    // F4-H2: emissão automática em memória, com os estabelecimentos em memória do app de teste.
+    {
+      backend: inMemoryAutoIssueBackend(),
+      establishments: async (scope, id) => {
+        const found = (await new EstablishmentService(establishmentsDependencies.backend ?? inMemoryEstablishmentBackend()).list(scope)).find((row) => row.id === id);
+        return found ? { id: found.id, name: found.name, cnpj: found.cnpj, active: found.active, headOffice: found.isHeadOffice } : null;
+      },
+      ...(options.fiscalAutoIssue ?? {}),
+    },
+    // F4-I5: regras tributárias da empresa em memória.
+    { backend: inMemoryCompanyTaxRulesBackend({ now: () => new Date() }), ...(options.fiscalRules ?? {}) },
+    // F4-F3 + F4-H4: conta a pagar sugerida e vínculos em memória; o contrato F3↔F4 (retenção na autorização) fica desligado no app de teste.
+    (() => {
+      const setup = new InMemoryFinanceSetupRepository();
+      const links = new InMemorySettlementLinkStore();
+      return {
+        contract: null,
+        backend: inMemoryReceivedPayableBackend({ ledger: new InMemoryFinanceLedgerRepository({ setup }), setup, parties: new InMemoryFinancePartyReader() }),
+        links: { transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined), repository: links.links },
+        // FIX-O8 (item 16): importação de produtos da recebida em memória (o app de teste nunca cai no Postgres).
+        productImport: inMemoryReceivedProductImportBackend(),
+        ...(options.fiscalReceivedPayables ?? {}),
+      };
+    })(),
+    // F4-PEND-SRV (item 5): sino fiscal em memória.
+    { sales: inMemorySalesWithoutDocument([]), manifestationBackend: inMemoryFiscalManifestationBackend(inMemoryFiscalReceivedBackend({ establishments: [] })), ...(options.fiscalBell ?? {}) },
+    // F4-M5/M6: cadastros da NFCom e da NFGas em memória.
+    { backend: { repository: new InMemoryNfcomRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalTelecom ?? {}) },
+    { backend: { repository: new InMemoryGasRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalGas ?? {}) },
+    // FIX-O9 (item 10): RNTRC do transportador por estabelecimento em memória.
+    { store: inMemoryCarrierSettingsStore(), ...(options.fiscalCarrier ?? {}) },
   );
 
   return {

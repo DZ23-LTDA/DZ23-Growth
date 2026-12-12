@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import type { FakeAccessOptions } from "@/test/access";
 import { apiError, apiMock, routeApi } from "@/test/parties";
 
+import { makeIssued, makePreview } from "@/features/fiscal/issue/issue-test-support";
 import { callsTo, newServer, salesRoutes, type FakeSalesServer } from "./g5-fake-server";
 import { makeDoc, makeSale, renderSalesPage } from "./g5-test-utils";
 import { SalesDocumentDetail } from "./SalesDocumentDetail";
@@ -122,5 +123,66 @@ describe("SalesDocumentDetail (F2-G5)", () => {
     const panel = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
     await user.click(within(panel).getByRole("button", { name: "Editar" }));
     expect(props.onEdit).toHaveBeenCalledWith("doc-orc-1");
+  });
+});
+
+describe("SalesDocumentDetail — emitir nota (F4-I3)", () => {
+  it("venda confirmada tem 'Emitir nota'; orçamento e pedido não", async () => {
+    const { unmount } = renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    expect(await within(panel).findByRole("button", { name: "Emitir nota" })).toBeInTheDocument();
+    expect(callsTo(server, "GET", /\/api\/sales\/doc-venda-1\/fiscal-documents$/u)).toHaveLength(1);
+    unmount();
+    renderDetail("doc-orc-1");
+    const quote = await screen.findByRole("dialog", { name: "Orçamento nº 12" });
+    await within(quote).findByText("Arroz 5 kg");
+    expect(within(quote).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
+    expect(callsTo(server, "GET", /\/api\/sales\/doc-orc-1\/fiscal-documents$/u)).toHaveLength(0);
+  });
+
+  it("venda com nota viva mostra a nota ligada e esconde 'Emitir nota'", async () => {
+    server.fiscalDocuments = [makeIssued({ origin: { kind: "venda", id: "doc-venda-1" } })];
+    renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    const note = await within(panel).findByRole("group", { name: "Nota fiscal ligada" });
+    expect(within(note).getByText("NF-e nº 123 · série 1")).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
+  });
+
+  it("venda cancelada não oferece 'Emitir nota'", async () => {
+    server.docs.push(makeSale({ id: "venda-cancelada", number: 41, status: "cancelada" }));
+    renderDetail("venda-cancelada");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 41" });
+    await within(panel).findByText("Arroz 5 kg");
+    await waitFor(() => expect(callsTo(server, "GET", /\/venda-cancelada\/fiscal-documents$/u)).toHaveLength(1));
+    expect(within(panel).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
+  });
+
+  it("venda que nasceu no PDV ou no contrato manda emitir pela origem", async () => {
+    server.docs.push(makeSale({ id: "venda-pdv", number: 42, origin: "pdv" }));
+    renderDetail("venda-pdv");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 42" });
+    expect(await within(panel).findByText(/Esta venda nasceu no PDV/u)).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
+  });
+
+  it("sem fiscal.create não há 'Emitir nota'", async () => {
+    accessState.options = { denyActions: [["fiscal", "create"]] };
+    renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    await within(panel).findByText("Arroz 5 kg");
+    await waitFor(() => expect(callsTo(server, "GET", /\/doc-venda-1\/fiscal-documents$/u)).toHaveLength(1));
+    expect(within(panel).queryByRole("button", { name: "Emitir nota" })).not.toBeInTheDocument();
+  });
+
+  it("'Emitir nota' abre a prévia do servidor com os itens da venda pelo nome", async () => {
+    server.overrides.set("POST /api/sales/doc-venda-1/fiscal-documents/preview", () => ({ success: true, data: { preview: makePreview() } }));
+    const user = userEvent.setup();
+    renderDetail("doc-venda-1");
+    const panel = await screen.findByRole("dialog", { name: "Venda nº 40" });
+    await user.click(await within(panel).findByRole("button", { name: "Emitir nota" }));
+    const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
+    const items = await within(dialog).findByRole("list", { name: "Itens da nota" });
+    expect(within(items).getByText("Arroz 5 kg")).toBeInTheDocument();
   });
 });

@@ -8,13 +8,14 @@ import { RETENTION_SOURCE_CLASS, retentionUntil } from '../retention/retention-p
 import {
   ANONYMIZATION_LEGAL_BASIS,
   EMPTY_FINANCE_SNAPSHOT,
+  EMPTY_FISCAL_SNAPSHOT,
   privacyErrors,
 } from './subject-requests.types.js';
 
 import { readPosQuoteMarker } from '../../pos/pos-quote-marker.js';
 
 import type { PartyDocument } from '../../parties/index.js';
-import type { ContractSnapshot, FinanceSnapshot, OpenFinanceSummary, ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subject-requests.types.js';
+import type { ContractSnapshot, FinanceSnapshot, FiscalSnapshot, OpenFinanceSummary, ReceivableSnapshot, RetentionPlanItem, SaleSnapshot } from './subject-requests.types.js';
 
 /**
  * F2-H3: plano da anonimização do titular — função pura (não lê banco nem requisição).
@@ -72,6 +73,8 @@ export interface AnonymizationInput {
   contracts: ContractSnapshot[];
   /** F3-H1: o financeiro novo da pessoa (ausente = nada no razão). */
   finance?: FinanceSnapshot;
+  /** F4-H5: as notas fiscais em que a pessoa é destinatária (ausente = nenhuma). */
+  fiscal?: FiscalSnapshot;
   now: Date;
 }
 
@@ -88,6 +91,13 @@ export interface AnonymizationPlan {
   retained: string[];
   /** F3-FIX7a: linhas de extrato só com o nome (homônimo na empresa) que ficaram sem mascarar. */
   ambiguousBankTransactions: number;
+  /**
+   * F4-H5: notas fiscais da pessoa que ficam como estão, com o XML (guarda fiscal, classe 5). Não entram em
+   * privacy_retention_records: o XML guardado já é o registro (nome e documento ficam nele, imutáveis).
+   */
+  fiscalDocuments: number;
+  /** F4-H5: fim da guarda da classe 5 da nota mais recente (`null` sem nota). */
+  fiscalRetentionUntil: string | null;
   legalBasis: string;
 }
 
@@ -182,6 +192,9 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
   if (open.length > 0) throw privacyErrors.openReceivables(open.length);
   const active = input.contracts.filter(isBillingContract);
   if (active.length > 0) throw privacyErrors.activeContracts(active.map((contract) => contract.number).sort((a, b) => a - b));
+  // F4-H5: nota da pessoa em trânsito na autoridade — o corpo cifrado ainda pode ser preciso para o reenvio.
+  const fiscal = input.fiscal ?? EMPTY_FISCAL_SNAPSHOT;
+  if (fiscal.pendingDocuments > 0) throw privacyErrors.pendingFiscal(fiscal.pendingDocuments);
 
   const document = party.document ? { kind: party.document.kind, value: party.document.value } : null;
   const retain = (source: RetentionPlanItem['source'], sourceId: string, date: string): RetentionPlanItem =>
@@ -201,7 +214,14 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     }, financeFactDate([item.postedOn], now), (item.linkedFactDates ?? []).filter((date) => /^\d{4}-\d{2}-\d{2}/u.test(date)))),
     ...finance.pixMandates.map((item) => retain('fin_pix_mandate', item.id, financeFactDate([item.factDate], now))),
   ];
-  const partyRetentionUntil = retention.reduce<string | null>((latest, item) => (latest === null || item.retentionUntil > latest ? item.retentionUntil : latest), null);
+  // F4-H5: a nota fiscal e o XML ficam como estão (LGPD art. 16, I; classe 5 `nota_fiscal`, do dia da autorização); o cadastro
+  // anonimizado fica guardado até o fim da guarda da nota mais recente.
+  const fiscalRetentionUntil = fiscal.documents.reduce<string | null>((latest, item) => {
+    const until = retentionUntil('nota_fiscal', { factDate: financeFactDate([item.factDate], now) }).until;
+    return until !== null && (latest === null || until > latest) ? until : latest;
+  }, null);
+  const recordsUntil = retention.reduce<string | null>((latest, item) => (latest === null || item.retentionUntil > latest ? item.retentionUntil : latest), null);
+  const partyRetentionUntil = fiscalRetentionUntil !== null && (recordsUntil === null || fiscalRetentionUntil > recordsUntil) ? fiscalRetentionUntil : recordsUntil;
   const count = (source: RetentionPlanItem['source']) => retention.filter((item) => item.source === source).length;
   const sales = count('sales_document');
   const receivables = count('receivable');
@@ -217,6 +237,10 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     ...(financeRetention.length === 0 ? [] : [
       `nome e documento ligados a ${count('fin_document')} título(s) do financeiro (com baixas, razão e cobranças), ${count('fin_bank_transaction')} linha(s) de extrato e ${count('fin_pix_mandate')} Pix Automático(s), até ${latest(financeRetention)} (guarda pela matriz por classe documental)`,
     ]),
+    // F4-H5: a nota e o XML não mudam; o motivo legal fica na resposta do pedido.
+    ...(fiscal.documents.length === 0 ? [] : [
+      `${fiscal.documents.length} nota(s) fiscal(is) em que a pessoa é destinatária, com o XML, sem nenhuma alteração (obrigação de guarda fiscal: LGPD art. 16, I; matriz de guarda classe 5, nota fiscal), até ${fiscalRetentionUntil}`,
+    ]),
   ];
 
   return {
@@ -226,6 +250,8 @@ export function planPartyAnonymization(input: AnonymizationInput): Anonymization
     erased: [...ANONYMIZATION_ERASED_ITEMS],
     retained,
     ambiguousBankTransactions: ambiguous,
+    fiscalDocuments: fiscal.documents.length,
+    fiscalRetentionUntil,
     contracts: {
       retainedIds: billed.map((contract) => contract.id),
       erasedIds: input.contracts.filter((contract) => !hasBilling(contract)).map((contract) => contract.id),

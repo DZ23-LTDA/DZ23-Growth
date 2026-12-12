@@ -14,6 +14,7 @@ import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/
 import { PostgresSearchRepository } from '../api/src/search/search.repository.js';
 import { SearchService } from '../api/src/search/search.service.js';
 import { validEnv } from './helpers/env.js';
+import { asPreCutLegacy } from './helpers/fiscal-legacy-rows.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { PoolClient } from 'pg';
@@ -208,13 +209,20 @@ describeWithDatabase('busca no banco real com RLS e permissão (F1-G1)', () => {
   async function seedFiscal(companyId: string, key: string, numero: string, chave: string) {
     const id = randomUUID();
     recordIds[key] = id;
-    await withScope(companyId, (client) => client.query(
+    // F4-L1: nota do caminho antigo (de antes do corte): o banco recusa inserir por ele; o migrador grava com só o gatilho do
+    // corte desligado na transação.
+    const client = await fixtures.connect();
+    try {
+      await asPreCutLegacy(client, () => client.query(
       `INSERT INTO public.fiscal_documents (id, tenant_id, company_id, type, reference, issue_idempotency_key_hash,
          issue_request_hash, provider_status, provider_http_status, provider_response, created_by, created_at, updated_at)
        VALUES ($1, $2::uuid, $3::uuid, 'nfe', $4, $5, $6, 'autorizado', 200, $7::jsonb, $8, now(), now())`,
       [id, tenantId, companyId, `REF${key.replace(/\W/gu, '')}${run}`, hash(`${id}-k`), hash(`${id}-r`),
         JSON.stringify({ numero, chave_nfe: chave, status: 'autorizado' }), users.dono],
-    ));
+      ));
+    } finally {
+      client.release();
+    }
   }
 
   beforeAll(async () => {

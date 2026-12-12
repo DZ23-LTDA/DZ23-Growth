@@ -243,7 +243,9 @@ describe('native module access boundary', () => {
     }
   });
 
-  it('rejects an incomplete NFS-e payload at the server boundary after module installation', async () => {
+  // F4-L1: a emissão por payload cru saiu; depois do módulo instalado, a rota antiga responde 410 com o caminho v2 (o corpo,
+  // válido ou não, nem é lido). A validação da NFS-e é a do servidor na emissão v2 (fiscal-documents-endpoint.test.ts).
+  it('answers the old NFS-e raw-payload route with 410 RESOURCE_MOVED after module installation', async () => {
     const access = new InMemoryWorkspaceModuleAccessService();
     access.enable({ tenantId: 'tenant_1', companyId: 'company-1' }, 'fiscal');
     const context = await buildTestApp({}, { moduleAccess: access });
@@ -261,8 +263,8 @@ describe('native module access boundary', () => {
           payload: { data_emissao: 'invalid', prestador: {}, tomador: {}, servico: {} },
         },
       });
-      expect(response.statusCode).toBe(400);
-      expect(response.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+      expect(response.statusCode).toBe(410);
+      expect(response.json()).toMatchObject({ error: { code: 'RESOURCE_MOVED', details: { next: '/api/fiscal/v2/documents' } } });
     } finally { await context.close(); }
   });
 

@@ -353,23 +353,40 @@ function workspaceBranch(filter: SearchTypeFilter, input: SearchRepositoryInput,
     LIMIT ${limit})`;
 }
 
+/**
+ * F4-PEND-SRV (item 4, I7): número, série e chave da nota v2 ficam em colunas próprias (o `search_text` antigo só lê a
+ * referência e o `provider_response` da v1); a chave casa inteira ou por um pedaço (os últimos dígitos). A mesma expressão
+ * tem índice trigrama (migração 20261210001381): só índice, nenhuma linha da nota (imutável) é reescrita.
+ */
+const FISCAL_PROOF_TEXT = sql`pg_catalog.lower(COALESCE(f.number, '') || ' ' || COALESCE(f.series, '') || ' ' || COALESCE(f.access_key, ''))`;
+/** Dono da nota para "só os seus": o da operação de origem (v2, como a lista de notas) ou quem emitiu (v1). */
+const FISCAL_OWNER = sql`COALESCE(f.origin_owner_id, f.created_by)`;
+
 function fiscalBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  // Cliente da nota só pelo NOME, vivo e não anonimizado (LGPD), como a busca da lista de notas (F4-SRV-TELAS).
+  const byRecipient = sql`f.recipient_party_id IN (SELECT p.id FROM public.parties AS p
+      WHERE p.tenant_id = ${input.tenantId} AND p.company_id = ${input.companyId} AND p.deleted_at IS NULL AND p.anonymized_at IS NULL
+        AND p.search_text LIKE ${patterns.term}
+        AND dz23_private.search_normalize(pg_catalog.concat_ws(' ', p.name, p.trade_name)) LIKE ${patterns.term})`;
   const conditions: SQL[] = [
     sql`f.tenant_id::text = ${input.tenantId}`,
     sql`f.company_id::text = ${input.companyId}`,
-    matches(sql`f.search_text`, patterns),
+    sql`(${matches(sql`f.search_text`, patterns)} OR ${matches(FISCAL_PROOF_TEXT, patterns)} OR ${byRecipient})`,
   ];
-  if (filter.ownerId !== undefined) conditions.push(sql`f.created_by = ${filter.ownerId}`);
+  if (filter.ownerId !== undefined) conditions.push(sql`${FISCAL_OWNER} = ${filter.ownerId}`);
   return sql`(SELECT 'fiscal_document'::text AS type, f.id::text AS id,
       jsonb_build_object(
-        'number', f.provider_response->>'numero',
-        'key', COALESCE(f.provider_response->>'chave_nfe', f.provider_response->>'chave_nfce', f.provider_response->>'chave'),
+        'number', COALESCE(f.number, f.provider_response->>'numero'),
+        'series', COALESCE(f.series, f.provider_response->>'serie'),
+        'key', COALESCE(f.access_key, f.provider_response->>'chave_nfe', f.provider_response->>'chave_nfce', f.provider_response->>'chave'),
         'reference', f.reference,
         'documentType', f.type,
-        'recipient', f.provider_response->>'nome_destinatario',
-        'ownerId', f.created_by) AS data,
+        'modelVersion', f.model_version,
+        'recipient', COALESCE(CASE WHEN pp.anonymized_at IS NULL AND pp.deleted_at IS NULL THEN pp.name END, f.provider_response->>'nome_destinatario'),
+        'ownerId', ${FISCAL_OWNER}) AS data,
       f.created_by AS created_by
     FROM public.fiscal_documents f
+    LEFT JOIN public.parties pp ON pp.tenant_id = f.tenant_id::text AND pp.company_id = f.company_id::text AND pp.id = f.recipient_party_id
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY f.updated_at DESC, f.id
     LIMIT ${limit})`;

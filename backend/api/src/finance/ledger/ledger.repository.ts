@@ -62,6 +62,7 @@ import type {
   NewTransfer,
   RenegotiationRow,
   SettlementRow,
+  SettlementSource,
   TitleFilter,
   TitleList,
   TitleRow,
@@ -70,6 +71,7 @@ import type {
   TransferListRow,
   TransferRow,
 } from './ledger.types.js';
+import type { FinanceOrigin } from '../../../../shared/src/finance.js';
 
 /**
  * F3-B2: repositório de títulos e razão. Roda na transação de quem chama (já no escopo da empresa:
@@ -102,6 +104,10 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
    * repositório sem conciliação → nunca (o banco confere de novo no estorno: SETTLEMENT_RECONCILED).
    */
   settlementReconciled?(tx: Tx, scope: FinanceScope, settlementId: string): Promise<boolean>;
+  /** F4-H4: baixas (e estornos) de uma fonte e referência (as retenções e a devolução de uma nota), na ordem de gravação. */
+  listSettlementsBySource(tx: Tx, scope: FinanceScope, source: SettlementSource, sourceRef: string): Promise<SettlementRow[]>;
+  /** F4-H4: títulos desta empresa de uma das origens com esta referência (ex.: a venda de uma nota), mais antigo primeiro. */
+  findDocumentsByOrigin(tx: Tx, scope: FinanceScope, origins: readonly FinanceOrigin[], originRef: string): Promise<string[]>;
   findTransfer(tx: Tx, scope: FinanceScope, id: string): Promise<TransferRow | null>;
   /** F3-FIX2: renegociação desta empresa com as parcelas originais (replay da chave); `null` se não for dela. */
   findRenegotiation(tx: Tx, scope: FinanceScope, id: string): Promise<RenegotiationRow | null>;
@@ -230,6 +236,11 @@ type TitleDbRow = {
 };
 
 export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<DatabaseTransaction> {
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (o "hoje" do Início). */
+  businessTimeZone(tx: DatabaseTransaction, scope: FinanceScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   async insertDocument(tx: DatabaseTransaction, scope: FinanceScope, doc: NewDocument, allocations: NewAllocation[], installments: NewInstallment[]): Promise<void> {
     validateNewDocument(doc, allocations, installments);
     const base = { tenantId: scope.tenantId, companyId: scope.companyId };
@@ -348,6 +359,21 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
       eq(finSettlements.tenantId, scope.tenantId), eq(finSettlements.companyId, scope.companyId), eq(finSettlements.id, id),
     )).limit(1);
     return row ? toSettlement(row) : null;
+  }
+
+  async listSettlementsBySource(tx: DatabaseTransaction, scope: FinanceScope, source: SettlementSource, sourceRef: string): Promise<SettlementRow[]> {
+    const rows = await tx.select().from(finSettlements).where(and(
+      eq(finSettlements.tenantId, scope.tenantId), eq(finSettlements.companyId, scope.companyId), eq(finSettlements.source, source), eq(finSettlements.sourceRef, sourceRef),
+    )).orderBy(asc(finSettlements.createdAt), asc(finSettlements.id));
+    return rows.map(toSettlement);
+  }
+
+  async findDocumentsByOrigin(tx: DatabaseTransaction, scope: FinanceScope, origins: readonly FinanceOrigin[], originRef: string): Promise<string[]> {
+    if (origins.length === 0) return [];
+    const rows = await tx.select({ id: finDocuments.id }).from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.origin, [...origins]), eq(finDocuments.originRef, originRef),
+    )).orderBy(asc(finDocuments.createdAt), asc(finDocuments.id));
+    return rows.map((row) => row.id);
   }
 
   async settlementReconciled(tx: DatabaseTransaction, scope: FinanceScope, settlementId: string): Promise<boolean> {

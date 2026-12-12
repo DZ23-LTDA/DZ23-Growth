@@ -19,9 +19,9 @@ const mocks = vi.hoisted(() => ({
   access: { current: null as null | ReturnType<typeof import("@/test/access").fakeAccess> },
   toast: { success: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@/services/fiscal.service", async (original) => ({
-  ...(await original<typeof import("@/services/fiscal.service")>()),
-  fiscalService: { importReceivedInvoice: mocks.importInvoice },
+vi.mock("./received-invoice-import", async (original) => ({
+  ...(await original<typeof import("./received-invoice-import")>()),
+  importReceivedInvoice: mocks.importInvoice,
 }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 vi.mock("@/features/access/useAccess", () => ({ useAccess: () => mocks.access.current }));

@@ -53,3 +53,25 @@ export interface InventoryPort<Tx = DatabaseTransaction> {
   onSaleConfirmed(tx: Tx, sale: SalesDocument): Promise<void>;
   onSaleCancelled(tx: Tx, saleId: string): Promise<void>;
 }
+
+/**
+ * F4-H1: notas fiscais ligadas à venda (direto pela origem `venda` ou pelo vínculo `fiscal_document_origins` do ciclo do
+ * contrato e do PDV). Vendas só LÊ: mostra a nota e o estado e trava a venda com nota viva (cancelar ou trocar a
+ * natureza de operação exige cancelar a nota antes: 409 SALE_LOCKED_BY_FISCAL_DOCUMENT). Com `tx` lê na transação de
+ * quem chama (a venda travada).
+ */
+export interface SaleFiscalDocumentSummary {
+  id: string;
+  type: string;
+  status: string;
+  /** Conta para "uma nota viva por operação" (rascunho, enviando, processando, autorizada, cancelamento pendente, incerta, contingência). */
+  live: boolean;
+  number: string | null;
+  series: string | null;
+  attempt: number;
+  createdAt: string;
+}
+
+export interface SaleFiscalView<Tx = DatabaseTransaction> {
+  documentsForSale(scope: Scope, saleId: string, tx?: Tx): Promise<SaleFiscalDocumentSummary[]>;
+}

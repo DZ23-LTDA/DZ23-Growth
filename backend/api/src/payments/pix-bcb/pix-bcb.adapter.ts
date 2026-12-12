@@ -195,9 +195,10 @@ function addDays(date: string, days: number): string {
 }
 
 /** Recusa (sem chamar o PSP) a cobrança do Pix Automático fora de 10 a 2 dias corridos antes do vencimento. */
-export function assertPixAutomaticoWindow(dueDate: string, now: Date = new Date()): void {
+export function assertPixAutomaticoWindow(dueDate: string, now: Date = new Date(), timeZone?: string): void {
   if (typeof dueDate !== 'string' || !isIsoDate(dueDate)) throw rejected('Vencimento inválido: use AAAA-MM-DD.');
-  const days = daysBetween(businessToday(now), dueDate);
+  // F4-H5 (F3 B1): os dias até o vencimento contam do "hoje" da EMPRESA (fuso dela; ausente → São Paulo).
+  const days = daysBetween(businessToday(now, timeZone), dueDate);
   if (days < PIX_AUTOMATICO_MIN_DAYS_BEFORE || days > PIX_AUTOMATICO_MAX_DAYS_BEFORE) {
     throw new PaymentProviderError(
       'PIX_AUTOMATICO_WINDOW',
@@ -629,8 +630,8 @@ export class PixBcbAdapter implements PaymentProvider, PixAutomaticoProvider {
     if (result.status !== 200) throw mapFailure(result);
   }
 
-  async scheduleMandateCharge(input: { chargeId: string; providerMandateId: string; dueDate: string; amountCents: number }): Promise<ProviderCharge> {
-    assertPixAutomaticoWindow(input.dueDate, this.now());
+  async scheduleMandateCharge(input: { chargeId: string; providerMandateId: string; dueDate: string; amountCents: number; timeZone?: string }): Promise<ProviderCharge> {
+    assertPixAutomaticoWindow(input.dueDate, this.now(), input.timeZone);
     const idRec = this.checkIdRec(input.providerMandateId);
     const txid = this.txidOf(input.chargeId);
     const amount = centsToValor(input.amountCents);

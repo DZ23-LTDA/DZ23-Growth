@@ -46,23 +46,27 @@ export type FiscalReferenceSearchInput = {
 
 export type FiscalReferenceMatch = Pick<FiscalReferenceRow, 'code' | 'description' | 'validFrom' | 'validTo'>;
 
+/** Uma vigência de um código (todas as que a tabela guarda), com a versão da fonte de onde veio (F4-B6). */
+export type FiscalReferenceVigency = FiscalReferenceMatch & Pick<FiscalReferenceRow, 'sourceVersion'>;
+
 /** Resultados da busca por data (F4-B1): no máximo isto, em ordem de código. */
 export const FISCAL_REFERENCE_SEARCH_ON_LIMIT = 20;
 
 /**
  * Leitura da tabela de referência.
  *
- * Caminho da F2 (até a B6): `search(input)` devolve UMA linha por código (a vigente hoje; se nenhuma, a de
- * início mais recente) e `findByCode` devolve todas as vigências.
+ * Bi-temporal (F4-B1/B6; é o que a API e o serviço usam): `findValid(type, code, on, tenantId)` e
+ * `search(type, q, on, tenantId)` leem a vigência da DATA DO FATO GERADOR `on` (AAAA-MM-DD, obrigatória, sem
+ * relógio por dentro) e devolvem a linha inteira (atributos e pai); `findByCode` devolve todas as vigências do
+ * código, para dizer "existe, mas não vale nesta data". Sem escopo de inquilino a tabela não responde (RLS).
  *
- * Caminho da F4-B1, bi-temporal: `findValid(type, code, on, tenantId)` e `search(type, q, on, tenantId)` leem
- * a vigência da DATA DO FATO GERADOR `on` (AAAA-MM-DD, obrigatória, sem relógio por dentro) e devolvem a
- * linha inteira (atributos e pai). Sem escopo de inquilino a tabela não responde (RLS), por isso `tenantId`.
+ * Caminho antigo da F2 (`search(input)`, com `today` dentro do objeto): fica só por compatibilidade; o serviço
+ * não o usa mais.
  */
 export interface FiscalReferenceRepository {
   search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]>;
   search(type: FiscalCodeType, q: string, on: string, tenantId: string): Promise<FiscalReferenceEntry[]>;
-  findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]>;
+  findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]>;
   findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null>;
   hasAny(type: FiscalCodeType, tenantId?: string): Promise<boolean>;
 }
@@ -199,15 +203,15 @@ export class PostgresFiscalReferenceRepository implements FiscalReferenceReposit
     return typeof value === 'string' ? value.split(' ').filter((word) => word.length > 0).slice(0, 8) : [];
   }
 
-  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]> {
+  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]> {
     return this.database.withTenantReadScope(input.tenantId, async (transaction) => {
       const result = await transaction.execute(sql`
-        SELECT code, description, valid_from::text AS valid_from, valid_to::text AS valid_to
+        SELECT code, description, valid_from::text AS valid_from, valid_to::text AS valid_to, source_version
           FROM public.fiscal_reference_codes
          WHERE code_type = ${input.type} AND code = ${input.code}
          ORDER BY valid_from DESC
       `);
-      return (result.rows as MatchRow[]).map(toMatch);
+      return (result.rows as Array<MatchRow & { source_version: string }>).map((row) => ({ ...toMatch(row), sourceVersion: row.source_version }));
     });
   }
 
@@ -319,12 +323,12 @@ export class InMemoryFiscalReferenceRepository implements FiscalReferenceReposit
       .map(toFullEntry);
   }
 
-  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]> {
+  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]> {
     this.calls += 1;
     return this.rows
       .filter((row) => row.type === input.type && row.code === input.code)
       .sort((a, b) => (a.validFrom < b.validFrom ? 1 : -1))
-      .map(({ code, description, validFrom, validTo }) => ({ code, description, validFrom, validTo }));
+      .map(({ code, description, validFrom, validTo, sourceVersion }) => ({ code, description, validFrom, validTo, sourceVersion }));
   }
 
   async findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null> {
@@ -351,17 +355,17 @@ function preferred(candidate: FiscalReferenceRow, current: FiscalReferenceRow, t
   return candidate.validFrom > current.validFrom;
 }
 
-/** A linha que representa o código hoje: a vigente; se nenhuma, a de início mais recente. */
-export function pickRepresentative(rows: readonly FiscalReferenceMatch[], today: string): { row: FiscalReferenceMatch; valid: boolean } | null {
-  let chosen: FiscalReferenceMatch | null = null;
+/** A linha que representa o código na data `on` (fato gerador): a vigente; se nenhuma, a de início mais recente. */
+export function pickRepresentative<T extends Pick<FiscalReferenceMatch, 'validFrom' | 'validTo'>>(rows: readonly T[], on: string): { row: T; valid: boolean } | null {
+  let chosen: T | null = null;
   for (const row of rows) {
     if (!chosen) {
       chosen = row;
       continue;
     }
-    const rowValid = isValidOn(row, today);
-    const chosenValid = isValidOn(chosen, today);
+    const rowValid = isValidOn(row, on);
+    const chosenValid = isValidOn(chosen, on);
     if ((rowValid && !chosenValid) || (rowValid === chosenValid && row.validFrom > chosen.validFrom)) chosen = row;
   }
-  return chosen ? { row: chosen, valid: isValidOn(chosen, today) } : null;
+  return chosen ? { row: chosen, valid: isValidOn(chosen, on) } : null;
 }

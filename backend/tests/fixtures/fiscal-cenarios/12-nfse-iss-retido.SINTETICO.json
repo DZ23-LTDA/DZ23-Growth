@@ -1,0 +1,202 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "12",
+  "titulo": "NFS-e com ISS retido pelo tomador",
+  "porque": "O tomador retém o ISS (5%, alíquota do município cadastrada pela empresa): o líquido esperado do título cai pelo valor retido.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 116, de 31 de julho de 2003 (ISS)",
+      "article": "art. 3º (local), art. 6º (retenção pelo tomador) e art. 7º (base = preço do serviço)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp116.htm"
+    },
+    {
+      "act": "Lei nº 9.715, de 25 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º, I (PIS cumulativo de 0,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm"
+    },
+    {
+      "act": "Lei nº 9.718, de 27 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º (COFINS cumulativa de 3%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.iss.sp.0107.SINTETICO",
+      "sintetico": true,
+      "taxKind": "iss",
+      "match": {
+        "lc116": "0107"
+      },
+      "ratePpm": 50000
+    },
+    {
+      "id": "nacional.pis.cumulativo.lucro-presumido",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins.cumulativa.lucro-presumido",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 30000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Prestação de serviço com ISS retido SINTETICO",
+    "documentType": "nfse",
+    "cfopInternal": null,
+    "cfopInterstate": null,
+    "cfopExport": null,
+    "icms": {
+      "cst": null
+    },
+    "iss": {
+      "lc116": "0107",
+      "retained": true
+    },
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfse",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "9",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "suporte",
+        "description": "Suporte técnico SINTETICO",
+        "ncm": null,
+        "origin": null,
+        "quantity": "1",
+        "unitCents": 200000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "suporte",
+        "cfop": null,
+        "impostos": [
+          {
+            "tipo": "iss",
+            "cst": null,
+            "base": 200000,
+            "aliquotaPpm": 50000,
+            "valor": 10000,
+            "informativo": false,
+            "retido": true,
+            "regra": "empresa.iss.sp.0107.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 200000,
+            "aliquotaPpm": 6500,
+            "valor": 1300,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 200000,
+            "aliquotaPpm": 30000,
+            "valor": 6000,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 182700,
+            "aliquotaPpm": 9000,
+            "valor": 1644,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 182700,
+            "aliquotaPpm": 1000,
+            "valor": 183,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 182700,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 200000,
+      "documento": 200000,
+      "retido": 10000,
+      "liquidoEsperado": 190000,
+      "impostos": {
+        "iss": 10000,
+        "pis": 1300,
+        "cofins": 6000,
+        "cbs": 1644,
+        "ibs_uf": 183,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

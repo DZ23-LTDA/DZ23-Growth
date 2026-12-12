@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Copy, Download, Mail, Printer, MessageCircle, Receipt } from "lucide-react";
+import { Copy, Download, Mail, Printer, MessageCircle } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -19,10 +19,11 @@ interface Props {
   sale: Sale | null;
   customer: string;
   company: string;
-  onIssueFiscal?: (sale: Sale) => void;
+  /** F4-I3: ação de emitir a NFC-e (botão com prévia do servidor); só aparece com a venda concluída. */
+  fiscalAction?: ReactNode;
 }
 
-export function ReceiptDialog({ open, onOpenChange, sale, customer, company, onIssueFiscal }: Props) {
+export function ReceiptDialog({ open, onOpenChange, sale, customer, company, fiscalAction }: Props) {
   const [copied, setCopied] = useState(false);
   if (!sale) return null;
   const text = buildReceiptText(sale, customer, company);
@@ -103,11 +104,7 @@ export function ReceiptDialog({ open, onOpenChange, sale, customer, company, onI
           >
             <Mail className="mr-1 h-3.5 w-3.5" /> E-mail
           </Button>
-          {onIssueFiscal && sale.status === "concluida" && (
-            <Button size="sm" onClick={() => onIssueFiscal(sale)}>
-              <Receipt className="mr-1 h-3.5 w-3.5" /> Emitir nota fiscal (opcional)
-            </Button>
-          )}
+          {fiscalAction && sale.status === "concluida" ? <div className="w-full">{fiscalAction}</div> : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -30,12 +30,10 @@ describe("nome do produto (F1-B7, pendência da I1)", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("a landing, o logotipo e a marca branca usam o subtítulo do DZ23", () => {
+  it("a landing e o logotipo usam o subtítulo do DZ23", () => {
     const landing = readFileSync(join(SRC, "pages/LandingPage.tsx"), "utf8");
     const logo = readFileSync(join(SRC, "components/layout/AppLogo.tsx"), "utf8");
-    const whiteLabel = readFileSync(join(SRC, "hooks/useWhiteLabel.ts"), "utf8");
     expect(landing).toContain('usePageTitle("DZ23 — Gestão da sua empresa")');
     expect(logo).toContain('"Gestão da sua empresa"');
-    expect(whiteLabel).toContain('"Gestão da sua empresa"');
   });
 });

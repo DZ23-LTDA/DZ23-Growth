@@ -1,3 +1,4 @@
+import { SALES_PATH } from "@/features/fiscal/paths";
 import { openNewRecord } from "@/features/new-record/openNewRecord";
 import { salesFormHref } from "@/features/sales/openSalesForm";
 import type { SalesFormKind } from "@/features/sales/sales-form.schema";
@@ -172,10 +173,12 @@ const SALES_FORM_KIND: Partial<Record<NewRecordId, SalesFormKind>> = {
 
 /**
  * F3-I8: destinos que não são "tela + ?novo=1". A Conciliação não tem formulário de criação: "Importar extrato" leva à
- * aba onde o botão de importar fica.
+ * aba onde o botão de importar fica. F4-I7: a nota fiscal nasce de uma operação (venda, contrato ou PDV; não há emissão
+ * avulsa), então "Nova nota fiscal" leva às vendas, onde fica o "Emitir nota".
  */
 const FIXED_HREF: Partial<Record<NewRecordId, string>> = {
   extrato: "/dashboard/conciliacao?aba=conciliar",
+  nota: SALES_PATH,
 };
 
 /** Caminho da tela com o formulário aberto (`/dashboard/financeiro?novo=1&tipo=pagar`). */

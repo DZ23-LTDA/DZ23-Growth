@@ -143,6 +143,13 @@ export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> =
     path: "/dashboard/cobrancas",
     query: { novo: "1" },
   },
+  // F4-PEND-SRV (I7): vale a partir da F4 (as Configurações fiscais ficam dentro de Configurações; a virada J1 liga a missão).
+  emissao_notas: {
+    title: "Configure a emissão de notas",
+    why: "Com o emissor ligado e o certificado A1 enviado, a venda vira nota fiscal com um clique.",
+    actionLabel: "Configurar notas",
+    path: "/dashboard/configuracoes/fiscal",
+  },
 };
 
 /**

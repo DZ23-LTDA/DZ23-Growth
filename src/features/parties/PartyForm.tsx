@@ -16,7 +16,9 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 import { useCepLookup } from "@/services/hooks/useCepLookup";
 import type { CnpjLookupResult } from "@/types/publicApis";
+import { FOREIGN_TAX_ID_ABSENCE_REASONS, type ForeignTaxIdAbsenceReason } from "../../../backend/shared/src/pais-bacen";
 import { UFS } from "../../../backend/shared/src/state-registration";
+import { FiscalCodeField } from "../catalog/FiscalCodeField";
 
 import {
   PARTY_ROLES,
@@ -29,12 +31,14 @@ import {
   type PartyRole,
   type TaxpayerIndicator,
 } from "./api";
-import { KIND_LABELS, ROLE_LABELS } from "./format";
+import { FOREIGN_TAX_ID_REASON_LABELS, KIND_LABELS, ROLE_LABELS } from "./format";
 import { usePriceLists, useSalespeople, useSaveParty } from "./hooks";
 import {
   emptyAddress,
   emptyContact,
   emptyPartyForm,
+  formIndexOfSentAddress,
+  isForeignAddress,
   partyFormToCreateBody,
   partyFormToUpdateBody,
   partyToForm,
@@ -80,8 +84,17 @@ const NEW_TITLES: Record<PartyRole, string> = {
 
 /** Ordem dos campos para levar o foco ao primeiro erro. */
 const FIELD_ORDER = [
-  "roles", "name", "document", "email", "creditLimit", "paymentTermsDays", "stateRegistration", "stateRegistrationUf",
+  "roles", "name", "document", "foreignTaxId", "foreignTaxIdAbsenceReason", "email", "creditLimit", "paymentTermsDays", "stateRegistration", "stateRegistrationUf",
 ] as const;
+
+/** Campo de uma pessoa que o servidor recusou (`PARTY_INVALID`, `details.field`), na chave de erro do formulário. */
+function partyFieldKeyOf(field: unknown, values: PartyFormValues): string | null {
+  if (field === "foreignTaxId" || field === "foreignTaxIdAbsenceReason") return field;
+  const match = typeof field === "string" ? /^addresses\[(\d+)\]\.(country|countryBacen)$/u.exec(field) : null;
+  if (!match) return null;
+  const index = formIndexOfSentAddress(values, Number(match[1]));
+  return index === null ? null : `addresses.${index}.${match[2]}`;
+}
 
 function formatCep(digits: string): string {
   const d = digits.replace(/\D/gu, "").slice(0, 8);
@@ -99,10 +112,12 @@ interface TextFieldProps {
   inputMode?: "text" | "numeric" | "decimal" | "email" | "tel";
   autoComplete?: string;
   readOnly?: boolean;
+  disabled?: boolean;
+  maxLength?: number;
   className?: string;
 }
 
-function TextField({ id, label, value, onChange, error, hint, type = "text", inputMode, autoComplete, readOnly, className }: TextFieldProps) {
+function TextField({ id, label, value, onChange, error, hint, type = "text", inputMode, autoComplete, readOnly, disabled, maxLength, className }: TextFieldProps) {
   const describedBy = [hint ? `${id}-ajuda` : null, error ? `${id}-erro` : null].filter(Boolean).join(" ") || undefined;
   return (
     <div className={cn("space-y-1.5", className)}>
@@ -114,6 +129,8 @@ function TextField({ id, label, value, onChange, error, hint, type = "text", inp
         autoComplete={autoComplete}
         value={value}
         readOnly={readOnly}
+        disabled={disabled}
+        maxLength={maxLength}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
         onChange={(event) => onChange(event.target.value)}
@@ -152,10 +169,13 @@ function SelectField({ id, label, value, onChange, children, error, disabled }: 
   );
 }
 
-function AddressFields({ baseId, index, address, onChange, onRemove }: {
+function AddressFields({ baseId, index, address, foreignPerson, errors, onChange, onRemove }: {
   baseId: string;
   index: number;
   address: AddressFormValues;
+  /** Pessoa estrangeira: o endereço pede o país mesmo antes de a pessoa trocar a sigla. */
+  foreignPerson: boolean;
+  errors: PartyFormErrors;
   onChange: (next: AddressFormValues) => void;
   onRemove: () => void;
 }) {
@@ -172,6 +192,8 @@ function AddressFields({ baseId, index, address, onChange, onRemove }: {
     });
   });
   const set = (key: keyof AddressFormValues) => (value: string) => onChange({ ...address, [key]: value });
+  // ONB-T16: sigla do país e código do Banco Central só para quem mora fora do Brasil (nunca para o endereço brasileiro comum).
+  const abroad = foreignPerson || isForeignAddress(address);
   const cepDigits = address.postalCode.replace(/\D/gu, "");
   return (
     <fieldset className="space-y-3 rounded-md border border-border p-3">
@@ -183,40 +205,69 @@ function AddressFields({ baseId, index, address, onChange, onRemove }: {
           <option key={kind} value={kind}>{ADDRESS_KIND_LABELS[kind]}</option>
         ))}
       </SelectField>
-      <div className="space-y-1.5">
-        <Label htmlFor={`${id}-cep`}>CEP</Label>
-        <div className="flex gap-2">
-          <Input
-            id={`${id}-cep`}
-            inputMode="numeric"
-            autoComplete="postal-code"
-            value={address.postalCode}
-            onChange={(event) => set("postalCode")(event.target.value)}
-            onBlur={() => { if (cepDigits.length === 8) set("postalCode")(formatCep(cepDigits)); }}
+      {abroad ? (
+        <>
+          <TextField
+            id={`${id}-pais`}
+            label="País (sigla de 2 letras)"
+            value={address.country ?? ""}
+            onChange={(value) => onChange({ ...address, country: value.toUpperCase() })}
+            error={errors[`addresses.${index}.country`]}
+            hint="Sigla do país, como US, AR ou PT. Brasil é BR."
+            maxLength={2}
+            autoComplete="country"
           />
-          <Button
-            type="button"
-            variant="secondary"
-            aria-label="Buscar endereço pelo CEP"
-            disabled={cepDigits.length !== 8 || cep.isPending}
-            onClick={() => cep.mutate(cepDigits)}
-          >
-            {cep.isPending ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <MapPin className="size-4" aria-hidden="true" />}
-          </Button>
+          <FiscalCodeField
+            type="pais_bacen"
+            label="País (Banco Central)"
+            inputId={`${id}-bacen`}
+            value={address.countryBacen ?? ""}
+            onChange={set("countryBacen")}
+            error={errors[`addresses.${index}.countryBacen`]}
+            hint="Busque pelo nome do país ou pelo código de 4 dígitos. O Brasil é 1058, só com a sigla BR."
+          />
+          <TextField id={`${id}-cep`} label="Código postal" value={address.postalCode} onChange={set("postalCode")} autoComplete="postal-code" />
+        </>
+      ) : (
+        <div className="space-y-1.5">
+          <Label htmlFor={`${id}-cep`}>CEP</Label>
+          <div className="flex gap-2">
+            <Input
+              id={`${id}-cep`}
+              inputMode="numeric"
+              autoComplete="postal-code"
+              value={address.postalCode}
+              onChange={(event) => set("postalCode")(event.target.value)}
+              onBlur={() => { if (cepDigits.length === 8) set("postalCode")(formatCep(cepDigits)); }}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              aria-label="Buscar endereço pelo CEP"
+              disabled={cepDigits.length !== 8 || cep.isPending}
+              onClick={() => cep.mutate(cepDigits)}
+            >
+              {cep.isPending ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <MapPin className="size-4" aria-hidden="true" />}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
       <TextField id={`${id}-rua`} label="Rua" value={address.street} onChange={set("street")} autoComplete="address-line1" />
       <div className="grid grid-cols-2 gap-3">
         <TextField id={`${id}-numero`} label="Número" value={address.number} onChange={set("number")} />
         <TextField id={`${id}-complemento`} label="Complemento" value={address.complement} onChange={set("complement")} autoComplete="address-line2" />
       </div>
       <TextField id={`${id}-bairro`} label="Bairro" value={address.district} onChange={set("district")} />
-      <div className="grid grid-cols-[1fr_6rem] gap-3">
+      <div className={cn("grid gap-3", abroad ? "grid-cols-2" : "grid-cols-[1fr_6rem]")}>
         <TextField id={`${id}-cidade`} label="Cidade" value={address.city} onChange={set("city")} autoComplete="address-level2" />
-        <SelectField id={`${id}-uf`} label="UF" value={address.state} onChange={set("state")}>
-          <option value="">—</option>
-          {UFS.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
-        </SelectField>
+        {abroad ? (
+          <TextField id={`${id}-uf`} label="Estado ou região" value={address.state} onChange={set("state")} autoComplete="address-level1" />
+        ) : (
+          <SelectField id={`${id}-uf`} label="UF" value={address.state} onChange={set("state")}>
+            <option value="">—</option>
+            {UFS.map((uf) => <option key={uf} value={uf}>{uf}</option>)}
+          </SelectField>
+        )}
       </div>
       <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
         <Trash2 className="mr-1.5 size-4" aria-hidden="true" />
@@ -289,6 +340,8 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     name: `${baseId}-nome`,
     tradeName: `${baseId}-fantasia`,
     document: `${baseId}-documento`,
+    foreignTaxId: `${baseId}-nif`,
+    foreignTaxIdAbsenceReason: `${baseId}-nif-motivo`,
     email: `${baseId}-email`,
     phone: `${baseId}-telefone`,
     mobile: `${baseId}-celular`,
@@ -356,6 +409,18 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     return can(resourceOfRole(target), party ? "edit" : "create");
   }
 
+  /** Escolher o motivo de não ter o NIF troca o NIF (nunca os dois); voltar a "Tenho o NIF" libera o campo. */
+  function chooseAbsenceReason(value: string) {
+    const reason = (FOREIGN_TAX_ID_ABSENCE_REASONS as readonly string[]).includes(value) ? (value as ForeignTaxIdAbsenceReason) : "";
+    setValues((current) => ({ ...current, foreignTaxIdAbsenceReason: reason, ...(reason ? { foreignTaxId: "" } : {}) }));
+    setErrors((current) => ({ ...current, foreignTaxId: undefined, foreignTaxIdAbsenceReason: undefined }));
+  }
+
+  function changeAddress(index: number, next: AddressFormValues) {
+    setValues((current) => ({ ...current, addresses: current.addresses.map((item, i) => (i === index ? next : item)) }));
+    setErrors((current) => ({ ...current, [`addresses.${index}.country`]: undefined, [`addresses.${index}.countryBacen`]: undefined }));
+  }
+
   function toggleRole(target: PartyRole, checked: boolean) {
     const roles = checked ? [...new Set([...values.roles, target])] : values.roles.filter((item) => item !== target);
     update("roles", PARTY_ROLES.filter((item) => roles.includes(item)));
@@ -394,9 +459,12 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     const key = FIELD_ORDER.find((field) => found[field]) ?? Object.keys(found)[0];
     if (!key) return;
     const contact = /^contacts\.(\d+)\.(name|email)$/u.exec(key);
+    const address = /^addresses\.(\d+)\.(country|countryBacen)$/u.exec(key);
     const elementId = contact
       ? `${baseId}-contato-${contact[1]}-${contact[2] === "name" ? "nome" : "email"}`
-      : (ids as Record<string, string>)[key === "stateRegistrationUf" ? "stateRegistrationUf" : key];
+      : address
+        ? `${baseId}-end-${address[1]}-${address[2] === "country" ? "pais" : "bacen"}`
+        : (ids as Record<string, string>)[key === "stateRegistrationUf" ? "stateRegistrationUf" : key];
     if (!elementId) return;
     const element = document.getElementById(elementId);
     element?.scrollIntoView?.({ block: "center" });
@@ -455,6 +523,15 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
             setErrors({ stateRegistration: message || "Inscrição estadual inválida para a UF." });
             focusFirstError({ stateRegistration: "x" });
             return;
+          }
+          if (code === "PARTY_INVALID") {
+            // ONB-T16: o servidor diz qual campo recusou (`details.field`): o erro vai para ele, com o foco.
+            const key = partyFieldKeyOf(error instanceof ApiError ? error.details?.field : undefined, values);
+            if (key) {
+              setErrors({ [key]: message || "Valor inválido." });
+              focusFirstError({ [key]: "x" });
+              return;
+            }
           }
           if (code === "PARTY_ROLE_REQUIRED") {
             setErrors({ roles: message || "Marque ao menos um papel." });
@@ -568,6 +645,32 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
                 {errors.document ? <p id={`${ids.document}-erro`} className="text-sm text-destructive">{errors.document}</p> : null}
               </div>
             ) : null}
+            {values.kind === "estrangeiro" ? (
+              <fieldset className="space-y-3">
+                <legend className="text-sm font-medium text-foreground">Identificação fiscal no exterior</legend>
+                <TextField
+                  id={ids.foreignTaxId}
+                  label="NIF (identificação fiscal no exterior)"
+                  value={values.foreignTaxId}
+                  onChange={(value) => update("foreignTaxId", value)}
+                  error={errors.foreignTaxId}
+                  disabled={values.foreignTaxIdAbsenceReason !== ""}
+                  maxLength={40}
+                  autoComplete="off"
+                  hint="Número de identificação fiscal do país da pessoa. Se ela não tem, escolha o motivo abaixo."
+                />
+                <SelectField
+                  id={ids.foreignTaxIdAbsenceReason}
+                  label="Motivo de não ter o NIF"
+                  value={values.foreignTaxIdAbsenceReason}
+                  onChange={chooseAbsenceReason}
+                  error={errors.foreignTaxIdAbsenceReason}
+                >
+                  <option value="">Tenho o NIF</option>
+                  {FOREIGN_TAX_ID_ABSENCE_REASONS.map((reason) => <option key={reason} value={reason}>{FOREIGN_TAX_ID_REASON_LABELS[reason]}</option>)}
+                </SelectField>
+              </fieldset>
+            ) : null}
             {values.kind !== "estrangeiro" && (values.kind === "pf" || values.documentLocked) ? (
               <TextField
                 id={ids.document}
@@ -613,7 +716,9 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
                 baseId={baseId}
                 index={index}
                 address={address}
-                onChange={(next) => update("addresses", values.addresses.map((item, i) => (i === index ? next : item)))}
+                foreignPerson={values.kind === "estrangeiro"}
+                errors={errors}
+                onChange={(next) => changeAddress(index, next)}
                 onRemove={() => update("addresses", values.addresses.filter((_, i) => i !== index))}
               />
             ))}
@@ -621,7 +726,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => update("addresses", [...values.addresses, emptyAddress(values.addresses.length === 0 ? "principal" : "entrega")])}
+              onClick={() => update("addresses", [...values.addresses, emptyAddress(values.addresses.length === 0 ? "principal" : "entrega", values.kind === "estrangeiro" ? "" : "BR")])}
             >
               <Plus className="mr-1.5 size-4" aria-hidden="true" />
               Adicionar endereço

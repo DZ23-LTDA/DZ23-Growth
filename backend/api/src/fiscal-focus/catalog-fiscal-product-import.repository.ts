@@ -137,6 +137,11 @@ function validNcm(ncm: string | undefined): string | undefined {
   return ncm && /^\d{8}$/u.test(ncm) ? ncm : undefined;
 }
 
+/** Produto novo do catálogo a partir do item da nota (também usado pela importação da nota recebida v2, F4-F3). */
+export function catalogInputForImportedProduct(product: FiscalImportedProduct): CatalogItemInput {
+  return inputFor(product);
+}
+
 function inputFor(product: FiscalImportedProduct): CatalogItemInput {
   const cents = unitPriceCents(product.unitPrice);
   const ncm = validNcm(product.ncm);

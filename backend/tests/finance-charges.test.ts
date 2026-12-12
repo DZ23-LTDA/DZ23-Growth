@@ -37,7 +37,8 @@ describe('constantes do financeiro', () => {
     expect(FINANCE_DIRECTIONS).toEqual(['receber', 'pagar']);
     expect(INSTALLMENT_STATUSES).toEqual(['aberta', 'parcial', 'paga', 'cancelada', 'renegociada']);
     // F3-TARIFA (migração 001802): + 'cobranca' (tarifa do provedor e a devolução dela) — eram 12.
-    expect(FINANCE_ORIGINS).toHaveLength(13);
+    // F4-H4 (migração 001370): + 'nota_fiscal' e 'nota_recebida' (títulos que só o fiscal cria) — eram 13.
+    expect(FINANCE_ORIGINS).toHaveLength(15);
     // F3-FIX10: + 'cobranca' (tarifa do provedor: só o fluxo da cobrança muda o título).
     expect(LOCKED_ORIGINS).toEqual(['venda', 'contrato', 'pdv', 'comissao', 'cobranca']);
     for (const origin of LOCKED_ORIGINS) expect(FINANCE_ORIGINS).toContain(origin);

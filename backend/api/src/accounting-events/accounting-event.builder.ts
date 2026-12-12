@@ -41,6 +41,8 @@ export interface AccountingEventDraft {
   auditAction: string;
   /** F3-FIX9: fuso de negócio da empresa (`businessTimeZoneOf`); sem ele, o padrão America/Sao_Paulo. */
   timeZone?: string;
+  /** F4-H3: estabelecimento da nota (só nos eventos do domínio `fiscal`). */
+  establishmentId?: string | null;
 }
 
 const lower = (value: string) => value.toLowerCase();
@@ -63,21 +65,25 @@ export function competenceOf(date: string): string {
   return date.slice(0, 7);
 }
 
+/** Ligações que não são ids: ficam como vieram (códigos, datas e a chave de acesso, que tem letras maiúsculas no CNPJ alfanumérico). */
+const VERBATIM_REFS = new Set(['origin', 'method', 'reason', 'previousDueDate', 'newDueDate', 'accessKey', 'fiscalEnvironment', 'fiscalModel', 'fiscalPurpose', 'taxKind']);
+
 /** Tira do `refs` o que veio `undefined` e põe ids em minúsculas (o texto canônico não carrega `undefined`). */
 function cleanRefs(refs: AccountingEventRefs | undefined): AccountingEventRefs {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(refs ?? {})) {
     if (value === undefined) continue;
     if (Array.isArray(value)) out[key] = value.map((item) => lower(String(item)));
-    else if (typeof value === 'string' && key !== 'origin' && key !== 'method' && key !== 'reason' && key !== 'previousDueDate' && key !== 'newDueDate') out[key] = lower(value);
+    else if (typeof value === 'string' && !VERBATIM_REFS.has(key)) out[key] = lower(value);
     else out[key] = value;
   }
   return out as AccountingEventRefs;
 }
 
 export function buildAccountingEvent(scope: AccountingScope, draft: AccountingEventDraft): AccountingEventPayload {
-  const lines = draft.lines.map((line) => ({ role: line.role, amountCents: line.amountCents, basis: line.basis, categoryId: lowerOrNull(line.categoryId),
-    costCenterId: lowerOrNull(line.costCenterId), bankAccountId: lowerOrNull(line.bankAccountId), ledgerEntryId: lowerOrNull(line.ledgerEntryId) }));
+  const lines: AccountingEventLine[] = draft.lines.map((line) => ({ role: line.role, ...(line.taxKind === undefined ? {} : { taxKind: line.taxKind }),
+    amountCents: line.amountCents, basis: line.basis, categoryId: lowerOrNull(line.categoryId), costCenterId: lowerOrNull(line.costCenterId),
+    bankAccountId: lowerOrNull(line.bankAccountId), ledgerEntryId: lowerOrNull(line.ledgerEntryId) }));
   let total = 0;
   for (const line of lines) total += line.amountCents;
   const source = { domain: draft.source.domain, entity: draft.source.entity, entityId: lower(draft.source.entityId), eventId: draft.source.eventId };
@@ -88,7 +94,7 @@ export function buildAccountingEvent(scope: AccountingScope, draft: AccountingEv
     typeVersion: ACCOUNTING_EVENT_TYPE_VERSIONS[draft.type],
     tenantId: scope.tenantId,
     companyId: scope.companyId,
-    establishmentId: null,
+    establishmentId: lowerOrNull(draft.establishmentId),
     occurredOn: draft.occurredOn,
     competence: draft.competence ?? null,
     timezone: draft.timeZone ?? ACCOUNTING_EVENT_TIMEZONE,

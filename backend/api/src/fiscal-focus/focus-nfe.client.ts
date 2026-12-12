@@ -27,6 +27,11 @@ export interface FocusNfeClientOptions {
 }
 
 const allowedHosts = new Set(['api.focusnfe.com.br', 'homologacao.focusnfe.com.br']);
+/**
+ * F4-FOCUS-PONTE: armazenamento público dos arquivos da Focus, nas duas grafias que a documentação oficial usa
+ * (`reference_consultar_cte_cte_os.md`, `reference_consultar_mdfe.md`, `reference_incluir_condutor_mdfe.md`).
+ */
+const focusFileHosts = new Set(['focusnfe.s3.sa-east-1.amazonaws.com', 'focusnfe.s3-sa-east-1.amazonaws.com']);
 /** F4-D2: hosts de loopback aceitos só no modo simulador, fora de produção. */
 const simulatorLoopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -131,6 +136,43 @@ export class FocusNfeClient implements FiscalExtendedProviderClient {
         response.status === 401 || response.status === 403 ? 502 : response.status,
         { providerStatus: response.status },
       );
+    }
+    return new Uint8Array(body);
+  }
+
+  /**
+   * F4-FOCUS-PONTE: baixa o arquivo pelo endereço que a própria consulta devolveu. CT-e, MDF-e, DC-e, NFCom e NFGás
+   * devolvem URL ABSOLUTA no armazenamento público de arquivos da Focus (documentação oficial: `caminho_xml`,
+   * `caminho_dacte`... em `focusnfe.s3.sa-east-1.amazonaws.com`): esse download vai SEM o token (o arquivo é público pelo
+   * endereço; a credencial nunca sai para outro host). Caminho relativo ou URL do próprio host da API → `download`
+   * autenticado. No modo simulador, o simulador local faz o papel do armazenamento (mesma origem, sem token).
+   */
+  async downloadFile(credential: FiscalProviderCredential, location: string, accept: 'application/xml' | 'application/pdf'): Promise<Uint8Array> {
+    if (location.startsWith('/')) return this.download(credential, location, accept);
+    let url: URL;
+    try {
+      url = new URL(location);
+    } catch {
+      throw new FiscalFocusError('FISCAL_PROVIDER_PATH_INVALID', 'Endereço de arquivo da Focus NFe inválido.', 502);
+    }
+    const base = this.baseUrlFor(credential);
+    if (url.origin === base && !this.simulator) return this.download(credential, `${url.pathname}`, accept);
+    const publicStorage = url.protocol === 'https:' && focusFileHosts.has(url.hostname.toLowerCase()) && !url.port;
+    const simulatorStorage = this.simulator && url.origin === base && url.pathname.startsWith('/arquivos_publicos/');
+    if ((!publicStorage && !simulatorStorage) || url.username || url.password || url.hash || url.pathname.includes('..')) {
+      throw new FiscalFocusError('FISCAL_PROVIDER_PATH_INVALID', 'Endereço de arquivo fora do armazenamento oficial da Focus NFe.', 502);
+    }
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    let response: Response;
+    try {
+      response = await this.fetcher(url, { method: 'GET', headers: { accept }, redirect: 'error', signal: timeout });
+    } catch (error) {
+      throw transportError(error, timeout);
+    }
+    const body = await readLimited(response, FOCUS_FILE_RESPONSE_LIMIT_BYTES, timeout);
+    if (!response.ok) {
+      throw new FiscalFocusError(response.status === 404 ? 'FISCAL_DOCUMENT_NOT_FOUND' : 'FISCAL_PROVIDER_REJECTED',
+        providerFailureMessage(response.status), response.status, { providerStatus: response.status });
     }
     return new Uint8Array(body);
   }

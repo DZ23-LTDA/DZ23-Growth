@@ -84,6 +84,21 @@ export async function requireAccess(request: FastifyRequest, target: AccessTarge
 }
 
 /**
+ * F4-H6: dado da empresa inteira, sem dono por registro (ex.: notas recebidas pela distribuição DF-e): `requireAccess` e, se
+ * TODAS as concessões que dão a ação forem "só os seus", 403 ACCESS_OWN_ONLY (falha fechada: não há o que filtrar). O dono
+ * sempre passa.
+ */
+export async function requireCompanyWideAccess(request: FastifyRequest, target: AccessTarget): Promise<EffectiveAccess> {
+  const access = await requireAccess(request, target);
+  if (access.isOwner) return access;
+  const grants = access.grants.filter((grant) => grant.resource === target.resource && grant.actions.includes(target.action));
+  if (grants.length === 0 || grants.every((grant) => grant.ownOnly)) {
+    throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', target));
+  }
+  return access;
+}
+
+/**
  * F1-FIX14: hook de rota (`preValidation`) que decide pelo perfil ANTES da validação do esquema
  * (corpo, parâmetros), do módulo, da licença e do banco. Sem sessão continua 401.
  */

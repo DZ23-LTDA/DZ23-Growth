@@ -1,0 +1,233 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "04",
+  "titulo": "Lucro Real: venda interestadual (SP → RJ) a consumidor final não contribuinte, com DIFAL e FCP",
+  "porque": "O remetente recolhe a diferença entre a alíquota interna do destino (configuração da empresa, validada pelo contador — PEND-64) e a interestadual de 12% (Senado); FCP do RJ sobre a mesma base.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 87/1996 com a redação da LC 190/2022",
+      "article": "art. 4º, § 2º, II; art. 13, X e § 3º (DIFAL de base única a não contribuinte)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Resolução do Senado Federal nº 22, de 19 de maio de 1989",
+      "article": "art. 1º (12% interestadual) e parágrafo único, II (7% do Sul/Sudeste para N/NE/CO e ES)",
+      "url": "https://legis.senado.leg.br/norma/586152/publicacao/15646891"
+    },
+    {
+      "act": "Lei nº 10.637, de 30 de dezembro de 2002 (texto compilado)",
+      "article": "art. 2º (PIS não cumulativo de 1,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm"
+    },
+    {
+      "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
+      "article": "art. 2º (COFINS não cumulativa de 7,6%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.icms.interestadual.geral",
+      "oficial": true,
+      "taxKind": "icms",
+      "ratePpm": 120000
+    },
+    {
+      "id": "nacional.pis.nao-cumulativo.lucro-real",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 16500
+    },
+    {
+      "id": "nacional.cofins.nao-cumulativa.lucro-real",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 76000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    },
+    {
+      "id": "empresa.icms-difal.rj.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms_difal",
+      "match": {
+        "ufDestination": "RJ"
+      },
+      "ratePpm": 200000
+    },
+    {
+      "id": "empresa.fcp.rj.SINTETICO",
+      "sintetico": true,
+      "taxKind": "fcp",
+      "match": {
+        "ufDestination": "RJ"
+      },
+      "ratePpm": 20000
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_real",
+    "crt": "3",
+    "pisCofinsRegime": "nao_cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda a não contribuinte SINTETICO",
+    "cfopInterstate": "6108",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pf",
+      "uf": "RJ",
+      "cityIbge": "3304557",
+      "icmsTaxpayer": "9",
+      "finalConsumer": true
+    },
+    "items": [
+      {
+        "itemId": "smartphone",
+        "description": "Telefone inteligente SINTETICO",
+        "ncm": "85171300",
+        "quantity": "1",
+        "unitCents": 200000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "smartphone",
+        "cfop": "6108",
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 200000,
+            "aliquotaPpm": 120000,
+            "valor": 24000,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.icms.interestadual.geral@v1"
+          },
+          {
+            "tipo": "icms_difal",
+            "cst": null,
+            "base": 200000,
+            "aliquotaPpm": 80000,
+            "valor": 16000,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms-difal.rj.SINTETICO@v1"
+          },
+          {
+            "tipo": "fcp",
+            "cst": null,
+            "base": 200000,
+            "aliquotaPpm": 20000,
+            "valor": 4000,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.fcp.rj.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 200000,
+            "aliquotaPpm": 16500,
+            "valor": 3300,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.nao-cumulativo.lucro-real@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 200000,
+            "aliquotaPpm": 76000,
+            "valor": 15200,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.nao-cumulativa.lucro-real@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 137500,
+            "aliquotaPpm": 9000,
+            "valor": 1238,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 137500,
+            "aliquotaPpm": 1000,
+            "valor": 138,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 137500,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 200000,
+      "documento": 200000,
+      "retido": 0,
+      "liquidoEsperado": 200000,
+      "impostos": {
+        "icms": 24000,
+        "icms_difal": 16000,
+        "fcp": 4000,
+        "pis": 3300,
+        "cofins": 15200,
+        "cbs": 1238,
+        "ibs_uf": 138,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

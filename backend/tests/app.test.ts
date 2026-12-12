@@ -203,14 +203,12 @@ describe('API foundation', () => {
       'https://dz23.com.br',
       'https://www.dz23.com.br',
       'https://app.dz23.com.br',
-      'https://id-preview--1d487777-f455-4d97-b056-e2cd70cc8671.lovable.app',
       'http://localhost:8080',
       'http://localhost:5173',
     ];
     const context = await buildTestApp({
       CORS_ORIGIN: [
         'https://app.dz23.com.br',
-        'https://id-preview--1d487777-f455-4d97-b056-e2cd70cc8671.lovable.app',
         'http://localhost:8080',
         'http://localhost:5173',
       ].join(','),

@@ -63,10 +63,10 @@ describe('F3-F1: entradas de saúde dos provedores', () => {
     const ids = entries({}).map((item) => item.id);
     expect(ids).toEqual([
       'open-finance', 'open-finance-conexoes', 'pix-bcb', 'parceiro-cobranca', 'cartao-stripe', 'email', 'sms', 'whatsapp',
-      'indices-reajuste', 'consulta-credito', 'rotinas-financeiro',
+      'indices-reajuste', 'consulta-credito', 'rotinas-financeiro', 'fiscal-open-notas-br', 'fiscal-focus-nfe-reserva',
     ]);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(PROVIDER_HEALTH_FACTORIES).toHaveLength(11); // F3-D3: +open-finance-conexoes (bancos conectados), logo depois do open-finance
+    expect(PROVIDER_HEALTH_FACTORIES).toHaveLength(13); // F4-D5: +emissor fiscal e reserva Focus; F3-D3: +open-finance-conexoes (bancos conectados), logo depois do open-finance
   });
 
   it('Serasa: a verificação só pega o token OAuth e NUNCA chama a rota de consulta paga', async () => {

@@ -66,6 +66,58 @@ function intervalsOverlap(a1: string, a2: string | null, b1: string, b2: string 
  * (cópia sem alteração). Lança `TAX_RULE_CATALOG_INVALID`, `TAX_RULE_INVALID` ou `TAX_RULE_SOURCE_HASH_MISMATCH`.
  */
 export async function readNationalTaxRulesFile(path: string, options: { originalsDirectory: string }): Promise<NationalTaxRulesFile> {
+  const parsed = await parseRulesFile(path, options, new Map());
+  assertNoOverlap(parsed.rules);
+  return { format: NATIONAL_TAX_RULES_FORMAT, sha256: parsed.sha256, rules: parsed.rules };
+}
+
+/** Arquivos que o importador carrega juntos (relativos a `backend/`): catálogo nacional (C1/C3) e Reforma (C4). */
+export const DEFAULT_TAX_RULE_FILES = ['data/regras-fiscais/nacionais.json', 'data/regras-fiscais/reforma.json'] as const;
+
+export interface TaxRuleFilesBundle extends NationalTaxRulesFile {
+  files: Array<{ path: string; sha256: string; rules: number }>;
+}
+
+/**
+ * F4-C5: lê VÁRIOS arquivos de regras como um catálogo só (sem fundir os arquivos no disco). Cada arquivo é conferido
+ * como em `readNationalTaxRulesFile`; depois: id repetido entre arquivos e sobreposição entre arquivos recusam tudo.
+ * `sha256` = SHA-256 da lista "sha256-de-cada-arquivo" na ordem (muda se qualquer arquivo mudar).
+ */
+export async function readTaxRuleFiles(paths: readonly string[], options: { originalsDirectory: string }): Promise<TaxRuleFilesBundle> {
+  if (!Array.isArray(paths) || paths.length === 0) throw catalogError('Informe ao menos um arquivo de regras.');
+  const hashes = new Map<string, string>();
+  const files: TaxRuleFilesBundle['files'] = [];
+  const rules: CatalogRuleEntry[] = [];
+  const ids = new Set<string>();
+  for (const path of paths) {
+    const parsed = await parseRulesFile(path, options, hashes);
+    for (const entry of parsed.rules) {
+      if (ids.has(entry.id)) throw catalogError(`id repetido entre arquivos de regras (${entry.id}).`);
+      ids.add(entry.id);
+      rules.push(entry);
+    }
+    files.push({ path, sha256: parsed.sha256, rules: parsed.rules.length });
+  }
+  assertNoOverlap(rules);
+  const sha = createHash('sha256').update(files.map((entry) => entry.sha256).join('\n'), 'utf8').digest('hex');
+  return { format: NATIONAL_TAX_RULES_FORMAT, sha256: sha, rules, files };
+}
+
+/** Duas regras que disputariam o mesmo item na mesma vigência: o banco recusaria; recusa antes. */
+function assertNoOverlap(rules: readonly CatalogRuleEntry[]): void {
+  for (let a = 0; a < rules.length; a += 1) {
+    for (let b = a + 1; b < rules.length; b += 1) {
+      const x = rules[a]!.content;
+      const y = rules[b]!.content;
+      if (x.taxKind === y.taxKind && scopeKey(x.scope) === scopeKey(y.scope) && canonicalMatchKey(x.match) === canonicalMatchKey(y.match)
+        && intervalsOverlap(x.validFrom, x.validTo, y.validFrom, y.validTo)) {
+        throw catalogError(`${rules[a]!.id} e ${rules[b]!.id} se sobrepõem (mesmo imposto, escopo e critérios na mesma vigência).`);
+      }
+    }
+  }
+}
+
+async function parseRulesFile(path: string, options: { originalsDirectory: string }, hashes: Map<string, string>): Promise<{ sha256: string; rules: CatalogRuleEntry[] }> {
   const bytes = await readFile(path).catch(() => {
     throw catalogError('Arquivo de regras não encontrado.');
   });
@@ -82,7 +134,6 @@ export async function readNationalTaxRulesFile(path: string, options: { original
 
   const ids = new Set<string>();
   const rules: CatalogRuleEntry[] = [];
-  const hashes = new Map<string, string>();
   for (const [index, raw] of root.regras.entries()) {
     const where = `regras[${index}]`;
     const record = raw as Record<string, unknown> | null;
@@ -116,19 +167,7 @@ export async function readNationalTaxRulesFile(path: string, options: { original
     }
     rules.push({ id, documentFile: file === null ? null : file.split(/[\\/]/u).join('/'), content });
   }
-
-  // Duas regras do arquivo que disputariam o mesmo item na mesma vigência: o banco recusaria; recusa antes.
-  for (let a = 0; a < rules.length; a += 1) {
-    for (let b = a + 1; b < rules.length; b += 1) {
-      const x = rules[a]!.content;
-      const y = rules[b]!.content;
-      if (x.taxKind === y.taxKind && scopeKey(x.scope) === scopeKey(y.scope) && canonicalMatchKey(x.match) === canonicalMatchKey(y.match)
-        && intervalsOverlap(x.validFrom, x.validTo, y.validFrom, y.validTo)) {
-        throw catalogError(`${rules[a]!.id} e ${rules[b]!.id} se sobrepõem (mesmo imposto, escopo e critérios na mesma vigência).`);
-      }
-    }
-  }
-  return { format: NATIONAL_TAX_RULES_FORMAT, sha256: sha256(bytes), rules };
+  return { sha256: sha256(bytes), rules };
 }
 
 /** Cliente mínimo (pg.Client ou PoolClient) do migrador, já dentro de BEGIN … COMMIT de quem chama. */

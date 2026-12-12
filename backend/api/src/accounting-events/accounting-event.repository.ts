@@ -1,6 +1,13 @@
 import { sql } from 'drizzle-orm';
 
-import { ACCOUNTING_EVENT_TYPES, AccountingEventError, accountingFactKey, accountingPayloadSha256, validateAccountingEvent } from './accounting-event.js';
+import {
+  ACCOUNTING_EVENT_TYPES,
+  ACCOUNTING_REVERSAL_TARGETS,
+  AccountingEventError,
+  accountingFactKey,
+  accountingPayloadSha256,
+  validateAccountingEvent,
+} from './accounting-event.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { AccountingEvent, AccountingEventPayload, AccountingEventType, AccountingScope, AccountingSourceDomain } from './accounting-event.js';
@@ -157,6 +164,10 @@ export class InMemoryAccountingEventStore implements AccountingEventSink<unknown
       const original = this.events.find((row) => row.id === event.reversalOf && row.tenantId === event.tenantId && row.companyId === event.companyId);
       if (!original) throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', 'Estorno de evento que não existe nesta empresa.');
       if (original.reversalOf !== null) throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', 'Estorno não se estorna.');
+      // F4-H3: o original precisa ser do tipo que este estorno desfaz (o gatilho do banco confere igual).
+      if (!(ACCOUNTING_REVERSAL_TARGETS[event.type] ?? []).includes(original.type)) {
+        throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', `Estorno ${event.type} não desfaz evento do tipo ${original.type}.`);
+      }
       if (this.events.some((row) => row.reversalOf === event.reversalOf)) throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', 'Evento já estornado.');
     }
     this.seq += 1n;

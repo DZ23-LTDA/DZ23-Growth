@@ -13,8 +13,10 @@ import {
   integrationProviderIds,
 } from '../integration-connections/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
+import { openNotasConnectionOptionsFrom } from '../fiscal/providers/runtime.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
 import type {
   IntegrationActorContext,
   IntegrationAuditEvent,
@@ -64,6 +66,13 @@ const ollamaCredentialsBodySchema = z.object({
       })),
   }).strict(),
 });
+// O formato do RNTRC é conferido no provedor (mensagem clara em português), não aqui.
+const focusCredentialsBodySchema = z.object({
+  credentials: z.object({
+    apiKey: z.string().trim().min(8).max(8192),
+    rntrc: z.string().trim().min(1).max(64).optional(),
+  }).strict(),
+});
 const emailSendBodySchema = z.object({
   to: z.string().trim().email().max(320),
   subject: z.string().trim().min(1).max(998),
@@ -100,7 +109,10 @@ export async function registerPublicIntegrationConnectionRoutes(
       secret: config.get('JWT_SECRET'),
       keyId: 'integration-v1',
     }),
-    providers: new IntegrationProviderRegistry(),
+    // F4-D5: o emissor fiscal (open_notas_br) confere a chave contra o CNPJ da matriz da empresa.
+    providers: new IntegrationProviderRegistry({
+      openNotas: openNotasConnectionOptionsFrom({ env: config.env as unknown as FiscalProviderRegistryEnv, database: app.database }),
+    }),
     onPhase: (event) => app.log.info({
       event: 'integration_connection_phase',
       ...event,
@@ -179,6 +191,21 @@ export async function registerPublicIntegrationConnectionRoutes(
           bearerToken: body.credentials.bearerToken,
         },
         ...(body.credentials.baseUrl ? { baseUrl: body.credentials.baseUrl } : {}),
+      }),
+      request.id,
+    );
+  });
+
+  // F4-H6 + FIX-O8: o papel (dono/administrador) é conferido no preValidation comum (`mutationOptions`), ANTES do corpo.
+  app.put('/api/integration-connections/focus_nfe/credentials', mutationOptions(config, focusCredentialSchema), async (request) => {
+    const scope = requireIntegrationScope(request, true);
+    const body = focusCredentialsBodySchema.parse(request.body);
+    return successResponse(
+      await app.integrationConnections.saveCredentialSet(scope, 'focus_nfe', {
+        credentials: {
+          apiKey: body.credentials.apiKey,
+          ...(body.credentials.rntrc ? { rntrc: body.credentials.rntrc } : {}),
+        },
       }),
       request.id,
     );
@@ -263,9 +290,12 @@ function mutationOptions(config: ConfigService, schema: Record<string, unknown>)
       logIntegrationRequestPhase(request, 'body_parsing_started');
       return payload;
     },
+    // FIX-O8 (item 13): toda rota de gravação confere o papel (dono/administrador) ANTES da validação do corpo — 403, nunca o 400
+    // do corpo para quem não pode gravar (o mesmo que a F4-H6 fez na credencial da Focus).
     preValidation: async (request: FastifyRequest) => {
       logIntegrationRequestPhase(request, 'body_parsing_completed');
       requireIntegrationAuthentication(request);
+      requireIntegrationScope(request, true);
       logIntegrationRequestPhase(request, 'route_authentication_completed');
     },
     preHandler: async (request: FastifyRequest) => {
@@ -375,6 +405,25 @@ const resendCredentialSchema = {
           apiKey: { type: 'string', minLength: 8, maxLength: 8192 },
           fromEmail: { type: 'string', format: 'email', maxLength: 320 },
           fromName: { type: 'string', minLength: 1, maxLength: 200 },
+        },
+      },
+    },
+  },
+};
+const focusCredentialSchema = {
+  ...itemSchema,
+  body: {
+    type: 'object',
+    required: ['credentials'],
+    additionalProperties: false,
+    properties: {
+      credentials: {
+        type: 'object',
+        required: ['apiKey'],
+        additionalProperties: false,
+        properties: {
+          apiKey: { type: 'string', minLength: 8, maxLength: 8192 },
+          rntrc: { type: 'string', minLength: 1, maxLength: 64 },
         },
       },
     },

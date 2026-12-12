@@ -1,0 +1,13 @@
+Fontes da condição de uso da CC-e (xCondUso) - texto extraído por pdftotext -raw dos PDFs oficiais baixados pela K1/K2; espaços normalizados.
+
+[NFE]
+A Carta de Correção é disciplinada pelo § 1º-A do art. 7º do Convênio S/N, de 15 de dezembro de 1970 e pode ser utilizada para regularização de erro ocorrido na emissão de documento fiscal, desde que o erro não esteja relacionado com: I - as variáveis que determinam o valor do imposto tais como: base de cálculo, alíquota, diferença de preço, quantidade, valor da operação ou da prestação; II - a correção de dados cadastrais que implique mudança do remetente ou do destinatário; III - a data de emissão ou de saída.
+[/NFE]
+
+Fonte NF-e: MOC 7.0 - Visão Geral, item 5.10.1, campo HP20a (D:\IA-Workspace\DZ23\evidencias\F04\K1\fontes\nfe-moc-7.0, página 110 de 150). Versão com acentuação.
+
+[CTE]
+A Carta de Correção é disciplinada pelo Art. 58-B do CONVÊNIO/SINIEF 06/89: Fica permitida a utilização de carta de correção, para regularização de erro ocorrido na emissão de documentos fiscais relativos à prestação de serviço de transporte, desde que o erro não esteja relacionado com: I - as variáveis que determinam o valor do imposto tais como: base de cálculo, alíquota, diferença de preço, quantidade, valor da prestação;II - a correção de dados cadastrais que implique mudança do emitente, tomador, remetente ou do destinatário;III - a data de emissão ou de saída.
+[/CTE]
+
+Fonte CT-e/CT-e OS: MOC CT-e 4.00 - Visão Geral, item 6.4, campo IP08 (D:\IA-Workspace\DZ23\evidencias\F04\K2\fontes\cte-moc-4.00-visao-geral, páginas 65-66 de 102). Versão com acentuação.

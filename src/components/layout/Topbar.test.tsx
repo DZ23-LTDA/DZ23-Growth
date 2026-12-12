@@ -37,6 +37,11 @@ vi.mock("@/hooks/useTenant", () => ({
   }),
 }));
 
+// F4-J1: com a fase em F4 o sino lê os avisos fiscais; aqui o servidor não tem nenhum (o sino em si tem teste próprio).
+vi.mock("@/features/fiscal/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/fiscal/hooks")>()),
+  useFiscalAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
+}));
 vi.mock("@/features/branch/useBranchProfile", async () => {
   const { BRANCH_PROFILES } = await import("@/app/modules/branch-profiles");
   return { useBranchProfile: () => BRANCH_PROFILES.nao_definido };
@@ -62,7 +67,7 @@ describe("Topbar (F1-B4)", () => {
       within(header).getByRole("button", { name: "Seletor de empresa" }),
       within(header).getByRole("textbox", { name: "Busca do topo" }),
       within(header).getByRole("button", { name: "Novo" }),
-      within(header).getByRole("link", { name: "Notificações" }),
+      within(header).getByRole("button", { name: "Notificações" }),
       within(header).getByRole("button", { name: /Dona/u }),
     ];
     for (let i = 1; i < ordem.length; i += 1) {
@@ -85,9 +90,11 @@ describe("Topbar (F1-B4)", () => {
     expect(teclas.some((event) => event.key === "k" && event.ctrlKey)).toBe(false);
   });
 
-  it("notificações levam às preferências de notificação", () => {
+  it("notificações: o sino abre os avisos e leva às preferências de notificação (desde a F4 é um menu, não um link)", async () => {
+    const user = userEvent.setup();
     renderTopbar();
-    expect(screen.getByRole("link", { name: "Notificações" })).toHaveAttribute(
+    await user.click(screen.getByRole("button", { name: "Notificações" }));
+    expect(await screen.findByRole("menuitem", { name: "Preferências de notificação" })).toHaveAttribute(
       "href",
       "/dashboard/configuracoes?section=notificacoes",
     );

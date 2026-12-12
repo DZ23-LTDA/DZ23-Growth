@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { FOCUS_TIMEOUT_MS, FocusNfeClient } from '../api/src/fiscal-focus/index.js';
+import { inspectFiscalXml } from '../api/src/fiscal/archive/xml-inspector.js';
+import { isProviderNotFound } from '../api/src/fiscal/issuance/state-machine.js';
 import {
   FOCUS_HOMOLOGATION_URL,
   FocusProviderAdapter,
@@ -17,6 +19,7 @@ import {
   type FocusNfeSimulator,
 } from '../scripts/simuladores/focus-nfe-simulador.js';
 import { simulatorSecretFingerprint } from '../scripts/simuladores/redigir-cabecalhos.js';
+import { isNfseNacionalKeyShape } from '../shared/src/fiscal-document-models.js';
 
 /*
  * F4-D2: teste de CONTRATO da Focus NFe. O adaptador REAL (focus-provider.adapter.ts + focus-nfe.client.ts) roda
@@ -51,6 +54,9 @@ function nfeDocument(kind: 'nfe' | 'nfce' = 'nfe'): ProviderDocument {
       unitPriceCents: 12_345,
       grossCents: 12_345,
       icms: { origin: '0', cst: '00', baseCents: 12_345, ratePpm: 180_000, valueCents: 2_222 },
+      // PIS/COFINS: obrigatórios no item da NF-e (o simulador endurecido recusa sem eles); CST 07 = isenta, sem valor.
+      pis: { cst: '07' },
+      cofins: { cst: '07' },
     }],
     totals: { productsCents: 12_345, totalCents: 12_345 },
     payments: [{ method: '01', amountCents: 12_345 }],
@@ -64,6 +70,7 @@ const nfseDocument = (): ProviderDocument => ({
   operationNature: '1',
   simplesNacional: false,
   provider: { cnpj: CNPJ, municipalRegistration: '12345' },
+  taker: { document: { type: 'cnpj', value: '22222222000191' }, name: 'TOMADOR SINTETICO' },
   service: { amountCents: 50_000, issWithheld: false, listItem: '01.07', description: 'Serviço SINTETICO', cityCode: '3550308' },
 } satisfies FocusNfseDocumentInput) as unknown as ProviderDocument;
 
@@ -205,6 +212,10 @@ describe('contrato Focus NFe contra o simulador local', () => {
 
   it('consulta de referência que nunca chegou → erro_envio (não saiu; reenviar com a mesma referência é seguro)', async () => {
     expect(await adapter().consult(ctx(), { type: 'nfe', reference: ref('NUNCA') })).toMatchObject({ status: 'erro_envio', rejection: { code: 'nao_encontrado' }, httpStatus: 404 });
+    // A-02: o mesmo marcador do open_notas_br, para a D4 tirar a nota de situacao_incerta (isProviderNotFound).
+    const outcome = await adapter().consult(ctx(), { type: 'nfe', reference: ref('NUNCA') });
+    expect(outcome.providerStatus).toBe('nao_localizada');
+    expect(isProviderNotFound(outcome)).toBe(true);
   });
 
   it('cancelar NF-e → protocolo do EVENTO (lido do XML do cancelamento), cancelada; repetir → já cancelada', async () => {
@@ -258,13 +269,38 @@ describe('contrato Focus NFe contra o simulador local', () => {
       .rejects.toMatchObject({ code: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' });
   });
 
-  it('inutilizar faixa → protocolo; faixa com número já usado → rejeitado (cStat 241)', async () => {
+  it('inutilizar faixa → protocolo; faixa com número já usado por nota → rejeitado (cStat 241)', async () => {
     const voided = await adapter().voidNumbers(ctx(), { model: '55', series: '7', from: 50, to: 55, justification: 'Faixa SINTETICA pulada no teste' });
     expect(voided).toMatchObject({ status: 'registrado' });
     expect(voided.protocol).toMatch(PROTOCOLO);
     expect(simulator.requests.at(-1)).toMatchObject({ method: 'POST', path: '/v2/nfe/inutilizacao', body: { cnpj: CNPJ, serie: '7', numero_inicial: 50, numero_final: 55 } });
-    expect(await adapter().voidNumbers(ctx(), { model: '55', series: '7', from: 55, to: 60, justification: 'Faixa SINTETICA sobreposta no teste' }))
+    // Série 1: o simulador numera as notas emitidas a partir de 1.
+    await adapter().issue(ctx(), { type: 'nfe', reference: ref('INUT'), document: nfeDocument() });
+    expect(await adapter().voidNumbers(ctx(), { model: '55', series: '1', from: 1, to: 1, justification: 'Faixa SINTETICA com nota emitida' }))
       .toMatchObject({ status: 'rejeitado', rejection: { code: '241' } });
+  });
+
+  it('FIX-DS-B (B-02): faixa já inutilizada (563 mesma faixa, 256 número da faixa já inutilizado) NUNCA vira rejeitado: situação incerta; a consulta acha a prova', async () => {
+    const first = await adapter().voidNumbers(ctx(), { model: '55', series: '8', from: 70, to: 72, justification: 'Faixa SINTETICA pulada no teste' });
+    expect(first).toMatchObject({ status: 'registrado' });
+    // Reenvio da MESMA faixa (MOC 7.0, tabela 5-12, regra I07: cStat 563) e faixa que cruza a inutilizada (regra I07a: 256).
+    const repeated = await adapter().voidNumbers(ctx(), { model: '55', series: '8', from: 70, to: 72, justification: 'Faixa SINTETICA pulada no teste' });
+    expect(repeated.status).toBe('situacao_incerta');
+    expect(repeated.raw).toMatchObject({ status: 'erro_autorizacao', status_sefaz: '563' });
+    const overlapping = await adapter().voidNumbers(ctx(), { model: '55', series: '8', from: 72, to: 74, justification: 'Faixa SINTETICA sobreposta no teste' });
+    expect(overlapping.status).toBe('situacao_incerta');
+    expect(overlapping.raw).toMatchObject({ status_sefaz: '256' });
+    // A consulta das inutilizações (GET /v2/nfe/inutilizacoes) devolve a prova da faixa exata; faixa que não existe → null.
+    const consulted = await adapter().consultVoidNumbers(ctx(), { model: '55', series: '8', from: 70, to: 72 });
+    expect(consulted).toMatchObject({ status: 'registrado', protocol: first.protocol });
+    expect(simulator.requests.at(-1)).toMatchObject({ method: 'GET', path: '/v2/nfe/inutilizacoes', query: { cnpj: CNPJ, numero_inicial: '70', numero_final: '72' } });
+    expect(await adapter().consultVoidNumbers(ctx(), { model: '55', series: '8', from: 80, to: 81 })).toBeNull();
+    expect(await adapter().consultVoidNumbers(ctx(), { model: '55', series: '9', from: 70, to: 72 })).toBeNull();
+    // O XML da inutilização vem do `caminho_xml` da consulta (com o protocolo e a marca do simulador).
+    const xml = Buffer.from(await adapter().downloadVoidXml(ctx(), { model: '55', series: '8', from: 70, to: 72 })).toString('utf8');
+    expect(xml).toContain('<retInutNFe');
+    expect(xml).toContain(`<nProt>${first.protocol}</nProt>`);
+    await expect(adapter().downloadVoidXml(ctx(), { model: '55', series: '8', from: 80, to: 81 })).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_REJECTED' });
   });
 
   it('notas recebidas com cursor (versão): 3 sintéticas, depois nada novo; manifestação traz a nota de volta com versão maior', async () => {
@@ -369,6 +405,30 @@ describe('contrato Focus NFe contra o simulador local', () => {
     expect(outcome.verificationCode).toBeDefined();
     expect(await adapter().cancel(ctx(), { type: 'nfse', reference, justification: 'Cancelamento SINTETICO de NFS-e no teste' }))
       .toMatchObject({ status: 'processando', documentStatus: 'cancelamento_pendente' });
+  });
+
+  it('FIX-O5: NFS-e Nacional (nfsen) autorizada só com a chave de 50 + data; o XML sintético traz a mesma chave', async () => {
+    const reference = ref();
+    // A emissão de nfsen pelo adaptador fica fora (sem a tabela de campos da DPS na Focus); o pedido vai direto ao simulador.
+    const issued = await fetch(`${simulator.url}/v2/nfsen?ref=${reference}`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${Buffer.from(`${FOCUS_SIMULATOR_DEFAULT_TOKEN}:`).toString('base64')}`, 'content-type': 'application/json' },
+      // Obrigatórios da DPS na tabela de campos da Focus (o simulador endurecido recusa sem eles).
+      body: JSON.stringify({
+        data_emissao: '2026-12-10T10:00:00-03:00', serie_dps: '1', numero_dps: '42', data_competencia: '2026-12-10', emitente_dps: '1',
+        codigo_municipio_emissora: '3550308', cnpj_prestador: CNPJ, codigo_opcao_simples_nacional: '1', regime_especial_tributacao: '0',
+        codigo_tributacao_nacional_iss: '010701', descricao_servico: 'Servico SINTETICO', valor_servico: '500.00',
+      }),
+    });
+    expect(issued.status).toBe(202);
+    const outcome = await adapter().consult(ctx(), { type: 'nfse_nacional', reference });
+    expect(outcome).toMatchObject({ status: 'autorizada', authority: 'simulador', environment: 'simulacao' });
+    expect(isNfseNacionalKeyShape(outcome.accessKey ?? '')).toBe(true);
+    expect(outcome.accessKey!.slice(9, 23)).toBe(CNPJ);
+    expect(outcome.number).toBeDefined();
+    expect(outcome.processedAt).toBeDefined();
+    const xml = inspectFiscalXml(await adapter().downloadXml(ctx(), { type: 'nfse_nacional', reference }));
+    expect(xml).toMatchObject({ kind: 'nfse', accessKey: outcome.accessKey, number: outcome.number, emitterCnpj: CNPJ, environment: '2', simulated: true });
   });
 
   it('nenhum resultado do adaptador carrega o token', async () => {

@@ -114,6 +114,25 @@ describe("MissionsPanel (F1-F2)", () => {
     expect(screen.getByRole("link", { name: "Abrir o caixa" })).toHaveAttribute("href", "/dashboard/caixa");
   });
 
+  it("F4-PEND-SRV (I7): a missão \"Configure a emissão de notas\" aparece e o botão leva às Configurações fiscais", async () => {
+    getMock.mockResolvedValue({
+      data: {
+        missions: [{ id: "empresa", status: "feita" }, { id: "emissao_notas", status: "a_fazer" }],
+        done: 1,
+        total: 2,
+      } satisfies MissionsResponse,
+    });
+    renderPanel();
+
+    expect(await screen.findByText("1 de 2")).toBeInTheDocument();
+    expect(screen.getByText("Configure a emissão de notas")).toBeInTheDocument();
+    expect(screen.getByText(/a venda vira nota fiscal com um clique/u)).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Configurar notas" });
+    expect(link).toHaveAttribute("href", "/dashboard/configuracoes/fiscal");
+    await userEvent.click(link);
+    expect(await screen.findByText("outra tela")).toBeInTheDocument();
+  });
+
   it("sem violações de acessibilidade (axe), com e sem dispensadas abertas", async () => {
     getMock.mockResolvedValue({ data: response({ empresa: "feita", whatsapp: "dispensada" }) });
     const { container } = renderPanel();

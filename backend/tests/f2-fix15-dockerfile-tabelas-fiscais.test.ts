@@ -44,7 +44,7 @@ describe('imagem do backend leva as tabelas fiscais (A5)', () => {
   it('todo arquivo do manifesto existe em backend/data/tabelas-fiscais', () => {
     const directory = resolve(backend, 'data', 'tabelas-fiscais');
     const manifest = JSON.parse(readFileSync(resolve(directory, 'manifesto.json'), 'utf8')) as { tabelas: Array<{ tipo: string; arquivo: string }> };
-    expect(manifest.tabelas.map((table) => table.tipo).sort()).toEqual(['cclasstrib', 'cest', 'cfop', 'csosn', 'cst_ibscbs', 'cst_icms', 'cst_ipi', 'cst_pis_cofins', 'ibge_municipio', 'ind_op', 'lc116', 'nbs', 'ncm', 'tipi', 'uf']); // F4 onda 2 (B2–B5): +11 tabelas oficiais
+    expect(manifest.tabelas.map((table) => table.tipo).sort()).toEqual(['cclasstrib', 'cenq', 'cest', 'cfop', 'csosn', 'cst_ibscbs', 'cst_icms', 'cst_ipi', 'cst_pis_cofins', 'ctribnac', 'ibge_municipio', 'ind_op', 'lc116', 'nbs', 'ncm', 'nfcom_cclass', 'pais_bacen', 'tipi', 'uf']); // F4 onda 2 (B2–B5): +11 tabelas oficiais; tradutor (ONB-T10): +cTribNac; ONB-T13: +cEnq; ONB-T16: +países BACEN; M5: +cClass da NFCom
     for (const table of manifest.tabelas) {
       expect(existsSync(resolve(directory, table.arquivo)), table.arquivo).toBe(true);
     }
