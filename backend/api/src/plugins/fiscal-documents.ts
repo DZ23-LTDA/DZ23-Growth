@@ -153,13 +153,26 @@ const createBody = z.object({
  * do corpo. Tipo sem leitor ligado → 409 FISCAL_ORIGIN_KIND_NOT_AVAILABLE.
  */
 const ORIGIN_KINDS = ['prestacao_transporte', 'declaracao_conteudo', 'manifesto'] as const;
-const originBody = z.object({
-  idempotencyKey: KEY,
-  previewHash: PREVIEW,
-  type: z.string().min(1).max(30),
-  establishmentId: UUID,
-  origin: z.object({ kind: z.enum(ORIGIN_KINDS), id: UUID }).strict(),
-}).strict();
+const CYCLE_ORIGIN_ID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu,
+  'Use <contrato>:<ciclo> (dois ids no formato UUID).');
+const originBody = z.union([
+  z.object({
+    idempotencyKey: KEY,
+    previewHash: PREVIEW,
+    type: z.string().min(1).max(30),
+    establishmentId: UUID,
+    origin: z.object({ kind: z.enum(ORIGIN_KINDS), id: UUID }).strict(),
+  }).strict(),
+  // F4-M9 (achado no navegador): a NFCom e a NFGas saem do ciclo do contrato (`<contrato>:<ciclo>`), como os plugins da M5/M6
+  // documentam; as notas do ciclo para NF-e e NFS-e seguem na rota do contrato (`/api/recurring-contracts/:id/cycles/:cycleId/fiscal-documents`).
+  z.object({
+    idempotencyKey: KEY,
+    previewHash: PREVIEW,
+    type: z.enum(['nfcom', 'nfgas']),
+    establishmentId: UUID,
+    origin: z.object({ kind: z.literal('contrato_ciclo'), id: CYCLE_ORIGIN_ID }).strict(),
+  }).strict(),
+]);
 const retryBody = z.object({ idempotencyKey: KEY, previewHash: PREVIEW, manual: manualDraft.optional() }).strict();
 const refreshBody = z.object({}).strict();
 const listQuery = z.object({
@@ -238,7 +251,7 @@ const schemas = {
     description: 'Corpo manual { idempotencyKey (16–128), previewHash (da prévia), type (nfe, nfce, nfse, nfse_nacional, cte, cteos, cte_simplificado, mdfe, '
       + 'dce, nfcom, nfgas), establishmentId, manualOperationId, manual { factDate, recipientPartyId, referencedDocumentId?, items[{ itemId, description, '
       + 'quantity, unitPriceCents, productId }], notes?, payments?[{ method, amountCents, dueDate }] } } ou por origem { idempotencyKey, previewHash, type, establishmentId, origin { kind '
-      + '(prestacao_transporte → cte/cteos/cte_simplificado; declaracao_conteudo → dce; manifesto → mdfe), id } } — os dados vêm da origem guardada. '
+      + '(prestacao_transporte → cte/cteos/cte_simplificado; declaracao_conteudo → dce; manifesto → mdfe; contrato_ciclo → nfcom/nfgas, id <contrato>:<ciclo>), id } } — os dados vêm da origem guardada. '
       + 'Uma nota viva por operação; "autorizada" só com a prova do modelo vinda do emissor. Exige notas fiscais: criar.',
     response: write,
   },

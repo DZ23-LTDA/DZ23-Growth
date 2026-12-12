@@ -58,7 +58,7 @@ function depoisDe(emissao: string, dias: number): string {
 }
 
 /**
- * FIX-O13 (item 7a): XML completo SINTÉTICO da nota recebida, bem formado e no leiaute do modelo, como o DZ23 confere antes de
+ * FIX-O13 (item 7a): XML completo da nota recebida — fixture mínima sintética, aceita pela conferência do DZ23 antes de
  * guardar (chave, CNPJ do emitente, tpAmb 2 e a marca SIMULADOR-DZ23): NF-e `nfeProc` com o protocolo `infProt` e as
  * duplicatas `cobr/dup` (duas parcelas, 30 e 60 dias da emissão, somando o valor da nota); CT-e `cteProc` com `infProt`; NFS-e
  * Nacional `NFSe/infNFSe Id="NFS<chave>"` (sem protocolo, como o leiaute). Antes era um `<docRecebido>` de marcação, recusado

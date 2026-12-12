@@ -13,9 +13,8 @@ import { useContracts, usePartyNames } from "@/features/sales/hooks";
 import { normalizeFiscalCode } from "../../../../../backend/shared/src/fiscal-codes";
 
 import { GAS_CONSUMPTION_CLASSES, GAS_EQUIPMENT, GAS_INSTALLATION_TYPES, GAS_METER_TYPES, type GasUnit } from "../../gas/api";
-import { useGasUnits, useSaveGasUnit } from "../../gas/hooks";
+import { useGasProducts, useGasUnits, useSaveGasUnit } from "../../gas/hooks";
 import { cadastroErrorInfo, type CadastroErrorInfo } from "../../telecom/api";
-import { useServiceItems } from "../../telecom/hooks";
 import { TransportProblemAlert } from "../../transport/shared";
 import { ReadOnlyNote, SectionLoading, SectionProblem, SettingsSection, SuccessNote } from "../shared";
 import { FIELD_ERROR } from "../text";
@@ -111,7 +110,7 @@ interface FormProps {
 
 function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
   const save = useSaveGasUnit();
-  const services = useServiceItems();
+  const services = useGasProducts();
   const busyRef = useRef(false);
   const [contractId, setContractId] = useState(unit?.contractId ?? "");
   const [productId, setProductId] = useState(unit?.productId ?? "");
@@ -133,7 +132,7 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
     const next: Errors = {};
     const ibge = normalizeFiscalCode("ibge_municipio", city.trim());
     if (!contractId) next.contract = "Escolha o contrato.";
-    if (!productId) next.product = "Escolha o serviço que fatura o gás.";
+    if (!productId) next.product = "Escolha o produto (gás) que a unidade fatura.";
     if (code.trim() === "" || code.trim().length > 15) next.code = "O código da unidade tem de 1 a 15 caracteres.";
     if (ibge === null) next.city = "Informe o município da instalação (código IBGE de 7 dígitos).";
     if (!/^\d{7}$/u.test(cClass.trim())) next.cClass = "O cClass tem 7 dígitos.";
@@ -185,15 +184,15 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
           {error("contract")}
         </div>
         <div className="space-y-1">
-          <Field label="Serviço do gás">
+          <Field label="Produto do gás (mercadoria)">
             <NativeSelect value={productId} disabled={!services.isSuccess} onChange={(event) => setProductId(event.target.value)} aria-invalid={errors.product ? true : undefined}>
-              <option value="">Escolha o serviço</option>
+              <option value="">Escolha o produto</option>
               {(services.data?.items ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </NativeSelect>
           </Field>
           {error("product")}
-          {/* FIX-O9 (15): sem a lista de serviços o select fica vazio — o aviso traz Tentar de novo. */}
-          {services.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os serviços…</p> : null}
+          {/* FIX-O9 (15): sem a lista de produtos o select fica vazio — o aviso traz Tentar de novo. */}
+          {services.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
           {services.isError ? <SectionProblem error={services.error} onRetry={() => void services.refetch()} /> : null}
         </div>
         <div className="space-y-1">

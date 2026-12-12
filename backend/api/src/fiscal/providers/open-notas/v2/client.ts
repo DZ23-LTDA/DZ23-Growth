@@ -184,6 +184,11 @@ export interface OpenNotasV2LiveCapabilities {
   capabilities: ProviderCapabilities;
   /** Modelos que o serviço lista com `motor: false` (ONB-210). */
   withoutEngine: string[];
+  /**
+   * F4-M9 (ONB-181): papéis da DC-e em que o tenant está credenciado, como o serviço escreveu no item `dce` (`papeis`); `null`
+   * quando o item não traz a lista (o serviço não informou). Quem traduz para o papel do DZ23 é a porta da DC-e.
+   */
+  dceRoles: string[] | null;
 }
 
 export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
@@ -236,6 +241,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     const byModel: Partial<Record<DocumentKind, ModelCapabilities>> = {};
     const documentTypes: DocumentKind[] = [];
     const withoutEngine: string[] = [];
+    let dceRoles: string[] | null = null;
     for (const item of items) {
       const route = typeof item.modelo === 'string' ? item.modelo : '';
       if (item.motor !== true) {
@@ -253,6 +259,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       // F4-E4: finalidades que o serviço diz fazer, só as do contrato (ONB-102); sem a lista, nenhuma.
       const finalities = Array.isArray(item.finalidades)
         ? item.finalidades.filter((value): value is ProviderFinality => typeof value === 'string' && (contract.finalities ?? []).includes(value as ProviderFinality)) : [];
+      if (type === 'dce' && Array.isArray(item.papeis)) dceRoles = item.papeis.filter((role): role is string => typeof role === 'string');
       byModel[type] = { events, voidNumbers: { available: voidBlock.disponivel === true, until }, received: item.recebidos === true, contingency, pdf: item.pdf === true,
         ...(finalities.length > 0 ? { finalities } : {}) };
     }
@@ -270,6 +277,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
         byModel,
       },
       withoutEngine,
+      dceRoles,
     };
   }
 

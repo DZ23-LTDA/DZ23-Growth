@@ -15,6 +15,7 @@ import {
   dceErrorStatus,
   dceItemValueCents,
   fiscalReferenceMunicipalityNames,
+  liveDceRoleCapabilities,
   pendingDceRoleCapabilities,
   postgresDceBackend,
 } from '../fiscal/dce/index.js';
@@ -210,7 +211,10 @@ export function createDceWiring(app: FastifyInstance, dependencies: FiscalDcePlu
   }) as unknown as DceBackend<unknown>);
   return {
     backend,
-    capabilities: dependencies.capabilities ?? pendingDceRoleCapabilities,
+    // F4-M9 (achado no navegador): sem injeção, o papel credenciado vem do emissor do modelo (ONB-181, `/v2/capacidades`) pelo
+    // roteador; sem o conjunto de emissores montado (app de teste), continua pendente.
+    capabilities: dependencies.capabilities ?? (app.hasDecorator('fiscalProviders')
+      ? liveDceRoleCapabilities(app.fiscalProviders.router) : pendingDceRoleCapabilities),
     originReader: createDceOriginReader({ backend }),
   };
 }

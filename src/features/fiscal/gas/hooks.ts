@@ -1,9 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useCatalogItems } from "@/features/catalog/hooks";
+
 import { useFiscalCompanyId } from "../hooks";
 
 import { listGasReadings, listGasUnits, recordGasReading, saveGasUnit, type GasReadingInput, type GasUnitInput } from "./api";
 import { gasKeys } from "./keys";
+
+/**
+ * F4-M9: o item que a unidade fatura é um PRODUTO do catálogo (o gás é mercadoria): a NFGas leva a origem da mercadoria do item
+ * (det.imposto.orig, MOC NFGas 1.00g), que só o cadastro de produto tem.
+ */
+export function useGasProducts(enabled = true) {
+  return useCatalogItems({ type: "produto", active: true, pageSize: 100 }, { enabled });
+}
 
 export function useGasUnits(enabled = true) {
   const companyId = useFiscalCompanyId();

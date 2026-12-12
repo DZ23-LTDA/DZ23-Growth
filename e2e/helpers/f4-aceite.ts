@@ -1,7 +1,9 @@
 import { expect, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { assertPrivateFile } from "../../scripts/lib/f4-pilha-guardas.mjs";
 
 import { zipContains } from "./f2-aceite";
 
@@ -57,10 +59,8 @@ type F4Run = { runTag: string; apiUrl: string; appUrl: string; controlUrl: strin
  * Windows o modo POSIX não existe: a pasta fica no %TEMP% do usuário (perfil dele) e é apagada a cada subida e pela limpeza.
  */
 export function readRun(): F4Run {
-  if (process.platform !== "win32") {
-    const mode = statSync(RUN_FILE).mode & 0o777;
-    if ((mode & 0o077) !== 0) throw new Error(`O arquivo da execução ${RUN_FILE} está aberto para outros usuários (modo ${mode.toString(8)}); suba a pilha de novo.`);
-  }
+  // Um ponto de verdade só: a mesma conferência da pilha (`scripts/lib/f4-pilha-guardas.mjs`).
+  assertPrivateFile(RUN_FILE);
   return JSON.parse(readFileSync(RUN_FILE, "utf8")) as F4Run;
 }
 

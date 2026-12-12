@@ -114,6 +114,24 @@ describe("Configurações › Fiscal — NFGás: unidades consumidoras e medidor
     expect(await within(section).findByRole("status")).toHaveTextContent(/Unidade salva/u);
   });
 
+  // F4-M9 (achado no navegador): a NFGas exige a origem da mercadoria do item (det.imposto.orig, MOC NFGas 1.00g), que só o
+  // PRODUTO tem no cadastro; a unidade listava só serviços e nenhuma NFGas podia ser montada.
+  it("a unidade fatura um PRODUTO do catálogo (mercadoria, com a origem que a NFGas exige), não um serviço", async () => {
+    fake.models = makeModels("industria", "gas_canalizado");
+    utility.units = [];
+    bind();
+    const u = user();
+    render();
+    const section = await screen.findByRole("region", { name: "NFGás — unidades consumidoras e medidores" });
+    await u.click(await within(section).findByRole("button", { name: "Cadastrar unidade" }));
+    expect(await within(section).findByLabelText("Produto do gás (mercadoria)")).toBeInTheDocument();
+    expect(within(section).queryByLabelText("Serviço do gás")).toBeNull();
+    await waitFor(() => expect(callsTo(utility, "GET", /^\/api\/catalog\/items$/u).length).toBeGreaterThan(0));
+    const catalog = callsTo(utility, "GET", /^\/api\/catalog\/items$/u).map((call) => JSON.stringify(call.options ?? {}));
+    expect(catalog.some((options) => options.includes('"type":"produto"'))).toBe(true);
+    expect(catalog.some((options) => options.includes('"type":"servico"'))).toBe(false);
+  });
+
   it("medidor exige o tipo (regra 520), conversor não tem tipo (521) e a classe 99 pede a descrição (522)", async () => {
     fake.models = makeModels("industria", "gas_canalizado");
     utility.units = [];
@@ -123,7 +141,7 @@ describe("Configurações › Fiscal — NFGás: unidades consumidoras e medidor
     const section = await screen.findByRole("region", { name: "NFGás — unidades consumidoras e medidores" });
     await u.click(await within(section).findByRole("button", { name: "Cadastrar unidade" }));
     await u.selectOptions(await within(section).findByLabelText("Contrato da unidade"), CONTRACT_2_ID);
-    await u.selectOptions(within(section).getByLabelText("Serviço do gás"), PRODUCT_2_ID);
+    await u.selectOptions(within(section).getByLabelText("Produto do gás (mercadoria)"), PRODUCT_2_ID);
     await u.type(within(section).getByLabelText("Código da unidade"), "UC-80");
     await u.type(within(section).getByLabelText(/Município da instalação/u), "5208707");
     await u.type(within(section).getByLabelText(/Classificação do item \(cClass\)/u), "0200101");

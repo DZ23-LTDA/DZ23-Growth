@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { CNPJ_BASE_PATH } from './cnpj-stub.mjs';
+import { CNPJ_BASE_PATH, registerCnpjFixture } from './cnpj-stub.mjs';
 import { createTestCertificate, findOpenssl, readExampleEnv, secret, waitHttp } from './first-use-stack.mjs';
 import { startProviderStubs } from './provider-stubs.mjs';
 import { assertLocalDockerImage, createPrivateRunDir, writePrivateFile } from '../../scripts/lib/f4-pilha-guardas.mjs';
@@ -42,6 +42,8 @@ export const F4_PORTS = Object.freeze({
   api: 3404, app: 4198, preview: 4199, stubHttps: 59573, stubHttp: 59574, control: 59586,
   // Portas padrão dos simuladores fiscais (plano F4: Focus 4670, open_notas_br/NFS-e Nacional 4680).
   focus: 4670, openNotas: 4680, storage: 59590,
+  // F4-M9: parceiro de cobrança (boleto) da F3 — a NFGas exige a linha digitável da cobrança do ciclo (gFat/codBarras).
+  partner: 59591,
 });
 /** Pasta da execução (fora do repositório). O config e os specs calculam o mesmo caminho. */
 export const F4_RUN_DIR = join(tmpdir(), 'dz23-f4-j2-execucao');
@@ -69,6 +71,26 @@ export const F4_SPECS = {
   recebidas: ['dono'],
   reforma: ['dono'],
   acesso: ['dono', 'vendedor', 'contador', 'comprador'],
+  // F4-M9 (modelos adicionais): uma empresa por spec e projeto, como as da J2, SEM ramo: o próprio teste faz o cadastro inicial dela pela tela
+  // (/onboarding) com o CNPJ desta entrada, que a base de CNPJ falsa responde com o CNAE do ramo (M9_CNAE): transportadora C, telecom D,
+  // gás E e loja virtual F. `semmotor` fica sem ramo.
+  transporte: ['dono'],
+  telecom: ['dono'],
+  gas: ['dono'],
+  lojavirtual: ['dono'],
+  semmotor: ['dono'],
+};
+
+/**
+ * F4-M9: CNAE (base de CNPJ falsa, formato da BrasilAPI) de cada empresa que o teste cadastra pela tela. O ramo e o subtipo saem da
+ * tabela CNAE → ramo do projeto (`backend/shared/src/cnae-branch-table.ts`): 4930 transporte de carga, 61 telecomunicações,
+ * 3520 gás canalizado, 4791 loja virtual. Endereço sintético na UF de cada uma.
+ */
+export const M9_CNAE = {
+  transporte: { name: 'TRANSPORTADORA C SINTETICO LTDA', code: 4930202, description: 'Transporte rodoviário de carga, exceto produtos perigosos e mudanças, intermunicipal, interestadual e internacional', city: 'GOIANIA', ibge: 5208707, uf: 'GO', cep: '74003010' },
+  telecom: { name: 'TELECOM D SINTETICO LTDA', code: 6110803, description: 'Serviços de comunicação multimídia - SCM', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
+  gas: { name: 'GAS CANALIZADO E SINTETICO LTDA', code: 3520402, description: 'Distribuição de combustíveis gasosos por redes urbanas', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
+  lojavirtual: { name: 'LOJA VIRTUAL F SINTETICO LTDA', code: 4791000, description: 'Comércio varejista pela internet (SINTETICO)', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
 };
 
 function log(event, data = {}) {
@@ -261,6 +283,31 @@ async function assignPresetProfiles(env, companies, plan) {
   }
 }
 
+/**
+ * F4-M9: as empresas que o teste cadastra pela tela (`/onboarding`) precisam do pedido de cadastro que a assinatura real deixa
+ * (`billing_onboarding_requests`, concluído): sem ele o fim do cadastro inicial recusa (OPERATIONAL_ONBOARDING_NOT_FOUND). O seed
+ * da pilha pula a assinatura; aqui fica o registro dela, SINTÉTICO, como se a dona tivesse assinado e criado a senha.
+ */
+async function recordSignupForScreenOnboarding(env, companies, plan) {
+  const { Client } = backendRequire('pg');
+  const client = new Client({ connectionString: env.DATABASE_MIGRATION_URL });
+  await client.connect();
+  try {
+    for (const { key, spec } of plan) {
+      if (!M9_CNAE[spec]) continue;
+      const company = companies[key];
+      const owner = company.users.dono;
+      const person = await client.query('SELECT id::text AS id FROM public.users WHERE lower(email) = lower($1)', [owner.email]);
+      await client.query(`INSERT INTO public.billing_onboarding_requests (id, checkout_session_id, owner_email, owner_name, company_name, tenant_slug, company_slug,
+          plan_code, interval, status, tenant_id, company_id, user_id, metadata)
+        VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $5, 'enterprise', 'monthly', 'completed', $6, $7, $8, '{"origem":"pilha-f4-m9-SINTETICO"}'::jsonb)`,
+      [`cs_test_f4m9_${company.companyId}`, owner.email, owner.name, company.name, `f4m9-${company.companyId}`, company.tenantId, company.companyId, person.rows[0].id]);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 function readBody(request) {
   return new Promise((resolveBody, reject) => {
     const chunks = [];
@@ -330,14 +377,16 @@ async function scopedSelect(env, company, query, params) {
   }
 }
 
-async function startSimulators({ focusToken, tenants }) {
-  const [focus, openNotas] = await Promise.all([
+async function startSimulators({ focusToken, tenants, partnerWebhook }) {
+  const [focus, openNotas, partner] = await Promise.all([
     import(dist('scripts/simuladores/focus-nfe-simulador.js')),
     import(dist('scripts/simuladores/open-notas-simulador.js')),
+    import(dist('scripts/simuladores/parceiro-simulador.js')),
   ]);
   return {
     focus: await focus.startFocusNfeSimulator({ port: F4_PORTS.focus, token: focusToken, slowDelayMs: 0 }),
     openNotas: await openNotas.startOpenNotasSimulator({ port: F4_PORTS.openNotas, tenants, slowDelayMs: 0 }),
+    partner: await partner.startPartnerSimulator({ port: F4_PORTS.partner, webhookToken: partnerWebhook, webhookUrl: `http://127.0.0.1:${F4_PORTS.api}/api/webhooks/payments/simulador`, slowDelayMs: 0 }),
   };
 }
 
@@ -377,6 +426,13 @@ function startControlServer({ env, run, simulators, reference, logLines }) {
       checkJob(body.job);
       checkNow(body.now);
       return runWorker(env, { now: body.now, job: body.job, tenantId: company.tenantId, companyId: company.companyId, force: body.force === true, script: 'worker:financeiro' });
+    },
+    // F4-M9: worker de contratos da F2 (gera a venda e o título de cada competência = o ciclo da NFCom/NFGás), relógio adiantado.
+    'POST /worker/contratos': async (body) => {
+      const company = companyOf(body.company);
+      checkNow(body.now);
+      if (body.now === undefined) throw Object.assign(new Error('now (ISO) obrigatório'), { status: 400 });
+      return runWorker(env, { now: body.now, tenantId: company.tenantId, companyId: company.companyId, script: 'worker:contratos' });
     },
     'POST /consulta': async (body) => ({ rows: await scopedSelect(env, companyOf(body.company), String(body.query ?? ''), body.params) }),
     /** Referência determinística da tentativa (a mesma do backend) e, se pedido, a regra de teste do simulador nela. */
@@ -466,6 +522,19 @@ export async function startF4Stack() {
     cscCode: secret().slice(0, 36).toUpperCase(),
   }]));
   const focusToken = `focus-${secret().slice(0, 40)}`;
+  const partnerWebhook = secret();
+  // F4-M9: a base de CNPJ falsa conhece o CNPJ de cada empresa que o teste cadastra pela tela, com o CNAE do ramo.
+  for (const item of plan) {
+    const cnae = M9_CNAE[item.spec];
+    if (!cnae) continue;
+    registerCnpjFixture({
+      cnpj: item.cnpj, razao_social: cnae.name, nome_fantasia: cnae.name.replace(/ LTDA$/u, ''), descricao_situacao_cadastral: 'ATIVA',
+      data_inicio_atividade: '2021-02-01', cnae_fiscal: cnae.code, cnae_fiscal_descricao: cnae.description, cnaes_secundarios: [],
+      natureza_juridica: 'Sociedade Empresária Limitada', opcao_pelo_simples: false, opcao_pelo_mei: false, logradouro: 'RUA SINTETICA',
+      numero: '100', complemento: '', bairro: 'CENTRO', municipio: cnae.city, codigo_municipio_ibge: cnae.ibge, uf: cnae.uf, cep: cnae.cep,
+      email: null, ddd_telefone_1: '6230000000',
+    });
+  }
 
   const stubs = await startProviderStubs({
     httpsPort: F4_PORTS.stubHttps,
@@ -477,7 +546,10 @@ export async function startF4Stack() {
   });
   const simulators = await startSimulators({
     focusToken,
-    tenants: plan.map((item) => ({ apiKey: fiscal[item.key].openNotasKey, cnpj: item.cnpj, name: `Empresa F4 ${item.key} SINTETICO` })),
+    partnerWebhook,
+    // F4-M9 (ONB-181): só a loja virtual F está credenciada para a DC-e, no papel de emissão própria.
+    tenants: plan.map((item) => ({ apiKey: fiscal[item.key].openNotasKey, cnpj: item.cnpj, name: `Empresa F4 ${item.key} SINTETICO`,
+      ...(item.spec === 'lojavirtual' ? { dcePapeis: ['emissao_propria'] } : {}) })),
   });
   log('simuladores.ready', { focus: F4_PORTS.focus, openNotas: F4_PORTS.openNotas });
   const storage = await startObjectStorage();
@@ -490,6 +562,9 @@ export async function startF4Stack() {
     PORT: String(F4_PORTS.api),
     LOG_LEVEL: 'info',
     RATE_LIMIT_WINDOW: '10 seconds',
+    // F4-M9: um navegador só (127.0.0.1) recarregando a tela a cada passo — as listas de transporte pedem a nota e as ações de cada
+    // linha — passava de 300 pedidos em 10 s (429 na prévia e no `/me`). O limite em si não é o que estes specs provam.
+    RATE_LIMIT_MAX: '900',
     APP_PUBLIC_URL: APP_ORIGIN,
     WEBAUTHN_ORIGIN: APP_ORIGIN,
     WEBAUTHN_RP_ID: 'localhost',
@@ -515,6 +590,11 @@ export async function startF4Stack() {
     FOCUS_NFE_SIMULATOR_URL: `http://127.0.0.1:${F4_PORTS.focus}`,
     OPEN_NOTAS_BR_MODE: 'simulador',
     OPEN_NOTAS_BR_BASE_URL: `http://127.0.0.1:${F4_PORTS.openNotas}`,
+    // F4-M9: boleto da cobrança do ciclo pelo parceiro simulado da F3 (o env recusa o simulador fora de loopback).
+    PAYMENT_BOLETO_PROVIDER: 'simulador',
+    PARTNER_SIMULATOR_URL: `http://127.0.0.1:${F4_PORTS.partner}`,
+    PARTNER_WEBHOOK_SECRET: partnerWebhook,
+    PARTNER_PLATFORM_KEY: '',
     // XML e PDF das notas: armazenamento local desta execução (só 127.0.0.1).
     ...storage.env,
     NODE_EXTRA_CA_CERTS: tls.certPath,
@@ -526,6 +606,7 @@ export async function startF4Stack() {
   await loadFiscalCatalogs(env);
   const seeded = await seedCompanies(env, runTag, plan);
   await assignPresetProfiles(env, seeded, plan);
+  await recordSignupForScreenOnboarding(env, seeded, plan);
   const companies = {};
   for (const item of plan) {
     const company = seeded[item.key];

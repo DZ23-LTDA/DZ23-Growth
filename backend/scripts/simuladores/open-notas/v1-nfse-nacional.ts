@@ -38,6 +38,11 @@ export interface TenantSimulado {
   id: string;
   /** Numeração do v1 (NFS-e Nacional). */
   nextNumber: number;
+  /**
+   * F4-M9 (ONB-181): papéis em que o tenant está credenciado para a DC-e (`marketplace`, `emissao_propria`, `transportadora`),
+   * declarados no item `dce` de `/v2/capacidades`. Ausente = o serviço não informa (o DZ23 trata como credenciamento pendente).
+   */
+  dcePapeis?: readonly string[];
 }
 
 type Status = 'pending' | 'processing' | 'authorized' | 'rejected' | 'error' | 'cancelled';

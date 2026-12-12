@@ -73,7 +73,8 @@ export interface OpenNotasSimulator {
 export interface OpenNotasSimulatorOptions {
   port?: number;
   host?: string;
-  tenants?: Array<{ apiKey: string; cnpj: string; name?: string }>;
+  /** `dcePapeis` (F4-M9, ONB-181): papéis credenciados da DC-e que `/v2/capacidades` declara para o tenant. */
+  tenants?: Array<{ apiKey: string; cnpj: string; name?: string; dcePapeis?: readonly string[] }>;
   /** Atraso do cenário ...LENTO (padrão 20 s). */
   slowDelayMs?: number;
   /** Segredo do aviso (ONB-060); sem segredo, o simulador não gera aviso. */
@@ -88,7 +89,8 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
   const slowDelayMs = Math.min(Math.max(options.slowDelayMs ?? 20_000, 0), MAX_DELAY_MS);
   const tenants = new Map<string, TenantSimulado>();
   for (const tenant of options.tenants ?? [{ apiKey: OPEN_NOTAS_SIM_DEFAULT_API_KEY, cnpj: OPEN_NOTAS_SIM_DEFAULT_CNPJ }]) {
-    tenants.set(tenant.apiKey, { apiKey: tenant.apiKey, cnpj: tenant.cnpj.toUpperCase(), name: tenant.name ?? 'Empresa SINTETICO', id: randomUUID(), nextNumber: 1 });
+    tenants.set(tenant.apiKey, { apiKey: tenant.apiKey, cnpj: tenant.cnpj.toUpperCase(), name: tenant.name ?? 'Empresa SINTETICO', id: randomUUID(), nextNumber: 1,
+      ...(tenant.dcePapeis ? { dcePapeis: Object.freeze([...tenant.dcePapeis]) } : {}) });
   }
   const requests: OpenNotasSimulatorRequest[] = [];
   const notices: AvisoSimulado[] = [];

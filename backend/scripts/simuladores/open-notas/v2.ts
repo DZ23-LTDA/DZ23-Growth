@@ -565,6 +565,8 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
                 modelo: modelo.rota, motor: true, emitir: true, eventos: eventosDoModelo(modelo.rota),
                 inutilizacao: { disponivel: modelo.inutilizacao, ate: null }, recebidos: modelo.recebidos, contingencia: modelo.contingencia, pdf: true,
                 leiaute: modelo.leiaute, finalidades: [...(modelo.finalidades ?? [])],
+                // F4-M9 (ONB-181): o papel credenciado da DC-e, só quando o tenant tem (sem a lista = não informado).
+                ...(modelo.tipo === 'dce' && tenant.dcePapeis ? { papeis: [...tenant.dcePapeis] } : {}),
               })),
               ...MODELOS_SEM_MOTOR.map((modelo) => ({ modelo, motor: false })),
             ],

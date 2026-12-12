@@ -94,6 +94,15 @@ const FIXTURES = {
   },
 };
 
+/**
+ * F4-M9: CNPJs SINTÉTICOS desta execução (um por empresa que o teste cria pela tela), com o CNAE que sugere o ramo — a pilha
+ * da F4 registra antes de subir o backend. Mesmo formato da BrasilAPI dos casos fixos acima.
+ */
+const RUN_FIXTURES = new Map();
+export function registerCnpjFixture(payload) {
+  RUN_FIXTURES.set(String(payload.cnpj).toUpperCase(), payload);
+}
+
 /** Pedidos recebidos (para o teste conferir que a consulta passou mesmo pelo stub). */
 export const cnpjRequests = [];
 
@@ -103,7 +112,7 @@ export function handleCnpjRequest(request, response) {
   if (!url.pathname.startsWith(`${CNPJ_BASE_PATH}/`)) return false;
   const cnpj = decodeURIComponent(url.pathname.slice(CNPJ_BASE_PATH.length + 1)).toUpperCase();
   cnpjRequests.push({ cnpj, at: new Date().toISOString() });
-  const payload = FIXTURES[cnpj];
+  const payload = FIXTURES[cnpj] ?? RUN_FIXTURES.get(cnpj);
   if (request.method !== 'GET') {
     response.writeHead(405, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ message: 'method not allowed' }));

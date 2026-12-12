@@ -157,4 +157,33 @@ describe("useMe — acesso efetivo junto da sessão (F1-C5)", () => {
     expect(apiGet).toHaveBeenCalledTimes(1);
     expect(useAuthStore.getState().accessCompanyId).toBe(tenant.company.id);
   });
+
+  // F4-M9 (achado no navegador): o /me valida a sessão com o UserSchema; sem `backendRole` no esquema o zod tirava o papel do
+  // servidor do usuário gravado no authStore, e a dona do inquilino deixava de ver "Adicionar empresa" no seletor (canAddCompany).
+  it("mantém no authStore o papel do servidor (effectiveRole) que o /api/auth/me devolve", async () => {
+    apiGet.mockResolvedValue({
+      data: {
+        user: { userId: user.id, name: "Dona", status: "active" },
+        tenant: { tenantId: "tenant-1" },
+        companies: [{ id: tenant.company.id, companyId: tenant.company.id, name: "Empresa de teste", businessBranch: null, role: "tenant_owner", profileName: "Dono" }],
+        activeCompanyId: tenant.company.id,
+        access: { profileId: "p-dono", profileName: "Dono", isOwner: true, grants: [], scopes: { bankAccountIds: "all", costCenterIds: "all" } },
+        memberships: { tenantRole: "tenant_owner", companyRole: "company_owner", status: "active", roles: ["company_owner", "tenant_owner"] },
+        permissions: [],
+        effectiveRole: "tenant_owner",
+        onboardingRequired: false,
+        nextRoute: null,
+      },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(useAuthStore.getState().access?.profileName).toBe("Dono"));
+    expect(useAuthStore.getState().user?.backendRole).toBe("tenant_owner");
+  });
 });

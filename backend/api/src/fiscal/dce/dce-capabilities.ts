@@ -46,6 +46,38 @@ export function dceRolesFromCapabilitiesItem(item: unknown): DceEmitterRole[] | 
   return DCE_EMITTER_ROLES.filter((role) => found.has(role));
 }
 
+/** O que a porta precisa do roteador de emissores (`FiscalProviderRouter.forIssue`): o emissor do modelo e o contexto dele. */
+export interface DceEmitterRouter {
+  forIssue(scope: DceScope, input: { type: 'dce'; establishmentId: string; cityIbge: null }): Promise<{ providerId: string; client: unknown; context: unknown }>;
+}
+
+interface LiveCapabilitiesReader {
+  loadCapabilities(context: unknown): Promise<{ dceRoles?: readonly string[] | null }>;
+}
+
+const readsLiveCapabilities = (client: unknown): client is LiveCapabilitiesReader =>
+  typeof client === 'object' && client !== null && typeof (client as { loadCapabilities?: unknown }).loadCapabilities === 'function';
+
+/**
+ * F4-M9 (achado no navegador): os papéis credenciados lidos do emissor do modelo `dce` no estabelecimento — o `open_notas_br`
+ * diz em `/v2/capacidades` (ONB-181). Falha fechada: outro emissor, roteador que recusa, emissor fora do ar ou item sem a lista
+ * = `null` (credenciamento pendente; nada é enviado).
+ */
+export function liveDceRoleCapabilities(router: DceEmitterRouter): DceRoleCapabilities {
+  return {
+    async rolesFor(scope, establishmentId) {
+      try {
+        const route = await router.forIssue(scope, { type: 'dce', establishmentId, cityIbge: null });
+        if (route.providerId !== 'open_notas_br' || !readsLiveCapabilities(route.client)) return null;
+        const live = await route.client.loadCapabilities(route.context);
+        return live.dceRoles ? dceRolesFromCapabilitiesItem({ papeis: [...live.dceRoles] }) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
 /** `true` credenciado; `false` o provedor informou e o papel não está; `null` o provedor não informou. */
 export async function dceRoleStatus(capabilities: DceRoleCapabilities, scope: DceScope, establishmentId: string, role: DceEmitterRole): Promise<boolean | null> {
   const roles = await capabilities.rolesFor(scope, establishmentId);

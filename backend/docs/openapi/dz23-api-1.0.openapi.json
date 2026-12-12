@@ -116105,7 +116105,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Corpo manual { idempotencyKey (16–128), previewHash (da prévia), type (nfe, nfce, nfse, nfse_nacional, cte, cteos, cte_simplificado, mdfe, dce, nfcom, nfgas), establishmentId, manualOperationId, manual { factDate, recipientPartyId, referencedDocumentId?, items[{ itemId, description, quantity, unitPriceCents, productId }], notes?, payments?[{ method, amountCents, dueDate }] } } ou por origem { idempotencyKey, previewHash, type, establishmentId, origin { kind (prestacao_transporte → cte/cteos/cte_simplificado; declaracao_conteudo → dce; manifesto → mdfe), id } } — os dados vêm da origem guardada. Uma nota viva por operação; \"autorizada\" só com a prova do modelo vinda do emissor. Exige notas fiscais: criar.",
+        "description": "Corpo manual { idempotencyKey (16–128), previewHash (da prévia), type (nfe, nfce, nfse, nfse_nacional, cte, cteos, cte_simplificado, mdfe, dce, nfcom, nfgas), establishmentId, manualOperationId, manual { factDate, recipientPartyId, referencedDocumentId?, items[{ itemId, description, quantity, unitPriceCents, productId }], notes?, payments?[{ method, amountCents, dueDate }] } } ou por origem { idempotencyKey, previewHash, type, establishmentId, origin { kind (prestacao_transporte → cte/cteos/cte_simplificado; declaracao_conteudo → dce; manifesto → mdfe; contrato_ciclo → nfcom/nfgas, id <contrato>:<ciclo>), id } } — os dados vêm da origem guardada. Uma nota viva por operação; \"autorizada\" só com a prova do modelo vinda do emissor. Exige notas fiscais: criar.",
         "security": [
           {
             "bearerAuth": []

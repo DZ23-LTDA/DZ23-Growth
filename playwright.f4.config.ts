@@ -34,7 +34,7 @@ process.env.E2E_F4 = "1";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /f4-(venda-nota-cancelamento|idempotencia-incerteza|nfse-dois-municipios|recebidas-manifestacao|reforma-cenarios|acesso-segredos)\.spec\.ts$/u,
+  testMatch: /f4-(venda-nota-cancelamento|idempotencia-incerteza|nfse-dois-municipios|recebidas-manifestacao|reforma-cenarios|acesso-segredos|transporte-cte-mdfe|nfcom-nfgas-dce|modelos-sem-motor)\.spec\.ts$/u,
   timeout: 600_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

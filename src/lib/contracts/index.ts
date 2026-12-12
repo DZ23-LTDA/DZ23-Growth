@@ -46,6 +46,11 @@ export const UserSchema = z.object({
   role: AppRoleSchema,
   permissions: z.array(PermissionSchema).default([]),
   isPlatformAdmin: z.boolean().optional(),
+  /**
+   * Papel que o servidor mandou (`effectiveRole` do login e do `/me`). F4-M9: sem ele aqui o zod o tirava da sessão gravada
+   * pelo `useMe`, e quem decide pelo papel do inquilino ("Adicionar empresa", onboarding obrigatório) via `undefined`.
+   */
+  backendRole: z.string().min(1).optional(),
 });
 export type UserContract = z.infer<typeof UserSchema>;
 
