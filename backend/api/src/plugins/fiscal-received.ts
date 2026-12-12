@@ -54,6 +54,7 @@ import type {
  *   GET  /api/fiscal/v2/received/:id       ver     detalhe + arquivos guardados (metadados, sem conteúdo)
  *   POST /api/fiscal/v2/received/capture   editar  captura agora pelo cursor do estabelecimento; intervalo mínimo da
  *                                                  fonte → 429 com Retry-After; nunca manifesta
+ *   GET  /api/fiscal/v2/received/capture-targets   editar  FIX-O13: estabelecimentos ativos que a captura consulta
  * F4-F2 (manifestação do destinatário, REQ-F4-013):
  *   GET  /api/fiscal/v2/received/:id/manifestation/preview?kind=   editar  prévia: prazo com fonte, sequência, previewHash
  *   POST /api/fiscal/v2/received/:id/manifestation                 editar  manifesta (confirmação vinculada à prévia; 202 incerta)
@@ -188,6 +189,12 @@ const schemas = {
       429: errorEnvelope(429, codesWith(429), 'A fonte pediu para esperar o intervalo mínimo antes de consultar de novo'),
       503: errorEnvelope(503, ['AUDIT_WRITE_FAILED', ...codesWith(503)], 'Emissor ou trilha fora do ar; nada foi gravado'),
     },
+  },
+  captureTargets: {
+    tags, security, summary: 'Estabelecimentos que "Buscar agora" consulta',
+    description: 'FIX-O13: os estabelecimentos ativos da empresa (id, CNPJ e se é a matriz) para a captura das notas recebidas, para quem manifesta '
+      + 'sem ver as configurações fiscais (o comprador). Nada de configuração. Exige notas recebidas: editar.',
+    response: common,
   },
   manifestationPreview: {
     tags, security, summary: 'Prévia da manifestação do destinatário',
@@ -334,6 +341,12 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse({ received: await service.get(contextOf(request, session), id.toLowerCase()) }, request.id);
+  });
+
+  app.get('/api/fiscal/v2/received/capture-targets', { schema: schemas.captureTargets, preValidation: accessFirst('edit') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    emptyQuery.parse(request.query ?? {});
+    return successResponse({ establishments: await service.captureTargets(contextOf(request, session)) }, request.id);
   });
 
   app.post('/api/fiscal/v2/received/capture', { schema: schemas.capture, preValidation: accessFirst('edit') }, async (request, reply) => {

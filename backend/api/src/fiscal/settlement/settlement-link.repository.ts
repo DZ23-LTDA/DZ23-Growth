@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { financialEffectEnvironments, generatesFinancialEffect } from '../issuance/financial-effects.js';
 import { SETTLEMENT_LINK_CONSUMER, SETTLEMENT_LINK_EVENT_TYPES } from './settlement-link.service.js';
 
+import type { SQL } from 'drizzle-orm';
 import type { AccountingEventReader, AccountingScope } from '../../accounting-events/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FiscalEnvironment } from '../providers/fiscal-provider.port.js';
@@ -155,12 +156,32 @@ export class PostgresSettlementFiscalReader implements SettlementFiscalReader<Da
     // FIX-O9: em produção, simulação também não).
     const environments = sql.join(financialEffectEnvironments().map((environment) => sql`${environment}`), sql`, `);
     // F4-J2: como em `document()`, a nota da venda/PDV vale também pela origem gravada nela (o vínculo pode ainda não existir).
+    // FIX-O13 (item 1): ramos separados, cada um por índice (antes: COALESCE … OR … sobre o LEFT JOIN, que varria as notas da
+    // empresa). O resultado é o mesmo: com vínculo, vale o vínculo (`sales_document_id` é sempre preenchido; `pos_sale_id`, só
+    // quando há); sem ele, a origem gravada na nota, em minúsculas (COLLATE public.dz23_sem_caixa, comparação sem caixa, migração
+    // 20261210001460: sob RLS o índice só serve condição leakproof, e lower() não é). Tenant e empresa em todos os ramos.
+    const tenant = sql`${scope.tenantId}::uuid`;
+    const companyId = sql`${scope.companyId}::uuid`;
+    const branches: SQL[] = [];
+    if (sale) {
+      branches.push(sql`SELECT o.fiscal_document_id FROM public.fiscal_document_origins AS o
+          WHERE o.tenant_id = ${tenant} AND o.company_id = ${companyId} AND o.sales_document_id = ${sale}::uuid`);
+      branches.push(sql`SELECT n.id FROM public.fiscal_documents AS n
+          WHERE n.tenant_id = ${tenant} AND n.company_id = ${companyId} AND n.model_version = 2 AND n.origin_kind = 'venda' AND n.origin_id = ${sale} COLLATE public.dz23_sem_caixa
+            AND NOT EXISTS (SELECT 1 FROM public.fiscal_document_origins AS v WHERE v.tenant_id = n.tenant_id AND v.company_id = n.company_id AND v.fiscal_document_id = n.id)`);
+    }
+    if (pos) {
+      branches.push(sql`SELECT o.fiscal_document_id FROM public.fiscal_document_origins AS o
+          WHERE o.tenant_id = ${tenant} AND o.company_id = ${companyId} AND o.pos_sale_id = ${pos}::uuid`);
+      branches.push(sql`SELECT n.id FROM public.fiscal_documents AS n
+          WHERE n.tenant_id = ${tenant} AND n.company_id = ${companyId} AND n.model_version = 2 AND n.origin_kind = 'pdv' AND n.origin_id = ${pos} COLLATE public.dz23_sem_caixa
+            AND NOT EXISTS (SELECT 1 FROM public.fiscal_document_origins AS v WHERE v.tenant_id = n.tenant_id AND v.company_id = n.company_id AND v.fiscal_document_id = n.id
+              AND v.pos_sale_id IS NOT NULL)`);
+    }
     const result = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status, d.document_cents
       FROM public.fiscal_documents AS d
-      LEFT JOIN public.fiscal_document_origins AS o ON o.tenant_id = d.tenant_id AND o.company_id = d.company_id AND o.fiscal_document_id = d.id
-      WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid
-        AND (COALESCE(o.sales_document_id::text, CASE WHEN d.origin_kind = 'venda' THEN lower(d.origin_id) END) = ${sale}
-          OR COALESCE(o.pos_sale_id::text, CASE WHEN d.origin_kind = 'pdv' THEN lower(d.origin_id) END) = ${pos})
+      WHERE d.tenant_id = ${tenant} AND d.company_id = ${companyId}
+        AND d.id IN (${sql.join(branches, sql` UNION `)})
         AND d.model_version = 2 AND d.purpose = 'normal' AND d.environment IN (${environments}) AND d.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada')
       ORDER BY d.created_at, d.id`);
     return (result.rows as Array<{ id: string; status: string; document_cents: string | number | null }>)

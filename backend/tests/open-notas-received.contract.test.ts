@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { FiscalArchiveService, inMemoryFiscalArchiveBackend } from '../api/src/fiscal/archive/index.js';
+import { inspectFiscalXml } from '../api/src/fiscal/archive/xml-inspector.js';
+import { readPayableInstallments } from '../api/src/fiscal/received/payable-suggestion.service.js';
 import { inMemoryFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { ProviderError } from '../api/src/fiscal/providers/index.js';
 import {
@@ -70,7 +72,7 @@ describe('F4-F1: cliente /v2/recebidos contra o simulador 4680', () => {
     await expect(client().listReceivedPage(ctx(), { cursor: 'cursor com espaço', limit: 10 })).rejects.toBeInstanceOf(ProviderError);
   });
 
-  it('captura ponta a ponta com o simulador: 3 recebidas na empresa de um estabelecimento; o XML do simulador não prova a nota e não é guardado', async () => {
+  it('captura ponta a ponta com o simulador: 3 recebidas na empresa de um estabelecimento; o XML completo SINTÉTICO do CT-e e da NFS-e é guardado', async () => {
     const scope = { tenantId: 'tenant-sintetico', companyId: 'empresa-a' };
     const establishment = { ...scope, id: '11111111-1111-4111-8111-111111111111', cnpj: CNPJ_SINTETICO, isHeadOffice: true, active: true };
     const clock = { now: () => new Date('2026-12-10T15:00:00.000Z') };
@@ -85,9 +87,56 @@ describe('F4-F1: cliente /v2/recebidos contra o simulador 4680', () => {
     const service = new FiscalReceivedService({ backend, source, archive, clock });
     const report = await service.capture({ ...scope, actorId: 'comprador-1', actorKind: 'pessoa', audit: async () => undefined }, establishment.id);
     expect(report).toMatchObject({ inserted: 3, ignoredWithoutRecipient: 0, complete: true });
-    // CT-e e NFS-e vêm "completo" no simulador, mas o XML dele (docRecebido) não traz a prova do leiaute: fica sem guardar.
-    expect(report).toMatchObject({ xmlStored: 0, xmlFailed: 2 });
+    // FIX-O13 (item 7a): CT-e e NFS-e vêm "completo" e o simulador devolve o XML SINTÉTICO no leiaute do modelo (antes um
+    // <docRecebido> de marcação, recusado pela conferência): os dois são guardados.
+    expect(report).toMatchObject({ xmlStored: 2, xmlFailed: 0 });
     expect(backend.repository.rows.map((row) => row.model).sort()).toEqual(['cte', 'nfe', 'nfse_nacional']);
+  });
+
+  it('FIX-O13 (7a): o XML completo de cada recebida é SINTÉTICO, bem formado, no leiaute do modelo e marcado; a NF-e traz as duplicatas', async () => {
+    const page = await client().listReceivedPage(ctx(), { cursor: null, limit: 10 });
+    const expectedKind = { nfe: 'nfe', cte: 'cte', nfse_nacional: 'nfse' } as const;
+    for (const item of page.items) {
+      const body = await client().downloadReceivedXml(ctx(), { accessKey: item.accessKey });
+      const inspection = inspectFiscalXml(body);
+      expect(inspection, item.model).toMatchObject({ kind: expectedKind[item.model as keyof typeof expectedKind], accessKey: item.accessKey,
+        emitterCnpj: item.issuerCnpj, environment: '2', simulated: true });
+      expect(Buffer.from(body).toString('utf8'), item.model).not.toContain('docRecebido');
+    }
+    const nfe = page.items.find((item) => item.model === 'nfe')!;
+    const parcels = readPayableInstallments(await client().downloadReceivedXml(ctx(), { accessKey: nfe.accessKey }));
+    expect(parcels.valid).toBe(true);
+    expect(parcels.installments).toEqual([{ number: '001', dueDate: '2027-01-07', amountCents: 61_728 }, { number: '002', dueDate: '2027-02-06', amountCents: 61_728 }]);
+    expect(parcels.installments.reduce((sum, row) => sum + row.amountCents, 0)).toBe(nfe.totalCents);
+  });
+
+  it('FIX-O13 (7a): depois da ciência, a distribuição traz a NF-e COMPLETA num NSU novo (como a SEFAZ) e a captura guarda o XML com as duplicatas', async () => {
+    const apiKey = 'onb-SINTETICO-chave-recebidas-o13-0002';
+    const local = await startOpenNotasSimulator({ tenants: [{ apiKey, cnpj: CNPJ_SINTETICO }] });
+    try {
+      const own = () => new OpenNotasReceivedClient({ mode: 'simulador', baseUrl: local.url });
+      const context: ProviderContext = { ...ctx(apiKey) };
+      const first = await own().listReceivedPage(context, { cursor: null, limit: 10 });
+      const nfe = first.items.find((item) => item.model === 'nfe')!;
+      expect(nfe.payloadKind).toBe('resumo');
+      // A ciência (POST /v2/recebidos/{chave}/manifestacao) — como o DZ23 manda.
+      const response = await fetch(`${local.url}/v2/recebidos/${nfe.accessKey}/manifestacao`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'idempotency-key': 'ciencia-o13-SINTETICO-0001' },
+        body: JSON.stringify({ tipo: 'ciencia', idempotencia: 'ciencia-o13-SINTETICO-0001' }),
+      });
+      expect(response.status).toBe(201);
+      // A distribuição ganha um documento novo (NSU maior): a mesma NF-e, agora completa, com a ciência.
+      const again = await own().listReceivedPage(context, { cursor: null, limit: 10 });
+      expect(again.items).toHaveLength(4);
+      const complete = again.items.at(-1)!;
+      expect(complete).toMatchObject({ model: 'nfe', accessKey: nfe.accessKey, payloadKind: 'completo', manifestation: 'ciencia', totalCents: nfe.totalCents });
+      expect(complete.nsu > nfe.nsu).toBe(true);
+      // O XML que a captura baixa é o completo, com as duplicatas que viram as parcelas da conta a pagar.
+      const parcels = readPayableInstallments(await own().downloadReceivedXml(context, { accessKey: nfe.accessKey }));
+      expect(parcels.installments.map((row) => row.amountCents)).toEqual([61_728, 61_728]);
+    } finally {
+      await local.close();
+    }
   });
 
   it('normalização: item sem chave/emitente/modelo é descartado; destinatário e manifestação lidos quando vierem', () => {

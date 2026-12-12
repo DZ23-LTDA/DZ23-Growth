@@ -65,6 +65,29 @@ export async function createCompanyCustomer(page: Page) {
   await expect(dialog).toBeHidden();
 }
 
+/**
+ * FIX-O13 (item 3): cliente PJ cadastrado À MÃO (sem a busca por CNPJ nem por CEP), com o município IBGE digitado no campo
+ * novo do endereço — a nota exige o município, e antes ele só vinha das buscas. Mesmo nome e CNPJ do cliente da busca.
+ */
+export async function createCompanyCustomerManual(page: Page, address: { street: string; number: string; district: string; city: string; uf: string; cityIbge: string; postalCode: string }) {
+  await openRoute(page, "/dashboard/contatos?novo=1");
+  const dialog = page.getByRole("dialog", { name: "Novo cliente" });
+  await dialog.getByText("Empresa", { exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Nome", exact: true }).fill(CUSTOMER_NAME);
+  await dialog.getByRole("textbox", { name: "CNPJ" }).fill(CUSTOMER_CNPJ);
+  await dialog.getByRole("textbox", { name: "E-mail" }).fill("compras@cliente-sintetico.test");
+  await dialog.getByRole("button", { name: "Adicionar endereço" }).click();
+  await dialog.getByLabel("CEP", { exact: true }).fill(address.postalCode);
+  await dialog.getByLabel("Rua", { exact: true }).fill(address.street);
+  await dialog.getByLabel("Número", { exact: true }).fill(address.number);
+  await dialog.getByLabel("Bairro", { exact: true }).fill(address.district);
+  await dialog.getByLabel("Cidade", { exact: true }).fill(address.city);
+  await dialog.getByLabel("UF", { exact: true }).selectOption(address.uf);
+  await dialog.getByLabel("Município (código IBGE)", { exact: true }).fill(address.cityIbge);
+  await dialog.getByRole("button", { name: "Salvar" }).click();
+  await expect(dialog).toBeHidden();
+}
+
 /** Município do cliente (IBGE) que a nota usa: São Paulo. */
 export const CUSTOMER_CITY_IBGE = IBGE_SAO_PAULO;
 

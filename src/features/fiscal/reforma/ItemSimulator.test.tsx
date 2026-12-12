@@ -249,6 +249,18 @@ describe("ItemSimulator — simulador por item da Reforma (F4-I6)", () => {
     expect(server.calls.filter((call) => call.path === "/api/fiscal/operation-rules")).toHaveLength(0);
   });
 
+  it("FIX-O14: enquanto as regras da nova data não chegam, não deixa simular com a lista da data anterior", async () => {
+    const user = userEvent.setup();
+    renderSimulator();
+    await screen.findByRole("option", { name: "Venda de mercadoria" });
+    expect(screen.getByRole("button", { name: "Simular" })).toBeEnabled();
+    server.overrides.set("GET /api/fiscal/operation-rules", () => new Promise(() => undefined) as never);
+    await user.clear(screen.getByLabelText("Data do fato gerador"));
+    await user.type(screen.getByLabelText("Data do fato gerador"), "2027-01-15");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Simular" })).toBeDisabled());
+    server.overrides.delete("GET /api/fiscal/operation-rules");
+  });
+
   it("sem regras de operação: vazio com o passo seguinte", async () => {
     server.rules = [];
     renderSimulator();
@@ -363,5 +375,23 @@ describe("ItemSimulator — regras pedidas com a data (F4-J2)", () => {
     await screen.findByRole("option", { name: "Venda de mercadoria" });
     const call = server.calls.find((item) => item.method === "GET" && item.path === "/api/fiscal/operation-rules");
     expect(call?.query).toMatchObject({ on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) });
+  });
+
+  it("FIX-O13 (9): as regras são as vigentes na DATA DO FATO simulada (não na de hoje), e trocar a data não apaga o que foi digitado", async () => {
+    const user = userEvent.setup();
+    renderSimulator();
+    await screen.findByRole("option", { name: "Venda de mercadoria" });
+    await user.type(screen.getByLabelText("Descrição do item"), "Caneta azul");
+    await user.clear(screen.getByLabelText("Data do fato gerador"));
+    await user.type(screen.getByLabelText("Data do fato gerador"), "2027-03-15");
+    await waitFor(() => {
+      const asked = server.calls.filter((item) => item.method === "GET" && item.path === "/api/fiscal/operation-rules").map((item) => item.query?.on);
+      expect(asked).toContain("2027-03-15");
+    });
+    // Data incompleta no meio da digitação nunca vai ao servidor.
+    const asked = server.calls.filter((item) => item.method === "GET" && item.path === "/api/fiscal/operation-rules").map((item) => String(item.query?.on));
+    expect(asked.every((on) => /^\d{4}-\d{2}-\d{2}$/u.test(on))).toBe(true);
+    expect(screen.getByLabelText("Descrição do item")).toHaveValue("Caneta azul");
+    expect(screen.getByRole("option", { name: "Venda de mercadoria" })).toBeInTheDocument();
   });
 });

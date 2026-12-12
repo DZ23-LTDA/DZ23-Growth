@@ -29,7 +29,7 @@ import {
   xmlAutorizadoSintetico,
   xmlEventoSintetico,
 } from './prova.js';
-import { MANIFESTACAO_TP_EVENTO, recebidosSinteticos, type Recebido } from './recebidos.js';
+import { MANIFESTACAO_TP_EVENTO, recebidosSinteticos, xmlRecebidoSintetico, type Recebido } from './recebidos.js';
 import { regraDaReferencia, type RegraTeste } from './regras-teste.js';
 import type { TenantSimulado } from './v1-nfse-nacional.js';
 import { entregarAviso, montarAviso, type AvisoSimulado } from './webhook.js';
@@ -371,8 +371,11 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     const definicao: DefinicaoEvento = conferirEvento(doc.modelo.rota, body.tipo, body.dados, doc.estado, doc.autorizadoEm, agora);
     const tipo = String(body.tipo);
     const seq = doc.eventos.filter((item) => item.tipo === tipo).length + 1;
+    // FIX-O13 (item 7b): a NFS-e (Nacional e municipal) não tem nProt na AUTORIZAÇÃO, mas o evento registrado tem o número
+    // dele (ONB-031 "protocolo do evento"; rota ONB-052 "XML do evento com o protocolo do evento"): a prova e o XML do
+    // evento levam um protocolo SINTÉTICO de 15 dígitos (antes não levavam, e o DZ23 recusava o XML do cancelamento).
     const prova: Record<string, unknown> = doc.modelo.digitosProtocolo === null
-      ? { tpEvento: definicao.tpEvento, nSeqEvento: seq, cStat: '135', xMotivo: 'Evento registrado (SINTETICO)', dhProc: isoBrasilia(agora) }
+      ? { tpEvento: definicao.tpEvento, nSeqEvento: seq, nProt: protocoloSintetico(15), cStat: '135', xMotivo: 'Evento registrado (SINTETICO)', dhProc: isoBrasilia(agora) }
       : { tpEvento: definicao.tpEvento, nSeqEvento: seq, nProt: protocoloSintetico(doc.modelo.digitosProtocolo), cStat: '135', xMotivo: 'Evento registrado e vinculado (SINTETICO)', dhRegEvento: isoBrasilia(agora) };
     // F4-FIX-O8 (item 6): a prova do evento de nota com chave traz a chave da nota e o ambiente (o DZ23 exige).
     if (doc.chave !== null) prova.chave = doc.chave;
@@ -426,7 +429,8 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     const item = recebidosDo(tenant).find((entry) => entry.chave === chave);
     if (!item) throw new Recusa(404, 'DOCUMENTO_NAO_ENCONTRADO', 'recebido não encontrado');
     if (acao === 'xml' && method === 'GET') {
-      enviarXml(response, `<?xml version="1.0" encoding="UTF-8"?><docRecebido versao="SIMULADOR-DZ23"><chave>${item.chave}</chave><modelo>${item.modelo}</modelo><xObs>SIMULADOR-DZ23 SINTETICO - SEM VALOR FISCAL</xObs></docRecebido>`);
+      // FIX-O13 (item 7a): XML completo SINTÉTICO no leiaute do modelo (o DZ23 confere e guarda), não mais uma marcação.
+      enviarXml(response, xmlRecebidoSintetico(item, tenant.cnpj));
       return true;
     }
     if (acao === 'manifestacao' && method === 'POST') {
@@ -449,6 +453,14 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
         prova: { tpEvento: MANIFESTACAO_TP_EVENTO[body.tipo], nSeqEvento: 1, nProt: protocoloSintetico(15), cStat: '135', xMotivo: 'Evento registrado (SINTETICO)', dhRegEvento: isoBrasilia(opcoes.agora()), chave: item.chave, tpAmb: '2' },
       };
       item.manifestacao = body.tipo;
+      // FIX-O13 (item 7a): com ciência ou confirmação, a SEFAZ passa a distribuir a NF-e COMPLETA (procNFe) num NSU novo; o
+      // simulador acrescenta o documento completo ao fim da distribuição do tenant (a captura seguinte baixa o XML).
+      if (item.modelo === 'nfe' && item.tipo === 'resumo' && (body.tipo === 'ciencia' || body.tipo === 'confirmacao')) {
+        const lista = recebidosDo(tenant);
+        const ultimo = lista.reduce((maior, entrada) => (entrada.nsu > maior ? entrada.nsu : maior), '0');
+        const nsu = String(BigInt(ultimo) + 1n).padStart(ultimo.length, '0');
+        lista.push({ ...item, nsu, tipo: 'completo', manifestacao: body.tipo });
+      }
       manifestacoes.set(chaveIdem, { hash, resposta });
       responder(response, 201, resposta);
       return true;

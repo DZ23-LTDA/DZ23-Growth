@@ -230,6 +230,10 @@ export function receivedRoutes(fake: FakeReceived): ApiRoutes {
         if (fake.alertsFail) throw apiError(500, "INTERNAL", "Falha SINTETICA nos alertas.");
         return ok({ count: fake.alertsCount ?? fake.alerts.length, alerts: fake.alerts.slice(0, Number(query?.limit ?? 50)) });
       }
+      // FIX-O13 (item 4): os estabelecimentos que a captura consulta (para quem manifesta sem ver as configurações fiscais).
+      if (path === "/api/fiscal/v2/received/capture-targets") {
+        return ok({ establishments: [{ id: "11111111-0000-4000-8000-000000000001", cnpj: "12345678000195", isHeadOffice: true }] });
+      }
       if (path === "/api/finance/categories") return ok({ items: CATEGORIES });
       if (path === "/api/finance/cost-centers") return ok({ items: COST_CENTERS });
       if (/\/received\/[^/]+\/manifestation\/preview$/u.test(path)) {

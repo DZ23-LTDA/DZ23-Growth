@@ -98,7 +98,8 @@ describe('F4-SRV-TELAS C1: impostos por item com a fonte, do snapshot do cálcul
     const calculation = response.body.data.calculation;
     expect(calculation.id).toBe(document.calculationId);
     expect(calculation.items).toEqual([{
-      itemId: '1', cfop: null,
+      // FIX-O13 (item 6): o compositor SINTETICO não grava a descrição do item no cálculo → null (a tela mostra "Item 1").
+      itemId: '1', description: null, cfop: null,
       taxes: [{ taxKind: 'icms', cst: '00', baseCents: 10_000, ratePpm: 180_000, amountCents: 1_800, informative: false, withheld: false,
         rule: 'regra-sintetico@v1', source: CATALOG_SOURCE }],
     }]);

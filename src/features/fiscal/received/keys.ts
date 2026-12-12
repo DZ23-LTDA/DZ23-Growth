@@ -7,6 +7,7 @@ import type { ManifestKind, ReceivedListParams } from "./api";
 export const receivedKeys = {
   list: (companyId: string, params: ReceivedListParams) => ["fiscal", companyId, "received", "list", params] as const,
   alerts: (companyId: string, limit: number) => ["fiscal", companyId, "received", "alerts", limit] as const,
+  captureTargets: (companyId: string) => ["fiscal", companyId, "received", "capture-targets"] as const,
   // A prévia e a sugestão dos diálogos ficam FORA do prefixo `fiscal`: o envio invalida `["fiscal", empresa]` para refazer as
   // listas, e uma prévia que se refizesse sozinha mudaria por baixo do que a pessoa está confirmando. `nonce` muda a cada
   // "ver a prévia de novo"; os dois somem do cache ao fechar o diálogo.

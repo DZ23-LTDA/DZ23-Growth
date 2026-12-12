@@ -8,12 +8,25 @@ import { useFiscalCompanyId } from "../hooks";
 import { listOperationRules, listSupplierTotals, simulateReformTaxes, type SupplierTotalsParams } from "./api";
 import { reformaKeys } from "./keys";
 
-/** Regras de operação vigentes (o simulador escolhe uma). */
-export function useOperationRules(enabled: boolean) {
+/** AAAA-MM-DD de um dia que existe (a data digitada pela metade nunca vai ao servidor). */
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Regras de operação vigentes NA DATA DO FATO simulada (o simulador escolhe uma). FIX-O13 (item 9): antes valia a data de hoje,
+ * e a simulação de 2027 escolhia entre as regras de hoje. Data fora de AAAA-MM-DD (ou ausente) → hoje em Brasília. Trocar a data
+ * mantém a lista anterior na tela até a nova chegar (o formulário não some).
+ */
+export function useOperationRules(enabled: boolean, factDate?: string) {
   const companyId = useFiscalCompanyId();
+  const on = factDate !== undefined && isIsoDate(factDate) ? factDate : hojeLocal();
   return useQuery({
-    queryKey: reformaKeys.operationRules(companyId),
-    queryFn: () => listOperationRules(hojeLocal()),
+    queryKey: reformaKeys.operationRules(companyId, on),
+    queryFn: () => listOperationRules(on),
+    placeholderData: (previous) => previous,
     staleTime: 60_000,
     retry: false,
     enabled,

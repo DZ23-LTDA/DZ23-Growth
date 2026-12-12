@@ -95,12 +95,6 @@ test.describe("F4-J2 acesso e segredos", () => {
       }
     });
 
-    await test.step("dona busca as notas recebidas (a 1ª busca)", async () => {
-      await openRoute(page, "/dashboard/fiscal?aba=recebidas");
-      await page.getByRole("button", { name: "Buscar agora" }).first().click();
-      await expect(page.getByRole("status").filter({ hasText: "Busca concluída" })).toBeVisible({ timeout: 60_000 });
-    });
-
     await test.step("tela da dona sem segredo (configurações, certificado, CSC e conexão do emissor)", async () => {
       await openRoute(page, SETTINGS_PATH);
       await expect(page.locator("#certificado")).toContainText("Titular");
@@ -150,9 +144,15 @@ test.describe("F4-J2 acesso e segredos", () => {
     await test.step("comprador: busca e dá ciência nas recebidas; não emite", async () => {
       await asPerson(browser, isMobile, company, "comprador", "comprador", async (buyer) => {
         await openRoute(buyer, "/dashboard/fiscal");
-        // A 1ª busca foi da dona: sem ver as configurações fiscais, o comprador só busca pelos estabelecimentos que as notas
-        // já mostram (achado da J2: o comprador não faz a 1ª busca).
         await expect(buyer.getByRole("tab", { name: "Recebidas" })).toHaveAttribute("aria-selected", "true");
+        // FIX-O13 (11): o cabeçalho fala das recebidas (o comprador não vê as emitidas).
+        await expect(buyer.locator("main")).toContainText("As notas recebidas dos fornecedores, com o prazo de manifestação de cada uma.");
+        await expect(buyer.locator("main")).not.toContainText("As notas emitidas, com o estado de cada uma");
+        // FIX-O13 (4): a 1ª busca é do PRÓPRIO comprador (sem ver as configurações fiscais; os estabelecimentos vêm da captura).
+        const search = buyer.getByRole("button", { name: "Buscar agora" }).first();
+        await expect(search).toBeEnabled();
+        await search.click();
+        await expect(buyer.getByRole("status").filter({ hasText: "Busca concluída" })).toBeVisible({ timeout: 60_000 });
         await buyer.getByRole("button", { name: "Ciência — Fornecedor SINTETICO Ltda" }).first().click();
         const dialog = buyer.getByRole("dialog", { name: "Ciência da operação" });
         await dialog.getByRole("button", { name: "Registrar ciência" }).click();
@@ -162,7 +162,7 @@ test.describe("F4-J2 acesso e segredos", () => {
         await buyer.goto("/dashboard/vendas?aba=vendas");
         await expect(buyer.getByRole("button", { name: /^Emitir nota/u })).toHaveCount(0);
         await expectNoSecretOnScreen(buyer, company);
-        summary.comprador = { manifestou: "ciência", emitir: "ausente" };
+        summary.comprador = { primeiraBusca: "feita pelo comprador", manifestou: "ciência", emitir: "ausente" };
       });
     });
 

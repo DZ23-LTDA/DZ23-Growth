@@ -12,7 +12,7 @@ import { useFiscalEstablishments } from "../hooks";
 
 import { payableLink, receivedErrorInfo, type ManifestKind, type ReceivedAlert, type ReceivedListParams, type ReceivedNote } from "./api";
 import { CreatePayableDialog } from "./CreatePayableDialog";
-import { useCaptureReceived, useDownloadReceivedXml, useReceivedAlerts, useReceivedList } from "./hooks";
+import { useCaptureReceived, useCaptureTargets, useDownloadReceivedXml, useReceivedAlerts, useReceivedList } from "./hooks";
 import {
   MANIFESTATION_STATUS_LABELS,
   MANIFEST_BUTTONS,
@@ -85,6 +85,7 @@ export function ReceivedList() {
   const query = useReceivedList(params, canView);
   const alerts = useReceivedAlerts(canView);
   const establishments = useFiscalEstablishments(canView && canSetup);
+  const targets = useCaptureTargets(canView && canManifest);
   const capture = useCaptureReceived();
   const download = useDownloadReceivedXml();
 
@@ -103,8 +104,11 @@ export function ReceivedList() {
 
   const activeEstablishments = (establishments.data ?? NO_ESTABLISHMENTS).filter((item) => item.active);
   const establishmentName = (id: string): string | null => (establishments.data ?? NO_ESTABLISHMENTS).find((item) => item.id === id)?.name ?? null;
-  // Sem acesso à configuração fiscal a lista de estabelecimentos não vem: busca pelos que as notas já mostram.
-  const captureTargets = activeEstablishments.length > 0 ? activeEstablishments.map((item) => item.id) : [...new Set(items.map((note) => note.establishmentId))];
+  // FIX-O13 (item 4): os estabelecimentos vêm da própria captura (quem manifesta, como o comprador, não vê as configurações
+  // fiscais); se essa leitura falhar, os ativos da configuração ou, por fim, os que as notas já mostram.
+  const fromServer = (targets.data ?? []).map((item) => item.id);
+  const captureTargets = fromServer.length > 0 ? fromServer
+    : activeEstablishments.length > 0 ? activeEstablishments.map((item) => item.id) : [...new Set(items.map((note) => note.establishmentId))];
 
   const choose = (next: Filter) => {
     setFilter((current) => (current === next ? null : next));
@@ -230,7 +234,9 @@ export function ReceivedList() {
           kind="empty"
           headingLevel="h2"
           title="Nenhuma nota recebida ainda"
-          description={canManifest ? "As notas que os fornecedores emitirem contra a empresa aparecem aqui. Use Buscar agora para consultar a fonte." : "Quando houver notas recebidas, elas aparecem aqui."}
+          description={canManifest
+            ? "As notas que os fornecedores emitirem contra a empresa aparecem aqui. Use Buscar agora para consultar a fonte."
+            : 'Quando houver notas recebidas, elas aparecem aqui. Quem manifesta as notas recebidas (como o comprador, o financeiro ou o contador) busca as notas novas em "Buscar agora".'}
           {...(canManifest && captureTargets.length > 0 ? { action: { label: "Buscar agora", onClick: () => void searchNow() } } : {})}
         />
       );

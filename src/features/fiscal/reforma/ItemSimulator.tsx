@@ -297,10 +297,10 @@ function SimulationFailure({ error }: { error: unknown }) {
 }
 
 function SimulatorBody() {
-  const rules = useOperationRules(true);
+  const [values, setValues] = useState<FormValues>(initialValues);
+  const rules = useOperationRules(true, values.factDate);
   const establishments = useFiscalEstablishments(true);
   const simulation = useReformaSimulation();
-  const [values, setValues] = useState<FormValues>(initialValues);
   const [errors, setErrors] = useState<Errors>({});
 
   if (rules.isPending || establishments.isPending) return <ScreenState kind="loading" title="Carregando o simulador…" />;
@@ -463,7 +463,7 @@ function SimulatorBody() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={simulation.isPending || kindRules.length === 0}>{simulation.isPending ? "Simulando…" : "Simular"}</Button>
+          <Button type="submit" disabled={simulation.isPending || kindRules.length === 0 || rules.isPlaceholderData}>{simulation.isPending ? "Simulando…" : "Simular"}</Button>
           {kindRules.length === 0 ? (
             <Button asChild variant="outline"><Link to={FISCAL_SETUP_PATH}>Configure a emissão</Link></Button>
           ) : null}

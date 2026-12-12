@@ -77,37 +77,35 @@ test.describe("F4-J2 notas recebidas e manifestação", () => {
       await dialog.getByRole("button", { name: "Fechar" }).first().click();
       const row = noteRow(page, isMobile, SUPPLIER);
       await expect(row).toContainText("Ciência registrada");
-      // Depois da ciência, a distribuição traz a NF-e completa: "Buscar agora" de novo (no ar, a rotina captura-recebidas).
-      await page.getByRole("button", { name: "Buscar agora" }).first().click();
-      // A fonte pode pedir intervalo entre buscas (o aviso diz quando tentar de novo): vale a resposta que a tela der.
-      const answer = page.getByRole("status").filter({ hasText: "Busca concluída" }).or(page.getByRole("alert"));
-      await expect(answer.first()).toBeVisible({ timeout: 60_000 });
-      summary.segundaBusca = (await answer.first().innerText()).trim();
-      const download = row.getByRole("button", { name: `Baixar XML — ${SUPPLIER}` });
-      if (await download.count()) {
-        const waiting = page.waitForEvent("download");
-        await download.click();
-        const target = testInfo.outputPath("nfe-recebida.xml");
-        await (await waiting).saveAs(target);
-        const xml = readFileSync(target, "utf8");
-        expect(xml).toMatch(/<(nfeProc|NFe)\b/u);
-        xmlBytes = Buffer.byteLength(xml);
-        summary.xmlCompleto = { bytes: xmlBytes };
-      } else {
-        // LACUNA DO SIMULADOR (não do app): o open_notas_br simulado devolve um XML de marcação (<docRecebido>), que a
-        // conferência do arquivo recusa com FISCAL_XML_MISMATCH (modelo/chave/ambiente) — o app não guarda XML que não
-        // confere. Registrado como PARTIAL no README da J2.
-        summary.xmlCompleto = "não guardado: o simulador devolve <docRecebido> de marcação; a conferência recusa (FISCAL_XML_MISMATCH)";
-      }
+      // Depois da ciência, a distribuição traz a NF-e completa num NSU novo (FIX-O13: o simulador faz como a SEFAZ). "Buscar
+      // agora" de novo esbarra no intervalo mínimo da fonte (1 h): quem traz é a rotina captura-recebidas, que no ar roda
+      // sozinha — aqui com o relógio do worker 61 minutos à frente.
+      const worker = await runFiscalWorker(page, company, "captura-recebidas", new Date(Date.now() + 61 * 60_000).toISOString());
+      summary.segundaBusca = { rotina: "captura-recebidas", rodadas: worker.ticks.length };
+      await openReceived(page);
+      const download = noteRow(page, isMobile, SUPPLIER).getByRole("button", { name: `Baixar XML — ${SUPPLIER}` });
+      await expect(download).toBeVisible({ timeout: 30_000 });
+      const waiting = page.waitForEvent("download");
+      await download.click();
+      const target = testInfo.outputPath("nfe-recebida.xml");
+      await (await waiting).saveAs(target);
+      const xml = readFileSync(target, "utf8");
+      // XML SINTÉTICO no leiaute da NF-e, conferido e guardado pelo app (chave, emitente, ambiente, marca do simulador).
+      expect(xml).toMatch(/<nfeProc\b/u);
+      expect(xml).toContain("SIMULADOR-DZ23");
+      expect(xml).toMatch(/<dup><nDup>001<\/nDup>/u);
+      xmlBytes = Buffer.byteLength(xml);
+      summary.xmlCompleto = { bytes: xmlBytes };
     });
-
     await test.step("lançar conta a pagar com as parcelas do XML", async () => {
       await noteRow(page, isMobile, SUPPLIER).getByRole("button", { name: `Lançar conta a pagar — ${SUPPLIER}` }).click();
       const dialog = page.getByRole("dialog", { name: "Lançar conta a pagar" });
       await expect(dialog.getByRole("group", { name: "Resumo da conta a pagar" })).toContainText(formatCents(NFE_CENTS));
       const installments = dialog.getByLabel(/^Valor da parcela \d+ \(R\$\)$/u);
+      // As duas duplicatas do XML (R$ 617,28 cada, a 30 e 60 dias da emissão) viram as parcelas sugeridas.
+      await expect(installments).toHaveCount(2);
       const count = await installments.count();
-      expect(count).toBeGreaterThanOrEqual(1);
+      for (let index = 0; index < count; index += 1) await expect(installments.nth(index)).toHaveValue(/617,28/u);
       // A primeira opção é "Escolha…": a categoria é a primeira de verdade.
       await selectByText(dialog.getByLabel("Categoria"), /^(?!Escolha)/u);
       await dialog.getByRole("button", { name: "Lançar conta a pagar" }).click();

@@ -156,6 +156,40 @@ describe("PartyForm (F2-G1, consome F2-B3)", () => {
     expect(screen.getByLabelText("UF")).toHaveValue("SP");
   });
 
+  it("FIX-O13 (3): cadastro à mão tem o município (código IBGE, da tabela oficial) que a nota exige, e ele vai no POST", async () => {
+    const user = userEvent.setup();
+    mockedApi.post.mockResolvedValue(ok(makeParty({ kind: "pj" })));
+    renderForm();
+    await user.click(screen.getByRole("radio", { name: "Empresa" }));
+    await preencher(user, screen.getByLabelText("Nome"), "Cliente Manual SINTETICO");
+    await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+    await preencher(user, screen.getByLabelText("Rua"), "Rua Sem CEP");
+    await preencher(user, screen.getByLabelText("Cidade"), "São Paulo");
+    await user.selectOptions(screen.getByLabelText("UF"), "SP");
+    await preencher(user, screen.getByLabelText("Município (código IBGE)"), "3550308");
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledTimes(1));
+    const body = mockedApi.post.mock.calls[0]![1] as Record<string, unknown>;
+    expect(body).toMatchObject({ addresses: [{ street: "Rua Sem CEP", city: "São Paulo", state: "SP", cityIbge: "3550308" }] });
+  });
+
+  it("FIX-O13 (3): o CEP preenche o município IBGE no campo; código fora de 7 dígitos é barrado no campo antes de enviar", async () => {
+    const user = userEvent.setup();
+    lookups.cep.mockResolvedValue({ cep: "01001000", street: "Praça da Sé", neighborhood: "Sé", city: "São Paulo", state: "SP", ibgeCode: "3550308", provider: "viacep" });
+    renderForm();
+    await preencher(user, screen.getByLabelText("Nome"), "Maria Souza");
+    await user.click(screen.getByRole("button", { name: "Adicionar endereço" }));
+    await preencher(user, screen.getByLabelText("CEP"), "01001-000");
+    await user.click(screen.getByRole("button", { name: "Buscar endereço pelo CEP" }));
+    await waitFor(() => expect(screen.getByLabelText("Município (código IBGE)")).toHaveValue("3550308"));
+    await preencher(user, screen.getByLabelText("Município (código IBGE)"), "355030");
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    const field = screen.getByLabelText("Município (código IBGE)");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(/7 dígitos/u);
+    expect(mockedApi.post).not.toHaveBeenCalled();
+  });
+
   it("edição: CPF mascarado fica somente leitura e não volta no PATCH", async () => {
     const user = userEvent.setup();
     const party = makeParty({ document: { kind: "cpf", value: "***.982.247-**", masked: true } });

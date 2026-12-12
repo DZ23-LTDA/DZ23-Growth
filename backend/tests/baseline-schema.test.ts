@@ -167,6 +167,7 @@ const FORWARD_MIGRATIONS = [
   '20261210001430_f4_corte_fiscal_legado.sql', // F4-L1: f4-corte-fiscal-legado.test.ts, f4-corte-fiscal-legado.integration.test.ts
   '20261210001440_f4_rntrc_por_estabelecimento.sql', // FIX-O9 (item 10): f4-transportador-rntrc.test.ts, f4-fix-o9.integration.test.ts
   '20261210001450_f4_conferencia_gatilhos_autoria.sql', // FIX-O9 (item 21): f4-migracao-privilegio-lista.test.ts, f4-fix-o9.integration.test.ts
+  '20261210001460_f4_indices_liquidacao_por_venda.sql', // FIX-O13 (item 1): f4-fix-o13-indices-liquidacao-migration.test.ts, f4-fix-o13-liquidacao-indice.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

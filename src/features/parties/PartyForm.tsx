@@ -90,7 +90,7 @@ const FIELD_ORDER = [
 /** Campo de uma pessoa que o servidor recusou (`PARTY_INVALID`, `details.field`), na chave de erro do formulário. */
 function partyFieldKeyOf(field: unknown, values: PartyFormValues): string | null {
   if (field === "foreignTaxId" || field === "foreignTaxIdAbsenceReason") return field;
-  const match = typeof field === "string" ? /^addresses\[(\d+)\]\.(country|countryBacen)$/u.exec(field) : null;
+  const match = typeof field === "string" ? /^addresses\[(\d+)\]\.(country|countryBacen|cityIbge)$/u.exec(field) : null;
   if (!match) return null;
   const index = formIndexOfSentAddress(values, Number(match[1]));
   return index === null ? null : `addresses.${index}.${match[2]}`;
@@ -269,6 +269,18 @@ function AddressFields({ baseId, index, address, foreignPerson, errors, onChange
           </SelectField>
         )}
       </div>
+      {abroad ? null : (
+        // FIX-O13 (item 3): o município IBGE que a nota exige; antes só vinha da busca por CNPJ ou CEP (cadastro à mão sem ele).
+        <FiscalCodeField
+          type="ibge_municipio"
+          label="Município (código IBGE)"
+          inputId={`${id}-ibge`}
+          value={address.cityIbge ?? ""}
+          onChange={set("cityIbge")}
+          error={errors[`addresses.${index}.cityIbge`]}
+          hint="A nota fiscal exige. O CEP preenche; sem CEP, busque pelo nome da cidade (7 dígitos, como 3550308)."
+        />
+      )}
       <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
         <Trash2 className="mr-1.5 size-4" aria-hidden="true" />
         Remover endereço {index + 1}
@@ -418,7 +430,7 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
 
   function changeAddress(index: number, next: AddressFormValues) {
     setValues((current) => ({ ...current, addresses: current.addresses.map((item, i) => (i === index ? next : item)) }));
-    setErrors((current) => ({ ...current, [`addresses.${index}.country`]: undefined, [`addresses.${index}.countryBacen`]: undefined }));
+    setErrors((current) => ({ ...current, [`addresses.${index}.country`]: undefined, [`addresses.${index}.countryBacen`]: undefined, [`addresses.${index}.cityIbge`]: undefined }));
   }
 
   function toggleRole(target: PartyRole, checked: boolean) {
@@ -459,11 +471,11 @@ export function PartyForm({ open, onOpenChange, role, party, onSaved, onOpenExis
     const key = FIELD_ORDER.find((field) => found[field]) ?? Object.keys(found)[0];
     if (!key) return;
     const contact = /^contacts\.(\d+)\.(name|email)$/u.exec(key);
-    const address = /^addresses\.(\d+)\.(country|countryBacen)$/u.exec(key);
+    const address = /^addresses\.(\d+)\.(country|countryBacen|cityIbge)$/u.exec(key);
     const elementId = contact
       ? `${baseId}-contato-${contact[1]}-${contact[2] === "name" ? "nome" : "email"}`
       : address
-        ? `${baseId}-end-${address[1]}-${address[2] === "country" ? "pais" : "bacen"}`
+        ? `${baseId}-end-${address[1]}-${address[2] === "country" ? "pais" : address[2] === "cityIbge" ? "ibge" : "bacen"}`
         : (ids as Record<string, string>)[key === "stateRegistrationUf" ? "stateRegistrationUf" : key];
     if (!elementId) return;
     const element = document.getElementById(elementId);

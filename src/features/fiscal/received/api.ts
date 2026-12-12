@@ -222,6 +222,19 @@ export async function listReceivedAlerts(limit: number = RECEIVED_ALERTS_LIMIT):
   return { count: typeof data?.count === "number" ? data.count : alerts.length, alerts };
 }
 
+/** FIX-O13 (item 4): estabelecimento que "Buscar agora" consulta (id, CNPJ e se é a matriz; nada de configuração). */
+export interface CaptureTarget {
+  id: string;
+  cnpj: string;
+  isHeadOffice: boolean;
+}
+
+/** `GET /api/fiscal/v2/received/capture-targets` (notas recebidas: editar) — para quem manifesta sem ver as configurações fiscais. */
+export async function listCaptureTargets(): Promise<CaptureTarget[]> {
+  const data = unwrap<{ establishments?: CaptureTarget[] }>(await api.get("/api/fiscal/v2/received/capture-targets", { skipGlobalErrorHandler: true }));
+  return Array.isArray(data?.establishments) ? data.establishments : [];
+}
+
 export async function captureReceived(establishmentId: string): Promise<CaptureReport> {
   return unwrap<{ report: CaptureReport }>(await api.post("/api/fiscal/v2/received/capture", { establishmentId }, { skipGlobalErrorHandler: true })).report;
 }

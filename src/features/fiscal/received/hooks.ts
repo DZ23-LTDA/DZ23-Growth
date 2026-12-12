@@ -13,6 +13,7 @@ import {
   getManifestPreview,
   getPayableSuggestion,
   getReceivedDownloadLink,
+  listCaptureTargets,
   listReceived,
   listReceivedAlerts,
   listReceivedFiles,
@@ -49,6 +50,21 @@ export function useReceivedAlerts(enabled: boolean, limit: number = RECEIVED_ALE
     queryKey: receivedKeys.alerts(companyId, limit),
     queryFn: () => listReceivedAlerts(limit),
     placeholderData: keepWithinCompany(companyId),
+    staleTime: 60_000,
+    retry: false,
+    enabled,
+  });
+}
+
+/**
+ * FIX-O13 (item 4): os estabelecimentos que "Buscar agora" consulta, para quem manifesta (`fiscal_received: editar`) — o
+ * comprador não vê as configurações fiscais, e antes a 1ª busca ficava travada (só buscava pelos estabelecimentos das notas).
+ */
+export function useCaptureTargets(enabled: boolean) {
+  const companyId = useFiscalCompanyId();
+  return useQuery({
+    queryKey: receivedKeys.captureTargets(companyId),
+    queryFn: listCaptureTargets,
     staleTime: 60_000,
     retry: false,
     enabled,

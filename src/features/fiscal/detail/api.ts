@@ -91,7 +91,8 @@ export interface DocumentCalculation {
   engineVersion: string;
   roundingRule: string;
   model: string | null;
-  items: Array<{ itemId: string; cfop: string | null; taxes: CalculationTaxLine[] }>;
+  /** FIX-O13 (item 6): `description` do item (o servidor lê do snapshot; cálculo antigo: `null`). */
+  items: Array<{ itemId: string; description?: string | null; cfop: string | null; taxes: CalculationTaxLine[] }>;
   totals: Record<string, unknown>;
   rules: Array<{ id: string; version: number; source: CalculationSource }>;
   warnings: string[];

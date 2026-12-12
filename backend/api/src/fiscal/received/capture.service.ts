@@ -116,6 +116,16 @@ export class FiscalReceivedService<Tx = unknown> {
     return this.deps.clock.now();
   }
 
+  /**
+   * FIX-O13 (item 4): os estabelecimentos ativos que "Buscar agora" consulta — para quem manifesta (`fiscal_received: editar`,
+   * como o comprador) e não vê as configurações fiscais. Só o id, o CNPJ e se é a matriz (nada de configuração).
+   */
+  async captureTargets(ctx: ReceivedActorContext): Promise<Array<{ id: string; cnpj: string; isHeadOffice: boolean }>> {
+    const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+    const rows = await this.deps.backend.transaction(scope, (tx) => this.repository.activeEstablishments(tx, scope));
+    return rows.map((row) => ({ id: row.id, cnpj: row.cnpj, isHeadOffice: row.isHeadOffice }));
+  }
+
   /** Captura agora (pessoa com `fiscal_received: editar` ou a rotina). */
   async capture(ctx: ReceivedActorContext, establishmentId: string, options: { maxPages?: number } = {}): Promise<ReceivedCaptureReport> {
     const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };

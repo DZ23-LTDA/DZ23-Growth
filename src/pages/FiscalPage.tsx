@@ -66,7 +66,10 @@ export function FiscalPage() {
   const header = (
     <PageHeader
       title="Notas fiscais"
-      description="As notas emitidas, com o estado de cada uma e os totais do período."
+      // FIX-O13 (item 11): quem só vê as recebidas (o comprador) lê o que a página mostra para ele.
+      description={seesIssued
+        ? "As notas emitidas, com o estado de cada uma e os totais do período."
+        : "As notas recebidas dos fornecedores, com o prazo de manifestação de cada uma."}
       actions={(
         <>
           {simulated ? (

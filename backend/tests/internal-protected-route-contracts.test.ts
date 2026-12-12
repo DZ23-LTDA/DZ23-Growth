@@ -127,7 +127,7 @@ describe('Internal protected route contracts', () => {
     expect(() => applyRoutePolicy(
       request({ body: uploadBody, role: 'viewer' }),
       internalStorageUploadPolicy,
-    )).toThrow(/Permission/u);
+    )).toThrow(/^Você não tem permissão para esta ação/u); // FIX-O13 (item 5): AUTH_PERMISSION_DENIED em português
 
     expect(() => applyRoutePolicy(
       request({ body: uploadBody, role: 'manager' }),
@@ -143,7 +143,7 @@ describe('Internal protected route contracts', () => {
     expect(() => applyRoutePolicy(
       request({ body, role: 'viewer' }),
       internalAiMemoryIndexPolicy,
-    )).toThrow(/Permission/u);
+    )).toThrow(/^Você não tem permissão para esta ação/u); // FIX-O13 (item 5): AUTH_PERMISSION_DENIED em português
     expect(() => applyRoutePolicy(
       request({ body, role: 'manager' }),
       internalAiMemoryIndexPolicy,
@@ -171,7 +171,7 @@ describe('Internal protected route contracts', () => {
         body: { tenantId: 'tenant_1', scope: 'tenant', explicitAllowTenantWide: true },
       }),
       internalSofiaForgetPolicyForScope('tenant'),
-    )).toThrow(/Permission/u);
+    )).toThrow(/^Você não tem permissão para esta ação/u); // FIX-O13 (item 5): AUTH_PERMISSION_DENIED em português
   });
 
   it('schemas reject invalid payloads and raw JSON buffers', () => {

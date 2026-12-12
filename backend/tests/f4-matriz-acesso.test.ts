@@ -285,6 +285,37 @@ describe('FIX-O9 (2): toda leitura da F4 declara e cumpre o escopo de "só os se
   }, 240_000);
 });
 
+describe('FIX-O13 (item 16): quem só tem notas recebidas não chega nas notas emitidas', () => {
+  it('perfil só com fiscal_received (ver, criar, editar): toda rota que exige o recurso fiscal (emitidas) recusa 403 ACCESS_*, antes do corpo', async () => {
+    const context = await testApp();
+    const problems: string[] = [];
+    try {
+      vi.spyOn(context.app.access, 'forRequest').mockResolvedValue({
+        profileId: 'fixo13:so-recebidas', profileName: 'Só notas recebidas', isOwner: false,
+        grants: [{ resource: 'fiscal_received', actions: ['view', 'create', 'edit'], ownOnly: false }],
+        scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+      });
+      // As rotas decididas por perfil que pedem `fiscal` (notas emitidas: listar, detalhe, emitir, cancelar, inutilizar…).
+      const emitted = profileRoutes.filter((route) => {
+        const decision = inventory.get(route)!.decision;
+        return decision.kind === 'profile' && decision.checks.some(([resource]) => resource === 'fiscal');
+      });
+      expect(emitted.length).toBeGreaterThan(20);
+      for (const must of ['GET /api/fiscal/v2/documents', 'GET /api/fiscal/v2/documents/:id', 'POST /api/fiscal/v2/documents/:id/cancel']) expect(emitted).toContain(must);
+      for (const route of emitted) {
+        const [method, path] = route.split(' ') as [HttpMethod, string];
+        const response = await sendAs(context.app, 'admin-1', { method, url: f4ConcreteUrl(path), ...(hasBody(method) ? { payload: {} } : {}) });
+        if (!(response.statusCode === 403 && /^ACCESS_/u.test(errorCode(response.body) ?? ''))) problems.push(`${route}: ${response.statusCode} ${errorCode(response.body) ?? ''}`);
+      }
+      // E as recebidas continuam abertas para ele (controle).
+      expect((await sendAs(context.app, 'admin-1', { method: 'GET', url: '/api/fiscal/v2/received' })).statusCode).toBe(200);
+    } finally {
+      await context.close();
+    }
+    expect(problems).toEqual([]);
+  }, 240_000);
+});
+
 describe('F4-H6: "só os seus" não abre dado da empresa inteira', () => {
   it('frota (condutores com nome e CPF mascarado, veículos): o vendedor ("fiscal: ver só os seus") recebe 403 ACCESS_OWN_ONLY', async () => {
     const manifests = inMemoryManifestBackend();

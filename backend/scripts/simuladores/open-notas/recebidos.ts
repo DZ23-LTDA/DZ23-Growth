@@ -3,7 +3,9 @@
  * NF-e de um fornecedor, CT-e em que o tenant é tomador e NFS-e tomada (ADN). Emitente SINTÉTICO, chaves com DV válido
  * (44) ou na forma do XSD (50). Sem rede.
  */
-import { chave44Sintetica, chave50Sintetica } from './prova.js';
+import { createHash } from 'node:crypto';
+
+import { chave44Sintetica, chave50Sintetica, escapeXml } from './prova.js';
 
 export interface Recebido {
   modelo: 'nfe' | 'cte' | 'nfse-nacional';
@@ -40,6 +42,71 @@ export function recebidosSinteticos(): Recebido[] {
       situacao: 'autorizada', tipo: 'completo', manifestacao: null, prazo_manifestacao: null,
     },
   ];
+}
+
+const reais = (cents: number): string => `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+
+/** Protocolo SINTÉTICO determinístico da chave (o mesmo XML a cada download: o X-Sha256 e a guarda do arquivo não mudam). */
+function protocoloDaChave(chave: string): string {
+  const digitos = createHash('sha256').update(`recebido:${chave}`).digest('hex').replace(/[a-f]/gu, '').padEnd(14, '0').slice(0, 14);
+  return `9${digitos}`;
+}
+
+/** Data AAAA-MM-DD da emissão mais `dias` (vencimentos das duplicatas SINTÉTICAS). */
+function depoisDe(emissao: string, dias: number): string {
+  return new Date(Date.parse(`${emissao.slice(0, 10)}T12:00:00Z`) + dias * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * FIX-O13 (item 7a): XML completo SINTÉTICO da nota recebida, bem formado e no leiaute do modelo, como o DZ23 confere antes de
+ * guardar (chave, CNPJ do emitente, tpAmb 2 e a marca SIMULADOR-DZ23): NF-e `nfeProc` com o protocolo `infProt` e as
+ * duplicatas `cobr/dup` (duas parcelas, 30 e 60 dias da emissão, somando o valor da nota); CT-e `cteProc` com `infProt`; NFS-e
+ * Nacional `NFSe/infNFSe Id="NFS<chave>"` (sem protocolo, como o leiaute). Antes era um `<docRecebido>` de marcação, recusado
+ * (com razão) pela conferência do arquivo. Emitente e destinatário SINTÉTICOS; nunca vale como nota.
+ */
+export function xmlRecebidoSintetico(item: Recebido, destinatarioCnpj: string): string {
+  const marca = '<xObs>SIMULADOR-DZ23 SINTETICO - SEM VALOR FISCAL</xObs>';
+  const emit = `<emit><CNPJ>${escapeXml(item.emitente.CNPJ)}</CNPJ><xNome>${escapeXml(item.emitente.nome)}</xNome></emit>`;
+  const dest = `<CNPJ>${escapeXml(destinatarioCnpj)}</CNPJ><xNome>Destinatario SINTETICO</xNome>`;
+  const valor = reais(item.valor_cents);
+  const prot = (raiz: string, chaveTag: string) => `<${raiz} versao="4.00"><infProt><tpAmb>2</tpAmb><${chaveTag}>${item.chave}</${chaveTag}>`
+    + `<dhRecbto>${escapeXml(item.emissao)}</dhRecbto><nProt>${protocoloDaChave(item.chave)}</nProt><cStat>100</cStat>`
+    + `<xMotivo>Autorizado o uso (SINTETICO)</xMotivo></infProt></${raiz}>`;
+  const cabecalho = '<?xml version="1.0" encoding="UTF-8"?>';
+  if (item.modelo === 'nfe') {
+    const primeira = Math.floor(item.valor_cents / 2);
+    const dups = [[1, 30, primeira], [2, 60, item.valor_cents - primeira]] as const;
+    return [
+      cabecalho, '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe>',
+      `<infNFe Id="NFe${item.chave}" versao="4.00"><ide><cUF>${item.chave.slice(0, 2)}</cUF><natOp>Venda SINTETICA</natOp><mod>55</mod>`,
+      `<serie>${Number(item.chave.slice(22, 25))}</serie><nNF>${Number(item.chave.slice(25, 34))}</nNF><dhEmi>${escapeXml(item.emissao)}</dhEmi><tpNF>1</tpNF><tpAmb>2</tpAmb></ide>`,
+      emit, `<dest>${dest}</dest>`,
+      `<det nItem="1"><prod><cProd>SINT-1</cProd><xProd>Mercadoria SINTETICA</xProd><NCM>84713012</NCM><CFOP>5102</CFOP><uCom>UN</uCom>`,
+      `<qCom>1.0000</qCom><vUnCom>${valor}</vUnCom><vProd>${valor}</vProd><uTrib>UN</uTrib><qTrib>1.0000</qTrib><vUnTrib>${valor}</vUnTrib></prod></det>`,
+      `<total><ICMSTot><vProd>${valor}</vProd><vNF>${valor}</vNF></ICMSTot></total>`,
+      `<cobr><fat><nFat>${Number(item.chave.slice(25, 34))}</nFat><vOrig>${valor}</vOrig><vLiq>${valor}</vLiq></fat>`,
+      ...dups.map(([numero, dias, cents]) => `<dup><nDup>${String(numero).padStart(3, '0')}</nDup><dVenc>${depoisDe(item.emissao, dias)}</dVenc><vDup>${reais(cents)}</vDup></dup>`),
+      `</cobr><infAdic><infCpl>SIMULADOR-DZ23 SINTETICO - SEM VALOR FISCAL</infCpl></infAdic></infNFe></NFe>`,
+      prot('protNFe', 'chNFe'), '</nfeProc>',
+    ].join('');
+  }
+  if (item.modelo === 'cte') {
+    return [
+      cabecalho, '<cteProc xmlns="http://www.portalfiscal.inf.br/cte" versao="4.00"><CTe>',
+      `<infCte Id="CTe${item.chave}" versao="4.00"><ide><cUF>${item.chave.slice(0, 2)}</cUF><mod>57</mod><serie>${Number(item.chave.slice(22, 25))}</serie>`,
+      `<nCT>${Number(item.chave.slice(25, 34))}</nCT><dhEmi>${escapeXml(item.emissao)}</dhEmi><tpAmb>2</tpAmb><toma3><toma>3</toma></toma3></ide>`,
+      emit, `<dest>${dest}</dest><vPrest><vTPrest>${valor}</vTPrest><vRec>${valor}</vRec></vPrest><compl>${marca}</compl></infCte></CTe>`,
+      prot('protCTe', 'chCTe'), '</cteProc>',
+    ].join('');
+  }
+  return [
+    cabecalho, '<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.00">',
+    `<infNFSe Id="NFS${item.chave}"><nNFSe>${Number(item.chave.slice(23, 36))}</nNFSe><dhProc>${escapeXml(item.emissao)}</dhProc>`,
+    emit, `<valores><vLiq>${valor}</vLiq></valores>`,
+    `<DPS versao="1.00"><infDPS><tpAmb>2</tpAmb><dhEmi>${escapeXml(item.emissao)}</dhEmi><toma>${dest}</toma>`,
+    `<serv><cServ><xDescServ>Servico SINTETICO</xDescServ></cServ></serv><valores><vServPrest><vServ>${valor}</vServ></vServPrest></valores></infDPS></DPS>`,
+    `${marca}</infNFSe></NFSe>`,
+  ].join('');
 }
 
 /** Manifestação do destinatário (NT 2020.001 v1.60): tipo → tpEvento. */

@@ -244,7 +244,11 @@ export function eventOutcomeFromV2(
   if (info.protocolDigits === null) {
     const at = proofText(prova.dhProc) ?? proofText(prova.dhRegEvento);
     if (!at) return { status: 'situacao_incerta', raw };
-    return { status: 'registrado', registeredAt: at, ...(Number.isSafeInteger(sequence) ? { sequence } : {}), raw };
+    // FIX-O13 (item 7b): a data de processamento continua sendo a prova; o protocolo do evento, quando vem (ONB-052: o XML do
+    // evento traz o protocolo do evento), vai para a linha do tempo e para a tela. Fora do formato do banco é ignorado.
+    const eventProtocol = proofText(prova.nProt);
+    const protocol = eventProtocol !== undefined && /^[0-9A-Za-z./-]{1,60}$/u.test(eventProtocol) ? eventProtocol : undefined;
+    return { status: 'registrado', ...(protocol ? { protocol } : {}), registeredAt: at, ...(Number.isSafeInteger(sequence) ? { sequence } : {}), raw };
   }
   const protocol = proofText(prova.nProt);
   const cStat = proofText(prova.cStat);

@@ -247,6 +247,9 @@ export function validatePartyForm(values: PartyFormValues): PartyFormErrors {
     else if (!country && values.kind === "estrangeiro") errors[`addresses.${index}.country`] = "Informe o país do endereço (sigla de 2 letras, como US).";
     const bacen = (address.countryBacen ?? "").trim();
     if (bacen && !BACEN_COUNTRY_PATTERN.test(bacen)) errors[`addresses.${index}.countryBacen`] = "O código do país no Banco Central tem 4 dígitos.";
+    // FIX-O13 (item 3): o município IBGE que a nota exige (o servidor confere o formato de novo).
+    const ibge = (address.cityIbge ?? "").trim();
+    if (ibge && !/^\d{7}$/u.test(ibge)) errors[`addresses.${index}.cityIbge`] = "O código IBGE do município tem 7 dígitos (como 3550308). Busque pelo nome da cidade.";
   });
 
   values.contacts.forEach((contact, index) => {
@@ -276,7 +279,8 @@ function addressBody(address: AddressFormValues): Record<string, unknown> {
     const value = trimmed(address[key]);
     if (value) body[key] = value;
   }
-  if (address.cityIbge) body.cityIbge = address.cityIbge;
+  const cityIbge = (address.cityIbge ?? "").trim();
+  if (cityIbge) body.cityIbge = cityIbge;
   // O servidor assume `BR` quando não vem país: só vai o que não é o Brasil. O código do Banco Central vai quando existe.
   const country = (address.country ?? "").trim().toUpperCase();
   if (country && country !== "BR") body.country = country;
@@ -297,7 +301,7 @@ function contactBody(contact: ContactFormValues): Record<string, unknown> {
 
 /** Endereço sem nenhum dado além do tipo (e do Brasil, que é o padrão) não vai para a API. */
 export function hasAddressData(address: AddressFormValues): boolean {
-  return [address.postalCode, address.street, address.number, address.complement, address.district, address.city, address.state, address.countryBacen ?? ""]
+  return [address.postalCode, address.street, address.number, address.complement, address.district, address.city, address.state, address.countryBacen ?? "", address.cityIbge ?? ""]
     .some((value) => value.trim() !== "") || isForeignAddress(address);
 }
 

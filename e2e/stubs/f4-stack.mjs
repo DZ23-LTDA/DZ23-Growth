@@ -30,6 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CNPJ_BASE_PATH } from './cnpj-stub.mjs';
 import { createTestCertificate, findOpenssl, readExampleEnv, secret, waitHttp } from './first-use-stack.mjs';
 import { startProviderStubs } from './provider-stubs.mjs';
+import { assertLocalDockerImage, createPrivateRunDir, writePrivateFile } from '../../scripts/lib/f4-pilha-guardas.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
@@ -215,8 +216,10 @@ const MINIO_CONTAINER = 'dz23-f4-j2-minio';
 async function startObjectStorage() {
   const accessKey = `f4j2${secret().slice(0, 16)}`;
   const secretKey = secret().slice(0, 40);
+  // FIX-O13 (item 13): a imagem tem de estar no Docker local; nunca baixar da rede (nem em silêncio pelo `docker run`).
+  assertLocalDockerImage(MINIO_IMAGE);
   execFileSync('docker', ['rm', '-f', MINIO_CONTAINER], { stdio: 'ignore' });
-  execFileSync('docker', ['run', '-d', '--rm', '--name', MINIO_CONTAINER, '-p', `127.0.0.1:${F4_PORTS.storage}:9000`,
+  execFileSync('docker', ['run', '-d', '--rm', '--pull', 'never', '--name', MINIO_CONTAINER, '-p', `127.0.0.1:${F4_PORTS.storage}:9000`,
     '-e', `MINIO_ROOT_USER=${accessKey}`, '-e', `MINIO_ROOT_PASSWORD=${secretKey}`, MINIO_IMAGE, 'server', '/data'], { stdio: 'ignore' });
   const endpoint = `http://127.0.0.1:${F4_PORTS.storage}`;
   if (!(await waitHttp(`${endpoint}/minio/health/live`, 60_000))) throw new Error('armazenamento local (MinIO) não subiu');
@@ -438,14 +441,15 @@ function startAppProxy() {
 
 export async function startF4Stack() {
   const database = requireDatabaseEnv();
-  rmSync(F4_RUN_DIR, { recursive: true, force: true });
-  mkdirSync(F4_RUN_DIR, { recursive: true });
+  // FIX-O13 (item 14): pasta da execução privada (0700) e recriada vazia; no Windows o modo POSIX não vale (fica no %TEMP% do
+  // usuário, dentro do perfil dele, e é apagada a cada subida e pela limpeza).
+  createPrivateRunDir(F4_RUN_DIR);
   // Dentro da pasta da execução: se o processo for morto sem o encerramento (Windows), a próxima subida apaga tudo.
   const tlsDir = join(F4_RUN_DIR, 'tls');
-  mkdirSync(tlsDir, { recursive: true });
+  mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
   const tls = createTestCertificate(tlsDir);
   const certDir = join(F4_RUN_DIR, 'certificados');
-  mkdirSync(certDir, { recursive: true });
+  mkdirSync(certDir, { recursive: true, mode: 0o700 });
 
   const runTag = Date.now().toString(36);
   // Empresas do plano: CNPJ SINTÉTICO válido por empresa (base com o carimbo da execução, para não repetir entre rodadas).
@@ -532,7 +536,7 @@ export async function startF4Stack() {
     runTag, apiUrl: API_ORIGIN, appUrl: APP_ORIGIN, controlUrl: `http://127.0.0.1:${F4_PORTS.control}`,
     focusToken, companies,
   };
-  writeFileSync(F4_RUN_FILE, `${JSON.stringify(run, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  writePrivateFile(F4_RUN_FILE, `${JSON.stringify(run, null, 2)}\n`); // FIX-O13 (item 14): 0600 onde o sistema suporta
   log('seed.ready', { companies: Object.keys(companies).length });
 
   const backend = spawn(process.execPath, ['--import', pathToFileURL(join(here, 'backend-network-guard.mjs')).href, 'dist/api/src/main.js'], {

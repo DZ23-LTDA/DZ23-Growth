@@ -1,11 +1,30 @@
 import { expect, type BrowserContext, type Locator, type Page, type TestInfo } from "@playwright/test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { zipContains } from "./f2-aceite";
 
-export { SCREEN_ERROR_SELECTOR, blockExternalNetwork, brlToCents, formatCents, login, watchScreenErrors } from "./f2-aceite";
+import { login as loginF2 } from "./f2-aceite";
+
+export { SCREEN_ERROR_SELECTOR, blockExternalNetwork, brlToCents, formatCents, watchScreenErrors } from "./f2-aceite";
+
+/**
+ * FIX-O13 (item 15): o vídeo grava o login e a configuração com segredo. Todo campo de segredo é conferido MASCARADO
+ * (`type="password"`) antes de digitar — se a tela trocar para texto, o spec falha em vez de gravar o segredo no vídeo.
+ */
+export async function maskedFill(field: Locator, value: string): Promise<void> {
+  await expect(field).toHaveAttribute("type", "password");
+  await field.fill(value);
+  await expect(field).toHaveAttribute("type", "password");
+}
+
+/** Login do app (o do F2), com a senha conferida mascarada antes de digitar (FIX-O13, item 15). */
+export async function login(page: Page, user: { email: string; password: string; name?: string }): Promise<void> {
+  await page.goto("/auth/login");
+  await expect(page.getByRole("textbox", { name: "Senha", exact: true })).toHaveAttribute("type", "password");
+  await loginF2(page, user as Parameters<typeof loginF2>[1]);
+}
 
 /**
  * F4-J2 — apoio dos specs do critério de pronto da F4 (pilha local do playwright.f4.config.ts). Feito para a M9 reaproveitar
@@ -32,7 +51,16 @@ export type F4Company = {
 };
 type F4Run = { runTag: string; apiUrl: string; appUrl: string; controlUrl: string; focusToken: string; companies: Record<string, Omit<F4Company, "key">> };
 
+/**
+ * FIX-O13 (item 14): o arquivo da execução (senhas, chaves e certificados SINTÉTICOS) é criado pela pilha numa pasta 0700 e com
+ * modo 0600 (`scripts/lib/f4-pilha-guardas.mjs`); aqui, antes de ler, recusa o arquivo aberto para outros usuários (POSIX). No
+ * Windows o modo POSIX não existe: a pasta fica no %TEMP% do usuário (perfil dele) e é apagada a cada subida e pela limpeza.
+ */
 export function readRun(): F4Run {
+  if (process.platform !== "win32") {
+    const mode = statSync(RUN_FILE).mode & 0o777;
+    if ((mode & 0o077) !== 0) throw new Error(`O arquivo da execução ${RUN_FILE} está aberto para outros usuários (modo ${mode.toString(8)}); suba a pilha de novo.`);
+  }
   return JSON.parse(readFileSync(RUN_FILE, "utf8")) as F4Run;
 }
 

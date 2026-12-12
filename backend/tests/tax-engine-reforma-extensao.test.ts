@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { taxOf } from '../shared/src/fiscal-math.js';
 import { createReformItemTaxes } from '../api/src/fiscal/tax-engine/reform-extension.js';
+import { todayInBrazil } from '../api/src/sales/sales.service.js';
 import { KNOWN_AT, loadRules, officialTableEntry, ruleById, SCOPE_SINTETICO, syncResolver } from './helpers/reforma-fixtures.js';
 
 import type { FiscalCodeLookup, ItemTaxContext, ItemTaxLine } from '../api/src/fiscal/tax-engine/calculation.types.js';
@@ -89,6 +90,22 @@ describe('F4-C4: Reforma no motor da C3 (ponto de extensão)', () => {
     expect(result.lines).toEqual([]);
     expect(result.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', itemId: 'item-1-SINTETICO', taxKind: 'cbs' })]);
     expect(result.gaps[0]!.message).toContain('o contador pode cadastrar a regra quando o ato sair');
+  });
+
+  it('FIX-O13 (item 8): virada do ano no fuso do estabelecimento (São Paulo) — 23h30 de 31/12/2026 usa a regra de 2026; 00h30 de 01/01/2027, a de 2027', async () => {
+    // A data do fato da nota da venda é a data da VENDA (sale.issueDate), gravada pelo dia de São Paulo (`todayInBrazil`, o
+    // mesmo do PDV). 23h30 de 31/12/2026 em Brasília = 2027-01-01T02:30Z; 00h30 de 01/01/2027 = 2027-01-01T03:30Z.
+    const beforeMidnight = todayInBrazil(new Date('2027-01-01T02:30:00.000Z'));
+    const afterMidnight = todayInBrazil(new Date('2027-01-01T03:30:00.000Z'));
+    expect([beforeMidnight, afterMidnight]).toEqual(['2026-12-31', '2027-01-01']);
+    const extension = createReformItemTaxes({ selectiveTaxTrigger: () => false });
+    const in2026 = await extension(context({ factDate: beforeMidnight }), { resolve, codes });
+    expect(in2026.gaps).toEqual([]);
+    expect(in2026.rules.map((rule) => rule.id)).toContain('nacional.cbs.ano-teste-2026');
+    expect(in2026.lines.find((tax) => tax.taxKind === 'cbs')).toMatchObject({ ratePpm: ruleById(RULES, 'nacional.cbs.ano-teste-2026').ratePpm, informative: true });
+    const in2027 = await extension(context({ factDate: afterMidnight }), { resolve, codes });
+    expect(in2027.lines).toEqual([]);
+    expect(in2027.gaps).toEqual([expect.objectContaining({ code: 'TAX_RULE_PENDING_OFFICIAL_SOURCE', taxKind: 'cbs' })]);
   });
 
   it('IS de bem mineral em 2027 entra antes e integra a base do IBS (CF, art. 153, § 6º, IV)', async () => {

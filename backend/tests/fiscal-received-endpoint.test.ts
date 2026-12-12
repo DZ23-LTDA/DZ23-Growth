@@ -124,6 +124,25 @@ describe('F4-F1: rotas das notas recebidas', () => {
     }
   });
 
+  it('FIX-O13 (item 4): quem manifesta (comprador, sem ver as configurações fiscais) lista os estabelecimentos da captura e faz a 1ª busca', async () => {
+    const fixture = await buildFixture({ overrides: { 'financeiro-1': 'comprador' } });
+    // O comprador não vê as configurações fiscais (a lista de estabelecimentos de lá é recusada)…
+    expect(PRESET_PROFILES.comprador.grants.some((grant) => grant.resource === 'fiscal_setup')).toBe(false);
+    expect((await fixture.send('financeiro-1', 'GET', '/api/establishments')).statusCode).toBe(403);
+    const targets = await fixture.send('financeiro-1', 'GET', '/api/fiscal/v2/received/capture-targets');
+    expect(targets.statusCode).toBe(200);
+    // …mas recebe os estabelecimentos que a captura consulta (só id, CNPJ e matriz), e a 1ª busca sai sem nota nenhuma na lista.
+    expect(data(targets)).toEqual({ establishments: [{ id: MATRIZ, cnpj: MATRIZ_CNPJ, isHeadOffice: true }] });
+    fixture.client.page(null, { items: [receivedItem(1)] });
+    const capture = await fixture.send('financeiro-1', 'POST', '/api/fiscal/v2/received/capture', { establishmentId: data(targets).establishments[0].id });
+    expect(capture.statusCode).toBe(200);
+    // Mesmo portão da captura: fiscal_received editar (antes de ler), para cada perfil pronto.
+    for (const member of Object.keys(ACCESS_TEST_MEMBERS) as AccessTestMember[]) {
+      const response = await fixture.send(member, 'GET', '/api/fiscal/v2/received/capture-targets');
+      expect(response.statusCode, member).toBe(presetAllows(member, 'fiscal_received', 'edit') ? 200 : 403);
+    }
+  });
+
   it('captura respeita o intervalo mínimo (429 com Retry-After) e grava a trilha', async () => {
     const fixture = await buildFixture();
     const item = receivedItem(1, { payloadKind: 'completo' });

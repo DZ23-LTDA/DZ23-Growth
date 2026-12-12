@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
+import { NativeSelect } from "@/features/catalog/fields";
 import { hojeLocal } from "@/lib/date-br";
 import { ApiError } from "@/lib/http/ApiError";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
@@ -149,6 +150,9 @@ function RuleCodes({ rule }: { rule: OperationRule }) {
   if (rule.icms.ratePpm !== null) parts.push(`ICMS ${ppmToPercent(rule.icms.ratePpm)}`);
   if (rule.iss.lc116) parts.push(`LC 116 ${rule.iss.lc116}`);
   if (rule.iss.ratePpm !== null) parts.push(`ISS ${ppmToPercent(rule.iss.ratePpm)}`);
+  // FIX-O13 (item 2): a retenção do ISS que a regra diz (vazio = o padrão do perfil fiscal).
+  if (rule.iss.retained === true) parts.push("ISS retido pelo tomador");
+  if (rule.iss.retained === false) parts.push("ISS não retido");
   if (rule.ibsCbs.cclasstrib) parts.push(`cClassTrib ${rule.ibsCbs.cclasstrib}`);
   if (parts.length === 0) return <p className="text-muted-foreground">Nenhum código preenchido ainda.</p>;
   return <p>{parts.join(" · ")}</p>;
@@ -169,6 +173,8 @@ interface RuleForm {
   lc116: string;
   municipalTaxCode: string;
   issRate: string;
+  /** FIX-O13 (item 2): ISS retido pelo tomador — `padrao` = vazio (vale o padrão do perfil fiscal). */
+  issRetained: "padrao" | "sim" | "nao";
   validatedBy: string;
   validFrom: string;
 }
@@ -185,6 +191,7 @@ function formOf(rule: OperationRule): RuleForm {
     ipiCst: text(rule.ipi.cst), ipiCEnq: text(rule.ipi.cEnq ?? null),
     pisCofinsCst: text(rule.pisCofins.cst), cclasstrib: text(rule.ibsCbs.cclasstrib),
     lc116: text(rule.iss.lc116), municipalTaxCode: text(rule.iss.municipalTaxCode), issRate: percentText(rule.iss.ratePpm),
+    issRetained: rule.iss.retained === true ? "sim" : rule.iss.retained === false ? "nao" : "padrao",
     validatedBy: text(rule.validatedBy), validFrom: hojeLocal(),
   };
 }
@@ -222,7 +229,9 @@ function buildSave(rule: OperationRule, form: RuleForm): { errors: RuleErrors } 
       // O servidor confere o cEnq contra o CST e a tabela oficial; aqui só vai o que foi digitado (vazio sai da versão nova).
       ipi: service ? rule.ipi : { cst: orNull(form.ipiCst), useTipi: rule.ipi.useTipi, ...(orNull(form.ipiCEnq) === null ? {} : { cEnq: form.ipiCEnq.trim() }) },
       pisCofins: { cst: orNull(form.pisCofinsCst) },
-      iss: service ? { ...rule.iss, lc116: orNull(form.lc116), municipalTaxCode: orNull(form.municipalTaxCode), ratePpm: issRate } : rule.iss,
+      iss: service
+        ? { ...rule.iss, lc116: orNull(form.lc116), municipalTaxCode: orNull(form.municipalTaxCode), ratePpm: issRate, retained: form.issRetained === "padrao" ? null : form.issRetained === "sim" }
+        : rule.iss,
       ibsCbs: { ...rule.ibsCbs, cclasstrib: orNull(form.cclasstrib) },
       validFrom: form.validFrom,
       validTo: null,
@@ -336,6 +345,17 @@ function RuleDialog({ rule, onClose, onSaved, onReload }: DialogProps) {
               {textField("issRate", "Alíquota de ISS (%)", { inputMode: "decimal" })}
               {/* F4-J2: a nota de serviço também leva o PIS/COFINS (o servidor recusa sem o CST); antes, só a regra de produto tinha o campo. */}
               {textField("pisCofinsCst", "CST de PIS/COFINS", { max: 2 })}
+              {/* FIX-O13 (item 2): o servidor já aceita a retenção (iss.retained) e calcula o líquido; a tela não calcula nada. */}
+              <div className="space-y-1">
+                <Field label="ISS retido pelo tomador">
+                  <NativeSelect value={form.issRetained} onChange={(event) => patch({ issRetained: event.target.value as RuleForm["issRetained"] })}>
+                    <option value="padrao">Padrão do perfil fiscal</option>
+                    <option value="sim">Sim, o tomador retém</option>
+                    <option value="nao">Não</option>
+                  </NativeSelect>
+                </Field>
+                <p className="text-xs text-muted-foreground">Com retenção, o título a receber sai pelo valor líquido e o ISS fica registrado como retido.</p>
+              </div>
             </div>
           ) : (
             <>

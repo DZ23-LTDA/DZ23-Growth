@@ -291,6 +291,60 @@ describe("OperationRulesSection — regras por operação (F4-I5)", () => {
       expect(ruleWrites()[0]!.body).toMatchObject({ documentType: "nfse", pisCofins: { cst: "01" }, iss: { ratePpm: 50000 } });
     });
 
+    it("FIX-O13 (10): regra de serviço que já tem CST de PIS/COFINS: mudar só o ISS grava a versão nova com o CST mantido", async () => {
+      fake.rules = [makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, pisCofins: { cst: "01" },
+        iss: { lc116: "0107", ratePpm: 20000, retained: null, municipalTaxCode: null } })];
+      const user = userEvent.setup();
+      renderSection();
+      await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
+      const dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
+      expect(within(dialog).getByLabelText("CST de PIS/COFINS")).toHaveValue("01");
+      const iss = within(dialog).getByLabelText("Alíquota de ISS (%)");
+      await user.clear(iss);
+      await user.type(iss, "5");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      await waitFor(() => expect(ruleWrites()).toHaveLength(1));
+      expect(ruleWrites()[0]!.body).toMatchObject({ documentType: "nfse", pisCofins: { cst: "01" }, iss: { lc116: "0107", ratePpm: 50000 } });
+    });
+
+    it("FIX-O13 (2): regra de serviço diz se o ISS é retido pelo tomador (sim, não ou o padrão do perfil) e o servidor recebe a escolha", async () => {
+      fake.rules = [makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, pisCofins: { cst: "01" },
+        iss: { lc116: "0107", ratePpm: 50000, retained: null, municipalTaxCode: null } })];
+      const user = userEvent.setup();
+      renderSection();
+      // A lista mostra quando a regra retém.
+      expect(await screen.findByText(/LC 116 0107 · ISS 5%/u)).toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
+      const dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
+      const retained = within(dialog).getByLabelText("ISS retido pelo tomador");
+      expect(retained).toHaveValue("padrao");
+      await user.selectOptions(retained, "sim");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      await waitFor(() => expect(ruleWrites()).toHaveLength(1));
+      expect(ruleWrites()[0]!.body).toMatchObject({ iss: { lc116: "0107", ratePpm: 50000, retained: true }, pisCofins: { cst: "01" } });
+    });
+
+    it("FIX-O13 (2): 'Não' grava retido falso; 'Padrão do perfil' grava vazio; regra de produto não tem o campo", async () => {
+      fake.rules = [
+        makeRule({ id: "regra-s", name: "Prestação de serviço", documentType: "nfse", cfopInternal: null, cfopInterstate: null, iss: { lc116: "0107", ratePpm: 50000, retained: true, municipalTaxCode: null } }),
+        makeRule(),
+      ];
+      const user = userEvent.setup();
+      renderSection();
+      expect(await screen.findByText(/ISS retido pelo tomador/u)).toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Editar a regra Prestação de serviço" }));
+      let dialog = await screen.findByRole("dialog", { name: "Editar a regra Prestação de serviço" });
+      expect(within(dialog).getByLabelText("ISS retido pelo tomador")).toHaveValue("sim");
+      await user.selectOptions(within(dialog).getByLabelText("ISS retido pelo tomador"), "nao");
+      await user.click(within(dialog).getByRole("button", { name: "Salvar nova versão" }));
+      await waitFor(() => expect(ruleWrites()).toHaveLength(1));
+      expect(ruleWrites()[0]!.body).toMatchObject({ iss: { retained: false } });
+      const product = fake.rules.find((rule) => rule.documentType !== "nfse")!;
+      await user.click(await screen.findByRole("button", { name: `Editar a regra ${product.name}` }));
+      dialog = await screen.findByRole("dialog", { name: `Editar a regra ${product.name}` });
+      expect(within(dialog).queryByLabelText("ISS retido pelo tomador")).toBeNull();
+    });
+
     it("sem violações de acessibilidade com o campo aberto e a lista de códigos, em 390 px", async () => {
       const user = userEvent.setup();
       setViewport(390);

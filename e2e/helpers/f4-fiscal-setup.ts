@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { cscOf, openRoute, type F4Company } from "./f4-aceite";
+import { cscOf, maskedFill, openRoute, type F4Company } from "./f4-aceite";
 
 /**
  * F4-J2 — configuração fiscal PELA TELA (Configurações › Fiscal e Integrações), reaproveitável pela M9. Cada passo é a tela
@@ -61,7 +61,12 @@ export async function createDefaultRules(page: Page) {
 export async function editRule(page: Page, edit: RuleEdit) {
   await page.getByRole("button", { name: `Editar a regra ${edit.rule}`, exact: true }).click();
   const form = page.getByRole("form", { name: `Editar a regra ${edit.rule}` });
-  for (const [label, value] of Object.entries(edit.fields)) await form.getByLabel(label, { exact: true }).fill(value);
+  for (const [label, value] of Object.entries(edit.fields)) {
+    const field = form.getByLabel(label, { exact: true });
+    // FIX-O13 (item 2): "ISS retido pelo tomador" é uma lista (sim, não, padrão do perfil).
+    if ((await field.evaluate((element) => element.tagName)) === "SELECT") await field.selectOption(value);
+    else await field.fill(value);
+  }
   await form.getByRole("button", { name: "Salvar nova versão" }).click();
   await expect(form).toBeHidden();
 }
@@ -70,14 +75,14 @@ export async function editRule(page: Page, edit: RuleEdit) {
 export async function connectSecrets(page: Page, company: F4Company, options: { csc?: boolean } = {}) {
   // O emissor primeiro: o certificado segue direto para ele (sem a conexão, o servidor recusa com 409).
   await openRoute(page, "/dashboard/configuracoes/integracoes/open_notas_br");
-  await page.getByLabel("Chave de API").fill(company.openNotasKey);
+  await maskedFill(page.getByLabel("Chave de API"), company.openNotasKey);
   await page.getByRole("button", { name: "Validar e conectar" }).click();
   await expect(page.getByText("Integração conectada")).toBeVisible();
 
   await openRoute(page, SETTINGS_PATH);
   const certificate = page.getByRole("form", { name: "Enviar o certificado" });
   await certificate.getByLabel("Arquivo do certificado (.pfx ou .p12)").setInputFiles(company.certificatePath);
-  await certificate.getByLabel("Senha do certificado").fill(company.certificatePassword);
+  await maskedFill(certificate.getByLabel("Senha do certificado"), company.certificatePassword);
   await certificate.getByRole("button", { name: "Enviar certificado" }).click();
   const certificateSection = page.locator("#certificado");
   await expect(certificateSection.getByText("Titular", { exact: true })).toBeVisible();
@@ -85,7 +90,7 @@ export async function connectSecrets(page: Page, company: F4Company, options: { 
   if (options.csc !== false) {
     const csc = page.getByRole("form", { name: "Gravar o CSC" });
     await csc.getByLabel("Identificador do CSC").fill(cscOf(company).id);
-    await csc.getByLabel("Código CSC").fill(cscOf(company).code);
+    await maskedFill(csc.getByLabel("Código CSC"), cscOf(company).code);
     await csc.getByRole("button", { name: "Salvar CSC" }).click();
     await expect(page.locator("#csc-nfce")).not.toContainText("CSC ainda não configurado");
   }

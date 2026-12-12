@@ -373,6 +373,29 @@ describe("ReceivedList — notas recebidas (F4-I4)", () => {
     await waitFor(() => expect(receivedGets().length).toBeGreaterThan(1));
   });
 
+  it("comprador (sem as configurações fiscais) faz a 1ª busca: os estabelecimentos vêm da captura, não da configuração (FIX-O13)", async () => {
+    fake.notes = [];
+    const user = userEvent.setup();
+    renderList({ deny: ["fiscal_setup"] });
+    expect(await screen.findByRole("heading", { name: "Nenhuma nota recebida ainda" })).toBeInTheDocument();
+    const search = screen.getAllByRole("button", { name: "Buscar agora" })[0]!;
+    await waitFor(() => expect(search).toBeEnabled());
+    await user.click(search);
+    expect(await screen.findByText(/Busca concluída: 2 notas novas/u)).toBeInTheDocument();
+    const calls = mockedApi.post.mock.calls.filter((call) => call[0] === "/api/fiscal/v2/received/capture");
+    expect(calls.map((call) => call[1])).toEqual([{ establishmentId: "11111111-0000-4000-8000-000000000001" }]);
+    // Nada das configurações fiscais é pedido.
+    expect(mockedApi.get.mock.calls.some((call) => call[0] === "/api/establishments")).toBe(false);
+  });
+
+  it("só ver, sem notas: diz quem pode buscar as notas (FIX-O13)", async () => {
+    fake.notes = [];
+    renderList({ denyActions: [["fiscal_received", "edit"], ["fiscal_received", "create"]] });
+    expect(await screen.findByRole("heading", { name: "Nenhuma nota recebida ainda" })).toBeInTheDocument();
+    expect(screen.getByText(/Quem manifesta as notas recebidas \(como o comprador, o financeiro ou o contador\) busca as notas novas em "Buscar agora"/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buscar agora" })).toBeNull();
+  });
+
   it("'Buscar agora' com clique duplo manda um pedido só", async () => {
     const user = userEvent.setup();
     let release: (() => void) | undefined;

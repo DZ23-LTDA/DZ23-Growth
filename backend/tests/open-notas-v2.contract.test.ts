@@ -9,6 +9,7 @@ import {
   type DocumentKind,
   type ProviderContext,
 } from '../api/src/fiscal/providers/index.js';
+import { inspectFiscalXml } from '../api/src/fiscal/archive/xml-inspector.js';
 import { FocusProviderAdapter } from '../api/src/fiscal/providers/focus/index.js';
 import {
   OPEN_NOTAS_V2_ROUTE,
@@ -404,6 +405,18 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     } finally {
       simulator.advanceClock(-169 * 3_600_000);
     }
+  });
+
+  it('FIX-O13 (7b): cancelamento da NFS-e Nacional → cancelada COM o protocolo do evento, e o XML do evento traz a prova que o arquivo confere', async () => {
+    const reference = ref();
+    const issued = await adapter().issue(ctx(), { type: 'nfse_nacional', reference, document: documentoV2('nfse_nacional') });
+    const cancelled = await adapter().cancel(ctx(), { type: 'nfse_nacional', reference, justification: 'Cancelamento SINTETICO da NFS-e Nacional de teste' });
+    expect(cancelled).toMatchObject({ status: 'registrado', documentStatus: 'cancelada' });
+    expect(cancelled.protocol).toMatch(/^\d{15}$/u);
+    const eventXml = await adapter().downloadXml(ctx(), { type: 'nfse_nacional', reference, event: { kind: 'cancelamento', sequence: 1 } });
+    // O mesmo que a conferência do arquivo exige no XML de evento (archive.service: eventXmlFields): evento, chave da nota,
+    // protocolo do evento, tpAmb 2 e a marca do simulador.
+    expect(inspectFiscalXml(eventXml)).toMatchObject({ kind: 'evento', accessKey: issued.accessKey, protocol: cancelled.protocol, environment: '2', simulated: true });
   });
 
   it('recebidos: NF-e, CT-e (tomador) e NFS-e tomada no mesmo cursor; manifestação só na NF-e', async () => {

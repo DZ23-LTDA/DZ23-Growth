@@ -130,6 +130,8 @@ export interface ItemTaxLineDetail {
 
 export type TaxCalculationItemResult = {
   itemId: string;
+  /** FIX-O13 (item 6): descrição do item do insumo, para a tela de impostos da nota (o snapshot grava o resultado como veio). */
+  description?: string;
   /** CFOP da operação (NF-e/NFC-e); `null` na NFS-e. */
   cfop: string | null;
   grossCents: number;

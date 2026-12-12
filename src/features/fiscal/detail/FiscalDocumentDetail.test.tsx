@@ -340,8 +340,17 @@ describe("FiscalDocumentDetail — ações por estado e permissão (F4-I2)", () 
     // 150,00 × 18% seria 27,00: a tela mostra 27,01 porque é o valor gravado pelo servidor.
     expect(row).toHaveTextContent("R$ 27,01");
     expect(row).toHaveTextContent("Lei Complementar nº 87/1996, art. 13");
-    expect(within(section).getByText("Item linha-1 · CFOP 5102")).toBeInTheDocument();
+    // FIX-O13 (item 6): a descrição do item, nunca o id interno.
+    expect(within(section).getByText("Cadeira SINTETICA · CFOP 5102")).toBeInTheDocument();
+    expect(section).not.toHaveTextContent("3f1c9d2e-7b4a-4c1d-9e2f-0a1b2c3d4e5f");
     expect(mockedApi.get.mock.calls.some((call) => call[0] === `/api/fiscal/v2/documents/${fake.detail.id}/calculation`)).toBe(true);
+  });
+
+  it("cálculo antigo sem a descrição do item mostra 'Item 1', nunca o id interno (FIX-O13)", async () => {
+    renderDetail({ setup: (server) => { server.calculation = { ...server.calculation, items: server.calculation.items.map((entry) => ({ ...entry, description: null })) }; } });
+    const section = await screen.findByRole("region", { name: "Impostos da nota" });
+    expect(await within(section).findByText("Item 1 · CFOP 5102")).toBeInTheDocument();
+    expect(section).not.toHaveTextContent("3f1c9d2e-7b4a-4c1d-9e2f-0a1b2c3d4e5f");
   });
 
   it("nota cancelada mostra o protocolo do cancelamento quando o servidor informa", async () => {

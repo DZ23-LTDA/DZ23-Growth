@@ -440,7 +440,7 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
       }
     }
 
-    results.push({ itemId: id, cfop, grossCents, allocated, taxes: lines, warnings });
+    results.push({ itemId: id, description: item.description, cfop, grossCents, allocated, taxes: lines, warnings });
     contexts.push({ itemId: id, netCents, match });
   }
 

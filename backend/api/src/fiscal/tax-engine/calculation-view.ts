@@ -39,7 +39,8 @@ export interface FiscalCalculationView {
   roundingRule: string;
   /** Modelo calculado (nfe, nfce, nfse, nfse_nacional…), quando o snapshot guarda. */
   model: string | null;
-  items: Array<{ itemId: string; cfop: string | null; taxes: CalculationTaxLineView[] }>;
+  /** FIX-O13 (item 6): `description` do item quando o snapshot guarda (cálculos anteriores: `null`). */
+  items: Array<{ itemId: string; description: string | null; cfop: string | null; taxes: CalculationTaxLineView[] }>;
   /** Totais do snapshot como gravados (por imposto: base e valor; e os do documento), em centavos inteiros. */
   totals: Record<string, unknown>;
   rules: Array<{ id: string; version: number; source: RuleSourceView }>;
@@ -80,6 +81,7 @@ export async function calculationView<Tx>(tx: Tx, scope: { tenantId: string; com
     model: typeof result.model === 'string' ? result.model : null,
     items: result.items.map((item) => ({
       itemId: item.itemId,
+      description: typeof item.description === 'string' && item.description.trim() !== '' ? item.description : null,
       cfop: typeof item.cfop === 'string' ? item.cfop : null,
       taxes: item.taxes.map(({ ruleId, ruleVersion, ...line }) => ({ ...line, rule: `${ruleId}@v${ruleVersion}`, source: sourceOf(ruleId, ruleVersion) })),
     })),

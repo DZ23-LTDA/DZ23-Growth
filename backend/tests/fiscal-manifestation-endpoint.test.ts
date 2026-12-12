@@ -130,6 +130,11 @@ describe('F4-F2: rotas da manifestação do destinatário', () => {
       // Somente leitura já para no RBAC (workspace:data:write); o atendente, no perfil. Os dois antes do corpo.
       expect(denied.statusCode, member).toBe(403);
       expect(errorCode(denied.body), member).toMatch(/^(ACCESS_|AUTH_PERMISSION_DENIED)/u);
+      // FIX-O13 (item 5): a recusa do papel (RBAC) também fala português e diz a próxima ação (a J2 viu "Permission denied.").
+      const parsed = JSON.parse(denied.body) as { error?: { message?: string } | null; message?: string };
+      const message = parsed.error?.message ?? parsed.message ?? '';
+      expect(message, member).not.toMatch(/Permission denied/iu);
+      expect(message, member).toMatch(/^Você não tem permissão para /u);
     }
     expect(fixture.sender.calls).toHaveLength(0);
 

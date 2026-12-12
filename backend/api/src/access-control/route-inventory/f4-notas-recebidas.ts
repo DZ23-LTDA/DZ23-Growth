@@ -27,6 +27,8 @@ export const fiscalReceivedRouteAccess: RouteAccessFragment = {
       'F4-SRV-TELAS: IBS/CBS das recebidas por fornecedor no período, só autorizadas com XML guardado (lido do XML; informativo).'),
     'POST /api/fiscal/v2/received/capture': deny([['fiscal_received', 'edit']],
       'F4-F1: captura agora pelo cursor do estabelecimento; intervalo mínimo da fonte (NT 2015.002 §3.5) → 429; nenhuma manifestação.'),
+    'GET /api/fiscal/v2/received/capture-targets': deny([['fiscal_received', 'edit']],
+      'FIX-O13: estabelecimentos ativos (id, CNPJ, matriz) que a captura consulta, para quem manifesta sem ver as configurações fiscais.'),
     'GET /api/fiscal/v2/received/:id/manifestation/preview': deny([['fiscal_received', 'edit']],
       `${MANIFEST} Prévia com o prazo e a fonte, a sequência e o previewHash.`),
     'POST /api/fiscal/v2/received/:id/manifestation': deny([['fiscal_received', 'edit']],

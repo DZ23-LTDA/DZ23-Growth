@@ -255,7 +255,7 @@ const schemas = {
     + 'para o sistema e para pessoa sem nome — nunca o e-mail). Nota cancelada traz cancellationProtocol (protocolo do evento de cancelamento). '
     + 'Exige notas fiscais: ver.', response: read },
   calculation: { tags, security, params, summary: 'Impostos por item e totais da nota (snapshot do cálculo)', description: 'Lido do snapshot gravado na '
-    + 'emissão (nada é recalculado): itens com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a '
+    + 'emissão (nada é recalculado): itens (com a descrição, quando o cálculo a guarda) com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a '
     + 'fonte de cada alíquota (ato, artigo, URL, SHA-256, quem validou); totais e regras. Exige notas fiscais: ver ("só os seus").', response: read },
   refresh: { tags, security, params, summary: 'Reconsulta a nota no emissor', description: 'Só consulta; nunca reenvia. Exige notas fiscais: editar.', response: write },
   retry: { tags, security, params, summary: 'Nova tentativa depois de rejeição',

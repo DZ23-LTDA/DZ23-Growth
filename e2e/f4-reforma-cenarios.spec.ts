@@ -74,6 +74,9 @@ test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30
       await preview.getByRole("button", { name: "Fechar" }).first().click();
       await openNote(page, documentId);
       const table = page.getByRole("region", { name: "Impostos da nota" });
+      // FIX-O13 (item 6): cada item aparece pela descrição (do cálculo gravado), nunca pelo id interno.
+      await expect(table.getByRole("heading", { level: 3 }).first()).toContainText(/Mesa/u);
+      await expect(table).not.toContainText(/Item [0-9a-f]{8}-[0-9a-f]{4}-/u);
       // Tabela no computador, lista no celular (a ordem do texto muda): confere cada parte.
       const cbsLine = table.locator("tr, li").filter({ hasText: /^\s*CBS/u }).first();
       for (const piece of ["0,9 %", "R$ 7,05", "art. 346"]) await expect(cbsLine).toContainText(piece);
@@ -91,7 +94,10 @@ test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30
       const form = page.getByRole("form", { name: "Simulador por item" });
       await form.getByLabel("Tipo de item").selectOption("produto");
       await selectByText(form.getByLabel("Regra de operação"), "Venda de mercadoria");
+      // FIX-O13 (item 9): as regras de operação são pedidas na DATA DO FATO simulada, não na de hoje.
+      const rulesOnFactDate = page.waitForRequest((request) => request.url().includes("/api/fiscal/operation-rules") && request.url().includes("on=2027-03-10"));
       await form.getByLabel("Data do fato gerador").fill("2027-03-10");
+      await rulesOnFactDate;
       await form.getByLabel("Descrição do item").fill(MESA.name);
       await form.getByLabel("NCM").fill(MESA.ncm);
       await form.getByLabel("Quantidade").fill("1");

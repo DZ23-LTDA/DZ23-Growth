@@ -117117,7 +117117,7 @@
         "tags": [
           "Fiscal"
         ],
-        "description": "Lido do snapshot gravado na emissão (nada é recalculado): itens com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a fonte de cada alíquota (ato, artigo, URL, SHA-256, quem validou); totais e regras. Exige notas fiscais: ver (\"só os seus\").",
+        "description": "Lido do snapshot gravado na emissão (nada é recalculado): itens (com a descrição, quando o cálculo a guarda) com as linhas de imposto (base, alíquota em ppm, valor em centavos, destaque/retido), a regra (id@versão) e a fonte de cada alíquota (ato, artigo, URL, SHA-256, quem validou); totais e regras. Exige notas fiscais: ver (\"só os seus\").",
         "parameters": [
           {
             "schema": {
@@ -151212,6 +151212,273 @@
             "required": true
           }
         ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (id, filtro ou corpo fora do formato)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (id, filtro ou corpo fora do formato)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite esta ação nas notas recebidas (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite esta ação nas notas recebidas (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Nota recebida ou estabelecimento não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Nota recebida ou estabelecimento não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FISCAL_RECEIVED_NOT_FOUND",
+                            "FISCAL_RECEIVED_ESTABLISHMENT_NOT_FOUND",
+                            "FISCAL_RECEIVED_FILE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/fiscal/v2/received/capture-targets": {
+      "get": {
+        "summary": "Estabelecimentos que \"Buscar agora\" consulta",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "FIX-O13: os estabelecimentos ativos da empresa (id, CNPJ e se é a matriz) para a captura das notas recebidas, para quem manifesta sem ver as configurações fiscais (o comprador). Nada de configuração. Exige notas recebidas: editar.",
         "security": [
           {
             "bearerAuth": []

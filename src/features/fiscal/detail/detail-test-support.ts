@@ -157,7 +157,8 @@ export function makeCalculation(overrides: Partial<DocumentCalculation> = {}): D
     roundingRule: "nbr5891-half-even-v1",
     model: "nfe",
     items: [{
-      itemId: "linha-1", cfop: "5102",
+      // FIX-O13 (item 6): o id do item é um uuid (a tela nunca mostra); a descrição vem do snapshot do cálculo.
+      itemId: "3f1c9d2e-7b4a-4c1d-9e2f-0a1b2c3d4e5f", description: "Cadeira SINTETICA", cfop: "5102",
       taxes: [{ taxKind: "icms", cst: "00", baseCents: 15000, ratePpm: 180000, amountCents: 2701, informative: false, withheld: false, rule: "icms-sp@v1", source }],
     }],
     totals: { icms: { baseCents: 15000, amountCents: 2701 }, documentCents: 15000 },

@@ -280,4 +280,38 @@ describe("Notas fiscais — comprador (F4-J2)", () => {
     expect(mockedApi.get.mock.calls.some((call) => call[0] === "/api/fiscal/v2/documents" || call[0] === "/api/fiscal/v2/models")).toBe(false);
     expect(screen.queryByText(/Não foi possível ler os tipos de nota/u)).toBeNull();
   });
+
+  it("FIX-O13 (11): o cabeçalho fala das notas recebidas, não das emitidas", async () => {
+    renderPage({ deny: ["fiscal", "fiscal_setup"] });
+    await screen.findByRole("tab", { name: "Recebidas" });
+    expect(screen.queryByText("As notas emitidas, com o estado de cada uma e os totais do período.")).toBeNull();
+    expect(screen.getByText("As notas recebidas dos fornecedores, com o prazo de manifestação de cada uma.")).toBeInTheDocument();
+  });
+
+  it("FIX-O13 (16): com permissão SÓ de notas recebidas — entra, vê só a aba Recebidas e nenhum controle de emissão ou cancelamento", async () => {
+    const effective: EffectiveAccess = {
+      profileId: "fixo13:so-recebidas", profileName: "Só notas recebidas", isOwner: false,
+      grants: [{ resource: "fiscal_received", actions: ["view", "create", "edit"], ownOnly: false }],
+      scopes: { bankAccountIds: "all", costCenterIds: "all" },
+    };
+    renderPage({ deny: ["fiscal", "fiscal_setup"] }, "/dashboard/fiscal", effective);
+    expect(await screen.findByRole("tab", { name: "Recebidas" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Recebidas"]);
+    await screen.findByRole("heading", { name: "Nenhuma nota recebida ainda" });
+    for (const name of [/Emitir/u, /Cancelar nota/u, /Inutilizar/u, /Configurações fiscais/u]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.queryByRole("link", { name })).toBeNull();
+    }
+    expect(screen.queryByText("Você vê só as notas das suas próprias operações.")).toBeNull();
+    expect(mockedApi.get.mock.calls.some((call) => call[0] === "/api/fiscal/v2/documents")).toBe(false);
+  });
+
+  it("FIX-O13 (16): com permissão SÓ de notas emitidas — vê as emitidas (lista e abas de modelo) e não a aba Recebidas", async () => {
+    renderPage({ deny: ["fiscal_received"] });
+    expect(await screen.findByRole("tab", { name: "Produto (NF-e)" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("tab", { name: "Recebidas" })).toBeNull();
+    expect(screen.getByText("As notas emitidas, com o estado de cada uma e os totais do período.")).toBeInTheDocument();
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0));
+    expect(mockedApi.get.mock.calls.some((call) => String(call[0]).startsWith("/api/fiscal/v2/received"))).toBe(false);
+  });
 });

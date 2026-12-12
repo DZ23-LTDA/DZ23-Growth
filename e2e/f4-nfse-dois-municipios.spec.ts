@@ -15,7 +15,7 @@ import {
   watchScreenErrors,
   type F4Company,
 } from "./helpers/f4-aceite";
-import { CUSTOMER_NAME, createCompanyCustomer, createSale, createService, saleDialog } from "./helpers/f4-comercio";
+import { CUSTOMER_NAME, createCompanyCustomer, createCompanyCustomerManual, createSale, createService, saleDialog } from "./helpers/f4-comercio";
 import { IBGE_RIO_DE_JANEIRO, IBGE_SAO_PAULO, connectSecrets, createDefaultRules, editRule, registerEstablishment, registerRegime } from "./helpers/f4-fiscal-setup";
 import { SIMULATION_SEAL, cancelNote, confirmIssue, noteField, openNote, previewDialog, waitNoteStatus } from "./helpers/f4-notas";
 
@@ -26,9 +26,11 @@ import { SIMULATION_SEAL, cancelNote, confirmIssue, noteField, openNote, preview
  * de serviço (LC 116 01.07, ISS 5 %), serviço com cTribNac e NBS, cliente PJ, venda e "Emitir nota" escolhendo o modelo
  * na prévia. A NFS-e de Y é cancelada.
  *
- * ISS retido: a tela da regra de operação NÃO tem o campo "ISS retido" (o servidor aceita `iss.retained`, a tela não
- * oferece) nem o perfil tem a retenção padrão — por isso o "título com retenção registrada" não é exercido pela tela aqui:
- * o spec confere que a nota sai sem retenção e com o líquido esperado igual ao valor (achado no relatório da J2).
+ * FIX-O13: em Y a regra de prestação diz "ISS retido pelo tomador: sim" (campo novo da tela; o servidor calcula) e o cliente é
+ * cadastrado À MÃO com o município IBGE (campo novo do endereço): a NFS-e Nacional sai com a retenção (5 % de R$ 1.000,00 =
+ * R$ 50,00), líquido esperado R$ 950,00 na prévia e no detalhe, e o título do financeiro ligado à nota com o ISS retido
+ * registrado e o mesmo líquido (bloco Recebimento). O cancelamento de Y mostra o protocolo do evento (simulador corrigido).
+ * Em X (controle) a regra fica no padrão do perfil (sem retenção): líquido = valor.
  */
 const SERVICE = { name: "Suporte técnico SINTETICO", sku: "SUP-J2", price: "1.000,00", lc116: "01.07", nbs: "115013000" };
 // O cadastro do serviço pede o item no formato "01.07"; a regra de operação pede "0107" (4 dígitos). Os dois são o mesmo item.
@@ -37,18 +39,22 @@ const SERVICE_RULE = {
   fields: { "Item da LC 116": "0107", "Código tributário do município": "0107", "Alíquota de ISS (%)": "5", "CST de PIS/COFINS": "01", "cClassTrib (IBS/CBS)": "000001", "Quem validou (contador)": "Contador SINTETICO CRC-SP 000000" },
 };
 
-async function prepareServiceCompany(page: Page, company: F4Company, city: string, uf: string) {
+async function prepareServiceCompany(page: Page, company: F4Company, city: string, uf: string, options: { issRetained?: boolean } = {}) {
   // A IE SINTÉTICA é de SP; o prestador de serviço no RJ fica ISENTO de inscrição estadual.
   await registerEstablishment(page, { name: "Matriz SINTETICO", cnpj: company.cnpj, cityIbge: city, uf, ...(uf === "SP" ? {} : { stateRegistration: "ISENTO" }) });
   await registerRegime(page, { regime: "lucro_presumido", from: "2026-01-01" });
   await createDefaultRules(page);
-  await editRule(page, SERVICE_RULE);
+  await editRule(page, options.issRetained ? { ...SERVICE_RULE, fields: { ...SERVICE_RULE.fields, "ISS retido pelo tomador": "sim" } } : SERVICE_RULE);
   await connectSecrets(page, company, { csc: false });
 }
 
-async function issueServiceNote(page: Page, model: "NFS-e — serviços (prefeitura)" | "NFS-e Nacional — serviços"): Promise<{ documentId: string; saleNumber: string }> {
+async function issueServiceNote(page: Page, model: "NFS-e — serviços (prefeitura)" | "NFS-e Nacional — serviços", options: { manualCustomer?: boolean; withheldCents?: number } = {}): Promise<{ documentId: string; saleNumber: string }> {
   await createService(page, SERVICE);
-  await createCompanyCustomer(page);
+  if (options.manualCustomer) {
+    await createCompanyCustomerManual(page, { street: "Rua da Assembleia", number: "10", district: "Centro", city: "Rio de Janeiro", uf: "RJ", cityIbge: IBGE_RIO_DE_JANEIRO, postalCode: "20011000" });
+  } else {
+    await createCompanyCustomer(page);
+  }
   const saleNumber = await createSale(page, {
     customer: CUSTOMER_NAME,
     items: [{ search: "Suporte", name: /Suporte técnico SINTETICO/u, quantity: "1", price: SERVICE.price }],
@@ -63,6 +69,13 @@ async function issueServiceNote(page: Page, model: "NFS-e — serviços (prefeit
   const preview = previewDialog(page, title);
   const totals = preview.getByRole("group", { name: "Totais da nota" });
   await expect(totals).toContainText(formatCents(100_000));
+  if (options.withheldCents) {
+    // A prévia (do servidor) mostra a retenção e o líquido; a tela não calcula nada.
+    await expect(totals).toContainText("Retenções");
+    await expect(totals).toContainText(formatCents(options.withheldCents));
+    await expect(totals).toContainText(formatCents(100_000 - options.withheldCents));
+    await expect(preview).toContainText("Retido pelo tomador");
+  }
   await expect(preview.getByRole("list", { name: "Itens da nota" })).toContainText(/ISS/u);
   await expect(preview).toContainText(SIMULATION_SEAL);
   const documentId = await confirmIssue(page, preview);
@@ -113,21 +126,36 @@ test.describe("F4-J2 NFS-e em dois municípios", () => {
     });
 
     let videoY: string | null = null;
-    await test.step("município Y (empresa piloto): NFS-e Nacional autorizada e cancelada", async () => {
+    await test.step("município Y (empresa piloto): cliente à mão com município IBGE; NFS-e Nacional com ISS retido; título com a retenção; cancelada com protocolo", async () => {
       videoY = await companyRun(browser, isMobile, testInfo.outputPath("video-empresa-y"), async (other) => {
         const otherBlocked = await blockExternalNetwork(other.context());
         await login(other, user(companyY, "dono"));
-        await prepareServiceCompany(other, companyY, IBGE_RIO_DE_JANEIRO, "RJ");
-        const { documentId, saleNumber } = await issueServiceNote(other, "NFS-e Nacional — serviços");
+        await prepareServiceCompany(other, companyY, IBGE_RIO_DE_JANEIRO, "RJ", { issRetained: true });
+        const withheldCents = 5_000; // 5 % de R$ 1.000,00, calculado pelo SERVIDOR (a prévia e o detalhe só mostram)
+        const { documentId, saleNumber } = await issueServiceNote(other, "NFS-e Nacional — serviços", { manualCustomer: true, withheldCents });
         await openNote(other, documentId);
         await expect(other.locator("main")).toContainText("Autorizada");
+        await expect(noteField(other, "Valor da nota")).toContainText(formatCents(100_000));
+        await expect(noteField(other, "Retenções")).toContainText(formatCents(withheldCents));
+        await expect(noteField(other, "Líquido esperado")).toContainText(formatCents(100_000 - withheldCents));
+        // O título do financeiro ligado à nota (vínculo nota × título da H4) registra o ISS retido e o líquido esperado.
+        const received = other.getByRole("region", { name: "Recebimento" });
+        const values = received.getByRole("group", { name: "Valores do recebimento" });
+        await expect(values).toBeVisible({ timeout: 30_000 });
+        await expect(values.locator("dt", { hasText: /^ISS retido$/u }).locator("xpath=following-sibling::dd[1]")).toHaveText(formatCents(withheldCents));
+        await expect(values.locator("dt", { hasText: /^Líquido esperado$/u }).locator("xpath=following-sibling::dd[1]")).toHaveText(formatCents(100_000 - withheldCents));
+        await expect(received.getByRole("link", { name: "Ver o título no financeiro" })).toBeVisible();
         const cancel = await cancelNote(other, "Servico nao prestado ao tomador SINTETICO, cancelamento");
         await waitNoteStatus(other, documentId, /Cancelada/u);
-        // A NFS-e Nacional cancelada mostra quando foi cancelada (o simulador do evento de cancelamento da NFS-e não devolve
-        // protocolo do cancelamento, e a tela só mostra a linha quando há).
         await expect(noteField(other, "Cancelada em")).not.toHaveText("");
+        // FIX-O13 (7b): o simulador devolve o protocolo do evento de cancelamento da NFS-e Nacional e a tela mostra.
+        await expect(noteField(other, "Protocolo do cancelamento")).toHaveText(/^\d{15}$/u);
         expect(otherBlocked, "empresa Y sem pedido para fora").toEqual([]);
-        summary.municipioY = { ibge: IBGE_RIO_DE_JANEIRO, modelo: "nfse_nacional", venda: saleNumber, nota: documentId, cancelamento: cancel };
+        summary.municipioY = {
+          ibge: IBGE_RIO_DE_JANEIRO, modelo: "nfse_nacional", venda: saleNumber, nota: documentId, clienteCadastradoAMao: true,
+          issRetidoCents: withheldCents, liquidoEsperadoCents: 100_000 - withheldCents, cancelamento: cancel,
+          protocoloDoCancelamento: await noteField(other, "Protocolo do cancelamento").innerText(),
+        };
       });
     });
 
