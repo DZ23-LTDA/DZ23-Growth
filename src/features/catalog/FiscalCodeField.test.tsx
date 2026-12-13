@@ -57,6 +57,28 @@ describe("FiscalCodeField (F2-G2)", () => {
     await waitFor(() => expect(screen.getByText(/Muitas buscas em pouco tempo/u)).toBeInTheDocument());
   });
 
+  it.each([
+    ["cenq" as const, "Enquadramento do IPI (cEnq)", "999", "Tributação normal IPI; Outros"],
+    ["pais_bacen" as const, "País (tabela do Banco Central)", "1058", "BRASIL"],
+    ["nfcom_cclass" as const, "Classificação do item da NFCom", "0801101", "Serviço de comunicação"],
+  ])("tipo %s: o campo e a lista levam o rótulo certo e a busca vai para a tabela do tipo", async (type, name, code, description) => {
+    mocks.search.mockResolvedValue([{ code, description }]);
+    const user = userEvent.setup();
+    function Typed() {
+      const [value, setValue] = useState("");
+      return <FiscalCodeField type={type} label={name} value={value} onChange={setValue} />;
+    }
+    const { container } = renderWithClient(<Typed />);
+    const input = screen.getByLabelText(name);
+    expect(input).toHaveAttribute("placeholder", `Código ou descrição (${name})`);
+    await preencher(user, input, code.slice(0, 2));
+    expect(await screen.findByRole("list", { name: `Códigos encontrados (${name})` })).toBeInTheDocument();
+    expect(mocks.search).toHaveBeenCalledWith(type, code.slice(0, 2));
+    await expectNoAxeViolations(container);
+    await user.click(screen.getByRole("button", { name: new RegExp(`${code}.*${description}`, "u") }));
+    expect(input).toHaveValue(code);
+  });
+
   it("código completo digitado não dispara busca", async () => {
     const user = userEvent.setup();
     renderWithClient(<Harness />);

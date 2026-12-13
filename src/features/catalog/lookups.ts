@@ -95,9 +95,9 @@ function variantLabel(attributes: Record<string, string>): string {
 }
 
 /**
- * Campos que a emissão fiscal (`buildFocusSalePayload`) e o leitor de código de barras do Caixa já
- * leem. CFOP e CST/CSOSN não são do cadastro do item (vêm da regra fiscal, F4): ficam de fora e a
- * emissão aponta a falta, sem inventar valor.
+ * Campos que o leitor de código de barras do Caixa lê. CFOP e CST/CSOSN não são do cadastro do item (vêm da regra
+ * fiscal, no servidor): ficam de fora. A nota fiscal não lê estes campos: o servidor a monta a partir da operação e do
+ * cálculo fiscal (F4-L1).
  */
 function fiscalFields(item: CatalogItem, gtin: string | undefined): Record<string, string> {
   const fields: Record<string, string | undefined> = {

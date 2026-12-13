@@ -1,0 +1,121 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "11",
+  "titulo": "NFS-e de prestador do Simples com ISS próprio (não retido)",
+  "porque": "No Simples o ISS vai no DAS: a nota informa o ISS (2%, configuração da empresa) sem cobrança à parte; nada é retido.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 116, de 31 de julho de 2003 (ISS)",
+      "article": "art. 3º (local), art. 6º (retenção pelo tomador) e art. 7º (base = preço do serviço)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp116.htm"
+    },
+    {
+      "act": "Lei Complementar nº 123, de 14 de dezembro de 2006 (Simples Nacional)",
+      "article": "art. 13 (tributos no DAS) e art. 23, § 1º (crédito do ICMS informado na nota, pCredSN)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp123.htm"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 348, III, c (2026: Simples Nacional sem destaque de IBS e CBS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.cbs.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": null
+    }
+  ],
+  "perfil": {
+    "regime": "simples_nacional",
+    "crt": "1",
+    "pisCofinsRegime": "simples",
+    "ibsCbsRegime": "simples"
+  },
+  "operacao": {
+    "name": "Prestação de serviço (Simples) SINTETICO",
+    "documentType": "nfse",
+    "cfopInternal": null,
+    "cfopInterstate": null,
+    "cfopExport": null,
+    "icms": {
+      "cst": null
+    },
+    "pisCofins": {
+      "cst": null
+    },
+    "iss": {
+      "lc116": "0107",
+      "ratePpm": 20000,
+      "retained": false
+    }
+  },
+  "entrada": {
+    "documentType": "nfse",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "9",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "suporte",
+        "description": "Suporte técnico SINTETICO",
+        "ncm": null,
+        "origin": null,
+        "quantity": "1",
+        "unitCents": 150000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "suporte",
+        "cfop": null,
+        "impostos": [
+          {
+            "tipo": "iss",
+            "cst": null,
+            "base": 150000,
+            "aliquotaPpm": 20000,
+            "valor": 3000,
+            "informativo": true,
+            "retido": false,
+            "regra": "operacao@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 150000,
+      "documento": 150000,
+      "retido": 0,
+      "liquidoEsperado": 150000,
+      "impostos": {
+        "iss": 3000
+      }
+    }
+  }
+}

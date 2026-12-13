@@ -169,14 +169,13 @@ test('legado: os padrões pegam o Supabase antigo e o servidor antigo, e não pe
 });
 
 // F0-D9b (auditoria DeepSeek): na varredura do legado só a documentação histórica fica liberada
-// (docs/**/*.md e docs/arquivo/**); arquivo gerado em docs/ (ex.: docs/audit/core-inventory.json) é
-// varrido. E as regras da política de configuração legada saem só dos padrões que ela precisa citar.
-test('legado: só docs/**/*.md e docs/arquivo/** ficam fora; JSON gerado em docs/ é varrido', async () => {
+// (docs/**/*.md); qualquer outro arquivo em docs/ (ex.: docs/x.json) é varrido. E as regras da política de configuração legada saem só dos padrões que ela precisa citar.
+test('legado: só docs/**/*.md fica fora; JSON em docs/ é varrido', async () => {
   const { legacyEnvironmentAllowed } = await import('./product-scope.config.mjs');
-  for (const livre of ['docs/PLANO.md', 'docs/audit/ECOSYSTEM_AUDIT.md', 'docs/arquivo/antigo.txt', 'docs/arquivo/x/y.json', 'scripts/product-scope.config.mjs']) {
+  for (const livre of ['docs/PLANO.md', 'docs/adr/ADR-0001-dinheiro.md', 'scripts/product-scope.config.mjs']) {
     assert.equal(legacyEnvironmentAllowed(livre), true, livre);
   }
-  for (const varrido of ['docs/audit/core-inventory.json', 'docs/x.json', 'docs/a.md.bak', 'backend/docs/a.md', 'README.md', 'docs.md']) {
+  for (const varrido of ['docs/x.json', 'docs/a.md.bak', 'backend/docs/a.md', 'README.md', 'docs.md']) {
     assert.equal(legacyEnvironmentAllowed(varrido), false, varrido);
   }
 });

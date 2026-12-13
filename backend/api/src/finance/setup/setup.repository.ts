@@ -11,6 +11,7 @@ import { BANK_ACCOUNT_KINDS, finBankAccounts, finCategories, finCostCenters, fin
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { DreGroup } from '../../../../shared/src/finance.js';
 import type { BankAccountKind, CategoryKind, FinBankAccountRow, FinCategoryRow, FinCostCenterRow, FinSettingsRow } from './setup.schema.js';
+import type { FinanceSystemCategoryKey } from './system-categories.js';
 
 
 /**
@@ -134,6 +135,11 @@ export interface FinanceSetupRepository<Tx = DatabaseTransaction> {
   listCategories(tx: Tx, scope: FinanceScope, filter?: { kind?: CategoryKind; active?: boolean }): Promise<FinanceCategory[]>;
   /** Categoria de sistema pela chave; ausente → `FINANCE_SYSTEM_CATEGORY_MISSING`. */
   categoryBySystemKey(tx: Tx, scope: FinanceScope, key: string): Promise<FinanceCategory>;
+  /**
+   * F4-H4: categoria de sistema do contrato fiscal (`impostos_retidos`, `devolucoes_notas`), criada na primeira vez pela
+   * função do banco (só o migrador grava `system_key`). Idempotente: depois, devolve a mesma.
+   */
+  ensureSystemCategory(tx: Tx, scope: FinanceScope, key: FinanceSystemCategoryKey): Promise<FinanceCategory>;
   saveCategory(tx: Tx, scope: FinanceScope, input: CategoryInput, actorId: string): Promise<FinanceCategory>;
   listCostCenters(tx: Tx, scope: FinanceScope, filter?: { active?: boolean }): Promise<FinanceCostCenter[]>;
   saveCostCenter(tx: Tx, scope: FinanceScope, input: CostCenterInput, actorId: string): Promise<FinanceCostCenter>;
@@ -505,6 +511,12 @@ export class DrizzleFinanceSetupRepository implements FinanceSetupRepository<Dat
     )).limit(1);
     if (!row) throw new FinanceSetupError('FINANCE_SYSTEM_CATEGORY_MISSING');
     return toCategory(row);
+  }
+
+  async ensureSystemCategory(tx: DatabaseTransaction, scope: FinanceScope, key: FinanceSystemCategoryKey): Promise<FinanceCategory> {
+    // F4-H4 (001370): a função do banco cria a categoria de sistema na primeira vez (SECURITY DEFINER; confere a empresa da sessão).
+    await tx.execute(sql`SELECT dz23_private.f4_finance_system_category(${scope.tenantId}, ${scope.companyId}, ${key})`);
+    return this.categoryBySystemKey(tx, scope, key);
   }
 
   async saveCategory(tx: DatabaseTransaction, scope: FinanceScope, input: CategoryInput, actorId: string): Promise<FinanceCategory> {

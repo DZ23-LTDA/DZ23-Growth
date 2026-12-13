@@ -154,6 +154,28 @@ export function settlementEntries(input: {
 }
 
 /**
+ * F4-H4 (ADR-0006 §2.2/§2.4): baixa SEM CAIXA (retenção na fonte, abatimento da devolução) → só COMPETÊNCIA, na data do
+ * fato, na categoria de sistema da dedução, rateada pelos centros de custo do título, com sinal de dedução (receber −,
+ * pagar +). Nenhuma linha de caixa: não mexe no saldo da conta nem no fluxo de caixa realizado.
+ */
+export function deductionEntries(input: {
+  document: PostingDocument; allocations: readonly PostingAllocation[]; installmentId: string;
+  settlement: { id: string; paidOn: string; principalCents: number }; source: 'retencao' | 'devolucao'; categoryId: string; actorId: string;
+}): NewLedgerEntry[] {
+  const { document, settlement } = input;
+  const sign = directionSign(document.direction);
+  const settlementId = settlement.id.toLowerCase();
+  const base: EntryBase = { partyId: lowerOrNull(document.partyId), documentId: document.id.toLowerCase(), installmentId: input.installmentId.toLowerCase(),
+    settlementId, transferId: null, createdBy: input.actorId };
+  const description = describe(input.source === 'retencao' ? 'Retenção na fonte: ' : 'Devolução: ', document.description);
+  return byCostCenter(settlement.principalCents, input.allocations).map((share, index) => entry(base, {
+    id: entryId([settlementId, input.source, 'competencia', String(index)]), basis: 'competencia', entryDate: settlement.paidOn,
+    amountCents: -sign * share.amountCents, categoryId: input.categoryId.toLowerCase(), costCenterId: share.costCenterId, bankAccountId: null,
+    sourceKind: input.source, description,
+  }));
+}
+
+/**
  * Estorno: cada linha espelhada (mesma base, data, conta, categoria, centro e transferência; valor com
  * sinal trocado; `reversal_of`). `settlementId`: a baixa de estorno (as linhas ficam ligadas a ela).
  */

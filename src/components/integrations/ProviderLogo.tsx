@@ -1,25 +1,21 @@
-import { useState } from "react";
-
-import { runtime } from "@/config/runtime";
 import { cn } from "@/lib/utils";
-import { buildProviderLogoUrl } from "./provider-logo-url";
 
 interface ProviderLogoProps {
-  providerId: string;
   providerName: string;
   initials: string;
   className?: string;
 }
 
+/**
+ * Marca visual do provedor na lista de Integrações: as iniciais, em local. FIX-O15 (2d): antes buscava o logotipo em um CDN de fora
+ * pelo navegador de quem usa o sistema; agora nada sai do app. FIX-O16: sem `providerId` (não era usado); um logotipo local por
+ * provedor, se um dia houver, entra aqui com o ativo em `public/` — nunca uma URL de fora.
+ */
 export function ProviderLogo({
-  providerId,
   providerName,
   initials,
   className,
 }: ProviderLogoProps) {
-  const [failed, setFailed] = useState(false);
-  const logoUrl = buildProviderLogoUrl(providerId, runtime.LOGODEV_PUBLISHABLE_KEY);
-
   return (
     <span
       className={cn(
@@ -27,18 +23,7 @@ export function ProviderLogo({
         className,
       )}
     >
-      {logoUrl && !failed ? (
-        <img
-          src={logoUrl}
-          alt={`Logo ${providerName}`}
-          className="h-full w-full object-contain p-1.5"
-          loading="lazy"
-          referrerPolicy="origin"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <span aria-label={`Logo ${providerName}`}>{initials}</span>
-      )}
+      <span aria-label={`Logo ${providerName}`}>{initials}</span>
     </span>
   );
 }

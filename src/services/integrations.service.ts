@@ -205,6 +205,19 @@ export const INTEGRATION_PROVIDERS: IntegrationProvider[] = [
     advancedApiKey: { label: "Token", placeholder: "focus_••••", helpUrl: "https://focusnfe.com.br/doc/" },
     logoInitials: "FN",
   },
+  {
+    // F4-J2 (DEC-69): o emissor fiscal principal. Só a chave da empresa entra aqui; o endereço do serviço é do servidor.
+    id: "open_notas_br",
+    name: "Emissor fiscal (open_notas_br)",
+    vendor: "open_notas_br",
+    category: "fiscal",
+    authKinds: ["api_key"],
+    primaryAuth: "api_key",
+    shortDescription: "Emissor principal de NF-e, NFC-e, NFS-e e dos outros modelos. A chave é conferida contra o CNPJ da matriz.",
+    permissions: [{ id: "fiscal_issue", label: "Emitir e consultar", description: "Emite, consulta e cancela documentos fiscais.", sensitive: true }],
+    advancedApiKey: { label: "Chave de API", placeholder: "Cole a chave do emissor" },
+    logoInitials: "ON",
+  },
 ];
 
 // ------------------------------ In-memory store (dev/mock) ---------------

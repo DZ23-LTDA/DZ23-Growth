@@ -1,6 +1,7 @@
 import { and, asc, count, eq, isNull, sql } from 'drizzle-orm';
 
 import { MAX_MONEY_CENTS, toCents } from '../../../shared/src/money.js';
+import { BACEN_BRAZIL, FOREIGN_TAX_ID_ABSENCE_REASONS, FOREIGN_TAX_ID_PATTERN, isBacenCountryCode } from '../../../shared/src/pais-bacen.js';
 import { compactSearchTerm, escapeLikePattern } from '../search/search-text.js';
 import { parties, partyAddresses, partyContacts } from './parties.schema.js';
 import {
@@ -14,6 +15,7 @@ import {
 } from './parties.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { ForeignTaxIdAbsenceReason } from '../../../shared/src/pais-bacen.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { PartyAddressRow, PartyContactRow, PartyRow } from './parties.schema.js';
 import type {
@@ -44,12 +46,14 @@ import type {
 export type NormalizedPartyAddress = {
   id: string | null; kind: PartyAddressKind; postalCode: string | null; street: string | null; number: string | null;
   complement: string | null; district: string | null; city: string | null; cityIbge: string | null; state: string | null; country: string;
+  countryBacen: string | null;
 };
 export type NormalizedPartyContact = { id: string | null; name: string; role: string | null; email: string | null; phone: string | null; isBilling: boolean };
 
 export type NormalizedParty = {
   id: string | null; kind: PartyKind; roles: PartyRole[]; name: string; tradeName: string | null; document: PartyDocument | null;
   stateRegistration: string | null; stateRegistrationUf: string | null; municipalRegistration: string | null;
+  foreignTaxId: string | null; foreignTaxIdAbsenceReason: ForeignTaxIdAbsenceReason | null;
   taxpayerIndicator: TaxpayerIndicator; email: string | null; phone: string | null; mobile: string | null; birthDate: string | null;
   notes: string | null; tags: string[]; addresses: NormalizedPartyAddress[]; contacts: NormalizedPartyContact[];
   creditLimitCents: number | null; creditStatus: PartyCreditStatus; defaultPriceListId: string | null; defaultSalespersonId: string | null;
@@ -121,6 +125,13 @@ function normalizeAddress(address: PartyInput['addresses'] extends (infer A)[] |
   const cityIbge = optionalText(address.cityIbge, `${field}.cityIbge`, 7);
   if (cityIbge !== null && !/^[0-9]{7}$/u.test(cityIbge)) throw invalid(`${field}.cityIbge`, 'Código IBGE do município tem 7 dígitos.');
   const state = optionalText(address.state, `${field}.state`, 60);
+  // F4 (ONB-T16): código BACEN escolhido no cadastro; 1058 (Brasil) só com o país BR e vice-versa. A existência na tabela
+  // vigente é conferida no Postgres (`assertBacenCountries`).
+  const countryBacen = optionalText(address.countryBacen, `${field}.countryBacen`, 4);
+  if (countryBacen !== null && !isBacenCountryCode(countryBacen)) throw invalid(`${field}.countryBacen`, 'Código do país do Banco Central tem 4 dígitos (ex.: 1058).');
+  if (countryBacen !== null && (countryBacen === BACEN_BRAZIL) !== (country === 'BR')) {
+    throw invalid(`${field}.countryBacen`, 'O código do país do Banco Central não bate com o país do endereço (1058 é o Brasil).');
+  }
   return {
     id: optionalUuid(address.id, `${field}.id`),
     kind: oneOf(address.kind, PARTY_ADDRESS_KINDS, `${field}.kind`),
@@ -133,7 +144,24 @@ function normalizeAddress(address: PartyInput['addresses'] extends (infer A)[] |
     cityIbge,
     state: state !== null && country === 'BR' ? state.toUpperCase() : state,
     country,
+    countryBacen,
   };
+}
+
+/**
+ * F4 (ONB-T16): o código BACEN escolhido existe na tabela oficial carregada (`pais_bacen`) e vale hoje. Sem a tabela, recusa
+ * (falha fechada): nada é aceito sem a fonte.
+ */
+async function assertBacenCountries(tx: DatabaseTransaction, addresses: readonly NormalizedPartyAddress[]): Promise<void> {
+  for (const [index, address] of addresses.entries()) {
+    if (address.countryBacen === null) continue;
+    const result = await tx.execute(sql`SELECT 1 FROM public.fiscal_reference_codes
+      WHERE code_type = 'pais_bacen' AND code = ${address.countryBacen} AND valid_from <= CURRENT_DATE AND (valid_to IS NULL OR CURRENT_DATE < valid_to) LIMIT 1`);
+    if (result.rows.length === 0) {
+      throw invalid(`addresses[${index}].countryBacen`, `O código ${address.countryBacen} não está na tabela de países do Banco Central vigente. Escolha o país na lista `
+        + '(ou peça para carregar as tabelas fiscais).');
+    }
+  }
 }
 
 function normalizeContact(contact: PartyInput['contacts'] extends (infer C)[] | undefined ? C : never, index: number): NormalizedPartyContact {
@@ -166,6 +194,20 @@ export function normalizePartyInput(input: PartyInput, actorId: string): Normali
       : `Pessoa ${kind === 'pf' ? 'física usa CPF' : 'jurídica usa CNPJ'}.`);
   }
 
+  // F4 (ONB-T16): NIF do estrangeiro OU o motivo de não ter (DPS: NIF | cNaoNIF); só pessoa estrangeira.
+  const foreignTaxId = optionalText(input.foreignTaxId, 'foreignTaxId', 40);
+  if (foreignTaxId !== null && !FOREIGN_TAX_ID_PATTERN.test(foreignTaxId)) {
+    throw invalid('foreignTaxId', 'NIF do estrangeiro: até 40 letras, dígitos, ponto, dois-pontos, barra, hífen ou espaço.');
+  }
+  const absence = input.foreignTaxIdAbsenceReason ?? null;
+  if (absence !== null && !(FOREIGN_TAX_ID_ABSENCE_REASONS as readonly string[]).includes(absence)) {
+    throw invalid('foreignTaxIdAbsenceReason', 'Motivo de não ter NIF: 0 (não informado na nota de origem), 1 (dispensado) ou 2 (não exigência).');
+  }
+  if (foreignTaxId !== null && absence !== null) throw invalid('foreignTaxIdAbsenceReason', 'Informe o NIF ou o motivo de não ter, não os dois.');
+  if ((foreignTaxId !== null || absence !== null) && kind !== 'estrangeiro') {
+    throw invalid(foreignTaxId !== null ? 'foreignTaxId' : 'foreignTaxIdAbsenceReason', 'NIF (ou o motivo de não ter) é só de pessoa estrangeira.');
+  }
+
   const uf = optionalText(input.stateRegistrationUf, 'stateRegistrationUf', 2)?.toUpperCase() ?? null;
   if (uf !== null && !/^[A-Z]{2}$/u.test(uf)) throw invalid('stateRegistrationUf', 'UF precisa ter 2 letras.');
 
@@ -191,6 +233,8 @@ export function normalizePartyInput(input: PartyInput, actorId: string): Normali
     stateRegistration: optionalText(input.stateRegistration, 'stateRegistration', 30),
     stateRegistrationUf: uf,
     municipalRegistration: optionalText(input.municipalRegistration, 'municipalRegistration', 30),
+    foreignTaxId,
+    foreignTaxIdAbsenceReason: absence,
     taxpayerIndicator: oneOf(input.taxpayerIndicator ?? 'nao_contribuinte', TAXPAYER_INDICATORS, 'taxpayerIndicator'),
     email: optionalText(input.email, 'email', 320),
     phone: optionalText(input.phone, 'phone', 40),
@@ -225,6 +269,8 @@ export function mergePartyPatch(current: Party, patch: PartyPatch): PartyInput {
     stateRegistration: current.stateRegistration,
     stateRegistrationUf: current.stateRegistrationUf,
     municipalRegistration: current.municipalRegistration,
+    foreignTaxId: current.foreignTaxId,
+    foreignTaxIdAbsenceReason: current.foreignTaxIdAbsenceReason,
     taxpayerIndicator: current.taxpayerIndicator,
     email: current.email,
     phone: current.phone,
@@ -420,6 +466,7 @@ function toAddress(row: PartyAddressRow): PartyAddress {
     cityIbge: present(row.cityIbge),
     state: present(row.state),
     country: row.country,
+    countryBacen: present(row.countryBacen),
   });
 }
 
@@ -445,6 +492,8 @@ function toParty(row: PartyRow, addresses: PartyAddressRow[], contacts: PartyCon
     stateRegistration: present(row.stateRegistration),
     stateRegistrationUf: present(row.stateRegistrationUf),
     municipalRegistration: present(row.municipalRegistration),
+    foreignTaxId: present(row.foreignTaxId),
+    foreignTaxIdAbsenceReason: present(row.foreignTaxIdAbsenceReason),
     taxpayerIndicator: row.taxpayerIndicator,
     email: present(row.email),
     phone: present(row.phone),
@@ -486,6 +535,8 @@ function partyColumns(party: NormalizedParty, actorId: string) {
     stateRegistration: party.stateRegistration,
     stateRegistrationUf: party.stateRegistrationUf,
     municipalRegistration: party.municipalRegistration,
+    foreignTaxId: party.foreignTaxId,
+    foreignTaxIdAbsenceReason: party.foreignTaxIdAbsenceReason,
     taxpayerIndicator: party.taxpayerIndicator,
     email: party.email,
     phone: party.phone,
@@ -691,6 +742,7 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
   }
 
   private async writeChildren(tx: DatabaseTransaction, scope: PartyScope, partyId: string, party: NormalizedParty, actorId: string): Promise<void> {
+    await assertBacenCountries(tx, party.addresses);
     if (party.addresses.length > 0) {
       await tx.insert(partyAddresses).values(party.addresses.map((address, position) => ({
         ...(address.id ? { id: address.id } : {}),
@@ -707,6 +759,7 @@ export class DrizzlePartiesRepository implements PartiesRepository<DatabaseTrans
         cityIbge: address.cityIbge,
         state: address.state,
         country: address.country,
+        countryBacen: address.countryBacen,
         position,
         createdBy: actorId,
         updatedBy: actorId,

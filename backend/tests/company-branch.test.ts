@@ -218,9 +218,17 @@ describe(`migração ${migrationName} (F1-A4)`, () => {
 
   it('as constraints aceitam só os 4 ramos, o subtipo do próprio ramo e as duas origens', () => {
     expect(sql).toContain(`CONSTRAINT company_settings_business_branch_check CHECK ((business_branch IS NULL) OR (business_branch = ANY (ARRAY[${quotedList(BUSINESS_BRANCHES)}]::text[])))`);
-    for (const [branch, subtypes] of Object.entries(BRANCH_SUBTYPES)) {
-      if (subtypes.length === 0) continue;
+    // Esta migração é histórica: ela guarda os subtipos da F1. Os subtipos fiscais da F4-M7 entram pela migração
+    // 20261210000615 (f4-subtipos-de-ramo-migration.test.ts), que troca a CHECK; por isso a lista aqui é fixa.
+    const f1Subtypes: Record<string, readonly string[]> = {
+      comercio: ['varejo', 'atacado', 'alimentacao_varejo', 'loja_virtual'],
+      servicos: ['servicos_profissionais', 'assistencia_tecnica', 'obras_instalacoes', 'servicos_gerais'],
+      industria: ['fabricacao_leve'],
+    };
+    for (const [branch, subtypes] of Object.entries(f1Subtypes)) {
       expect(sql, branch).toContain(`((business_branch = '${branch}') AND (business_subtype = ANY (ARRAY[${quotedList(subtypes)}]::text[])))`);
+      // O que a F1 tinha continua valendo no código de hoje.
+      for (const subtype of subtypes) expect(BRANCH_SUBTYPES[branch as keyof typeof BRANCH_SUBTYPES], subtype).toContain(subtype);
     }
     expect(sql).toContain('CONSTRAINT company_settings_business_subtype_check CHECK ((business_subtype IS NULL) OR');
     expect(sql).toContain("CONSTRAINT company_settings_branch_source_check CHECK ((branch_source IS NULL) OR (branch_source = ANY (ARRAY['cnae', 'manual']::text[])))");

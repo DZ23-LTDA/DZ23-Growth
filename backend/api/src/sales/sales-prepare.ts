@@ -68,7 +68,7 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
   }
   assertInstallments(computed.totals.totalCents, installments);
 
-  for (const id of [draft.id, draft.salespersonId, draft.priceListId, draft.sourceDocumentId, draft.opportunityId, draft.contractId]) {
+  for (const id of [draft.id, draft.salespersonId, draft.priceListId, draft.sourceDocumentId, draft.opportunityId, draft.contractId, draft.fiscalOperationRuleId]) {
     if (!optionalUuid(id)) throw invalid();
   }
   if (!isUuid(draft.partyId)) throw invalid();
@@ -112,6 +112,7 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
     internalNotes: text(draft.internalNotes, SALES_LIMITS.maxNotesLength),
     fiscalNotes: text(draft.fiscalNotes, SALES_LIMITS.maxNotesLength),
     fiscalOperationNature: text(draft.fiscalOperationNature, SALES_LIMITS.maxReferenceLength),
+    fiscalOperationRuleId: draft.fiscalOperationRuleId?.toLowerCase(),
     origin,
     sourceDocumentId: draft.sourceDocumentId?.toLowerCase(),
     opportunityId: draft.opportunityId?.toLowerCase(),
@@ -151,6 +152,7 @@ export function draftFromDocument(doc: SalesDocument, legacySource?: string): Sa
     internalNotes: doc.internalNotes,
     fiscalNotes: doc.fiscalNotes,
     fiscalOperationNature: doc.fiscalOperationNature,
+    fiscalOperationRuleId: doc.fiscalOperationRuleId,
     origin: doc.origin,
     sourceDocumentId: doc.sourceDocumentId,
     opportunityId: doc.opportunityId,
@@ -165,7 +167,7 @@ export function draftFromDocument(doc: SalesDocument, legacySource?: string): Sa
 const PATCHABLE = new Set<string>([
   'partyId', 'issueDate', 'items', 'freightCents', 'otherCostsCents', 'installments', 'ownerId', 'salespersonId', 'priceListId',
   'validUntil', 'deliveryDate', 'financeCategoryId', 'costCenterId', 'bankAccountId', 'discount', 'notes', 'internalNotes',
-  'fiscalNotes', 'fiscalOperationNature', 'opportunityId', 'contractId', 'approvedDiscountBy',
+  'fiscalNotes', 'fiscalOperationNature', 'fiscalOperationRuleId', 'opportunityId', 'contractId', 'approvedDiscountBy',
 ]);
 
 /**
@@ -187,8 +189,12 @@ export function mergeSalesPatch(current: SalesDocument, patch: SalesDocumentPatc
   // os títulos em aberto; o guarda do banco aceita owner_id só em venda confirmada).
   const transferringOwner = current.kind === 'venda' && current.status === 'confirmada'
     && typeof (patch as Record<string, unknown>).ownerId === 'string';
-  const locked = fields.filter((field) => !(attachingSalesperson && field === 'salespersonId') && !(transferringOwner && field === 'ownerId'));
-  if (locked.length > 0 || !(attachingSalesperson || transferringOwner)) assertEditable(current, locked);
+  // F4-H1: a natureza de operação (regra da C2) da VENDA CONFIRMADA pode ser escolhida/trocada enquanto não há nota viva
+  // (SalesService confere a nota; o guarda do banco também, migração 20261210000850).
+  const choosingFiscalRule = current.kind === 'venda' && current.status === 'confirmada' && fields.includes('fiscalOperationRuleId');
+  const locked = fields.filter((field) => !(attachingSalesperson && field === 'salespersonId') && !(transferringOwner && field === 'ownerId')
+    && !(choosingFiscalRule && field === 'fiscalOperationRuleId'));
+  if (locked.length > 0 || !(attachingSalesperson || transferringOwner || choosingFiscalRule)) assertEditable(current, locked);
   const draft = draftFromDocument(current, legacySource) as unknown as Record<string, unknown>;
   for (const field of fields) {
     const value = (patch as Record<string, unknown>)[field];

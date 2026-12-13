@@ -41,7 +41,7 @@ export type NavSection = "trabalho" | "vender" | "operar" | "financas" | "inteli
 export type Phase = "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11";
 
 /** F3-J1: virada para a F3 (bancos, conciliação, cobranças, fluxo e DRE, pagamentos no menu; atalhos e missões do financeiro). */
-export const CURRENT_PHASE: Phase = "F3";
+export const CURRENT_PHASE: Phase = "F4";
 
 function phaseNumber(phase: Phase): number {
   return Number(phase.slice(1));

@@ -6,7 +6,7 @@ import { InMemoryBillingRepository, PlanLimitService, createBillingPlansFromEnv 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DocumentService, InMemoryDocumentRepository } from '../api/src/documents/index.js';
-import { FiscalFocusError, FiscalFocusService, FocusNfeClient, InMemoryFiscalDocumentRepository } from '../api/src/fiscal-focus/index.js';
+import { FocusNfeClient } from '../api/src/fiscal-focus/index.js';
 import { MembershipRepositoryFactory, MembershipService } from '../api/src/membership/index.js';
 import { fiscalIssueQuota } from '../api/src/plugins/public-fiscal-focus.js';
 import { StorageError, StorageService } from '../api/src/storage/index.js';
@@ -15,7 +15,6 @@ import { PLAN_LIMITS } from '../shared/src/plan-matrix.js';
 import { validEnv } from './helpers/env.js';
 
 import type { FastifyInstance } from 'fastify';
-import type { IntegrationConnectionService } from '../api/src/integration-connections/index.js';
 import type { ObjectStorageClient, PutObjectInput, SignedUrlInput, SignedUrlService, StorageQuotaPort, StoredObject } from '../api/src/storage/index.js';
 
 /**
@@ -24,7 +23,7 @@ import type { ObjectStorageClient, PutObjectInput, SignedUrlInput, SignedUrlServ
  *  C. confirmar a cota antes de mover o objeto; sem cota, nada é movido.
  *  D. excluir de novo (já excluído) devolve a reserva (retry depois de falha).
  *  E. conexão caída depois do envio não devolve a nota (pode ter saído).
- *  F. falha ao desfazer a reserva ou devolver a cota fica registrada e o erro original sobe.
+ *  F. falha ao desfazer a reserva ou devolver a cota fica registrada e o erro original sobe (F4-L1: hoje na emissão v2).
  *  5. sem a cobrança ligada, a emissão fiscal falha fechada (não emite sem contar).
  *  G. reconvite nunca rebaixa membro ativo.
  */
@@ -220,70 +219,10 @@ describe('Qwen E: só devolve a nota quando é certo que o pedido não saiu', ()
   });
 });
 
-const fiscalContext = { tenantId: 'tenant-fiscal', companyId: 'company-fiscal', actorId: 'user-1', requestId: 'request-1' };
-
-function fiscalSetup(options: { issue: () => Promise<unknown>; quota?: Partial<{ consume: () => Promise<void>; refund: () => Promise<void> }> }) {
-  const plans = createBillingPlansFromEnv(ConfigService.fromEnv(validEnv()).env);
-  const planId = plans.find((plan) => plan.code === 'starter')!.id;
-  const now = new Date();
-  const planLimits = new PlanLimitService(new InMemoryBillingRepository({
-    plans,
-    subscriptions: [{
-      id: randomUUID(), tenantId: fiscalContext.tenantId, companyId: fiscalContext.companyId, billingCustomerId: randomUUID(),
-      planId, status: 'active', interval: 'monthly', currentPeriodEnd: new Date(now.getTime() + 30 * DAY).toISOString(),
-      cancelAtPeriodEnd: false, createdAt: now.toISOString(), updatedAt: now.toISOString(),
-    }],
-  }));
-  const repository = new InMemoryFiscalDocumentRepository();
-  const logger = { error: vi.fn() };
-  const service = new FiscalFocusService({
-    repository,
-    integrations: { resolveRuntimeCredential: vi.fn(async () => credential) } as unknown as IntegrationConnectionService,
-    client: { issue: options.issue } as unknown as FocusNfeClient,
-    logger,
-    issueQuota: {
-      assertAvailable: (quotaScope) => planLimits.assertMonthlyAvailable({ ...quotaScope, key: 'fiscalDocumentsPerMonth' }),
-      consume: options.quota?.consume ?? ((quotaScope) => planLimits.consume({ ...quotaScope, key: 'fiscalDocumentsPerMonth' }).then(() => undefined)),
-      refund: options.quota?.refund ?? ((quotaScope) => planLimits.refund({ ...quotaScope, key: 'fiscalDocumentsPerMonth' })),
-    },
-  });
-  const used = () => planLimits.monthlyUsage({ ...fiscalContext, key: 'fiscalDocumentsPerMonth' });
-  return { logger, repository, service, used };
-}
-
-const fiscalRequest = (reference: string, idempotencyKey: string) => ({
-  type: 'nfe' as const, reference, payload: { natureza_operacao: 'Venda' }, idempotencyKey,
-});
-
-describe('Qwen E/F: cota fiscal com falhas no meio', () => {
-  it('conexão caída depois do envio (pode ter emitido) não devolve a nota', async () => {
-    const { service, used } = fiscalSetup({ issue: async () => { throw new FiscalFocusError('FISCAL_PROVIDER_CONNECTION_LOST', 'caiu', 502); } });
-    await expect(service.issue(fiscalContext, fiscalRequest('NFED6D1', 'fiscal-d6d-key-00001'))).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_CONNECTION_LOST', statusCode: 502 });
-    expect(await used()).toBe(1);
-  });
-
-  it('pedido nem saiu (UNREACHABLE) devolve a nota', async () => {
-    const { service, used } = fiscalSetup({ issue: async () => { throw new FiscalFocusError('FISCAL_PROVIDER_UNREACHABLE', 'fora', 502); } });
-    await expect(service.issue(fiscalContext, fiscalRequest('NFED6D2', 'fiscal-d6d-key-00002'))).rejects.toMatchObject({ code: 'FISCAL_PROVIDER_UNREACHABLE', statusCode: 502 });
-    expect(await used()).toBe(0);
-  });
-
-  it('desfazer a reserva falhou: o 402 original sobe e a falha fica registrada', async () => {
-    const limitError = Object.assign(new Error('sem cota'), { code: 'PLAN_LIMIT_REACHED', statusCode: 402 });
-    const { logger, repository, service } = fiscalSetup({ issue: async () => ({}), quota: { consume: async () => { throw limitError; } } });
-    vi.spyOn(repository, 'deleteSubmittingReservation').mockRejectedValueOnce(new Error('banco caiu'));
-    await expect(service.issue(fiscalContext, fiscalRequest('NFED6D3', 'fiscal-d6d-key-00003'))).rejects.toBe(limitError);
-    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ event: 'fiscal_reservation_rollback_failed' }), expect.any(String));
-    expect(JSON.stringify(logger.error.mock.calls)).not.toContain('focus-secret');
-  });
-
-  it('devolver a cota falhou: o erro do provedor sobe e a falha fica registrada', async () => {
-    const providerError = new FiscalFocusError('FISCAL_PROVIDER_REJECTED', 'recusada', 422);
-    const { logger, service } = fiscalSetup({ issue: async () => { throw providerError; }, quota: { refund: async () => { throw new Error('cota fora'); } } });
-    await expect(service.issue(fiscalContext, fiscalRequest('NFED6D4', 'fiscal-d6d-key-00004'))).rejects.toBe(providerError);
-    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ event: 'fiscal_quota_refund_failed' }), expect.any(String));
-  });
-});
+// F4-L1: os casos E/F da cota (conexão caída não devolve; UNREACHABLE devolve; falha ao desfazer a reserva ou ao devolver
+// a cota fica registrada) eram do serviço antigo (`FiscalFocusService.issue`, removido com o caminho de payload cru). Os
+// equivalentes da emissão v2 estão em fiscal-issuance-service.test.ts e fiscal-fix-codex-o6-emissao.test.ts (de-para no
+// README de evidencias/F04/L1).
 
 describe('achado 5 (BAIXO): sem cobrança ligada, a cota fiscal falha fechada', () => {
   it('sem o decorator billing, não monta a emissão sem contar (erro claro)', () => {

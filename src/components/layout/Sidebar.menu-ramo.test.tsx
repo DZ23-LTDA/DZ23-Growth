@@ -192,7 +192,8 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("o selo 'Para o seu ramo' continua só nos destaques", () => {
     renderMenu("comercio");
     const comSelo = within(nav()).getAllByRole("link").filter((link) => within(link).queryByText("Para o seu ramo")).map((link) => link.getAttribute("href"));
-    expect(comSelo.sort()).toEqual(["/dashboard/caixa", "/dashboard/cobrancas", "/dashboard/financeiro", "/dashboard/vendas"].sort());
+    // F4-J1: Notas fiscais entra nos destaques do comércio (no lugar de Cobranças).
+    expect(comSelo.sort()).toEqual(["/dashboard/caixa", "/dashboard/fiscal", "/dashboard/financeiro", "/dashboard/vendas"].sort());
   });
 
   it("sem violações de acessibilidade (axe) com 'Mais' recolhido e aberto, em cada ramo", async () => {

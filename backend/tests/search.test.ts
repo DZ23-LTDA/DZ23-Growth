@@ -250,8 +250,10 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     expect(results.filter((result) => result.type === 'finance')).toEqual([]);
     // Tipos sem `view` nem chegam ao banco: nada de contagem nem de tempo que entregue a existência.
     // F3-A1: o vendedor vê contas a receber "só as suas" — o financeiro vai ao banco já filtrado pelo dono.
+    // F4-A1: o vendedor vê notas fiscais "só as suas" — vai ao banco já filtrado pelo dono.
     const asked = repository.calls[0]!.types.map((filter) => filter.type).sort();
-    expect(asked).toEqual(['conversation', 'customer', 'finance', 'product', 'sale', 'task'].sort());
+    expect(asked).toEqual(['conversation', 'customer', 'finance', 'fiscal_document', 'product', 'sale', 'task'].sort());
+    expect(repository.calls[0]!.types.find((filter) => filter.type === 'fiscal_document')).toMatchObject({ ownerId: 'u-vendedor' });
     // F3-C4: por direção (regra da API de títulos): só a receber, dele.
     expect(repository.calls[0]!.types.find((filter) => filter.type === 'finance')).toMatchObject({ financeDirections: [{ direction: 'receber', ownerId: 'u-vendedor' }] });
     // ownOnly vai também como filtro do banco (os 5 por tipo saem só do que ele pode ver).

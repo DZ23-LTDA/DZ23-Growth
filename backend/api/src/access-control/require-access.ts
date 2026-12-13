@@ -58,6 +58,8 @@ const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   reconciliation: 'a conciliação bancária',
   payment_batches: 'pagamentos em lote',
   finance_setup: 'as configurações do financeiro',
+  fiscal_setup: 'as configurações fiscais',
+  fiscal_received: 'as notas recebidas',
 };
 
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {
@@ -78,6 +80,21 @@ export async function requireAccess(request: FastifyRequest, target: AccessTarge
   const access = await accessService(request).forRequest(request);
   const decision = decideAccess(request.actor?.id ?? '', access, target);
   if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, target));
+  return access;
+}
+
+/**
+ * F4-H6: dado da empresa inteira, sem dono por registro (ex.: notas recebidas pela distribuição DF-e): `requireAccess` e, se
+ * TODAS as concessões que dão a ação forem "só os seus", 403 ACCESS_OWN_ONLY (falha fechada: não há o que filtrar). O dono
+ * sempre passa.
+ */
+export async function requireCompanyWideAccess(request: FastifyRequest, target: AccessTarget): Promise<EffectiveAccess> {
+  const access = await requireAccess(request, target);
+  if (access.isOwner) return access;
+  const grants = access.grants.filter((grant) => grant.resource === target.resource && grant.actions.includes(target.action));
+  if (grants.length === 0 || grants.every((grant) => grant.ownOnly)) {
+    throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', target));
+  }
   return access;
 }
 

@@ -38,8 +38,8 @@ import { effectiveProductPrice } from "@/lib/product-pricing";
 import type { CashMovement, PaymentMethod, SaleItem, Sale } from "@/services/pos.service";
 import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
 import { METHOD_LABEL } from "@/components/pos/receiptText";
-import { FiscalIssueDialog } from "@/components/pos/FiscalIssueDialog";
-import { useFiscalDocuments, useFiscalReadiness } from "@/services/hooks/useFiscal";
+import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
+import { PosFiscalTab } from "@/components/pos/PosFiscalTab";
 import { PosAdvancedTab } from "@/components/pos/PosAdvancedTab";
 import { usePosAdvancedActions } from "@/services/hooks/usePosAdvanced";
 import { reservationsService } from "@/services/reservations.service";
@@ -167,10 +167,6 @@ function PosScreen() {
   const [cancelTarget, setCancelTarget] = useState<Sale | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [receipt, setReceipt] = useState<Sale | null>(null);
-  const [fiscalSale, setFiscalSale] = useState<Sale | null>(null);
-  const fiscalReadinessQuery = useFiscalReadiness();
-  const fiscalDocumentsQuery = useFiscalDocuments();
-  const fiscalDocs = fiscalDocumentsQuery.data ?? [];
   const advanced = usePosAdvancedActions();
 
   // F2-FIX5: soma em centavos inteiros (3 × R$ 1,10 = R$ 3,30 exatos).
@@ -741,59 +737,9 @@ function PosScreen() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="fiscal" className="mt-4 space-y-3">
-          <Card>
-            <CardHeader><CardTitle className="text-base">Configuração fiscal ativa</CardTitle></CardHeader>
-            <CardContent className="grid gap-2 text-sm md:grid-cols-4">
-              {fiscalReadinessQuery.data?.ready ? (
-                <>
-                  <div><span className="text-muted-foreground">Provedor:</span> <b>Focus NFe</b></div>
-                  <div><span className="text-muted-foreground">Ambiente:</span> <b>{fiscalReadinessQuery.data.environment === "production" ? "Produção" : "Homologação"}</b></div>
-                  <div><span className="text-muted-foreground">Conexão:</span> <b>Validada pela API</b></div>
-                </>
-              ) : (
-                <p className="text-muted-foreground md:col-span-4">
-                  {fiscalReadinessQuery.isLoading
-                    ? "Consultando a Focus NFe…"
-                    : "Focus NFe não conectada. Nenhuma emissão será simulada no PDV."}
-                </p>
-              )}
-              <div className="md:col-span-4">
-                <Button asChild size="sm" variant="outline"><Link to="/fiscal">Abrir módulo Fiscal</Link></Button>
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader><CardTitle className="text-base">Últimos documentos fiscais</CardTitle></CardHeader>
-            <CardContent>
-              {fiscalDocs.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Nenhum documento fiscal emitido.</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Número</TableHead><TableHead>Tipo</TableHead>
-                      <TableHead>Cliente</TableHead><TableHead>Total</TableHead><TableHead>Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {fiscalDocs.slice(0, 10).map((d) => (
-                      <TableRow key={d.id}>
-                        <TableCell className="font-mono text-xs">{d.reference}</TableCell>
-                        <TableCell className="uppercase">{d.type}</TableCell>
-                        <TableCell>Focus NFe</TableCell>
-                        <TableCell>HTTP {d.providerHttpStatus}</TableCell>
-                        <TableCell><Badge variant="secondary">{d.status}</Badge></TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-              <p className="mt-3 text-xs text-muted-foreground">
-                A lista exibe apenas documentos retornados pela API fiscal.
-              </p>
-            </CardContent>
-          </Card>
+        <TabsContent value="fiscal" className="mt-4">
+          {/* F4-L1: emissor e últimas notas do caminho novo (a lista crua da Focus saiu com o caminho antigo). */}
+          <PosFiscalTab />
         </TabsContent>
 
         <TabsContent value="avancado" className="mt-4">
@@ -973,18 +919,15 @@ function PosScreen() {
         sale={receipt}
         customer={receipt ? customerOf(receipt) : "Consumidor"}
         company={companyName}
-        onIssueFiscal={(sale) => {
-          setReceipt(null);
-          setFiscalSale(sale);
-        }}
-      />
-
-      {/* Emissão fiscal */}
-      <FiscalIssueDialog
-        open={!!fiscalSale}
-        onOpenChange={(o) => !o && setFiscalSale(null)}
-        sale={fiscalSale}
-        customerName={fiscalSale ? customerOf(fiscalSale) : "Consumidor"}
+        fiscalAction={receipt ? (
+          <IssueFromOriginButton
+            origin={{ kind: "pdv", posSaleId: receipt.id }}
+            type="nfce"
+            label="Emitir NFC-e"
+            allowedTypes={["nfce", "nfe"]}
+            blockedReason={receipt.synced ? undefined : "Esta venda ainda não sincronizou com o servidor. Assim que sincronizar, a NFC-e pode ser emitida."}
+          />
+        ) : null}
       />
     </div>
   );

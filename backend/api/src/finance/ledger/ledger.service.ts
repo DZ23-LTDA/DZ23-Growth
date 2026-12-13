@@ -5,6 +5,7 @@ import {
   FINANCE_DIRECTIONS,
   FINANCE_ORIGINS,
   FINANCE_PAYMENT_METHODS,
+  FISCAL_FINANCE_ORIGINS,
   MAX_CONSUMER_FINE_BP,
   addMonthsClamped,
   businessToday,
@@ -22,6 +23,7 @@ import { FinanceServiceError, translateFinanceServiceError } from './finance.err
 import {
   adjustmentEntries,
   cancellationEntries,
+  deductionEntries,
   documentEntries,
   inheritedAllocations,
   mirrorEntries,
@@ -31,11 +33,12 @@ import {
 } from './ledger-postings.js';
 import { DrizzleFinanceLedgerRepository } from './ledger.repository.js';
 import { applyChargesCredit, chargesCredit, chargesCreditShare, ownCharges } from './settlement-imputation.js';
-import { FinanceLedgerError, SETTLEMENT_SOURCES, isLedgerUuid, openCentsOf } from './ledger.types.js';
+import { FinanceLedgerError, NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES, isLedgerUuid, isNoCashSource, openCentsOf } from './ledger.types.js';
 import { assertOriginAllows, isLockedOrigin } from './origin-locks.js';
 
 import type { AmountDue, FinanceDirection, FinanceOrigin, FinancePaymentMethod } from '../../../../shared/src/finance.js';
-import type { AccountingEventDraft, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
+import type { AccountingEventDraft, AccountingEventPayload, AccountingEventRecordResult, AccountingEventSink } from '../../accounting-events/index.js';
+import type { FinanceSystemCategoryKey } from '../setup/system-categories.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -45,6 +48,7 @@ import type { SystemCategoryIds } from './ledger-postings.js';
 import type { FinanceLedgerRepository } from './ledger.repository.js';
 import type {
   DocumentAggregate,
+  DocumentRow,
   InstallmentRow,
   LedgerEntryRow,
   NewAllocation,
@@ -53,6 +57,7 @@ import type {
   NewLedgerEntry,
   NewSettlement,
   NewTransfer,
+  NoCashSettlementSource,
   SettlementRow,
   SettlementSource,
   TransferRow,
@@ -80,7 +85,8 @@ import type {
  *   devolvem o dela.
  */
 
-export const FINANCE_VIAS = ['api', 'venda', 'comissao', 'pdv', 'contrato', 'cobranca', 'conciliacao', 'lote', 'migracao', 'recorrencia', 'agente'] as const;
+/** F4-H4: `fiscal` = o contrato F3↔F4 (retenção, devolução e a conta a pagar da nota recebida). */
+export const FINANCE_VIAS = ['api', 'venda', 'comissao', 'pdv', 'contrato', 'cobranca', 'conciliacao', 'lote', 'migracao', 'recorrencia', 'agente', 'fiscal'] as const;
 export type FinanceVia = (typeof FINANCE_VIAS)[number];
 
 export type FinanceActor = { actorId: string; access: EffectiveAccess | 'system'; via: FinanceVia };
@@ -130,6 +136,32 @@ export interface SettleInput {
   sourceRef?: string;
   idempotencyKey: string;
 }
+
+/** F4-H4: o que a baixa sem caixa grava (para quem chama montar o evento contábil com as linhas do razão). */
+export type NoCashSettlementFacts = { settlement: NewSettlement; document: DocumentRow; entries: readonly NewLedgerEntry[] };
+export type NoCashReversalFacts = { original: SettlementRow; reversal: NewSettlement; document: DocumentRow; entries: readonly NewLedgerEntry[]; occurredOn: string };
+
+export interface NoCashSettlementInput {
+  /** Id determinístico de quem chama (idempotência do fato). */
+  id: string;
+  installmentId: string;
+  source: NoCashSettlementSource;
+  /** A nota que gerou a baixa (id do documento fiscal). */
+  sourceRef: string;
+  amountCents: number;
+  /** Data do fato (competência da dedução). */
+  paidOn: string;
+  categoryKey: FinanceSystemCategoryKey;
+  event: (facts: NoCashSettlementFacts) => AccountingEventPayload;
+}
+
+export interface NoCashReversalInput {
+  settlementId: string;
+  reason: string;
+  event: (facts: NoCashReversalFacts) => AccountingEventPayload;
+}
+
+export type NoCashSettlementView = { settlement: SettlementRow; entries: LedgerEntryRow[]; replayed: boolean };
 
 export type DocumentView = DocumentAggregate & { replayed: boolean };
 export type SettlementView = { settlement: SettlementRow; installment: InstallmentRow; entries: LedgerEntryRow[]; replayed: boolean };
@@ -341,6 +373,23 @@ export class FinanceLedgerService<Tx = unknown> {
     return this.guard(() => this.reverseSettlementIn(tx, actor, scope, input));
   }
 
+  /* ------------------------------------------- F4-H4: baixa sem caixa (contrato fiscal) ------- */
+
+  /**
+   * Retenção na fonte ou abatimento por devolução (ADR-0006 §2.2/§2.4): baixa SEM CONTA que quita principal da parcela e
+   * lança só competência na categoria de sistema. Id determinístico de quem chama: repetir com os mesmos dados devolve a
+   * mesma baixa (`replayed`); outro dado no mesmo id → `IDEMPOTENCY_KEY_REUSED`. O evento contábil vem de quem chama
+   * (`event`), montado com as linhas do razão desta baixa, e é gravado na mesma transação.
+   */
+  recordNoCashSettlement(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: NoCashSettlementInput): Promise<NoCashSettlementView> {
+    return this.guard(() => this.recordNoCashIn(tx, actor, scope, input));
+  }
+
+  /** Estorno da baixa sem caixa (cancelamento da nota): espelha as linhas; repetir devolve o mesmo estorno. */
+  reverseNoCashSettlement(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: NoCashReversalInput): Promise<NoCashSettlementView> {
+    return this.guard(() => this.reverseNoCashIn(tx, actor, scope, input));
+  }
+
   /* ------------------------------------------- parcelas --------------------------------------- */
 
   cancelInstallments(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: { installmentIds: string[]; reason: string }): Promise<{ cancelled: number }> {
@@ -427,8 +476,9 @@ export class FinanceLedgerService<Tx = unknown> {
     const direction = requireOneOf(input.direction, FINANCE_DIRECTIONS, 'Direção');
     const origin = requireOneOf(input.origin, FINANCE_ORIGINS, 'Origem');
     // F3-TARIFA: o título da tarifa do provedor (e da devolução dela) só nasce da liquidação da cobrança (`via: 'cobranca'`).
+    // F4-H4: o crédito da devolução (`nota_fiscal`) e a conta da nota recebida (`nota_recebida`) só nascem pelo fiscal.
     if ((isLockedOrigin(origin) && actor.via !== origin) || origin === 'renegociacao' || (origin === 'migracao' && actor.via !== 'migracao')
-      || (origin === 'cobranca' && actor.via !== 'cobranca')) {
+      || (origin === 'cobranca' && actor.via !== 'cobranca') || ((FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin) && actor.via !== 'fiscal')) {
       throw new FinanceServiceError('FINANCE_ORIGIN_RESERVED');
     }
     if (!Array.isArray(input.allocations) || input.allocations.length === 0) throw invalid('Rateio: informe ao menos uma categoria com valor.');
@@ -600,8 +650,11 @@ export class FinanceLedgerService<Tx = unknown> {
     const paidOn = requireDate(input.paidOn, 'Data da baixa');
     const method = requireOneOf(input.method, FINANCE_PAYMENT_METHODS, 'Forma de pagamento');
     const source = requireOneOf(input.source, SETTLEMENT_SOURCES, 'Origem da baixa');
+    // F4-H4: retenção e devolução não têm dinheiro em conta: só pelo contrato fiscal (`recordNoCashSettlement`).
+    if (isNoCashSource(source)) throw invalid('Origem da baixa: retenção e devolução só entram pela nota fiscal.');
     if (input.sourceRef !== undefined) requireText(input.sourceRef, 'Referência da origem', 200);
     if (!isLedgerUuid(input.bankAccountId)) throw invalid('Conta: identificador inválido.');
+    const bankAccountId = lower(input.bankAccountId);
     const explicit = {
       principalCents: optionalCents(input.principalCents, 'Principal'), fineCents: optionalCents(input.fineCents, 'Multa'),
       interestCents: optionalCents(input.interestCents, 'Juros'), discountCents: optionalCents(input.discountCents, 'Desconto'),
@@ -639,13 +692,13 @@ export class FinanceLedgerService<Tx = unknown> {
     // F3-FIX9: retrato dos encargos do PRÓPRIO principal quitado (condições e regra de hoje) — o crédito de encargos das
     // baixas seguintes sai daqui, não das condições que o título tiver depois.
     const own = ownCharges(principalCents, installment, paidOn, { fineBp: aggregate.document.fineBp, interestMonthlyBp: aggregate.document.interestMonthlyBp });
-    const row: NewSettlement = { id: settlementId, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId: lower(input.bankAccountId),
+    const row: NewSettlement = { id: settlementId, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId,
       principalCents, fineCents, interestCents, discountCents, totalCents, method, source, sourceRef: input.sourceRef ?? null, idempotencyKey: key, reason: null,
       createdBy: actor.actorId, ownFineCents: own.fineCents, ownInterestCents: own.interestCents, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
     const categories = fineCents + interestCents + discountCents > 0 ? await this.systemCategories(tx, scope, aggregate.document.direction) : null;
     const existingEntries = await this.deps.ledger.listEntries(tx, scope, { documentId: aggregate.document.id });
     const entries = settlementEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: installment.id,
-      settlement: row, existing: existingEntries, categories, actorId: actor.actorId });
+      settlement: { ...row, bankAccountId }, existing: existingEntries, categories, actorId: actor.actorId });
     try {
       await this.deps.savepoint(tx, async (inner) => {
         await this.deps.ledger.insertSettlement(inner, scope, row);
@@ -678,6 +731,8 @@ export class FinanceLedgerService<Tx = unknown> {
     const original = await this.deps.ledger.findSettlement(tx, scope, input.settlementId);
     if (!original) throw new FinanceServiceError('FINANCE_SETTLEMENT_NOT_FOUND');
     if (original.kind !== 'baixa') throw new FinanceServiceError('FINANCE_REVERSAL_OF_REVERSAL');
+    // F4-H4: a baixa sem caixa da nota (retenção, devolução) só é desfeita pelo fiscal (cancelamento da nota).
+    if (isNoCashSource(original.source)) throw new FinanceServiceError('FINANCE_SETTLEMENT_FROM_FISCAL');
     const installment = await this.lockInstallment(tx, scope, original.installmentId);
     // Onda 4 (pendência da F3-FIX2): o escopo do perfil (centro do rateio e conta da baixa) vem ANTES do replay.
     const aggregate = await this.loadDocument(tx, scope, installment.documentId);
@@ -978,6 +1033,93 @@ export class FinanceLedgerService<Tx = unknown> {
     return { transfer, entries, replayed: false };
   }
 
+  /* ------------------------------------------- F4-H4: baixa sem caixa ------------------------- */
+
+  private async recordNoCashIn(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: NoCashSettlementInput): Promise<NoCashSettlementView> {
+    if (!input || typeof input !== 'object' || !isLedgerUuid(input.id)) throw invalid('Baixa sem caixa: identificador inválido.');
+    const source = requireOneOf(input.source, NO_CASH_SETTLEMENT_SOURCES, 'Origem da baixa sem caixa');
+    const paidOn = requireDate(input.paidOn, 'Data do fato');
+    const sourceRef = requireText(input.sourceRef, 'Referência da nota', 200);
+    if (typeof input.amountCents !== 'number' || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) throw invalid('Valor: centavos inteiros maiores que zero.');
+    const id = lower(input.id);
+    const installment = await this.lockInstallment(tx, scope, input.installmentId);
+    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    assertCostCenters(actor, aggregate.allocations);
+    const same = (row: SettlementRow) => row.kind === 'baixa' && row.installmentId === installment.id && row.source === source
+      && row.principalCents === input.amountCents && row.paidOn === paidOn && row.sourceRef === sourceRef;
+    const existing = await this.deps.ledger.findSettlement(tx, scope, id);
+    if (existing) return this.noCashView(tx, scope, existing, same(existing));
+    if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
+    if (input.amountCents > installment.amountCents - installment.paidCents) throw new FinanceLedgerError('SETTLEMENT_EXCEEDS_OPEN');
+
+    const category = await this.deps.setup.ensureSystemCategory(tx, scope, input.categoryKey);
+    const row: NewSettlement = { id, installmentId: installment.id, kind: 'baixa', reversalOf: null, paidOn, bankAccountId: null, principalCents: input.amountCents,
+      fineCents: 0, interestCents: 0, discountCents: 0, totalCents: input.amountCents, method: 'outro', source, sourceRef, idempotencyKey: null, reason: null,
+      createdBy: actor.actorId, ownFineCents: 0, ownInterestCents: 0, chargesRoundingRule: MONEY_ROUNDING_RULE_VERSION };
+    const entries = deductionEntries({ document: aggregate.document, allocations: aggregate.allocations, installmentId: installment.id, settlement: row, source,
+      categoryId: category.id, actorId: actor.actorId });
+    try {
+      await this.deps.savepoint(tx, async (inner) => {
+        await this.deps.ledger.insertSettlement(inner, scope, row);
+        await this.deps.ledger.insertEntries(inner, scope, entries);
+      });
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+      const winner = await this.deps.ledger.findSettlement(tx, scope, id);
+      if (!winner) throw error;
+      return this.noCashView(tx, scope, winner, same(winner));
+    }
+    const label = source === 'retencao' ? 'Retenção na fonte' : 'Abatimento por devolução';
+    await this.audit(tx, actor, scope, { action: 'finance.settlement.create', resource: 'fin_settlements', recordId: id,
+      summary: `${label} na parcela ${installment.number}: ${aggregate.document.description}`.slice(0, 500),
+      after: { documentId: aggregate.document.id, installmentId: installment.id, paidOn, source, sourceRef, principalCents: input.amountCents, cash: false } });
+    await this.accountingEvents.record(tx, input.event({ settlement: row, document: aggregate.document, entries }));
+    return this.noCashView(tx, scope, (await this.deps.ledger.findSettlement(tx, scope, id))!, true, false);
+  }
+
+  private async reverseNoCashIn(tx: Tx, actor: FinanceActor, scope: FinanceScope, input: NoCashReversalInput): Promise<NoCashSettlementView> {
+    const reason = requireText(input?.reason, 'Motivo do estorno', 500);
+    const original = isLedgerUuid(input.settlementId) ? await this.deps.ledger.findSettlement(tx, scope, input.settlementId) : null;
+    if (!original) throw new FinanceServiceError('FINANCE_SETTLEMENT_NOT_FOUND');
+    if (original.kind !== 'baixa') throw new FinanceServiceError('FINANCE_REVERSAL_OF_REVERSAL');
+    if (!isNoCashSource(original.source)) throw invalid('Só a baixa sem caixa da nota (retenção ou devolução) é estornada por aqui.');
+    const installment = await this.lockInstallment(tx, scope, original.installmentId);
+    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    assertCostCenters(actor, aggregate.allocations);
+    const done = aggregate.settlements.find((row) => row.reversalOf === original.id);
+    if (done) return this.noCashView(tx, scope, done, true);
+
+    const reversalId = deterministicUuid(ID_INFO.settlement, [scope.tenantId, scope.companyId, `fin-nocash-reversal:${original.id}`]);
+    const row: NewSettlement = { id: reversalId, installmentId: original.installmentId, kind: 'estorno', reversalOf: original.id, paidOn: original.paidOn, bankAccountId: null,
+      principalCents: original.principalCents, fineCents: 0, interestCents: 0, discountCents: 0, totalCents: original.totalCents, method: original.method,
+      source: original.source, sourceRef: original.sourceRef, idempotencyKey: null, reason, createdBy: actor.actorId };
+    const originals = (await this.deps.ledger.listEntries(tx, scope, { settlementId: original.id })).filter((entry) => entry.reversalOf === null);
+    const entries = mirrorEntries({ originals, settlementId: reversalId, actorId: actor.actorId, description: `Estorno: ${reason}` });
+    try {
+      await this.deps.savepoint(tx, async (inner) => {
+        await this.deps.ledger.insertSettlement(inner, scope, row);
+        await this.deps.ledger.insertEntries(inner, scope, entries);
+      });
+    } catch (error) {
+      if (!(isConflict(error) || (error instanceof FinanceLedgerError && error.code === 'SETTLEMENT_ALREADY_REVERSED'))) throw error;
+      const winner = await this.deps.ledger.findSettlement(tx, scope, reversalId);
+      if (!winner) throw error;
+      return this.noCashView(tx, scope, winner, true);
+    }
+    await this.audit(tx, actor, scope, { action: 'finance.settlement.reverse', resource: 'fin_settlements', recordId: reversalId, summary: `Baixa sem caixa estornada: ${reason}`.slice(0, 500),
+      before: { settlementId: original.id, principalCents: original.principalCents, source: original.source }, after: { reversalOf: original.id, reason } });
+    await this.accountingEvents.record(tx, input.event({ original, reversal: row, document: aggregate.document, entries,
+      occurredOn: await this.today(tx, scope) }));
+    return this.noCashView(tx, scope, (await this.deps.ledger.findSettlement(tx, scope, reversalId))!, true, false);
+  }
+
+  /** `matches` falso → a mesma chave com outro dado (bug de quem chama): recusa sem gravar. */
+  private async noCashView(tx: Tx, scope: FinanceScope, settlement: SettlementRow, matches: boolean, replayed = true): Promise<NoCashSettlementView> {
+    if (!matches) throw new FinanceServiceError('IDEMPOTENCY_KEY_REUSED');
+    const entries = await this.deps.ledger.listEntries(tx, scope, { settlementId: settlement.id });
+    return { settlement, entries, replayed };
+  }
+
   /* ------------------------------------------- apoio ------------------------------------------ */
 
   private computeDue(aggregate: DocumentAggregate, installment: InstallmentRow, baseCents: number, payDate: string): AmountDue {
@@ -1021,7 +1163,7 @@ export class FinanceLedgerService<Tx = unknown> {
    * transferência e estorno; conciliação, lote, cobrança, PDV e DDA baixam por este serviço). Ordem fixa (id) para
    * duas transferências opostas não se travarem.
    */
-  private async lockAccounts(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<void> {
+  private async lockAccounts(tx: Tx, scope: FinanceScope, ids: ReadonlyArray<string | null>): Promise<void> {
     for (const id of [...new Set(ids.filter(isLedgerUuid).map(lower))].sort()) await this.deps.setup.lockBankAccount(tx, scope, id, 'share');
   }
 
@@ -1121,6 +1263,11 @@ export class FinanceLedgerService<Tx = unknown> {
       throw translateFinanceServiceError(error);
     }
   }
+}
+
+/** F4-F3: id do título que `createDocument` grava para esta chave de idempotência (para conferir o replay sem ler o razão). */
+export function financeDocumentIdFor(scope: FinanceScope, idempotencyKey: string): string {
+  return deterministicUuid(ID_INFO.document, [scope.tenantId, scope.companyId, idempotencyKey]);
 }
 
 /** Chave da baixa de "já pago" (settleNow): uma por parcela do título. */

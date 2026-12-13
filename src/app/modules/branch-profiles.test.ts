@@ -45,10 +45,10 @@ const MENU_START: Record<BusinessBranchOnly, string[]> = {
 
 /** Destaques ("Para o seu ramo") combinados no plano F2, tarefa J1. */
 const HIGHLIGHTS: Record<BusinessBranchOnly, string[]> = {
-  // F3-J1: comércio destaca Caixa/Vendas/Financeiro/Cobranças; serviços, Agenda/Vendas/Clientes/Cobranças
-  // (o plano dizia Contratos, que virou aba de Vendas e saiu do menu na F2-J1).
-  comercio: ["caixa", "vendas", "financeiro", "cobrancas"],
-  servicos: ["agenda", "vendas", "cobrancas", "clientes"],
+  // F4-J1: comércio destaca Caixa/Vendas/Financeiro + Notas fiscais; serviços, Agenda/Vendas/Cobranças + Notas fiscais.
+  // O limite é de quatro destaques (A5): a nota fiscal toma o lugar de Cobranças (comércio) e de Clientes (serviços).
+  comercio: ["caixa", "vendas", "financeiro", "notas"],
+  servicos: ["agenda", "vendas", "cobrancas", "notas"],
   industria: ["produtos", "estoque", "compras", "vendas"],
   misto: ["vendas", "caixa", "agenda", "produtos"],
 };
@@ -116,10 +116,11 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     );
   });
 
-  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F3 (F2 + financeiro)", (key) => {
+  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F4 (F2 + financeiro + emissão de notas, que só vale em ramo definido)", (key) => {
     const { missionSet } = BRANCH_PROFILES[key];
-    expect(new Set(missionSet)).toEqual(new Set(F2_MISSION_SETS[key]));
-    expect(missionSet).toHaveLength(F2_MISSION_SETS[key].length);
+    const expected = key === "nao_definido" ? F2_MISSION_SETS[key] : [...F2_MISSION_SETS[key], "emissao_notas"];
+    expect(new Set(missionSet)).toEqual(new Set(expected));
+    expect(missionSet).toHaveLength(expected.length);
     for (const id of missionSet) expect(MISSION_IDS).toContain(id);
   });
 

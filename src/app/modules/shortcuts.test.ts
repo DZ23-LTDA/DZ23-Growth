@@ -46,15 +46,15 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     }
   });
 
-  it("todo tipo disponível na F3 abre um formulário existente: tela do registro com ?novo=1", () => {
+  it("todo tipo disponível na F4 abre um formulário existente: tela do registro com ?novo=1", () => {
     const visible = new Map(menuEntries().map((entry) => [entry.id, entry]));
     const available = NEW_RECORD_TYPES.filter((type) => isAvailable(type.availableFrom));
     expect(available.map((type) => type.id)).toEqual([
       "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa",
-      "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "extrato",
+      "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "extrato", "nota",
     ]);
-    // Venda, orçamento e contrato abrem o formulário único de vendas e o extrato vai à aba "A conciliar" (testes próprios).
-    const salesForm = new Set(["venda", "orcamento", "contrato", "extrato"]);
+    // Venda, orçamento e contrato abrem o formulário único de vendas, o extrato vai à aba "A conciliar" e a nota fiscal nasce de uma venda (testes próprios).
+    const salesForm = new Set(["venda", "orcamento", "contrato", "extrato", "nota"]);
     for (const type of available) {
       const entry = visible.get(type.moduleId);
       expect(entry, type.id).toBeDefined();
@@ -109,20 +109,42 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     expect(newRecordHref("venda", "/dashboard/vendas")).toBe("/dashboard/vendas/novo?novo=venda");
   });
 
-  it("F3-J1: depois da virada, transferência, cobrança e extrato aparecem (N T, N B, N I); a nota fiscal só na F4", () => {
+  it("F3-J1: depois da virada, transferência, cobrança e extrato aparecem (N T, N B, N I); a nota fiscal (N N) entra com a virada da F4 e só para quem pode criar nota", () => {
     for (const id of ["transferencia", "cobranca", "extrato"] as const) {
       const type = NEW_RECORD_TYPES.find((item) => item.id === id)!;
       expect(isAvailable(type.availableFrom), id).toBe(true);
     }
-    expect(isAvailable(NEW_RECORD_TYPES.find((item) => item.id === "nota")!.availableFrom)).toBe(false);
+    expect(isAvailable(NEW_RECORD_TYPES.find((item) => item.id === "nota")!.availableFrom)).toBe(true);
     const listed = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, () => true);
     const byId = new Map(listed.map((type) => [type.id, type]));
     expect(byId.get("transferencia")).toMatchObject({ label: "Nova transferência", keys: ["n", "t"] });
     expect(byId.get("cobranca")).toMatchObject({ label: "Nova cobrança", keys: ["n", "b"] });
     expect(byId.get("extrato")).toMatchObject({ label: "Importar extrato", keys: ["n", "i"] });
-    expect(byId.has("nota")).toBe(false);
+    expect(byId.get("nota")).toMatchObject({ label: "Nova nota fiscal", keys: ["n", "n"] });
+    // Sem a permissão de criar nota fiscal (fiscal.create), o atalho N N não é oferecido.
+    const semFiscal = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, (resource, action) => !(resource === "fiscal" && action === "create"));
+    expect(semFiscal.map((type) => type.id)).not.toContain("nota");
   });
 
+  it("F4-I7: N N (Nova nota fiscal) só vale na F4, só para quem pode criar nota (fiscal: criar), em todo ramo", () => {
+    const nota = NEW_RECORD_TYPES.find((type) => type.id === "nota")!;
+    expect(nota).toMatchObject({ label: "Nova nota fiscal", keys: ["n", "n"], availableFrom: "F4", access: { resource: "fiscal", action: "create" } });
+    expect(newRecordTypeByKey("n")?.id).toBe("nota");
+    for (const profile of Object.values(BRANCH_PROFILES)) {
+      const ids = (phase: "F3" | "F4", can: (resource: string, action: string) => boolean) => availableNewRecordTypes(profile.newRecordOrder, can, phase).map((type) => type.id);
+      expect(ids("F3", () => true), `${profile.branch} antes da F4`).not.toContain("nota");
+      expect(ids("F4", () => true), `${profile.branch} na F4`).toContain("nota");
+      expect(ids("F4", (resource, action) => !(resource === "fiscal" && action === "create")), `${profile.branch} sem fiscal.create`).not.toContain("nota");
+      // Ver notas não basta: o atalho é de criar.
+      expect(ids("F4", (resource, action) => resource === "fiscal" && action === "view"), `${profile.branch} só vê`).not.toContain("nota");
+    }
+  });
+
+  it("F4-I7: N N leva às vendas, de onde a nota é emitida (não há emissão avulsa: a nota nasce de uma venda, contrato ou PDV)", () => {
+    expect(newRecordHref("nota")).toBe("/dashboard/vendas");
+    // A paleta passa o caminho do módulo (Notas fiscais); o destino continua o mesmo.
+    expect(newRecordHref("nota", "/dashboard/fiscal")).toBe("/dashboard/vendas");
+  });
   it("F3-J1: quem não tem a ação não vê os três atalhos novos", () => {
     const sem = availableNewRecordTypes(BRANCH_PROFILES.comercio.newRecordOrder, (resource) => resource !== "bank_accounts" && resource !== "charges" && resource !== "reconciliation").map((type) => type.id);
     for (const id of ["transferencia", "cobranca", "extrato"]) expect(sem).not.toContain(id);

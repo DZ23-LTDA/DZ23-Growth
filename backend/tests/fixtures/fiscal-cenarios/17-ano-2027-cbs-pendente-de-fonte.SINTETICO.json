@@ -1,0 +1,101 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "17",
+  "titulo": "Ano 2027: CBS sem ato publicado — o cálculo recusa (pendente de fonte)",
+  "porque": "A alíquota da CBS de 2027 depende de resolução do Senado ainda não publicada (PEND-36): a regra nasce pendente_fonte e a nota com fato gerador em 2027 é recusada com o que falta, nunca com alíquota de notícia.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 347 e art. 349, I (CBS de 2027 depende de resolução do Senado ainda não publicada — PEND-36); art. 344 (IBS de 0,05% em 2027)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.icms.interna.sp.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "ufOrigin": "SP",
+        "ufDestination": "SP"
+      },
+      "ratePpm": 180000
+    },
+    {
+      "id": "nacional.cbs.referencia-2027",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-uf.transicao-2027-2028",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 500
+    },
+    {
+      "id": "nacional.ibs-mun.transicao-2027-2028",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 500
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "factDate": "2027-03-15",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 100000
+      }
+    ]
+  },
+  "recusa": [
+    {
+      "code": "TAX_RULE_NOT_FOUND",
+      "taxKind": "pis",
+      "itemId": "mesa",
+      "contem": "PIS"
+    },
+    {
+      "code": "TAX_RULE_NOT_FOUND",
+      "taxKind": "cofins",
+      "itemId": "mesa",
+      "contem": "COFINS"
+    },
+    {
+      "code": "TAX_RULE_PENDING_OFFICIAL_SOURCE",
+      "taxKind": "cbs",
+      "itemId": "mesa",
+      "contem": "o contador pode cadastrar a regra quando o ato sair"
+    }
+  ]
+}

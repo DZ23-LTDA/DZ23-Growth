@@ -51,6 +51,7 @@ import { missionCatalogEntry, missionHref } from "@/app/modules/missions";
 import { availableNewRecordTypes, newRecordHref } from "@/app/modules/shortcuts";
 import { useBranchProfile } from "@/features/branch/useBranchProfile";
 import { FinanceAnswers } from "@/features/home/FinanceAnswers";
+import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
@@ -321,6 +322,8 @@ export function DashboardPage() {
               Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar.
             </p>
           )}
+          {/* F4-I7: o cartão das notas fiscais lê o servidor das notas, não o resumo; só a partir da F4 e para quem vê notas. */}
+          <div className="mt-3 grid gap-3 empty:hidden sm:grid-cols-2 xl:grid-cols-3"><FiscalNotesCard /></div>
         </section>
       ) : null}
 

@@ -165,6 +165,8 @@ export interface ImportRowsQuery {
  * transação de quem chama (`tx`), junto com os registros do destino e a trilha de auditoria.
  */
 export interface ImportRepository<Tx> {
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (sem isto: America/Sao_Paulo). */
+  businessTimeZone?(tx: Tx, scope: ImportScope): Promise<string>;
   insertBatch(tx: Tx, scope: ImportScope, batch: NewImportBatch, actorId: string): Promise<ImportBatch>;
   insertRows(tx: Tx, scope: ImportScope, batchId: string, rows: readonly ImportRow[], actorId: string): Promise<void>;
   getBatch(scope: ImportScope, id: string): Promise<ImportBatch | null>;

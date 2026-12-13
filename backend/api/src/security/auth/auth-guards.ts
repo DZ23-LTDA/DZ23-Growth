@@ -30,7 +30,8 @@ export function requirePermission(
   });
 
   if (!decision.allowed) {
-    throw new AuthPluginError('AUTH_PERMISSION_DENIED', 'Permission denied.', 403);
+    // FIX-O13 (item 5): a tela mostra esta mensagem (antes "Permission denied."); português e a próxima ação, como as ACCESS_*.
+    throw new AuthPluginError('AUTH_PERMISSION_DENIED', 'Você não tem permissão para esta ação nesta empresa. Peça a quem administra a empresa para mudar o seu papel.', 403);
   }
 }
 

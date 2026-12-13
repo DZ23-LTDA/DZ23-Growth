@@ -1,0 +1,379 @@
+{
+  "fonte": "TIPI vigente, PDF da Receita Federal (Decreto 11.158/2022 + atualizações até ADE RFB 5/2026), K1 sha256 262234fb5e2ca561fa99b02f749b0dccfa0522484fcfce8d646c0eed02fae5c3",
+  "metodo": "Amostra determinística (1 NCM a cada ~270, em ordem de código) mais casos de borda (primeira e última linha, linhas Ex, alíquotas raras, páginas sem cabeçalho, descrição que atravessa linha começando por \"Capítulo\"). Cada linha foi conferida contra o texto do PDF extraído por OUTRO motor (xpdf), sem passar pelo conversor.",
+  "conferidoEm": "2026-12-10",
+  "aliquotaPublicada": "texto como publicado: NT (não tributado) ou percentual com vírgula",
+  "rows": [
+    {
+      "page": 9,
+      "code": "01012100",
+      "aliquota": "NT",
+      "selecao": "primeira linha da tabela",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 18,
+      "code": "03038190",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 22,
+      "code": "03056300",
+      "aliquota": "0",
+      "selecao": "alíquota 0 logo abaixo de linha com 3,25",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 22,
+      "code": "03057200",
+      "aliquota": "3,25",
+      "selecao": "tem linhas Ex com alíquota própria (0)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 30,
+      "code": "06011000",
+      "aliquota": "NT",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 41,
+      "code": "10062020",
+      "aliquota": "NT",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 56,
+      "code": "16055100",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 73,
+      "code": "24013000",
+      "aliquota": "NT",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 73,
+      "code": "24022000",
+      "aliquota": "300",
+      "selecao": "taxa rara 300",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 74,
+      "code": "24041200",
+      "aliquota": "10",
+      "selecao": "página sem cabeçalho (continuação)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 89,
+      "code": "28100090",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 96,
+      "code": "28415011",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 105,
+      "code": "29051210",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 112,
+      "code": "29159022",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 118,
+      "code": "29215133",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 125,
+      "code": "29309072",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 131,
+      "code": "29336922",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 137,
+      "code": "29391121",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 145,
+      "code": "30034930",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 153,
+      "code": "31021010",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 166,
+      "code": "35079019",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 178,
+      "code": "38231300",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 190,
+      "code": "39112000",
+      "aliquota": "3,25",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 200,
+      "code": "40169200",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 215,
+      "code": "44188900",
+      "aliquota": "3,25",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 229,
+      "code": "48131000",
+      "aliquota": "29,25",
+      "selecao": "taxa rara 29,25",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 229,
+      "code": "48132000",
+      "aliquota": "29,25",
+      "selecao": "taxa rara 29,25",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 229,
+      "code": "48139000",
+      "aliquota": "29,25",
+      "selecao": "taxa rara 29,25",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 237,
+      "code": "50072090",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 248,
+      "code": "54026190",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 258,
+      "code": "56050090",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 260,
+      "code": "57050000",
+      "aliquota": "6,5",
+      "selecao": "página sem cabeçalho (continuação)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 272,
+      "code": "61091000",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 286,
+      "code": "65010000",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 294,
+      "code": "69072100",
+      "aliquota": "0,65",
+      "selecao": "taxa rara 0,65",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 294,
+      "code": "69072200",
+      "aliquota": "0,65",
+      "selecao": "taxa rara 0,65",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 303,
+      "code": "71042900",
+      "aliquota": "7,8",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 318,
+      "code": "73029000",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 331,
+      "code": "76051110",
+      "aliquota": "3,25",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 349,
+      "code": "84012000",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 357,
+      "code": "84223023",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 366,
+      "code": "84433921",
+      "aliquota": "13",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 373,
+      "code": "84622600",
+      "aliquota": "0",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 382,
+      "code": "84829111",
+      "aliquota": "7,8",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 394,
+      "code": "85176192",
+      "aliquota": "9,75",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 397,
+      "code": "85258200",
+      "aliquota": "15",
+      "selecao": "descrição que atravessa linha começando por \"Capítulo\"",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 403,
+      "code": "85401100",
+      "aliquota": "6,5",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 422,
+      "code": "87082919",
+      "aliquota": "3,25",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 434,
+      "code": "90183219",
+      "aliquota": "8",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 444,
+      "code": "91059100",
+      "aliquota": "13",
+      "selecao": "sistematica (1 a cada ~270 NCM)",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 449,
+      "code": "93062130",
+      "aliquota": "13",
+      "selecao": "vizinho de 55",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 449,
+      "code": "93062900",
+      "aliquota": "55",
+      "selecao": "alíquota 55 seguida de linha Ex",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    },
+    {
+      "page": 461,
+      "code": "97069000",
+      "aliquota": "NT",
+      "selecao": "ultima linha da tabela",
+      "confirmedBy": "linha do NCM no texto do PDF (xpdf pdftotext -table, motor diferente do conversor) com a mesma alíquota"
+    }
+  ]
+}

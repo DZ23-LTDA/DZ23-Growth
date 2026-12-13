@@ -180,8 +180,26 @@ try {
       );
     }
 
-    const html = await pagina.content();
-    const texto = await pagina.evaluate(() => document.body.innerText.replace(/\s+/gu, ' ').trim());
+    // FIX-CI-O13: a leitura pode cair no meio de uma troca de documento ("Execution context was destroyed"): a página
+    // ainda estava terminando de navegar quando o conteúdo foi lido. Isso não é falha da página: espera assentar e lê de
+    // novo (até 3 vezes), conferindo outra vez que terminou na própria rota. Qualquer outro erro sobe na hora.
+    let html = '';
+    let texto = '';
+    for (let tentativa = 1; ; tentativa += 1) {
+      try {
+        html = await pagina.content();
+        texto = await pagina.evaluate(() => document.body.innerText.replace(/\s+/gu, ' ').trim());
+        break;
+      } catch (erro) {
+        const navegou = /Execution context was destroyed|navigation/iu.test(String(erro?.message ?? erro));
+        if (!navegou || tentativa >= 3) throw erro;
+        await pagina.waitForLoadState('networkidle', { timeout: 45_000 });
+      }
+    }
+    const caminhoLido = new URL(pagina.url()).pathname.replace(/(.)\/+$/u, '$1');
+    if (caminhoLido !== rota) {
+      throw new Error(`${rota}: a captura terminou em ${caminhoLido} — a rota redirecionou em vez de renderizar a própria página.`);
+    }
 
     // Uma página que rendeu 28 caracteres é a casca da SPA, não conteúdo.
     if (texto.length < MINIMO_DE_CARACTERES) {

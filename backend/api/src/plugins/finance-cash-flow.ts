@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { successResponse } from '../core/responses.js';
 import { CashFlowService, MAX_CASH_FLOW_ACCOUNTS, postgresCashFlowBackend } from '../finance/cash-flow/index.js';
 import { titleVisibilities } from '../finance/ledger/title-visibility.js';
@@ -9,6 +10,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import { businessToday } from '../../../shared/src/finance.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { BusinessTimeZoneSource } from '../companies/business-time-zone.js';
 import type { CashFlowBackend, CashFlowVisibility } from '../finance/cash-flow/index.js';
 import type { TitleVisibility } from '../finance/ledger/ledger.types.js';
 import type { FinanceScope } from '../finance/setup/setup.repository.js';
@@ -170,13 +172,15 @@ async function visibilityOf(request: FastifyRequest): Promise<CashFlowVisibility
 export async function registerFinanceCashFlowRoutes(app: FastifyInstance, dependencies: FinanceCashFlowPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresCashFlowBackend(app.database) as CashFlowBackend<unknown>);
   const service = new CashFlowService({ repository: backend.repository, ...(backend.now ? { now: backend.now } : {}) });
-  const today = () => businessToday(backend.now?.() ?? new Date());
+  // F4-H5 (F3 B1): o "hoje" padrão do saldo e do razão da conta é o da EMPRESA (fuso dela, na transação da consulta).
+  const todayIn = async (tx: unknown, scope: FinanceScope) =>
+    businessToday(backend.now?.() ?? new Date(), await businessTimeZoneOf(backend.repository as BusinessTimeZoneSource<unknown>, tx, scope));
 
   app.get('/api/finance/balances', { schema: schemas.balances, preValidation: accessFirst }, async (request) => {
     const { scope } = sessionOf(request);
     const query = balancesQuery.parse(request.query ?? {});
     const visibility = await visibilityOf(request);
-    const result = await backend.transaction(scope, (tx) => service.balances(tx, scope, visibility, { date: query.date ?? today() }));
+    const result = await backend.transaction(scope, async (tx) => service.balances(tx, scope, visibility, { date: query.date ?? await todayIn(tx, scope) }));
     return successResponse(result, request.id);
   });
 
@@ -186,9 +190,11 @@ export async function registerFinanceCashFlowRoutes(app: FastifyInstance, depend
     const { id } = ledgerParams.parse(request.params ?? {});
     const query = ledgerQuery.parse(request.query ?? {});
     const visibility = await visibilityOf(request);
-    const to = query.to ?? today();
-    const from = query.from ?? `${to.slice(0, 8)}01`;
-    const result = await backend.transaction(scope, (tx) => service.accountLedger(tx, scope, visibility, { accountId: id, from, to, page: query.page, pageSize: query.pageSize }));
+    const result = await backend.transaction(scope, async (tx) => {
+      const to = query.to ?? await todayIn(tx, scope);
+      const from = query.from ?? `${to.slice(0, 8)}01`;
+      return service.accountLedger(tx, scope, visibility, { accountId: id, from, to, page: query.page, pageSize: query.pageSize });
+    });
     return successResponse(result, request.id);
   });
 

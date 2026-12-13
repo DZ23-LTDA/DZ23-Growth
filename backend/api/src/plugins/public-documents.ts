@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { DocumentService, DrizzleDocumentRepository, InMemoryDocumentRepository } from '../documents/index.js';
+import { FiscalArchiveService, postgresFiscalArchiveBackend } from '../fiscal/archive/index.js';
 import { planStorageQuota } from '../billing/index.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
@@ -34,6 +35,10 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
   const service = new DocumentService(repository, app.storage, config.get('JWT_SECRET'));
   if (app.hasDecorator('billing')) service.storageQuota = planStorageQuota(app.billing.limits);
   service.logger = app.log; // F0-D6e: falha na limpeza da cota fica registrada
+  // F4-G1: documento com o conteúdo de um arquivo fiscal sob guarda não pode ser apagado (409).
+  if (config.get('NODE_ENV') !== 'test') {
+    service.retentionGuard = new FiscalArchiveService({ backend: postgresFiscalArchiveBackend(app.database), storage: app.storage, clock: { now: () => new Date() } }).documentRetentionGuard();
+  }
   app.decorate('documents', service);
   const mutation = { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 30), timeWindow: config.get('RATE_LIMIT_WINDOW') } };
 

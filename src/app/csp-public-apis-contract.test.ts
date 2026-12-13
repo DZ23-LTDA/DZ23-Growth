@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
  * F1-FIX7 item 2 (A22, parte da F1): o navegador não fala mais com APIs públicas. CNPJ, feriados e
  * CEP passam pelo backend; bancos, DDD, IBGE, clima, geocodificação e câmbio saíram do front.
  * A CSP (`connect-src`) do site e do Admin Master libera só a própria origem, a API e o Google
- * Identity (Apple no Admin Master). Os logos (`img.logo.dev`) continuam em `img-src`.
+ * Identity (Apple no Admin Master). FIX-O15 (2d): o CDN de logotipos (`img.logo.dev`) saiu de `img-src`; as marcas dos
+ * provedores de Integrações são locais.
  */
 const configs = ["nginx.conf", "nginx.admin.conf"] as const;
 
@@ -50,12 +51,26 @@ describe.each(configs)("CSP de %s (F1-FIX7)", (file) => {
     }
   });
 
-  it("img-src mantém os logos e as fotos do Google", () => {
+  it("img-src mantém as fotos do Google e não libera mais o CDN de logotipos (FIX-O15 2d)", () => {
     for (const policy of withConnect) {
       const images = directive(policy, "img-src") ?? "";
-      expect(images).toContain("https://img.logo.dev");
+      expect(images).not.toContain("logo.dev");
       expect(images).toContain("https://lh3.googleusercontent.com");
     }
+  });
+
+  it("nenhuma política do arquivo cita o CDN de logotipos", () => {
+    expect(readFileSync(resolve(process.cwd(), file), "utf8")).not.toContain("logo.dev");
+  });
+});
+
+describe("o front não busca logotipo de fora (FIX-O15 2d)", () => {
+  it("src/ não referencia o CDN de logotipos nem a chave dele fora de testes", async () => {
+    const { globSync } = await import("node:fs");
+    const files = globSync("src/**/*.{ts,tsx}", { cwd: process.cwd() })
+      .filter((file) => !/\.test\.tsx?$|__tests__/u.test(file));
+    const hits = files.filter((file) => /logo\.dev|LOGODEV/iu.test(readFileSync(resolve(process.cwd(), file), "utf8")));
+    expect(hits).toEqual([]);
   });
 });
 

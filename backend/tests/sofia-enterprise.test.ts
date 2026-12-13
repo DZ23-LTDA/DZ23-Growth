@@ -381,18 +381,10 @@ describe('Sofia Enterprise native pipeline', () => {
       project: 'dz23connect',
       displayName: 'DZ23 Connect',
     });
-    const signPrompt = buildSofiaSystemPrompt({
-      ...route,
-      project: 'dz23sign',
-      displayName: 'DZ23 Sign',
-    });
 
     expect(connectPrompt).toContain('Empresas que conectam canais, integracoes e automacoes.');
     expect(connectPrompt).toContain('Nao expor tokens, webhooks, chaves ou detalhes internos.');
     expect(connectPrompt).not.toContain('Nao dar parecer juridico definitivo.');
-    expect(signPrompt).toContain('Empresas que precisam organizar contratos, documentos e assinaturas.');
-    expect(signPrompt).toContain('Nao dar parecer juridico definitivo.');
-    expect(signPrompt).not.toContain('Empresas que conectam canais, integracoes e automacoes.');
   });
 
   it('passes the route project profile to the LLM without leaking another project context', async () => {
@@ -426,7 +418,6 @@ describe('Sofia Enterprise native pipeline', () => {
     const prompt = capturedMessages.join('\n');
     expect(prompt).toContain('Conecta Modelo');
     expect(prompt).toContain('Orquestradora de canais, atendimento e automacoes integradas.');
-    expect(prompt).not.toContain('DZ23 Sign');
     expect(prompt).not.toContain('Nao substituir advogado');
   });
 

@@ -22,8 +22,10 @@ import {
   validateTransfer,
 } from './ledger.types.js';
 
+import type { FinanceOrigin } from '../../../../shared/src/finance.js';
 import type { FinanceLedgerRepository } from './ledger.repository.js';
 import type {
+  SettlementSource,
   AllocationRow,
   AttachmentRow,
   DocumentAggregate,
@@ -78,6 +80,11 @@ type Store = {
  * conferidas (no banco, a FK composta para `parties` confere). Devolve sempre cópias.
  */
 export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<unknown> {
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (o dos cadastros em memória; sem eles, America/Sao_Paulo). */
+  businessTimeZone(_tx: unknown, scope: FinanceScope): Promise<string> {
+    return businessTimeZoneOf(this.options.setup, undefined, scope);
+  }
+
   private readonly companies = new Map<string, Store>();
   private sequence = 0;
 
@@ -228,24 +235,25 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
     const original = reversalOf ? store.settlements.get(reversalOf) : undefined;
     if (reversalOf && !original) throw new FinanceLedgerError('FINANCE_REF_NOT_FOUND');
 
+    const bankAccountId = row.bankAccountId?.toLowerCase() ?? null;
     if (row.kind === 'baixa') {
       if (installment.status !== 'aberta' && installment.status !== 'parcial') throw new FinanceLedgerError('INSTALLMENT_NOT_OPEN');
     } else {
-      if (!original || original.kind !== 'baixa' || original.installmentId !== installment.id || original.bankAccountId !== row.bankAccountId.toLowerCase()
+      if (!original || original.kind !== 'baixa' || original.installmentId !== installment.id || original.bankAccountId !== bankAccountId
         || original.method !== row.method || original.principalCents !== row.principalCents || original.fineCents !== row.fineCents
         || original.interestCents !== row.interestCents || original.discountCents !== row.discountCents || original.totalCents !== row.totalCents) {
         throw new FinanceLedgerError('SETTLEMENT_REVERSAL_MISMATCH');
       }
       if (installment.status !== 'aberta' && installment.status !== 'parcial' && installment.status !== 'paga') throw new FinanceLedgerError('INSTALLMENT_STATUS_INVALID');
     }
-    const opening = await this.openingOf(scope, row.bankAccountId);
+    const opening = bankAccountId ? await this.openingOf(scope, bankAccountId) : undefined;
     if (opening && row.paidOn < opening) throw new FinanceLedgerError('FINANCE_BEFORE_OPENING');
     const paid = installment.paidCents + (row.kind === 'baixa' ? row.principalCents : -row.principalCents);
     if (paid > installment.amountCents) throw new FinanceLedgerError('SETTLEMENT_EXCEEDS_OPEN');
     if (paid < 0) throw new FinanceLedgerError('SETTLEMENT_REVERSAL_MISMATCH');
 
     const stamp = this.stamp();
-    store.settlements.set(id, { ...row, id, installmentId: installment.id, reversalOf, bankAccountId: row.bankAccountId.toLowerCase(), createdAt: stamp, seq: this.next() });
+    store.settlements.set(id, { ...row, id, installmentId: installment.id, reversalOf, bankAccountId, createdAt: stamp, seq: this.next() });
     const status = derivedStatus(installment.status, installment.amountCents, paid);
     store.installments.set(installment.id, { ...installment, paidCents: paid, status, openCents: openCentsOf({ status, amountCents: installment.amountCents, paidCents: paid }),
       updatedAt: stamp, updatedBy: row.createdBy });
@@ -373,6 +381,20 @@ export class InMemoryFinanceLedgerRepository implements FinanceLedgerRepository<
   async findSettlement(_tx: unknown, scope: FinanceScope, id: string): Promise<SettlementRow | null> {
     const row = isLedgerUuid(id) ? this.store(scope).settlements.get(id.toLowerCase()) : undefined;
     return row ? structuredClone(strip(row)) : null;
+  }
+
+  async listSettlementsBySource(_tx: unknown, scope: FinanceScope, source: SettlementSource, sourceRef: string): Promise<SettlementRow[]> {
+    return [...this.store(scope).settlements.values()]
+      .filter((row) => row.source === source && row.sourceRef === sourceRef)
+      .sort((left, right) => left.seq - right.seq)
+      .map((row) => structuredClone(strip(row)));
+  }
+
+  async findDocumentsByOrigin(_tx: unknown, scope: FinanceScope, origins: readonly FinanceOrigin[], originRef: string): Promise<string[]> {
+    return [...this.store(scope).documents.values()]
+      .filter((row) => origins.includes(row.origin) && row.originRef === originRef)
+      .sort((left, right) => left.seq - right.seq)
+      .map((row) => row.id);
   }
 
   /**

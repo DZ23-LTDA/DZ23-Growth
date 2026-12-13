@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { FINANCE_DIRECTIONS, businessToday } from '../../../shared/src/finance.js';
 import { sumCents } from '../../../shared/src/money.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { isPostgresFinanceReadBackend } from '../finance/finance-read-backend.js';
 import { MAX_TITLES_PAGE_SIZE, isLedgerUuid } from '../finance/ledger/ledger.types.js';
 import { titleVisibilities } from '../finance/ledger/title-visibility.js';
@@ -9,6 +10,7 @@ import { zonedDate } from './dashboard-commercial.source.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { EffectiveAccess } from '../access-control/access.types.js';
+import type { BusinessTimeZoneSource } from '../companies/business-time-zone.js';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
 import type { FinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
@@ -199,11 +201,13 @@ export function createDashboardFinanceSource<Tx>(options: {
   return {
     async load(input) {
       const scope = { tenantId: input.tenantId, companyId: input.companyId };
-      const today = businessToday(options.now?.() ?? new Date());
       const period = { from: zonedDate(input.from, input.timezone), to: zonedDate(input.to, input.timezone) };
       const previous = { from: zonedDate(input.previousFrom, input.timezone), to: zonedDate(input.previousTo, input.timezone) };
-      const forecast = { from: period.from > today ? period.from : today, to: period.to };
       return backend.transaction(scope, async (tx) => {
+        // F4-H5 (F3 B1): o "hoje" da previsão do Início é o da EMPRESA (`companies.timezone`, lido na transação), não o de
+        // São Paulo nem o fuso do navegador que pede o painel.
+        const today = businessToday(options.now?.() ?? new Date(), await businessTimeZoneOf(backend.ledger as BusinessTimeZoneSource<Tx>, tx, scope));
+        const forecast = { from: period.from > today ? period.from : today, to: period.to };
         const snapshot: DashboardFinanceSnapshot = {
           titleCount: 0, receivedCents: 0, previousReceivedCents: 0, receiptsCount: 0, paidCents: 0, monthly: [],
           receivablesOpenCents: 0, receivableOverdueCents: 0, receivableForecastCents: 0, payablesOpenCents: 0, payableForecastCents: 0,

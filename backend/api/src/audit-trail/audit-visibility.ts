@@ -19,6 +19,12 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   audit: ['audit'],
   session: ['audit'],
   company: ['settings'],
+  // F4-G2: trilha do envio da nota (nota fiscal), da configuração do envio automático e das exportações por competência.
+  fiscal_document: ['fiscal'],
+  fiscal_delivery_settings: ['fiscal_setup'],
+  fiscal_batch_export: ['fiscal'],
+  // F4-FIX-O18: título da F3 que a conferência da liquidação deixou para trás (o id é do título: notas fiscais E contas a receber).
+  fiscal_settlement_link: ['fiscal', 'finance_receivables'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],
@@ -62,6 +68,8 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   reconciliation: 'Conciliação bancária',
   payment_batches: 'Pagamentos em lote',
   finance_setup: 'Configurações do financeiro',
+  fiscal_setup: 'Configurações fiscais',
+  fiscal_received: 'Notas recebidas',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */

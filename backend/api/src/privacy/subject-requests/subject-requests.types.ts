@@ -264,6 +264,32 @@ export const EMPTY_FINANCE_COUNTS: Readonly<FinanceAnonymizationCounts> = Object
   reconciliationRules: 0, importRows: 0, dunningPreferences: 0, ddaBoletos: 0,
 });
 
+/**
+ * F4-H5: as notas fiscais (v2) em que a pessoa é a destinatária, lidas na transação da anonimização. `factDate` = dia da
+ * autorização (ou o fato, sem autorização): a guarda da classe 5 conta dele.
+ */
+export interface FiscalSnapshot {
+  documents: Array<{ id: string; status: string; factDate: string }>;
+  /** Notas da pessoa ainda em trânsito (rascunho, enviando, processando, incerta, contingência, cancelamento pendente). */
+  pendingDocuments: number;
+}
+
+export const EMPTY_FISCAL_SNAPSHOT: Readonly<FiscalSnapshot> = Object.freeze({ documents: [], pendingDocuments: 0 }) as Readonly<FiscalSnapshot>;
+
+/** O que a função dz23_private.f4_anonymize_party_fiscal mexeu (só contagens). A nota e o XML nunca mudam. */
+export interface FiscalAnonymizationCounts {
+  /** Notas da pessoa que ficam como estão (guarda fiscal). */
+  documents: number;
+  /** Corpos cifrados da 1ª transmissão apagados. */
+  providerRequests: number;
+  /** Envios ao cliente com o e-mail mascarado trocado por "removido (LGPD)". */
+  deliveries: number;
+  /** Pendências da emissão automática com o nome/documento trocados. */
+  autoIssuePendings: number;
+}
+
+export const EMPTY_FISCAL_COUNTS: Readonly<FiscalAnonymizationCounts> = Object.freeze({ documents: 0, providerRequests: 0, deliveries: 0, autoIssuePendings: 0 });
+
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */
 export interface AnonymizationApply {
   partyId: string;
@@ -313,6 +339,8 @@ export interface AnonymizationOutcome {
     quoteDecisionEvents: number;
     /** F3-H1: o financeiro novo (títulos, razão, cobranças, extrato, Pix Automático, regras, planilha e régua). */
     finance: FinanceAnonymizationCounts;
+    /** F4-H5: o fiscal (a nota e o XML ficam; só o que está fora do documento sai). */
+    fiscal: FiscalAnonymizationCounts;
   };
 }
 
@@ -330,6 +358,9 @@ export interface ExportSubject {
   stateRegistration: string | null;
   stateRegistrationUf: string | null;
   municipalRegistration: string | null;
+  /** F4-H5: NIF da pessoa estrangeira (DPS TSNIF) e o motivo de não ter NIF; `null` quando não há. */
+  foreignTaxId: string | null;
+  foreignTaxIdAbsenceReason: string | null;
   email: string | null;
   phone: string | null;
   mobile: string | null;
@@ -418,6 +449,33 @@ export interface ExportFinance {
   bankTransactions: ExportBankTransaction[];
 }
 
+/** F4-H5: seção `fiscal` da exportação (só da pessoa pedida; nunca o corpo enviado ao emissor nem o XML embutido). */
+export interface ExportFiscalDocument {
+  id: string;
+  type: string;
+  purpose: string;
+  status: string;
+  number: string | null;
+  series: string | null;
+  accessKey: string | null;
+  /** AAAA-MM-DD do fato gerador. */
+  factDate: string;
+  authorizedAt: string | null;
+  totalCents: number;
+  environment: string | null;
+  /** XML e PDF guardados: entregues sob pedido pela rota do arquivo fiscal (o JSON não embute o XML). */
+  files: Array<{ id: string; kind: string }>;
+}
+/** Nota que a pessoa EMITIU contra a empresa (recebida pela distribuição DF-e), achada pelo documento dela. */
+export interface ExportFiscalReceived { id: string; accessKey: string; issuerName: string | null; totalCents: number | null; issuedAt: string | null }
+/** Envio da nota à pessoa: o e-mail só mascarado (o endereço em claro nunca é guardado). */
+export interface ExportFiscalDelivery { documentId: string; recipientMask: string; outcome: string; sentAt: string }
+export interface ExportFiscal {
+  documents: ExportFiscalDocument[];
+  received: ExportFiscalReceived[];
+  deliveries: ExportFiscalDelivery[];
+}
+
 /** Tudo o que a exportação lê do banco (só da pessoa pedida). */
 export interface PartyPersonalDataSource {
   party: ExportSubject;
@@ -433,6 +491,8 @@ export interface PartyPersonalDataSource {
   auditEvents: number;
   /** F3-H1: o financeiro novo da pessoa (ausente = vazio). */
   finance?: ExportFinance;
+  /** F4-H5: o fiscal da pessoa (ausente = vazio). */
+  fiscal?: ExportFiscal;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -465,6 +525,8 @@ export interface PrivacySubjectsStore<Tx = unknown> {
    * anonimização, ANTES de qualquer gravação (o nome e o documento ainda estão no cadastro).
    */
   financeOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FinanceSnapshot>;
+  /** F4-H5: as notas fiscais da pessoa (destinatária), na transação da anonimização. */
+  fiscalOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
 }
 
@@ -484,6 +546,7 @@ export type PrivacySubjectErrorCode =
   | 'PARTY_HAS_OPEN_RECEIVABLES'
   | 'PARTY_HAS_ACTIVE_CONTRACTS'
   | 'PARTY_HAS_OPEN_FINANCE'
+  | 'PARTY_HAS_PENDING_FISCAL'
   | 'PARTY_ALREADY_ANONYMIZED';
 
 /** `{ code, message }` (+ `details`) com status HTTP; o tratador de erros da API devolve como veio. */
@@ -516,6 +579,10 @@ export const privacyErrors = {
   alreadyAnonymized: () => new PrivacySubjectError(409, 'PARTY_ALREADY_ANONYMIZED', 'Este cadastro já foi anonimizado.'),
   /** F3-H1: título aberto a receber ou a pagar, cobrança ativa, Pix Automático vivo ou pagamento sem título. */
   openFinance: (summary: OpenFinanceSummary) => new PrivacySubjectError(409, 'PARTY_HAS_OPEN_FINANCE', openFinanceMessage(summary), { ...summary }),
+  /** F4-H5: nota da pessoa ainda em trânsito (o corpo cifrado pode ser preciso para o reenvio com a mesma referência). */
+  pendingFiscal: (count: number) => new PrivacySubjectError(409, 'PARTY_HAS_PENDING_FISCAL',
+    `Há ${count} nota(s) fiscal(is) desta pessoa ainda em trânsito na autoridade. Espere a resposta da autoridade (ou resolva a nota em Notas fiscais) antes de anonimizar.`,
+    { pendingDocuments: count }),
 } as const;
 
 /** "Há pendências no financeiro desta pessoa: …. <o que fazer> antes de anonimizar." Sem dado pessoal. */

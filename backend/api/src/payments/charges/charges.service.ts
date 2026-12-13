@@ -2,6 +2,7 @@ import { nextBankingDay } from '../../../../shared/src/banking-calendar.js';
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { MAX_CONSUMER_FINE_BP, businessToday, computeAmountDue } from '../../../../shared/src/finance.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { applyChargesCredit, chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { chargePublicToken, chargePublicUrl, chargeTokenHash, CHARGE_PUBLIC_TOKEN_PATTERN, toPublicChargeView } from './public-charge.js';
@@ -406,6 +407,15 @@ export class ChargesService<Tx = unknown> {
     for (const attempt of uncertain) await this.settleUncertain(context, scope, attempt);
   }
 
+  /**
+   * F4-H5 (F3 B1): o Pix sem vencimento vence no "hoje" da EMPRESA (o provedor usa o fuso dela); só ele precisa do fuso.
+   */
+  private async inputFor(scope: FinanceScope, charge: ChargeRecord): Promise<CreateChargeInput> {
+    const input = this.inputOf(charge);
+    if (charge.kind === 'pix' && charge.dueDate === null) input.timeZone = await this.tx(scope, (tx) => businessTimeZoneOf(this.repo, tx, scope));
+    return input;
+  }
+
   private inputOf(charge: ChargeRecord): CreateChargeInput {
     const input: CreateChargeInput = {
       chargeId: charge.id, kind: charge.kind, amountCents: charge.amountCents, dueDate: charge.dueDate, payer: charge.payer,
@@ -442,7 +452,7 @@ export class ChargesService<Tx = unknown> {
     let failure: { code: string; message: string; uncertain: boolean } | null = null;
     try {
       resolved ??= await this.resolveFor(scope, charge);
-      providerCharge = await resolved.provider.createCharge(this.inputOf(charge));
+      providerCharge = await resolved.provider.createCharge(await this.inputFor(scope, charge));
     } catch (error) {
       failure = providerMessage(error);
       // Sem provedor ao reconsultar uma tentativa já enviada: a dúvida continua.
@@ -505,7 +515,7 @@ export class ChargesService<Tx = unknown> {
     try {
       let found: ProviderCharge;
       try {
-        found = await resolved.provider.createCharge(this.inputOf(attempt));
+        found = await resolved.provider.createCharge(await this.inputFor(scope, attempt));
       } catch (error) {
         const outcome = providerMessage(error);
         if (outcome.uncertain) throw new ChargeError('CHARGE_PREVIOUS_ATTEMPT_UNRESOLVED', { chargeId: attempt.id });

@@ -1,15 +1,23 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
 
 import { fiscalAuditEvents, fiscalDocuments } from './fiscal-focus.schema.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type {
   FiscalAuditEvent,
+  FiscalDocumentListFilter,
   FiscalDocumentRecord,
   FiscalDocumentRepository,
   FiscalDocumentType,
   FiscalScope,
 } from './fiscal-focus.types.js';
+
+/**
+ * FIX-O16 (I-2): o caminho antigo só enxerga as notas do sistema anterior. Toda leitura leva `model_version = 1` no WHERE
+ * (a coluna é da F4; o esquema antigo não a mapeia): a nota nova é inexistente aqui (404) e a resposta crua do emissor dela
+ * nunca sai por estas rotas. O repositório não grava nota (a reconsulta antiga saiu; só a trilha de auditoria é inserida).
+ */
+const legacyOnly = () => sql`${fiscalDocuments}.model_version = 1`;
 
 export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -19,93 +27,23 @@ export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository
       eq(fiscalDocuments.tenantId, scope.tenantId),
       eq(fiscalDocuments.companyId, scope.companyId),
       eq(fiscalDocuments.id, id),
+      legacyOnly(),
     )).limit(1));
     return rows[0] ? fromRow(rows[0]) : null;
   }
 
-  async findByReference(
-    scope: FiscalScope,
-    type: FiscalDocumentType,
-    reference: string,
-  ): Promise<FiscalDocumentRecord | null> {
+  async list(scope: FiscalScope, limit: number, filter: FiscalDocumentListFilter = {}): Promise<FiscalDocumentRecord[]> {
+    const before = filter.before;
     const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
       eq(fiscalDocuments.tenantId, scope.tenantId),
       eq(fiscalDocuments.companyId, scope.companyId),
-      eq(fiscalDocuments.type, type),
-      eq(fiscalDocuments.reference, reference),
-    )).limit(1));
-    return rows[0] ? fromRow(rows[0]) : null;
-  }
-
-  async findByIssueIdempotencyKey(
-    scope: FiscalScope,
-    keyHash: string,
-  ): Promise<FiscalDocumentRecord | null> {
-    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
-      eq(fiscalDocuments.tenantId, scope.tenantId),
-      eq(fiscalDocuments.companyId, scope.companyId),
-      eq(fiscalDocuments.issueIdempotencyKeyHash, keyHash),
-    )).limit(1));
-    return rows[0] ? fromRow(rows[0]) : null;
-  }
-
-  async list(scope: FiscalScope, limit: number): Promise<FiscalDocumentRecord[]> {
-    const rows = await this.database.withTenantScope(scopeOf(scope), (tx) => tx.select().from(fiscalDocuments).where(and(
-      eq(fiscalDocuments.tenantId, scope.tenantId),
-      eq(fiscalDocuments.companyId, scope.companyId),
-    )).orderBy(desc(fiscalDocuments.createdAt)).limit(limit));
+      legacyOnly(),
+      filter.createdBy === undefined ? undefined : eq(fiscalDocuments.createdBy, filter.createdBy),
+      // FIX-O9 (item 9): página por (criação, id).
+      before === undefined ? undefined : or(lt(fiscalDocuments.createdAt, before.createdAt),
+        and(eq(fiscalDocuments.createdAt, before.createdAt), lt(fiscalDocuments.id, before.id))),
+    )).orderBy(desc(fiscalDocuments.createdAt), desc(fiscalDocuments.id)).limit(limit));
     return rows.map(fromRow);
-  }
-
-  async insert(record: FiscalDocumentRecord): Promise<boolean> {
-    const rows = await this.database.withTenantScope(scopeOf(record), (tx) => tx.insert(fiscalDocuments).values(toValues(record))
-      .onConflictDoNothing().returning({ id: fiscalDocuments.id }));
-    return rows.length === 1;
-  }
-
-  async deleteSubmittingReservation(record: FiscalDocumentRecord): Promise<void> {
-    await this.database.withTenantScope(scopeOf(record), (tx) => tx.delete(fiscalDocuments).where(and(
-      eq(fiscalDocuments.id, record.id),
-      eq(fiscalDocuments.tenantId, record.tenantId),
-      eq(fiscalDocuments.companyId, record.companyId),
-      eq(fiscalDocuments.providerStatus, 'submitting'),
-    )));
-  }
-
-  async claimCancellation(
-    record: FiscalDocumentRecord,
-    keyHash: string,
-    requestHash: string,
-  ): Promise<FiscalDocumentRecord | null> {
-    const rows = await this.database.withTenantScope(scopeOf(record), (tx) => tx.update(fiscalDocuments).set({
-      cancelIdempotencyKeyHash: keyHash,
-      cancelRequestHash: requestHash,
-      updatedAt: new Date(),
-    }).where(and(
-      eq(fiscalDocuments.tenantId, record.tenantId),
-      eq(fiscalDocuments.companyId, record.companyId),
-      eq(fiscalDocuments.id, record.id),
-      isNull(fiscalDocuments.cancelIdempotencyKeyHash),
-    )).returning());
-    return rows[0] ? fromRow(rows[0]) : null;
-  }
-
-  async update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord> {
-    const rows = await this.database.withTenantScope(scopeOf(record), (tx) => tx.update(fiscalDocuments).set({
-      providerStatus: record.providerStatus,
-      providerHttpStatus: record.providerHttpStatus,
-      providerResponse: record.providerResponse,
-      updatedAt: record.updatedAt,
-      cancelIdempotencyKeyHash: record.cancelIdempotencyKeyHash ?? null,
-      cancelRequestHash: record.cancelRequestHash ?? null,
-      cancelledAt: record.cancelledAt ?? null,
-    }).where(and(
-      eq(fiscalDocuments.tenantId, record.tenantId),
-      eq(fiscalDocuments.companyId, record.companyId),
-      eq(fiscalDocuments.id, record.id),
-    )).returning());
-    if (!rows[0]) throw new Error('FISCAL_DOCUMENT_WRITE_FAILED');
-    return fromRow(rows[0]);
   }
 
   async recordAudit(event: FiscalAuditEvent): Promise<void> {
@@ -129,28 +67,6 @@ export class DrizzleFiscalDocumentRepository implements FiscalDocumentRepository
 
 function scopeOf(scope: FiscalScope): { tenantId: string; companyId: string } {
   return { tenantId: scope.tenantId, companyId: scope.companyId };
-}
-
-function toValues(record: FiscalDocumentRecord): typeof fiscalDocuments.$inferInsert {
-  return {
-    id: record.id,
-    tenantId: record.tenantId,
-    companyId: record.companyId,
-    providerId: record.providerId,
-    type: record.type,
-    reference: record.reference,
-    issueIdempotencyKeyHash: record.issueIdempotencyKeyHash,
-    issueRequestHash: record.issueRequestHash,
-    providerStatus: record.providerStatus,
-    providerHttpStatus: record.providerHttpStatus,
-    providerResponse: record.providerResponse,
-    createdBy: record.createdBy,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    cancelIdempotencyKeyHash: record.cancelIdempotencyKeyHash ?? null,
-    cancelRequestHash: record.cancelRequestHash ?? null,
-    cancelledAt: record.cancelledAt ?? null,
-  };
 }
 
 function fromRow(row: typeof fiscalDocuments.$inferSelect): FiscalDocumentRecord {

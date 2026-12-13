@@ -19,8 +19,15 @@ export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
 export const SETTLEMENT_KINDS = ['baixa', 'estorno'] as const;
 export type SettlementKind = (typeof SETTLEMENT_KINDS)[number];
 
-export const SETTLEMENT_SOURCES = ['manual', 'conciliacao', 'cobranca', 'pdv', 'lote', 'migracao', 'renegociacao'] as const;
+/**
+ * F4-H4 (ADR-0006 §2.2/§2.4): `retencao` e `devolucao` são baixas SEM CAIXA (sem conta bancária): quitam principal da
+ * parcela pela retenção na fonte ou pelo abatimento da devolução e lançam só competência. Só o contrato fiscal grava.
+ */
+export const SETTLEMENT_SOURCES = ['manual', 'conciliacao', 'cobranca', 'pdv', 'lote', 'migracao', 'renegociacao', 'retencao', 'devolucao'] as const;
 export type SettlementSource = (typeof SETTLEMENT_SOURCES)[number];
+export const NO_CASH_SETTLEMENT_SOURCES = ['retencao', 'devolucao'] as const;
+export type NoCashSettlementSource = (typeof NO_CASH_SETTLEMENT_SOURCES)[number];
+export const isNoCashSource = (source: string): source is NoCashSettlementSource => (NO_CASH_SETTLEMENT_SOURCES as readonly string[]).includes(source);
 /** Fontes com referência única: a mesma cobrança/lote/venda do PDV/registro migrado não baixa duas vezes. */
 export const UNIQUE_SETTLEMENT_SOURCES = ['cobranca', 'lote', 'pdv', 'migracao'] as const;
 
@@ -95,7 +102,8 @@ export interface NewSettlement {
   /** Estorno: a baixa estornada (com os MESMOS valores, conta, forma e parcela). Baixa: `null`. */
   reversalOf: string | null;
   paidOn: string;
-  bankAccountId: string;
+  /** F4-H4: nula só nas baixas sem caixa (`retencao`, `devolucao`); obrigatória nas demais. */
+  bankAccountId: string | null;
   principalCents: number;
   fineCents: number;
   interestCents: number;
@@ -610,7 +618,14 @@ export function validateSettlement(row: NewSettlement): void {
   if ((row.kind === 'baixa') !== (row.reversalOf === null || row.reversalOf === undefined)) throw invalid('Estorno aponta para a baixa estornada; baixa não aponta.');
   optionalUuid(row.reversalOf, 'Baixa estornada');
   date(row.paidOn, 'Data da baixa');
-  uuid(row.bankAccountId, 'Conta');
+  oneOf(row.source, SETTLEMENT_SOURCES, 'Origem da baixa');
+  // F4-H4: baixa sem caixa (retenção, devolução) não tem conta nem encargos; as demais têm conta.
+  if (isNoCashSource(row.source)) {
+    if (row.bankAccountId !== null) throw invalid('Baixa sem caixa (retenção ou devolução) não tem conta bancária.');
+    if (row.fineCents !== 0 || row.interestCents !== 0 || row.discountCents !== 0) throw invalid('Baixa sem caixa não tem multa, juros nem desconto.');
+  } else {
+    uuid(row.bankAccountId, 'Conta');
+  }
   // F3-ARRED (001798): principal 0 só em baixa de encargos (pagamento a menor imputado em juros e multa).
   cents(row.principalCents, 'Principal');
   cents(row.fineCents, 'Multa');

@@ -2,6 +2,7 @@ import type { HomeCardId } from "@/app/modules/branch-profiles";
 import { CURRENT_PHASE, isAvailable, type Phase } from "@/app/modules/types";
 import type { MetricFormat, MetricStatus } from "@/components/ds/MetricValue";
 import type { AccessResource } from "@/features/access/useAccess";
+import { FISCAL_PATH } from "@/features/fiscal/paths";
 import type { DashboardResource, DashboardSummaryDto } from "@/services/dashboard.service";
 
 /**
@@ -202,6 +203,22 @@ export function visibleFinanceAnswers(can: CanView, phase: Phase = CURRENT_PHASE
     .map((id) => FINANCE_ANSWERS[id])
     .filter((answer) => isAvailable(answer.availableFrom, phase) && answer.access.every((resource) => can(resource)));
 }
+
+/**
+ * F4-I7 — cartão "Notas fiscais" do Início: pendentes, rejeitadas e NF-e recebidas a manifestar. Como as quatro respostas
+ * financeiras, não lê `/api/dashboard/summary`: lê os contadores do servidor das notas (`/api/fiscal/v2/documents`) e das
+ * recebidas (`/api/fiscal/v2/received`). Vale para todo ramo (DEC-63: o ramo muda a ordem, não o que existe).
+ */
+export const FISCAL_NOTES_CARD = {
+  title: "Notas fiscais",
+  /** Texto "De onde veio: …" mostrado no cartão. */
+  source: "Notas fiscais — notas pendentes e rejeitadas contadas pelo servidor, e NF-e recebidas que esperam a sua manifestação.",
+  href: FISCAL_PATH,
+  /** Todos exigidos (`view`) para o cartão existir; a linha "A manifestar" pede também `fiscal_received`. */
+  access: ["fiscal"] as readonly AccessResource[],
+  receivedAccess: "fiscal_received" as AccessResource,
+  availableFrom: "F4" as Phase,
+} as const;
 
 /** Cartões do ramo, na ordem do ramo, só os que a pessoa pode ver e que funcionam nesta fase. */
 export function visibleHomeCards(

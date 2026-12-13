@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { FINANCE_ORIGINS } from '../shared/src/finance.js';
+import { FINANCE_ORIGINS, FISCAL_FINANCE_ORIGINS } from '../shared/src/finance.js';
 
 /*
  * F3-TARIFA: a migração 20261203001802 e o down (texto). O comportamento no Postgres (tarifa gravada pelo aviso, único
@@ -45,10 +45,12 @@ describe(`F3-TARIFA: migração ${name}`, () => {
   });
 
   it('origem "cobranca" no CHECK do título = FINANCE_ORIGINS do TypeScript, na mesma ordem; com referência obrigatória', () => {
-    expect(FINANCE_ORIGINS).toEqual([...ORIGINS_BEFORE, 'cobranca']);
+    // F4-H4: a 001370 acrescentou 'nota_fiscal' e 'nota_recebida' no fim (f4-liquidacao-e-retencoes-migration.test.ts confere a lista inteira lá).
+    const origins = FINANCE_ORIGINS.filter((origin) => !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin));
+    expect(origins).toEqual([...ORIGINS_BEFORE, 'cobranca']);
     const sql = withoutComments(read(path));
     expect(sql).toContain('ALTER TABLE public.fin_documents DROP CONSTRAINT fin_documents_origin_check;');
-    expect(sql).toContain(`ADD CONSTRAINT fin_documents_origin_check CHECK (origin = ANY (${list(FINANCE_ORIGINS)}))`);
+    expect(sql).toContain(`ADD CONSTRAINT fin_documents_origin_check CHECK (origin = ANY (${list(origins)}))`);
     expect(sql).toContain("ADD CONSTRAINT fin_documents_provider_fee_ref_check CHECK ((origin <> 'cobranca'::text) OR (origin_ref IS NOT NULL))");
   });
 

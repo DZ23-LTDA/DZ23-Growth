@@ -42,6 +42,8 @@ export interface PartnerDdaBoleto {
 export interface PartnerPaymentAttempt {
   firstAttempt?: boolean;
   createdOn?: string;
+  /** F4-H5 (F3 B1): fuso de negócio da empresa (IANA) para o "hoje" (pagamento imediato × agendado); ausente → America/Sao_Paulo. */
+  timeZone?: string;
 }
 
 export interface PartnerPaymentProvider extends PaymentProvider {

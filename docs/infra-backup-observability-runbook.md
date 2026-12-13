@@ -50,8 +50,7 @@ backups, service health or a real DR restore rehearsal.
 
 ## Daily Operator Checklist
 
-Use this as the short daily operations pass. It does not replace
-`docs/FINALIZATION-TRACKER.md`, `docs/GO-LIVE-REMAINING.md` or the provider
+Use this as the short daily operations pass. It does not replace the provider
 runbooks; it only points the operator at the minimum checks needed before a
 client-facing status update.
 
@@ -97,7 +96,7 @@ ssh dz23-prod "latest=\$(sudo -n find /home/ubuntu/dz23-backups -mindepth 1 -max
    - Required only for paid go-live/commercial signoff.
    - Complete a controlled real Stripe checkout, then validate the exact
      checkout session id with `go-live:evidence`.
-   - Use `docs/stripe-provisioning-smoke-runbook.md`; do not paste payment
+   - Follow the Stripe provisioning smoke steps; do not paste payment
      URLs, provider payloads or secrets.
 
 Daily status can be green for runtime operations while still blocked for
@@ -485,7 +484,7 @@ Pass criteria:
 
 ### 6. Gate summary to record
 
-Use this table in release notes or `docs/FINALIZATION-TRACKER.md` after a real
+Use this table in release notes after a real
 operator run:
 
 | Gate | Minimum evidence | Status values |

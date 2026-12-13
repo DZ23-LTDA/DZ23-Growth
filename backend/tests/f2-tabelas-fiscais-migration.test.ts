@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { FISCAL_CODE_TYPES } from '../shared/src/fiscal-codes.js';
+import { FISCAL_LEGACY_CODE_TYPES } from '../shared/src/fiscal-codes.js';
 
 /*
  * F2-A5: migração 20261202000300_f2_tabelas_fiscais_referencia.sql (tabela global de referência
@@ -45,7 +45,7 @@ describe(`migração ${name}`, () => {
     expect(table, 'sem inquilino: dado público').not.toMatch(/tenant_id|company_id/u);
     expect(table).toContain('CONSTRAINT fiscal_reference_codes_pkey PRIMARY KEY (code_type, code, valid_from)');
     const types = table.match(/CONSTRAINT fiscal_reference_codes_type_check CHECK \(code_type IN \(([^)]*)\)\)/u);
-    expect(types?.[1]?.split(',').map((type) => type.trim().replace(/'/gu, ''))).toEqual([...FISCAL_CODE_TYPES]);
+    expect(types?.[1]?.split(',').map((type) => type.trim().replace(/'/gu, ''))).toEqual([...FISCAL_LEGACY_CODE_TYPES]);
     expect(table).toContain("(code_type = 'ncm' AND code ~ '^[0-9]{8}$')");
     expect(table).toContain("(code_type = 'cest' AND code ~ '^[0-9]{7}$')");
     expect(table).toContain("(code_type = 'nbs' AND code ~ '^[0-9]{9}$')");

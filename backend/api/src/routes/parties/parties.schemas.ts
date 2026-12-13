@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { FOREIGN_TAX_ID_ABSENCE_REASONS } from '../../../../shared/src/pais-bacen.js';
 import type { PartyAddressInput, PartyContactInput } from '../../parties/index.js';
 import {
   PARTY_ADDRESS_KINDS,
@@ -40,6 +41,8 @@ const addressSchema = z.object({
   cityIbge: text(7).optional(),
   state: text(60).optional(),
   country: text(2).optional(),
+  // F4 (ONB-T16): código de país do Banco Central escolhido (tabela pais_bacen; o cadastro confere a tabela e a coerência com country).
+  countryBacen: text(4).optional(),
 }).strict().transform((address): PartyAddressInput => withoutUndefined(address));
 
 const contactSchema = z.object({
@@ -56,6 +59,9 @@ const editableFields = {
   stateRegistration: text(30),
   stateRegistrationUf: text(2),
   municipalRegistration: text(30),
+  // F4 (ONB-T16): NIF do estrangeiro ou o motivo de não ter (DPS cNaoNIF 0, 1 ou 2); só pessoa estrangeira.
+  foreignTaxId: text(40),
+  foreignTaxIdAbsenceReason: z.enum(FOREIGN_TAX_ID_ABSENCE_REASONS),
   email: z.string().email().max(320),
   phone: text(40),
   mobile: text(40),
@@ -82,6 +88,8 @@ export const createPartyBodySchema = z.object({
   stateRegistration: editableFields.stateRegistration.optional(),
   stateRegistrationUf: editableFields.stateRegistrationUf.optional(),
   municipalRegistration: editableFields.municipalRegistration.optional(),
+  foreignTaxId: editableFields.foreignTaxId.optional(),
+  foreignTaxIdAbsenceReason: editableFields.foreignTaxIdAbsenceReason.optional(),
   email: editableFields.email.optional(),
   phone: editableFields.phone.optional(),
   mobile: editableFields.mobile.optional(),
@@ -110,6 +118,8 @@ export const updatePartyBodySchema = z.object({
   stateRegistration: editableFields.stateRegistration.nullable().optional(),
   stateRegistrationUf: editableFields.stateRegistrationUf.nullable().optional(),
   municipalRegistration: editableFields.municipalRegistration.nullable().optional(),
+  foreignTaxId: editableFields.foreignTaxId.nullable().optional(),
+  foreignTaxIdAbsenceReason: editableFields.foreignTaxIdAbsenceReason.nullable().optional(),
   email: editableFields.email.nullable().optional(),
   phone: editableFields.phone.nullable().optional(),
   mobile: editableFields.mobile.nullable().optional(),
@@ -206,6 +216,8 @@ const partyBodyDoc = {
     stateRegistration: { type: 'string', description: 'Inscrição estadual (ou ISENTO); exige stateRegistrationUf.' },
     stateRegistrationUf: { type: 'string' },
     municipalRegistration: { type: 'string' },
+    foreignTaxId: { type: 'string', nullable: true, description: 'NIF do estrangeiro (até 40; só pessoa estrangeira). Nunca junto de foreignTaxIdAbsenceReason.' },
+    foreignTaxIdAbsenceReason: { type: 'string', nullable: true, enum: ['0', '1', '2', null], description: 'Motivo de não ter NIF (DPS cNaoNIF): 0 não informado na nota de origem, 1 dispensado, 2 não exigência.' },
     taxpayerIndicator: { type: 'string', enum: [...TAXPAYER_INDICATORS] },
     email: { type: 'string' },
     phone: { type: 'string' },
@@ -213,7 +225,7 @@ const partyBodyDoc = {
     birthDate: { type: 'string', description: 'AAAA-MM-DD' },
     notes: { type: 'string' },
     tags: { type: 'array', items: { type: 'string' } },
-    addresses: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    addresses: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Cada endereço: kind, postalCode, street, number, complement, district, city, cityIbge, state, country (ISO 2 letras) e countryBacen (código de país do Banco Central, 4 dígitos, da tabela oficial; 1058 só com BR).' },
     contacts: { type: 'array', items: { type: 'object', additionalProperties: true } },
     creditLimitCents: { type: 'integer', nullable: true, description: 'Centavos inteiros.' },
     paymentTermsDays: { type: 'integer' },

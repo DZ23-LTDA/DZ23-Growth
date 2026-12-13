@@ -39,6 +39,7 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const tenantId = randomUUID();
 const NOW = new Date('2026-12-10T15:00:00.000Z');
 const TODAY = '2026-12-10';
+const OPENING_DATE = '2026-12-01';
 const LEDGER_TABLES = ['fin_ledger_entries', 'fin_transfers', 'fin_settlements', 'fin_renegotiation_items', 'fin_document_attachments',
   'fin_installments', 'fin_allocations', 'fin_documents', 'fin_renegotiations'] as const;
 const PDF = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(64, 0x20), Buffer.from('\n%%EOF')]);
@@ -127,6 +128,8 @@ describeWithDatabase('F3-B5: API de títulos no PostgreSQL', () => {
     await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa F3-B5', 'active')",
       [scope.companyId, scope.tenantId, `company-f3b5-${scope.companyId}`]);
     await database.withTenantScope(scope, (tx) => provisionFinanceDefaults(tx, scope));
+    // A conta padrão nasce aberta HOJE (relógio real); as datas deste teste são fixas: abre antes delas (determinístico).
+    await admin.query('UPDATE fin_bank_accounts SET opening_date = $3 WHERE tenant_id = $1 AND company_id = $2', [scope.tenantId, scope.companyId, OPENING_DATE]);
     const comercial = randomUUID();
     const operacoes = randomUUID();
     for (const [id, name] of [[comercial, 'Comercial'], [operacoes, 'Operações']] as const) {

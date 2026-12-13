@@ -33,10 +33,13 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     for (const path of ["/api/inbox/conversations", "/api/inbox/quality", "/api/inbox/queues", "/api/inbox/queues/q1/holidays", "/api/inventory/movements", "/api/pos/register/current", "/api/pos/integration-outbox/status", "/api/storage/documents"]) {
       expect(accessDecision("contador", path), path).toEqual({ kind: "deny" });
     }
-    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/readiness", "/api/fiscal/documents", "/api/fiscal/documents/d1"]) {
+    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/documents/d1"]) {
       expect(accessDecision("vendedor", path), path).toEqual({ kind: "deny" });
     }
     expect(accessDecision("financeiro", "/api/inbox/conversations")).toEqual({ kind: "deny" });
+    // F4-A1: vendedor tem `fiscal` view com "só os seus": prontidão passa, lista vem vazia.
+    expect(accessDecision("vendedor", "/api/fiscal/readiness")).toBeNull();
+    expect(accessDecision("vendedor", "/api/fiscal/documents")).toEqual({ kind: "empty" });
   });
 
   it("deixa passar quem tem `view` no recurso (F1-FIX13)", () => {
@@ -46,6 +49,22 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     expect(accessDecision("financeiro", "/api/storage/documents")).toBeNull();
     expect(accessDecision("financeiro", "/api/fiscal/readiness")).toBeNull();
     expect(accessDecision("dono", "/api/inventory/movements")).toBeNull();
+  });
+
+  // F4-J3: as notas RECEBIDAS (`/api/fiscal/v2/received…`) são do recurso `fiscal_received` no servidor
+  // (route-inventory/f4-notas-recebidas.ts, f4-sino-fiscal.ts), não de `fiscal`: o comprador (só `fiscal_received`) lê,
+  // o vendedor (só `fiscal` dele) é negado; a configuração da captura é `fiscal_setup`; os alvos de "Buscar agora"
+  // exigem editar as recebidas (o "somente leitura" vê a lista, mas não os alvos).
+  it("notas recebidas seguem `fiscal_received`, como o servidor (F4-J3)", () => {
+    for (const path of ["/api/fiscal/v2/received", "/api/fiscal/v2/received/alerts", "/api/fiscal/v2/received/capture-targets", "/api/fiscal/v2/received/r1", "/api/fiscal/v2/received/suppliers"]) {
+      expect(accessDecision("comprador", path), `comprador ${path}`).toBeNull();
+      expect(accessDecision("vendedor", path), `vendedor ${path}`).toEqual({ kind: "deny" });
+    }
+    expect(accessDecision("comprador", "/api/fiscal/v2/received/settings/e1")).toEqual({ kind: "deny" });
+    expect(accessDecision("contador", "/api/fiscal/v2/received/settings/e1")).toBeNull();
+    expect(accessDecision("comprador", "/api/fiscal/documents")).toEqual({ kind: "deny" });
+    expect(accessDecision("somente_leitura", "/api/fiscal/v2/received")).toBeNull();
+    expect(accessDecision("somente_leitura", "/api/fiscal/v2/received/capture-targets")).toEqual({ kind: "deny" });
   });
 
   it("onde o servidor esvazia a lista, a simulação devolve vazio (não 403)", () => {

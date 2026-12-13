@@ -1,6 +1,6 @@
 /* Push notifications client — registration + subscription helpers.
- * Safe in Lovable preview/dev: refuses to register the SW in those contexts
- * to avoid stale workers. The worker only handles `push`/`notificationclick`
+ * Refuses to register the SW inside iframes or with ?sw=off to avoid stale workers.
+ * The worker only handles `push`/`notificationclick`
  * and never caches app assets.
  */
 
@@ -44,25 +44,9 @@ export function getPermission(): PushPermission {
   return Notification.permission as PushPermission;
 }
 
-function isPreviewHost(): boolean {
-  if (typeof window === "undefined") return false;
-  const h = window.location.hostname;
-  return (
-    h.startsWith("id-preview--") ||
-    h.startsWith("preview--") ||
-    h === "lovableproject.com" ||
-    h.endsWith(".lovableproject.com") ||
-    h === "lovableproject-dev.com" ||
-    h.endsWith(".lovableproject-dev.com") ||
-    h === "beta.lovable.dev" ||
-    h.endsWith(".beta.lovable.dev")
-  );
-}
-
 function canRegisterSw(): boolean {
   if (!isPushSupported()) return false;
   if (window.self !== window.top) return false; // iframe
-  if (isPreviewHost()) return false;
   if (new URLSearchParams(window.location.search).has("sw") &&
       new URLSearchParams(window.location.search).get("sw") === "off") return false;
   return true;

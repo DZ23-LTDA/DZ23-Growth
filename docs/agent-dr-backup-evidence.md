@@ -34,8 +34,6 @@ non-destructive local/public readiness smoke.
 - `backend/.env.production.example` and
   `backend/docker-compose.production.example.yml`: document runtime wiring for
   PostgreSQL, Redis, MinIO and Qdrant.
-- `docs/FINALIZATION-TRACKER.md`: records existing database restore evidence
-  and the remaining blocker for persistent volume/object restore proof.
 
 ## Changes Made
 
@@ -44,8 +42,6 @@ non-destructive local/public readiness smoke.
 - Added `scripts/dr-readiness-smoke.mjs` as a GET-only, no-secret,
   non-destructive readiness smoke.
 - Added `dr:readiness` to `package.json`.
-- Updated `docs/FINALIZATION-TRACKER.md` in the DR/backup area with this
-  runbook/smoke status and remaining evidence blockers.
 
 ## Validation Plan
 

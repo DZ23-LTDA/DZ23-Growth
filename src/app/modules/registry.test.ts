@@ -101,12 +101,13 @@ describe("registro único de módulos", () => {
   });
 
   it("compara fases pelo número, não pela string", () => {
-    // F3-J1: virada de fase — as telas do financeiro (bancos, conciliação, cobranças, fluxo e DRE, pagamentos) entram no menu e nas rotas.
-    expect(CURRENT_PHASE).toBe("F3");
+    // F4-J1: virada de fase — o fiscal (Notas fiscais já está no menu desde a F1) ganha destaque por ramo, o atalho N N e a missão da emissão.
+    expect(CURRENT_PHASE).toBe("F4");
     expect(isAvailable("F1")).toBe(true);
     expect(isAvailable("F2")).toBe(true);
     expect(isAvailable("F3")).toBe(true);
-    expect(isAvailable("F4")).toBe(false);
+    expect(isAvailable("F4")).toBe(true);
+    expect(isAvailable("F5")).toBe(false);
     expect(isAvailable("F10")).toBe(false);
   });
 
@@ -198,5 +199,12 @@ describe("registro único de módulos", () => {
     for (const entry of MODULE_REGISTRY) {
       expect(typeof entry.page).toBe("function");
     }
+  });
+});
+
+describe("F4-J2: Notas fiscais para quem só manifesta as recebidas", () => {
+  it("o comprador (só notas recebidas) entra em Notas fiscais: a entrada aceita ver as emitidas OU as recebidas", () => {
+    const notas = MODULE_REGISTRY.find((entry) => entry.id === "notas");
+    expect(notas?.access).toMatchObject({ resource: "fiscal", action: "view", orResources: ["fiscal_received"] });
   });
 });

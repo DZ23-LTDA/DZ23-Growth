@@ -1,10 +1,21 @@
 import { sql } from 'drizzle-orm';
 
+import { normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
 import type { DatabaseService } from '../database/index.js';
 
-/** Uma linha da tabela global `fiscal_reference_codes` (datas ISO AAAA-MM-DD; código só dígitos). */
+/** Valor de um atributo estruturado de código fiscal (F4-B1): texto, número, booleano ou lista curta deles. */
+export type FiscalAttributeScalar = string | number | boolean;
+export type FiscalAttributeValue = FiscalAttributeScalar | readonly FiscalAttributeScalar[];
+/** Atributos do código (`attributes` da tabela), chaves `[a-z_]+` em ordem alfabética. */
+export type FiscalAttributes = Readonly<Record<string, FiscalAttributeValue>>;
+
+/**
+ * Uma linha da tabela global `fiscal_reference_codes` (datas ISO AAAA-MM-DD; código canônico). `attributes`
+ * e `parentCode` são da F4-B1: ausentes valem `{}` e `null` (a carga `/1` da F2 não os traz).
+ */
 export type FiscalReferenceRow = {
   type: FiscalCodeType;
   code: string;
@@ -13,7 +24,12 @@ export type FiscalReferenceRow = {
   validTo: string | null;
   source: string;
   sourceVersion: string;
+  attributes?: FiscalAttributes;
+  parentCode?: string | null;
 };
+
+/** A linha completa, como a leitura por data a devolve. */
+export type FiscalReferenceEntry = Required<FiscalReferenceRow>;
 
 export type FiscalReferenceSearchInput = {
   /** Inquilino da sessão: a leitura só acontece dentro do escopo dele (RLS da tabela). */
@@ -30,14 +46,47 @@ export type FiscalReferenceSearchInput = {
 
 export type FiscalReferenceMatch = Pick<FiscalReferenceRow, 'code' | 'description' | 'validFrom' | 'validTo'>;
 
+/** Uma vigência de um código (todas as que a tabela guarda), com a versão da fonte de onde veio (F4-B6). */
+export type FiscalReferenceVigency = FiscalReferenceMatch & Pick<FiscalReferenceRow, 'sourceVersion'>;
+
+/** Resultados da busca por data (F4-B1): no máximo isto, em ordem de código. */
+export const FISCAL_REFERENCE_SEARCH_ON_LIMIT = 20;
+
 /**
- * Leitura da tabela de referência. `search` devolve UMA linha por código (a vigente hoje; se
- * nenhuma, a de início mais recente), em ordem de código. `findByCode` devolve todas as vigências.
+ * Leitura da tabela de referência.
+ *
+ * Bi-temporal (F4-B1/B6; é o que a API e o serviço usam): `findValid(type, code, on, tenantId)` e
+ * `search(type, q, on, tenantId)` leem a vigência da DATA DO FATO GERADOR `on` (AAAA-MM-DD, obrigatória, sem
+ * relógio por dentro) e devolvem a linha inteira (atributos e pai); `findByCode` devolve todas as vigências do
+ * código, para dizer "existe, mas não vale nesta data". Sem escopo de inquilino a tabela não responde (RLS).
+ *
+ * Caminho antigo da F2 (`search(input)`, com `today` dentro do objeto): fica só por compatibilidade; o serviço
+ * não o usa mais.
  */
 export interface FiscalReferenceRepository {
   search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]>;
-  findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]>;
+  search(type: FiscalCodeType, q: string, on: string, tenantId: string): Promise<FiscalReferenceEntry[]>;
+  findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]>;
+  findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null>;
   hasAny(type: FiscalCodeType, tenantId?: string): Promise<boolean>;
+}
+
+/** Data de calendário AAAA-MM-DD existente. */
+export function isIsoDateString(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** A leitura por data exige `on` válida: sem ela o erro é explícito, nunca "hoje" por baixo dos panos. */
+export function assertFiscalReferenceDate(on: unknown): asserts on is string {
+  if (!isIsoDateString(on)) {
+    throw new Error('FISCAL_REFERENCE_DATE_INVALID: informe a data do fato gerador no formato AAAA-MM-DD.');
+  }
+}
+
+function assertTenant(tenantId: unknown): asserts tenantId is string {
+  if (typeof tenantId !== 'string' || tenantId.length === 0) throw new Error('FISCAL_REFERENCE_TENANT_REQUIRED');
 }
 
 /** Escapa `\`, `%` e `_` para o LIKE tratar o termo como texto literal (escape padrão: barra). */
@@ -51,6 +100,38 @@ function toMatch(row: MatchRow): FiscalReferenceMatch {
   return { code: row.code, description: row.description, validFrom: row.valid_from, validTo: row.valid_to };
 }
 
+type EntryRow = MatchRow & { type: FiscalCodeType; source: string; source_version: string; attributes: FiscalAttributes | null; parent_code: string | null };
+
+function toEntry(row: EntryRow): FiscalReferenceEntry {
+  return {
+    type: row.type,
+    code: row.code,
+    description: row.description,
+    validFrom: row.valid_from,
+    validTo: row.valid_to,
+    source: row.source,
+    sourceVersion: row.source_version,
+    attributes: row.attributes ?? {},
+    parentCode: row.parent_code,
+  };
+}
+
+const ENTRY_COLUMNS = sql.raw('code_type AS type, code, description, valid_from::text AS valid_from, valid_to::text AS valid_to, source, source_version, attributes, parent_code');
+
+/**
+ * Termo da busca por data: só dígitos (com a pontuação da máscara) vira prefixo do código; senão texto da
+ * descrição. Mesma regra da busca da F2, mas com 1 dígito já valendo (CFOP "5" lista as saídas).
+ */
+export function parseFiscalSearchTerm(q: string): { codePrefix: string | null; term: string | null } {
+  const term = q.trim().replace(/\s+/gu, ' ');
+  if (term.length === 0) return { codePrefix: null, term: null };
+  if (/^[\d.\s]+$/u.test(term)) {
+    const digits = term.replace(/\D/gu, '');
+    return digits.length > 0 ? { codePrefix: digits.slice(0, 12), term: null } : { codePrefix: null, term: null };
+  }
+  return { codePrefix: null, term };
+}
+
 /**
  * Postgres: lê como dz23_app dentro de `withTenantReadScope` (a política da tabela exige escopo de
  * inquilino). O termo é normalizado UMA vez pela mesma função da coluna search_text
@@ -59,7 +140,14 @@ function toMatch(row: MatchRow): FiscalReferenceMatch {
 export class PostgresFiscalReferenceRepository implements FiscalReferenceRepository {
   constructor(private readonly database: DatabaseService) {}
 
-  async search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]> {
+  search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]>;
+  search(type: FiscalCodeType, q: string, on: string, tenantId: string): Promise<FiscalReferenceEntry[]>;
+  search(first: FiscalReferenceSearchInput | FiscalCodeType, q?: string, on?: string, tenantId?: string): Promise<FiscalReferenceMatch[] | FiscalReferenceEntry[]> {
+    if (typeof first === 'string') return this.searchOn(first, q, on, tenantId);
+    return this.searchToday(first);
+  }
+
+  private async searchToday(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]> {
     const limit = Math.min(Math.max(Math.trunc(input.limit), 1), 50);
     return this.database.withTenantReadScope(input.tenantId, async (transaction) => {
       let match: SQL;
@@ -67,9 +155,7 @@ export class PostgresFiscalReferenceRepository implements FiscalReferenceReposit
         if (!/^\d{1,9}$/u.test(input.codePrefix)) return [];
         match = sql`code LIKE ${`${input.codePrefix}%`}`;
       } else {
-        const normalized = await transaction.execute(sql`SELECT dz23_private.search_normalize(${escapeLike(input.term ?? '')}) AS term`);
-        const term = (normalized.rows[0] as { term?: unknown } | undefined)?.term;
-        const words = typeof term === 'string' ? term.split(' ').filter((word) => word.length > 0).slice(0, 8) : [];
+        const words = await this.words(transaction, input.term ?? '');
         if (words.length === 0) return [];
         match = sql.join(words.map((word) => sql`search_text LIKE ${`%${word}%`}`), sql` AND `);
       }
@@ -86,15 +172,64 @@ export class PostgresFiscalReferenceRepository implements FiscalReferenceReposit
     });
   }
 
-  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]> {
+  private async searchOn(type: FiscalCodeType, q: unknown, on: unknown, tenantId: unknown): Promise<FiscalReferenceEntry[]> {
+    assertFiscalReferenceDate(on);
+    assertTenant(tenantId);
+    const parsed = parseFiscalSearchTerm(typeof q === 'string' ? q : '');
+    return this.database.withTenantReadScope(tenantId, async (transaction) => {
+      let match: SQL;
+      if (parsed.codePrefix !== null) {
+        match = sql`code LIKE ${`${escapeLike(parsed.codePrefix)}%`}`;
+      } else {
+        const words = await this.words(transaction, parsed.term ?? '');
+        if (words.length === 0) return [];
+        match = sql.join(words.map((word) => sql`search_text LIKE ${`%${word}%`}`), sql` AND `);
+      }
+      const result = await transaction.execute(sql`
+        SELECT DISTINCT ON (code) ${ENTRY_COLUMNS}
+          FROM public.fiscal_reference_codes
+         WHERE code_type = ${type} AND valid_from <= ${on}::date AND (valid_to IS NULL OR valid_to >= ${on}::date) AND ${match}
+         ORDER BY code, valid_from DESC
+         LIMIT ${FISCAL_REFERENCE_SEARCH_ON_LIMIT}
+      `);
+      return (result.rows as EntryRow[]).map(toEntry);
+    });
+  }
+
+  private async words(transaction: { execute: (query: SQL) => Promise<{ rows: unknown[] }> }, term: string): Promise<string[]> {
+    if (term.trim().length === 0) return [];
+    const normalized = await transaction.execute(sql`SELECT dz23_private.search_normalize(${escapeLike(term)}) AS term`);
+    const value = (normalized.rows[0] as { term?: unknown } | undefined)?.term;
+    return typeof value === 'string' ? value.split(' ').filter((word) => word.length > 0).slice(0, 8) : [];
+  }
+
+  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]> {
     return this.database.withTenantReadScope(input.tenantId, async (transaction) => {
       const result = await transaction.execute(sql`
-        SELECT code, description, valid_from::text AS valid_from, valid_to::text AS valid_to
+        SELECT code, description, valid_from::text AS valid_from, valid_to::text AS valid_to, source_version
           FROM public.fiscal_reference_codes
          WHERE code_type = ${input.type} AND code = ${input.code}
          ORDER BY valid_from DESC
       `);
-      return (result.rows as MatchRow[]).map(toMatch);
+      return (result.rows as Array<MatchRow & { source_version: string }>).map((row) => ({ ...toMatch(row), sourceVersion: row.source_version }));
+    });
+  }
+
+  async findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null> {
+    assertFiscalReferenceDate(on);
+    assertTenant(tenantId);
+    const canonical = normalizeFiscalCode(type, code);
+    if (canonical === null) return null;
+    return this.database.withTenantReadScope(tenantId, async (transaction) => {
+      const result = await transaction.execute(sql`
+        SELECT ${ENTRY_COLUMNS}
+          FROM public.fiscal_reference_codes
+         WHERE code_type = ${type} AND code = ${canonical} AND valid_from <= ${on}::date AND (valid_to IS NULL OR valid_to >= ${on}::date)
+         ORDER BY valid_from DESC
+         LIMIT 1
+      `);
+      const row = result.rows[0] as EntryRow | undefined;
+      return row ? toEntry(row) : null;
     });
   }
 
@@ -116,6 +251,20 @@ function isValidOn(row: Pick<FiscalReferenceRow, 'validFrom' | 'validTo'>, today
   return row.validFrom <= today && (row.validTo === null || row.validTo >= today);
 }
 
+function toFullEntry(row: FiscalReferenceRow): FiscalReferenceEntry {
+  return {
+    type: row.type,
+    code: row.code,
+    description: row.description,
+    validFrom: row.validFrom,
+    validTo: row.validTo,
+    source: row.source,
+    sourceVersion: row.sourceVersion,
+    attributes: row.attributes ?? {},
+    parentCode: row.parentCode ?? null,
+  };
+}
+
 /**
  * Em memória (app de teste e desenvolvimento sem banco), com o mesmo contrato do Postgres.
  * `calls` conta as leituras (o teste prova que 401/400 não chegam à tabela).
@@ -128,7 +277,14 @@ export class InMemoryFiscalReferenceRepository implements FiscalReferenceReposit
     this.rows = rows.map((row) => ({ ...row, searchText: normalizeFiscalSearchText(`${row.code} ${row.description}`) }));
   }
 
-  async search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]> {
+  search(input: FiscalReferenceSearchInput): Promise<FiscalReferenceMatch[]>;
+  search(type: FiscalCodeType, q: string, on: string, tenantId: string): Promise<FiscalReferenceEntry[]>;
+  async search(first: FiscalReferenceSearchInput | FiscalCodeType, q?: string, on?: string, tenantId?: string): Promise<FiscalReferenceMatch[] | FiscalReferenceEntry[]> {
+    if (typeof first === 'string') return this.searchOn(first, q, on, tenantId);
+    return this.searchToday(first);
+  }
+
+  private searchToday(input: FiscalReferenceSearchInput): FiscalReferenceMatch[] {
     this.calls += 1;
     const words = input.codePrefix === null ? normalizeFiscalSearchText(input.term ?? '').split(' ').filter(Boolean).slice(0, 8) : [];
     if (input.codePrefix === null && words.length === 0) return [];
@@ -146,12 +302,45 @@ export class InMemoryFiscalReferenceRepository implements FiscalReferenceReposit
       .map(({ code, description, validFrom, validTo }) => ({ code, description, validFrom, validTo }));
   }
 
-  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceMatch[]> {
+  private searchOn(type: FiscalCodeType, q: unknown, on: unknown, tenantId: unknown): FiscalReferenceEntry[] {
+    assertFiscalReferenceDate(on);
+    assertTenant(tenantId);
+    this.calls += 1;
+    const parsed = parseFiscalSearchTerm(typeof q === 'string' ? q : '');
+    const words = parsed.codePrefix === null ? normalizeFiscalSearchText(parsed.term ?? '').split(' ').filter(Boolean).slice(0, 8) : [];
+    if (parsed.codePrefix === null && words.length === 0) return [];
+    const best = new Map<string, FiscalReferenceRow>();
+    for (const row of this.rows) {
+      if (row.type !== type || !isValidOn(row, on)) continue;
+      const hit = parsed.codePrefix !== null ? row.code.startsWith(parsed.codePrefix) : words.every((word) => row.searchText.includes(word));
+      if (!hit) continue;
+      const current = best.get(row.code);
+      if (!current || row.validFrom > current.validFrom) best.set(row.code, row);
+    }
+    return [...best.values()]
+      .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+      .slice(0, FISCAL_REFERENCE_SEARCH_ON_LIMIT)
+      .map(toFullEntry);
+  }
+
+  async findByCode(input: { tenantId: string; type: FiscalCodeType; code: string }): Promise<FiscalReferenceVigency[]> {
     this.calls += 1;
     return this.rows
       .filter((row) => row.type === input.type && row.code === input.code)
       .sort((a, b) => (a.validFrom < b.validFrom ? 1 : -1))
-      .map(({ code, description, validFrom, validTo }) => ({ code, description, validFrom, validTo }));
+      .map(({ code, description, validFrom, validTo, sourceVersion }) => ({ code, description, validFrom, validTo, sourceVersion }));
+  }
+
+  async findValid(type: FiscalCodeType, code: string, on: string, tenantId: string): Promise<FiscalReferenceEntry | null> {
+    assertFiscalReferenceDate(on);
+    assertTenant(tenantId);
+    this.calls += 1;
+    const canonical = normalizeFiscalCode(type, code);
+    if (canonical === null) return null;
+    const rows = this.rows
+      .filter((row) => row.type === type && row.code === canonical && isValidOn(row, on))
+      .sort((a, b) => (a.validFrom < b.validFrom ? 1 : -1));
+    return rows[0] ? toFullEntry(rows[0]) : null;
   }
 
   async hasAny(type: FiscalCodeType): Promise<boolean> {
@@ -166,17 +355,17 @@ function preferred(candidate: FiscalReferenceRow, current: FiscalReferenceRow, t
   return candidate.validFrom > current.validFrom;
 }
 
-/** A linha que representa o código hoje: a vigente; se nenhuma, a de início mais recente. */
-export function pickRepresentative(rows: readonly FiscalReferenceMatch[], today: string): { row: FiscalReferenceMatch; valid: boolean } | null {
-  let chosen: FiscalReferenceMatch | null = null;
+/** A linha que representa o código na data `on` (fato gerador): a vigente; se nenhuma, a de início mais recente. */
+export function pickRepresentative<T extends Pick<FiscalReferenceMatch, 'validFrom' | 'validTo'>>(rows: readonly T[], on: string): { row: T; valid: boolean } | null {
+  let chosen: T | null = null;
   for (const row of rows) {
     if (!chosen) {
       chosen = row;
       continue;
     }
-    const rowValid = isValidOn(row, today);
-    const chosenValid = isValidOn(chosen, today);
+    const rowValid = isValidOn(row, on);
+    const chosenValid = isValidOn(chosen, on);
     if ((rowValid && !chosenValid) || (rowValid === chosenValid && row.validFrom > chosen.validFrom)) chosen = row;
   }
-  return chosen ? { row: chosen, valid: isValidOn(chosen, today) } : null;
+  return chosen ? { row: chosen, valid: isValidOn(chosen, on) } : null;
 }

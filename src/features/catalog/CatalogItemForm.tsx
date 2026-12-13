@@ -27,6 +27,7 @@ import {
   validateCatalogForm,
   type CatalogFormValues,
 } from "./catalog-form";
+import { CtribnacField } from "./CtribnacField";
 import { FieldError, FieldWarning, NativeSelect } from "./fields";
 import { FiscalCodeField } from "./FiscalCodeField";
 import { useSaveCatalogItem } from "./hooks";
@@ -326,6 +327,7 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
                     {!errors["fiscal.serviceCodeLc116"] ? <FieldWarning id={`${baseId}-lc-aviso`}>{serviceWarning}</FieldWarning> : null}
                   </div>
                   <FiscalCodeField type="nbs" label="NBS" value={values.nbs} error={errors["fiscal.nbs"]} onChange={(value) => set("nbs", value)} />
+                  <CtribnacField serviceCodeLc116={values.serviceCodeLc116} value={values.cTribNac} error={errors["fiscal.cTribNac"]} onChange={(value) => set("cTribNac", value)} />
                 </>
               ) : (
                 <>

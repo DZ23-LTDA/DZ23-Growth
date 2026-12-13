@@ -1,77 +1,85 @@
-# DZ23 Frontend
+# DZ23
 
-Base React/Vite independente, exportável e pronta para deploy fora do Lovable.
+ERP em nuvem para pequenas e grandes empresas: vendas, PDV, estoque, financeiro, bancos e cobrança, notas fiscais e
+Reforma Tributária, com a assistente Sofia. O repositório tem o aplicativo web (React) e a API (Node.js).
+A visão de produto está em [`docs/PRODUCT_NORTH_STAR.md`](docs/PRODUCT_NORTH_STAR.md) e os termos do negócio em
+[`docs/GLOSSARIO.md`](docs/GLOSSARIO.md).
 
-## Norte do produto
+## Como rodar
 
-O DZ23 é um Sistema Operacional Empresarial com IA: núcleo universal,
-aplicativos modulares, implantação adaptativa por segmento, Marketplace e Sofia
-transversal. A decisão completa e seus critérios de sucesso estão em
-[`docs/PRODUCT_NORTH_STAR.md`](docs/PRODUCT_NORTH_STAR.md).
+Requisitos: Node.js 22 ou superior e um PostgreSQL para a API.
 
-## Stack
-
-- React 19 + Vite
-- TypeScript
-- React Router DOM
-- TanStack Query
-- Tailwind CSS v4 + componentes shadcn/ui
-- Zustand
-- Recharts
-- dnd-kit
-
-## Regras de runtime
-
-- Nenhuma chave secreta está no código.
-- Variáveis públicas usam apenas o prefixo `VITE_`.
-- Produção usa `VITE_API_MODE="api"` e `VITE_API_URL` apontando para a API DZ23.
-- Módulos ainda sem contrato backend real devem permanecer bloqueados por licença/feature flag ou documentados como pendência operacional.
-
-## Rotas
-
-- `/dashboard`
-- `/crm`
-- `/contacts`
-- `/inbox`
-- `/sofia`
-- `/automations`
-- `/integrations`
-- `/white-label`
-- `/settings`
-- `/finance`
-
-## Scripts
+Aplicativo web (porta 8080):
 
 ```bash
 npm install
-npm run dev          # ambiente local
-npm run build        # produção (com SW/PWA)
-npm run typecheck    # tsgo strict
-npm run test         # vitest (unitários)
-npm run e2e          # playwright
-npm run check        # smoke completo (typecheck + build + tests)
+cp .env.example .env.local      # ajuste VITE_API_URL para a API local
+npm run dev
 ```
 
-## Qualidade & Produção (Onda Q&P)
-
-- **Testes**: Vitest + Testing Library (`src/lib/__tests__`), Playwright (`e2e/`).
-- **Observabilidade**: `src/lib/logger.ts` com ring buffer + página `/dev/diagnostics`.
-- **Performance**: code-splitting por rota (`React.lazy`) + `manualChunks` por vendor no `vite.config.ts`.
-- **Acessibilidade**: `<main>` no `AppShell`, `aria-label` em botões só-ícone, foco visível padrão shadcn.
-- **PWA offline**: `vite-plugin-pwa` (`generateSW`) com registro guardado em `src/pwa/registerSW.ts` — não registra em dev/preview/iframe e aceita `?sw=off` como kill-switch. `NetworkFirst` para HTML, `CacheFirst` para assets hasheados.
-
-## Ambiente
-
-Copie `.env.example` para `.env.local` quando necessário.
+API (porta 3333 por padrão):
 
 ```bash
-VITE_APP_NAME="DZ23"
-VITE_API_URL="https://api.dz23.com.br"
-VITE_API_MODE="api"
+cd backend
+npm install
+cp .env.development.example .env   # preencha DATABASE_URL e os segredos de desenvolvimento
+npm run build
+npm run db:migration:run           # aplica as migrações
+npm run db:seed                    # dados de desenvolvimento
+npm run dev
 ```
 
-## Deploy
+Nenhuma chave secreta fica no código. As variáveis públicas do aplicativo usam o prefixo `VITE_`; a produção força
+`VITE_API_MODE="api"`. Os exemplos de ambiente da API estão em `backend/.env.*.example`.
 
-- **Vercel**: `vercel.json` com fallback SPA.
-- **Netlify**: `netlify.toml` com build e redirects.
-- **Docker/Coolify**: `Dockerfile` multi-stage com Nginx (`nginx.conf`).
+## Como testar
+
+Aplicativo web (raiz):
+
+```bash
+npm run lint
+npm run typecheck
+npm test                    # Vitest
+npm run test:scripts        # contratos dos scripts de build, backup e escopo
+npm run build               # guarda de escopo, tipos, build, orçamento de bundle e pré-renderização
+npm run e2e                 # Playwright (precisa de Chromium: npx playwright install chromium)
+```
+
+API (`backend/`):
+
+```bash
+npm run typecheck
+npm run lint
+npm run test:rapido         # tudo, exceto as suítes *.integration.test.ts
+npm test                    # inclui as suítes de integração (exigem PostgreSQL de teste)
+```
+
+## Estrutura
+
+| Pasta | Conteúdo |
+| --- | --- |
+| `src/` | Aplicativo web: páginas, componentes, serviços, estado e PWA |
+| `public/` | Arquivos estáticos, ícones e manifesto |
+| `e2e/` | Testes Playwright |
+| `scripts/` | Verificações de build, contratos de operação e testes `*.test.mjs` |
+| `packages/api-client/` | Cliente tipado da API |
+| `backend/api/` | API Fastify: rotas, domínios, migrações SQL e agendadores |
+| `backend/shared/` | Regras de negócio compartilhadas entre a API e o app (dinheiro, datas, fiscal, planos) |
+| `backend/tests/` | Testes da API |
+| `backend/docs/` | Contratos OpenAPI e manuais técnicos da API |
+| `backend/data/` | Tabelas e regras fiscais versionadas |
+| `docs/` | Decisões de arquitetura (`adr/`), matriz de guarda, plano de reversão de migrações e runbooks de recuperação |
+| `infra/`, `ops/` | Backup, restauração, métricas, carga e unidades systemd |
+
+## Integração contínua
+
+O workflow `.github/workflows/ci.yml` roda a cada push em `main`/`release/**` e a cada pull request:
+aplicativo web (tipos, lint, build, bundle, testes e cobertura), jornadas Playwright responsivas, API (tipos, lint,
+build, testes, segredos, exemplos de ambiente e migrações), integração com PostgreSQL, smoke público, CodeQL, SBOM e
+varredura da imagem de contêiner.
+
+## Publicação
+
+O aplicativo vai em uma imagem Docker (`Dockerfile`, Nginx com `nginx.conf`; o painel administrativo usa
+`Dockerfile.admin`) e a API em `backend/Dockerfile`. Os runbooks de implantação e recuperação estão em
+`backend/docs/` e `docs/`.

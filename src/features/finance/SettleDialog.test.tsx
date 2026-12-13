@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 import { fakeAccess } from "@/test/access";
@@ -30,6 +30,10 @@ function renderDialog(targets: SettleTarget[] = [ALUGUEL]) {
 }
 
 describe("SettleDialog — Marcar como pago (F3-I1)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     mocks.access.current = fakeAccess();
     server = newFake();
@@ -52,6 +56,9 @@ describe("SettleDialog — Marcar como pago (F3-I1)", () => {
   });
 
   it("trocar a data pede o cálculo de novo ao servidor", async () => {
+    // O diálogo abre com "Pago em" = hoje; o relógio fica fora de 10/12/2026 para a troca ser troca de verdade.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T15:00:00.000Z"));
     const user = userEvent.setup();
     renderDialog();
     await screen.findByLabelText("Multa (R$)");

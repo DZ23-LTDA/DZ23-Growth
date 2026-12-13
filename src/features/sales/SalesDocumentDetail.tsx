@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
+import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
 import { ApiError } from "@/lib/http/ApiError";
 import { makeIdempotencyKey } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
@@ -32,6 +33,12 @@ import { QuotePdfButton } from "@/features/quotes/QuotePdfButton";
 import { SaleReceivablesLinks } from "@/features/sales-reports/SaleLinks";
 
 const FINANCE_PATH = "/dashboard/financeiro";
+
+/** Venda que nasceu em outro lugar emite pela origem (o servidor recusa por aqui, para não haver nota em dobro). */
+const FISCAL_ELSEWHERE: Partial<Record<SalesDocument["origin"], string>> = {
+  pdv: "Esta venda nasceu no PDV: emita a NFC-e pela venda do PDV.",
+  contrato: "Esta venda nasceu de um contrato: emita a nota pela cobrança do contrato (aba Contratos).",
+};
 
 export interface SalesDocumentDetailProps {
   /** Documento aberto (null = painel fechado). */
@@ -350,6 +357,19 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
           <p className="text-xs text-muted-foreground">Situação vinda do Financeiro. Recebimentos são baixados lá.</p>
         ) : null}
       </section>
+
+      {doc.kind === "venda" ? (
+        <IssueFromOriginButton
+          origin={{ kind: "venda", saleId: doc.id }}
+          type="nfe"
+          label="Emitir nota"
+          allowedTypes={["nfe", "nfse", "nfse_nacional"]}
+          itemLabels={Object.fromEntries(doc.items.map((item) => [item.id, item.description]))}
+          issuable={doc.status === "confirmada"}
+          blockedReason={FISCAL_ELSEWHERE[doc.origin]}
+          heading="Nota fiscal"
+        />
+      ) : null}
 
       {doc.notes ? (
         <section aria-labelledby={`${baseId}-obs`} className="space-y-1">

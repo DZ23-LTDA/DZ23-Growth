@@ -574,6 +574,8 @@ export class InMemoryReconciliationRepository implements ReconciliationRepositor
           || (query.bankAccountId !== undefined && settlement.bankAccountId !== lower(query.bankAccountId))
           || (query.totalCents !== undefined && settlement.totalCents !== query.totalCents)
           || (query.from !== undefined && settlement.paidOn < query.from) || (query.to !== undefined && settlement.paidOn > query.to))) continue;
+        // F4-H4: baixa sem caixa (retenção, devolução) não tem conta e não casa com linha do extrato.
+        if (settlement.bankAccountId === null) continue;
         const installment = aggregate.installments.find((row) => row.id === settlement.installmentId)!;
         rows.push({ settlementId: settlement.id, installmentId: settlement.installmentId, documentId: aggregate.document.id, direction: aggregate.document.direction,
           bankAccountId: settlement.bankAccountId, paidOn: settlement.paidOn, totalCents: settlement.totalCents, source: settlement.source, kind: settlement.kind,

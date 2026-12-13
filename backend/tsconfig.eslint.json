@@ -2,7 +2,6 @@
   "extends": "./tsconfig.json",
   "include": [
     "api/**/*.ts",
-    "packages/**/*.ts",
     "shared/**/*.ts",
     "workers/**/*.ts",
     "scripts/**/*.ts",

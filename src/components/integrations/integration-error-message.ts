@@ -9,6 +9,9 @@ export function integrationConnectionErrorMessage(error: unknown): string {
   const serverCode = typeof apiError.details?.serverCode === "string" ? apiError.details.serverCode : "";
   const suffix = supportSuffix(apiError);
 
+  if (serverCode === "INTEGRATION_RNTRC_INVALID") {
+    return `RNTRC inválido: informe os 8 dígitos do registro da ANTT.${suffix}`;
+  }
   if (serverCode.includes("BASE_URL") || serverCode.includes("STORE_URL")) {
     return `O endereço informado não é válido para este serviço. Use a URL HTTPS principal mostrada no painel oficial.${suffix}`;
   }

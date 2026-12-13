@@ -1,0 +1,96 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "08",
+  "titulo": "Exportação (CFOP 7102): sem ICMS, PIS, COFINS, IBS e CBS",
+  "porque": "Exportação é imune: CST 41 no ICMS, CST 08 no PIS/COFINS e cClassTrib 410004 (CST 410, sem destaque) no IBS/CBS. Nenhum imposto na nota.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 87, de 13 de setembro de 1996 (redação vigente)",
+      "article": "art. 13, I e § 1º (base do ICMS: valor da operação, frete e seguro; o desconto incondicional não entra) e § 2º (IPI fora da base entre contribuintes)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Manual de Orientação ao Contribuinte 7.0 — Anexo I (leiaute da NF-e e da NFC-e)",
+      "article": "tabelas de CST do ICMS (N12), CSOSN (N12a), CST do IPI e do PIS/COFINS; CFOP do item",
+      "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E="
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 8º e arts. 79 e seguintes (exportação imune: CST 410, cClassTrib 410004 da tabela oficial)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.pis.cumulativo.lucro-presumido",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins.cumulativa.lucro-presumido",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 30000
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Exportação SINTETICO",
+    "icms": {
+      "cst": "41"
+    },
+    "pisCofins": {
+      "cst": "08"
+    },
+    "ibsCbs": {
+      "cstIbsCbs": "410",
+      "cclasstrib": "410004"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "exterior",
+      "uf": "EX",
+      "cityIbge": null,
+      "icmsTaxpayer": "9",
+      "finalConsumer": false
+    },
+    "items": [
+      {
+        "itemId": "mesa",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 500000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "mesa",
+        "cfop": "7102",
+        "impostos": []
+      }
+    ],
+    "totais": {
+      "produtos": 500000,
+      "documento": 500000,
+      "retido": 0,
+      "liquidoEsperado": 500000,
+      "impostos": {}
+    }
+  }
+}

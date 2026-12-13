@@ -40,7 +40,7 @@ import { preparePersonaSession, type Persona } from "./helpers/seller-session";
 const enabled = process.env.E2E_MENU_LINKS === "1";
 const apiUrl = process.env.E2E_MENU_LINKS_API_URL ?? "";
 const reportFile = process.env.E2E_MENU_LINKS_REPORT;
-const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro"];
+const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro", "comprador"];
 const BRANCHES: readonly OwnerBranch[] = BUSINESS_BRANCHES;
 const FORBIDDEN_TITLE = "Sem permissão para ver esta tela";
 
@@ -48,8 +48,10 @@ const FORBIDDEN_TITLE = "Sem permissão para ver esta tela";
 function canView(persona: Persona, entry: ModuleEntry): boolean {
   if (entry.access.everyMember) return true;
   if (persona === "dono") return true;
+  // `orResources`: o item abre para quem vê qualquer um dos recursos (Financeiro: receber OU pagar; o Comprador só paga).
+  const resources: readonly string[] = [entry.access.resource, ...(entry.access.orResources ?? [])];
   return PRESET_PROFILES[persona].grants.some(
-    (grant) => grant.resource === entry.access.resource && grant.actions.includes("view"),
+    (grant) => resources.includes(grant.resource) && grant.actions.includes("view"),
   );
 }
 

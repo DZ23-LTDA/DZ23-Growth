@@ -19,6 +19,7 @@ import {
   isCommandPaletteShortcut,
 } from "@/features/search/command-palette-events";
 import { useNewRecordCan } from "@/features/new-record/useNewRecordAccess";
+import { searchResultHref } from "@/features/search/search-results";
 import { useRecordSearch, type RecordSearchState } from "@/features/search/useRecordSearch";
 import { useTenant } from "@/hooks/useTenant";
 import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/services/search.service";
@@ -143,7 +144,7 @@ export function CommandPalette() {
                     <CommandItem
                       key={`registro:${result.type}:${result.id}`}
                       value={`registro:${result.type}:${result.id}`}
-                      onSelect={() => go(result.href)}
+                      onSelect={() => go(searchResultHref(result))}
                     >
                       <Icon aria-hidden="true" />
                       <span className="flex min-w-0 flex-col">

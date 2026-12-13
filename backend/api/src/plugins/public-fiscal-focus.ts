@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { normalizeCnpj } from '../../../shared/src/cnpj.js';
-import { requireAccess } from '../access-control/require-access.js';
+import { canViewAllOf, requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { requirePermission } from '../security/index.js';
@@ -13,136 +13,94 @@ import {
   FiscalProductImportService,
   FocusNfeClient,
   InMemoryFiscalDocumentRepository,
-  fiscalDocumentTypes,
 } from '../fiscal-focus/index.js';
 import { createTenantContext } from '../tenant/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
 
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { ConfigService } from '../config/config.service.js';
-import type { FiscalIssueQuota } from '../fiscal-focus/index.js';
+import type { FiscalOwnershipScope } from '../fiscal-focus/index.js';
+import type { FiscalIssueQuotaPort } from '../fiscal/issuance/fiscal-document.types.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
 import type { WorkspaceModuleAccess } from '../workspace-records/index.js';
 
 const uuidSchema = z.string().uuid();
-const referenceSchema = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9]+$/);
-const idempotencyKeySchema = z.string().trim().min(16).max(128).regex(/^[A-Za-z0-9._:-]+$/);
 const documentParamsSchema = z.object({ id: uuidSchema });
 const artifactParamsSchema = z.object({ id: uuidSchema, kind: z.enum(['danfe', 'xml']) });
-const digitsSchema = (length: number) => z.string().regex(new RegExp(`^\\d{${length}}$`));
-// F1-FIX2: CNPJ já normalizado (14 posições, letras do CNPJ alfanumérico em maiúsculas e DV válido).
-const cnpjSchema = z.string().refine(
-  (value) => normalizeCnpj(value) === value,
-  'Informe um CNPJ válido, só com números e letras (sem máscara).',
-);
-const nfsePayloadSchema = z.object({
-  data_emissao: z.string().datetime({ offset: true }),
-  natureza_operacao: z.union([z.string().trim().min(1).max(8), z.number().int().nonnegative()]),
-  optante_simples_nacional: z.boolean(),
-  prestador: z.object({
-    cnpj: cnpjSchema,
-    inscricao_municipal: z.string().trim().min(1).max(32),
-    codigo_municipio: z.number().int().min(1_000_000).max(9_999_999),
-  }).passthrough(),
-  tomador: z.object({
-    cpf: digitsSchema(11).optional(),
-    cnpj: cnpjSchema.optional(),
-    razao_social: z.string().trim().min(1).max(200),
-    endereco: z.object({
-      logradouro: z.string().trim().min(1).max(255),
-      numero: z.string().trim().min(1).max(30),
-      bairro: z.string().trim().min(1).max(100),
-      codigo_municipio: z.number().int().min(1_000_000).max(9_999_999),
-      uf: z.string().regex(/^[A-Z]{2}$/),
-      cep: digitsSchema(8),
-    }).passthrough(),
-  }).passthrough().superRefine((value, context) => {
-    if ((value.cpf ? 1 : 0) + (value.cnpj ? 1 : 0) !== 1) {
-      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Informe exatamente um CPF ou CNPJ do tomador.' });
-    }
-  }),
-  servico: z.object({
-    discriminacao: z.string().trim().min(1).max(2_000),
-    valor_servicos: z.number().positive().finite(),
-    aliquota: z.number().min(0).max(100).finite(),
-    item_lista_servico: z.string().trim().min(1).max(32),
-    codigo_tributario_municipio: z.string().trim().min(1).max(64),
-    iss_retido: z.boolean(),
-  }).passthrough(),
-}).passthrough();
-const ctePayloadSchema = z.object({
-  cfop: z.union([z.string().regex(/^\d{4}$/u), z.number().int().min(1_000).max(9_999)]),
-  natureza_operacao: z.string().trim().min(1).max(60),
-  data_emissao: z.string().datetime({ offset: true }),
-  tipo_documento: z.union([z.string().trim().min(1).max(4), z.number().int().nonnegative()]),
-  codigo_municipio_envio: z.union([digitsSchema(7), z.number().int().min(1_000_000).max(9_999_999)]),
-  municipio_envio: z.string().trim().min(1).max(100),
-}).passthrough().superRefine((value, context) => {
-  if (!hasTransportModal(value)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Informe o modal de transporte do CT-e.' });
-  }
-});
-const mdfePayloadSchema = z.object({
-  data_emissao: z.string().datetime({ offset: true }),
-  cnpj_emitente: cnpjSchema,
-  veiculo_tracao: z.object({}).passthrough().refine((value) => Object.keys(value).length > 0, 'Informe o veículo de tração.'),
-}).passthrough().superRefine((value, context) => {
-  if (!hasTransportModal(value)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Informe o modal de transporte do MDF-e.' });
-  }
-});
-/** Corpo de `POST /api/fiscal/documents`; exportado para os testes de validação (F1-FIX2). */
-export const fiscalIssueBodySchema = z.object({
-  type: z.enum(fiscalDocumentTypes),
-  reference: referenceSchema,
-  payload: z.record(z.string(), z.unknown()),
-  idempotencyKey: idempotencyKeySchema.optional(),
-}).superRefine((value, context) => {
-  const serialized = JSON.stringify(value.payload);
-  if (Buffer.byteLength(serialized, 'utf8') > 262_144) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['payload'], message: 'Payload exceeds 256 KiB.' });
-  }
-  if (containsUnsafeObjectKey(value.payload)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['payload'], message: 'Payload contains an unsafe key.' });
-  }
-  if (value.type === 'nfse') {
-    const parsed = nfsePayloadSchema.safeParse(value.payload);
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['payload', ...issue.path],
-          message: issue.message,
-        });
-      }
-    }
-  }
-  const transportSchema = value.type === 'cte' ? ctePayloadSchema : value.type === 'mdfe' ? mdfePayloadSchema : undefined;
-  if (transportSchema) {
-    const parsed = transportSchema.safeParse(value.payload);
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        context.addIssue({ code: z.ZodIssueCode.custom, path: ['payload', ...issue.path], message: issue.message });
-      }
-    }
-  }
-});
-const cancelBodySchema = z.object({
-  justification: z.string().trim().min(15).max(255),
-  idempotencyKey: idempotencyKeySchema.optional(),
-});
-const listQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) });
-const reconcileBodySchema = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
-const certificateBodySchema = z.object({
-  filename: z.string().trim().min(1).max(180).regex(/^[^/\\]+\.(?:pfx|p12)$/iu),
-  certificateBase64: z.string().min(1_000).max(7_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u),
-  password: z.string().min(1).max(256),
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  // FIX-O9 (item 9): "Notas do sistema anterior" (só model_version 1) com cursor opaco; sem `legacy`, a lista de antes.
+  legacy: z.enum(['true', 'false']).optional(),
+  cursor: z.string().trim().min(1).max(500).optional(),
+}).refine((query) => query.cursor === undefined || query.legacy === 'true', {
+  // FIX-O10 (2): o cursor só pagina a lista das notas antigas; sem `legacy=true` ele seria ignorado calado → 400.
+  path: ['cursor'], message: 'cursor só vale com legacy=true (lista das notas do sistema anterior).',
 });
 const receivedInvoiceImportSchema = z.object({
   accessKey: z.string().regex(/^\d{44}$/u),
   businessUnitId: uuidSchema.optional(),
 });
+
+/**
+ * F4-L1 (REQ-F4-031, REQ-F4-120; adendo DEC-69 §5): a escrita antiga saiu. Emitir com payload cru (NF-e, NFC-e, NFS-e,
+ * CT-e e MDF-e), cancelar e enviar o certificado pela rota antiga respondem 410 RESOURCE_MOVED com o caminho novo em
+ * `details.next`, depois do perfil e do módulo e antes de ler o corpo: nada chega à Focus. A leitura antiga (lista,
+ * detalhe e XML/DANFE) continua, só para as notas do sistema anterior (FIX-O16: `model_version = 1`; reconsulta e
+ * conciliação também respondem 410).
+ */
+function legacyWriteMoved(next: string): FiscalFocusError {
+  return new FiscalFocusError(
+    'RESOURCE_MOVED',
+    `A emissão pelo caminho antigo foi desligada: o servidor monta a nota a partir da operação e do cálculo fiscal. Use ${next}.`,
+    410,
+    { next },
+  );
+}
+
+/**
+ * FIX-O16 (I-2, R-F4-21): reconsultar uma nota (`/:id/refresh`) e conciliar as pendentes (`/reconcile`) pelo caminho antigo
+ * chamavam a Focus e regravavam a nota; alcançavam até nota nova (500 depois da chamada ao emissor). A nota antiga só é
+ * CONSULTADA ("Notas do sistema anterior": lista com `legacy=true`, detalhe e XML/DANFE); a situação das notas é acompanhada
+ * pelo caminho novo. Responde 410 depois do perfil e do módulo, sem ler o corpo nem chamar serviço ou emissor.
+ */
+function legacyRefreshMoved(next: string): FiscalFocusError {
+  return new FiscalFocusError(
+    'RESOURCE_MOVED',
+    `A reconsulta pelo caminho antigo foi desligada: as notas do sistema anterior ficam só para consulta. Use ${next}.`,
+    410,
+    { next },
+  );
+}
+
+/**
+ * FIX-O21 (Q2) + FIX-O22 (P3): a reconsulta antiga aponta para uma nota do sistema anterior que a pessoa pode ver? Só uma leitura do
+ * repositório antigo (que já é preso a `model_version = 1` e à empresa), sem o serviço e sem a Focus. Nota de outra pessoa com "só os
+ * seus", de outra empresa ou inexistente → não (recebe a mesma resposta da nota nova; não revela que existe). Se a leitura falhar →
+ * não: o 410 sai com o caminho padrão, nunca 500.
+ */
+export async function legacyRefreshTargetsOldNote(
+  repository: { findById(scope: { tenantId: string; companyId: string }, id: string): Promise<{ createdBy: string } | null | undefined> },
+  scope: { tenantId: string; companyId: string }, id: string, actor: { actorId: string; ownOnly: boolean },
+): Promise<boolean> {
+  try {
+    const found = await repository.findById(scope, id);
+    return Boolean(found) && (!actor.ownOnly || found!.createdBy === actor.actorId);
+  } catch {
+    return false;
+  }
+}
+
+/** FIX-O21 (Q2): reconsulta antiga de uma nota do sistema anterior — sem rota nova que sirva; a situação fica no portal. */
+function legacyNoteRefreshGone(): FiscalFocusError {
+  return new FiscalFocusError(
+    'RESOURCE_MOVED',
+    'A reconsulta pelo caminho antigo foi desligada e esta nota é do sistema anterior: ela fica só para consulta no DZ23. '
+      + 'Confira a situação dela no portal do emissor ou da autoridade fiscal.',
+    410,
+    { legacy: true },
+  );
+}
 
 /**
  * CNPJ da empresa no formato que a Focus NFe recebe (F1-FIX2): sem máscara, em maiúsculas e
@@ -157,7 +115,7 @@ export function fiscalCompanyCnpj(value: string | null | undefined): string | nu
  * registrada antes, a emissão não pode seguir sem contar — falha fechada na
  * montagem da API, com erro claro, em vez de pular a cota em silêncio.
  */
-export function fiscalIssueQuota(app: FastifyInstance): FiscalIssueQuota {
+export function fiscalIssueQuota(app: FastifyInstance): FiscalIssueQuotaPort {
   if (!app.hasDecorator('billing')) {
     throw new Error('BILLING_REQUIRED_FOR_FISCAL_QUOTA: registre a cobrança antes das rotas fiscais.');
   }
@@ -181,8 +139,6 @@ export async function registerPublicFiscalFocusRoutes(
     repository,
     integrations: app.integrationConnections,
     client: new FocusNfeClient(),
-    issueQuota: fiscalIssueQuota(app),
-    logger: app.log,
   });
   const focusClient = new FocusNfeClient();
   // F2-I2: a importação grava no catálogo novo com a trilha (`catalog.item.*`) na mesma transação,
@@ -210,47 +166,12 @@ export async function registerPublicFiscalFocusRoutes(
     return successResponse(await service.readiness({ ...scope, requestId: request.id }), request.id);
   });
 
+  // F4-L1: o certificado A1 vai pela rota nova, por estabelecimento (F4-D6).
   app.post('/api/fiscal/certificate', {
     ...protectedRoute(moduleAccess, { resource: 'settings', action: 'edit' }),
     config: mutationConfig,
-    bodyLimit: 7_500_000,
-  }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const body = certificateBodySchema.parse(request.body);
-    const settings = await app.companySettings.get(createTenantContext({
-      identity: {
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        actorId: scope.actorId,
-      },
-      scope: 'company',
-      source: 'internal_service',
-      policy: {
-        requireCompany: true,
-        allowInternalService: true,
-        allowedCompanyIds: [scope.companyId],
-      },
-    }), scope);
-    const cnpj = fiscalCompanyCnpj(settings.cnpj);
-    if (!cnpj) {
-      throw new FiscalFocusError(
-        'FISCAL_COMPANY_CNPJ_REQUIRED',
-        'Complete the company CNPJ before connecting its digital certificate.',
-        409,
-      );
-    }
-    const certificate = decodeCertificate(body.certificateBase64);
-    const result = await service.uploadCertificate({ ...scope, requestId: request.id }, {
-      certificate,
-      password: body.password,
-      cnpj,
-      filename: body.filename,
-    });
-    return successResponse({
-      connected: true,
-      providerStatus: result.providerStatus,
-      providerHttpStatus: result.providerHttpStatus,
-    }, request.id);
+  }, async () => {
+    throw legacyWriteMoved('/api/fiscal/v2/certificates');
   });
 
   app.post('/api/fiscal/imports/received-nfe', {
@@ -278,7 +199,7 @@ export async function registerPublicFiscalFocusRoutes(
     if (!cnpj) {
       throw new FiscalFocusError(
         'FISCAL_COMPANY_CNPJ_REQUIRED',
-        'Complete the company CNPJ before importing a received invoice.',
+        'Preencha o CNPJ da empresa antes de importar uma nota recebida.',
         409,
       );
     }
@@ -286,7 +207,7 @@ export async function registerPublicFiscalFocusRoutes(
     if (!credential) {
       throw new FiscalFocusError(
         'FISCAL_RECEIVED_INVOICE_PROVIDER_REQUIRED',
-        'Connect Focus NFe to import products from a received invoice access key.',
+        'Conecte a Focus NFe para importar os produtos pela chave de acesso de uma nota recebida.',
         409,
       );
     }
@@ -300,40 +221,37 @@ export async function registerPublicFiscalFocusRoutes(
   app.get('/api/fiscal/documents', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = listQuerySchema.parse(request.query);
+    // FIX-O9 (item 9): `?legacy=true` → só as notas do sistema anterior (model_version 1), por cursor (`meta.nextCursor`).
+    if (query.legacy === 'true') {
+      const page = await service.listLegacyPage({ ...scope, requestId: request.id }, query.limit, query.cursor ?? null, await fiscalOwnership(request));
+      return successResponse(page.items, request.id, { nextCursor: page.nextCursor });
+    }
     return successResponse(
-      await service.list({ ...scope, requestId: request.id }, query.limit),
+      await service.list({ ...scope, requestId: request.id }, query.limit, await fiscalOwnership(request)),
       request.id,
     );
   });
 
-  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }), config: mutationConfig }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const body = fiscalIssueBodySchema.parse(request.body);
-    const idempotencyKey = body.idempotencyKey ?? idempotencyKeyFromHeader(request);
-    return successResponse(await service.issue({ ...scope, requestId: request.id }, {
-      type: body.type,
-      reference: body.reference,
-      payload: body.payload,
-      idempotencyKey,
-    }), request.id);
+  // F4-L1: payload cru de qualquer modelo (inclusive CT-e e MDF-e, adendo DEC-69 §5) → a emissão v2.
+  app.post('/api/fiscal/documents', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }), config: mutationConfig }, async () => {
+    throw legacyWriteMoved('/api/fiscal/v2/documents');
   });
 
-  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const body = reconcileBodySchema.parse(request.body ?? {});
-    return successResponse(await service.reconcileInvoices({ ...scope, requestId: request.id }, body.limit), request.id);
+  // FIX-O16 (I-2): conciliar as pendentes pelo caminho antigo saiu (410); o caminho novo acompanha a situação das notas.
+  app.post('/api/fiscal/documents/reconcile', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }), config: mutationConfig }, async () => {
+    throw legacyRefreshMoved('/api/fiscal/v2/documents');
   });
 
   app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const { id } = documentParamsSchema.parse(request.params);
-    return successResponse(await service.get({ ...scope, requestId: request.id }, id), request.id);
+    return successResponse(await service.get({ ...scope, requestId: request.id }, id, await fiscalOwnership(request)), request.id);
   });
 
   app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request, reply) => {
     const scope = requireIntegrationScope(request, false);
     const { id, kind } = artifactParamsSchema.parse(request.params);
-    const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind);
+    const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind, await fiscalOwnership(request));
     reply
       .header('Cache-Control', 'private, no-store')
       .header('Content-Type', artifact.contentType)
@@ -345,71 +263,28 @@ export async function registerPublicFiscalFocusRoutes(
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }),
     config: mutationConfig,
   }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const { id } = documentParamsSchema.parse(request.params);
-    return successResponse(await service.consult({ ...scope, requestId: request.id }, id), request.id);
+    // FIX-O16 (I-2): a reconsulta pelo caminho antigo saiu (410), como o cancelamento: nada chega à Focus. FIX-O21 (Q2): a nota do
+    // sistema anterior (que a pessoa pode ver) não tem reconsulta pelo caminho novo (lá ela é 404): o 410 orienta conferir no portal
+    // do emissor ou da autoridade; as demais seguem para a reconsulta v2 do mesmo id.
+    const parsed = documentParamsSchema.safeParse(request.params);
+    if (parsed.success) {
+      const scope = requireIntegrationScope(request, false);
+      const ownership = await fiscalOwnership(request);
+      if (await legacyRefreshTargetsOldNote(repository, { tenantId: scope.tenantId, companyId: scope.companyId }, parsed.data.id,
+        { actorId: scope.actorId, ownOnly: ownership.ownOnly === true })) throw legacyNoteRefreshGone();
+    }
+    throw legacyRefreshMoved(parsed.success ? `/api/fiscal/v2/documents/${parsed.data.id}/refresh` : '/api/fiscal/v2/documents/:id/refresh');
   });
 
   app.post('/api/fiscal/documents/:id/cancel', {
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'delete' }),
     config: mutationConfig,
   }, async (request) => {
-    const scope = requireIntegrationScope(request, true);
-    const { id } = documentParamsSchema.parse(request.params);
-    const body = cancelBodySchema.parse(request.body);
-    const idempotencyKey = body.idempotencyKey ?? idempotencyKeyFromHeader(request);
-    return successResponse(await service.cancel({ ...scope, requestId: request.id }, id, {
-      justification: body.justification,
-      idempotencyKey,
-    }), request.id);
+    // F4-L1: o cancelamento da nota vai pela rota v2 (prévia, prazo por modelo e confirmação vinculada, F4-E1).
+    // FIX-O9 (22): a rota saiu — responde 410 sem validar o :id (o papel já foi conferido); id válido entra no caminho novo.
+    const parsed = documentParamsSchema.safeParse(request.params);
+    throw legacyWriteMoved(parsed.success ? `/api/fiscal/v2/documents/${parsed.data.id}/cancel` : '/api/fiscal/v2/documents/:id/cancel');
   });
-}
-
-function decodeCertificate(value: string): Uint8Array {
-  const buffer = Buffer.from(value, 'base64');
-  if (buffer.byteLength < 750 || buffer.byteLength > 5_242_880) {
-    throw new FiscalFocusError(
-      'FISCAL_CERTIFICATE_FILE_INVALID',
-      'Select a valid A1 certificate file up to 5 MB.',
-      400,
-    );
-  }
-  if (buffer[0] !== 0x30) {
-    throw new FiscalFocusError(
-      'FISCAL_CERTIFICATE_FILE_INVALID',
-      'The selected file is not a valid PFX/P12 certificate container.',
-      400,
-    );
-  }
-  return buffer;
-}
-
-function idempotencyKeyFromHeader(request: FastifyRequest): string {
-  const value = request.headers['idempotency-key'];
-  const parsed = idempotencyKeySchema.safeParse(value);
-  if (!parsed.success) {
-    throw new FiscalFocusError(
-      'FISCAL_IDEMPOTENCY_KEY_REQUIRED',
-      'Provide a valid Idempotency-Key header or idempotencyKey field.',
-      400,
-    );
-  }
-  return parsed.data;
-}
-
-function containsUnsafeObjectKey(value: unknown, depth = 0): boolean {
-  if (depth > 20) return true;
-  if (Array.isArray(value)) return value.some((item) => containsUnsafeObjectKey(item, depth + 1));
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value as Record<string, unknown>).some(([key, item]) => (
-    key === '__proto__' || key === 'prototype' || key === 'constructor'
-      || containsUnsafeObjectKey(item, depth + 1)
-  ));
-}
-
-function hasTransportModal(value: Record<string, unknown>): boolean {
-  return ['modal_rodoviario', 'modal_aereo', 'modal_aquaviario', 'modal_ferroviario', 'modal_dutoviario', 'modal_multimodal']
-    .some((key) => value[key] && typeof value[key] === 'object' && !Array.isArray(value[key]));
 }
 
 const protectedSchema = {
@@ -419,10 +294,19 @@ const protectedSchema = {
 
 /**
  * F1-FIX13: o perfil de acesso decide ANTES do módulo, do corpo e da Focus NFe (403
- * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; consultar
- * e conciliar `fiscal.edit`; cancelar `fiscal.delete`; o certificado digital é configuração da
+ * ACCESS_ACTION_DENIED). Ler notas exige `fiscal.view`; emitir/importar `fiscal.create`; reconsultar
+ * e conciliar `fiscal.edit` (410); cancelar `fiscal.delete`; o certificado digital é configuração da
  * empresa (`settings.edit`). As gravações continuam exigindo também dono/administrador.
  */
+/**
+ * F4 onda 0 (auditoria): quem não vê todas as notas (`canViewAllOf`) só vê as que emitiu. FIX-O16 (I-2): estas rotas só
+ * mostram notas do sistema anterior, e nelas o dono da origem é quem emitiu (`origin_owner_id = created_by`, migração
+ * 20261210000550) — a mesma regra do "só os seus" da v2.
+ */
+async function fiscalOwnership(request: FastifyRequest): Promise<FiscalOwnershipScope> {
+  return { ownOnly: !(await canViewAllOf(request, 'fiscal')) };
+}
+
 function protectedRoute(moduleAccess: WorkspaceModuleAccess, target: AccessTarget) {
   return {
     schema: protectedSchema,
@@ -480,7 +364,7 @@ async function resolveFiscalImportBusinessUnitId(
   if (allowedBusinessUnitIds.length > 1) {
     throw new FiscalFocusError(
       'FISCAL_BUSINESS_UNIT_REQUIRED',
-      'Select the business unit for this received invoice import.',
+      'Escolha a unidade de negócio desta importação de nota recebida.',
       400,
     );
   }
@@ -488,7 +372,7 @@ async function resolveFiscalImportBusinessUnitId(
   if (await app.inventoryStock.hasBusinessUnits(scope)) {
     throw new FiscalFocusError(
       'FISCAL_BUSINESS_UNIT_REQUIRED',
-      'Select the business unit for this received invoice import.',
+      'Escolha a unidade de negócio desta importação de nota recebida.',
       400,
     );
   }

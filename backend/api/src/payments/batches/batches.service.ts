@@ -505,7 +505,8 @@ export class PaymentBatchesService<Tx = unknown> {
       let result: PartnerPaymentResult;
       try {
         // F3-FIX6: primeira tentativa (vinda da trava) dispensa a busca no parceiro; repetição procura antes de criar.
-        const attempt = { firstAttempt: claimed.firstAttempt, createdOn: businessToday(new Date(claimed.createdAt), timeZone) };
+        // F4-H5 (F3 B1): o parceiro decide "imediato × agendado" pelo "hoje" da empresa (fuso dela).
+        const attempt = { firstAttempt: claimed.firstAttempt, createdOn: businessToday(new Date(claimed.createdAt), timeZone), timeZone };
         result = claimed.method === 'boleto'
           ? await partner.provider.payBoleto({ paymentId: claimed.id, linhaDigitavel: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt })
           : await partner.provider.payPix({ paymentId: claimed.id, pixKey: claimed.target, amountCents: claimed.amountCents, scheduledFor: prepared.payOn, description, ...attempt });

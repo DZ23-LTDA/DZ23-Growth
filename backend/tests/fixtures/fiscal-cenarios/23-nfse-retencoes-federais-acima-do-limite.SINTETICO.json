@@ -1,0 +1,287 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "23",
+  "titulo": "NFS-e com retenções federais (PIS, COFINS, CSLL e IRRF) acima do limite",
+  "porque": "Serviço de R$ 3.000,00 a PJ privada: PIS 0,65%, COFINS 3% e CSLL 1% (R$ 139,50 no total, acima de R$ 10,00) e IRRF 1,5% são retidos; o líquido esperado é o valor menos as retenções.",
+  "fonte": [
+    {
+      "act": "Lei nº 10.833, de 29 de dezembro de 2003 (texto compilado)",
+      "article": "arts. 30 e 31 (retenção de PIS 0,65%, COFINS 3% e CSLL 1%) e art. 31, § 3º (dispensa até R$ 10,00)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm"
+    },
+    {
+      "act": "Decreto nº 9.580, de 22 de novembro de 2018 (Regulamento do Imposto sobre a Renda)",
+      "article": "art. 714 (IRRF de 1,5% sobre serviço profissional)",
+      "url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/decreto/d9580.htm"
+    },
+    {
+      "act": "Lei Complementar nº 116, de 31 de julho de 2003 (ISS)",
+      "article": "art. 3º (local), art. 6º (retenção pelo tomador) e art. 7º (base = preço do serviço)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp116.htm"
+    },
+    {
+      "act": "Lei nº 9.715, de 25 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º, I (PIS cumulativo de 0,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm"
+    },
+    {
+      "act": "Lei nº 9.718, de 27 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º (COFINS cumulativa de 3%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.iss.sp.1701.SINTETICO",
+      "sintetico": true,
+      "taxKind": "iss",
+      "match": {
+        "lc116": "1701"
+      },
+      "ratePpm": 20000
+    },
+    {
+      "id": "nacional.pis.cumulativo.lucro-presumido",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins.cumulativa.lucro-presumido",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 30000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    },
+    {
+      "id": "nacional.pis-retido.lei-10833",
+      "oficial": true,
+      "taxKind": "pis_retido",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins-retida.lei-10833",
+      "oficial": true,
+      "taxKind": "cofins_retido",
+      "ratePpm": 30000
+    },
+    {
+      "id": "nacional.csll-retida.lei-10833",
+      "oficial": true,
+      "taxKind": "csll",
+      "ratePpm": 10000
+    },
+    {
+      "id": "nacional.irrf.servicos-profissionais",
+      "oficial": true,
+      "taxKind": "irrf",
+      "ratePpm": 15000
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Consultoria SINTETICO",
+    "documentType": "nfse",
+    "cfopInternal": null,
+    "cfopInterstate": null,
+    "cfopExport": null,
+    "icms": {
+      "cst": null
+    },
+    "iss": {
+      "lc116": "1701",
+      "retained": false
+    },
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfse",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "9",
+      "finalConsumer": false
+    },
+    "header": {
+      "withholding": {
+        "federal": "pj_privada",
+        "irrf": true,
+        "inss": false
+      }
+    },
+    "items": [
+      {
+        "itemId": "consultoria",
+        "description": "Consultoria SINTETICO",
+        "ncm": null,
+        "origin": null,
+        "quantity": "1",
+        "unitCents": 300000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "consultoria",
+        "cfop": null,
+        "impostos": [
+          {
+            "tipo": "iss",
+            "cst": null,
+            "base": 300000,
+            "aliquotaPpm": 20000,
+            "valor": 6000,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.iss.sp.1701.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 300000,
+            "aliquotaPpm": 6500,
+            "valor": 1950,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 300000,
+            "aliquotaPpm": 30000,
+            "valor": 9000,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "pis_retido",
+            "cst": null,
+            "base": 300000,
+            "aliquotaPpm": 6500,
+            "valor": 1950,
+            "informativo": false,
+            "retido": true,
+            "regra": "nacional.pis-retido.lei-10833@v1"
+          },
+          {
+            "tipo": "cofins_retido",
+            "cst": null,
+            "base": 300000,
+            "aliquotaPpm": 30000,
+            "valor": 9000,
+            "informativo": false,
+            "retido": true,
+            "regra": "nacional.cofins-retida.lei-10833@v1"
+          },
+          {
+            "tipo": "csll",
+            "cst": null,
+            "base": 300000,
+            "aliquotaPpm": 10000,
+            "valor": 3000,
+            "informativo": false,
+            "retido": true,
+            "regra": "nacional.csll-retida.lei-10833@v1"
+          },
+          {
+            "tipo": "irrf",
+            "cst": null,
+            "base": 300000,
+            "aliquotaPpm": 15000,
+            "valor": 4500,
+            "informativo": false,
+            "retido": true,
+            "regra": "nacional.irrf.servicos-profissionais@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 283050,
+            "aliquotaPpm": 9000,
+            "valor": 2547,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 283050,
+            "aliquotaPpm": 1000,
+            "valor": 283,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 283050,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 300000,
+      "documento": 300000,
+      "retido": 18450,
+      "liquidoEsperado": 281550,
+      "impostos": {
+        "iss": 6000,
+        "pis": 1950,
+        "cofins": 9000,
+        "pis_retido": 1950,
+        "cofins_retido": 9000,
+        "csll": 3000,
+        "irrf": 4500,
+        "cbs": 2547,
+        "ibs_uf": 283,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

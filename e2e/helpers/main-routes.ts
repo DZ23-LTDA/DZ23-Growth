@@ -1,4 +1,6 @@
 import { menuEntries } from "../../src/app/modules/registry";
+import { FISCAL_SETUP_PATH, fiscalDocumentPath } from "../../src/features/fiscal/paths";
+import { FISCAL_SEED_DOCUMENT_ID } from "./fiscal-seed";
 import {
   ACCESS_PROFILES_PATH,
   AUDIT_PATH,
@@ -37,6 +39,11 @@ const EXTRA_ROUTES: readonly MainRoute[] = [
   // F3-J1: as cinco telas do financeiro (Contas bancárias, Conciliação, Cobranças, Fluxo e DRE, Pagamentos em lote) vêm do menu
   // (`menuEntries()`); aqui entra a página pública da cobrança, que não está no menu (o token é o mesmo de `PUBLIC_CHARGE_TOKEN` em owner-session.ts, que a API simulada atende).
   { id: "cobranca-publica", label: "Cobrança (página pública do cliente)", path: "/cobranca/cobranca-publica-de-teste-0123456789-abcdef", origin: "extra" },
+  // F4-J1: o fiscal. A lista (`/dashboard/fiscal`) vem do menu (id "notas"); aqui entram o detalhe de uma nota do seed da API simulada
+  // (`FISCAL_SEED_DOCUMENT_ID`) e as Configurações fiscais, que ficam dentro de Configurações. Reforma Tributária, recebidas, transporte,
+  // NFCom, NFGás e DC-e são abas da própria lista (`?aba=`) e só aparecem para o ramo que usa (DEC-63), então não são rotas à parte.
+  { id: "nota-fiscal-detalhe", label: "Nota fiscal (detalhe)", path: fiscalDocumentPath(FISCAL_SEED_DOCUMENT_ID), origin: "extra" },
+  { id: "config-fiscal", label: "Configurações › Fiscal", path: FISCAL_SETUP_PATH, origin: "extra" },
 ];
 
 /** Todas as rotas principais, sem repetição de caminho, na ordem do menu e depois as extras. */

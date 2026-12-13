@@ -30,7 +30,6 @@ const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 
 const fixtures = fileURLToPath(new URL('./fixtures/tabelas-fiscais/', import.meta.url));
-const TODAY = new Date('2026-12-01T15:00:00.000Z');
 
 type PgError = { code?: string; message?: string };
 
@@ -50,7 +49,7 @@ describeWithDatabase('F2-A5: tabelas fiscais de referência no PostgreSQL', () =
       DATABASE_CONNECTION_TIMEOUT: '10000',
       DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
-    service = new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(database), now: () => TODAY });
+    service = new FiscalReferenceService({ repository: new PostgresFiscalReferenceRepository(database) });
     await admin.query('DELETE FROM public.fiscal_reference_codes');
   });
 
@@ -156,20 +155,21 @@ describeWithDatabase('F2-A5: tabelas fiscais de referência no PostgreSQL', () =
 
   it('a busca do serviço acha "arroz" (1006.xx), ignora acento e aceita prefixo de código', async () => {
     const scope = { tenantId: 'tenant-a5' };
-    const rice = await service.search(scope, { type: 'ncm', q: 'arroz' });
+    const on = '2026-12-01'; // F4-B6: a data do fato é sempre informada (o serviço não tem relógio)
+    const rice = await service.search(scope, { type: 'ncm', q: 'arroz', on });
     expect(rice.items.map((item) => item.code)).toEqual(expect.arrayContaining(['10061010', '10063021', '10064000']));
     expect(rice.items.length).toBeLessThanOrEqual(20);
-    const accents = await service.search(scope, { type: 'ncm', q: 'NAO parboilizado' });
+    const accents = await service.search(scope, { type: 'ncm', q: 'NAO parboilizado', on });
     expect(accents.items.map((item) => item.code)).toEqual(['10061092', '10062020', '10063021', '10063029']);
-    const prefix = await service.search(scope, { type: 'ncm', q: '1006.30' });
+    const prefix = await service.search(scope, { type: 'ncm', q: '1006.30', on });
     expect(prefix.items.map((item) => item.code)).toEqual(['10063011', '10063019', '10063021', '10063029']);
-    const literal = await service.search(scope, { type: 'ncm', q: '_%' });
+    const literal = await service.search(scope, { type: 'ncm', q: '_%', on });
     expect(literal.items).toEqual([]);
-    expect(await service.lookup(scope, { type: 'cclasstrib', code: '000001' }))
-      .toEqual({ code: '000001', description: 'Situações tributadas integralmente pelo IBS e CBS.', valid: true });
-    expect(await service.lookup(scope, { type: 'cclasstrib', code: '000005' }))
-      .toEqual({ code: '000005', description: 'Consumo do bem pelo fabricante', valid: false });
-    expect((await errorOf(service.lookup(scope, { type: 'ncm', code: '99999999' }))).code).toBe('FISCAL_CODE_NOT_FOUND');
+    expect(await service.lookup(scope, { type: 'cclasstrib', code: '000001', on }))
+      .toMatchObject({ code: '000001', description: 'Situações tributadas integralmente pelo IBS e CBS.', valid: true, validOn: on, validFrom: '2026-01-01', validTo: null });
+    expect(await service.lookup(scope, { type: 'cclasstrib', code: '000005', on }))
+      .toMatchObject({ code: '000005', description: 'Consumo do bem pelo fabricante', valid: false, validOn: on });
+    expect((await errorOf(service.lookup(scope, { type: 'ncm', code: '99999999', on }))).code).toBe('FISCAL_CODE_NOT_FOUND');
     expect(await service.hasTable(scope, 'ncm')).toBe(true);
   });
 

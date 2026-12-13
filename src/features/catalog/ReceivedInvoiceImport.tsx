@@ -8,9 +8,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAccess } from "@/features/access/useAccess";
-import { extractNfeAccessKey, fiscalService } from "@/services/fiscal.service";
 
 import { useCatalogCompanyId } from "./hooks";
+import { extractNfeAccessKey, importReceivedInvoice } from "./received-invoice-import";
 import { catalogKeys } from "./keys";
 
 type BarcodeDetectorConstructor = new (options: { formats: string[] }) => { detect(source: ImageBitmap): Promise<Array<{ rawValue: string }>> };
@@ -57,7 +57,7 @@ function ReceivedInvoiceImportDialog({ onClose }: { onClose: () => void }) {
     }
     setImporting(true);
     try {
-      const result = await fiscalService.importReceivedInvoice(key);
+      const result = await importReceivedInvoice(key);
       await queryClient.invalidateQueries({ queryKey: catalogKeys.all(companyId) });
       setOpen(false);
       setAccessKey("");

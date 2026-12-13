@@ -173,8 +173,10 @@ export function bankBalancesImportWriter<Tx, FTx>(deps: BankBalancesImportDeps<T
         const list = await deps.setup.listBankAccounts(tx, scope);
         return Promise.all(list.map(async (account) => ({ ...account, hasMovement: (await deps.probe.cashSummary(tx, scope, account.id)).firstEntryDate !== null })));
       });
+      // F4-H5 (F3 B1): "hoje" da EMPRESA (fuso dela), não o de Brasília.
+      const today = await deps.read(scope, async (tx) => businessToday(deps.now?.(), await businessTimeZoneOf(deps.setup, tx, scope)));
       const context: BankBalancesContext = {
-        kind: 'bank-opening-balances', today: businessToday(deps.now?.()), actorId: request.actorId, ...(request.access ? { access: request.access } : {}), accounts,
+        kind: 'bank-opening-balances', today, actorId: request.actorId, ...(request.access ? { access: request.access } : {}), accounts,
       };
       return context;
     },

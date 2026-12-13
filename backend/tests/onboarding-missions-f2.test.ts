@@ -29,11 +29,11 @@ const F1 = { phase: 'F1' as const };
 const F2 = { phase: 'F2' as const };
 
 describe('missões novas da F2 (F2-I1)', () => {
-  it('F3-J1: a fase atual das missões é F3; as da F2 (orçamento e venda) continuam valendo e as do financeiro entram', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F3');
-    // Na virada da F3 (J1) o conjunto do ramo é o conjunto inteiro; na fase F2 as do financeiro ficam de fora.
+  it('F4-J1: a fase atual das missões é F4; as da F2 (orçamento e venda) e as do financeiro continuam valendo e entra a emissão de notas', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F4');
+    // Na virada da F4 (J1) o conjunto do ramo é o conjunto inteiro (com emissao_notas); na fase F2 as do financeiro ficam de fora.
     expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio);
-    expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
+    expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => ['F1', 'F2'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
 
@@ -42,7 +42,7 @@ describe('missões novas da F2 (F2-I1)', () => {
     expect(MISSION_IDS).toContain('primeira_venda');
     expect(MISSION_AVAILABLE_FROM.primeiro_orcamento).toBe('F2');
     expect(MISSION_AVAILABLE_FROM.primeira_venda).toBe('F2');
-    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'].includes(item))) {
+    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas'].includes(item))) {
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F1');
     }
   });
@@ -58,7 +58,7 @@ describe('missões novas da F2 (F2-I1)', () => {
   it('na F1 nenhuma das duas aparece; na F2 aparecem', () => {
     expect(ids(computeMissions(context(), F1))).not.toContain('primeiro_orcamento');
     expect(ids(computeMissions(context(), F1))).not.toContain('primeira_venda');
-    expect(ids(computeMissions(context(), F2))).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F3'));
+    expect(ids(computeMissions(context(), F2))).toEqual(MISSION_SETS.comercio.filter((id) => ['F1', 'F2'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(computeMissions(context(), F2)).toMatchObject({ done: 0, total: 8 });
     expect(ids(computeMissions(context({ branch: 'industria' }), F2))).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda']);
   });
@@ -85,14 +85,14 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
   it('caixa desligado: comércio fica sem primeira_venda_caixa na lista e no total', () => {
     const response = computeMissions(context({ disabledModules: ['pos'] }));
     expect(ids(response)).not.toContain('primeira_venda_caixa');
-    // F3-J1: comércio na F3 tem 12 (8 da F2 + 4 do financeiro); sem o caixa, 11.
-    expect(response).toMatchObject({ done: 0, total: 11 });
+    // F4-J1: comércio na F4 tem 13 (8 da F2 + 4 do financeiro + emissão de notas); sem o caixa, 12.
+    expect(response).toMatchObject({ done: 0, total: 12 });
   });
 
   it('módulo desligado vale mesmo com a missão feita (sai da conta)', () => {
     const response = computeMissions(context({ branch: 'servicos', facts: facts({ hasCalendarEvent: true }), disabledModules: ['calendar'] }));
     expect(ids(response)).not.toContain('primeiro_compromisso');
-    expect(response).toMatchObject({ done: 0, total: 11 });
+    expect(response).toMatchObject({ done: 0, total: 12 });
   });
 
   it('dependência desligada desliga quem depende dela (estoque desligado → compras fora)', () => {
@@ -111,6 +111,6 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
 
   it('missão sem módulo (empresa, equipe) nunca sai; nada desligado = lista inteira', () => {
     expect(missionModuleDisabled('empresa', new Set(['pos', 'calendar']))).toBe(false);
-    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 12 });
+    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 13 });
   });
 });

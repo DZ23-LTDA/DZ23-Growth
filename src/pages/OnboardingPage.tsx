@@ -74,8 +74,13 @@ const SUBTYPE_TEXTS: Readonly<Record<BusinessSubtype, { label: string; descripti
   servicos_profissionais: { label: "Serviços profissionais", description: "Escritório, consultoria, tecnologia, contabilidade." },
   assistencia_tecnica: { label: "Assistência técnica", description: "Oficina, conserto e manutenção." },
   obras_instalacoes: { label: "Obras e instalações", description: "Construção, reforma, elétrica, hidráulica." },
-  servicos_gerais: { label: "Outros serviços", description: "Limpeza, transporte, eventos, educação e outros." },
+  servicos_gerais: { label: "Outros serviços", description: "Limpeza, eventos, educação e outros." },
+  // F4-M7: subtipos fiscais. Só mudam quais modelos de nota ficam à vista em "Notas fiscais"; o menu é o do ramo.
+  transporte_carga: { label: "Transporte de carga", description: "Transportadora: frete, entregas e cargas (CT-e e MDF-e)." },
+  transporte_passageiros: { label: "Transporte de passageiros", description: "Ônibus, fretamento e excursões." },
+  telecom: { label: "Telecomunicações", description: "Internet, telefonia e TV por assinatura." },
   fabricacao_leve: { label: "Fabricação", description: "Produz e vende o que fabrica." },
+  gas_canalizado: { label: "Gás canalizado", description: "Produz ou distribui gás por rede." },
 };
 
 function subtypeOptionsOf(branch: BusinessBranch): Array<{ id: BusinessSubtype; label: string; description: string }> {

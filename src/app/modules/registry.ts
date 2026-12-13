@@ -220,7 +220,8 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
   },
   {
     id: "notas", label: "Notas fiscais", path: "/dashboard/fiscal", icon: Receipt, section: "financas",
-    access: { resource: "fiscal", action: "view" },
+    // F4-J2: o comprador (só notas recebidas) também entra; a página mostra a ele só a aba Recebidas.
+    access: { resource: "fiscal", action: "view", orResources: ["fiscal_received"] },
     page: named(() => import("@/pages/FiscalPage"), "FiscalPage"),
     showInMenu: true, availableFrom: "F1",
     menuBranches: ALL_MENU_BRANCHES, legacyPaths: ["fiscal"],

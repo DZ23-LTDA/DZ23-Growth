@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BUSINESS_BRANCHES } from "../../../backend/shared/src/business-branch";
 import { BRANCH_PROFILES, splitMenu, type BranchProfileKey } from "./branch-profiles";
 import { MODULE_REGISTRY, menuEntries } from "./registry";
-import { ALL_MENU_BRANCHES, type ModuleEntry, type ModuleId } from "./types";
+import { ALL_MENU_BRANCHES, isAvailable, type ModuleEntry, type ModuleId } from "./types";
 
 /**
  * Decisão da dona (08/12/2026): o menu principal mostra só o que o ramo usa; o resto fica em "Mais".
@@ -121,7 +121,7 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("entrada nova com ramos = todos aparece em todos os ramos e some enquanto a fase não chega", () => {
     const base = MODULE_REGISTRY.find((entry) => entry.id === "financeiro")!;
     const novo: ModuleEntry = {
-      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F4",
+      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F5",
     };
     const registro = [...MODULE_REGISTRY, novo];
     expect(menuEntries(registro).map((entry) => entry.id)).not.toContain("modulo_novo");
@@ -131,5 +131,32 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
       const { main } = splitMenu(entradas, BRANCH_PROFILES[key], []);
       expect(ids(main), key).toContain("modulo_novo");
     }
+  });
+});
+
+describe("F4-I7: a virada para a F4 não cria item de menu em nenhum ramo (DEC-63)", () => {
+  /** O menu como ficará com a fase F4: os mesmos itens que o registro já tem, filtrados pela fase. */
+  const naF4 = MODULE_REGISTRY.filter((entry) => entry.showInMenu && isAvailable(entry.availableFrom, "F4"));
+
+  it("os itens de menu na F4 são os de hoje, e 'Notas fiscais' é o único do fiscal", () => {
+    expect(naF4.map((entry) => entry.id)).toEqual(allIds());
+    expect(naF4.filter((entry) => entry.label === "Notas fiscais")).toHaveLength(1);
+    expect(naF4.filter((entry) => entry.path.startsWith("/dashboard/fiscal") || entry.path.includes("/configuracoes/fiscal"))).toHaveLength(1);
+  });
+
+  it.each(ALL_KEYS)("ramo %s: o menu principal e o 'Mais' da F4 têm exatamente os itens combinados, nenhum a mais", (key) => {
+    const { main, more } = splitMenu(naF4, BRANCH_PROFILES[key], []);
+    expect(ids(main)).toEqual(MENU_PRINCIPAL[key]);
+    expect([...ids(main), ...ids(more)].sort()).toEqual([...allIds()].sort());
+  });
+
+  it("Reforma Tributária é aba de Notas fiscais e Configurações fiscais fica em Configurações: nenhuma das duas é item de menu", () => {
+    const text = naF4.map((entry) => `${entry.label} ${entry.path}`).join(" ").toLowerCase();
+    expect(text).not.toContain("reforma");
+    expect(text).not.toContain("configurações fiscais");
+    expect(text).not.toContain("/configuracoes/fiscal");
+    const notas = naF4.find((entry) => entry.id === "notas")!;
+    expect(notas.path).toBe("/dashboard/fiscal");
+    expect(naF4.find((entry) => entry.id === "configuracoes")!.path).toBe("/dashboard/configuracoes");
   });
 });

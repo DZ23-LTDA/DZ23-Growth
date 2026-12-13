@@ -1,0 +1,1877 @@
+{
+  "formato": "dz23-regras-fiscais/1",
+  "descricao": "F4-C4 (ADR-0004 §2.7 e §2.8): regras nacionais do IBS, da CBS e do Imposto Seletivo. Cada regra cita o ato, o artigo, a URL oficial e o SHA-256 do arquivo guardado pela K1 em referencia/tabelas-fiscais/originais/ (regras pendente_fonte citam a lei que exige o ato que falta). O que vale em cada data sai da vigência da regra, nunca de \"ano\" no código. scenarios com o prefixo \"efeito:\" dizem o efeito da linha: \"efeito:destaque-sem-recolhimento\" (ano-teste: destaque informativo, LC 214 art. 348 § 1º) e \"efeito:provisoria-mp\" (regra baseada em medida provisória não convertida). Nenhuma regra validada pelo contador ainda (validatedBy nulo, PEND-31). Junção: estas regras entram no catálogo nacional (acréscimo em nacionais.json ou carga com --arquivo data/regras-fiscais/reforma.json).",
+  "regras": [
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 9000,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 346 (CBS de 0,9% para fatos geradores de 1º/1 a 31/12/2026); art. 348, I, III e § 1º",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "Ano-teste: destaque obrigatório no documento, recolhimento dispensado para quem cumpre as obrigações acessórias (LC 214/2025, art. 348, § 1º; o valor recolhido compensa PIS/COFINS, art. 348, I). Alíquota reduzida da cClassTrib se aplica (art. 348, III, a). Regimes específicos com base própria não são calculados automaticamente. Simples Nacional: regra própria (art. 348, III, c)."
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 1000,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 343 (IBS à alíquota estadual de 0,1% para fatos geradores de 1º/1 a 31/12/2026); art. 348, I, III e § 1º",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "Ano-teste: destaque obrigatório no documento, recolhimento dispensado para quem cumpre as obrigações acessórias (LC 214/2025, art. 348, § 1º; o valor recolhido compensa PIS/COFINS, art. 348, I). Alíquota reduzida da cClassTrib se aplica (art. 348, III, a). Regimes específicos com base própria não são calculados automaticamente. Simples Nacional: regra própria (art. 348, III, c)."
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "documentFile": "regras-fiscais/nfe-nt-2025-002-v1.61/nt2025002v161__NT_2025.002_v1.61_RTC.pdf",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 0,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Nota Técnica 2025.002-RTC v1.61 da NF-e/NFC-e (Portal Nacional da NF-e), aplicando o art. 343 da LC nº 214/2025",
+        "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=YtdheW9Fohk=",
+        "article": "regra de validação UB37-20 (pIBSMun = 0% para documento de 2025 e 2026, art. 343 da LC 214/2025: em 2026 só há alíquota estadual)",
+        "publishedOn": "2026-12-09",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "33ad7fa015878a9e0f1e7a84b93828e5cca39bdc1e87a26249726fa99f7b883f",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:destaque-sem-recolhimento"
+      ],
+      "notes": "O art. 343 da LC 214/2025 fixa só a alíquota estadual em 2026; a NT 2025.002 v1.61 (UB37-20) exige pIBSMun = 0%. Ano-teste: destaque obrigatório no documento, recolhimento dispensado para quem cumpre as obrigações acessórias (LC 214/2025, art. 348, § 1º; o valor recolhido compensa PIS/COFINS, art. 348, I). Alíquota reduzida da cClassTrib se aplica (art. 348, III, a). Regimes específicos com base própria não são calculados automaticamente. Simples Nacional: regra própria (art. 348, III, c)."
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de CBS em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS estadual em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS municipal em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de CBS em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS estadual em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS municipal em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de CBS em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS estadual em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2026-01-01",
+      "validTo": "2027-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (as alíquotas do IBS e da CBS de 2026 não se aplicam às operações dos optantes pelo Simples Nacional)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não há destaque de IBS municipal em 2026 para optante do Simples Nacional (inclui MEI e excesso de sublimite). A NT 2025.002 v1.61 confirma que a tributação desses contribuintes começa em 2027."
+    },
+    {
+      "id": "nacional.ibs-uf.transicao-2027-2028",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 500,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2029-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 344 (IBS à alíquota estadual de 0,05% para fatos geradores de 1º/1/2027 a 31/12/2028)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria."
+    },
+    {
+      "id": "nacional.ibs-mun.transicao-2027-2028",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": 500,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2029-01-01",
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 344 (IBS à alíquota municipal de 0,05% para fatos geradores de 1º/1/2027 a 31/12/2028)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Cobrança (sem dispensa de recolhimento). Parágrafo único do art. 344: alíquota reduzida dos regimes diferenciados se aplica (I); regimes específicos com base própria (II) e combustíveis (III) não são calculados automaticamente. Simples Nacional: regra própria."
+    },
+    {
+      "id": "nacional.cbs.referencia-2027",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2028-01-01",
+      "source": {
+        "act": "Resolução do Senado Federal com a alíquota de referência da CBS de 2027 (exigida pela LC 214/2025): NÃO PUBLICADA (PRS 76/2026 aprovado em 09/12/2026, sem promulgação)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "arts. 347 e 349, I e § 1º (alíquota de referência fixada por resolução do Senado; em 2027 reduzida em 0,1 ponto percentual)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "PEND-36. Valores de notícia (10,5%, 10,4%, 11,3% do TCU) são pista, não fonte. Ao promulgar: baixar a resolução, gravar regra oficial com o arquivo e o hash, e uma versão nova desta com validTo. Atenção ao art. 349, § 2º: sem fixação até 22/12 do ano anterior, valem as alíquotas calculadas pelo TCU (ato a baixar) até a resolução, que vigora no 2º mês seguinte ao da fixação."
+    },
+    {
+      "id": "nacional.cbs.referencia-desde-2028",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2028-01-01",
+      "validTo": null,
+      "source": {
+        "act": "Resoluções do Senado Federal com a alíquota de referência anual da CBS de 2028 em diante (LC 214/2025): NÃO PUBLICADAS",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "arts. 347 e 349, I e § 1º (fixação anual, no ano anterior ao da vigência)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Cada ano exige a sua resolução. Ao sair, gravar a regra oficial do ano e uma versão nova desta começando no ano seguinte."
+    },
+    {
+      "id": "nacional.ibs-uf.referencia-desde-2029",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2029-01-01",
+      "validTo": null,
+      "source": {
+        "act": "Resoluções do Senado Federal com a alíquota de referência do IBS dos Estados de 2029 em diante (LC 214/2025): NÃO PUBLICADAS",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 349, II, a (alíquotas de referência do IBS de 2029 a 2033, fixadas por resolução do Senado)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Depois da referência, cada ente pode fixar alíquota própria (lei estadual/municipal): regra de UF/município."
+    },
+    {
+      "id": "nacional.ibs-mun.referencia-desde-2029",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {},
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2029-01-01",
+      "validTo": null,
+      "source": {
+        "act": "Resoluções do Senado Federal com a alíquota de referência do IBS dos Municípios de 2029 em diante (LC 214/2025): NÃO PUBLICADAS",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 349, II, b (alíquotas de referência do IBS de 2029 a 2033, fixadas por resolução do Senado)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Depois da referência, cada ente pode fixar alíquota própria (lei estadual/municipal): regra de UF/município."
+    },
+    {
+      "id": "nacional.cbs.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-uf.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.simples-nacional",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_nacional"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.cbs.desde-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-uf.desde-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.simples-excesso-sublimite",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "simples_excesso_sublimite"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.cbs.desde-2027.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "cbs",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "CBS no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-uf.desde-2027.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_uf",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS estadual no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.ibs-mun.desde-2027.mei",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "ibs_mun",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "regime": "mei"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IBS municipal no Simples Nacional a partir de 2027 (LC 123/2006 alterada pela LC 214/2025; Res. CGSN 190/2026; NT 2026.005): regra do documento ainda não modelada pelo DZ23",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "art. 348, III, c (fim da exceção de 2026) e anexos da LC 123/2006 com a partilha do IBS e da CBS no DAS (redação da LC 214/2025)",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "O optante recolhe IBS/CBS pelo DAS (partilha) ou opta pelo regime regular; o destaque no documento segue a NT 2026.005. Até o contador validar a regra, a emissão com fato gerador neste período recusa com o que falta."
+    },
+    {
+      "id": "nacional.is.veiculos.8703",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "8703"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 8703): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.870421",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "870421"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 870421): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.870431",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "870431"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 870431): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.87044100",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "87044100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 87044100): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.87045100",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "87045100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 87045100): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.87046000",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "87046000"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 87046000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.veiculos.87049000",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "87049000"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre veículos (NCM 87049000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto caminhões e veículos de uso operacional das Forças Armadas e da segurança pública (Anexo XVII; MP art. 5º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.aeronaves.8802",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "8802"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre aeronaves (NCM 8802): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: exceto o código 8802.60.00 (regra própria) e as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.embarcacoes.8903",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "8903"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre embarcações com motor (NCM 8903): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: só embarcações com motor; exceto as de uso operacional das Forças Armadas e da segurança pública. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.fumigenos.2401",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2401"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre produtos fumígenos (NCM 2401): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.fumigenos.2402",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2402"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre produtos fumígenos (NCM 2402): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.fumigenos.2403",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2403"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre produtos fumígenos (NCM 2403): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.fumigenos.2404",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2404"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre produtos fumígenos (NCM 2404): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-alcoolicas.2203",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2203"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas alcoólicas (NCM 2203): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-alcoolicas.2204",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2204"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas alcoólicas (NCM 2204): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-alcoolicas.2205",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2205"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas alcoólicas (NCM 2205): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-alcoolicas.2206",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2206"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas alcoólicas (NCM 2206): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-alcoolicas.2208",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2208"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas alcoólicas (NCM 2208): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Ressalva do Anexo XVII: em embalagem primária para o consumidor final (art. 409, § 2º). Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.bebidas-acucaradas.22021000",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "22021000"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bebidas açucaradas (NCM 22021000): alíquota = alíquota inicial (TIPI) × fator de conversão da MP 1.399/2026 (provisória, não convertida), não modelada pelo DZ23; de 2028 em diante sem lei",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, arts. 3º, 4º, 6º e 19 (efeitos de 02/02/2027 até a lei do art. 15); LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Antes de 02/02/2027 não há alíquota em vigor (MP, art. 19). O IS incide uma única vez, no fato gerador do art. 412 da LC 214 (primeiro fornecimento, arrematação, extração…); revenda não calcula IS."
+    },
+    {
+      "id": "nacional.is.aeronaves.88026000",
+      "documentFile": "regras-fiscais/planalto-lc-214-2025/lcp214.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "88026000"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": null,
+      "source": {
+        "act": "Lei Complementar nº 214, de 16 de janeiro de 2025 (texto compilado)",
+        "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+        "article": "Anexo XVII (aeronaves: posição 8802, exceto o código 8802.60.00) e art. 409, § 1º",
+        "publishedOn": "2025-01-16",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "Não incide: o código 8802.60.00 está fora da lista do Anexo XVII. Regra mais específica que a da posição 8802."
+    },
+    {
+      "id": "nacional.is.bens-minerais.2601.antes-da-mp",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2601"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-02-02",
+      "source": {
+        "act": "IS sobre bens minerais (NCM 2601) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+    },
+    {
+      "id": "nacional.is.bens-minerais.2601.mp-1399",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2601"
+      },
+      "ratePpm": 0,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-02-02",
+      "validTo": "2028-01-01",
+      "source": {
+        "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "art. 6º, III, a, 3 (alíquotas do IS reduzidas a zero para os bens minerais extraídos, até 31/12/2027) e art. 19",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+    },
+    {
+      "id": "nacional.is.bens-minerais.2601.desde-2028",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "2601"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2028-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bens minerais (NCM 2601) de 2028 em diante: lei prevista no art. 15 da MP 1.399/2026 ainda não publicada",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 15 (projeto de lei até 31/05/2027 com as alíquotas desde 1º/1/2028); LC 214/2025, Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "PEND-47."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27090010.antes-da-mp",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27090010"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-02-02",
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27090010) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27090010.mp-1399",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27090010"
+      },
+      "ratePpm": 0,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-02-02",
+      "validTo": "2028-01-01",
+      "source": {
+        "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "art. 6º, III, a, 3 (alíquotas do IS reduzidas a zero para os bens minerais extraídos, até 31/12/2027) e art. 19",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27090010.desde-2028",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27090010"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2028-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27090010) de 2028 em diante: lei prevista no art. 15 da MP 1.399/2026 ainda não publicada",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 15 (projeto de lei até 31/05/2027 com as alíquotas desde 1º/1/2028); LC 214/2025, Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "PEND-47."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27111100.antes-da-mp",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27111100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-02-02",
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27111100) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27111100.mp-1399",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27111100"
+      },
+      "ratePpm": 0,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-02-02",
+      "validTo": "2028-01-01",
+      "source": {
+        "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "art. 6º, III, a, 3 (alíquotas do IS reduzidas a zero para os bens minerais extraídos, até 31/12/2027) e art. 19",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27111100.desde-2028",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27111100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2028-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27111100) de 2028 em diante: lei prevista no art. 15 da MP 1.399/2026 ainda não publicada",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 15 (projeto de lei até 31/05/2027 com as alíquotas desde 1º/1/2028); LC 214/2025, Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "PEND-47."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27112100.antes-da-mp",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27112100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-01-01",
+      "validTo": "2027-02-02",
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27112100) antes dos efeitos da MP 1.399/2026 (art. 19: efeitos a partir de 02/02/2027): sem alíquota em vigor",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 19; LC 214/2025, art. 409 e Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PEND-47. Sem alíquota publicada em vigor neste intervalo: o cálculo recusa e o contador decide."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27112100.mp-1399",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27112100"
+      },
+      "ratePpm": 0,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2027-02-02",
+      "validTo": "2028-01-01",
+      "source": {
+        "act": "Medida Provisória nº 1.399, de 4 de novembro de 2026 (PROVISÓRIA: não convertida em lei; efeitos a partir de 02/02/2027, art. 19)",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "art. 6º, III, a, 3 (alíquotas do IS reduzidas a zero para os bens minerais extraídos, até 31/12/2027) e art. 19",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "oficial",
+        "validatedBy": null
+      },
+      "scenarios": [
+        "efeito:provisoria-mp"
+      ],
+      "notes": "PROVISÓRIA (PEND-47): vale enquanto a MP tiver eficácia; se não for convertida no prazo do art. 62 da Constituição, gravar versão nova com validTo na data da perda de eficácia."
+    },
+    {
+      "id": "nacional.is.bens-minerais.27112100.desde-2028",
+      "documentFile": "regras-fiscais/planalto-mp-1399-2026-is-2027/mpv1399.htm",
+      "taxKind": "is",
+      "scope": {
+        "kind": "nacional"
+      },
+      "match": {
+        "ncmPrefix": "27112100"
+      },
+      "ratePpm": null,
+      "baseReductionPpm": 0,
+      "mvaPpm": null,
+      "cst": null,
+      "csosn": null,
+      "cstIbsCbs": null,
+      "validFrom": "2028-01-01",
+      "validTo": null,
+      "source": {
+        "act": "IS sobre bens minerais (NCM 27112100) de 2028 em diante: lei prevista no art. 15 da MP 1.399/2026 ainda não publicada",
+        "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+        "article": "MP 1.399/2026, art. 15 (projeto de lei até 31/05/2027 com as alíquotas desde 1º/1/2028); LC 214/2025, Anexo XVII",
+        "publishedOn": "2026-11-04",
+        "capturedOn": "2026-12-10",
+        "documentSha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb",
+        "status": "pendente_fonte",
+        "validatedBy": null
+      },
+      "scenarios": [],
+      "notes": "PEND-47."
+    }
+  ]
+}

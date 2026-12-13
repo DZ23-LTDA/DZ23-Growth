@@ -90,6 +90,8 @@ export interface CatalogFormValues {
   nbs: string;
   cClassTrib: string;
   serviceCodeLc116: string;
+  /** Código de tributação nacional do serviço (cTribNac), com a máscara 01.07.01. */
+  cTribNac: string;
   attributes: AttributeDraft[];
   variants: VariantRow[];
   kitPricing: KitPricing;
@@ -115,6 +117,7 @@ export function emptyCatalogForm(type: CatalogItemType): CatalogFormValues {
     nbs: "",
     cClassTrib: "",
     serviceCodeLc116: "",
+    cTribNac: "",
     attributes: [],
     variants: [],
     kitPricing: "soma",
@@ -212,6 +215,7 @@ const FISCAL_FIELDS = [
   { field: "cest", type: "cest", label: "O CEST tem 7 dígitos (ex.: 01.001.00)." },
   { field: "nbs", type: "nbs", label: "A NBS tem 9 dígitos (ex.: 1.0101.11.00)." },
   { field: "cClassTrib", type: "cclasstrib", label: "O cClassTrib tem 6 dígitos (ex.: 000001)." },
+  { field: "cTribNac", type: "ctribnac", label: "O código de tributação nacional tem 6 dígitos (ex.: 01.07.01)." },
 ] as const;
 
 function isGoods(type: CatalogItemType): boolean {
@@ -237,11 +241,16 @@ export function validateCatalogForm(values: CatalogFormValues, selfId?: string):
     const raw = values[field].trim();
     if (!raw) continue;
     if (!isGoods(values.type) && (field === "ncm" || field === "cest")) continue;
-    if (values.type !== "servico" && field === "nbs") continue;
+    if (values.type !== "servico" && (field === "nbs" || field === "cTribNac")) continue;
     if (normalizeFiscalCode(type, raw) === null) errors[`fiscal.${field}`] = label;
   }
   if (values.type === "servico" && values.serviceCodeLc116.trim() && !/^\d{2}\.\d{2}$/u.test(values.serviceCodeLc116.trim())) {
     errors["fiscal.serviceCodeLc116"] = "Use o item da lista de serviços no formato 01.07.";
+  }
+  const nationalCode = values.type === "servico" ? normalizeFiscalCode("ctribnac", values.cTribNac.trim()) : null;
+  const lc116 = values.serviceCodeLc116.trim();
+  if (nationalCode && /^\d{2}\.\d{2}$/u.test(lc116) && nationalCode.slice(0, 4) !== lc116.replace(".", "")) {
+    errors["fiscal.cTribNac"] = `Escolha um código do item ${lc116} da LC 116 (os 4 primeiros dígitos são o item e o subitem).`;
   }
 
   if (values.type === "produto" && values.format === "com_variacao") {
@@ -293,6 +302,8 @@ export function toCatalogPayload(values: CatalogFormValues): CatalogItemBody {
     const nbs = digitsOf("nbs", values.nbs);
     if (nbs) fiscal.nbs = nbs;
     if (values.serviceCodeLc116.trim()) fiscal.serviceCodeLc116 = values.serviceCodeLc116.trim();
+    const cTribNac = digitsOf("ctribnac", values.cTribNac);
+    if (cTribNac) fiscal.cTribNac = cTribNac;
   }
   const cClassTrib = digitsOf("cclasstrib", values.cClassTrib);
   if (cClassTrib) fiscal.cClassTrib = cClassTrib;
@@ -379,6 +390,7 @@ export function formFromItem(item: CatalogItem): CatalogFormValues {
     nbs: fiscal.nbs ? formatFiscalCode("nbs", fiscal.nbs) : "",
     cClassTrib: fiscal.cClassTrib ?? "",
     serviceCodeLc116: fiscal.serviceCodeLc116 ?? "",
+    cTribNac: fiscal.cTribNac ? formatFiscalCode("ctribnac", fiscal.cTribNac) : "",
     attributes,
     variants: item.variants.map((variant) => ({
       key: attributesKey(variant.attributes),

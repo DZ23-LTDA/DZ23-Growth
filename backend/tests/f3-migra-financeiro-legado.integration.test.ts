@@ -238,6 +238,9 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
     try {
       for (const table of LEDGER_TABLES) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
       for (const table of LEDGER_TABLES) await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+      // FIX-CI-O12: a FK adiada fin_recurrence_runs -> fin_documents deixa evento pendente; sem isto o ALTER falha com
+      // 'pending trigger events' e a limpeza para no meio (mesma solução de helpers/ledger-test-company.ts).
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       for (const table of LEDGER_TABLES) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
       await admin.query('COMMIT');
     } catch (error) {

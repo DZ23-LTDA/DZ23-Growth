@@ -1,7 +1,6 @@
 # Production Go Live Checklist
 
-Use `docs/dz23-final-go-live-checklist.md` as the final module-by-module cut
-line. This file remains the deployment-phase checklist.
+This file is the deployment-phase checklist.
 
 Status legend:
 

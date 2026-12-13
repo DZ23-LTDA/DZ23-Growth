@@ -8,6 +8,8 @@ import { api } from "@/lib/api";
 export const SELF_SERVICE_PROVIDER_IDS = [
   "evolution",
   "focus_nfe",
+  // F4-J2 (DEC-69): chave de API do emissor fiscal principal, por empresa (a URL do serviço é do servidor).
+  "open_notas_br",
   "resend",
   "smtp",
   "deepseek",
@@ -46,6 +48,8 @@ export interface EmailSendResult {
 type IntegrationCredentialInput =
   | { apiKey: string; baseUrl?: string }
   | { credentials: { apiKey: string; fromEmail: string; fromName?: string } }
+  // Focus NFe com o RNTRC do transportador (8 dígitos), usado só no CT-e e no MDF-e.
+  | { credentials: { apiKey: string; rntrc: string } }
   | { credentials: { model: string; bearerToken: string; baseUrl?: string } }
   | {
       credentials: {
@@ -100,6 +104,7 @@ export function useIntegrationConnectionMutations(providerId: SelfServiceProvide
     mutationFn: async (input: IntegrationCredentialInput) => (
       await api.put<ApiEnvelope<IntegrationConnectionDto>>(
         providerId === "resend" || providerId === "smtp" || providerId === "ollama_cloud"
+          || (providerId === "focus_nfe" && "credentials" in input)
           ? `/api/integration-connections/${providerId}/credentials`
           : `/api/integration-connections/${providerId}`,
         input,

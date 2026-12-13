@@ -147,10 +147,7 @@ required only when their secret envs are present. If the operator wants a fixed
 release scope set, define `GO_LIVE_REQUIRED_ROTATION_SCOPES` explicitly in the
 secure operator shell.
 
-The latest verified production runtime evidence is tracked in
-`docs/production-internal-validation-2026-07-08.md` (historical; it predates the
-current product scope). The rotation scopes that apply to the current product
-are:
+The rotation scopes that apply to the current product are:
 
 - `ai-providers`
 - `core`

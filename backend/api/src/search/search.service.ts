@@ -321,6 +321,11 @@ function withPartyDocument(candidate: SearchCandidate, actorId: string, access: 
 }
 
 const SALES_KIND_TITLE: Readonly<Record<string, string>> = Object.freeze({ orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' });
+/** F4-PEND-SRV (item 4): rótulo do modelo no título da nota v2. */
+const FISCAL_TYPE_LABEL: Readonly<Record<string, string>> = Object.freeze({
+  nfe: 'NF-e', nfce: 'NFC-e', nfse: 'NFS-e', nfse_nacional: 'NFS-e', cte: 'CT-e', cteos: 'CT-e OS', cte_simplificado: 'CT-e', mdfe: 'MDF-e', dce: 'DC-e',
+  nfcom: 'NFCom', nfgas: 'NFGas',
+});
 
 const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
   rascunho: 'Rascunho', enviado: 'Enviado', aprovado: 'Aprovado', recusado: 'Recusado', expirado: 'Expirado', convertido: 'Convertido',
@@ -377,8 +382,16 @@ function describe(type: SearchType, data: Record<string, unknown>): { title: str
       return { title: field('title') ?? field('name') ?? (number ? `Compra ${number}` : undefined), subtitle: field('supplier') };
     }
     case 'fiscal_document': {
-      const number = field('number') ?? field('reference');
-      return { title: number ? `Nota ${number}` : undefined, subtitle: field('recipient') ?? field('key') };
+      // F4-PEND-SRV (item 4): nota v2 (com modelo) = "NF-e 1001 (série 1)"; sem número ainda = "NF-e sem número" (a referência da
+      // v2 é técnica e não vai para o título). Nota antiga (sem modelo conhecido) continua "Nota <número ou referência>".
+      const label = FISCAL_TYPE_LABEL[field('documentType') ?? ''];
+      const number = field('number');
+      const series = field('series');
+      if (label && field('modelVersion') === '2') {
+        return { title: number ? `${label} ${number}${series ? ` (série ${series})` : ''}` : `${label} sem número`, subtitle: field('recipient') ?? field('key') };
+      }
+      const fallback = number ?? field('reference');
+      return { title: fallback ? `Nota ${fallback}` : undefined, subtitle: field('recipient') ?? field('key') };
     }
     case 'conversation':
       return { title: field('name'), subtitle: field('phone') };

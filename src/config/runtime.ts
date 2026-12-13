@@ -18,7 +18,6 @@ type RuntimeEnv = {
   readonly VITE_API_MODE?: string;
   readonly VITE_API_URL?: string;
   readonly VITE_ENABLE_LOGS?: string;
-  readonly VITE_LOGODEV_PUBLISHABLE_KEY?: string;
 };
 
 export function resolveApiMode(env: RuntimeEnv): ApiMode {
@@ -107,9 +106,6 @@ export const APP_NAME = (import.meta.env.VITE_APP_NAME as string | undefined) ??
 export const API_URL = resolveApiUrl(import.meta.env);
 export const AUTH_TENANT_SLUG = (import.meta.env.VITE_AUTH_TENANT_SLUG as string | undefined) ?? "dz23";
 export const AUTH_COMPANY_SLUG = (import.meta.env.VITE_AUTH_COMPANY_SLUG as string | undefined) ?? "dz23";
-export const LOGODEV_PUBLISHABLE_KEY =
-  (import.meta.env.VITE_LOGODEV_PUBLISHABLE_KEY as string | undefined)?.trim()
-  || (import.meta.env.PROD ? "pk_C5c0_sXeQCKysu6pJ5Kqog" : "");
 
 /**
  * Whether to load in-memory local fixtures/seeds.
@@ -128,6 +124,5 @@ export const runtime = {
   API_URL,
   AUTH_TENANT_SLUG,
   AUTH_COMPANY_SLUG,
-  LOGODEV_PUBLISHABLE_KEY,
   LOAD_DEV_FIXTURES,
 } as const;

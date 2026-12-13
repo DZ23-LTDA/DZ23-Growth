@@ -27,6 +27,12 @@ const PROVIDER_STEPS: Partial<Record<SelfServiceProviderId, string[]>> = {
     "O DZ23 consultará as instâncias do servidor antes de cifrar e salvar a chave.",
   ],
   deepseek: ["Abra API Keys na plataforma DeepSeek.", "Crie uma chave dedicada ao DZ23.", "Cole a chave e valide o acesso real aos modelos."],
+  // F4-J2 (DEC-69): emissor fiscal principal. O endereço do serviço é do servidor; aqui entra só a chave da empresa.
+  open_notas_br: [
+    "Cadastre antes a matriz (CNPJ) em Configurações fiscais: a chave é conferida contra o CNPJ dela.",
+    "Peça ao emissor fiscal (open_notas_br) a chave de API da sua empresa.",
+    "Cole a chave abaixo e clique em Validar e conectar. Depois, envie o certificado A1 em Configurações fiscais.",
+  ],
   ollama_cloud: [
     "Entre em ollama.com, abra Settings › Keys e crie uma chave dedicada ao DZ23.",
     "Escolha o modelo de nuvem que a Sofia deve usar como alternativa ao DeepSeek.",
@@ -59,6 +65,7 @@ function isValidApiToken(value: string): boolean {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const RNTRC_PATTERN = /^\d{8}$/;
 const SMTP_HOST_PATTERN = /^(?=.{1,253}$)(?!-)(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}$/;
 
 export function SelfServiceIntegrationPanel({ provider }: Props) {
@@ -76,6 +83,7 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
   const [smtpSecure, setSmtpSecure] = useState(false);
   const [smtpUsername, setSmtpUsername] = useState("");
   const [ollamaModel, setOllamaModel] = useState("");
+  const [rntrc, setRntrc] = useState("");
   const [emailTo, setEmailTo] = useState("");
   const [emailSubject, setEmailSubject] = useState("");
   const [emailText, setEmailText] = useState("");
@@ -363,6 +371,23 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
             A credencial é validada pelo provedor e armazenada criptografada. Ela não volta para o navegador.
           </p>
         </div> : null}
+        {provider.id === "focus_nfe" ? (
+          <div className="space-y-2">
+            <Label htmlFor="focus-nfe-rntrc">RNTRC do transportador (opcional)</Label>
+            <Input
+              id="focus-nfe-rntrc"
+              value={rntrc}
+              onChange={(event) => setRntrc(event.target.value)}
+              placeholder="00000000"
+              inputMode="numeric"
+              maxLength={8}
+              autoComplete="off"
+            />
+            <p className="text-xs text-muted-foreground">
+              Só para emitir CT-e e MDF-e pela Focus NFe. São os 8 dígitos do registro na ANTT; fica guardado criptografado.
+            </p>
+          </div>
+        ) : null}
         <Button
           disabled={
             busy
@@ -384,6 +409,7 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
               || !EMAIL_PATTERN.test(fromEmail.trim())
             ))
             || (PROVIDERS_REQUIRING_BASE_URL.has(provider.id) && (!baseUrl.trim() || Boolean(baseUrlError)))
+            || (provider.id === "focus_nfe" && rntrc.trim() !== "" && !RNTRC_PATTERN.test(rntrc.trim()))
           }
           onClick={() => {
             mutations.connect.mutate(
@@ -414,6 +440,8 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
                         bearerToken: apiKey.trim(),
                       },
                     }
+                  : provider.id === "focus_nfe" && rntrc.trim()
+                    ? { credentials: { apiKey: apiKey.trim(), rntrc: rntrc.trim() } }
                   : {
                       apiKey: apiKey.trim(),
                       ...(baseUrl.trim() ? { baseUrl: baseUrl.trim().replace(/\/+$/, "") } : {}),
@@ -422,6 +450,7 @@ export function SelfServiceIntegrationPanel({ provider }: Props) {
             onSuccess: () => {
               setApiKey("");
               setOllamaModel("");
+              setRntrc("");
               toast.success(`${provider.name} validada e conectada.`);
             },
             onError: (error) => toast.error(integrationConnectionErrorMessage(error)),

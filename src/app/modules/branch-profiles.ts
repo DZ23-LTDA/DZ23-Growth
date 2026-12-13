@@ -103,7 +103,7 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   comercio: {
     branch: "comercio",
     menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"]),
-    highlighted: ["caixa", "vendas", "financeiro", "cobrancas"],
+    highlighted: ["caixa", "vendas", "financeiro", "notas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
@@ -116,7 +116,7 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
     branch: "servicos",
     // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque.
     menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"]),
-    highlighted: ["agenda", "vendas", "cobrancas", "clientes"],
+    highlighted: ["agenda", "vendas", "cobrancas", "notas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
       "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),

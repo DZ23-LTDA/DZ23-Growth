@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
+import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { successResponse } from '../core/responses.js';
 import { BANK_ACCOUNT_KINDS } from '../finance/setup/setup.schema.js';
 import { FinanceSetupService, postgresFinanceSetupBackend } from '../finance/setup/setup.service.js';
@@ -295,7 +296,9 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   const backend = dependencies.backend ?? (postgresFinanceSetupBackend(app.database) as FinanceSetupBackend<unknown>);
   const service = new FinanceSetupService(backend);
   const sink = dependencies.audit ?? auditSinkOf(app);
-  const today = dependencies.today ?? (() => businessToday());
+  // F4-H5 (F3 B1): a data padrão do saldo inicial é o "hoje" da EMPRESA (fuso dela), não o de São Paulo.
+  const today = async (scope: FinanceScope): Promise<string> => dependencies.today?.()
+    ?? backend.transaction(scope, async (tx) => businessToday(new Date(), await businessTimeZoneOf(backend.repository, tx, scope)));
 
   const contextOf = (request: FastifyRequest, session: Session): FinanceSetupContext => {
     const hook = auditHook(request, sink);
@@ -397,7 +400,7 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   app.post('/api/finance/bank-accounts', { schema: schemas.createBankAccount, preValidation: r.bankAccounts('create') }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { idempotencyKey: key, ...body } = createBankAccountBody.parse(request.body);
-    const input = exact({ ...body, openingDate: body.openingDate ?? today() });
+    const input = exact({ ...body, openingDate: body.openingDate ?? await today(session.scope) });
     return created(reply, request, 'bankAccount', await service.createBankAccount(contextOf(request, session), key, input));
   });
   app.patch('/api/finance/bank-accounts/:id', { schema: schemas.updateBankAccount, preValidation: r.bankAccounts('edit') }, async (request) => {

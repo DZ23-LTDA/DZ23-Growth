@@ -1,0 +1,358 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "19",
+  "titulo": "Frete de R$ 10,00 e desconto de R$ 3,00 rateados em três itens sem perder centavo",
+  "porque": "O cabeçalho é rateado pelo valor de cada item (maior resto; a soma das partes é exatamente o cabeçalho). O frete entra na base do ICMS, do PIS/COFINS e do IBS/CBS; o desconto incondicional sai.",
+  "fonte": [
+    {
+      "act": "ADR-0001 e ADR-0004 do DZ23 (dinheiro e motor tributário)",
+      "article": "imposto por item com ABNT NBR 5891 (meio para o par); total = soma dos itens; rateio do cabeçalho pelo maior resto",
+      "url": ""
+    },
+    {
+      "act": "Lei Complementar nº 87, de 13 de setembro de 1996 (redação vigente)",
+      "article": "art. 13, I e § 1º (base do ICMS: valor da operação, frete e seguro; o desconto incondicional não entra) e § 2º (IPI fora da base entre contribuintes)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Lei nº 9.715, de 25 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º, I (PIS cumulativo de 0,65%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm"
+    },
+    {
+      "act": "Lei nº 9.718, de 27 de novembro de 1998 (texto compilado)",
+      "article": "art. 8º (COFINS cumulativa de 3%)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm"
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 343 (IBS estadual 0,1%), art. 346 (CBS 0,9%), art. 348, § 1º (2026: destaque, recolhimento dispensado) e art. 12 (base sem ICMS, ISS, PIS e COFINS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "empresa.icms.interna.sp.SINTETICO",
+      "sintetico": true,
+      "taxKind": "icms",
+      "match": {
+        "ufOrigin": "SP",
+        "ufDestination": "SP"
+      },
+      "ratePpm": 180000
+    },
+    {
+      "id": "nacional.pis.cumulativo.lucro-presumido",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 6500
+    },
+    {
+      "id": "nacional.cofins.cumulativa.lucro-presumido",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 30000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_presumido",
+    "crt": "3",
+    "pisCofinsRegime": "cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria SINTETICO",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pj",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "1",
+      "finalConsumer": false
+    },
+    "header": {
+      "freightCents": 1000,
+      "discountCents": 300
+    },
+    "items": [
+      {
+        "itemId": "item-a",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 10000
+      },
+      {
+        "itemId": "item-b",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "2",
+        "unitCents": 10000
+      },
+      {
+        "itemId": "item-c",
+        "description": "Mesa de madeira SINTETICO",
+        "ncm": "94036000",
+        "quantity": "1",
+        "unitCents": 3333
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "item-a",
+        "cfop": "5102",
+        "rateio": {
+          "freightCents": 300,
+          "discountCents": 90
+        },
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 10210,
+            "aliquotaPpm": 180000,
+            "valor": 1838,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 10210,
+            "aliquotaPpm": 6500,
+            "valor": 66,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 10210,
+            "aliquotaPpm": 30000,
+            "valor": 306,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 8000,
+            "aliquotaPpm": 9000,
+            "valor": 72,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 8000,
+            "aliquotaPpm": 1000,
+            "valor": 8,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 8000,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      },
+      {
+        "itemId": "item-b",
+        "cfop": "5102",
+        "rateio": {
+          "freightCents": 600,
+          "discountCents": 180
+        },
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 20420,
+            "aliquotaPpm": 180000,
+            "valor": 3676,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 20420,
+            "aliquotaPpm": 6500,
+            "valor": 133,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 20420,
+            "aliquotaPpm": 30000,
+            "valor": 613,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 15998,
+            "aliquotaPpm": 9000,
+            "valor": 144,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 15998,
+            "aliquotaPpm": 1000,
+            "valor": 16,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 15998,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      },
+      {
+        "itemId": "item-c",
+        "cfop": "5102",
+        "rateio": {
+          "freightCents": 100,
+          "discountCents": 30
+        },
+        "impostos": [
+          {
+            "tipo": "icms",
+            "cst": "00",
+            "base": 3403,
+            "aliquotaPpm": 180000,
+            "valor": 613,
+            "informativo": false,
+            "retido": false,
+            "regra": "empresa.icms.interna.sp.SINTETICO@v1"
+          },
+          {
+            "tipo": "pis",
+            "cst": "01",
+            "base": 3403,
+            "aliquotaPpm": 6500,
+            "valor": 22,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.pis.cumulativo.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cofins",
+            "cst": "01",
+            "base": 3403,
+            "aliquotaPpm": 30000,
+            "valor": 102,
+            "informativo": false,
+            "retido": false,
+            "regra": "nacional.cofins.cumulativa.lucro-presumido@v1"
+          },
+          {
+            "tipo": "cbs",
+            "cst": "000",
+            "base": 2666,
+            "aliquotaPpm": 9000,
+            "valor": 24,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.cbs.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_uf",
+            "cst": "000",
+            "base": 2666,
+            "aliquotaPpm": 1000,
+            "valor": 3,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-uf.ano-teste-2026@v1"
+          },
+          {
+            "tipo": "ibs_mun",
+            "cst": "000",
+            "base": 2666,
+            "aliquotaPpm": 0,
+            "valor": 0,
+            "informativo": true,
+            "retido": false,
+            "regra": "nacional.ibs-mun.ano-teste-2026@v1"
+          }
+        ]
+      }
+    ],
+    "totais": {
+      "produtos": 33333,
+      "documento": 34033,
+      "retido": 0,
+      "liquidoEsperado": 34033,
+      "impostos": {
+        "icms": 6127,
+        "pis": 221,
+        "cofins": 1021,
+        "cbs": 240,
+        "ibs_uf": 27,
+        "ibs_mun": 0
+      }
+    }
+  }
+}

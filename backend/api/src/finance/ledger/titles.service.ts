@@ -242,6 +242,8 @@ export const ORIGIN_LABELS: Readonly<Record<FinanceOrigin, string>> = Object.fre
   manual: 'Lançamento manual', venda: 'Venda', contrato: 'Contrato', pdv: 'PDV', comissao: 'Comissão', conciliacao: 'Conciliação bancária',
   dda: 'DDA', importacao: 'Importação', migracao: 'Migração do sistema antigo', renegociacao: 'Renegociação', recorrencia: 'Recorrência', agente: 'Assistente',
   cobranca: 'Tarifa do provedor de cobrança',
+  // F4-H4/F4-F3: títulos que só o fiscal cria.
+  nota_fiscal: 'Crédito de devolução (nota fiscal)', nota_recebida: 'Nota fiscal recebida',
 });
 
 /** Tipo do anexo pelos primeiros bytes (a extensão e o Content-Type do envio não contam). */

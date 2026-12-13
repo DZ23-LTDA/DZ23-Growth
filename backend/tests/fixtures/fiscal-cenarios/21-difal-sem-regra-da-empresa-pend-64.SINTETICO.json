@@ -1,0 +1,108 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "21",
+  "titulo": "DIFAL sem a alíquota interna do destino cadastrada: recusa (PEND-64)",
+  "porque": "O Convênio ICMS 236/2021 e as alíquotas internas das UF não estão nas fontes capturadas: a regra nacional da DIFAL é pendente de fonte e, sem a regra da empresa para o RJ, o cálculo recusa dizendo o que cadastrar.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 87/1996 com a redação da LC 190/2022",
+      "article": "art. 4º, § 2º, II; art. 13, X e § 3º (DIFAL de base única a não contribuinte)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm"
+    },
+    {
+      "act": "Resolução do Senado Federal nº 22, de 19 de maio de 1989",
+      "article": "art. 1º (12% interestadual) e parágrafo único, II (7% do Sul/Sudeste para N/NE/CO e ES)",
+      "url": "https://legis.senado.leg.br/norma/586152/publicacao/15646891"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.icms.interestadual.geral",
+      "oficial": true,
+      "taxKind": "icms",
+      "ratePpm": 120000
+    },
+    {
+      "id": "nacional.icms-difal.nao-contribuinte",
+      "oficial": true,
+      "taxKind": "icms_difal",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.pis.nao-cumulativo.lucro-real",
+      "oficial": true,
+      "taxKind": "pis",
+      "ratePpm": 16500
+    },
+    {
+      "id": "nacional.cofins.nao-cumulativa.lucro-real",
+      "oficial": true,
+      "taxKind": "cofins",
+      "ratePpm": 76000
+    },
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": 9000
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": 1000
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": 0
+    }
+  ],
+  "perfil": {
+    "regime": "lucro_real",
+    "crt": "3",
+    "pisCofinsRegime": "nao_cumulativo",
+    "ibsCbsRegime": "regular"
+  },
+  "operacao": {
+    "name": "Venda a não contribuinte SINTETICO",
+    "cfopInterstate": "6108",
+    "ibsCbs": {
+      "cstIbsCbs": "000",
+      "cclasstrib": "000001"
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pf",
+      "uf": "RJ",
+      "cityIbge": "3304557",
+      "icmsTaxpayer": "9",
+      "finalConsumer": true
+    },
+    "items": [
+      {
+        "itemId": "smartphone",
+        "description": "Telefone inteligente SINTETICO",
+        "ncm": "85171300",
+        "quantity": "1",
+        "unitCents": 200000
+      }
+    ]
+  },
+  "recusa": [
+    {
+      "code": "TAX_RULE_PENDING_OFFICIAL_SOURCE",
+      "taxKind": "icms_difal",
+      "itemId": "smartphone",
+      "contem": "DIFAL"
+    }
+  ]
+}

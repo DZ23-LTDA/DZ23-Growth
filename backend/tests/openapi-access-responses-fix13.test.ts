@@ -27,7 +27,8 @@ type Operation = { responses?: Record<string, { description?: string }> };
 
 const tenant = 'tenant_1';
 const company = 'company-1';
-const FAMILIES = ['/api/inventory/', '/api/inbox/', '/api/pos/', '/api/storage/documents', '/api/documents/', '/api/fiscal/', '/api/whatsapp/'];
+/** F4-FIX-O3: os estabelecimentos (F4-A2) entram na sonda; são cadastro fiscal e negam pelo perfil. */
+const FAMILIES = ['/api/inventory/', '/api/inbox/', '/api/pos/', '/api/storage/documents', '/api/documents/', '/api/fiscal/', '/api/whatsapp/', '/api/establishments'];
 /**
  * Rotas genéricas de registro (`/api/<recurso>` e `/api/<recurso>/:id`, F1-C3/F1-FIX12):
  * `inventory`, `documents` e `whatsapp` também são recursos de registro e caem no mesmo prefixo.

@@ -97,7 +97,8 @@ describe('GET /api/lookups/fiscal-codes (F2-A5)', () => {
     expect(long.json()).toMatchObject({ error: { code: 'FISCAL_CODE_QUERY_TOO_LONG' } });
     const twice = await app.inject({ method: 'GET', url: '/api/lookups/fiscal-codes?type=ncm&q=arroz&q=feijao', headers: as() });
     expect(twice.json()).toMatchObject({ error: { code: 'FISCAL_CODE_QUERY_INVALID' } });
-    for (const url of ['/api/lookups/fiscal-codes?type=cfop&q=arroz', '/api/lookups/fiscal-codes?q=arroz', '/api/lookups/fiscal-codes/cfop/5102']) {
+    // F4-B6: CFOP e os demais tipos da B1 agora são tipos válidos (fiscal-reference-on-date.test.ts); "xyz" segue inválido.
+    for (const url of ['/api/lookups/fiscal-codes?type=xyz&q=arroz', '/api/lookups/fiscal-codes?q=arroz', '/api/lookups/fiscal-codes/xyz/5102']) {
       const response = await app.inject({ method: 'GET', url, headers: as() });
       expect(response.statusCode, url).toBe(400);
       expect(response.json(), url).toMatchObject({ error: { code: 'FISCAL_CODE_TYPE_INVALID' } });
@@ -112,7 +113,9 @@ describe('GET /api/lookups/fiscal-codes (F2-A5)', () => {
     expect(items.length).toBeGreaterThanOrEqual(10);
     expect(items.length).toBeLessThanOrEqual(20);
     expect(items.map((item) => item.code)).toEqual(expect.arrayContaining(['10061010', '10063021', '10064000']));
-    for (const item of items) expect(Object.keys(item).sort()).toEqual(['code', 'description']);
+    // F4-B6: cada item diz de quando a quando vale e de qual versão da fonte veio.
+    for (const item of items) expect(Object.keys(item).sort()).toEqual(['code', 'description', 'sourceVersion', 'validFrom', 'validTo']);
+    expect(response.json().data.validOn).toBe('2026-12-01');
     expect(items.find((item) => item.code === '10063021')?.description).toMatch(/^Arroz › .*Não parboilizado › Polido ou brunido$/u);
   });
 
@@ -136,7 +139,7 @@ describe('GET /api/lookups/fiscal-codes (F2-A5)', () => {
     expect(wildcard.json().data.items).toEqual([]);
   });
 
-  it('código exato devolve { code, description, valid }; a máscara é aceita', async () => {
+  it('código exato devolve { code, description, valid, validOn, validFrom, validTo, sourceVersion }; a máscara é aceita', async () => {
     const { app } = await buildFixture();
     const response = await app.inject({ method: 'GET', url: '/api/lookups/fiscal-codes/ncm/1006.30.21', headers: as() });
     expect(response.statusCode).toBe(200);
@@ -144,20 +147,24 @@ describe('GET /api/lookups/fiscal-codes (F2-A5)', () => {
       code: '10063021',
       description: expect.stringMatching(/Polido ou brunido$/u),
       valid: true,
+      validOn: '2026-12-01',
+      validFrom: '2022-04-01',
+      validTo: null,
+      sourceVersion: expect.stringContaining('NCM vigente'),
     });
   });
 
   it('cClassTrib com duas vigências: hoje vale a de 2026; código que só começa em 2027 vem com valid false', async () => {
     const { app } = await buildFixture();
     const current = await app.inject({ method: 'GET', url: '/api/lookups/fiscal-codes/cclasstrib/000001', headers: as() });
-    expect(current.json().data).toEqual({ code: '000001', description: 'Situações tributadas integralmente pelo IBS e CBS.', valid: true });
+    expect(current.json().data).toMatchObject({ code: '000001', description: 'Situações tributadas integralmente pelo IBS e CBS.', valid: true, validFrom: '2026-01-01' });
     const future = await app.inject({ method: 'GET', url: '/api/lookups/fiscal-codes/cclasstrib/000005', headers: as() });
     expect(future.statusCode).toBe(200);
-    expect(future.json().data).toEqual({ code: '000005', description: 'Consumo do bem pelo fabricante', valid: false });
+    expect(future.json().data).toMatchObject({ code: '000005', description: 'Consumo do bem pelo fabricante', valid: false });
     // Em 2027 a classificação de 2027 passa a valer.
     const { app: later } = await buildFixture({ now: () => new Date('2027-01-01T03:00:00.000Z') });
     const next = await later.inject({ method: 'GET', url: '/api/lookups/fiscal-codes/cclasstrib/000001', headers: as() });
-    expect(next.json().data).toEqual({ code: '000001', description: 'Primeiro fornecimento a qualquer título de bem', valid: true });
+    expect(next.json().data).toMatchObject({ code: '000001', description: 'Primeiro fornecimento a qualquer título de bem', valid: true, validOn: '2027-01-01' });
   });
 
   it('código encerrado (valid_to no passado) vem com valid false; a data usa o fuso de Brasília', async () => {

@@ -24,6 +24,8 @@ export interface CatalogFiscal {
   cClassTrib?: string;
   indOp?: string;
   serviceCodeLc116?: string;
+  /** Código de tributação nacional do ISSQN (6 dígitos; só serviço). */
+  cTribNac?: string;
 }
 
 export interface CatalogVariant {
@@ -68,7 +70,10 @@ export interface CatalogItem {
   updatedAt: string;
 }
 
-/** Aviso que não impede salvar (NCM_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_WARNINGS_UNAVAILABLE…). */
+/**
+ * Aviso que não impede salvar (NCM_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que não vale
+ * hoje, a emissão é que bloqueia —, FISCAL_WARNINGS_UNAVAILABLE…). O texto vem pronto do servidor, em português.
+ */
 export interface CatalogWarning {
   code: string;
   severity: "warning";
@@ -151,9 +156,13 @@ export interface PriceAdjustmentPreview {
   expiresAt: string;
 }
 
+/** Código fiscal da busca: só os que valem na data (F4-B6); sem `on` o servidor usa o dia da empresa. */
 export interface FiscalCodeOption {
   code: string;
   description: string;
+  validFrom?: string;
+  validTo?: string | null;
+  sourceVersion?: string;
 }
 
 export const CATALOG_PAGE_SIZE = 50;

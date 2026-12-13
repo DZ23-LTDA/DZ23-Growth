@@ -99,6 +99,24 @@ export interface FiscalDocumentRecord extends FiscalScope {
   cancelIdempotencyKeyHash?: string;
   cancelRequestHash?: string;
   cancelledAt?: Date;
+  /** FIX-O9 (item 9): 1 = nota do sistema anterior (caminho antigo), 2 = nota do caminho novo. Ausente = 1 (memória). */
+  modelVersion?: 1 | 2;
+}
+
+/**
+ * F4 onda 0: `ownOnly` = perfil com "só os seus" em `fiscal`; só notas com `createdBy` = ator. FIX-O16 (I-2): o caminho
+ * antigo só vê notas do sistema anterior, e nelas o dono da origem gravado pela F4 é o próprio `created_by`
+ * (migração 20261210000550: `origin_owner_id := created_by` na nota antiga) — a mesma regra do "só os seus" da v2.
+ */
+export interface FiscalOwnershipScope {
+  ownOnly?: boolean;
+}
+
+export interface FiscalDocumentListFilter {
+  /** Só as notas emitidas por esta pessoa. */
+  createdBy?: string;
+  /** FIX-O9 (item 9): página seguinte — só as criadas antes deste ponto (criação, id), na ordem da lista. */
+  before?: { createdAt: Date; id: string };
 }
 
 export interface FiscalDocumentView {
@@ -126,26 +144,14 @@ export interface FiscalAuditEvent extends FiscalActorContext {
   occurredAt: Date;
 }
 
+/**
+ * F4-L1 / FIX-O16 (I-2): o repositório do caminho antigo só LÊ as notas do sistema anterior (`model_version = 1` em toda
+ * leitura; nota nova não existe aqui). Não grava nota (a reconsulta antiga saiu: 410) — só insere a trilha de auditoria do
+ * download. O banco também recusa inserir pelo caminho antigo (migração 20261210001430).
+ */
 export interface FiscalDocumentRepository {
   findById(scope: FiscalScope, id: string): Promise<FiscalDocumentRecord | null>;
-  findByReference(
-    scope: FiscalScope,
-    type: FiscalDocumentType,
-    reference: string,
-  ): Promise<FiscalDocumentRecord | null>;
-  findByIssueIdempotencyKey(
-    scope: FiscalScope,
-    keyHash: string,
-  ): Promise<FiscalDocumentRecord | null>;
-  list(scope: FiscalScope, limit: number): Promise<FiscalDocumentRecord[]>;
-  insert(record: FiscalDocumentRecord): Promise<boolean>;
-  /** Desfaz a reserva ainda em 'submitting' (nada foi enviado ao provedor). F0-D6c. */
-  deleteSubmittingReservation(record: FiscalDocumentRecord): Promise<void>;
-  claimCancellation(
-    record: FiscalDocumentRecord,
-    keyHash: string,
-    requestHash: string,
-  ): Promise<FiscalDocumentRecord | null>;
-  update(record: FiscalDocumentRecord): Promise<FiscalDocumentRecord>;
+  /** `createdBy` filtra no próprio banco (antes do limite): "só os seus" nunca perde notas pela janela. FIX-O1. */
+  list(scope: FiscalScope, limit: number, filter?: FiscalDocumentListFilter): Promise<FiscalDocumentRecord[]>;
   recordAudit(event: FiscalAuditEvent): Promise<void>;
 }

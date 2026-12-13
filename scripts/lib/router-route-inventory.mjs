@@ -11,6 +11,11 @@ const SAFE_DYNAMIC_ROUTE_FIXTURES = new Map([
     "/dashboard/configuracoes/integracoes/:provider",
     "/dashboard/configuracoes/integracoes/resend",
   ],
+  // F4-I2: detalhe da nota fiscal. Um id que não existe só leitura: a tela mostra "nota não encontrada" e nada é criado nem enviado.
+  [
+    "/dashboard/fiscal/:id",
+    "/dashboard/fiscal/00000000-0000-4000-8000-000000000000",
+  ],
 ]);
 
 const MODULE_REGISTRY_PATH = "src/app/modules/registry.ts";

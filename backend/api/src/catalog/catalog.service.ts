@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { formatFiscalCode, normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import {
   PRICE_ADJUSTMENT_MAX_ITEMS,
   PRICE_ADJUSTMENT_TOKEN_TTL_MS,
@@ -17,7 +19,7 @@ import {
 import { DrizzleCatalogRepository } from './catalog.repository.js';
 import { CatalogError } from './catalog.errors.js';
 import { mergeCatalogPatch } from './catalog-prepare.js';
-import { CATALOG_LIMITS, validateCatalogItem } from './catalog-rules.js';
+import { CATALOG_LIMITS, catalogFiscalNotValidOnMessage, validateCatalogItem } from './catalog-rules.js';
 import { InMemoryCatalogRepository } from './in-memory-catalog.repository.js';
 
 import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
@@ -46,10 +48,12 @@ import type {
  *
  * - Cada escrita roda numa transação do escopo da empresa, com o evento da trilha na MESMA
  *   transação (falha da trilha desfaz a escrita).
- * - Códigos fiscais (NCM, CEST, NBS, cClassTrib) são conferidos contra as tabelas oficiais da A5:
- *   fora da tabela → 422 FISCAL_CODE_UNKNOWN; fora de vigência hoje → 422 FISCAL_CODE_EXPIRED;
- *   tabela do tipo ainda não carregada → aceito com aviso FISCAL_CODES_UNVERIFIED. Na edição só o
- *   código que mudou é reconferido (o que já estava gravado não trava outra alteração).
+ * - Códigos fiscais (NCM, CEST, NBS, cClassTrib) são conferidos contra as tabelas oficiais da A5, pela
+ *   data do dia DA EMPRESA (fuso da empresa, F4-B6; nunca o dia do servidor): fora da tabela inteira
+ *   (digitação) → 422 FISCAL_CODE_UNKNOWN; existe mas não vale na data → aceito com o aviso
+ *   FISCAL_CODE_NOT_VALID_ON (a emissão é que bloqueia, na C3); tabela do tipo ainda não carregada →
+ *   aceito com aviso FISCAL_CODES_UNVERIFIED. Na edição só o código que mudou é reconferido para o 422
+ *   (o que já estava gravado não trava outra alteração); o aviso vale para todo código do item.
  * - Criação idempotente: a `idempotencyKey` vira o id do item (hash de empresa + pessoa + chave);
  *   repetir devolve o mesmo item, e duas requisições ao mesmo tempo esbarram na chave primária.
  * - Reajuste em lote: prévia assinada (sem estado no servidor) e aplicação que trava as linhas,
@@ -66,6 +70,8 @@ export interface CatalogBackend<Tx = unknown> {
   transaction<T>(scope: CatalogScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para gravar a trilha junto; `undefined` em memória (grava direto, antes do fim). */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** Fuso (nome IANA) da empresa: decide o "hoje" da conferência fiscal. Sem ele, America/Sao_Paulo. */
+  businessTimeZone?(scope: CatalogScope): Promise<string>;
 }
 
 /** Idempotência da aplicação do reajuste. */
@@ -100,10 +106,14 @@ export function postgresCatalogBackend(database: DatabaseService, repository = n
     },
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
+    businessTimeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
   };
 }
 
-export function inMemoryCatalogBackend(repository = new InMemoryCatalogRepository()): CatalogBackend<InMemoryCatalogTransaction> {
+export function inMemoryCatalogBackend(
+  repository = new InMemoryCatalogRepository(),
+  options: { businessTimeZone?: (scope: CatalogScope) => Promise<string> } = {},
+): CatalogBackend<InMemoryCatalogTransaction> {
   const applied = new Map<string, { updated: number }>();
   const key = (scope: CatalogScope, keyHash: string) => JSON.stringify([scope.tenantId, scope.companyId, keyHash]);
   return {
@@ -118,17 +128,21 @@ export function inMemoryCatalogBackend(repository = new InMemoryCatalogRepositor
     },
     transaction: (_scope, work) => repository.transaction(work),
     auditTransaction: () => undefined,
+    ...(options.businessTimeZone ? { businessTimeZone: options.businessTimeZone } : {}),
   };
 }
 
-/** O que o catálogo usa das tabelas fiscais (FiscalReferenceService da A5 atende). */
+/** O que o catálogo usa das tabelas fiscais (FiscalReferenceService da A5/B6 atende). */
 export interface CatalogFiscalChecker {
   hasTable(scope: { tenantId: string }, type: FiscalCodeType): Promise<boolean>;
-  /** Código exato; lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
-  lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string }): Promise<{ code: string; description: string; valid: boolean }>;
+  /** Código exato na data `on` (AAAA-MM-DD, dia da empresa); lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
+  lookup(
+    scope: { tenantId: string },
+    input: { type: FiscalCodeType; code: string; on: string },
+  ): Promise<{ code: string; description: string; valid: boolean; validFrom?: string; validTo?: string | null }>;
 }
 
-export type CatalogWarningCode = CatalogIssue['code'] | 'FISCAL_CODES_UNVERIFIED' | 'FISCAL_WARNINGS_UNAVAILABLE';
+export type CatalogWarningCode = CatalogIssue['code'] | 'FISCAL_CODES_UNVERIFIED' | 'FISCAL_CODE_NOT_VALID_ON' | 'FISCAL_WARNINGS_UNAVAILABLE';
 
 /** F2-FIX2: reconfere o acesso com o item TRAVADO na transação (lança para negar e desfazer). */
 export type CatalogItemAuthorizer = (locked: CatalogItem) => void | Promise<void>;
@@ -140,7 +154,7 @@ export interface CatalogWarning {
   message: string;
 }
 
-export type CatalogApiErrorCode = 'FISCAL_CODE_UNKNOWN' | 'FISCAL_CODE_EXPIRED' | 'CATALOG_FISCAL_UNAVAILABLE';
+export type CatalogApiErrorCode = 'FISCAL_CODE_UNKNOWN' | 'CATALOG_FISCAL_UNAVAILABLE';
 
 /** Erro do serviço com status HTTP (`{ code, message }` com próxima ação; `details` para a tela). */
 export class CatalogApiError extends Error {
@@ -172,13 +186,14 @@ export interface PriceAdjustmentPreview {
   expiresAt: string;
 }
 
-type FiscalField = 'ncm' | 'cest' | 'nbs' | 'cClassTrib';
+type FiscalField = 'ncm' | 'cest' | 'nbs' | 'cClassTrib' | 'cTribNac';
 
 const FISCAL_FIELDS: ReadonlyArray<{ field: FiscalField; type: FiscalCodeType; label: string }> = [
   { field: 'ncm', type: 'ncm', label: 'NCM' },
   { field: 'cest', type: 'cest', label: 'CEST' },
   { field: 'nbs', type: 'nbs', label: 'NBS' },
   { field: 'cClassTrib', type: 'cclasstrib', label: 'cClassTrib' },
+  { field: 'cTribNac', type: 'ctribnac', label: 'código de tributação nacional (cTribNac)' },
 ];
 
 const UNVERIFIED_MESSAGE = 'A tabela oficial deste código ainda não foi carregada: conferimos só o formato. Revise quando a tabela estiver disponível.';
@@ -229,19 +244,50 @@ export class CatalogService<Tx> {
     const rules = validateCatalogItem(mergeCatalogPatch(item, {}))
       .filter((issue) => issue.severity === 'warning')
       .map((issue) => ({ code: issue.code, severity: 'warning' as const, ...(issue.field ? { field: issue.field } : {}), message: issue.message }));
-    const unverified: CatalogWarning[] = [];
+    const fiscalWarnings: CatalogWarning[] = [];
     try {
-      for (const { field, type } of FISCAL_FIELDS) {
+      const on = await this.factDate(scope);
+      for (const { field, type, label } of FISCAL_FIELDS) {
         const code = item.fiscal[field];
         if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
         if (!(await this.fiscal.hasTable({ tenantId: scope.tenantId }, type))) {
-          unverified.push({ code: 'FISCAL_CODES_UNVERIFIED', severity: 'warning', field: `fiscal.${field}`, message: UNVERIFIED_MESSAGE });
+          fiscalWarnings.push({ code: 'FISCAL_CODES_UNVERIFIED', severity: 'warning', field: `fiscal.${field}`, message: UNVERIFIED_MESSAGE });
+          continue;
         }
+        const found = await this.lookupOn(scope, type, code, on);
+        if (found && found.valid) continue;
+        fiscalWarnings.push({
+          code: 'FISCAL_CODE_NOT_VALID_ON',
+          severity: 'warning',
+          field: `fiscal.${field}`,
+          message: catalogFiscalNotValidOnMessage({
+            label, code: formatFiscalCode(type, code), on, ...(found?.validFrom ? { validFrom: found.validFrom } : {}), ...(found ? { validTo: found.validTo ?? null } : {}),
+          }),
+        });
       }
     } catch {
       return [...rules, { code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning', message: WARNINGS_UNAVAILABLE_MESSAGE }];
     }
-    return [...rules, ...unverified];
+    return [...rules, ...fiscalWarnings];
+  }
+
+  /**
+   * Dia da empresa (fuso da empresa) em que o código precisa valer: o relógio do serviço no fuso dela, nunca o
+   * dia do servidor. O catálogo não tem fato gerador; a emissão (C3) confere de novo pela data do documento.
+   */
+  private async factDate(scope: CatalogScope): Promise<string> {
+    const timeZone = this.backend.businessTimeZone ? await this.backend.businessTimeZone(scope) : DEFAULT_BUSINESS_TIME_ZONE;
+    return businessToday(new Date(this.now()), timeZone);
+  }
+
+  /** O código na tabela, na data; `null` quando não consta na tabela inteira (qualquer outra falha sobe). */
+  private async lookupOn(scope: CatalogScope, type: FiscalCodeType, code: string, on: string) {
+    try {
+      return await this.fiscal.lookup({ tenantId: scope.tenantId }, { type, code, on });
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'FISCAL_CODE_NOT_FOUND') return null;
+      throw error;
+    }
   }
 
   async create(ctx: CatalogContext<Tx>, input: CatalogItemInput, idempotencyKey: string): Promise<CatalogItemResult & { replayed: boolean }> {
@@ -443,43 +489,35 @@ export class CatalogService<Tx> {
 
   /**
    * Confere na tabela oficial cada código que veio (e, na edição, que mudou). Formato errado não é
-   * consultado: a regra do catálogo recusa com FISCAL_FORMAT_INVALID.
+   * consultado: a regra do catálogo recusa com FISCAL_FORMAT_INVALID. Só o código que NÃO consta na tabela
+   * inteira (digitação) recusa; o que existe mas não vale na data do dia da empresa grava e vira o aviso
+   * FISCAL_CODE_NOT_VALID_ON (F4-B6; a emissão bloqueia, não o cadastro).
    */
   private async assertFiscalCodes(scope: CatalogScope, fiscal: CatalogFiscalInput | undefined, before: CatalogFiscal | undefined): Promise<void> {
     if (!fiscal) return;
-    const problems: Array<{ field: string; code: string; reason: 'not_found' | 'expired'; label: string; type: FiscalCodeType }> = [];
+    const unknown: Array<{ field: string; code: string; label: string; type: FiscalCodeType }> = [];
+    let on: string | undefined;
     for (const { field, type, label } of FISCAL_FIELDS) {
       const code = fiscal[field];
       if (code === undefined || normalizeFiscalCode(type, code) === null) continue;
       if (before && before[field] === code) continue;
       if (!(await this.hasTable(scope, type))) continue;
-      let found: { valid: boolean } | null;
+      let found: unknown;
       try {
-        found = await this.fiscal.lookup({ tenantId: scope.tenantId }, { type, code });
-      } catch (error) {
-        if ((error as { code?: unknown } | null)?.code !== 'FISCAL_CODE_NOT_FOUND') throw fiscalUnavailable();
-        found = null;
+        on ??= await this.factDate(scope);
+        found = await this.lookupOn(scope, type, code, on);
+      } catch {
+        throw fiscalUnavailable();
       }
-      if (!found) problems.push({ field: `fiscal.${field}`, code, reason: 'not_found', label, type });
-      else if (!found.valid) problems.push({ field: `fiscal.${field}`, code, reason: 'expired', label, type });
+      if (!found) unknown.push({ field: `fiscal.${field}`, code, label, type });
     }
-    if (problems.length === 0) return;
-    const fields = problems.map(({ field, code, reason }) => ({ field, code, reason }));
-    const unknown = problems.find((problem) => problem.reason === 'not_found');
-    if (unknown) {
-      throw new CatalogApiError(
-        'FISCAL_CODE_UNKNOWN',
-        `O ${unknown.label} ${formatFiscalCode(unknown.type, unknown.code)} não está na tabela oficial. Confira os dígitos ou busque o código pela descrição.`,
-        422,
-        { fields },
-      );
-    }
-    const expired = problems[0]!;
+    const first = unknown[0];
+    if (!first) return;
     throw new CatalogApiError(
-      'FISCAL_CODE_EXPIRED',
-      `O ${expired.label} ${formatFiscalCode(expired.type, expired.code)} não vale mais na tabela oficial. Escolha o código atual (busque pela descrição).`,
+      'FISCAL_CODE_UNKNOWN',
+      `O ${first.label} ${formatFiscalCode(first.type, first.code)} não está na tabela oficial. Confira os dígitos ou busque o código pela descrição.`,
       422,
-      { fields },
+      { fields: unknown.map(({ field, code }) => ({ field, code, reason: 'not_found' })) },
     );
   }
 
@@ -547,6 +585,7 @@ function itemSnapshot(item: CatalogItem): Record<string, unknown> {
     nbs: item.fiscal.nbs ?? null,
     cClassTrib: item.fiscal.cClassTrib ?? null,
     serviceCodeLc116: item.fiscal.serviceCodeLc116 ?? null,
+    cTribNac: item.fiscal.cTribNac ?? null,
     variants: item.variants.length,
     kitComponents: item.kit?.components.length ?? 0,
   };

@@ -71,7 +71,11 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     repository: new DrizzleFinanceLedgerRepository(),
     setup: new DrizzleFinanceSetupRepository(),
     run: (scope, work) => database.withTenantScope(scope, work),
-    provision: (scope) => database.withTenantScope(scope, (tx) => provisionFinanceDefaults(tx, scope)),
+    // A conta padrão nasce aberta HOJE (relógio real); as datas deste teste são fixas: abre antes delas (determinístico).
+    provision: async (scope) => {
+      await database.withTenantScope(scope, (tx) => provisionFinanceDefaults(tx, scope));
+      await admin.query("UPDATE fin_bank_accounts SET opening_date = '2026-12-01' WHERE tenant_id = $1 AND company_id = $2", [scope.tenantId, scope.companyId]);
+    },
     freshScope: async () => scopes.a,
   });
   const context = (): ChargeContext => ({ actorId: 'user-financeiro', audit: async () => undefined, authorize: () => undefined });
@@ -110,7 +114,8 @@ describeWithDatabase('F3-E5: webhooks de pagamento no PostgreSQL', () => {
     installments.push(...draft.installments.map((item) => item.id));
     await seedTitle(scopes.b);
 
-    simulator = await startPartnerSimulator({});
+    // O parceiro paga no vencimento da 1ª parcela (dia fixo), não no relógio real: sem juros de atraso que dependam da data de hoje.
+    simulator = await startPartnerSimulator({ today: () => '2026-12-10' });
     const env: PaymentRouterEnv = { NODE_ENV: 'test', APP_PUBLIC_URL: 'https://app.dz23.test', PAYMENT_PIX_PROVIDER: 'none', PIX_SIMULATOR_URL: 'http://127.0.0.1:4630',
       PAYMENT_BOLETO_PROVIDER: 'simulador', PARTNER_SIMULATOR_URL: simulator.url, PAYMENT_CARD_PROVIDER: 'none' };
     const router = createPaymentProviderRouter({ env, connections: NO_PAYMENT_CONNECTIONS });

@@ -28,6 +28,7 @@ type FactsRow = {
   has_statement_import: boolean;
   has_reconciliation: boolean;
   has_charge: boolean;
+  has_fiscal_setup: boolean;
 };
 
 /**
@@ -42,6 +43,8 @@ type FactsRow = {
  * F3-FIX11 (junção da I8): conta bancária ativa, extrato importado (qualquer origem: OFX, CSV, PDF conferido, Open
  * Finance), conciliação não ignorada e não desfeita, cobrança que chegou ao provedor (nem 'criando' nem 'falhou').
  * As tabelas `fin_*` não têm demonstração; o RLS por empresa vale (sem escopo de conta: o fato é da empresa).
+ * F4-PEND-SRV (I7): emissão configurada = emissor fiscal com conexão validada (open_notas_br ou Focus) E certificado A1 ativo
+ * (o último de um estabelecimento ativo, sem remoção e dentro da validade), como a guarda da emissão o enxerga.
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -115,7 +118,20 @@ export class PostgresMissionsRepository implements MissionsRepository {
                 WHERE u.tenant_id = r.tenant_id AND u.company_id = r.company_id AND u.reconciliation_id = r.id)) AS has_reconciliation,
           EXISTS (SELECT 1 FROM public.fin_charges c
             WHERE c.tenant_id = ${tenantId} AND c.company_id = ${companyId}
-              AND c.status NOT IN ('criando', 'falhou')) AS has_charge
+              AND c.status NOT IN ('criando', 'falhou')) AS has_charge,
+          (EXISTS (SELECT 1 FROM public.integration_connections ic
+             WHERE ic.tenant_id::text = ${tenantId} AND ic.company_id::text = ${companyId}
+               AND ic.provider_id IN ('open_notas_br', 'focus_nfe') AND ic.status = 'connected')
+           AND EXISTS (SELECT 1 FROM (
+               SELECT DISTINCT ON (fc.establishment_id) fc.id, fc.establishment_id, fc.not_after
+                 FROM public.fiscal_certificates fc
+                WHERE fc.tenant_id = ${tenantId} AND fc.company_id = ${companyId}
+                ORDER BY fc.establishment_id, fc.created_at DESC, fc.id DESC) AS latest
+             JOIN public.company_establishments e
+               ON e.tenant_id = ${tenantId} AND e.company_id = ${companyId} AND e.id = latest.establishment_id AND e.active
+             WHERE latest.not_after > now()
+               AND NOT EXISTS (SELECT 1 FROM public.fiscal_certificate_removals r
+                 WHERE r.tenant_id = ${tenantId} AND r.company_id = ${companyId} AND r.certificate_id = latest.id))) AS has_fiscal_setup
         FROM (SELECT 1) AS one
         LEFT JOIN settings s ON true
       `),
@@ -145,6 +161,7 @@ export class PostgresMissionsRepository implements MissionsRepository {
         hasStatementImport: row.has_statement_import === true,
         hasReconciliation: row.has_reconciliation === true,
         hasCharge: row.has_charge === true,
+        hasFiscalSetup: row.has_fiscal_setup === true,
       },
     };
   }

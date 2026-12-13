@@ -20,6 +20,7 @@ import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
 import { isUuid } from './sales-prepare.js';
 import { DrizzleSalesRepository } from './sales.repository.js';
+import { postgresSaleFiscalView } from './sales-fiscal-view.js';
 import { addDays, canonicalQuantity, computeTotals, defaultInstallments } from './sales-totals.js';
 
 import type {
@@ -38,7 +39,7 @@ import type { PartiesRepository, Party } from '../parties/parties.types.js';
 import type { PricingRepository } from '../pricing/pricing.repository.js';
 import type { PriceList, PricingCatalogItem } from '../pricing/pricing.types.js';
 import type { InMemorySalesTransaction } from './in-memory-sales.repository.js';
-import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleReceivableStatus } from './sales.ports.js';
+import type { CommissionsPort, InventoryPort, ReceivablesPort, SaleFiscalDocumentSummary, SaleFiscalView, SaleReceivableStatus } from './sales.ports.js';
 import type {
   SalesDocumentDraft,
   SalesDocumentPatch,
@@ -88,7 +89,9 @@ export type SalesApiErrorCode =
   | 'SALES_QUOTE_CONVERTED_AT_POS'
   // F3-H3: troca do dono da venda confirmada.
   | 'SALE_OWNER_CHANGE_FORBIDDEN'
-  | 'SALE_OWNER_CHANGE_NOT_ALLOWED';
+  | 'SALE_OWNER_CHANGE_NOT_ALLOWED'
+  // F4-H1: venda com nota fiscal viva.
+  | 'SALE_LOCKED_BY_FISCAL_DOCUMENT';
 
 type SalesErrorCodeForApi = Exclude<SalesError['code'], 'SALES_TRANSITION_INVALID'>;
 
@@ -172,6 +175,8 @@ export interface SalesStore<Tx = unknown> {
   creditOverridden?(scope: SalesScope, saleId: string): Promise<boolean>;
   /** Na memória (sem trilha consultável): anota a venda liberada. No Postgres a trilha já guarda. */
   noteCreditOverride?(scope: SalesScope, saleId: string): void;
+  /** F4-H1: notas fiscais da venda (mostrar a nota e travar a venda com nota viva). Sem ela, nenhuma trava fiscal. */
+  readonly fiscal?: SaleFiscalView<Tx>;
 }
 
 export type PartyCreditSnapshot = { creditLimitCents: number | null; creditStatus: Party['creditStatus'] };
@@ -183,6 +188,7 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
     transaction: (scope, work) => database.withTenantScope(scope, work),
     nextNumber: (tx, scope, kind) => sequences.next(tx, scope, kind),
     auditTransaction: (tx) => tx,
+    fiscal: postgresSaleFiscalView(database),
     async lockPartyCredit(tx, scope, partyId) {
       if (!isUuid(partyId)) return null;
       const [row] = await tx.select({ creditLimit: partiesTable.creditLimit, creditStatus: partiesTable.creditStatus })
@@ -205,7 +211,7 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
 export type InMemorySalesStore = SalesStore<InMemorySalesTransaction> & { readonly repository: InMemorySalesRepository };
 
 /** App de teste e desenvolvimento sem banco: transações em série; a que falha desfaz documento e número. */
-export function inMemorySalesStore(repository = new InMemorySalesRepository()): InMemorySalesStore {
+export function inMemorySalesStore(repository = new InMemorySalesRepository(), options: { fiscal?: SaleFiscalView<InMemorySalesTransaction> } = {}): InMemorySalesStore {
   const counters = new Map<string, number>();
   const overridden = new Set<string>();
   const saleKey = (scope: SalesScope, saleId: string) => JSON.stringify([scope.tenantId, scope.companyId, saleId]);
@@ -232,6 +238,7 @@ export function inMemorySalesStore(repository = new InMemorySalesRepository()): 
     noteCreditOverride: (scope, saleId) => {
       overridden.add(saleKey(scope, saleId));
     },
+    ...(options.fiscal ? { fiscal: options.fiscal } : {}),
   };
 }
 
@@ -298,6 +305,8 @@ export interface SalesDocumentCommand {
   internalNotes?: string;
   fiscalNotes?: string;
   fiscalOperationNature?: string;
+  /** F4-H1: regra de operação da C2 (natureza de operação) para a nota da venda. */
+  fiscalOperationRuleId?: string;
   opportunityId?: string;
   contractId?: string;
   /** Confirmar acima do limite de crédito (exige `sales.approve`; auditado). */
@@ -305,7 +314,7 @@ export interface SalesDocumentCommand {
 }
 
 type Clearable = 'salespersonId' | 'priceListId' | 'validUntil' | 'deliveryDate' | 'financeCategoryId' | 'costCenterId'
-  | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'opportunityId' | 'contractId';
+  | 'bankAccountId' | 'discount' | 'notes' | 'internalNotes' | 'fiscalNotes' | 'fiscalOperationNature' | 'fiscalOperationRuleId' | 'opportunityId' | 'contractId';
 
 /** Alteração: campo ausente mantém; `null` limpa (só os opcionais). */
 export type SalesPatchCommand =
@@ -378,7 +387,7 @@ export function todayInBrazil(now: Date = new Date()): string {
  */
 export function idempotentSalesId(scope: SalesScope, actorId: string, purpose: string, idempotencyKey: string): string {
   // HKDF (não hash de senha): o id só precisa ser estável e não reversível; CodeQL js/insufficient-password-hash.
-  const material = `${scope.tenantId} ${scope.companyId} ${actorId} ${purpose} ${idempotencyKey}`;
+  const material = `${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${purpose}\u0000${idempotencyKey}`;
   const hex = Buffer.from(hkdfSync('sha256', material, 'dz23-sales-idempotency', 'f2-c4:sales', 16)).toString('hex');
   const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -398,11 +407,25 @@ type CreditDecision = { overridden: false } | { overridden: true; details: Recor
 
 const ACTIVE_CONVERSION = new Set(['rascunho', 'enviado', 'aprovado']);
 const CANCELLED_STATUSES = new Set<string>(SALES_CANCELLED_STATUSES);
+// F4-H1: campos que não mudam a nota: com nota viva, a venda ainda aceita observações e a troca do dono (carteira).
+const FISCAL_FREE_FIELDS = new Set<string>(['notes', 'internalNotes', 'ownerId']);
 // F3-H3: na venda confirmada, além das observações, o dono (com sales.approve; ver `lockedPatch`).
-const CONFIRMED_SALE_FIELDS = new Set<string>([...SALE_CONFIRMED_EDITABLE_FIELDS, 'ownerId']);
+// F4-H1: e a natureza de operação (regra da C2) — só sem nota viva (`assertNoLiveFiscalDocument`).
+const CONFIRMED_SALE_FIELDS = new Set<string>([...SALE_CONFIRMED_EDITABLE_FIELDS, 'ownerId', 'fiscalOperationRuleId']);
 
 function isCancelled(status: string): boolean {
   return CANCELLED_STATUSES.has(status);
+}
+
+/**
+ * F4-FIX-DS-C: a venda espelho do PDV guarda nas observações internas de qual venda do caixa veio (`{"pdvSaleId": ...}`).
+ * É por essa marca que o cancelamento pela tela de Vendas é mandado ao caixa e que a venda acha a NFC-e: ela não muda nem
+ * sai (o banco confere de novo: SALE_POS_MARKER_IMMUTABLE).
+ */
+function assertPosMarkerKept(doc: SalesDocument, command: SalesPatchCommand): void {
+  const marker = doc.kind === 'venda' ? readPosMirrorMarker(doc.internalNotes) : null;
+  if (marker === null || command.internalNotes === undefined || readPosMirrorMarker(command.internalNotes) === marker) return;
+  throw new SalesApiError(409, 'SALE_FROM_POS', 'Esta venda veio do PDV: as observações internas guardam a ligação com a venda do caixa e não mudam por aqui. Use as observações.');
 }
 const KIND_LABEL: Record<SalesDocumentKind, string> = { orcamento: 'Orçamento', pedido: 'Pedido', venda: 'Venda' };
 
@@ -429,6 +452,26 @@ export class SalesService<Tx = unknown> {
 
   list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> {
     return this.store.repository.list(scope, query);
+  }
+
+  /**
+   * F4-H1: as notas fiscais da venda (todas as tentativas, mais nova primeiro) e as vivas. Orçamento e pedido: nenhuma.
+   */
+  async fiscalView(scope: SalesScope, doc: SalesDocument): Promise<{ documents: SaleFiscalDocumentSummary[]; live: SaleFiscalDocumentSummary[] }> {
+    if (doc.kind !== 'venda' || !this.store.fiscal) return { documents: [], live: [] };
+    const documents = await this.store.fiscal.documentsForSale(scope, doc.id);
+    return { documents, live: documents.filter((document) => document.live) };
+  }
+
+  /** F4-H1: venda com nota viva não cancela nem muda o que vai na nota (cancele a nota antes). */
+  private async assertNoLiveFiscalDocument(scope: SalesScope, saleId: string, tx?: Tx): Promise<void> {
+    if (!this.store.fiscal) return;
+    const live = (await this.store.fiscal.documentsForSale(scope, saleId, tx)).find((document) => document.live);
+    if (live) {
+      throw new SalesApiError(409, 'SALE_LOCKED_BY_FISCAL_DOCUMENT',
+        'Esta venda tem nota fiscal em andamento ou autorizada. Para alterar ou cancelar a venda, cancele a nota antes (Notas fiscais › a nota › Cancelar).',
+        { documentId: live.id, type: live.type, status: live.status });
+    }
   }
 
   /** Parcelas a receber da venda (status lido do financeiro pela porta). Orçamento e pedido: nenhuma. */
@@ -493,10 +536,14 @@ export class SalesService<Tx = unknown> {
       const seen = await this.store.repository.get(scope, id);
       if (!seen) throw salesDocumentNotFound();
       context.authorize(seen.ownerId, 'edit');
+      assertPosMarkerKept(seen, command);
+      const touchesFiscal = seen.kind === 'venda' && fields.some((field) => !FISCAL_FREE_FIELDS.has(field));
+      if (touchesFiscal) await this.assertNoLiveFiscalDocument(scope, id);
       const settings = await this.store.repository.getSettings(scope);
       const patch = await this.preparePatch(context, seen, command, settings);
       return await this.store.transaction(scope, async (tx) => {
         const current = await this.lockUnchanged(tx, context, seen, 'edit');
+        if (touchesFiscal) await this.assertNoLiveFiscalDocument(scope, current.id, tx);
         const { before, after } = await this.store.repository.update(tx, scope, current.id, patch, actorId);
         await context.audit({
           action: 'sales.document.update',
@@ -740,6 +787,7 @@ export class SalesService<Tx = unknown> {
       }
       if (seen.kind === 'venda') {
         // Leitura antes da transação (a porta lê com conexão própria); dentro, o resultado do cancelamento reconfere.
+        await this.assertNoLiveFiscalDocument(scope, id);
         const statuses = await this.receivables.statusForSale(scope, id);
         if (statuses.some((row) => row.status === 'paga' || row.paidCents > 0)) throw saleHasPayments();
       }
@@ -762,6 +810,8 @@ export class SalesService<Tx = unknown> {
           return after;
         }
         if (current.status !== 'confirmada') throw invalidTransition();
+        // Com a venda travada: a emissão da nota (que trava a mesma linha) e o cancelamento entram em fila.
+        await this.assertNoLiveFiscalDocument(scope, id, tx);
         const result = await this.receivables.cancelForSale(tx, { saleId: id, reason: input.reason });
         // Baixa feita entre a leitura e o cancelamento: a transação desfaz o que a porta cancelou.
         if (result.paid > 0) throw saleHasPayments();
@@ -970,6 +1020,7 @@ export class SalesService<Tx = unknown> {
       internalNotes: command.internalNotes,
       fiscalNotes: command.fiscalNotes,
       fiscalOperationNature: command.fiscalOperationNature,
+      fiscalOperationRuleId: command.fiscalOperationRuleId,
       origin: extra.origin,
       sourceDocumentId: extra.sourceDocumentId,
       opportunityId: command.opportunityId,
@@ -1365,6 +1416,7 @@ function sameRestOfBody(doc: SalesDocument, input: SalesDocumentCommand & { kind
     && storedReference(doc.costCenterId) === storedReference(input.costCenterId)
     && storedReference(doc.bankAccountId) === storedReference(input.bankAccountId)
     && storedText(doc.fiscalOperationNature) === storedText(input.fiscalOperationNature)
+    && sameId(doc.fiscalOperationRuleId, input.fiscalOperationRuleId)
     && storedText(doc.notes) === storedText(input.notes)
     && storedText(doc.internalNotes) === storedText(input.internalNotes)
     && storedText(doc.fiscalNotes) === storedText(input.fiscalNotes)
@@ -1435,6 +1487,7 @@ function commandFromDocument(doc: SalesDocument): SalesDocumentCommand {
     internalNotes: doc.internalNotes,
     fiscalNotes: doc.fiscalNotes,
     fiscalOperationNature: doc.fiscalOperationNature,
+    fiscalOperationRuleId: doc.fiscalOperationRuleId,
     opportunityId: doc.opportunityId,
     contractId: doc.contractId,
   }) as SalesDocumentCommand;

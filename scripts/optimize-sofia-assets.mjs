@@ -65,7 +65,7 @@ async function main() {
   if (!exists) {
     console.error(
       `[sofia] source dir not found: ${SOURCE_DIR}\n` +
-        `Place normalized originals there (see docs/SOFIA_ASSET_MIGRATION_INVENTORY.md).`,
+        `Place the normalized originals there.`,
     );
     process.exit(CHECK_ONLY ? 1 : 0);
   }

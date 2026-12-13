@@ -9,6 +9,7 @@
 import { bankConnectionsHealthEntry } from '../../banking/connections/connections.health.js';
 import { bcbSgsHealthEntry } from './providers/bcb-sgs.health.js';
 import { financeWorkerHealthEntry } from './providers/finance-worker.health.js';
+import { fiscalIssuerHealthEntry, focusReserveHealthEntry } from '../../fiscal/providers/fiscal-health.js';
 import { emailHealthEntry, whatsappHealthEntry } from './providers/messaging.health.js';
 import { dunningSmsHealthEntry } from '../../dunning/channels/sms.channel.js';
 import { openFinanceHealthEntry } from './providers/open-finance.health.js';
@@ -35,6 +36,9 @@ export const PROVIDER_HEALTH_FACTORIES: readonly ProviderHealthEntryFactory[] = 
   bcbSgsHealthEntry,
   serasaHealthEntry,
   financeWorkerHealthEntry,
+  // F4-D5 (DEC-69): emissor fiscal principal e a reserva Focus (desligada por padrão).
+  fiscalIssuerHealthEntry,
+  focusReserveHealthEntry,
 ]);
 
 export function createProviderHealthEntries(deps: ProviderHealthDeps): ProviderHealthEntry[] {

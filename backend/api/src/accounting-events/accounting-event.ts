@@ -54,6 +54,14 @@ export const ACCOUNTING_EVENT_TYPES = [
   'payment.batch.executed',
   'banking.reconciliation.confirmed',
   'banking.reconciliation.undone',
+  // F4-H3 (adendo F4 da ADR-0003): fatos fiscais (domínio `fiscal`) e, para o contrato F3↔F4 da H4 (ADR-0006 §2.2/§2.4),
+  // a retenção na fonte como baixa sem caixa no razão por competência (domínio `finance`).
+  'fiscal.document.authorized',
+  'fiscal.document.cancelled',
+  'fiscal.document.returned',
+  'fiscal.received.registered',
+  'finance.withholding.recorded',
+  'finance.withholding.reversed',
 ] as const;
 export type AccountingEventType = (typeof ACCOUNTING_EVENT_TYPES)[number];
 
@@ -63,16 +71,47 @@ export const ACCOUNTING_EVENT_TYPE_VERSIONS: Readonly<Record<AccountingEventType
 );
 
 /** Tipos que desfazem outro evento: exigem `reversalOf` (e só eles podem ter). */
-export const ACCOUNTING_REVERSAL_TYPES: readonly AccountingEventType[] = ['finance.settlement.reversed', 'finance.transfer.reversed', 'banking.reconciliation.undone'];
+export const ACCOUNTING_REVERSAL_TYPES: readonly AccountingEventType[] = ['finance.settlement.reversed', 'finance.transfer.reversed', 'banking.reconciliation.undone',
+  'fiscal.document.cancelled', 'finance.withholding.reversed'];
 
-export const ACCOUNTING_SOURCE_DOMAINS = ['finance', 'payments', 'banking'] as const;
+/** O que cada estorno desfaz (o banco confere igual: `DZ23_ACCOUNTING_EVENT_REVERSAL_TYPE`). */
+export const ACCOUNTING_REVERSAL_TARGETS: Readonly<Partial<Record<AccountingEventType, readonly AccountingEventType[]>>> = Object.freeze({
+  'finance.settlement.reversed': ['finance.settlement.created'],
+  'finance.transfer.reversed': ['finance.transfer.created'],
+  'banking.reconciliation.undone': ['banking.reconciliation.confirmed'],
+  'fiscal.document.cancelled': ['fiscal.document.authorized', 'fiscal.document.returned'],
+  'finance.withholding.reversed': ['finance.withholding.recorded'],
+});
+
+export const ACCOUNTING_SOURCE_DOMAINS = ['finance', 'payments', 'banking', 'fiscal'] as const;
 export type AccountingSourceDomain = (typeof ACCOUNTING_SOURCE_DOMAINS)[number];
 
 export const ACCOUNTING_VALUE_ROLES = [
   'principal', 'multa', 'juros', 'desconto', 'acrescimo_renegociacao', 'abatimento_renegociacao', 'tarifa', 'transferencia_saida',
   'transferencia_entrada', 'saldo_inicial', 'recebido_sem_titulo', 'estorno_provedor',
+  // F4-H3: valores do documento fiscal (informativos, `basis: null`, fora do razão) e a retenção da H4 (no razão, competência).
+  'valor_documento', 'tributo_destacado', 'tributo_retido', 'tributo_informativo', 'retencao',
 ] as const;
 export type AccountingValueRole = (typeof ACCOUNTING_VALUE_ROLES)[number];
+
+/** Papéis só dos eventos fiscais (sempre fora do razão). */
+export const ACCOUNTING_FISCAL_VALUE_ROLES: readonly AccountingValueRole[] = ['valor_documento', 'tributo_destacado', 'tributo_retido', 'tributo_informativo'];
+/** Papéis que levam o tipo do tributo na linha (`taxKind`). */
+export const ACCOUNTING_TAX_VALUE_ROLES: readonly AccountingValueRole[] = ['tributo_destacado', 'tributo_retido', 'tributo_informativo', 'retencao'];
+const WITHHOLDING_TYPES: readonly AccountingEventType[] = ['finance.withholding.recorded', 'finance.withholding.reversed'];
+
+/** Tributos do evento: o mesmo catálogo do motor (`TAX_KINDS`, C1; teste de igualdade em accounting-event-fiscal.test.ts). */
+export const ACCOUNTING_TAX_KINDS = ['icms', 'icms_st', 'icms_difal', 'fcp', 'ipi', 'pis', 'cofins', 'iss',
+  'irrf', 'csll', 'inss', 'pis_retido', 'cofins_retido', 'cbs', 'ibs_uf', 'ibs_mun', 'is'] as const;
+export type AccountingTaxKind = (typeof ACCOUNTING_TAX_KINDS)[number];
+
+/** Retenções na fonte do contrato F3↔F4 (ADR-0006 §2.2): subconjunto dos tributos. */
+export const ACCOUNTING_WITHHOLDING_KINDS = ['iss', 'irrf', 'pis_retido', 'cofins_retido', 'csll', 'inss'] as const satisfies readonly AccountingTaxKind[];
+export type AccountingWithholdingKind = (typeof ACCOUNTING_WITHHOLDING_KINDS)[number];
+
+/** Ambiente do documento fiscal: só `producao` vale para a contabilidade (`isAccountingRelevant`). */
+export const ACCOUNTING_FISCAL_ENVIRONMENTS = ['simulacao', 'homologacao', 'producao'] as const;
+export type AccountingFiscalEnvironment = (typeof ACCOUNTING_FISCAL_ENVIRONMENTS)[number];
 
 export const ACCOUNTING_ACTOR_KINDS = ['user', 'system', 'provider', 'job', 'migration'] as const;
 export type AccountingActorKind = (typeof ACCOUNTING_ACTOR_KINDS)[number];
@@ -89,6 +128,8 @@ export interface AccountingEventLine {
   costCenterId: string | null;
   bankAccountId: string | null;
   ledgerEntryId: string | null;
+  /** F4-H3: tributo da linha — obrigatório nos papéis `tributo_*` e `retencao`, proibido nos demais. */
+  taxKind?: AccountingTaxKind;
 }
 
 /** Ligações SEM dado pessoal (só ids e códigos). Campo novo opcional não muda versão. */
@@ -112,6 +153,23 @@ export interface AccountingEventRefs {
   ruleId?: string | null;
   previousDueDate?: string;
   newDueDate?: string;
+  /** F4-H3: nota emitida (fiscal_documents) — eventos fiscais e retenções da H4. */
+  fiscalDocumentId?: string;
+  /** F4-H3: chave de acesso (44 posições; 50 na NFS-e Nacional). A NFS-e municipal não tem. */
+  accessKey?: string;
+  fiscalEnvironment?: AccountingFiscalEnvironment;
+  /** Modelo do documento (`nfe`, `nfce`, `nfse`, `nfse_nacional`, `cte`…). */
+  fiscalModel?: string;
+  /** Finalidade da nota emitida (`normal`, `devolucao`, `complementar`, `ajuste`). */
+  fiscalPurpose?: string;
+  /** Snapshot do cálculo que produziu os valores (C1). */
+  calculationId?: string;
+  /** Nota original de uma devolução. */
+  returnedDocumentId?: string;
+  /** Nota recebida (fiscal_received_documents). */
+  receivedDocumentId?: string;
+  /** Tributo retido (eventos `finance.withholding.*`). */
+  taxKind?: AccountingWithholdingKind;
 }
 
 /** O evento como é gravado em `accounting_events.payload` (sem `seq`, `recordedAt` e `payloadSha256`, que vêm do banco). */
@@ -122,7 +180,10 @@ export interface AccountingEventPayload {
   typeVersion: number;
   tenantId: string;
   companyId: string;
-  /** Reservado: ainda não existe estabelecimento (ADR-0002 D-02). */
+  /**
+   * Estabelecimento (ADR-0005). F4-H3: preenchido só nos eventos do domínio `fiscal` (a nota sai por um CNPJ); os da F3
+   * continuam `null` (o financeiro é da empresa).
+   */
   establishmentId: string | null;
   occurredOn: string;
   competence: string | null;
@@ -216,11 +277,16 @@ const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/u;
 const COMPETENCE = /^\d{4}-(0[1-9]|1[0-2])$/u;
 const SAFE_ID = /^[A-Za-z0-9_.:-]{1,200}$/u;
 const CODE = /^[a-z][a-z0-9_.-]{0,79}$/u;
+/** Chave de acesso: 44 posições (CNPJ alfanumérico, NT Conjunta 2025.001) ou 50 dígitos (NFS-e Nacional). */
+const ACCESS_KEY = /^(?:[0-9A-Z]{44}|[0-9]{50})$/u;
 /** Chaves de `refs` que só aceitam ids (uuid). */
-const REF_UUIDS = ['documentId', 'settlementId', 'transferId', 'renegotiationId', 'chargeId', 'batchId', 'batchItemId', 'reconciliationId', 'unappliedPaymentId'] as const;
+const REF_UUIDS = ['documentId', 'settlementId', 'transferId', 'renegotiationId', 'chargeId', 'batchId', 'batchItemId', 'reconciliationId', 'unappliedPaymentId',
+  'fiscalDocumentId', 'calculationId', 'returnedDocumentId', 'receivedDocumentId'] as const;
 const REF_UUID_LISTS = ['installmentIds', 'settlementIds', 'bankTransactionIds'] as const;
-const REF_CODES = ['origin', 'method', 'reason'] as const;
-const REF_KEYS = new Set<string>([...REF_UUIDS, ...REF_UUID_LISTS, ...REF_CODES, 'partyId', 'ruleId', 'previousDueDate', 'newDueDate']);
+const REF_CODES = ['origin', 'method', 'reason', 'fiscalModel', 'fiscalPurpose'] as const;
+const REF_KEYS = new Set<string>([...REF_UUIDS, ...REF_UUID_LISTS, ...REF_CODES, 'partyId', 'ruleId', 'previousDueDate', 'newDueDate', 'accessKey',
+  'fiscalEnvironment', 'taxKind']);
+const LINE_KEYS = ['role', 'amountCents', 'basis', 'categoryId', 'costCenterId', 'bankAccountId', 'ledgerEntryId', 'taxKind'];
 
 const invalid = (message: string) => new AccountingEventError('ACCOUNTING_EVENT_INVALID', message);
 
@@ -246,16 +312,22 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
   if (typeof payload.source.entityId !== 'string' || !SAFE_ID.test(payload.source.entityId)) throw invalid('Id da origem inválido.');
   if (typeof payload.source.eventId !== 'string' || !SAFE_ID.test(payload.source.eventId)) throw invalid('Id do fato (idempotência) inválido.');
   if (payload.id !== accountingEventId(payload, domain, payload.source.eventId)) throw invalid('Id do evento não bate com a origem.');
-  if (payload.establishmentId !== null) throw invalid('Estabelecimento ainda não existe (ADR-0002 D-02).');
+  const fiscal = domain === 'fiscal';
+  if (fiscal !== type.startsWith('fiscal.')) throw invalid('Evento fiscal só no domínio fiscal (e o domínio fiscal só com evento fiscal).');
+  if (fiscal) uuidOrNull(payload.establishmentId, 'Estabelecimento');
+  if (fiscal ? payload.establishmentId === null : payload.establishmentId !== null) {
+    throw invalid(fiscal ? 'Evento fiscal sem o estabelecimento que emitiu ou recebeu a nota.' : 'Estabelecimento só nos eventos fiscais (o financeiro é da empresa).');
+  }
   if (typeof payload.occurredOn !== 'string' || !DATE.test(payload.occurredOn)) throw invalid('Data do fato: AAAA-MM-DD.');
   if (payload.competence !== null && (typeof payload.competence !== 'string' || !COMPETENCE.test(payload.competence))) throw invalid('Competência: AAAA-MM.');
   if (!isBusinessTimeZone(payload.timezone)) throw invalid('Fuso do evento desconhecido (nome IANA, ex.: America/Sao_Paulo).');
   if (payload.direction !== null) oneOf(payload.direction, ['receber', 'pagar'] as const, 'Direção');
   if (payload.currency !== 'BRL') throw invalid('Moeda: só BRL.');
   if (!Array.isArray(payload.lines) || payload.lines.length > 2000) throw invalid('Linhas do evento: lista de até 2000.');
+  const withholding = WITHHOLDING_TYPES.includes(type);
   let total = 0;
   for (const line of payload.lines) {
-    oneOf(line?.role, ACCOUNTING_VALUE_ROLES, 'Papel do valor');
+    const role = oneOf(line?.role, ACCOUNTING_VALUE_ROLES, 'Papel do valor');
     if (!Number.isSafeInteger(line.amountCents) || line.amountCents === 0) throw invalid('Valor da linha: centavos inteiros diferentes de zero.');
     if (line.basis !== null) oneOf(line.basis, ['competencia', 'caixa'] as const, 'Base');
     uuidOrNull(line.categoryId, 'Categoria');
@@ -263,13 +335,18 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
     uuidOrNull(line.bankAccountId, 'Conta');
     uuidOrNull(line.ledgerEntryId, 'Linha do razão');
     if ((line.basis === null) !== (line.ledgerEntryId === null)) throw invalid('Linha com base precisa da linha do razão (e vice-versa).');
-    if (Object.keys(line).some((key) => !['role', 'amountCents', 'basis', 'categoryId', 'costCenterId', 'bankAccountId', 'ledgerEntryId'].includes(key))) {
-      throw invalid('Linha com campo fora do contrato.');
-    }
+    if (Object.keys(line).some((key) => !LINE_KEYS.includes(key))) throw invalid('Linha com campo fora do contrato.');
+    validateFiscalLine(line, role, fiscal, withholding, payload.refs);
     total += line.amountCents;
   }
   if (!Number.isSafeInteger(total) || payload.totalCents !== total) throw invalid('Total do evento diferente da soma das linhas.');
   validateRefs(payload.refs);
+  if (fiscal && (payload.refs.fiscalEnvironment === undefined || (payload.refs.fiscalDocumentId === undefined) === (payload.refs.receivedDocumentId === undefined))) {
+    throw invalid('Evento fiscal precisa do ambiente (simulação, homologação ou produção) e de UMA nota (emitida ou recebida).');
+  }
+  if (withholding && (payload.refs.fiscalEnvironment === undefined || payload.refs.fiscalDocumentId === undefined || payload.refs.taxKind === undefined)) {
+    throw invalid('Retenção precisa da nota, do ambiente e do tributo retido.');
+  }
   const reversal = ACCOUNTING_REVERSAL_TYPES.includes(type);
   if (reversal) uuidOrNull(payload.reversalOf, 'Evento estornado');
   if (reversal !== (payload.reversalOf !== null)) throw invalid(reversal ? 'Estorno sem o evento original.' : 'Só estorno aponta para outro evento.');
@@ -292,6 +369,26 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
   if (typeof payload.audit.auditAction !== 'string' || !CODE.test(payload.audit.auditAction)) throw invalid('Ação da trilha inválida.');
 }
 
+/**
+ * F4-H3: papéis fiscais só em evento fiscal e sempre fora do razão; `retencao` só na retenção da H4, sempre no razão por
+ * competência e sem conta bancária (baixa sem caixa, ADR-0006 §2.2); tributo na linha só nos papéis de tributo.
+ */
+function validateFiscalLine(line: AccountingEventLine, role: AccountingValueRole, fiscal: boolean, withholding: boolean, refs: AccountingEventRefs): void {
+  const fiscalRole = ACCOUNTING_FISCAL_VALUE_ROLES.includes(role);
+  if (fiscal !== fiscalRole) throw invalid(fiscal ? 'Evento fiscal só com os papéis do documento fiscal.' : 'Papel do documento fiscal só no evento fiscal.');
+  if (fiscalRole && line.basis !== null) throw invalid('Valor do documento fiscal fica fora do razão (base nula).');
+  if (withholding !== (role === 'retencao')) throw invalid(withholding ? 'Retenção só com o papel retencao.' : 'Papel retencao só no evento de retenção.');
+  if (role === 'retencao' && (line.basis !== 'competencia' || line.bankAccountId !== null)) {
+    throw invalid('Retenção entra no razão só por competência, sem conta bancária (baixa sem caixa).');
+  }
+  if (ACCOUNTING_TAX_VALUE_ROLES.includes(role)) {
+    oneOf(line.taxKind, ACCOUNTING_TAX_KINDS, 'Linha de tributo sem o tipo do tributo');
+    if (role === 'retencao' && line.taxKind !== refs?.taxKind) throw invalid('Tributo da linha de retenção diferente do tributo do evento.');
+  } else if (line.taxKind !== undefined) {
+    throw invalid('Tipo do tributo só nas linhas de tributo.');
+  }
+}
+
 function validateRefs(refs: AccountingEventRefs): void {
   if (!refs || typeof refs !== 'object' || Array.isArray(refs)) throw invalid('Ligações do evento ausentes.');
   for (const key of Object.keys(refs)) if (!REF_KEYS.has(key)) throw invalid(`Ligação fora do contrato: ${key}.`);
@@ -306,4 +403,17 @@ function validateRefs(refs: AccountingEventRefs): void {
   if (refs.ruleId !== undefined) uuidOrNull(refs.ruleId, 'ruleId');
   for (const key of REF_CODES) if (refs[key] !== undefined && (typeof refs[key] !== 'string' || !CODE.test(refs[key]))) throw invalid(`${key}: código curto em minúsculas.`);
   for (const key of ['previousDueDate', 'newDueDate'] as const) if (refs[key] !== undefined && (typeof refs[key] !== 'string' || !DATE.test(refs[key]))) throw invalid(`${key}: AAAA-MM-DD.`);
+  if (refs.accessKey !== undefined && (typeof refs.accessKey !== 'string' || !ACCESS_KEY.test(refs.accessKey))) throw invalid('accessKey: chave de acesso (44 ou 50 posições).');
+  if (refs.fiscalEnvironment !== undefined) oneOf(refs.fiscalEnvironment, ACCOUNTING_FISCAL_ENVIRONMENTS, 'Ambiente fiscal');
+  if (refs.taxKind !== undefined) oneOf(refs.taxKind, ACCOUNTING_WITHHOLDING_KINDS, 'Tributo da retenção');
+}
+
+/**
+ * F4-H3 (decisão 11 do plano): o evento fiscal é gravado em TODOS os ambientes (o elo é provado com simulador), mas só o
+ * de `producao` vale para a contabilidade (F8). Vale também para a retenção da nota (H4). Eventos da F3 sem ambiente
+ * fiscal: relevantes.
+ */
+export function isAccountingRelevant(event: Pick<AccountingEventPayload, 'source' | 'refs'>): boolean {
+  if (event.source.domain === 'fiscal' || event.refs.fiscalEnvironment !== undefined) return event.refs.fiscalEnvironment === 'producao';
+  return true;
 }

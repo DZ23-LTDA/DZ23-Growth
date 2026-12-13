@@ -60,8 +60,8 @@ export interface ImportTargetDefinition {
 /** F2-FIX15: a mesma consulta da tela do item (FiscalReferenceService da A5). */
 export interface ImportFiscalChecker {
   hasTable(scope: { tenantId: string }, type: FiscalCodeType): Promise<boolean>;
-  /** Código exato; lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
-  lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string }): Promise<{ code: string; description: string; valid: boolean }>;
+  /** Código exato na data `on` (AAAA-MM-DD); lança (404 FISCAL_CODE_NOT_FOUND) quando não está na tabela. */
+  lookup(scope: { tenantId: string }, input: { type: FiscalCodeType; code: string; on: string }): Promise<{ code: string; description: string; valid: boolean }>;
 }
 
 /** Registro que já existe na empresa com a mesma chave. */

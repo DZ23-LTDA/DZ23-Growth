@@ -1,0 +1,972 @@
+{
+ "descricao": "Fontes primárias oficiais baixadas na K1 e na K3 da F4 (somente URL e SHA-256 de cada arquivo guardado). Cópia mínima para o teste f4-regras-reforma-fontes não depender de arquivo fora do repositório.",
+ "k1": [
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202606/03111600-ato-conjunto-rfb-e-cibs-2827-05-29-assinado.pdf",
+     "sha256": "ac3c05c9e7ac56a9e9f9f87fc14a87988696c052fcff186026317a6d3dcfffbb"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202606/22083423-ato-conjunto-nro-3-dere.pdf",
+     "sha256": "7390981608c9d51051ce5165dd9696dde6ac93f9ad8b017c9fc88e69d30792b2"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202611/18223257-ato-conjunto-n-8-2026-dispensa-cnpj-pf-2028-e-tac-assinado-1.pdf",
+     "sha256": "71f3a95ecc774e23eb571239cd1a7b0e854b1ac24f8a98c24f0ab97d7fbb6f9c"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202612/01174348-ato-conjunto-rfb-cgibs-9-01-12-docx.pdf",
+     "sha256": "94caca551c33640b19e2baa68e841210e84e996c0771dde83af51cef92cd30f2"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202612/08111234-ato-conjunto-rfb-cgibs-10-4-12-dou-261208-111217.pdf",
+     "sha256": "fd92d8a52d64bcc0e20cd397f60bb14744de8bb0d42772a64ea7b7be8bc34e79"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202608/24185346-20260821-ato-tecnico-conjunto-n-2-assinado-cgibs.pdf",
+     "sha256": "45a7bee5ff291b423bd061a344c7b585f8a7d2200ce12309fa7eb6cab57fa162"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202609/08090150-minuta-ato-tecnico-conjunto-nba-4-split-assinado-assinado-assinado-1.pdf",
+     "sha256": "e48c6838542d6233aadaa47c696e86622a5eae231f5b63e2d6dfc780c96d4a44"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202610/01120218-nfse-e-nfsevia-atc-rfb-sufis-cgibs-diretoria-executiva-n-7-de-28-de-setembro-de-2026.pdf",
+     "sha256": "95f2427ac7f5dc81997a600850e6ac0fda4521006ccbafe70779f24f65c9ab57"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202612/01174325-ato-tecnico-conjunto-13-2026-dfes-nfse-dere.pdf",
+     "sha256": "6c4d7e4ac76bda0abb8310f6fdd27deb2d18557d17ef30e65a33312ab9a50852"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202604/30094136-sei-mgi-60959979-portaria-conjunta.pdf",
+     "sha256": "5385f84c5b1d0a3458840cab467c034294e293bc64c202f1ad30a2e1d05acc5b"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202604/30084927-res-cgibs-n-6-30-abr-2026-regulamenta-o-ibs.pdf",
+     "sha256": "9ed7032ef9c25bbee51bdb5e90f60e1ad01a2bf56cb41a28221c3db7f61d419a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202607/22121010-resolucao-cgibs-n-13-de-22-de-julho-de-2026.pdf",
+     "sha256": "527f5b01b2c8effd984c0334ab1c3068d3926f4f77f90d023211758ee67f7222"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202607/31144942-resoluc-ao-cgibs-n-14-de-29-de-julho-de-2026-proposta-percentual-ibs-cgibs-2027.pdf",
+     "sha256": "2f565482f262cf4c333a5818213b22175ad9519f94858b230fcfb0c92e542a3a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.cgibs.gov.br/upload/arquivos/202612/02165956-resolucao-cgibs-n-23-2026.pdf",
+     "sha256": "abf4727cd372eb3bc665b61ea7edb39256320ae6917323433e0e18fd72803894"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ001_26",
+     "sha256": "f74457bdd4879560bb17d445eb5110091f356443929839f9d0c4a031c0032862"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2005/AJ007_05",
+     "sha256": "9d32839ced73cf52080bbac160e96f8f7a7155fe385c6486fc2e7fb0e9521038"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ010_26",
+     "sha256": "6ee4338e2ed13cc6ff2da334ef319df71aa5dcdfaf896e2db08f5a30ac1d2573"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ011_26",
+     "sha256": "b8fc1de4ea6803b9bcbd6873202a8ffe657e6faca417f307faf972a7b8824937"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ013_26",
+     "sha256": "c02310089b37645e06ba00d3bcb8fbdd658c7c6a99832e05fb8263e02e6c13eb"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ014_26",
+     "sha256": "e38c59002ff96d604c0b5c27f0fa03cf4874a2e57fdbf58b0a5aaf35bec0e18c"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2016/AJ_019_16",
+     "sha256": "4253e31bedb7582f55fc553b3a887a986f97f49818e747ab04448a18cd32574b"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/2026/AJ025_26",
+     "sha256": "7a2f9ba8df61557047dbac0ec097d8286949176d6e117c57d0132cb5fa42f09c"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.confaz.fazenda.gov.br/legislacao/convenios/2018/CV142_18",
+     "sha256": "ae6540b124d1be3653d8ec46ce98be0de93c07d8cd457f1107d0cafe90f0d23a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://servicodados.ibge.gov.br/api/v1/localidades/estados",
+     "sha256": "7ca1368dea3af83cba1af84ae8a7e88f1173c97586831d086cc8b3c1ba9c6596"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://servicodados.ibge.gov.br/api/v1/localidades/municipios",
+     "sha256": "cf005d0277172793bc3c3409a926aeae307dff6a3468d75c7edf8ffb7b49cf7a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=5FAxxHGS5Ic=",
+     "sha256": "5354059c82c78902bd870ee241c068ecbe177cc36c3486867824d63195d257b7"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=esD6zF5PwcE=",
+     "sha256": "64ab779b13ad3df47530bf9a77a07cd42402ebd5b2cff5ede403b0169c0f7b99"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=fbGtSAqS8Qo=",
+     "sha256": "df17be4eaff54cbfc1cc2c5f41a5987ae5f91d6da2525aa8ef0557acb97c2df1"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=BxFbAhMHvAo=",
+     "sha256": "c915a96104a9c28084f2f8d233f462d4c91d3262c70e923a9676145f593c0b08"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=smW4wB7T1Cs=",
+     "sha256": "ed0fb21fe64544fa0171b47bae3c5359aad6c0b13f7095ef0fc3593b0b8bd468"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=yj4S1gt2NpM=",
+     "sha256": "ab2a6fb7478349af88cb8c2541446852a1cab1ad44f94953e00c31ebdf5f3d50"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=4URZVQmKGDI=",
+     "sha256": "04f6d86a1ca2bd9e81cd6aba7828cf62f4224466d3417cd6de5f293f8c7c09a5"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=GyPA/cEjrMk=",
+     "sha256": "dd47206ec74040b391cf015ef1f1e55e158c0d3f8b339153667e64f379092b86"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=WYEtloOC2CQ=",
+     "sha256": "96fb4d462e5973096534e7c3cfef77b2ca1054bff5a4237a2c2a74726e162da1"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=p3diw3stE7w=",
+     "sha256": "80a40a1a5fac20f0e798467eab4e5a3a68732211e5db850469a64bac75fd07ca"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=LrBx7WT9PuA=",
+     "sha256": "f664dcf94b77cabb32311620d85a7eb02cdf86adb2d4632ce178af2572dd2ad1"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E=",
+     "sha256": "5eb4cf2010b10b0b62f78197c4eb64025f24535d4c6e61158bc7806dd008f55d"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=cMjGAyYrb/s=",
+     "sha256": "e1cfb9b6c5adc6a67062f66fd1699495fdec5dfdb93025768f87fe3782918dde"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=fMhAfsQfE+M=",
+     "sha256": "0b5ae1e88ae60b57d4f1d752316289ff55f7e10c7e1d405905325e9de2666b0e"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=9hgG++cH8gA=",
+     "sha256": "fa9218ddadcb35ca1233434a4dfd040243360d983c0d3f6b85e7756284a6fd19"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=+WTd7iuD21s=",
+     "sha256": "f610878ad54708086aaa20dc668d714adf89cf109b8afbea687f69ef733efe46"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=DCFRgnlk4g8=",
+     "sha256": "e375b487fdb38c0f114dbc9fd4a0b109151d0a21e1770d738f5c5f9597758202"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=YtdheW9Fohk=",
+     "sha256": "33ad7fa015878a9e0f1e7a84b93828e5cca39bdc1e87a26249726fa99f7b883f"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=BTZQzgsO9Ws=",
+     "sha256": "5f24a25351e790692754b07bbefac42ac67e70167a62a7806395d880f56675be"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=zSgnErINMF8=",
+     "sha256": "1fc8ba27a0aff4037aaad2a1a2af0f884f8b16d8f8ffc4d0be3b0468325ad897"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=G/xTZsy3NEA=",
+     "sha256": "4d039fe427cb386f8c8eb55d1d580a2e83d01c02a7fe3eaedf6b4a358dc8eb1d"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=HXzgTeht+5Q=",
+     "sha256": "b13006ce48488111ac077356e137817545957db6748cdf41a3eeea21818dd4e8"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=rOcNQUi7Alw=",
+     "sha256": "49d4da8503c3e2bb6eee29c010dd9ad2d19baa1d416656687a3e3010e363d12e"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=bKlqICSxX2g=",
+     "sha256": "dec1f729551516cd52260b81f476c3f2c2339f01d1810b65bd83456a5001c720"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=lCYgbVn2A/A=",
+     "sha256": "d74a49a2a8260f776ff45bc1f1e0bd2663b76a92f81d1fb8d2c448420e545196"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=5ZkvIZt10mQ=",
+     "sha256": "671d546b24ad4682e267fc76a9eeca8f14ad15ead2be20721ee2aec5438cf964"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=DPdtd5rxWgs=",
+     "sha256": "47816c411efac8b585e98d2f7526e9ccf30c96aa4824599f3684270adaf5f25b"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=LRksVAMl7nQ=",
+     "sha256": "33f17aa3322de841c7cb7bd469a2785d34cea34fadd0571e18bd8f7c88872f3b"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=Lt6DZCZap0g=",
+     "sha256": "d104ce4df4d2fd8ea6329ce794d8d8ce03855f3adc1692b99f5446d87c4c71f8"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=2fJ9V18v0U8=",
+     "sha256": "5afee01483e532b342700f8c2786f95ba6cf91a4e23ceccfbeb34bf1afef9ee1"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=74KmX8poGpM=",
+     "sha256": "577e05eec452294945d0e9df1f9bb9b21a4af115938e75ec74cf6a541ae4dacf"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=ZCj/PlYFSRQ=",
+     "sha256": "152ff24ac7d1dd4854a25591c33b93e109ecee5dc159f4bf5fa85f27a7567a14"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=eGl9ISPltUE=",
+     "sha256": "768a59b4705df926ee3d09533d122ca056c7440e0a7be1be5247e70fdb8354f0"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-a-municipio-ibge-paises-iso2-snnfse-v1.00-20251210.xlsx",
+     "sha256": "238b715ab2dcc2c9e0857c44d69048e0af806b45ec8499568342de4a37f4419d"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx",
+     "sha256": "e74b0be8ad204e458932efb1716225a3fb5703a84e5475ce5c4c6789d1c61b1a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-c-indop-ibscbs-snnfse-v1.01.xlsx",
+     "sha256": "f59f066c5c3584ac26cc07d9b23f9fb6713e4bc9212b5e37fededf9244f29d15"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-i-sefin-adn-dps-nfse-snnfse-v1.02-20261208.xlsx",
+     "sha256": "e38a4daf9cdae41ca722ad68df3c1dbd055098f12ebcb393eec172d9660af4e3"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/anexo-ii-sefin-adn-pedregevt-evt-snnfse-v1.02-20261208.xlsx",
+     "sha256": "134e0cc3a449c7b74b7148148d8a25345d81d7b419146faaf5269332a88ca37c"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexovi-leiautesrn_rtc_ibscbs-v1-04-02-nt009.xlsx",
+     "sha256": "5c585d80f6c789bd0180131ae526829ced4a4833d89c7d0c323be8965c319697"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexovii-indop_ibscbs_v1-03-00-nt009.xlsx",
+     "sha256": "95f30a44ee94adeea57fb92f3a0337b1e62fdc106f393e73894087889be9e5aa"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexo_viii-tabela-correlacao-v01-02-00-20261026.xlsx",
+     "sha256": "12cc80bc92687856b47e961b98cdbaa3f8cae568c099b3ef71994e73482ac7d0"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/esquemas-xsd-v1.02-20261208.zip",
+     "sha256": "1674752917cda3f7d7ba318c4550e2dd9a1c5af93009680f24f42616db4529e3"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual/manual-contribuintes-api-adn-snnfse-v1-1-20261103.pdf",
+     "sha256": "f3c7cf067a51a768c1d60b94d4b13be2d505528885df576af1668832164f7212"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/nt-007-se-cgnfse-v1-0.pdf",
+     "sha256": "24e46b39fcf73d40b8241147b2c0607159893fd5934f16f63f3103343972cf05"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/nt-008-se-cgnfse-danfse-20260714-v1-02.pdf",
+     "sha256": "1265f403aedcdc5f08b3049dcc18a15c2bc155f51afccf3d12690fef2f4fb0ff"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/nt-009-se-cgnfse-v1-02.pdf",
+     "sha256": "1f68683881d15ec09af01a786ed52861dad0af18d5878665d23d082a5f75a3b0"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/_ato2019-2022/2022/decreto/d11158.htm",
+     "sha256": "7b6769c7b89d1df86f53dc9675a22353a7fc50b63066df54658b68d29f65732a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/decreto/d12955.htm",
+     "sha256": "5acba16905b0e6b425d0c63e3b9fba286ba606a8b9ec12ad504ba330b8ac0235"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/decreto/d9580.htm",
+     "sha256": "e74648014c37befb2a3c97cb82dfd438af7939edb661e43254903eadb184035d"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/constituicao/emendas/emc/emc132.htm",
+     "sha256": "ae0a617ebcf3004884a100c8bbe6ac2c7dc0693902a7f22975da7bca9313cbde"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp116.htm",
+     "sha256": "a1be84b2f1f819738fa50880e9d81fe3e8e8a2a9b997cc4267d550d85f7adaa2"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp123.htm",
+     "sha256": "c64e6766c608c10dc5a2a1486903deb07517d1471278219995012e004fff516c"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+     "sha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp227.htm",
+     "sha256": "2f5bed538410147b6a4fa45db1ecbbdb6f8c7306bba3669d3c8bc1871e1e029f"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/l10147.htm",
+     "sha256": "857afeeae22e821c89f69c9030a9bb4ea37f3edd2010be7447b5bd4023f9cbe0"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/2002/l10637compilado.htm",
+     "sha256": "775c2407da603a3e7be74b66c8c594480f1ee5ac1cbbfe78fbf8b038be6e7c47"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/2003/l10.833compilado.htm",
+     "sha256": "841cd4338501ef799302d1fbc55118332db556afd32fbe80436bc55e8fed53ff"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/l5172compilado.htm",
+     "sha256": "539052068f6aba7281b05c63001165cec060351ea481e556347f8a56683798c6"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/l8212cons.htm",
+     "sha256": "0018cc07aa16ca4c593945c652699d5e4bce8f53db2adca2a9fd09c98d36a79a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/l9430.htm",
+     "sha256": "49490f6cb5af729e57299eeee910870218ca32f2aeadd1fa0528c84951cb974a"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/leis/l9718compilada.htm",
+     "sha256": "57be0b4844abbfe3776d17b650e482f367b8f4696c9bb3e4e68ee783adc3abf1"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+     "sha256": "935287341c8a3f7148294ef3d334568506dc674ece00d7786428fa2a0ae36efb"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao/documentos-e-arquivos/tipi.pdf",
+     "sha256": "262234fb5e2ca561fa99b02f749b0dccfa0522484fcfce8d646c0eed02fae5c3"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://legis.senado.leg.br/dadosabertos/materia/176876",
+     "sha256": "8bb30470c67bc4104a84e5edbfc9f5805aceca6f9bf690624c295ed6c1430e38"
+    },
+    {
+     "url": "https://legis.senado.leg.br/dadosabertos/materia/pesquisa/lista?sigla=PRS&numero=76&ano=2026",
+     "sha256": "15e9399b29c4cb943cd0f0b9c56f34fd6902e19b0fd34b8c018ebc54f4062595"
+    },
+    {
+     "url": "https://legis.senado.leg.br/dadosabertos/processo/9151725",
+     "sha256": "ceebf67f6a0a684d63d3a3386066fbe9cd13f154b9b46356fac9c2c69a2954c6"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://legis.senado.leg.br/dadosabertos/legislacao/586999",
+     "sha256": "2632482e364e6a54ff09275328682b63124086cf5a1376a9766319914b489625"
+    },
+    {
+     "url": "https://legis.senado.leg.br/norma/586999",
+     "sha256": "36470a6b0a1dbfe2c0b8b26545f1964ce10ff31b5b27fce7398cf098f2f198bd"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://legis.senado.leg.br/dadosabertos/legislacao/586152",
+     "sha256": "2d3f396061032539f374c5cb945c5a0e0576f827d3a402d7757429d043b0e5e8"
+    },
+    {
+     "url": "https://legis.senado.leg.br/norma/586152",
+     "sha256": "5ac888cde88c2dc60e3069f3611a944ebb126390b205a71c28a370bc94b076d7"
+    }
+   ]
+  },
+  {
+   "arquivos": [
+    {
+     "url": "https://portalunico.siscomex.gov.br/classif/api/publico/nomenclatura/download/json?perfil=PUBLICO",
+     "sha256": "434ac26e101ab925ee0015ccdfe1257aaa41dfa3a6db4f206eabf08201add5b8"
+    }
+   ]
+  }
+ ],
+ "k3": [
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/leis/l9715.htm",
+   "arquivos": [
+    {
+     "sha256": "5403b96988a3d027bb20af44c51d21e6f89980d563b40dda26c554eb23809028"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/leis/l9998.htm",
+   "arquivos": [
+    {
+     "sha256": "bcd2fd054fcd5157f6d7f2d16d84b85694af1e5c10ae1e1d84ba33234c74d61e"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/leis/l10052.htm",
+   "arquivos": [
+    {
+     "sha256": "c208c1a1409947aab26d8d01aa3c393fb018728751c259566f000bfac04669ed"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/_ato2019-2022/2022/decreto/d11004.htm",
+   "arquivos": [
+    {
+     "sha256": "c83ea54d1a0ed90766a798a4a78004cc21f49d2ee30c09a42aab6773391fc718"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2024/decreto/d12023.htm",
+   "arquivos": [
+    {
+     "sha256": "c1917177bb459a897fe3fe6a0a299613b4435609c6dd1c75af228e10f0e176ef"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/decreto/2001/d3737.htm",
+   "arquivos": [
+    {
+     "sha256": "3436836126c575196bdf1a8b605bd38850104d37c4e6ec155b652f08a195d9ad"
+    }
+   ]
+  },
+  {
+   "url": "https://legis.senado.leg.br/norma/586152/publicacao/15646891",
+   "arquivos": [
+    {
+     "sha256": "322896e739575f1ae7c3977c59a8ac8fe7e55eb435dfc863128ccd014a2a6dd6"
+    }
+   ]
+  },
+  {
+   "url": "https://legis.senado.leg.br/norma/586999/publicacao/15839317",
+   "arquivos": [
+    {
+     "sha256": "356647a8458cb8d56bb78e803ea0f3aa67e955da24faf3c60315dcbce1972d06"
+    }
+   ]
+  },
+  {
+   "url": "https://normasinternet2.receita.fazenda.gov.br/api/consulta-externa/ato/37200/visao/multivigente",
+   "arquivos": [
+    {
+     "sha256": "dd756b01917aa0dd85ebc2ebce1dd308a459700a384dd8b9f5072f61ef0b353c"
+    }
+   ]
+  },
+  {
+   "url": "https://normasinternet2.receita.fazenda.gov.br/api/consulta-externa/ato/126687/visao/multivigente",
+   "arquivos": [
+    {
+     "sha256": "9efd3fb4cd6254218c24822177382aee676e6024b680b3dc44d7648629752b07"
+    }
+   ]
+  },
+  {
+   "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/sinief/cvsn_70",
+   "arquivos": [
+    {
+     "sha256": "6bddd69c537441eceeb15fd16e160e6bcd60124ef251425a559b8f70dab98f27"
+    }
+   ]
+  },
+  {
+   "url": "https://www.confaz.fazenda.gov.br/legislacao/ajustes/sinief/cfop_cvsn_1-6.24",
+   "arquivos": [
+    {
+     "sha256": "2d333c80791c0fe0f73e5471d11a235bc5d2d5b2abda9055f2d67a46168ea4c1"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145324-split-payment-manual-de-integracao-v1-1-1.zip",
+   "arquivos": [
+    {
+     "sha256": "a9a53f90431d9054d0d1ffec75fbd8b17c1686ad37501dbca663e4db5260ef67"
+    },
+    {
+     "sha256": "d9b91bd1ac0b8f199f9e38e3437cd0d70320e4df1074fcaca59cbb9581d7db2e"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145327-split-payment-openapi-v1-1-1.zip",
+   "arquivos": [
+    {
+     "sha256": "b49df1d7a88da4d99388ff4b44eb6f0817531680c2029177341f50ed64280041"
+    },
+    {
+     "sha256": "739f955c994791ea0fdbbe96cd554df33459ebf4356d6a8adc7c5a9a359dc1b8"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145322-split-payment-manual-de-operacoes-v1-0-1.zip",
+   "arquivos": [
+    {
+     "sha256": "9c4e0473efd00bb7a99c2250405f1b4b6f9cebc8b3e52d87553e9c677c55f25d"
+    },
+    {
+     "sha256": "f5b03d9484fbbe98edec24cd0531d49fb08be6652026c311a051f78b890ec24a"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145528-split-payment-manual-de-tempos-v1-0-1.zip",
+   "arquivos": [
+    {
+     "sha256": "882f28f6b8ecd3128feabdb427cde8a55f423937a1f57e30276139c7f8871f84"
+    },
+    {
+     "sha256": "13685b4d1a2f486cd092efb34c83e741b4300edf9692b09ffb6ce0f27036bdf1"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145321-split-payment-manual-de-redes-v1-0-1.zip",
+   "arquivos": [
+    {
+     "sha256": "d3aa6e17449489a5c71648dedb1cc515a85a123af1e74dc8a96a1355275a08cc"
+    },
+    {
+     "sha256": "62ecfa2a679d6e8f8b28ffb9246c291d5cb121fa32c678d6b9444b6827efbd3a"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145320-split-payment-manual-de-seguranca-v1-0-0.zip",
+   "arquivos": [
+    {
+     "sha256": "b1592b855552c055958f7c02e4ab5c4c2ef9cc88c22cd0b1a7e4c6ad1bd2cbce"
+    },
+    {
+     "sha256": "ad7f27e734eb28e2c879d0798528ae5b311e2aff52aba9cd68c52e443f542132"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24145326-split-payment-manual-de-habilitacao-de-participantes-v1-0-0.zip",
+   "arquivos": [
+    {
+     "sha256": "dc2e1b08afcad0dbe47685f94d5851521b7be0bb524881f93765dfcb67d26567"
+    },
+    {
+     "sha256": "ca6fef6157ea1b925e73da26710af4498b93e00a7d9cd88d29c16ebe25ddcdab"
+    }
+   ]
+  },
+  {
+   "url": "https://www.cgibs.gov.br/upload/arquivos/202609/24094106-ato-tecnico-conjunto-5-rfb-cgibs-assinado-assinado.pdf",
+   "arquivos": [
+    {
+     "sha256": "e403dcd404f96b046683fbada11687bb863be3c54f0e4014afe393c498935961"
+    }
+   ]
+  },
+  {
+   "url": "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2026/mpv/mpv1399.htm",
+   "arquivos": [
+    {
+     "sha256": "d48ed70e88cf1e27359422ab58a91154c27b1beaaa221375d2dfcdc31cb322c3"
+    }
+   ]
+  },
+  {
+   "url": "https://normasinternet2.receita.fazenda.gov.br/api/consulta-externa/ato/152781/visao/multivigente",
+   "arquivos": [
+    {
+     "sha256": "812027142a20c2329705dca9e5303c2c7cd3e0ac463c599cd8798d4903da0e1c"
+    }
+   ]
+  },
+  {
+   "url": "https://normasinternet2.receita.fazenda.gov.br/api/consulta-externa/ato/152832/visao/multivigente",
+   "arquivos": [
+    {
+     "sha256": "360a2016829b9f03ca5528fd5d7ce710a9b63bc2c8a574888f6325ea6082dfa3"
+    }
+   ]
+  },
+  {
+   "url": "https://normasinternet2.receita.fazenda.gov.br/api/consulta-externa/ato/154694/visao/multivigente",
+   "arquivos": [
+    {
+     "sha256": "ee9d206c0c7cc84ab431dec9fd10bbacd55f55ea168587552219df3d102f97c6"
+    }
+   ]
+  }
+ ]
+}

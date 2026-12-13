@@ -67,6 +67,8 @@ const documentFields = {
   internalNotes: NOTES.optional(),
   fiscalNotes: NOTES.optional(),
   fiscalOperationNature: REFERENCE.optional(),
+  // F4-H1: regra de operação da C2 (natureza de operação) para a nota.
+  fiscalOperationRuleId: ID.optional(),
   opportunityId: ID.optional(),
   contractId: ID.optional(),
   overrideCreditLimit: z.boolean().optional(),
@@ -97,6 +99,8 @@ export const updateSalesDocumentBodySchema = z.object({
   internalNotes: NOTES.nullable().optional(),
   fiscalNotes: NOTES.nullable().optional(),
   fiscalOperationNature: REFERENCE.nullable().optional(),
+  // F4-H1: na venda confirmada também muda, enquanto não há nota viva (409 SALE_LOCKED_BY_FISCAL_DOCUMENT).
+  fiscalOperationRuleId: ID.nullable().optional(),
   opportunityId: ID.nullable().optional(),
   contractId: ID.nullable().optional(),
   // F3-H3: novo dono da venda confirmada (usuário de vendedor ativo; exige sales.approve).
@@ -223,6 +227,7 @@ const documentBodyDoc = {
     internalNotes: { type: 'string', nullable: true },
     fiscalNotes: { type: 'string', nullable: true },
     fiscalOperationNature: { type: 'string', nullable: true },
+    fiscalOperationRuleId: { type: 'string', format: 'uuid', nullable: true, description: 'F4-H1: regra de operação (natureza de operação) da nota.' },
     opportunityId: { type: 'string', nullable: true },
     contractId: { type: 'string', nullable: true },
     overrideCreditLimit: { type: 'boolean', description: 'Confirmar acima do limite de crédito; exige sales.approve (auditado). Só no POST.' },

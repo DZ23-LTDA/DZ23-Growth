@@ -50,7 +50,7 @@ manual labels such as `coolify-staging-dry-run`, `local` or `test-build`.
 - `API_PUBLIC_URL=https://api.dz23.com.br`
 - `APP_PUBLIC_URL=https://app.dz23.com.br`
 - `AUTH_PUBLIC_URL=https://auth.dz23.com.br`
-- `CORS_ORIGIN=https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,https://id-preview--1d487777-f455-4d97-b056-e2cd70cc8671.lovable.app,http://localhost:8080,http://localhost:5173`
+- `CORS_ORIGIN=https://app.dz23.com.br,https://www.dz23.com.br,https://dz23.com.br,http://localhost:8080,http://localhost:5173`
 
 ### Internal URLs
 
@@ -265,7 +265,7 @@ específico; não fazer push ou merge em lote para contornar o gate.
 - Core: voltar o SHA do container para o SHA previamente registrado, restaurar as variáveis anteriores e redeployar.
 - Banco: não remover a coluna semestral durante rollback de aplicação; a migration é aditiva e o código antigo deve continuar lendo mensal/anual. Só executar o down migration em uma operação separada, após confirmar que não existem assinaturas `sixMonth`.
 - Stripe: desativar temporariamente novos Price IDs/destinos somente no painel do provedor se houver evento incorreto; preservar evidências e não apagar eventos.
-- Supabase: manter o projeto Ohio separado; o cutover regional tem rollback próprio descrito em `docs/deployment/SUPABASE_REGION_MIGRATION_RUNBOOK.md`.
+- Supabase: manter o projeto Ohio separado.
 
 Optional authenticated smoke test:
 

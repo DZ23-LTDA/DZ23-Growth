@@ -1,0 +1,99 @@
+{
+  "rotulo": "SINTETICO",
+  "id": "01",
+  "titulo": "Simples Nacional: venda interna a consumidor final, CSOSN 102",
+  "porque": "No Simples o ICMS é recolhido no DAS: com CSOSN 102 a nota não destaca ICMS, PIS nem COFINS; em 2026 o Simples também não destaca IBS/CBS.",
+  "fonte": [
+    {
+      "act": "Lei Complementar nº 123, de 14 de dezembro de 2006 (Simples Nacional)",
+      "article": "art. 13 (tributos no DAS) e art. 23, § 1º (crédito do ICMS informado na nota, pCredSN)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp123.htm"
+    },
+    {
+      "act": "Manual de Orientação ao Contribuinte 7.0 — Anexo I (leiaute da NF-e e da NFC-e)",
+      "article": "tabelas de CST do ICMS (N12), CSOSN (N12a), CST do IPI e do PIS/COFINS; CFOP do item",
+      "url": "https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=J+I+v4eN00E="
+    },
+    {
+      "act": "Lei Complementar nº 214, de 16 de janeiro de 2025",
+      "article": "art. 348, III, c (2026: Simples Nacional sem destaque de IBS e CBS)",
+      "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm"
+    }
+  ],
+  "regras": [
+    {
+      "id": "nacional.cbs.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "cbs",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_uf",
+      "ratePpm": null
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026.simples-nacional",
+      "oficial": true,
+      "taxKind": "ibs_mun",
+      "ratePpm": null
+    }
+  ],
+  "perfil": {
+    "regime": "simples_nacional",
+    "crt": "1",
+    "pisCofinsRegime": "simples",
+    "ibsCbsRegime": "simples"
+  },
+  "operacao": {
+    "name": "Venda de mercadoria (Simples) SINTETICO",
+    "icms": {
+      "cst": null,
+      "csosn": "102"
+    },
+    "pisCofins": {
+      "cst": null
+    }
+  },
+  "entrada": {
+    "documentType": "nfe",
+    "knownAt": "2026-12-20T12:00:00.000Z",
+    "emitter": {
+      "uf": "SP",
+      "cityIbge": "3550308"
+    },
+    "recipient": {
+      "kind": "pf",
+      "uf": "SP",
+      "cityIbge": "3550308",
+      "icmsTaxpayer": "9",
+      "finalConsumer": true
+    },
+    "items": [
+      {
+        "itemId": "camiseta",
+        "description": "Camiseta de algodão SINTETICO",
+        "ncm": "61091000",
+        "quantity": "2",
+        "unitCents": 5000
+      }
+    ]
+  },
+  "esperado": {
+    "itens": [
+      {
+        "itemId": "camiseta",
+        "cfop": "5102",
+        "impostos": []
+      }
+    ],
+    "totais": {
+      "produtos": 10000,
+      "documento": 10000,
+      "retido": 0,
+      "liquidoEsperado": 10000,
+      "impostos": {}
+    }
+  }
+}

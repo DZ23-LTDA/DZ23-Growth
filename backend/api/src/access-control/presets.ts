@@ -25,6 +25,14 @@ import {
  * - payment_batches: create monta lote e lança DDA; approve aprova; edit envia lote aprovado;
  * - finance_setup: edit muda configuração (categorias, centros de custo, régua, alçadas, juros e multa
  *   padrão, DRE gerencial).
+ *
+ * F4-A1 — significado das ações no fiscal (vale para todas as tarefas da F4); a 20261210000100 grava:
+ * - fiscal: view lista e baixa XML/PDF; create emite (venda, contrato, PDV, manual, devolução,
+ *   complementar); edit carta de correção, reconsultar, reenviar e-mail; delete cancela e inutiliza;
+ *   approve reservado (sem uso na F4);
+ * - fiscal_setup: view; edit muda configuração e regras; approve liga produção e emissão automática
+ *   (com confirmação vinculada);
+ * - fiscal_received: view; edit manifesta e dá ciência; create lança a conta a pagar sugerida.
  */
 export type PresetProfile = {
   readonly name: string;
@@ -37,6 +45,7 @@ const VIEW_CREATE_EDIT: readonly AccessAction[] = ['view', 'create', 'edit'];
 const VIEW_CREATE: readonly AccessAction[] = ['view', 'create'];
 const VIEW: readonly AccessAction[] = ['view'];
 const VIEW_APPROVE: readonly AccessAction[] = ['view', 'approve'];
+const VIEW_EDIT: readonly AccessAction[] = ['view', 'edit'];
 
 type GrantSpec = readonly [AccessResource, readonly AccessAction[], ownOnly?: boolean];
 
@@ -54,6 +63,8 @@ const READ_ONLY_EXCLUDED: ReadonlySet<AccessResource> = new Set<AccessResource>(
   'settings', 'users', 'audit', 'credit_checks', 'privacy_requests',
   // F3-A1: somente leitura nunca vê pagamento em lote nem as configurações do financeiro.
   'payment_batches', 'finance_setup',
+  // F4-A1: nem as configurações fiscais.
+  'fiscal_setup',
 ]);
 
 const everything: GrantSpec[] = ACCESS_RESOURCES.map((resource) => [resource, ALL]);
@@ -67,7 +78,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['bank_accounts', ALL],
     ['customers', VIEW_CREATE_EDIT],
     ['purchases', VIEW],
-    ['fiscal', VIEW],
+    // F4-A1: emite, corrige e reconsulta; não cancela nem inutiliza.
+    ['fiscal', VIEW_CREATE_EDIT],
     ['reports', VIEW],
     ['audit', VIEW],
     ['documents', VIEW_CREATE],
@@ -80,6 +92,9 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['reconciliation', ALL],
     ['payment_batches', ALL],
     ['finance_setup', ALL],
+    // F4-A1: vê as configurações fiscais; manifesta e lança as notas recebidas.
+    ['fiscal_setup', VIEW],
+    ['fiscal_received', VIEW_CREATE_EDIT],
   ]),
   vendedor: preset('Vendedor', false, [
     ['customers', VIEW_CREATE_EDIT],
@@ -94,6 +109,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     // F3-A1: vê os títulos e gera cobrança só das próprias vendas.
     ['finance_receivables', VIEW, true],
     ['charges', VIEW_CREATE, true],
+    // F4-A1: vê as notas das próprias vendas, sem emitir.
+    ['fiscal', VIEW, true],
   ]),
   comprador: preset('Comprador', false, [
     ['purchases', VIEW_CREATE_EDIT],
@@ -103,6 +120,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['finance_payables', VIEW_CREATE],
     // F2-A2
     ['suppliers', VIEW_CREATE_EDIT],
+    // F4-A1: notas recebidas (manifesta e lança a conta a pagar sugerida).
+    ['fiscal_received', VIEW_CREATE_EDIT],
   ]),
   atendente: preset('Atendente', false, [
     ['inbox', VIEW_CREATE_EDIT],
@@ -117,7 +136,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['finance_receivables', VIEW],
     ['finance_payables', VIEW],
     ['bank_accounts', VIEW],
-    ['fiscal', VIEW],
+    // F4-A1: carta de correção e reconsulta; não emite nem cancela.
+    ['fiscal', VIEW_EDIT],
     ['reports', VIEW],
     ['audit', VIEW],
     ['customers', VIEW],
@@ -130,10 +150,13 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['reconciliation', VIEW],
     ['payment_batches', VIEW],
     ['finance_setup', VIEW],
+    // F4-A1: edita as regras fiscais (sem approve: não liga produção nem emissão automática) e manifesta.
+    ['fiscal_setup', VIEW_EDIT],
+    ['fiscal_received', VIEW_EDIT],
   ]),
   // Ver tudo, menos configurações, usuários, auditoria e, da F2, consulta de crédito (dado sensível e
   // pago) e pedidos de privacidade (dados do titular); da F3, pagamentos em lote e configurações do
-  // financeiro.
+  // financeiro; da F4, configurações fiscais.
   somente_leitura: preset('Somente leitura', false, ACCESS_RESOURCES
     .filter((resource) => !READ_ONLY_EXCLUDED.has(resource))
     .map((resource): GrantSpec => [resource, VIEW])),

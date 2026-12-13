@@ -4,11 +4,12 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { InMemoryCatalogRepository } from '../api/src/catalog/index.js';
 import { FiscalReferenceService, InMemoryFiscalReferenceRepository, readFiscalReferenceDirectory } from '../api/src/fiscal-reference/index.js';
-import { ImportService, inMemoryImportBackend } from '../api/src/imports/index.js';
+import { ImportService, InMemoryImportRepository, inMemoryImportBackend } from '../api/src/imports/index.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 
 import type { FiscalReferenceRow } from '../api/src/fiscal-reference/index.js';
 import type { ImportContext } from '../api/src/imports/index.js';
+import type { ImportFiscalChecker } from '../api/src/imports/targets/target.js';
 
 /*
  * F2-FIX15 item 37: a importação de produtos por planilha confere o NCM (e o CEST) contra a tabela
@@ -26,9 +27,10 @@ beforeAll(async () => {
 });
 
 function setup(rows: readonly FiscalReferenceRow[] = sampleRows) {
-  const fiscal = new FiscalReferenceService({ repository: new InMemoryFiscalReferenceRepository(rows), now: () => new Date('2026-12-02T12:00:00Z') });
+  const fiscal = new FiscalReferenceService({ repository: new InMemoryFiscalReferenceRepository(rows) });
   const backend = inMemoryImportBackend({ parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), fiscal });
-  const service = new ImportService(backend);
+  // F4-B6: o serviço fiscal não tem relógio; a importação confere no "hoje" do relógio que ela mesma recebe.
+  const service = new ImportService(backend, { now: () => Date.parse('2026-12-02T12:00:00Z') });
   const context = (): ImportContext<unknown> => ({ scope, actorId: 'user-dono', audit: async () => undefined });
   return { service, context };
 }
@@ -75,5 +77,47 @@ describe('F2-FIX15: NCM e CEST da planilha conferidos na tabela oficial', () => 
     const preview = await service.preview(context(), { target: 'produtos', fileName: 'p.csv', content: Buffer.from(csv) });
     expect(preview.counts.invalid).toBe(1);
     expect(preview.sampleErrors[0]).toContain('Linha 2, coluna NCM: NCM 1006.10.10 não vale mais na tabela oficial');
+  });
+});
+
+/*
+ * F4-FIX-O8 (item 14): a conferência fiscal da importação usa o "hoje" no FUSO DA EMPRESA (F4-H5), com o relógio injetado.
+ * 2027-01-01T02:30Z numa empresa em America/Manaus (UTC-4) é 2026-12-31 22:30: o dia consultado é 2026-12-31 (em UTC
+ * seria 2027-01-01). 2027-01-01T03:30Z separa também do padrão de Brasília (00:30 de 2027-01-01 em São Paulo).
+ */
+describe('F4-FIX-O8 item 14: "hoje" da conferência fiscal da importação no fuso da empresa', () => {
+  function zoned(timeZone: string | null, instant: string) {
+    const asked: string[] = [];
+    const fiscal: ImportFiscalChecker = {
+      hasTable: async () => true,
+      lookup: async (_scope, input) => { asked.push(input.on); return { code: input.code, description: 'SINTETICO', valid: true }; },
+    };
+    class ZonedRepository extends InMemoryImportRepository {
+      async businessTimeZone(): Promise<string> { return timeZone!; }
+    }
+    const repository = timeZone === null ? new InMemoryImportRepository() : new ZonedRepository();
+    const backend = inMemoryImportBackend({ parties: new InMemoryPartiesRepository(), catalog: new InMemoryCatalogRepository(), fiscal, repository });
+    const service = new ImportService(backend, { now: () => Date.parse(instant) });
+    const preview = () => service.preview({ scope, actorId: 'user-dono', audit: async () => undefined },
+      { target: 'produtos', fileName: 'p.csv', content: Buffer.from(['Nome;Código (SKU);Preço de venda;NCM', `A;SKU-Z;1,00;${KNOWN.ncm}`].join('\n')) });
+    return { asked, preview };
+  }
+
+  it('2027-01-01T02:30:00Z em America/Manaus → confere no dia 2026-12-31 (UTC daria 2027-01-01)', async () => {
+    const manaus = zoned('America/Manaus', '2027-01-01T02:30:00Z');
+    await manaus.preview();
+    expect(manaus.asked).toEqual(['2026-12-31']);
+    const utc = zoned('Etc/UTC', '2027-01-01T02:30:00Z');
+    await utc.preview();
+    expect(utc.asked).toEqual(['2027-01-01']);
+  });
+
+  it('2027-01-01T03:30:00Z: Manaus ainda é 2026-12-31; o padrão (America/Sao_Paulo, empresa sem fuso gravado) já é 2027-01-01', async () => {
+    const manaus = zoned('America/Manaus', '2027-01-01T03:30:00Z');
+    await manaus.preview();
+    expect(manaus.asked).toEqual(['2026-12-31']);
+    const fallback = zoned(null, '2027-01-01T03:30:00Z');
+    await fallback.preview();
+    expect(fallback.asked).toEqual(['2027-01-01']);
   });
 });

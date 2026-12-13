@@ -262,6 +262,21 @@ describe('F2-F1: venda do PDV no domínio de vendas e comissão da C6', () => {
     expect((await entriesOf(recorded.salesDocumentId!)).every((entry) => entry.status === 'prevista')).toBe(true);
   });
 
+  it('F4-FIX-DS-C: a marca do caixa nas observações internas do espelho não muda pela tela de Vendas (409 SALE_FROM_POS)', async () => {
+    const recorded = await f.bridge.recordSale({ scope, sale: posSale(), actorId: 'user-operadora', audit: f.audit });
+    const sales = new SalesService({ store: f.store, lookups: { parties: f.parties, catalog: f.catalog, pricing: f.pricing }, receivables: f.receivables, commissions: { onSaleConfirmed: async () => undefined, onSaleCancelled: async () => undefined } });
+    const context = { scope, actorId: 'user-dono', canApprove: true, audit: f.audit, authorize: () => undefined };
+    const before = (await f.salesRepository.get(scope, recorded.salesDocumentId!))!.internalNotes;
+    for (const internalNotes of ['tirei a marca', '']) {
+      const error = await sales.update(context, recorded.salesDocumentId!, { internalNotes }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ statusCode: 409, code: 'SALE_FROM_POS' });
+    }
+    expect((await f.salesRepository.get(scope, recorded.salesDocumentId!))!.internalNotes).toBe(before);
+    // As observações (não internas) continuam livres; e a cancelamento pela tela de Vendas segue recusado.
+    await sales.update(context, recorded.salesDocumentId!, { notes: 'entregar na loja' });
+    expect((await sales.cancel(context, recorded.salesDocumentId!, { reason: 'pela tela' }).catch((caught: unknown) => caught))).toMatchObject({ code: 'SALE_FROM_POS' });
+  });
+
   it('cancelar venda sem espelho não faz nada', async () => {
     expect(await f.bridge.cancelSale({ scope, saleId: SALE_ID, reason: 'x', actorId: 'user-operadora', audit: f.audit })).toEqual({ cancelled: false, salesDocumentId: null });
   });

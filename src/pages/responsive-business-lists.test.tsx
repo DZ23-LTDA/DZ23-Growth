@@ -7,7 +7,6 @@ import { ReportRowsMobile } from "./ReportsPage";
 import { StoredDocumentMobileList } from "./DocumentsPage";
 import { InventoryMovementMobileList, InventoryProductMobileList } from "./InventoryPage";
 import { SettingsSectionNavigation, TeamMemberMobileList } from "./SettingsPage";
-import { FiscalDocumentsMobileList, FiscalSalesMobileList } from "./FiscalPage";
 import { PosCashMovementsMobileList, PosSalesMobileList } from "./PosPage";
 
 describe("mobile business lists", () => {
@@ -72,27 +71,6 @@ describe("mobile business lists", () => {
     expect(screen.getByTestId("settings-team-mobile-list")).toHaveClass("md:hidden");
     fireEvent.click(screen.getByRole("button", { name: /remover da equipe/i }));
     expect(onDelete).toHaveBeenCalledWith("member-2");
-  });
-
-  it("issues fiscal documents from a sale card on mobile", () => {
-    const onIssue = vi.fn();
-    const sale = { id: "sale-123456789", registerId: "register-1", items: [], discount: 0, subtotal: 150, total: 150, payments: [], createdAt: "2026-07-26T12:00:00.000Z", status: "concluida" as const, synced: true };
-    render(<FiscalSalesMobileList sales={[sale]} customerName={() => "Consumidor"} docType="nfce" disabled={false} pending={false} onIssue={onIssue} />);
-    expect(screen.getByTestId("fiscal-sales-mobile-list")).toHaveClass("md:hidden");
-    fireEvent.click(screen.getByRole("button", { name: /emitir nfc-e|emitir nfce/i }));
-    expect(onIssue).toHaveBeenCalledWith(sale);
-  });
-
-  it("keeps fiscal refresh and cancellation actions on mobile", () => {
-    const onRefresh = vi.fn();
-    const onCancel = vi.fn();
-    const document = { id: "fiscal-1", providerId: "focus_nfe" as const, type: "nfe" as const, reference: "VENDA-1", status: "autorizada", providerHttpStatus: 200, providerResponse: {}, createdAt: "2026-07-26T12:00:00.000Z", updatedAt: "2026-07-26T12:00:00.000Z" };
-    render(<FiscalDocumentsMobileList documents={[document]} onRefresh={onRefresh} onCancel={onCancel} />);
-    expect(screen.getByTestId("fiscal-documents-mobile-list")).toHaveClass("md:hidden");
-    fireEvent.click(screen.getByRole("button", { name: /atualizar/i }));
-    fireEvent.click(screen.getByRole("button", { name: /cancelar/i }));
-    expect(onRefresh).toHaveBeenCalledWith(document);
-    expect(onCancel).toHaveBeenCalledWith(document);
   });
 
   it("keeps POS receipt and cancellation actions on mobile", () => {

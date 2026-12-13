@@ -231,7 +231,10 @@ export async function startPartnerSimulator(options: {
   webhookUrl?: string;
   /** Atraso do sufixo "lento" (padrão 12 s, acima do prazo de 10 s do adaptador). */
   slowDelayMs?: number;
+  /** Dia de negócio (AAAA-MM-DD, Brasília) das datas que o simulador grava (pagamento, criação). Padrão: hoje. Testes com relógio fixo passam o deles. */
+  today?: () => string;
 } = {}): Promise<PartnerSimulator> {
+  const businessDay = options.today ?? (() => businessToday());
   const host = options.host ?? '127.0.0.1';
   const apiKey = options.apiKey ?? PARTNER_SIMULATOR_DEFAULT_API_KEY;
   const webhookToken = options.webhookToken ?? PARTNER_SIMULATOR_DEFAULT_WEBHOOK_TOKEN;
@@ -270,7 +273,7 @@ export async function startPartnerSimulator(options: {
   const payBoleto = (id: string, options: { feeCents?: number } = {}) => {
     const payment = payments.get(id);
     if (!payment || payment.deleted === true) throw new Error('cobrança não encontrada no simulador');
-    const today = businessToday();
+    const today = businessDay();
     const valueCents = toCents(payment.value as number);
     const feeCents = options.feeCents ?? 0;
     if (!Number.isSafeInteger(feeCents) || feeCents < 0 || feeCents > valueCents) throw new Error('tarifa inválida no simulador');
@@ -282,7 +285,7 @@ export async function startPartnerSimulator(options: {
     const bill = bills.find((item) => item.id === id);
     if (bill) {
       if (outcome === 'executar') {
-        Object.assign(bill, { status: 'PAID', paymentDate: businessToday(), canBeCancelled: false });
+        Object.assign(bill, { status: 'PAID', paymentDate: businessDay(), canBeCancelled: false });
         return deliver('BILL_PAID', 'bill', bill);
       }
       Object.assign(bill, { status: 'FAILED', failReasons: ['Saldo insuficiente (simulador)'], canBeCancelled: false });
@@ -291,7 +294,7 @@ export async function startPartnerSimulator(options: {
     const transfer = transfers.find((item) => item.id === id);
     if (!transfer) throw new Error('pagamento não encontrado no simulador');
     if (outcome === 'executar') {
-      Object.assign(transfer, { status: 'DONE', effectiveDate: businessToday(), endToEndIdentifier: `E${randomBytes(15).toString('hex').toUpperCase()}`.slice(0, 32) });
+      Object.assign(transfer, { status: 'DONE', effectiveDate: businessDay(), endToEndIdentifier: `E${randomBytes(15).toString('hex').toUpperCase()}`.slice(0, 32) });
       return deliver('TRANSFER_DONE', 'transfer', transfer);
     }
     Object.assign(transfer, { status: 'FAILED', failReason: 'Saldo insuficiente (simulador)' });
@@ -302,7 +305,7 @@ export async function startPartnerSimulator(options: {
     buildBoleto({ ...input, seed: `${Date.now()}${next()}` }).linha;
 
   const createDdaBoletos = (input: { cnpj: string; quantity?: number; since?: string; withInvalidLine?: boolean }) => {
-    const firstSeen = input.since ?? businessToday();
+    const firstSeen = input.since ?? businessDay();
     const created: Json[] = [];
     const quantity = Math.min(Math.max(input.quantity ?? 3, 1), 50);
     for (let index = 0; index < quantity; index += 1) {
@@ -367,7 +370,7 @@ export async function startPartnerSimulator(options: {
       if (typeof input.name !== 'string' || typeof input.cpfCnpj !== 'string' || !/^\d{11}$|^\d{14}$/u.test(input.cpfCnpj)) {
         return send(response, 400, errors('invalid_object', 'Informe nome e CPF/CNPJ válidos.'));
       }
-      const customer = { object: 'customer', id: `cus_${String(next()).padStart(12, '0')}`, dateCreated: businessToday(), deleted: false, ...input };
+      const customer = { object: 'customer', id: `cus_${String(next()).padStart(12, '0')}`, dateCreated: businessDay(), deleted: false, ...input };
       customers.push(customer);
       return send(response, 200, customer);
     }
@@ -389,7 +392,7 @@ export async function startPartnerSimulator(options: {
       const amountCents = toCents(input.value);
       const boleto = buildBoleto({ amountCents, dueDate: input.dueDate, seed: id });
       const payment: Json = {
-        object: 'payment', id, dateCreated: businessToday(), customer: input.customer, value: input.value, netValue: input.value,
+        object: 'payment', id, dateCreated: businessDay(), customer: input.customer, value: input.value, netValue: input.value,
         billingType: input.billingType, status: 'PENDING', dueDate: input.dueDate, originalDueDate: input.dueDate,
         paymentDate: null, clientPaymentDate: null, description: input.description ?? null, externalReference: input.externalReference ?? null,
         deleted: false, invoiceUrl: `http://simulador.local/i/${id}`, bankSlipUrl: input.billingType === 'BOLETO' ? `http://simulador.local/b/${id}` : null,
@@ -453,7 +456,7 @@ export async function startPartnerSimulator(options: {
       const bill: Json = {
         object: 'bill', id: randomUUID(), status: 'PENDING', value: toDecimal(valueCents), discount: 0, interest: toDecimal(interest), fine: 0,
         identificationField: linha, dueDate: boletoDueDate(linha, typeof input.scheduleDate === 'string' ? input.scheduleDate : undefined),
-        scheduleDate: input.scheduleDate ?? businessToday(), paymentDate: null, fee: 0, description: input.description ?? null,
+        scheduleDate: input.scheduleDate ?? businessDay(), paymentDate: null, fee: 0, description: input.description ?? null,
         companyName: 'Emissor Sintético', transactionReceiptUrl: null, canBeCancelled: true, externalReference: input.externalReference ?? null, failReasons: null,
       };
       bills.push(bill);
@@ -493,8 +496,8 @@ export async function startPartnerSimulator(options: {
       const key = typeof input.pixAddressKey === 'string' ? detectPixKey(input.pixAddressKey) : null;
       if (!key || PIX_KEY_TYPE[key.kind] !== input.pixAddressKeyType) return send(response, 400, errors('invalid_pixAddressKey', 'Chave Pix inválida.'));
       const transfer: Json = {
-        object: 'transfer', id: randomUUID(), type: 'PIX', dateCreated: businessToday(), value: input.value, netValue: input.value,
-        status: 'PENDING', transferFee: 0, effectiveDate: null, scheduleDate: input.scheduleDate ?? businessToday(), endToEndIdentifier: null,
+        object: 'transfer', id: randomUUID(), type: 'PIX', dateCreated: businessDay(), value: input.value, netValue: input.value,
+        status: 'PENDING', transferFee: 0, effectiveDate: null, scheduleDate: input.scheduleDate ?? businessDay(), endToEndIdentifier: null,
         authorized: true, failReason: null, externalReference: input.externalReference ?? null, transactionReceiptUrl: null,
         operationType: 'PIX', description: input.description ?? null, recurring: null, bankAccount: { pixAddressKey: input.pixAddressKey },
       };

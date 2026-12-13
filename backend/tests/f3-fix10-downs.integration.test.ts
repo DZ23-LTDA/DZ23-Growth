@@ -134,6 +134,23 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
     await admin.query(`ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY`);
   }
 
+  /*
+   * FIX-CI-O12: as origens que o down da 001802 volta a aceitar, lidas do PRÓPRIO down (o CHECK que ele recria). No banco
+   * compartilhado do CI as suítes da F4 rodam antes e deixam títulos com origens criadas DEPOIS da 001802 (ex.: 'nota_fiscal'
+   * e 'nota_recebida', da 20261210001370); o CHECK antigo recusaria essas linhas e o caso "SEM dado" não seria sem dado.
+   */
+  const ORIGINS_ACCEPTED_BY_001802_DOWN = (() => {
+    const check = /ADD CONSTRAINT fin_documents_origin_check CHECK \(origin = ANY \(ARRAY\[([^\]]+)\]\)\)/u.exec(downFile('20261203001802_f3_tarifa_do_provedor.sql'));
+    if (!check) throw new Error('down da 001802 sem o CHECK de origem');
+    return [...check[1]!.matchAll(/'([a-z_]+)'::text/gu)].map((match) => match[1]!);
+  })();
+
+  it('o down da 001802 recria o CHECK de origem sem cobranca (lista lida do arquivo)', () => {
+    expect(ORIGINS_ACCEPTED_BY_001802_DOWN).toContain('manual');
+    expect(ORIGINS_ACCEPTED_BY_001802_DOWN).toContain('agente');
+    expect(ORIGINS_ACCEPTED_BY_001802_DOWN).not.toContain('cobranca');
+  });
+
   /** Tira, nesta transação, todo dado que faria os downs até `name` recusarem (o ROLLBACK devolve tudo). */
   async function neutralize(): Promise<void> {
     await asOwner('fin_charges', () => admin.query('UPDATE public.fin_charges SET viewed_at = NULL WHERE viewed_at IS NOT NULL'));
@@ -141,7 +158,8 @@ describeWithDatabase('F3-FIX10: downs 001802 e 001803 não mudam nada fora de tr
     await asOwner('fin_statement_pdf_lines', () => admin.query('DELETE FROM public.fin_statement_pdf_lines'));
     await asOwner('fin_statement_pdf_batches', () => admin.query('DELETE FROM public.fin_statement_pdf_batches'));
     await asOwner('fin_statement_imports', () => admin.query("UPDATE public.fin_statement_imports SET source = 'csv' WHERE source = 'pdf'"));
-    await asOwner('fin_documents', () => admin.query("UPDATE public.fin_documents SET origin = 'manual' WHERE origin = 'cobranca'"));
+    // 'cobranca' e qualquer origem mais nova que o CHECK recriado pelo down da 001802 recusaria (FIX-CI-O12).
+    await asOwner('fin_documents', () => admin.query("UPDATE public.fin_documents SET origin = 'manual' WHERE origin <> ALL ($1::text[])", [ORIGINS_ACCEPTED_BY_001802_DOWN]));
   }
 
   /** Grava a linha como dono, sem FK nem guarda (só nesta transação). */

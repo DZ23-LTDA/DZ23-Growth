@@ -1,0 +1,12 @@
+{
+  "descricao": "Trechos do texto oficial da LC 214/2025 (Planalto, texto sem marcação) usados pelo teste f4-regras-reforma-fontes. Cópia mínima: o arquivo inteiro tem 5 MB e fica fora do repositório.",
+  "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
+  "arquivoSha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5",
+  "caputs": {
+    "343": "Art. 343. Em relação aos fatos geradores ocorridos de 1º de janeiro a 31 de dezembro de 2026, o IBS será cobrado mediante aplicação da alíquota estadual de 0,1% (um décimo por cento).",
+    "344": "Art. 344. Em relação aos fatos geradores ocorridos de 1º de janeiro de 2027 a 31 de dezembro de 2028, o IBS será cobrado à alíquota estadual de 0,05% (cinco centésimos por cento) e à alíquota municipal de 0,05% (cinco centésimos por cento).",
+    "346": "Art. 346. Em relação aos fatos geradores ocorridos de 1º de janeiro a 31 de dezembro de 2026, a CBS será cobrada mediante aplicação da alíquota de 0,9% (nove décimos por cento)."
+  },
+  "art349": "Art. 349. Observadas a forma de cálculo e os limites previstos nesta Seção, resolução do Senado Federal fixará: I - para os anos de 2027 a 2033, a alíquota de referência da CBS",
+  "art348IIIc": "c) não serão aplicadas em relação às operações dos contribuintes optantes pelo Simples Nacional"
+}

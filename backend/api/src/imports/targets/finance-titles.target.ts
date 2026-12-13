@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { FINANCE_PAYMENT_METHODS, businessToday } from '../../../../shared/src/finance.js';
 import { decideAccess } from '../../access-control/access-policy.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { RowErrors, maxLength, money, text } from './target.js';
 
@@ -595,8 +596,10 @@ export function financeTitlesImportWriter<Tx, FTx>(deps: FinanceTitlesImportDeps
         costCenters: await deps.setup.listCostCenters(tx, scope),
         accounts: await deps.setup.listBankAccounts(tx, scope),
       }));
+      // F4-H5 (F3 B1): "hoje" da EMPRESA (fuso dela), não o de Brasília.
+      const today = await deps.read(scope, async (tx) => businessToday(deps.now?.(), await businessTimeZoneOf(deps.setup, tx, scope)));
       const context: FinanceTitlesContext = {
-        kind: 'finance-titles', today: businessToday(deps.now?.()), actorId: request.actorId, ...(request.access ? { access: request.access } : {}),
+        kind: 'finance-titles', today, actorId: request.actorId, ...(request.access ? { access: request.access } : {}),
         partiesByDocument, partiesByName, ...loaded,
       };
       return context;

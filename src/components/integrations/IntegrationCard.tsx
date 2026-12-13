@@ -59,7 +59,6 @@ export function IntegrationCard({ provider, connectionLookupState = "ready" }: P
       <CardContent className="flex min-h-52 h-full flex-col gap-3 p-5">
         <div className="flex items-start justify-between gap-3">
           <ProviderLogo
-            providerId={provider.id}
             providerName={provider.name}
             initials={provider.logoInitials}
             className={cn(provider.accent)}

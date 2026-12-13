@@ -52,7 +52,9 @@ describe('F1-FIX14: inventário de rotas × decisão de acesso', () => {
   });
 
   it('perfil vazio: rotas que decidem pelo perfil negam (403 ACCESS_*) ou não devolvem dado', async () => {
-    const context = await buildTestApp({}, {
+    // Junção O4: o inventário passou de 300 rotas sondadas por perfil; o limite global por IP (300/min no app de teste)
+    // responderia 429 às últimas. O limite não é o que este teste prova.
+    const context = await buildTestApp({ RATE_LIMIT_MAX: '2000' }, {
       billing: cobrancaComPlano('business', ACCESS_TEST_TENANT, ACCESS_TEST_COMPANY),
       moduleAccess: new InMemoryWorkspaceModuleAccessService(),
       ...accessTestMemberData(),

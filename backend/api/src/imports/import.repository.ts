@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { IMPORT_ROW_STATUSES } from './import.types.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -250,6 +251,10 @@ function intArray(values: readonly number[]): string {
 }
 
 export class DrizzleImportRepository implements ImportRepository<DatabaseTransaction> {
+  businessTimeZone(tx: DatabaseTransaction, scope: ImportScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   constructor(private readonly database: DatabaseService) {}
 
   async insertBatch(tx: DatabaseTransaction, scope: ImportScope, batch: NewImportBatch, actorId: string): Promise<ImportBatch> {

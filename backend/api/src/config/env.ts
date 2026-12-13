@@ -2,6 +2,8 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 
 import { defaultInternalServiceToken, isUnsafeInternalServiceToken } from './internal-service-token.js';
+import { checkFocusEnv, focusEnvShape } from '../fiscal/providers/focus/focus-simulator-env.js';
+import { openNotasConfigIssues } from '../fiscal/providers/open-notas/open-notas.config.js';
 
 const booleanString = z.enum(['true', 'false']).transform((value) => value === 'true');
 const optionalNonEmptyString = z.preprocess(
@@ -234,6 +236,16 @@ export const envSchema = z.object({
   // F3-FIX4 (E7): segredo Svix (whsec_…) do aviso de entrega de e-mail da Resend (POST /api/webhooks/dunning/resend).
   RESEND_WEBHOOK_SECRET: optionalNonEmptyString,
   MESSAGES_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4660'),
+  // F4-D2: simulador fiscal local da Focus NFe (4670) e aviso (webhook) da Focus. Nunca em produção.
+  ...focusEnvShape,
+  // F4-D3: NFS-e Nacional piloto (open_notas_br, DEC-56). simulador só fora de produção e em loopback (4680).
+  // F4-D3b (DEC-69): open_notas_br, emissor principal de todos os modelos. Sem MODE: simulador em desenvolvimento e
+  // teste; fora deles none; real só declarado (resolveOpenNotasMode). Contrato 2 (padrão) ou 1 (piloto /v1).
+  OPEN_NOTAS_BR_MODE: z.enum(['none', 'simulador', 'real']).optional(),
+  OPEN_NOTAS_BR_BASE_URL: z.string().url().optional(),
+  OPEN_NOTAS_BR_CONTRACT: z.enum(['1', '2']).default('2'),
+  OPEN_NOTAS_BR_WEBHOOK_SECRET: optionalNonEmptyString,
+  OPEN_NOTAS_BR_WEBHOOK_SECRET_PREVIOUS: optionalNonEmptyString,
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalNonEmptyString,
   STRIPE_PRODUCT_STARTER: optionalNonEmptyString,
   STRIPE_PRICE_STARTER_MONTHLY: optionalNonEmptyString,
@@ -411,6 +423,9 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
       }
     }
   }
+  // F4-D2 e F4-D3: simuladores fiscais recusados em produção e presos ao loopback.
+  checkFocusEnv(value, context);
+  for (const issue of openNotasConfigIssues(value)) context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message });
   if (value.SMS_PROVIDER === 'zenvia' && value.NODE_ENV === 'production' && (!value.ZENVIA_API_TOKEN || !value.ZENVIA_SMS_FROM)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['ZENVIA_API_TOKEN'], message: 'ZENVIA_NOT_CONFIGURED: SMS_PROVIDER=zenvia pede ZENVIA_API_TOKEN e ZENVIA_SMS_FROM.' });
   }
@@ -467,6 +482,14 @@ export function normalizeBuildMetadataSource(source: NodeJS.ProcessEnv = process
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
   return validatedEnvSchema.parse(normalizeBuildMetadataSource(source));
+}
+
+/**
+ * FIX-O9 (item 4): o NODE_ENV do PROCESSO, cru (sem validar o resto do ambiente), para as travas de defesa em profundidade que
+ * precisam saber se o processo roda em produção fora da montagem da app (ex.: `generatesFinancialEffect`).
+ */
+export function processNodeEnv(source: NodeJS.ProcessEnv = process.env): string | undefined {
+  return source.NODE_ENV;
 }
 
 export function loadOptionalDatabaseUrl(source: NodeJS.ProcessEnv = process.env): string | undefined {

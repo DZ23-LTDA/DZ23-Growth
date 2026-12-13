@@ -223,6 +223,22 @@ describe("CommandPalette (F1-G2) — uma só paleta", () => {
     expect(screen.getByTestId("local")).toHaveTextContent("/dashboard/contatos?registro=c1");
   });
 
+  it("F4-I7: a nota fiscal achada pela chave aparece como 'Nota fiscal' e abre o detalhe dela (desde a virada da F4; antes, o endereço que o servidor mandou)", async () => {
+    const user = userEvent.setup();
+    const key = "35261212345678000195550010000012341000012345";
+    searchRecords.mockResolvedValue(response([
+      { type: "fiscal_document", id: "n1", title: "Nota 1234", subtitle: "Padaria Sol", href: "/dashboard/fiscal?registro=n1" },
+    ]));
+    renderApp();
+    pressCtrlK();
+    await typeSearch(user, key);
+    const opcao = await screen.findByRole("option", { name: /Nota 1234/u });
+    expect(within(opcao).getByText("Nota fiscal")).toBeInTheDocument();
+    expect(searchRecords).toHaveBeenCalledWith(key, expect.objectContaining({ companyId: "empresa-a" }));
+    await user.click(opcao);
+    // F4-J1: com a fase em F4 o resultado abre `/dashboard/fiscal/:id` (o endereço do servidor só vale em fase anterior; ver search-results.test.ts).
+    expect(screen.getByTestId("local")).toHaveTextContent("/dashboard/fiscal/n1");
+  });
   it("'novo cli' lista 'Novo cliente', que abre o formulário na tela de clientes", async () => {
     const user = userEvent.setup();
     renderApp();

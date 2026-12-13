@@ -150,6 +150,8 @@ export interface SalesDocument {
   internalNotes?: string;
   fiscalNotes?: string;
   fiscalOperationNature?: string;
+  /** F4-H1: regra de operação (natureza de operação da C2) escolhida para a nota da venda. */
+  fiscalOperationRuleId?: string;
   origin: SalesOrigin;
   sourceDocumentId?: string;
   opportunityId?: string;

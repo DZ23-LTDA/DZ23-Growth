@@ -99,7 +99,7 @@ describe("Sidebar (F1-B4)", () => {
       .filter((link) => within(link).queryByText("Para o seu ramo"))
       .map((link) => link.getAttribute("href"));
     expect(comSelo.sort()).toEqual(
-      ["/dashboard/caixa", "/dashboard/cobrancas", "/dashboard/financeiro", "/dashboard/vendas"].sort(),
+      ["/dashboard/caixa", "/dashboard/fiscal", "/dashboard/financeiro", "/dashboard/vendas"].sort(),
     );
   });
 
