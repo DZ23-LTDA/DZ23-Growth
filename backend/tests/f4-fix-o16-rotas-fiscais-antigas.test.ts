@@ -129,11 +129,17 @@ describe('FIX-O16 (I-2): reconsultar e conciliar pela rota antiga → 410 RESOUR
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const context = await appWithFiscal();
     try {
-      for (const id of [V1_DONO, V2_DONO]) {
-        const response = await sendAs(context.app, 'dono-1', { method: 'POST', url: `/api/fiscal/documents/${id}/refresh`, payload: {} });
-        expect(response.statusCode, response.body).toBe(410);
-        expect(body(response.body).error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: `/api/fiscal/v2/documents/${id}/refresh` } });
-      }
+      // FIX-O21 (Q2): a nota NOVA vai para a reconsulta v2 do mesmo id; a nota do sistema ANTERIOR não tem reconsulta v2 (lá ela é
+      // 404): o 410 orienta conferir no portal do emissor/autoridade, sem apontar rota que não serve.
+      const fresh = await sendAs(context.app, 'dono-1', { method: 'POST', url: `/api/fiscal/documents/${V2_DONO}/refresh`, payload: {} });
+      expect(fresh.statusCode, fresh.body).toBe(410);
+      expect(body(fresh.body).error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: `/api/fiscal/v2/documents/${V2_DONO}/refresh` } });
+      const old = await sendAs(context.app, 'dono-1', { method: 'POST', url: `/api/fiscal/documents/${V1_DONO}/refresh`, payload: {} });
+      expect(old.statusCode, old.body).toBe(410);
+      expect(body(old.body).error).toMatchObject({ code: 'RESOURCE_MOVED', details: { legacy: true } });
+      expect(body(old.body).error?.details?.next).toBeUndefined();
+      expect(body(old.body).error?.message).toMatch(/portal do emissor ou da autoridade fiscal/u);
+      expect(old.body).not.toContain('/api/fiscal/v2/');
       const malformed = await sendAs(context.app, 'dono-1', { method: 'POST', url: '/api/fiscal/documents/nao-e-id/refresh', payload: {} });
       expect(malformed.statusCode).toBe(410);
       expect(body(malformed.body).error?.details?.next).toBe('/api/fiscal/v2/documents/:id/refresh');
@@ -145,6 +151,19 @@ describe('FIX-O16 (I-2): reconsultar e conciliar pela rota antiga → 410 RESOUR
 
       expect(focusConsult).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await context.app.close();
+    }
+  });
+
+  it('FIX-O22 (P3): a leitura do repositório antigo falha → o 410 sai com o caminho padrão (nunca 500)', async () => {
+    vi.spyOn(InMemoryFiscalDocumentRepository.prototype, 'findById').mockRejectedValue(new Error('banco fora SINTETICO'));
+    const context = await appWithFiscal();
+    try {
+      const response = await sendAs(context.app, 'dono-1', { method: 'POST', url: `/api/fiscal/documents/${V1_DONO}/refresh`, payload: {} });
+      expect(response.statusCode, response.body).toBe(410);
+      expect(body(response.body).error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: `/api/fiscal/v2/documents/${V1_DONO}/refresh` } });
+      expect(response.body).not.toContain('banco fora');
     } finally {
       await context.app.close();
     }

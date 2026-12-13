@@ -426,6 +426,69 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
     expect(failures.size).toBe(0);
   });
 
+  it.each(['FISCAL_PREVIEW_STALE', 'FISCAL_DOCUMENT_CONCURRENT_UPDATE'])('FIX-O21 (V2): %s repetido conta rodada (log, falha na saúde) e na 3ª vira a pendência de erro inesperado; o cursor anda', async (code) => {
+    await turnOn();
+    const sale = await twoProducts();
+    const logs: Array<{ context: Record<string, unknown>; message: string }> = [];
+    consumer = new FiscalAutoIssueConsumer({
+      backend: auto, approvals, clock: { now: () => now }, logger: { error: (context, message) => { logs.push({ context, message }); } },
+      port: { ...port, issue: async () => { throw Object.assign(new Error('a operação mudou (SINTETICO)'), { code, statusCode: 409 }); } },
+    });
+    const event = settle(sale.id);
+    const reports = [];
+    for (const at of ['13:00', '13:02', '13:04']) reports.push(await run(SCOPE, `2026-12-20T${at}:00.000Z`));
+    expect(reports.map((report) => ({ failed: report.failed, blocked: report.blocked, pendings: report.pendings }))).toEqual([
+      { failed: 1, blocked: true, pendings: 0 }, { failed: 1, blocked: true, pendings: 0 }, { failed: 1, blocked: false, pendings: 1 },
+    ]);
+    expect(reports[2]!.cursor).toBe(event.seq);
+    const [pending] = await auto.repository.listPendings(undefined, SCOPE, { status: 'aberta', limit: 10 });
+    expect(pending).toMatchObject({ reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR', eventId: event.id });
+    expect(pending!.message).toContain(`código ${code}`);
+    // FIX-O22 (P4): o texto diz o que houve (a operação mudou ou outra gravação andou junto) e manda conferir antes de emitir à mão.
+    expect(pending!.message).toContain('a operação mudou ou outra gravação andou junto');
+    expect(pending!.message).not.toContain('erro inesperado');
+    expect(pending!.message).toContain('Confira em Notas fiscais se a nota desta operação já saiu antes de emitir à mão');
+    expect(logs.filter((entry) => entry.context.event === 'fiscal.auto_issue.failed').map((entry) => entry.context.code)).toEqual([code, code]);
+    // A rotina fica com falha na saúde enquanto o cursor espera por ele.
+    const job = createFiscalAutoIssueJob(async () => ({ consumer: { run: async () => reports[0]! }, audit: async () => undefined, issueAudit: async () => undefined }));
+    await expect(job.run({ scope: SCOPE } as unknown as Parameters<typeof job.run>[0])).rejects.toMatchObject({ code: 'FISCAL_AUTO_ISSUE_RETRYING' });
+  });
+
+  it('FIX-O21 (Q1): evento 1 desiste (pendência) e evento 2 para em nota "processando" na mesma rodada → a rotina NÃO falha e devolve o processado', async () => {
+    await turnOn();
+    const broken = await twoProducts();
+    const pending = await twoProducts();
+    build({ ...port,
+      groups: async (context, origin) => {
+        if (origin.id === broken.id) throw new Error('falha SINTETICO');
+        return port.groups(context, origin);
+      },
+      issue: async (context, origin, input) => ({ ...(await port.issue(context, origin, input)), status: 'processando' as const }),
+    });
+    const bad = settle(broken.id);
+    settle(pending.id, { at: '2026-12-20T12:31:00.000Z' });
+    for (const at of ['13:00', '13:02']) expect(await run(SCOPE, `2026-12-20T${at}:00.000Z`)).toMatchObject({ stoppedByError: true, cursor: '0' });
+    const third = await run(SCOPE, '2026-12-20T13:04:00.000Z');
+    expect(third).toMatchObject({ processed: 1, pendings: 1, failed: 1, blocked: true, stoppedByError: false, cursor: bad.seq });
+    const job = createFiscalAutoIssueJob(async () => ({ consumer: { run: async () => third }, audit: async () => undefined, issueAudit: async () => undefined }));
+    expect(await job.run({ scope: SCOPE } as unknown as Parameters<typeof job.run>[0])).toEqual({ processed: 1, failed: 1 });
+  });
+
+  it('FIX-O21 (V2): FISCAL_PREVIEW_STALE uma vez e depois sucesso → emite e o contador do evento zera', async () => {
+    await turnOn();
+    const sale = await twoProducts();
+    let calls = 0;
+    build({ ...port, issue: async (context, origin, input) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('a operação mudou (SINTETICO)'), { code: 'FISCAL_PREVIEW_STALE', statusCode: 409 });
+      return port.issue(context, origin, input);
+    } });
+    const event = settle(sale.id);
+    expect(await run(SCOPE, '2026-12-20T13:00:00.000Z')).toMatchObject({ failed: 1, blocked: true, cursor: '0' });
+    expect(await run(SCOPE, '2026-12-20T13:02:00.000Z')).toMatchObject({ processed: 1, issued: 1, pendings: 0, failed: 0, cursor: event.seq });
+    expect(eventConsumerState(auto.repository).failures.size).toBe(0);
+  });
+
   it('FIX-O19 (T8): o código do erro embrulhado (causa do Drizzle) vai para a pendência de erro inesperado', async () => {
     await turnOn();
     const sale = await twoProducts();
@@ -437,13 +500,14 @@ describe('F4-H2: emissão automática ao receber (consumidor do outbox)', () => 
   });
 
   it('FIX-O18 (S1): a rotina emissao-automatica fica com falha na saúde enquanto o cursor espera por erro (passageiro ou ainda tentando)', async () => {
-    const stub = (report: { processed: number; failed: number; blocked: boolean }) => createFiscalAutoIssueJob(async () => ({
+    // FIX-O21 (Q1): a falha de saúde segue o campo próprio `stoppedByError` (o cursor parou POR ERRO), não a soma `failed`.
+    const stub = (report: { processed: number; failed: number; blocked: boolean; stoppedByError: boolean }) => createFiscalAutoIssueJob(async () => ({
       consumer: { run: async () => ({ ...report, issued: 0, pendings: 0, cursor: '0' }) }, audit: async () => undefined, issueAudit: async () => undefined,
     }));
     const ctx = { scope: SCOPE } as unknown as Parameters<ReturnType<typeof createFiscalAutoIssueJob>['run']>[0];
-    expect(await stub({ processed: 2, failed: 0, blocked: false }).run(ctx)).toEqual({ processed: 2, failed: 0 });
-    expect(await stub({ processed: 1, failed: 0, blocked: true }).run(ctx)).toEqual({ processed: 1, failed: 0 });
-    await expect(stub({ processed: 0, failed: 1, blocked: true }).run(ctx)).rejects.toMatchObject({ code: 'FISCAL_AUTO_ISSUE_RETRYING' });
+    expect(await stub({ processed: 2, failed: 0, blocked: false, stoppedByError: false }).run(ctx)).toEqual({ processed: 2, failed: 0 });
+    expect(await stub({ processed: 1, failed: 0, blocked: true, stoppedByError: false }).run(ctx)).toEqual({ processed: 1, failed: 0 });
+    await expect(stub({ processed: 0, failed: 1, blocked: true, stoppedByError: true }).run(ctx)).rejects.toMatchObject({ code: 'FISCAL_AUTO_ISSUE_RETRYING' });
   });
 
   it('FIX-O18 (R5): a lista e a contagem por estabelecimento incluem a pendência SEM estabelecimento (como o sino)', async () => {

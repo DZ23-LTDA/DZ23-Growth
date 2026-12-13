@@ -217,7 +217,7 @@ describe('F4-FIX-O19 (T1): rotina com falha de saúde não roda em laço apertad
   it('emissao-automatica com o cursor parado por erro: 5 ticks em 1 minuto → 1 rodada; depois de 2 min roda de novo', async () => {
     let runs = 0;
     const job = createFiscalAutoIssueJob(async () => ({
-      consumer: { run: async () => { runs += 1; return { processed: 0, issued: 0, pendings: 0, blocked: true, failed: 1, cursor: '0' }; } },
+      consumer: { run: async () => { runs += 1; return { processed: 0, issued: 0, pendings: 0, blocked: true, failed: 1, stoppedByError: true, cursor: '0' }; } },
       audit: async () => undefined, issueAudit: async () => undefined,
     }));
     const clock = { now: START };

@@ -600,8 +600,10 @@ export function criarRotasV2(opcoes: OpcoesV2): RotasV2 {
     if (acao === '/eventos' && method === 'GET') {
       // FIX-O18 (R3): cada item diz o `estado` (registrado, com a prova; rejeitado, com a `rejeicao`), como o DZ23 lê.
       responder(response, 200, { eventos: [
-        ...doc.eventosRecusados.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, estado: 'rejeitado', rejeicao: item.rejeicao })),
-        ...doc.eventos.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, estado: 'registrado', prova: item.prova })),
+        // FIX-O21 (V1): cada item traz a chave do evento que o cliente mandou (`idempotencia`; pedido ONB-T30), para o DZ23 casar a
+        // recusa com o pedido de cancelamento atual.
+        ...doc.eventosRecusados.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, idempotencia: item.idempotencia, estado: 'rejeitado', rejeicao: item.rejeicao })),
+        ...doc.eventos.map((item) => ({ tipo: item.tipo, nSeqEvento: item.seq, idempotencia: item.idempotencia, estado: 'registrado', prova: item.prova })),
       ] });
       return true;
     }

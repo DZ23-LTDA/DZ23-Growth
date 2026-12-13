@@ -74,6 +74,35 @@ function legacyRefreshMoved(next: string): FiscalFocusError {
 }
 
 /**
+ * FIX-O21 (Q2) + FIX-O22 (P3): a reconsulta antiga aponta para uma nota do sistema anterior que a pessoa pode ver? Só uma leitura do
+ * repositório antigo (que já é preso a `model_version = 1` e à empresa), sem o serviço e sem a Focus. Nota de outra pessoa com "só os
+ * seus", de outra empresa ou inexistente → não (recebe a mesma resposta da nota nova; não revela que existe). Se a leitura falhar →
+ * não: o 410 sai com o caminho padrão, nunca 500.
+ */
+export async function legacyRefreshTargetsOldNote(
+  repository: { findById(scope: { tenantId: string; companyId: string }, id: string): Promise<{ createdBy: string } | null | undefined> },
+  scope: { tenantId: string; companyId: string }, id: string, actor: { actorId: string; ownOnly: boolean },
+): Promise<boolean> {
+  try {
+    const found = await repository.findById(scope, id);
+    return Boolean(found) && (!actor.ownOnly || found!.createdBy === actor.actorId);
+  } catch {
+    return false;
+  }
+}
+
+/** FIX-O21 (Q2): reconsulta antiga de uma nota do sistema anterior — sem rota nova que sirva; a situação fica no portal. */
+function legacyNoteRefreshGone(): FiscalFocusError {
+  return new FiscalFocusError(
+    'RESOURCE_MOVED',
+    'A reconsulta pelo caminho antigo foi desligada e esta nota é do sistema anterior: ela fica só para consulta no DZ23. '
+      + 'Confira a situação dela no portal do emissor ou da autoridade fiscal.',
+    410,
+    { legacy: true },
+  );
+}
+
+/**
  * CNPJ da empresa no formato que a Focus NFe recebe (F1-FIX2): sem máscara, em maiúsculas e
  * com as letras do CNPJ alfanumérico preservadas. Devolve `null` se o CNPJ não é válido.
  */
@@ -234,8 +263,16 @@ export async function registerPublicFiscalFocusRoutes(
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'edit' }),
     config: mutationConfig,
   }, async (request) => {
-    // FIX-O16 (I-2): a reconsulta pelo caminho antigo saiu (410), como o cancelamento: sem validar o :id, sem serviço.
+    // FIX-O16 (I-2): a reconsulta pelo caminho antigo saiu (410), como o cancelamento: nada chega à Focus. FIX-O21 (Q2): a nota do
+    // sistema anterior (que a pessoa pode ver) não tem reconsulta pelo caminho novo (lá ela é 404): o 410 orienta conferir no portal
+    // do emissor ou da autoridade; as demais seguem para a reconsulta v2 do mesmo id.
     const parsed = documentParamsSchema.safeParse(request.params);
+    if (parsed.success) {
+      const scope = requireIntegrationScope(request, false);
+      const ownership = await fiscalOwnership(request);
+      if (await legacyRefreshTargetsOldNote(repository, { tenantId: scope.tenantId, companyId: scope.companyId }, parsed.data.id,
+        { actorId: scope.actorId, ownOnly: ownership.ownOnly === true })) throw legacyNoteRefreshGone();
+    }
     throw legacyRefreshMoved(parsed.success ? `/api/fiscal/v2/documents/${parsed.data.id}/refresh` : '/api/fiscal/v2/documents/:id/refresh');
   });
 

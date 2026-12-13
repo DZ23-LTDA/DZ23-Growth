@@ -361,17 +361,23 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
 
   async cancel(
     ctx: ProviderContext,
-    req: { type: DocumentKind; reference: string; justification: string },
+    req: { type: DocumentKind; reference: string; justification: string; eventKey?: string },
   ): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }> {
     const justification = typeof req.justification === 'string' ? req.justification.trim() : '';
     if (justification.length < 15 || justification.length > 255) {
       throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'A justificativa do cancelamento tem de ter de 15 a 255 caracteres.' });
     }
+    // FIX-O22 (P2): a chave do evento é obrigatória (falha fechada, nada é enviado sem ela): é por ela que a reconsulta casa a recusa
+    // da lista com o pedido atual. O fallback antigo (referência + justificativa) saiu — repetia a chave de um pedido recusado.
+    if (typeof req.eventKey !== 'string' || req.eventKey.trim() === '') {
+      throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'O pedido de cancelamento veio sem a chave do evento; nada foi enviado ao emissor.' });
+    }
     const event = await this.registerEvent(ctx, {
       type: req.type,
       reference: req.reference,
       kind: 'cancelamento',
-      idempotencyKey: `canc-${shortHash(req.reference, justification)}`,
+      // FIX-O21 (V1): a chave do evento do pedido (o DZ23 a reconstrói na reconsulta para casar a recusa com o pedido atual).
+      idempotencyKey: req.eventKey,
       data: { xJust: justification },
     });
     const after = await this.consult(ctx, { type: req.type, reference: req.reference });
@@ -591,7 +597,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
    * reconsulta da nota em `cancelamento_pendente`. `rejeitado` só com `estado: rejeitado` explícito; registrado só com a prova
    * conferida (a mesma regra do pedido, `eventOutcomeFromV2`); sem item de cancelamento, `null` (nada a dizer: fica pendente).
    */
-  async cancellationEvent(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderEventOutcome | null> {
+  async cancellationEvent(ctx: ProviderContext, req: { type: DocumentKind; reference: string; eventKey?: string }): Promise<ProviderEventOutcome | null> {
     const items = (await this.listEvents(ctx, req)).filter((item) => item.tipo === 'cancelamento');
     // FIX-O18 (R3): vale o de MAIOR `nSeqEvento` numérico (a lista não promete ordem); empate: o que vem depois. FIX-O19 (T7): evento
     // sem número nunca vence um numerado só por vir depois; e um cancelamento `registrado` COM a prova do evento vence qualquer
@@ -605,8 +611,12 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       .reduce<Record<string, unknown> | undefined>((best, item) => (best === undefined || sequenceOf(item) >= sequenceOf(best) ? item : best), undefined);
     // FIX-O20: `registrado` declarado vence a recusa mesmo sem a prova (aí fica incerto, abaixo); sem estado (ausente ou nulo), só com a prova.
     const registered = items.filter((item) => item.estado === 'registrado' || (item.estado == null && isRecord(item.prova)));
+    // FIX-O21 (V1): fora os registrados (de qualquer pedido), só vale o item DO PEDIDO ATUAL — o que traz na listagem (`idempotencia`)
+    // a chave do evento enviada por este pedido. A recusa de um pedido antigo (que a lista guarda para sempre), a recusa sem a chave
+    // ou a leitura sem `eventKey` não dizem nada: a nota fica pendente (falha fechada, até o alerta de 72 h).
+    const ownRequest = typeof req.eventKey === 'string' && req.eventKey !== '' ? items.filter((item) => item.idempotencia === req.eventKey) : [];
     // Entre os registrados, o que traz a prova vence o que não traz (a prova já disponível não se perde por um item posterior sem ela).
-    const last = latest(registered.filter((item) => isRecord(item.prova))) ?? latest(registered) ?? latest(items);
+    const last = latest(registered.filter((item) => isRecord(item.prova))) ?? latest(registered) ?? latest(ownRequest);
     if (!last) return null;
     const estado = typeof last.estado === 'string' ? last.estado : isRecord(last.prova) ? 'registrado' : 'situacao_incerta';
     return eventOutcomeFromV2(req.type, { ...last, estado }, expectedEventCode(req.type, 'cancelamento'), ctx.environment);

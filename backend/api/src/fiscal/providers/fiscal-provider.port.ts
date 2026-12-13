@@ -18,6 +18,8 @@
  * (junção anotada no relatório da D1).
  */
 
+import { createHash } from 'node:crypto';
+
 import type { ProviderHealth } from '../../integrations/provider-health.types.js';
 import type { FiscalDocumentModel } from '../../../../shared/src/fiscal-document-models.js';
 
@@ -225,17 +227,24 @@ export interface FiscalProviderClientV2 {
     req: { type: DocumentKind; reference: string; document: ProviderDocument; replacesReference?: string | null },
   ): Promise<ProviderOutcome>;
   consult(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderOutcome>;
+  /**
+   * FIX-O21 (V1): `eventKey` = a chave do evento deste pedido (`cancellationEventKey`), mandada ao emissor como chave de
+   * idempotência do evento; a reconsulta só aceita a recusa que trouxer essa chave. A Focus ignora (lá a recusa só chega na resposta
+   * do próprio pedido).
+   */
   cancel(
     ctx: ProviderContext,
-    req: { type: DocumentKind; reference: string; justification: string },
+    req: { type: DocumentKind; reference: string; justification: string; eventKey?: string },
   ): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }>;
   /**
    * F4-FIX-O16 (I-3): a situação do EVENTO de cancelamento da nota, perguntada pela reconsulta da nota em `cancelamento_pendente`
    * quando a consulta do DOCUMENTO ainda diz "autorizada". Só `rejeitado` explícito devolve a nota a autorizada (e limpa o pedido);
    * `null` = o emissor não tem evento de cancelamento desta nota (ou não informa): a nota fica pendente. Opcional: o emissor que
    * não lista eventos (a Focus NFe) não implementa — lá a recusa explícita chega só na resposta do próprio pedido.
+   * FIX-O21 (V1): a recusa só vale se for DO PEDIDO ATUAL (`eventKey`); recusa de pedido antigo, sem a chave na lista ou leitura
+   * sem `eventKey` não diz nada (a nota fica pendente até o alerta de 72 h). O registrado vale de qualquer pedido.
    */
-  cancellationEvent?(ctx: ProviderContext, req: { type: DocumentKind; reference: string }): Promise<ProviderEventOutcome | null>;
+  cancellationEvent?(ctx: ProviderContext, req: { type: DocumentKind; reference: string; eventKey?: string }): Promise<ProviderEventOutcome | null>;
   correctionLetter(ctx: ProviderContext, req: { reference: string; text: string }): Promise<ProviderEventOutcome>;
   voidNumbers(
     ctx: ProviderContext,
@@ -301,4 +310,17 @@ export interface ProviderCertificateReceipt {
   /** Impressão digital que o provedor diz ter guardado (`null` = não informou). */
   sha256Fingerprint: string | null;
   cnpj: string | null;
+}
+
+/**
+ * FIX-O21 (V1): a chave do evento de cancelamento de um pedido, reconstruível da nota sem coluna nova: o `cancelRequestHash` (nota +
+ * justificativa) e o instante em que ESTE pedido entrou em `cancelamento_pendente` (`pendingSince`, gravado na transição e mantido
+ * enquanto a nota fica pendente). O mesmo pedido (repetir o clique, reconsultas) usa a mesma chave; um pedido NOVO depois de uma
+ * recusa — mesmo com a mesma justificativa — entra de novo em pendente com outro instante e ganha outra chave (a recusa antiga na
+ * lista do emissor não casa com ele, e o emissor não devolve a recusa antiga por idempotência). Sem o instante, sem chave.
+ */
+export function cancellationEventKey(cancelRequestHash: string, pendingSince: string | null | undefined): string | undefined {
+  const at = typeof pendingSince === 'string' ? Date.parse(pendingSince) : Number.NaN;
+  if (!Number.isFinite(at)) return undefined;
+  return `canc-${createHash('sha256').update(`${cancelRequestHash}\u0000${at}`, 'utf8').digest('hex').slice(0, 32)}`;
 }

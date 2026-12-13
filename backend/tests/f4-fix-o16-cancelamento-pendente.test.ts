@@ -49,9 +49,9 @@ function setup() {
       idempotencyKey: 'chave-emissao-o16-cancel-sintetico',
     })).document;
   };
-  const cancel = async (documentId: string, idempotencyKey: string) => {
+  const cancel = async (documentId: string, idempotencyKey: string, justification = JUST) => {
     const preview = await cancellation.preview(actor(), documentId);
-    return cancellation.cancel(actor(), documentId, { justification: JUST, previewHash: preview.previewHash, idempotencyKey });
+    return cancellation.cancel(actor(), documentId, { justification, previewHash: preview.previewHash, idempotencyKey });
   };
   const get = (id: string) => issuance.get(actor(), id);
   /** Roda a reconsulta até ela consultar de novo (passa o tempo até a próxima). */
@@ -152,6 +152,7 @@ describe('FIX-O16 (I-3): open_notas_br v2 lê o evento de cancelamento em GET �
     server = createServer((request, response) => {
       if (request.method === 'GET' && /\/v2\/nfe\/documentos\/[^/]+\/eventos$/u.test(request.url ?? '')) {
         response.writeHead(200, { 'content-type': 'application/json' });
+        // FIX-O22 (P5): cada item declara a sua `idempotencia` (a chave do pedido a que pertence); o servidor devolve como veio.
         response.end(JSON.stringify({ eventos }));
         return;
       }
@@ -163,47 +164,65 @@ describe('FIX-O16 (I-3): open_notas_br v2 lê o evento de cancelamento em GET �
   });
   afterAll(async () => { await new Promise<void>((done) => server.close(() => done())); });
 
+  const CURRENT = 'canc-pedido-atual-sintetico-o21';
   const ctx = (): ProviderContext => ({
     tenantId: SCOPE.tenantId, companyId: SCOPE.companyId, establishmentId: 'estab-o16', emitterCnpj: SINTETICO_CNPJ, environment: 'simulacao',
     credential: { apiKey: 'onb-SINTETICO-o16-eventos-0001', baseUrl: url },
   });
-  const read = () => new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: url }).cancellationEvent(ctx(), { type: 'nfe', reference: 'O16EVENTOSSINT'.padEnd(32, 'X') });
+  const read = (eventKey: string | null = CURRENT) => new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: url })
+    .cancellationEvent(ctx(), { type: 'nfe', reference: 'O16EVENTOSSINT'.padEnd(32, 'X'), ...(eventKey === null ? {} : { eventKey }) });
+
+  it('FIX-O21 (V1): recusa de OUTRO pedido (chave diferente), recusa sem a chave na lista, ou leitura sem a chave do pedido → nada a dizer (pendente)', async () => {
+    const refusal = { tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento: 1, rejeicao: { cStat: '501', xMotivo: 'Recusa SINTETICA de um pedido antigo' } };
+    eventos = [{ ...refusal, idempotencia: 'canc-pedido-antigo-sintetico-o21' }];
+    expect(await read()).toBeNull();
+    eventos = [refusal];
+    expect(await read()).toBeNull();
+    eventos = [{ ...refusal, idempotencia: CURRENT }];
+    expect(await read(null)).toBeNull();
+    // A recusa DO PEDIDO ATUAL vale, mesmo com a de um pedido antigo de número maior.
+    eventos = [{ ...refusal, nSeqEvento: 3, idempotencia: 'canc-pedido-antigo-sintetico-o21' }, { ...refusal, nSeqEvento: 2, idempotencia: CURRENT, rejeicao: { cStat: '573', xMotivo: 'Recusa SINTETICA do pedido atual' } }];
+    expect(await read()).toMatchObject({ status: 'rejeitado', rejection: { code: '573' } });
+    // Registrado com prova vence, de qualquer pedido (regra mantida).
+    eventos = [{ ...refusal, nSeqEvento: 2, idempotencia: CURRENT }, { ...registered(1), idempotencia: 'canc-pedido-antigo-sintetico-o21' }];
+    expect(await read()).toMatchObject({ status: 'registrado', sequence: 1 });
+  });
 
   it('cancelamento recusado → rejeitado com o motivo; sem evento de cancelamento → null; outro evento não conta', async () => {
     eventos = [{ tipo: 'carta_correcao', estado: 'registrado', nSeqEvento: 1 }];
     expect(await read()).toBeNull();
-    eventos = [{ tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento: 1, rejeicao: { cStat: '501', xMotivo: 'Prazo de cancelamento superado (SINTETICO)' } }];
+    eventos = [{ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'rejeitado', nSeqEvento: 1, rejeicao: { cStat: '501', xMotivo: 'Prazo de cancelamento superado (SINTETICO)' } }];
     expect(await read()).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
-    eventos = [{ tipo: 'cancelamento', estado: 'processando', nSeqEvento: 1 }];
+    eventos = [{ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: 1 }];
     expect(await read()).toMatchObject({ status: 'processando' });
   });
 
   it('FIX-O18 (R3): vale o evento de cancelamento de MAIOR nSeqEvento, não o último da lista (ordem do array só desempata)', async () => {
     eventos = [
-      { tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento: 2, rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
-      { tipo: 'cancelamento', estado: 'processando', nSeqEvento: 1 },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'rejeitado', nSeqEvento: 2, rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: 1 },
     ];
     expect(await read()).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
     eventos = [
-      { tipo: 'cancelamento', estado: 'processando', nSeqEvento: '10' },
-      { tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento: '9', rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: '10' },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'rejeitado', nSeqEvento: '9', rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
     ];
     expect(await read()).toMatchObject({ status: 'processando' });
     // Mesmo nSeqEvento (ou sem ele): vale o que vem depois na lista.
     eventos = [
-      { tipo: 'cancelamento', estado: 'processando', nSeqEvento: 1 },
-      { tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento: 1, rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: 1 },
+      { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'rejeitado', nSeqEvento: 1, rejeicao: { cStat: '501', xMotivo: 'Prazo superado (SINTETICO)' } },
     ];
     expect(await read()).toMatchObject({ status: 'rejeitado' });
   });
 
   const KEY = '35261212345678000195550010000000011000000011';
   const registered = (nSeqEvento: number, options: { withDocument?: boolean } = {}) => ({
-    tipo: 'cancelamento', estado: 'registrado', nSeqEvento,
+    tipo: 'cancelamento', idempotencia: CURRENT, estado: 'registrado', nSeqEvento,
     prova: { tpEvento: '110111', nSeqEvento, nProt: '135260000000001', cStat: '135', dhRegEvento: '2026-12-12T10:00:00-03:00', chave: KEY, tpAmb: '2' },
     ...(options.withDocument === false ? {} : { documento: { chave: KEY, ambiente: 'simulacao' } }),
   });
-  const refused = (nSeqEvento?: number) => ({ tipo: 'cancelamento', estado: 'rejeitado', ...(nSeqEvento === undefined ? {} : { nSeqEvento }),
+  const refused = (nSeqEvento?: number) => ({ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'rejeitado', ...(nSeqEvento === undefined ? {} : { nSeqEvento }),
     rejeicao: { cStat: '573', xMotivo: 'Rejeição: duplicidade de evento (SINTETICO)' } });
 
   it('FIX-O19 (T7): cancelamento registrado com prova vence a recusa posterior (duplicidade, seq maior): a nota não volta a autorizada', async () => {
@@ -221,9 +240,9 @@ describe('FIX-O16 (I-3): open_notas_br v2 lê o evento de cancelamento em GET �
 
   it('FIX-O20: cancelamento dito "registrado" SEM a prova, ou com estado nulo e prova, também vence a recusa — fica incerto/registrado, nunca recusado', async () => {
     // O emissor diz que registrou mas não mandou a prova: não dá para confirmar nem para voltar a nota a "autorizada".
-    eventos = [{ tipo: 'cancelamento', estado: 'registrado', nSeqEvento: 1 }, refused(2)];
+    eventos = [{ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'registrado', nSeqEvento: 1 }, refused(2)];
     expect(await read()).toMatchObject({ status: 'situacao_incerta' });
-    eventos = [refused(2), { tipo: 'cancelamento', estado: 'registrado', nSeqEvento: 1 }];
+    eventos = [refused(2), { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'registrado', nSeqEvento: 1 }];
     expect(await read()).toMatchObject({ status: 'situacao_incerta' });
     // `estado: null` vale como ausente: com a prova, é o registrado.
     eventos = [{ ...registered(1), estado: null }, refused(2)];
@@ -231,16 +250,136 @@ describe('FIX-O16 (I-3): open_notas_br v2 lê o evento de cancelamento em GET �
   });
 
   it('FIX-O20: entre os registrados, o que TEM a prova vence o que não tem, de qualquer número (a prova já disponível não se perde)', async () => {
-    eventos = [registered(1), { tipo: 'cancelamento', estado: 'registrado', nSeqEvento: 2 }];
+    eventos = [registered(1), { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'registrado', nSeqEvento: 2 }];
     expect(await read()).toMatchObject({ status: 'registrado', sequence: 1 });
-    eventos = [{ tipo: 'cancelamento', estado: 'registrado', nSeqEvento: 2 }, registered(1), refused(3)];
+    eventos = [{ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'registrado', nSeqEvento: 2 }, registered(1), refused(3)];
     expect(await read()).toMatchObject({ status: 'registrado', sequence: 1 });
   });
 
   it('FIX-O19 (T7): evento sem número não vence um numerado só por vir depois', async () => {
-    eventos = [{ tipo: 'cancelamento', estado: 'processando', nSeqEvento: 1 }, refused()];
+    eventos = [{ tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: 1 }, refused()];
     expect(await read()).toMatchObject({ status: 'processando' });
-    eventos = [refused(), { tipo: 'cancelamento', estado: 'processando', nSeqEvento: 1 }];
+    eventos = [refused(), { tipo: 'cancelamento', idempotencia: CURRENT, estado: 'processando', nSeqEvento: 1 }];
     expect(await read()).toMatchObject({ status: 'processando' });
+  });
+});
+
+describe('FIX-O21 (V1): vários pedidos de cancelamento da mesma nota — a recusa só vale se for DO PEDIDO ATUAL', () => {
+  // A lista de eventos do emissor (o mesmo formato do open_notas_br v2), lida pelo adaptador de verdade (`OpenNotasV2Adapter`).
+  let server: Server;
+  let url = '';
+  let eventos: unknown[] = [];
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ eventos }));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => { await new Promise<void>((done) => server.close(() => done())); });
+
+  const JUST_1 = 'Primeiro pedido SINTETICO: MDF-e vinculado ainda aberto';
+  const JUST_2 = 'Segundo pedido SINTETICO: MDF-e encerrado, cancelar a nota';
+  const refusal = (nSeqEvento: number, idempotencia: string | undefined) => ({
+    tipo: 'cancelamento', estado: 'rejeitado', nSeqEvento, ...(idempotencia === undefined ? {} : { idempotencia }),
+    rejeicao: { cStat: '218', xMotivo: 'Rejeição SINTETICA: NF-e com MDF-e vinculado' },
+  });
+
+  function envWithEventList() {
+    const env = setup();
+    const adapter = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: url });
+    // FIX-O22 (P5): repassa o modelo e a referência da nota (e a chave), como o serviço manda.
+    env.provider.cancellationEvent = (ctx: ProviderContext, req: { type: string; reference: string; eventKey?: string }) => adapter.cancellationEvent(
+      { ...ctx, credential: { ...ctx.credential, baseUrl: url } }, { type: req.type as 'nfe', reference: req.reference, ...(req.eventKey ? { eventKey: req.eventKey } : {}) });
+    return env;
+  }
+  /** Pedido nº 1 recusado na resposta (a nota volta a autorizada); a recusa fica na lista do emissor com a chave dele. */
+  async function firstRefused(env: ReturnType<typeof envWithEventList>, documentId: string) {
+    env.provider.cancelScript = () => ({ status: 'rejeitado', rejection: { code: '218', message: 'Rejeição SINTETICA: NF-e com MDF-e vinculado' }, raw: {}, documentStatus: 'autorizada' });
+    await expect(env.cancel(documentId, 'chave-cancelamento-o21-pedido-1', JUST_1)).rejects.toMatchObject({ code: 'FISCAL_CANCEL_REJECTED' });
+    expect((await env.get(documentId)).status).toBe('autorizada');
+    return env.provider.cancelled.at(-1)!.eventKey!;
+  }
+  /** Pedido nº 2 (outra justificativa) com tempo esgotado: cancelamento pendente. */
+  async function secondTimedOut(env: ReturnType<typeof envWithEventList>, documentId: string, justification = JUST_2) {
+    env.provider.cancelScript = () => new ProviderError('FISCAL_PROVIDER_TIMEOUT');
+    expect((await env.cancel(documentId, 'chave-cancelamento-o21-pedido-2', justification)).status).toBe('cancelamento_pendente');
+    env.provider.consultScript = (_reference, kind) => authorizedOutcome(kind);
+    return env.provider.cancelled.at(-1)!.eventKey!;
+  }
+
+  it('(a) recusa do pedido nº 1 na lista + pedido nº 2 em tempo esgotado → continua pendente, a reconsulta segue e depois conclui cancelada', async () => {
+    const env = envWithEventList();
+    const document = await env.issueAuthorized();
+    const key1 = await firstRefused(env, document.id);
+    const key2 = await secondTimedOut(env, document.id);
+    expect(key1).toMatch(/^canc-[0-9a-f]{32}$/u);
+    expect(key2).not.toBe(key1);
+    eventos = [refusal(1, key1)];
+    const after = await env.recheck(document.id);
+    expect(after.status).toBe('cancelamento_pendente');
+    expect(after.recheck.nextCheckAt).not.toBeNull();
+    expect(after.timeline.filter((event) => event.kind === 'cancelamento' && event.result === 'rejeitado')).toHaveLength(1);
+    // A autoridade registra o pedido nº 2: a reconsulta ainda está viva e conclui com a prova do evento.
+    env.provider.consultScript = (_reference, kind) => cancelledConsult(kind);
+    expect((await env.recheck(document.id)).status).toBe('cancelada');
+  });
+
+  it('(b) recusa DO PEDIDO ATUAL na lista → volta a autorizada e limpa o pedido (pedir de novo vai ao emissor)', async () => {
+    const env = envWithEventList();
+    const document = await env.issueAuthorized();
+    const key1 = await firstRefused(env, document.id);
+    const key2 = await secondTimedOut(env, document.id);
+    eventos = [refusal(1, key1), refusal(2, key2)];
+    const after = await env.recheck(document.id);
+    expect(after.status).toBe('autorizada');
+    expect(after.recheck.nextCheckAt).toBeNull();
+    const sentBefore = env.provider.cancelled.length;
+    env.provider.cancelScript = (_reference, type) => cancelRegistered(type);
+    expect((await env.cancel(document.id, 'chave-cancelamento-o21-pedido-2', JUST_2)).status).toBe('cancelada');
+    expect(env.provider.cancelled.length).toBe(sentBefore + 1);
+  });
+
+  it('(c) lista sem identificador nenhum → a nota continua pendente (falha fechada)', async () => {
+    const env = envWithEventList();
+    const document = await env.issueAuthorized();
+    await firstRefused(env, document.id);
+    await secondTimedOut(env, document.id);
+    eventos = [refusal(1, undefined), refusal(2, undefined)];
+    const after = await env.recheck(document.id);
+    expect(after.status).toBe('cancelamento_pendente');
+    expect(after.recheck.nextCheckAt).not.toBeNull();
+  });
+  it('(d) pedido nº 2 com a MESMA justificativa do nº 1 recusado → chave nova; a recusa nº 1 na lista não devolve a nota a autorizada', async () => {
+    const env = envWithEventList();
+    const document = await env.issueAuthorized();
+    const key1 = await firstRefused(env, document.id);
+    env.advance(60_000);
+    const key2 = await secondTimedOut(env, document.id, JUST_1);
+    eventos = [refusal(1, key1)];
+    const after = await env.recheck(document.id);
+    expect(after.status).toBe('cancelamento_pendente');
+    expect(after.recheck.nextCheckAt).not.toBeNull();
+    expect(key2).toMatch(/^canc-[0-9a-f]{32}$/u);
+    expect(key2).not.toBe(key1);
+    // A recusa DO pedido nº 2 (chave nova) devolve a autorizada.
+    eventos = [refusal(1, key1), refusal(2, key2)];
+    expect((await env.recheck(document.id)).status).toBe('autorizada');
+  });
+
+  it('(e) repetir o MESMO pedido (mesma chave do DZ23) com o cancelamento pendente não manda outro evento; a reconsulta usa a chave enviada', async () => {
+    const env = envWithEventList();
+    const document = await env.issueAuthorized();
+    const key1 = await firstRefused(env, document.id);
+    const key2 = await secondTimedOut(env, document.id);
+    const sent = env.provider.cancelled.length;
+    expect((await env.cancel(document.id, 'chave-cancelamento-o21-pedido-2', JUST_2)).status).toBe('cancelamento_pendente');
+    expect(env.provider.cancelled.length).toBe(sent);
+    // Duas reconsultas seguidas leem com a MESMA chave (a do pedido enviado).
+    eventos = [refusal(1, key1)];
+    expect((await env.recheck(document.id)).status).toBe('cancelamento_pendente');
+    eventos = [refusal(1, key1), refusal(2, key2)];
+    expect((await env.recheck(document.id)).status).toBe('autorizada');
   });
 });

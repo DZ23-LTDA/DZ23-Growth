@@ -119,7 +119,9 @@ describe('F4-E1: cancelada só com o protocolo do evento', () => {
     const row = env.backend.memory.documents().find((item) => item.id === document.id)!;
     expect(row).toMatchObject({ status: 'cancelamento_pendente', protocol: document.protocol, accessKey: document.accessKey });
     expect(row.cancelledAt ?? null).toBeNull();
-    expect(env.provider.cancelled).toEqual([{ type: 'nfe', reference: document.reference, justification: JUST, environment: 'simulacao' }]);
+    // FIX-O21 (V1): o pedido leva a chave do evento (a reconsulta casa a recusa com ela).
+    expect(env.provider.cancelled).toEqual([{ type: 'nfe', reference: document.reference, justification: JUST, environment: 'simulacao',
+      eventKey: expect.stringMatching(/^canc-[0-9a-f]{32}$/u) }]);
     expect(env.audits.map((event) => event.action)).toEqual(expect.arrayContaining(['fiscal.cancel.request', 'fiscal.cancel.result']));
   });
 

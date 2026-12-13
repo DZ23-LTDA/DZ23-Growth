@@ -46,7 +46,7 @@ import {
 import { cancellationProofFromOutcome } from '../events/cancellation-proof.js';
 import { contingencyTransitionEvent, keepsProviderRequest, sameReferenceResendMessage, sameReferenceResendReason } from '../events/contingency.js';
 import { capabilityErrorCode } from '../providers/capability-error-code.js';
-import { isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
+import { cancellationEventKey, isDocumentKind, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
@@ -407,12 +407,10 @@ export class FiscalIssuanceService<Tx = unknown> {
     // perguntar ao emissor — nem uma ida HTTP, nem um "indisponível" que transformasse o replay legítimo em erro.
     const earlier = await this.deps.backend.transaction(scope, (tx) => this.repository.findByIdempotencyKey(tx, scope, plan.keyHash));
     if (earlier) return this.replayOrConflict(ctx, earlier, plan.requestHash);
-    // FIX-O15 (item 5 da auditoria): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido ANTES da transação.
-    // A transação abaixo confere a chave de novo (corrida entre dois pedidos com a mesma chave).
-    const preflight = this.deps.composer.preflight ? await this.deps.composer.preflight(scope, { type: plan.type, establishmentId: plan.establishmentId }) : undefined;
     // FIX-O17 (M-1): tudo o que abre conexão própria (cálculo da prévia, emissor + guarda do certificado, cota) é feito no preparo,
-    // FORA da transação da emissão; a transação só confere o estado do banco e grava.
-    const prepared = await this.prepareIssue(ctx, scope, plan, preflight);
+    // FORA da transação da emissão; a transação só confere o estado do banco e grava. A transação abaixo confere a chave de novo
+    // (corrida entre dois pedidos com a mesma chave).
+    const prepared = await this.prepareIssue(ctx, scope, plan);
     try {
       await this.deps.quota?.consume(scope);
       consumed = true;
@@ -548,11 +546,11 @@ export class FiscalIssuanceService<Tx = unknown> {
    * pelas conexões deles. Antes, tudo isso rodava com a transação da emissão aberta: duas emissões ao mesmo tempo num pool
    * pequeno (o do worker tem 2) seguravam uma conexão cada e esperavam a segunda até o tempo esgotar.
    *
-   * As recusas saem na MESMA ordem de antes (dono, nota viva, tentativa substituída, cálculo, prévia velha, emissor/certificado,
-   * cota); a guarda do certificado continua falha fechada (lança aqui, nada é reservado nem gasto). A transação da emissão
+   * As recusas saem na ordem: leitura da origem, dono, nota viva, tentativa substituída, capacidades do emissor (FIX-O21: antes vinham
+   * primeiro), cálculo, prévia velha, emissor/certificado, cota; a guarda do certificado continua falha fechada (lança aqui, nada é reservado nem gasto). A transação da emissão
    * confere de novo o que é do banco — chave, origem, dono, nota viva e última tentativa — e só grava se nada mudou.
    */
-  private async prepareIssue(ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan, preflight: FiscalComposePreflight | undefined): Promise<PreparedIssue> {
+  private async prepareIssue(ctx: FiscalActorContext, scope: FiscalScope, plan: IssuePlan): Promise<PreparedIssue> {
     const read = await this.deps.backend.transaction(scope, async (tx) => {
       const origin = await this.origins.read(tx, scope, plan.origin, { actorId: ctx.actorId });
       const { purpose, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
@@ -560,6 +558,10 @@ export class FiscalIssuanceService<Tx = unknown> {
         ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
       return { origin, purpose, latest, sealed };
     });
+    // FIX-O15 (item 5): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido FORA de transação. FIX-O21 (V3): depois
+    // da leitura da origem e do "só os seus" — quem não é o dono recebe o 403 sem nenhuma chamada ao emissor.
+    const preflight: FiscalComposePreflight | undefined = this.deps.composer.preflight
+      ? await this.deps.composer.preflight(scope, { type: plan.type, establishmentId: plan.establishmentId }) : undefined;
     const knownAt = this.now();
     // Sem transação aberta: quem lê o banco no cálculo usa a conexão dele (a leitura com `tx` cai na do próprio serviço).
     const composition = await this.deps.composer.compose(undefined, {
@@ -907,8 +909,13 @@ export class FiscalIssuanceService<Tx = unknown> {
       };
       // FIX-O16 (I-3): o documento ainda "autorizado" não tira a nota do cancelamento pendente; só a recusa EXPLÍCITA do evento.
       if (row.status === 'cancelamento_pendente' && sent.outcome?.status === 'autorizada' && resolved.client.cancellationEvent) {
-        // Sem resposta do evento: fica pendente (falha fechada). FIX-O18 (R4): avisa no log, só com o código.
-        sent.cancelEvent = await resolved.client.cancellationEvent(resolved.context, { type: row.type, reference: row.reference }).catch((error: unknown) => {
+        // Sem resposta do evento: fica pendente (falha fechada). FIX-O18 (R4): avisa no log, só com o código. FIX-O21 (V1): com a chave
+        // do evento do PEDIDO ATUAL (reconstruída do pedido gravado na nota): recusa de um pedido antigo não devolve a nota a
+        // autorizada; sem o pedido gravado não há chave, e nenhuma recusa vale (fica pendente).
+        const eventKey = row.cancelRequestHash ? cancellationEventKey(row.cancelRequestHash, row.recheck.pendingSince) : undefined;
+        sent.cancelEvent = await resolved.client.cancellationEvent(resolved.context, {
+          type: row.type, reference: row.reference, ...(eventKey === undefined ? {} : { eventKey }),
+        }).catch((error: unknown) => {
           this.deps.logger?.error({ event: 'fiscal.recheck.cancellation_event_unavailable', documentId: row.id, code: capabilityErrorCode(error) },
             'aviso: não foi possível ler o evento de cancelamento no emissor agora; a nota continua com o cancelamento pendente');
           return null;

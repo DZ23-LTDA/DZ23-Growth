@@ -45,7 +45,9 @@ export function createFiscalAutoIssueJob(runtime: (ctx: FinanceJobContext) => Pr
       const report = await built.consumer.run(ctx.scope, { audit: built.audit, issueAudit: built.issueAudit });
       // FIX-O18 (S1): o cursor parado por erro (passageiro do banco, ou ainda nas tentativas) deixa a rotina com falha na saúde
       // (o que a rodada conseguiu já ficou gravado). Parado só esperando a reconsulta de uma nota ("pode ter saído") não é falha.
-      if (report.blocked && report.failed > 0) throw new AutoIssueJobError(report.failed);
+      // FIX-O21 (Q1): só o cursor parado POR ERRO (`stoppedByError`); um erro que já virou pendência (cursor andou) somado a uma
+      // parada em nota "processando" na mesma rodada não é falha, e o processado volta.
+      if (report.stoppedByError) throw new AutoIssueJobError(report.failed);
       return { processed: report.processed, failed: report.failed };
     },
   };

@@ -84,7 +84,12 @@ export interface AutoIssueConsumerDeps<Tx = unknown> {
   graceMs?: number;
 }
 
-export type AutoIssueRunReport = { processed: number; issued: number; pendings: number; blocked: boolean; failed: number; cursor: string };
+/**
+ * `failed` conta todo erro da rodada (inclusive o que já virou pendência e deixou o cursor andar). FIX-O21 (Q1): `stoppedByError`
+ * = o cursor parou POR ERRO (ainda nas tentativas, passageiro, ou sem conseguir gravar a pendência) — só ele deixa a rotina com falha
+ * na saúde; parar esperando a reconsulta de uma nota ("pode ter saído") não é falha.
+ */
+export type AutoIssueRunReport = { processed: number; issued: number; pendings: number; blocked: boolean; failed: number; stoppedByError: boolean; cursor: string };
 
 type Outcome = 'done' | 'blocked';
 type Domain = Error & { code: string; statusCode: number; mayHaveReachedProvider?: boolean };
@@ -104,6 +109,8 @@ const clip = (text: string) => (text.length > MAX_MESSAGE ? `${text.slice(0, MAX
  * código, que procura também na causa (o Drizzle embrulha o erro do `pg`) — o mesmo da conferência da liquidação.
  */
 const errorCode = eventErrorCode;
+/** FIX-O21 (V2) + FIX-O22 (P4): a operação mudou entre a prévia e a emissão, ou outra gravação andou junto (nada foi enviado). */
+const OPERATION_MOVED_CODES: ReadonlySet<string> = new Set(['FISCAL_PREVIEW_STALE', 'FISCAL_DOCUMENT_CONCURRENT_UPDATE']);
 
 /**
  * Estado do processo por backend (o worker monta o runtime a cada rodada; o backend do banco é um só): a marca do limite seguro e
@@ -119,7 +126,7 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
 
   async run(scope: FiscalScope, options: { audit: AutoIssueAudit; issueAudit: FiscalActorContext['audit'] }): Promise<AutoIssueRunReport> {
     const { backend } = this.deps;
-    const report: AutoIssueRunReport = { processed: 0, issued: 0, pendings: 0, blocked: false, failed: 0, cursor: '0' };
+    const report: AutoIssueRunReport = { processed: 0, issued: 0, pendings: 0, blocked: false, failed: 0, stoppedByError: false, cursor: '0' };
     const recordedBefore = new Date(this.deps.clock.now().getTime() - (this.deps.graceMs ?? AUTO_ISSUE_EVENT_GRACE_MS));
     const start = await backend.transaction(scope, async (tx) => ({
       cursor: await backend.repository.readCursor(tx, scope),
@@ -153,6 +160,7 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       } catch (error) {
         report.failed += 1;
         outcome = await this.failed(scope, event, error, options.audit, report);
+        if (outcome === 'blocked') report.stoppedByError = true;
       }
       if (outcome === 'blocked') {
         report.blocked = true;
@@ -225,7 +233,10 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
       await this.pending(scope, audit, report, {
         kind: 'nao_emitida', establishmentId: where.establishmentId, event, dedupeKey: 'erro', reasonCode: 'AUTO_ISSUE_UNEXPECTED_ERROR',
         origin: where.origin, salesDocumentId: where.salesDocumentId, fiscalDocumentId: null, standingApprovalId: null,
-        message: `${AUTO_ISSUE_PENDING_PREFIX}erro inesperado ao processar este evento${code ? ` (código ${code})` : ''}, depois de ${attempts} tentativas. `
+        // FIX-O22 (P4): quando o código diz o que houve (a operação mudou ou outra gravação andou junto), o texto diz; o `reasonCode` é o mesmo.
+        message: `${AUTO_ISSUE_PENDING_PREFIX}${code !== null && OPERATION_MOVED_CODES.has(code)
+          ? 'a operação mudou ou outra gravação andou junto enquanto a nota era preparada'
+          : 'erro inesperado ao processar este evento'}${code ? ` (código ${code})` : ''}, depois de ${attempts} tentativas. `
           + 'A emissão automática seguiu para os próximos. Confira em Notas fiscais se a nota desta operação já saiu antes de emitir à mão.',
       });
     } catch (pendingError) {
@@ -418,8 +429,10 @@ export class FiscalAutoIssueConsumer<Tx = unknown> {
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code === 'FISCAL_DOCUMENT_ALREADY_ISSUED') return 'done';
-      // A venda mudou entre a prévia e a emissão: a próxima rodada calcula de novo (nada foi enviado).
-      if (code === 'FISCAL_PREVIEW_STALE') return 'blocked';
+      // A venda mudou entre a prévia e a emissão (ou outra gravação andou junto): nada foi enviado e a próxima rodada calcula de novo.
+      // FIX-O21 (V2): como os demais erros — conta rodada do evento (log com o código, rotina com falha na saúde) e, esgotadas as
+      // tentativas, vira a pendência de erro inesperado com o código e a fila segue (antes parava em silêncio, sem teto).
+      if (code !== undefined && OPERATION_MOVED_CODES.has(code)) throw error;
       if (!isDomainError(error)) throw error;
       await gap(error.code, error.message);
       return 'done';

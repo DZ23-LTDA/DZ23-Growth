@@ -91,11 +91,13 @@ export class FakeFiscalProvider implements FiscalProviderClientV2 {
   }
 
   /** F4-E1: pedidos de cancelamento recebidos e o roteiro da resposta (padrão: fora do escopo da D4). */
-  readonly cancelled: Array<{ type: DocumentKind; reference: string; justification: string; environment: FiscalEnvironment }> = [];
+  readonly cancelled: Array<{ type: DocumentKind; reference: string; justification: string; environment: FiscalEnvironment; eventKey?: string }> = [];
   cancelScript: (reference: string, type: DocumentKind) => ScriptedCancel = () => new Error('fora do escopo da D4');
 
-  async cancel(ctx: ProviderContext, req: { type: DocumentKind; reference: string; justification: string }): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }> {
-    this.cancelled.push({ type: req.type, reference: req.reference, justification: req.justification, environment: ctx.environment });
+  async cancel(ctx: ProviderContext, req: { type: DocumentKind; reference: string; justification: string; eventKey?: string }): Promise<ProviderEventOutcome & { documentStatus: CanonicalFiscalStatus }> {
+    // FIX-O21 (V1): a chave do evento que o DZ23 manda ao emissor (a reconsulta só aceita a recusa com ela).
+    this.cancelled.push({ type: req.type, reference: req.reference, justification: req.justification, environment: ctx.environment,
+      ...(req.eventKey === undefined ? {} : { eventKey: req.eventKey }) });
     const value = this.cancelScript(req.reference, req.type);
     if (value instanceof Error) throw value;
     return value;

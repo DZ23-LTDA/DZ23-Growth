@@ -31,7 +31,7 @@ import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
 import { PREVIEW_HASH_PATTERN, UUID_PATTERN, idempotencyKeyHash, sha256Hex } from '../issuance/reference.js';
 import { RECHECK_STUCK_RESERVATION_MS, canTransition, nextRecheckDelayMs } from '../issuance/state-machine.js';
-import { isProviderError, mayHaveReachedProvider } from '../providers/index.js';
+import { cancellationEventKey, isProviderError, mayHaveReachedProvider } from '../providers/index.js';
 import { canonicalJson } from '../tax-engine/calculation.repository.js';
 import { cancellationProofFromEvent } from './cancellation-proof.js';
 import { CANCELAMENTO_PRAZOS, MDFE_CLOSED_SOURCE, evaluateCancellationDeadline } from './event-deadlines.js';
@@ -274,7 +274,8 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
     });
     if ('replay' in pending) return toFiscalDocumentView(pending.replay);
 
-    const sent = await this.send(resolved, pending.row, justification);
+    // FIX-O21 (V1): a chave do evento DESTE pedido (o hash do pedido + o instante gravado em que ele entrou em pendente).
+    const sent = await this.send(resolved, pending.row, justification, cancellationEventKey(requestHash, pending.row.recheck.pendingSince));
     const outcome = await this.deps.backend.transaction(scope, (tx) => this.applyResult(tx, ctx, pending.row, sent));
     if (outcome.row.status === 'cancelada') await this.archiveAfter(ctx, outcome.row.id);
     if (outcome.error) throw outcome.error;
@@ -337,10 +338,16 @@ export class FiscalCancellationService<Tx = unknown> implements FiscalCancellati
     return events.some((event) => event.kind === 'encerramento' && (event.result === 'sucesso' || event.result === 'registrado'));
   }
 
-  /** Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
-  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, justification: string): Promise<CancelSendResult> {
+  /**
+   * Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. FIX-O21 (V1): com a chave do evento deste
+   * pedido (a reconsulta só aceita a recusa que trouxer essa chave).
+   */
+  private async send(resolved: ResolvedFiscalProvider, row: FiscalDocumentRow, justification: string, eventKey: string | undefined): Promise<CancelSendResult> {
     try {
-      return { event: await resolved.client.cancel(resolved.context, { type: row.type, reference: row.reference, justification }), notReached: false };
+      return {
+        event: await resolved.client.cancel(resolved.context, { type: row.type, reference: row.reference, justification, ...(eventKey === undefined ? {} : { eventKey }) }),
+        notReached: false,
+      };
     } catch (error) {
       if (isProviderError(error)) return { error, notReached: !mayHaveReachedProvider(error.code) };
       return { error: Object.assign(new Error('Falha inesperada ao falar com o emissor fiscal.'), { code: 'FISCAL_PROVIDER_UNEXPECTED_ERROR' }), notReached: false };

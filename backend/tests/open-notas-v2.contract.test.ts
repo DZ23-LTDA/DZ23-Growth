@@ -50,6 +50,11 @@ function ref(suffix = ''): string {
   return `${base}${'X'.repeat(32 - base.length - suffix.length)}${suffix}`;
 }
 
+/** FIX-O22 (P2): a chave do evento de cancelamento que o DZ23 manda (agora obrigatória no cliente v2). */
+function eventKeyOf(...parts: string[]): string {
+  return `canc-${createHash('sha256').update(parts.join('\u0000'), 'utf8').digest('hex').slice(0, 32)}`;
+}
+
 async function providerErrorOf(promise: Promise<unknown>): Promise<ProviderError> {
   try {
     await promise;
@@ -370,7 +375,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     const after = await adapter().consult(ctx(), { type: 'mdfe', reference });
     expect(after.status).toBe('autorizada');
     expect(after.providerStatus).toBe('encerrado');
-    const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'mdfe', reference, justification: 'Cancelamento SINTETICO depois de encerrar' }));
+    const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'mdfe', reference, justification: 'Cancelamento SINTETICO depois de encerrar', eventKey: eventKeyOf(reference) }));
     expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_NAO_PERMITIDO_NO_ESTADO');
   });
 
@@ -390,7 +395,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
   it('cancelamento: prova do evento 110111 → cancelada; CT-e fora do prazo de 168 h → EVENTO_FORA_DO_PRAZO; XML do evento por rota', async () => {
     const reference = ref();
     await adapter().issue(ctx(), { type: 'nfce', reference, document: documentoV2('nfce') });
-    const cancelled = await adapter().cancel(ctx(), { type: 'nfce', reference, justification: 'Cancelamento SINTETICO por erro de digitacao' });
+    const cancelled = await adapter().cancel(ctx(), { type: 'nfce', reference, justification: 'Cancelamento SINTETICO por erro de digitacao', eventKey: eventKeyOf(reference) });
     expect(cancelled).toMatchObject({ status: 'registrado', documentStatus: 'cancelada' });
     expect((await adapter().consult(ctx(), { type: 'nfce', reference })).status).toBe('cancelada');
     const eventXml = Buffer.from(await adapter().downloadXml(ctx(), { type: 'nfce', reference, event: { kind: 'cancelamento', sequence: 1 } })).toString('utf8');
@@ -400,10 +405,12 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     await adapter().issue(ctx(), { type: 'cte', reference: old, document: documentoV2('cte') });
     simulator.advanceClock(169 * 3_600_000);
     try {
-      const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal' }));
+      // FIX-O21 (V1): o pedido leva a chave do evento e a reconsulta lê com ela (a recusa só vale para o pedido dela).
+      const eventKey = 'canc-00112233445566778899aabbccddeeff';
+      const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey }));
       expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
       // FIX-O18 (R3): a recusa da autoridade fica na listagem de eventos no formato que a reconsulta do DZ23 lê.
-      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
+      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old, eventKey })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
     } finally {
       simulator.advanceClock(-169 * 3_600_000);
     }
@@ -421,7 +428,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     simulator.advanceClock(169 * 3_600_000);
     try {
       for (const justification of ['Cancelamento SINTETICO fora do prazo legal', 'Segunda tentativa SINTETICO de cancelamento fora do prazo']) {
-        const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification }));
+        const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification, eventKey: eventKeyOf(old, justification) }));
         expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
       }
       const listed = await adapter().listEvents(ctx(), { type: 'cte', reference: old });
@@ -431,10 +438,30 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     }
   });
 
+  it('FIX-O21 (V1): a listagem traz a chave do evento enviada pelo DZ23; a recusa só vale para o pedido com essa chave', async () => {
+    const old = ref();
+    await adapter().issue(ctx(), { type: 'cte', reference: old, document: documentoV2('cte') });
+    simulator.advanceClock(169 * 3_600_000);
+    try {
+      const firstKey = 'canc-0123456789abcdef0123456789abcdef';
+      const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey: firstKey }));
+      expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+      const lastEvent = simulator.requests.filter((item) => item.method === 'POST' && item.path.endsWith('/eventos')).at(-1);
+      expect(lastEvent?.headers['idempotency-key']).toBe(firstKey);
+      expect((await adapter().listEvents(ctx(), { type: 'cte', reference: old })).map((item) => item.idempotencia)).toEqual([firstKey]);
+      // A recusa é deste pedido: vale. Outro pedido (em andamento) ou leitura sem a chave: nada a dizer.
+      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old, eventKey: firstKey })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
+      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old, eventKey: 'canc-fedcba9876543210fedcba9876543210' })).toBeNull();
+      expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old })).toBeNull();
+    } finally {
+      simulator.advanceClock(-169 * 3_600_000);
+    }
+  });
+
   it('FIX-O13 (7b): cancelamento da NFS-e Nacional → cancelada COM o protocolo do evento, e o XML do evento traz a prova que o arquivo confere', async () => {
     const reference = ref();
     const issued = await adapter().issue(ctx(), { type: 'nfse_nacional', reference, document: documentoV2('nfse_nacional') });
-    const cancelled = await adapter().cancel(ctx(), { type: 'nfse_nacional', reference, justification: 'Cancelamento SINTETICO da NFS-e Nacional de teste' });
+    const cancelled = await adapter().cancel(ctx(), { type: 'nfse_nacional', reference, justification: 'Cancelamento SINTETICO da NFS-e Nacional de teste', eventKey: eventKeyOf(reference) });
     expect(cancelled).toMatchObject({ status: 'registrado', documentStatus: 'cancelada' });
     expect(cancelled.protocol).toMatch(/^\d{15}$/u);
     const eventXml = await adapter().downloadXml(ctx(), { type: 'nfse_nacional', reference, event: { kind: 'cancelamento', sequence: 1 } });
