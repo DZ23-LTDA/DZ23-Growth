@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { defaultInternalServiceToken, isUnsafeInternalServiceToken } from './internal-service-token.js';
 import { checkFocusEnv, focusEnvShape } from '../fiscal/providers/focus/focus-simulator-env.js';
 import { openNotasConfigIssues } from '../fiscal/providers/open-notas/open-notas.config.js';
+import { checkTefEnv, tefEnvShape } from '../pos/tef/tef-env.js';
 
 const booleanString = z.enum(['true', 'false']).transform((value) => value === 'true');
 const optionalNonEmptyString = z.preprocess(
@@ -238,6 +239,9 @@ export const envSchema = z.object({
   MESSAGES_SIMULATOR_URL: z.string().url().default('http://127.0.0.1:4660'),
   // F4-D2: simulador fiscal local da Focus NFe (4670) e aviso (webhook) da Focus. Nunca em produção.
   ...focusEnvShape,
+  // F5-D4: maquininha/TEF do PDV. `nenhum` (padrão) = "pronto, aguardando credencial"; `simulador` só fora de produção e
+  // em loopback (4690). O provedor real entra quando a dona escolher (PEND-82).
+  ...tefEnvShape,
   // F4-D3: NFS-e Nacional piloto (open_notas_br, DEC-56). simulador só fora de produção e em loopback (4680).
   // F4-D3b (DEC-69): open_notas_br, emissor principal de todos os modelos. Sem MODE: simulador em desenvolvimento e
   // teste; fora deles none; real só declarado (resolveOpenNotasMode). Contrato 2 (padrão) ou 1 (piloto /v1).
@@ -425,6 +429,8 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
   }
   // F4-D2 e F4-D3: simuladores fiscais recusados em produção e presos ao loopback.
   checkFocusEnv(value, context);
+  // F5-D4: simulador da maquininha recusado em produção e preso ao loopback.
+  checkTefEnv(value, context);
   for (const issue of openNotasConfigIssues(value)) context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message });
   if (value.SMS_PROVIDER === 'zenvia' && value.NODE_ENV === 'production' && (!value.ZENVIA_API_TOKEN || !value.ZENVIA_SMS_FROM)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['ZENVIA_API_TOKEN'], message: 'ZENVIA_NOT_CONFIGURED: SMS_PROVIDER=zenvia pede ZENVIA_API_TOKEN e ZENVIA_SMS_FROM.' });

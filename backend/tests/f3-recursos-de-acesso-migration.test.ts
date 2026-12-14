@@ -3,12 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
 import {
   ADDED_IN_F3A1,
   F3_ACCESS_RESOURCES,
   PRE_F3_ACCESS_RESOURCES,
   PRE_F4_ACCESS_RESOURCES,
+  PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantCountsBeforeF4,
   presetGrantRowsBeforeF4,
 } from './helpers/access-matrix-history.js';
@@ -128,7 +128,7 @@ describe(`migração ${name}`, () => {
     const fn = block(sql, `CREATE OR REPLACE FUNCTION ${signature}`, '$provision$;');
     const presets = block(fn, 'FROM (VALUES', ') AS preset(preset_key, name)');
     const names = [...presets.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
-    expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
+    expect(names).toEqual(PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
     expect(grantRows(values)).toEqual(presetGrantRowsBeforeF4(PRE_F4_ACCESS_RESOURCES));
   });

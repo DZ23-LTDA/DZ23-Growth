@@ -15,6 +15,7 @@ import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
 import { AccessDeniedError, filterByAccess, requireAccess, requireAnyAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
+import { AccessContextError } from '../../access-control/access.service.js';
 import { auditHook, auditSinkOf } from '../../audit-trail/audit-writer.js';
 import { recordAuditEvent } from '../../audit-trail/workspace-record-audit.js';
 import {
@@ -182,7 +183,8 @@ export async function handleGetWorkspaceRecord(
  * As mesmas barreiras do detalhe (RBAC `workspace:data:read`, módulo, unidade, e o perfil com
  * `view` NAQUELE registro: dono, conta bancária, centro de custo). Escopo: sempre a empresa da
  * sessão. Registro que não existe mais (excluído) não tem dono nem conta para conferir: só quem vê
- * o recurso inteiro (sem "só os seus", sem escopo e sem restrição de unidade) recebe o histórico;
+ * o recurso inteiro (sem "só os seus", sem escopo e sem restrição de unidade — FIX-F5-O2: em recurso por unidade, sessão
+ * sem unidade só conta como "sem restrição" para o dono ou numa empresa sem unidades) recebe o histórico;
  * os outros recebem 404, como se o registro nunca tivesse existido.
  */
 export async function authorizeWorkspaceRecordHistory(
@@ -212,7 +214,21 @@ export async function authorizeWorkspaceRecordHistory(
   if (UNIT_SCOPED_RESOURCES.has(resource) && effectiveBusinessUnitIds(request).length > 0) throw notFound();
   // `all` = vê todo o recurso: sem "só os seus", sem escopo de conta/centro e as duas direções do financeiro.
   if ((await workspaceListAccess(request, resource)).mode !== 'all') throw notFound();
+  // FIX-F5-O2 (o mesmo M1 da OS e da agenda): sessão SEM unidade não é "sem restrição de unidade" numa empresa que tem
+  // unidades — o registro excluído pode ter sido de qualquer unidade e não há como conferir. Só o dono (empresa inteira)
+  // ou a empresa sem nenhuma unidade recebem o histórico; o resto, o 404 de sempre.
+  if (UNIT_SCOPED_RESOURCES.has(resource) && !(await sessionIsOwner(request)) && await app.inventoryStock.hasBusinessUnits(scope)) throw notFound();
   return { ...scope, resource, id };
+}
+
+/** O perfil da sessão é o do dono (empresa inteira)? Sem perfil na sessão → não (falha fechada). */
+async function sessionIsOwner(request: FastifyRequest): Promise<boolean> {
+  try {
+    return (await request.server.access.forRequest(request)).isOwner === true;
+  } catch (error) {
+    if (error instanceof AccessContextError) return false;
+    throw error;
+  }
 }
 
 export async function handleCreateWorkspaceRecord(

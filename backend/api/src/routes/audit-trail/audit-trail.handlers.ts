@@ -5,6 +5,7 @@ import {
   AUDIT_CSV_HEADER,
   AUDIT_CSV_LINE_END,
   AUDIT_EXPORT_PAGE_SIZE,
+  auditChangesForCost,
   auditCsvLine,
   encodeAuditCursor,
   parseAuditExportQuery,
@@ -119,6 +120,8 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   const query = parseAuditListQuery(request.query);
   // F1-FIX5: conteúdo só das áreas que o perfil vê inteiras.
   const canSeeContent = await dependencies.access.contentVisibility(request);
+  // Junção O3 (R-F5-08): custo do estoque na trilha só para quem pode ver custo.
+  const canSeeCost = await dependencies.access.costVisibility(request);
   // Um a mais que o limite: diz se há próxima página sem uma consulta extra.
   const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
   const listed = page.slice(0, query.limit);
@@ -128,7 +131,7 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   return successResponse({
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
-      return canSeeContent(item.resource) ? full : restrictItem(full);
+      return canSeeContent(item.resource) ? { ...full, changes: auditChangesForCost(full.resource, full.changes, canSeeCost) } : restrictItem(full);
     }),
     nextCursor,
   }, request.id);
@@ -153,8 +156,13 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
     AUDIT_RECORD_HISTORY_LIMIT,
   ), dependencies);
   const names = await dependencies.actorNames(events.map((event) => event.actorId));
+  // Junção O3 (R-F5-08): no histórico de um registro do estoque, custo só para quem pode ver custo.
+  const canSeeCost = await dependencies.access.costVisibility(request);
   return successResponse({
-    items: events.map((event) => toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null)),
+    items: events.map((event) => {
+      const item = toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null);
+      return { ...item, changes: auditChangesForCost(item.resource, item.changes, canSeeCost) };
+    }),
   }, request.id);
 }
 

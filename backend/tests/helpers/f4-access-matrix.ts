@@ -38,6 +38,8 @@ export const F4_PROFILE_KEYS: readonly PresetProfileKey[] = PRESET_PROFILE_KEYS;
 export const F4_PROFILE_LABELS: Readonly<Record<PresetProfileKey, string>> = {
   dono: 'Dono', administrador: 'Administrador', financeiro: 'Financeiro', vendedor: 'Vendedor', comprador: 'Comprador',
   atendente: 'Atendente', contador: 'Contador', somente_leitura: 'Somente leitura',
+  // F5-A1: presets novos (sem nada fiscal: a matriz confere que recebem 403 em toda rota da F4 pelo perfil).
+  operador_caixa: 'Operador de caixa', tecnico: 'Técnico', estoquista: 'Estoquista',
 };
 
 function grantsOf(key: PresetProfileKey): AccessGrant[] {

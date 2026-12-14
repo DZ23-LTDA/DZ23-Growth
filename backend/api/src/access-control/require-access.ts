@@ -60,11 +60,19 @@ const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   finance_setup: 'as configurações do financeiro',
   fiscal_setup: 'as configurações fiscais',
   fiscal_received: 'as notas recebidas',
+  service_orders: 'as ordens de serviço',
 };
+
+/** "em" + rótulo, com a contração quando o rótulo começa por artigo ("em o PDV" → "no PDV", "em a agenda" → "na agenda"). */
+function withEm(label: string): string {
+  const match = /^(os|as|o|a) (.+)$/u.exec(label);
+  if (!match) return `em ${label}`;
+  return `n${match[1]} ${match[2]}`;
+}
 
 export function accessDeniedMessage(code: AccessDenialCode, target: Pick<AccessTarget, 'resource' | 'action'>): string {
   const verb = ACTION_VERBS[target.action];
-  if (code === 'ACCESS_OWN_ONLY') return `Você só pode ${verb} registros seus em ${RESOURCE_LABELS[target.resource]}.`;
+  if (code === 'ACCESS_OWN_ONLY') return `Você só pode ${verb} registros seus ${withEm(RESOURCE_LABELS[target.resource])}.`;
   if (code === 'ACCESS_SCOPE_DENIED') return 'Este registro é de uma conta bancária ou centro de custo fora do seu perfil. Peça acesso ao dono ou a um administrador.';
   return `Você não tem permissão para ${verb} ${RESOURCE_LABELS[target.resource]}.`;
 }

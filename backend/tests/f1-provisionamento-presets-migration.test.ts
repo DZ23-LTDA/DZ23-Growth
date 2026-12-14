@@ -3,8 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, PRE_F5_PRESET_PROFILE_KEYS, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C3 (decisão do coordenador após a auditoria do FIX1): migração
@@ -75,7 +74,7 @@ describe(`migração ${name}`, () => {
   it('grava os 8 perfis prontos com os nomes de presets.ts', () => {
     const values = block(sql, 'FROM (VALUES', ') AS preset(preset_key, name)');
     const rows = [...values.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
-    expect(rows).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
+    expect(rows).toEqual(PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
   });
 
   // F2-A2: a 20261202000100 recria a função com a matriz inteira; esta gravou a parte da F1.

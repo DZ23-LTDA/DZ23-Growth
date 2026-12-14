@@ -21,7 +21,7 @@ import '../api/src/plugins/auth.js';
  * F2-H1 (F1-N): "Adicionar empresa" no mesmo login, sem banco (o SQL real está em
  * create-additional-company.integration.test.ts).
  *   - só dono ou administrador do INQUILINO cria (operador, gerente, dono só da empresa → 403);
- *   - a empresa nasce no inquilino da sessão, com os 8 perfis prontos e quem pediu como dono;
+ *   - a empresa nasce no inquilino da sessão, com os 11 perfis prontos e quem pediu como dono;
  *   - a mesma idempotencyKey devolve a mesma empresa (nada duplicado, um evento só);
  *   - CNPJ já cadastrado no mesmo inquilino → 409 COMPANY_CNPJ_DUPLICATE (outro inquilino pode);
  *   - CNPJ inválido, subtipo de outro ramo e chave curta → 400; a trilha falhou → nada criado.
@@ -137,7 +137,7 @@ describe('F2-H1: quem pode adicionar empresa', () => {
 });
 
 describe('F2-H1: o dono cria a empresa', () => {
-  it('cria no inquilino da sessão, com 8 perfis prontos, dono vinculado e dados gravados', async () => {
+  it('cria no inquilino da sessão, com 11 perfis prontos, dono vinculado e dados gravados', async () => {
     const { app, repository, audit } = await buildFixture();
     const response = await create(app, 'dono', nova);
     expect(response.status).toBe(201);

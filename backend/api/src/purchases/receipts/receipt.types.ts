@@ -1,0 +1,214 @@
+import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
+
+/**
+ * F5-C2: tipos do recebimento de compra (parcial ou total), da conferência e da entrada no estoque com custo.
+ *
+ * - Quantidade em milésimos inteiros (`*QtyMilli`, ADR-0007 §2.2) na UNIDADE DE COMPRA; a quantidade de estoque é
+ *   `multiplyQty(qtyMilli, conversionFactor4)` ("CX com 12": 2 CX → 24,000 UN). Dinheiro em centavos inteiros.
+ * - Custo de aquisição da linha = `allocatePurchaseCosts` (A5) sobre o produto da linha (quantidade × preço, meio-par),
+ *   com desconto/IPI/ST da linha e frete/seguro/outras/desconto do CABEÇALHO do recebimento rateados (o cabeçalho só
+ *   traz o que não veio por item). É o `valueCents` do movimento `purchase_receipt` (ADR-0007 §2.3: valor sobre o total
+ *   da linha, nunca unitário × quantidade).
+ * - Estados: rascunho → em_conferencia → confirmado; rascunho/em_conferencia → cancelado. Recebimento confirmado não se
+ *   cancela nem se estorna por movimento: corrige-se pela devolução de compra (C5; ADR-0007 §2.5 (5)).
+ * - Travas do `confirm` (ADR-0007 §2.9): T1 o recebimento (portão) → T2–T5 o `post` do razão (lote novo por `newLot`) →
+ *   T6 o pedido de compra (cabeçalho e depois as linhas, por id) → T7 inserções (evento do pedido, trilha, conta a pagar
+ *   pela porta da C4).
+ */
+export const PURCHASE_RECEIPT_STATUSES = ['rascunho', 'em_conferencia', 'confirmado', 'cancelado'] as const;
+export type PurchaseReceiptStatus = (typeof PURCHASE_RECEIPT_STATUSES)[number];
+
+export const PURCHASE_RECEIPT_SOURCES = ['manual', 'xml'] as const;
+export type PurchaseReceiptSource = (typeof PURCHASE_RECEIPT_SOURCES)[number];
+
+export const DIVERGENCE_KINDS = ['quantidade_a_mais', 'quantidade_a_menos', 'preco_diferente', 'item_nao_pedido'] as const;
+export type DivergenceKind = (typeof DIVERGENCE_KINDS)[number];
+
+/**
+ * Divergência da conferência (registrada ao salvar os itens). `blocking`: precisa ser aceita por quem tem
+ * `purchases.approve` antes do `confirm`; a quantidade A MENOS é informativa (o saldo do pedido fica em aberto).
+ * `expected`/`received`: quantidade em texto decimal de máquina ("10.000") ou centavos em texto ("1200").
+ */
+export type Divergence = {
+  id: string;
+  kind: DivergenceKind;
+  lineId: string;
+  expected: string;
+  received: string;
+  blocking: boolean;
+  acceptedAt: string | null;
+  acceptedBy: string | null;
+};
+
+export interface ReceiptLot {
+  code: string;
+  /** AAAA-MM-DD. */
+  expiresOn?: string;
+  manufacturedOn?: string;
+}
+
+export interface ReceiptLineInput {
+  orderLineId: string | null;
+  productId: string;
+  /** Na unidade de compra, em milésimos. */
+  qtyMilli: number;
+  purchaseUnit: string;
+  /** Unidade de compra → estoque (×10⁴; "CX com 12" = 120000). */
+  conversionFactor4: number;
+  unitPriceCents: number;
+  discountCents: number;
+  ipiCents: number;
+  icmsStCents: number;
+  lot?: ReceiptLot;
+}
+
+/** Despesas do cabeçalho do recebimento: só o que NÃO veio por item (rateadas pelo líquido de cada linha). */
+export interface ReceiptHeaderCosts {
+  freightCents: number;
+  insuranceCents: number;
+  otherCents: number;
+  discountCents: number;
+}
+
+export interface ReceiptLine {
+  id: string;
+  lineNo: number;
+  orderLineId: string | null;
+  productId: string;
+  qtyMilli: number;
+  purchaseUnit: string;
+  conversionFactor4: number;
+  /** Quantidade que entra no estoque (unidade do estoque), em milésimos. */
+  stockQtyMilli: number;
+  unitPriceCents: number;
+  discountCents: number;
+  ipiCents: number;
+  icmsStCents: number;
+  /** Quantidade × preço unitário, meio-par (NBR 5891). */
+  productCents: number;
+  /** Custo de aquisição rateado (= valor do movimento de entrada). */
+  costCents: number;
+  lot: ReceiptLot | null;
+  /** Depois do confirm: o movimento `purchase_receipt` do razão (a C5 devolve por ele) e o lote. */
+  stockMovementId: string | null;
+  lotId: string | null;
+}
+
+export interface Receipt {
+  id: string;
+  purchaseOrderId: string | null;
+  supplierPartyId: string;
+  locationId: string;
+  businessUnitId: string | null;
+  status: PurchaseReceiptStatus;
+  source: PurchaseReceiptSource;
+  header: ReceiptHeaderCosts;
+  goodsCents: number;
+  totalCostCents: number;
+  lines: ReceiptLine[];
+  divergences: Divergence[];
+  /** Reservado para a C3 (nota recebida) e para a C4 (conta a pagar). */
+  receivedFiscalDocumentId: string | null;
+  payableDocumentId: string | null;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string | null;
+  confirmedAt: string | null;
+  confirmedBy: string | null;
+  cancelledAt: string | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
+}
+
+/** Como guardado: o que a API mostra mais as chaves (nunca saem na resposta). */
+export type ReceiptRecord = Receipt & {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  confirmIdempotencyKey: string | null;
+  confirmFingerprint: string | null;
+};
+
+export interface ReceiptStartInput {
+  purchaseOrderId: string | null;
+  supplierPartyId: string;
+  locationId: string;
+}
+
+export interface ReceiptStockEffect {
+  lineId: string;
+  productId: string;
+  /** Quantidade de estoque (convertida). */
+  qtyMilli: number;
+  /** Custo de aquisição INFORMADO (entra no hash). */
+  valueCents: number;
+  /** Custo médio da empresa depois da entrada, ESTIMADO na posição de agora ("11.0000"); fora do hash (R-F5-04). */
+  estimatedAverageCost: string;
+}
+
+export interface ReceiptPreview {
+  receipt: Receipt;
+  stockEffects: ReceiptStockEffect[];
+  previewHash: string;
+  /** R-F5-08: false → `valueCents`, `estimatedAverageCost` e os valores do recebimento são omitidos. */
+  costVisible: boolean;
+  /** Divergências que precisam de aceite (purchases.approve) antes do confirm. */
+  pendingDivergenceIds: string[];
+  canAcceptDivergences: boolean;
+}
+
+export interface ReceiptConfirmInput {
+  previewHash: string;
+  idempotencyKey: string;
+  acceptedDivergenceIds: string[];
+}
+
+export interface ConfirmedMovement {
+  lineId: string;
+  movementId: string;
+  productId: string;
+  lotId: string | null;
+  qtyMilli: number;
+  valueCents: number;
+  /**
+   * Posição real da empresa depois da entrada (o valor real que substitui o estimado da prévia). Na repetição (`replayed`)
+   * vem `null`: o valor real foi devolvido na primeira confirmação e está no razão (movimento `movementId`).
+   */
+  companyQtyMilli: number | null;
+  companyValueCents: number | null;
+  averageUnitCost: string | null;
+}
+
+/** FIX-F5-O3 (B1, R-F5-08): o movimento como sai para quem não pode ver custo (sem valor do movimento, valor e custo médio da empresa). */
+export type ConfirmedMovementView = Omit<ConfirmedMovement, 'valueCents' | 'companyValueCents' | 'averageUnitCost'>
+  & Partial<Pick<ConfirmedMovement, 'valueCents' | 'companyValueCents' | 'averageUnitCost'>>;
+
+export interface ReceiptConfirmResult {
+  receipt: Receipt;
+  movements: ConfirmedMovementView[];
+  orderStatus: string | null;
+  replayed: boolean;
+}
+
+/** O recebimento como a porta de conta a pagar (C4) recebe, na transação do confirm. */
+export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; paymentTerms: Array<{ days: number; percentPpm: number }> | null };
+
+/**
+ * Porta da conta a pagar do recebimento (a C4 liga). Chamada na MESMA transação do confirm, depois do estoque e do
+ * pedido (T7). Sem porta, nada acontece (nenhum título). Devolve a conta criada ou ligada.
+ */
+export interface ReceiptPayablePort<Tx> {
+  ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<{ payableDocumentId: string; created: boolean }>;
+}
+
+export type ReceiptListQuery = {
+  status?: PurchaseReceiptStatus;
+  purchaseOrderId?: string;
+  createdBy?: string;
+  visibleBusinessUnitIds: readonly string[] | 'all';
+  limit: number;
+  offset: number;
+};
+
+export type { PurchaseActorContext, PurchaseReadContext, PurchaseScope };

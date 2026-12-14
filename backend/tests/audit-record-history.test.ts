@@ -35,6 +35,8 @@ const actors: Record<string, { id: string; tenantRole: string; companyRole: stri
   dono: { id: 'user-dono', tenantRole: 'tenant_owner', companyRole: 'company_owner' },
   vendedor: { id: 'user-vendedor', tenantRole: 'operator', companyRole: 'operator' },
   comprasProprias: { id: 'user-compras-proprias', tenantRole: 'operator', companyRole: 'operator' },
+  // FIX-F5-O2: compras da empresa inteira (sem "só os seus"), sem unidade de negócio na sessão e sem ser dono.
+  comprasTodas: { id: 'user-compras-todas', tenantRole: 'operator', companyRole: 'operator' },
 };
 
 class MemoryRecords {
@@ -81,6 +83,10 @@ async function buildFixture() {
   access.addMember(scopeA, { userId: actors.dono!.id, companyRole: 'company_owner', tenantRole: 'tenant_owner', accessProfileId: presets.dono });
   access.addMember(scopeA, { userId: actors.vendedor!.id, companyRole: 'operator', accessProfileId: presets.vendedor });
   access.addMember(scopeA, { userId: actors.comprasProprias!.id, companyRole: 'operator', accessProfileId: ownPurchases });
+  const allPurchases = access.addProfile(scopeA, { name: 'Compras da empresa', grants: [{ resource: 'purchases', actions: ['view', 'create', 'edit', 'delete'], ownOnly: false }],
+    scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+  access.addMember(scopeA, { userId: actors.comprasTodas!.id, companyRole: 'operator', accessProfileId: allPurchases });
+  const units = { companyHasUnits: false };
   const names: Record<string, string> = { 'user-dono': 'Ana Dona', 'user-vendedor': 'Bruno Vendas' };
 
   const app = Fastify();
@@ -92,6 +98,8 @@ async function buildFixture() {
   app.decorate('workspaceRecords', records as unknown as FastifyInstance['workspaceRecords']);
   app.decorate('workspaceModuleAccess', { assertEnabled: async () => undefined } as unknown as FastifyInstance['workspaceModuleAccess']);
   app.decorate('access', new AccessService(access));
+  // FIX-F5-O2: a empresa tem unidade de negócio? (o histórico de registro excluído de recurso por unidade depende disso).
+  app.decorate('inventoryStock', { hasBusinessUnits: async () => units.companyHasUnits } as unknown as FastifyInstance['inventoryStock']);
   app.decorate('config', config);
   app.decorate('users', {
     getUserById: async (id: string) => (names[id]
@@ -115,7 +123,7 @@ async function buildFixture() {
   await registerErrorHandlerPlugin(app);
   await registerAuditTrailRoutes(app, config, { repository: store, queryRepository: store });
   await app.ready();
-  return { app, records, store };
+  return { app, records, store, units };
 }
 
 async function get(app: FastifyInstance, actor: string, url: string) {
@@ -189,6 +197,21 @@ describe('F1-D3: GET /api/audit/records/:resource/:recordId (histórico de um re
     const restricted = await get(app, 'comprasProprias', `/api/audit/records/purchases/${deleted}`);
     expect(restricted.status).toBe(404);
     expect(JSON.stringify(restricted.body)).not.toContain('Excluiu');
+  });
+
+  it('FIX-F5-O2: registro excluído de recurso por UNIDADE — membro sem unidade (não dono) numa empresa COM unidades → 404 (sem unidade não é "sem restrição"); sem unidades na empresa, ou o dono → 200', async () => {
+    const { app, store, units } = await buildFixture();
+    const deleted = randomUUID();
+    await store.insert(event({ resource: 'purchases', recordId: deleted, action: 'record.delete', summary: 'Excluiu a compra da loja 2' }));
+    units.companyHasUnits = true;
+    const hidden = await get(app, 'comprasTodas', `/api/audit/records/purchases/${deleted}`);
+    expect(hidden.status).toBe(404);
+    expect(JSON.stringify(hidden.body)).not.toContain('Excluiu');
+    const owner = await get(app, 'dono', `/api/audit/records/purchases/${deleted}`);
+    expect([owner.status, owner.body.data.items.length]).toEqual([200, 1]);
+    units.companyHasUnits = false;
+    const noUnits = await get(app, 'comprasTodas', `/api/audit/records/purchases/${deleted}`);
+    expect([noUnits.status, noUnits.body.data.items.length]).toEqual([200, 1]);
   });
 
   it('recurso que não é de cadastro → 400/404 e sem sessão → 401', async () => {

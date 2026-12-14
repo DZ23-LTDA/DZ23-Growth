@@ -96,7 +96,18 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
       'DELETE FROM public.pos_cash_movements WHERE tenant_id = $1',
       'DELETE FROM public.pos_sale_payments WHERE tenant_id = $1',
       'DELETE FROM public.pos_sale_items WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1',
+    ]) await admin.query(statement, [tenantId]).catch(() => undefined);
+    // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    await admin.query('BEGIN').catch(() => undefined);
+    try {
+      await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK').catch(() => undefined);
+    }
+    for (const statement of [
       'DELETE FROM public.pos_sales WHERE tenant_id = $1',
       'DELETE FROM public.pos_finalize_idempotency WHERE tenant_id = $1',
       'DELETE FROM public.pos_cash_registers WHERE tenant_id = $1',

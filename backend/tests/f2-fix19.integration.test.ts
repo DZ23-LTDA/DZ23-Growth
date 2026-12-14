@@ -132,7 +132,21 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
       'DELETE FROM public.sales_contracts WHERE tenant_id = $1',
       'DELETE FROM public.inventory_item_stock WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1',
+    ]) {
+      await admin.query(statement, [tenantId]);
+    }
+    // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    await admin.query('BEGIN');
+    try {
+      await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    for (const statement of [
       'DELETE FROM public.workspace_records WHERE tenant_id = $1',
       'DELETE FROM public.catalog_item_variants WHERE tenant_id = $1',
       'DELETE FROM public.catalog_items WHERE tenant_id = $1',

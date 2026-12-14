@@ -185,6 +185,30 @@ import { inMemoryDceBackend } from '../../api/src/fiscal/dce/index.js';
 import type { FiscalCancellationPluginDependencies } from '../../api/src/plugins/fiscal-cancellation.js';
 import type { FiscalReceivedPluginDependencies } from '../../api/src/plugins/fiscal-received.js';
 import { inMemoryFiscalReceivedBackend } from '../../api/src/fiscal/received/index.js';
+import { inMemoryInventoryLocationBackend } from '../../api/src/inventory/locations/index.js';
+import type { InventoryLocationPluginDependencies } from '../../api/src/plugins/inventory-locations.js';
+import { inMemoryPurchaseBackend } from '../../api/src/purchases/purchases.backend.js';
+import type { PurchasesPluginDependencies } from '../../api/src/plugins/purchases-orders.js';
+import { inMemoryTerminalBackend } from '../../api/src/pos/terminals/index.js';
+import type { PosTerminalPluginDependencies } from '../../api/src/plugins/pos-terminals.js';
+import { inMemoryServiceOrderBackend } from '../../api/src/service-orders/index.js';
+import { serviceOrderAcceptanceAnonymizerOwnTransaction } from './service-order-anonimizador-memoria.js';
+import type { ServiceOrderPluginDependencies } from '../../api/src/plugins/service-orders.js';
+import { inMemoryInventoryV2Backend, type InventoryV2PluginDependencies } from '../../api/src/plugins/inventory-v2.js';
+import { inMemoryShiftBackend } from '../../api/src/pos/shifts/index.js';
+import type { PosV2PluginDependencies } from '../../api/src/plugins/pos-v2.js';
+import { inMemoryAppointmentBackend } from '../../api/src/appointments/index.js';
+import type { AppointmentPluginDependencies } from '../../api/src/plugins/appointments.js';
+import { inMemoryTefBackend } from '../../api/src/pos/tef/index.js';
+import type { PosTefPluginDependencies } from '../../api/src/plugins/pos-tef.js';
+import { InMemoryStockLedgerRepository, StockLedgerService } from '../../api/src/inventory/ledger/index.js';
+import { inMemoryReceiptBackend } from '../../api/src/purchases/receipts/receipt.backend.js';
+import type { PurchaseReceiptsPluginDependencies } from '../../api/src/plugins/purchases-receipts.js';
+import { inMemoryInventoryLotsBackend, type InventoryLotsPluginDependencies } from '../../api/src/plugins/inventory-lots.js';
+import { inMemoryHoldBackend } from '../../api/src/inventory/reservations/index.js';
+import { inMemoryTransferBackend } from '../../api/src/inventory/transfers/index.js';
+import type { InventoryReservationPluginDependencies } from '../../api/src/plugins/inventory-reservations.js';
+import type { InventoryTransferPluginDependencies } from '../../api/src/plugins/inventory-transfers.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -291,6 +315,30 @@ export type BuildTestAppOptions = {
   /** F4-M6: unidades consumidoras e leituras da NFGas (padrão: em memória). */
   fiscalGas?: FiscalGasPluginDependencies;
   fiscalCarrier?: FiscalCarrierPluginDependencies;
+  /** F5-B1: depósitos do estoque (padrão: em memória, sem unidades de negócio). */
+  inventoryLocations?: InventoryLocationPluginDependencies;
+  /** F5-C1: compras — cotações e pedidos usam o MESMO objeto (padrão: em memória, sem fornecedor nem produto). */
+  purchases?: PurchasesPluginDependencies;
+  /** F5-D1: terminais do PDV (padrão: em memória). */
+  posTerminals?: PosTerminalPluginDependencies;
+  /** F5-E1: ordens de serviço (padrão: em memória; o MESMO backend vai para a anonimização do titular). */
+  serviceOrders?: ServiceOrderPluginDependencies;
+  /** F5-B2: razão de estoque v2 (padrão: em memória). */
+  inventoryV2?: InventoryV2PluginDependencies;
+  /** F5-D2: turno do PDV (padrão: em memória). */
+  posV2?: PosV2PluginDependencies;
+  /** F5-E2: agenda tipada (padrão: em memória). */
+  appointments?: AppointmentPluginDependencies;
+  /** F5-D4: maquininha/TEF (padrão: em memória e sem provedor — "pronto, aguardando credencial"). */
+  posTef?: PosTefPluginDependencies;
+  /** F5-C2: recebimento de compra (padrão: em memória, com compras e razão próprios e vazios). */
+  purchaseReceipts?: PurchaseReceiptsPluginDependencies;
+  /** F5-B3: lotes e alertas de vencimento (padrão: em memória). */
+  inventoryLots?: InventoryLotsPluginDependencies;
+  /** F5-B4: reservas e bloqueios (padrão: em memória). */
+  inventoryReservations?: InventoryReservationPluginDependencies;
+  /** F5-B4: transferências entre depósitos (padrão: em memória). */
+  inventoryTransfers?: InventoryTransferPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -459,6 +507,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   const manifests = inMemoryManifestBackend();
   const fiscalDocumentsBackend = options.fiscalDocuments?.backend as Partial<InMemoryFiscalIssuanceBackend> | undefined;
   const memoryFiscalDocuments = fiscalDocumentsBackend?.memory ? (fiscalDocumentsBackend as InMemoryFiscalIssuanceBackend) : null;
+  // F5-E1 + junção F5 onda 1: um só backend em memória das OS para as rotas e para a anonimização do titular (LGPD).
+  const serviceOrderBackend = options.serviceOrders?.backend ?? inMemoryServiceOrderBackend();
   const app = await buildApp(
     config,
     database,
@@ -508,7 +558,11 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       ...(financeTitles.backend ? { finance: { ledger: financeTitles.backend.ledger, setup: financeTitles.backend.setup } } : {}),
     }) },
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
-    options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
+    // Junção F5 onda 1: o pedido do titular anonimiza também os aceites das OS (memória: transação própria da OS).
+    options.privacySubjects ?? {
+      store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }),
+      linkedAnonymizers: [serviceOrderAcceptanceAnonymizerOwnTransaction(serviceOrderBackend)],
+    },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
     financeSetup,
     bankingStatements,
@@ -658,6 +712,32 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: { repository: new InMemoryGasRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalGas ?? {}) },
     // FIX-O9 (item 10): RNTRC do transportador por estabelecimento em memória.
     { store: inMemoryCarrierSettingsStore(), ...(options.fiscalCarrier ?? {}) },
+    // F5-B1: depósitos em memória.
+    { backend: inMemoryInventoryLocationBackend(), ...(options.inventoryLocations ?? {}) },
+    // F5-C1: compras em memória (o MESMO objeto para cotações e pedidos).
+    { backend: inMemoryPurchaseBackend(), ...(options.purchases ?? {}) },
+    // F5-D1: terminais do PDV em memória.
+    { backend: inMemoryTerminalBackend(), ...(options.posTerminals ?? {}) },
+    // F5-E1: ordens de serviço em memória.
+    { ...(options.serviceOrders ?? {}), backend: serviceOrderBackend },
+    // F5-B2: razão de estoque v2 em memória.
+    { backend: inMemoryInventoryV2Backend(), ...(options.inventoryV2 ?? {}) },
+    // F5-D2: turno do PDV em memória.
+    { backend: inMemoryShiftBackend(), ...(options.posV2 ?? {}) },
+    // F5-E2: agenda tipada em memória.
+    { backend: inMemoryAppointmentBackend(), ...(options.appointments ?? {}) },
+    // F5-D4: maquininha/TEF em memória, sem provedor (o teste que quer o simulador passa `provider`).
+    { backend: inMemoryTefBackend(), provider: null, ...(options.posTef ?? {}) },
+    // F5-C2: recebimento em memória (o teste do fluxo inteiro passa `backend` com o cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      return { backend: inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) }), ...(options.purchaseReceipts ?? {}) };
+    })(),
+    // F5-B3: lotes e alertas de vencimento em memória.
+    { backend: inMemoryInventoryLotsBackend(), ...(options.inventoryLots ?? {}) },
+    // F5-B4: reservas/bloqueios e transferências em memória.
+    { backend: inMemoryHoldBackend(), ...(options.inventoryReservations ?? {}) },
+    { backend: inMemoryTransferBackend(), ...(options.inventoryTransfers ?? {}) },
   );
 
   return {

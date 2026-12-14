@@ -97,7 +97,21 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
       'DELETE FROM public.sales_contracts WHERE tenant_id = $1',
       'DELETE FROM public.inventory_item_stock WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1',
+    ]) {
+      await admin.query(statement, [tenantId]);
+    }
+    // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    await admin.query('BEGIN');
+    try {
+      await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    for (const statement of [
       'DELETE FROM public.legacy_migration_reports WHERE tenant_id = $1',
       'DELETE FROM public.workspace_records WHERE tenant_id = $1',
       'DELETE FROM public.catalog_item_variants WHERE tenant_id = $1',
@@ -158,7 +172,8 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
     const byPreset = Object.fromEntries(fresh.rows.map((row) => [row.preset_key, row.resources]));
     // F3-A1 (20261203000100): o vendedor ganhou cobranças e contas a receber "só os seus"; credit_checks segue fora.
     // F4-A1 (20261210000100): e notas fiscais "só as suas" (sem emitir).
-    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'fiscal', 'inbox', 'products', 'sales', 'tasks']);
+    // F5-A1 (20261213000100): e estoque (ver), caixa e ordens de serviço "só os seus".
+    expect(byPreset.vendedor).toEqual(['calendar', 'charges', 'commissions', 'customers', 'finance_receivables', 'fiscal', 'inbox', 'inventory', 'pos', 'products', 'sales', 'service_orders', 'tasks']);
     expect(byPreset.vendedor).not.toContain('credit_checks');
     expect(byPreset.financeiro).toContain('credit_checks');
     // Perfil próprio (não pronto) com credit_checks: a empresa decide; o banco aceita.

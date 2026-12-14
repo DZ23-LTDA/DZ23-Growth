@@ -1,8 +1,11 @@
-import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+
+import { decideAccess } from '../../access-control/access-policy.js';
+import { AccessDeniedError, accessDeniedMessage, canViewAllOf, requireAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
-import { PosError } from '../../pos/index.js';
+import { PosError, posCashRegisters, posSales } from '../../pos/index.js';
 import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../../pos/pos-sales-sync.js';
 import {
   cancelSaleBodySchema,
@@ -16,7 +19,10 @@ import {
 import { cancelSaleInSalesDomain, createCommissionForSale } from './pos-advanced.handlers.js';
 import { requirePosModule } from './pos-module.js';
 
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
+import type { DatabaseService } from '../../database/index.js';
 import type { SuccessResponse } from '../../core/responses.js';
 import type { PosSalesSyncDeps } from '../../pos/pos-sales-sync.js';
 import type {
@@ -38,9 +44,15 @@ export async function handleGetCurrentRegister(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PosCashRegister | null>> {
   const scope = resolvePosScope(request, 'workspace:data:read');
-  await requireAccess(request, { resource: 'pos', action: 'view' });
+  const access = await requireAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
-  return successResponse(await app.pos.getCurrentRegister(scope), request.id);
+  const register = await app.pos.getCurrentRegister(scope);
+  // FIX-F5-O0: "só os seus" vê só o próprio turno; o de outro operador volta como "não há caixa aberto".
+  if (register && isOwnOnly(request, access, 'view')) {
+    const owner = await posShiftOwners(app).registerOwner(scope, register.id);
+    if (!owns(request, access, 'view', owner)) return successResponse(null, request.id);
+  }
+  return successResponse(register, request.id);
 }
 
 export async function handleOpenRegister(
@@ -68,9 +80,10 @@ export async function handleCloseRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  const access = await requireAccess(request, { resource: 'pos', action: 'edit' });
   await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
+  await requireOwnShift(request, app, access, 'edit', scope, id);
   const body = closeRegisterBodySchema.parse(request.body);
 
   const register = await app.pos.closeRegister(scope, {
@@ -78,6 +91,7 @@ export async function handleCloseRegister(
     informedAmount: body.informedAmount,
     ...(body.notes ? { notes: body.notes } : {}),
     actorId: actor.id,
+    ...ownerOnlyFlag(request, access, 'edit'),
   });
   // F2-FIX13: o fechamento do caixa refaz o que ficou pendente para Vendas (espelho/comissão).
   await reprocessPendingSalesSync(salesSyncDeps(request, app, scope, actor.id), scope, actor.id);
@@ -90,13 +104,16 @@ export async function handleReopenRegister(
 ): Promise<SuccessResponse<PosCashRegister>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  // FIX-F5-O0 (ADR-0008 §2.2): reabrir turno exige pos.approve (era pos.edit, que o operador de caixa tem).
+  const access = await requireAccess(request, { resource: 'pos', action: 'approve' });
   await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
+  await requireOwnShift(request, app, access, 'approve', scope, id);
 
   return successResponse(await app.pos.reopenRegister(scope, {
     registerId: id,
     actorId: actor.id,
+    ...ownerOnlyFlag(request, access, 'approve'),
   }), request.id);
 }
 
@@ -119,15 +136,17 @@ export async function handleFinalizeSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  await requireAccess(request, { resource: 'pos', action: 'create' });
+  const access = await requireAccess(request, { resource: 'pos', action: 'create' });
   await requirePosModule(app, scope);
+  await requireOwnOpenShift(request, app, access, 'create', scope);
   const idempotencyKey = readIdempotencyKey(request);
   const body = finalizeSaleBodySchema.parse(request.body);
   const { businessUnitId: requestedBusinessUnitId, ...saleBody } = body;
   const businessUnitId = resolveRequestedBusinessUnitId(request, requestedBusinessUnitId, scope, 'workspace:data:write');
+  const owner = ownerOnlyFlag(request, access, 'create');
   const finalizeSaleInput: PosFinalizeSaleInput = businessUnitId
-    ? { ...saleBody, idempotencyKey, actorId: actor.id, businessUnitId }
-    : { ...saleBody, idempotencyKey, actorId: actor.id };
+    ? { ...saleBody, idempotencyKey, actorId: actor.id, businessUnitId, ...owner }
+    : { ...saleBody, idempotencyKey, actorId: actor.id, ...owner };
 
   const sale = await app.pos.finalizeSale(scope, finalizeSaleInput);
 
@@ -162,9 +181,14 @@ export async function handleCancelSale(
 ): Promise<SuccessResponse<PosSale>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  await requireAccess(request, { resource: 'pos', action: 'edit' });
+  // FIX-F5-O0 (ADR-0008 §2.2): cancelar venda exige pos.delete (era pos.edit); "só os seus" só vendas do próprio turno.
+  const access = await requireAccess(request, { resource: 'pos', action: 'delete' });
   await requirePosModule(app, scope);
   const { id } = posIdParamsSchema.parse(request.params);
+  if (isOwnOnly(request, access, 'delete')) {
+    const owner = await posShiftOwners(app).saleOwner(scope, id);
+    if (owner.found) requireOwner(request, access, 'delete', owner);
+  }
   const body = cancelSaleBodySchema.parse(request.body);
 
   const sale = await app.pos.cancelSale(scope, {
@@ -199,8 +223,9 @@ export async function handleCreateCashMovement(
 ): Promise<SuccessResponse<PosCashMovement>> {
   const actor = requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  await requireAccess(request, { resource: 'pos', action: 'create' });
+  const access = await requireAccess(request, { resource: 'pos', action: 'create' });
   await requirePosModule(app, scope);
+  await requireOwnOpenShift(request, app, access, 'create', scope);
   const body = cashMovementBodySchema.parse(request.body);
   const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
 
@@ -211,6 +236,7 @@ export async function handleCreateCashMovement(
     operator: body.operator,
     actorId: actor.id,
     ...(businessUnitId ? { businessUnitId } : {}),
+    ...ownerOnlyFlag(request, access, 'create'),
   }), request.id);
 }
 
@@ -219,9 +245,166 @@ export async function handleGetIntegrationOutboxStatus(
   app: FastifyInstance,
 ) {
   const scope = resolvePosScope(request, 'workspace:data:read');
-  await requireAccess(request, { resource: 'pos', action: 'view' });
+  // FIX-F5-O0: diagnóstico das vendas da empresa inteira; "só os seus" não tem o que filtrar → 403 ACCESS_OWN_ONLY.
+  await requireCompanyWideAccess(request, { resource: 'pos', action: 'view' });
   await requirePosModule(app, scope);
   return successResponse(await app.pos.getIntegrationOutboxStatus(scope), request.id);
+}
+
+/*
+ * FIX-F5-O0 — "só os seus" no caixa antigo (ADR-0008 §2.1/§2.2): o dono do turno é quem o abriu (`created_by` de
+ * pos_cash_registers) e a venda tem dono pelo turno. Quem tem a ação só com "só os seus" lê e grava só o próprio turno:
+ * caixa atual de outro → null (como sem caixa); fechar, reabrir, vender, sangria/suprimento ou cancelar em turno alheio →
+ * 403 ACCESS_OWN_ONLY. Dono, administrador e qualquer concessão sem "só os seus" não leem o dono (nada muda para eles).
+ * F5-D2: a leitura do dono antes da transação ficou só como recusa antecipada (preparar fora); a decisão que vale é a do
+ * serviço, DENTRO da trava do turno (`ownerOnly` repassado a fechar, reabrir, sangria/suprimento e vender): entre a leitura
+ * e a gravação o turno aberto do "Caixa 1" pode ter mudado de dono (fechou e outro operador abriu).
+ */
+function ownerOnlyFlag(request: FastifyRequest, access: EffectiveAccess, action: AccessAction): { ownerOnly?: true } {
+  return isOwnOnly(request, access, action) ? { ownerOnly: true } : {};
+}
+
+export type PosShiftOwner = { found: boolean; ownerId?: string };
+
+export type PosHandlerScope = ReturnType<typeof resolvePosScope>;
+
+export interface PosShiftOwnerReader {
+  registerOwner(scope: PosHandlerScope, registerId: string): Promise<PosShiftOwner>;
+  openRegisterOwner(scope: PosHandlerScope): Promise<PosShiftOwner>;
+  saleOwner(scope: PosHandlerScope, saleId: string): Promise<PosShiftOwner>;
+}
+
+/** Leitor do dono do turno no Postgres, com o mesmo filtro de unidade do repositório do PDV. */
+export class DatabasePosShiftOwnerReader implements PosShiftOwnerReader {
+  constructor(private readonly database: DatabaseService) {}
+
+  async registerOwner(scope: PosHandlerScope, registerId: string): Promise<PosShiftOwner> {
+    const rows = await this.database.withTenantScope(scope, async (db) => db.select({ ownerId: posCashRegisters.createdBy })
+      .from(posCashRegisters)
+      .where(and(
+        eq(posCashRegisters.id, registerId),
+        eq(posCashRegisters.tenantId, scope.tenantId),
+        eq(posCashRegisters.companyId, scope.companyId),
+        visibleUnit(posCashRegisters.businessUnitId, scope),
+        isNull(posCashRegisters.deletedAt),
+      ))
+      .limit(1)
+      .execute());
+    return ownerOf(rows[0]);
+  }
+
+  async openRegisterOwner(scope: PosHandlerScope): Promise<PosShiftOwner> {
+    // O mesmo turno que o serviço usa para vender e lançar sangria/suprimento: o aberto mais recente do "Caixa 1" visível
+    // (F5-D2: com vários terminais, o caminho antigo fica no "Caixa 1").
+    const rows = await this.database.withTenantScope(scope, async (db) => db.select({ ownerId: posCashRegisters.createdBy })
+      .from(posCashRegisters)
+      .where(and(
+        eq(posCashRegisters.tenantId, scope.tenantId),
+        eq(posCashRegisters.companyId, scope.companyId),
+        visibleUnit(posCashRegisters.businessUnitId, scope),
+        inArray(posCashRegisters.status, ['aberto', 'fechando']),
+        isNull(posCashRegisters.closedAt),
+        isNull(posCashRegisters.deletedAt),
+        sql`EXISTS (SELECT 1 FROM public.pos_terminals AS legacy_terminal
+          WHERE legacy_terminal.tenant_id = ${posCashRegisters.tenantId} AND legacy_terminal.company_id = ${posCashRegisters.companyId}
+            AND legacy_terminal.id = ${posCashRegisters.terminalId} AND legacy_terminal.is_legacy_default)`,
+      ))
+      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
+      .limit(1)
+      .execute());
+    return ownerOf(rows[0]);
+  }
+
+  async saleOwner(scope: PosHandlerScope, saleId: string): Promise<PosShiftOwner> {
+    const rows = await this.database.withTenantScope(scope, async (db) => db.select({ ownerId: posCashRegisters.createdBy })
+      .from(posSales)
+      .innerJoin(posCashRegisters, and(
+        eq(posCashRegisters.id, posSales.registerId),
+        eq(posCashRegisters.tenantId, posSales.tenantId),
+        eq(posCashRegisters.companyId, posSales.companyId),
+      ))
+      .where(and(
+        eq(posSales.id, saleId),
+        eq(posSales.tenantId, scope.tenantId),
+        eq(posSales.companyId, scope.companyId),
+        visibleUnit(posSales.businessUnitId, scope),
+        isNull(posSales.deletedAt),
+      ))
+      .limit(1)
+      .execute());
+    return ownerOf(rows[0]);
+  }
+}
+
+const shiftOwnerReaders = new WeakMap<FastifyInstance, PosShiftOwnerReader>();
+
+/** Troca o leitor do dono do turno de um app (testes sem banco). */
+export function setPosShiftOwnerReader(app: FastifyInstance, reader: PosShiftOwnerReader): void {
+  shiftOwnerReaders.set(app, reader);
+}
+
+function posShiftOwners(app: FastifyInstance): PosShiftOwnerReader {
+  let reader = shiftOwnerReaders.get(app);
+  if (!reader) {
+    reader = new DatabasePosShiftOwnerReader(app.database);
+    shiftOwnerReaders.set(app, reader);
+  }
+  return reader;
+}
+
+function ownerOf(row: { ownerId: string | null } | undefined): PosShiftOwner {
+  if (!row) return { found: false };
+  return row.ownerId ? { found: true, ownerId: row.ownerId } : { found: true };
+}
+
+/** A ação vale só nos próprios registros (todas as concessões dela são "só os seus" e não é o dono da empresa). */
+function isOwnOnly(request: FastifyRequest, access: EffectiveAccess, action: AccessAction): boolean {
+  return !decideAccess(request.actor?.id ?? '', access, { resource: 'pos', action, record: {} }).allowed;
+}
+
+function owns(request: FastifyRequest, access: EffectiveAccess, action: AccessAction, owner: PosShiftOwner): boolean {
+  const record = owner.ownerId ? { ownerId: owner.ownerId } : {};
+  return decideAccess(request.actor?.id ?? '', access, { resource: 'pos', action, record }).allowed;
+}
+
+function requireOwner(request: FastifyRequest, access: EffectiveAccess, action: AccessAction, owner: PosShiftOwner): void {
+  if (owns(request, access, action, owner)) return;
+  throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action }));
+}
+
+/** Turno pelo id: alheio → 403; inexistente segue para o serviço (404 do domínio). */
+async function requireOwnShift(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  access: EffectiveAccess,
+  action: AccessAction,
+  scope: PosHandlerScope,
+  registerId: string,
+): Promise<void> {
+  if (!isOwnOnly(request, access, action)) return;
+  const owner = await posShiftOwners(app).registerOwner(scope, registerId);
+  if (owner.found) requireOwner(request, access, action, owner);
+}
+
+/** Turno aberto que o serviço vai usar: de outro operador → 403; nenhum aberto segue para o serviço (409 do domínio). */
+async function requireOwnOpenShift(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  access: EffectiveAccess,
+  action: AccessAction,
+  scope: PosHandlerScope,
+): Promise<void> {
+  if (!isOwnOnly(request, access, action)) return;
+  const owner = await posShiftOwners(app).openRegisterOwner(scope);
+  if (owner.found) requireOwner(request, access, action, owner);
+}
+
+/** Mesma regra de unidade do repositório do PDV (`visibleUnitCondition`). */
+function visibleUnit(column: AnyPgColumn, scope: PosHandlerScope) {
+  if (scope.businessUnitId) return or(isNull(column), eq(column, scope.businessUnitId));
+  const ids = [...new Set(scope.businessUnitIds)];
+  if (ids.length > 0) return or(isNull(column), inArray(column, ids));
+  return isNull(column);
 }
 
 /** F2-FIX13: como levar a venda do PDV para Vendas (espelho + comissão) ou cancelar o espelho. */

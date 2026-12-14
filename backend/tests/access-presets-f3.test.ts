@@ -52,6 +52,10 @@ const EXPECTED_F3: Readonly<Record<PresetProfileKey, Expected>> = {
     charges: { actions: ['view'] },
     reconciliation: { actions: ['view'] },
   },
+  // F5-A1: presets novos não têm nada do financeiro.
+  operador_caixa: {},
+  tecnico: {},
+  estoquista: {},
 };
 
 function grantsIn(key: PresetProfileKey, resources: readonly string[]): Expected {

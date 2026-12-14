@@ -53,7 +53,9 @@ describeWithDatabase('PostgreSQL RLS for workspace records and activity', () => 
       expect(functions.rows).toHaveLength(1);
       for (const fn of functions.rows) {
         expect(fn.prosecdef).toBe(true);
-        expect(fn.proconfig).toContain('search_path=pg_catalog, public');
+        // FIX-F5-O1 (migração 20261213000100): SECURITY DEFINER com search_path exatamente pg_catalog (era 'pg_catalog, public').
+        expect(fn.proconfig).toContain('search_path=pg_catalog');
+        expect(fn.proconfig).not.toContain('search_path=pg_catalog, public');
         expect(String(fn.acl)).not.toMatch(/(?:^|,)=(?:X|[^,]*X)/u);
       }
 

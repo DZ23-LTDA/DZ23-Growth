@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { FiscalFocusService, FocusNfeClient } from '../api/src/fiscal-focus/index.js';
+import { setPosShiftOwnerReader } from '../api/src/routes/pos/pos.handlers.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import { buildTestApp } from './helpers/app.js';
@@ -59,6 +60,13 @@ const memberIds = Object.keys(members) as Member[];
 function presetAllows(member: Member, resource: AccessResource, action: AccessAction): boolean {
   const preset = PRESET_PROFILES[members[member].preset];
   return preset.isOwner || preset.grants.some((grant) => grant.resource === resource && grant.actions.includes(action));
+}
+
+/** FIX-F5-O0: a ação só vale nos próprios registros (todas as concessões dela com "só os seus" e não é dono). */
+function presetOwnOnly(member: Member, resource: AccessResource, action: AccessAction): boolean {
+  const preset = PRESET_PROFILES[members[member].preset];
+  const grants = preset.grants.filter((grant) => grant.resource === resource && grant.actions.includes(action));
+  return !preset.isOwner && grants.length > 0 && grants.every((grant) => grant.ownOnly);
 }
 
 /** Papel do token = papel do RBAC que o vínculo da empresa dá (coerente com o membership). */
@@ -135,6 +143,9 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
     // Devolução e comissão procuram a venda concluída: nenhuma aqui (responde 4xx conhecido).
     listSales: vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([]),
   };
+  // FIX-F5-O0: o "só os seus" do caixa lê o dono do turno; sem banco, nenhum turno é conhecido (o serviço decide).
+  const noShift = async () => ({ found: false });
+  setPosShiftOwnerReader(context.app, { registerOwner: noShift, openRegisterOwner: noShift, saleOwner: noShift });
   // O armazenamento de arquivos não existe no app de teste: o pedido de envio para no serviço.
   vi.spyOn(context.app.documents, 'requestUpload').mockRejectedValue(reached());
   const records = {
@@ -170,6 +181,8 @@ type Route = {
   ownerRole?: true;
   /** F4-L1: escrita antiga cortada — quem passa do perfil recebe 410 RESOURCE_MOVED, sem chamar serviço. */
   moved?: true;
+  /** FIX-F5-O0: dado da empresa inteira — quem só tem a ação com "só os seus" recebe 403 ACCESS_OWN_ONLY, sem serviço. */
+  companyWide?: true;
 };
 
 async function send(app: FastifyInstance, actor: Member, route: Pick<Route, 'method' | 'url' | 'payload'>) {
@@ -245,12 +258,13 @@ const inboxRoutes: Route[] = [
 
 const posRoutes: Route[] = [
   { method: 'GET', url: '/api/pos/register/current', target: ['pos', 'view'] },
-  { method: 'GET', url: '/api/pos/integration-outbox/status', target: ['pos', 'view'] },
+  { method: 'GET', url: '/api/pos/integration-outbox/status', target: ['pos', 'view'], companyWide: true },
   { method: 'POST', url: '/api/pos/registers/open', payload: { operator: 'Caixa', initialAmount: 0 }, target: ['pos', 'create'] },
   { method: 'POST', url: `/api/pos/registers/${id}/close`, payload: { informedAmount: 0 }, target: ['pos', 'edit'] },
-  { method: 'POST', url: `/api/pos/registers/${id}/reopen`, payload: {}, target: ['pos', 'edit'] },
+  // FIX-F5-O0 (ADR-0008 §2.2): reabrir = pos.approve; cancelar venda = pos.delete (eram pos.edit).
+  { method: 'POST', url: `/api/pos/registers/${id}/reopen`, payload: {}, target: ['pos', 'approve'] },
   { method: 'POST', url: '/api/pos/sales/finalize', payload: { items: [item], payments: [{ method: 'dinheiro', amount: 10 }], discount: 0, subtotal: 10, total: 10 }, target: ['pos', 'create'] },
-  { method: 'POST', url: `/api/pos/sales/${id}/cancel`, payload: { reason: 'Erro de digitação', operator: 'Caixa' }, target: ['pos', 'edit'] },
+  { method: 'POST', url: `/api/pos/sales/${id}/cancel`, payload: { reason: 'Erro de digitação', operator: 'Caixa' }, target: ['pos', 'delete'] },
   { method: 'POST', url: '/api/pos/cash-movements', payload: { type: 'sangria', amount: 5, operator: 'Caixa' }, target: ['pos', 'create'] },
   { method: 'POST', url: '/api/pos/advanced/suspended', payload: { operator: 'Caixa', items: [item], idempotencyKey: 'suspensa-0001' }, target: ['pos', 'create'] },
   { method: 'POST', url: `/api/pos/advanced/suspended/${id}/resume`, target: ['pos', 'edit'] },
@@ -335,6 +349,10 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
           }
           if (!presetAllows(member, ...route.target)) {
             if (response.statusCode !== 403 || code !== 'ACCESS_ACTION_DENIED' || calls > 0) problems.push(`${label} (esperado 403 ACCESS_ACTION_DENIED, sem serviço)`);
+            continue;
+          }
+          if (route.companyWide && presetOwnOnly(member, ...route.target)) {
+            if (response.statusCode !== 403 || code !== 'ACCESS_OWN_ONLY' || calls > 0) problems.push(`${label} (esperado 403 ACCESS_OWN_ONLY, sem serviço)`);
             continue;
           }
           if (route.moved) {

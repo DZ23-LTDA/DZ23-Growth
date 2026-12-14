@@ -168,6 +168,19 @@ const FORWARD_MIGRATIONS = [
   '20261210001440_f4_rntrc_por_estabelecimento.sql', // FIX-O9 (item 10): f4-transportador-rntrc.test.ts, f4-fix-o9.integration.test.ts
   '20261210001450_f4_conferencia_gatilhos_autoria.sql', // FIX-O9 (item 21): f4-migracao-privilegio-lista.test.ts, f4-fix-o9.integration.test.ts
   '20261210001460_f4_indices_liquidacao_por_venda.sql', // FIX-O13 (item 1): f4-fix-o13-indices-liquidacao-migration.test.ts, f4-fix-o13-liquidacao-indice.integration.test.ts
+  '20261213000100_f5_recursos_de_acesso.sql', // F5-A1: f5-recursos-de-acesso-migration.test.ts, f5-recursos-de-acesso.integration.test.ts
+  '20261213000200_f5_razao_de_estoque_v2.sql', // F5-B1: f5-razao-de-estoque-v2-migration.test.ts, f5-razao-de-estoque-v2.integration.test.ts
+  '20261213000250_f5_compras.sql', // F5-C1: f5-compras-migration.test.ts, f5-compras.integration.test.ts
+  '20261213000300_f5_pdv_centavos_terminais.sql', // F5-D1: f5-pdv-centavos-terminais-migration.test.ts, f5-pdv-centavos-terminais.integration.test.ts
+  '20261213000350_f5_ordens_de_servico.sql', // F5-E1: f5-ordens-de-servico-migration.test.ts, f5-ordens-de-servico.integration.test.ts
+  '20261213000360_f5_guarda_ordem_servico.sql', // Junção F5 onda 1 (E1): f5-guarda-ordem-servico-migration.test.ts, f5-guarda-ordem-servico.integration.test.ts, f3-guarda.integration.test.ts
+  '20261213000370_f5_razao_subtransacao.sql', // F5-B2: f5-razao-subtransacao-migration.test.ts, f5-razao-subtransacao.integration.test.ts
+  '20261213000380_f5_pdv_evento_estorno.sql', // F5-D2: f5-pdv-evento-estorno-migration.test.ts, f5-pdv-turno-concorrencia.integration.test.ts
+  '20261213000400_f5_agenda.sql', // F5-E2: f5-agenda-migration.test.ts, f5-agenda.integration.test.ts
+  '20261213000450_f5_transacoes_cartao.sql', // F5-D4: f5-transacoes-cartao-migration.test.ts, f5-transacoes-cartao.integration.test.ts
+  '20261213000500_f5_recebimentos.sql', // F5-C2: f5-recebimentos-migration.test.ts, f5-recebimentos.integration.test.ts
+  '20261213000520_f5_alertas_validade.sql', // F5-B3: f5-alertas-validade-migration.test.ts, f5-alertas-validade.integration.test.ts
+  '20261213000550_f5_transferencias.sql', // F5-B4: f5-transferencias-migration.test.ts, f5-transferencias.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

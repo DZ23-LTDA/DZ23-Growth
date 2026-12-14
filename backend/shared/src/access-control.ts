@@ -8,7 +8,8 @@
  * comissões, consulta de crédito, importação de dados e pedidos de privacidade (LGPD do titular);
  * a F3-A1 acrescentou no fim cobranças, conciliação bancária, pagamentos em lote e configurações do
  * financeiro (significado de cada ação nesses recursos em backend/api/src/access-control/presets.ts);
- * a F1-C1 completou com concessão,
+ * a F4-A1, configurações fiscais e notas recebidas; a F5-A1, ordens de serviço e os perfis prontos de
+ * operador de caixa, técnico e estoquista (no fim de PRESET_PROFILE_KEYS); a F1-C1 completou com concessão,
  * escopos, acesso efetivo e as chaves dos perfis prontos. O conteúdo de cada perfil pronto
  * (a matriz de permissões) fica só no servidor, em backend/api/src/access-control/presets.ts.
  */
@@ -50,6 +51,9 @@ export const ACCESS_RESOURCES = [
   // e lançamento sugerido).
   "fiscal_setup",
   "fiscal_received",
+  // F5-A1: sempre no fim. Ordens de serviço (abrir, executar, cancelar e faturar a OS); significado das
+  // ações da F5 em compras, estoque, caixa, agenda e OS em backend/api/src/access-control/presets.ts.
+  "service_orders",
 ] as const;
 
 export const ACCESS_ACTIONS = ["view", "create", "edit", "delete", "approve"] as const;
@@ -88,6 +92,10 @@ export const PRESET_PROFILE_KEYS = [
   "atendente",
   "contador",
   "somente_leitura",
+  // F5-A1: sempre no fim. Operador de caixa, técnico e estoquista.
+  "operador_caixa",
+  "tecnico",
+  "estoquista",
 ] as const;
 
 export type PresetProfileKey = (typeof PRESET_PROFILE_KEYS)[number];

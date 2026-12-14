@@ -139,6 +139,23 @@ import { registerLegacyMigrationReportRoutes } from './plugins/legacy-migration-
 import type { ImportsPluginDependencies } from './plugins/imports.js';
 import { registerPrivacySubjectsRoutes } from './plugins/privacy-subjects.js';
 import type { PrivacySubjectsPluginDependencies } from './plugins/privacy-subjects.js';
+import type { LinkedPartyAnonymizer } from './privacy/subject-requests/index.js';
+import { registerInventoryLocationRoutes, type InventoryLocationPluginDependencies } from './plugins/inventory-locations.js';
+import { registerPurchaseOrdersRoutes, type PurchasesPluginDependencies } from './plugins/purchases-orders.js';
+import { registerPurchaseQuotationsRoutes } from './plugins/purchases-quotations.js';
+import { registerPosTerminalRoutes, type PosTerminalPluginDependencies } from './plugins/pos-terminals.js';
+import { registerServiceOrderRoutes, type ServiceOrderPluginDependencies } from './plugins/service-orders.js';
+import { registerInventoryV2Routes, type InventoryV2PluginDependencies } from './plugins/inventory-v2.js';
+import { registerPosV2Routes, type PosV2PluginDependencies } from './plugins/pos-v2.js';
+import { registerAppointmentRoutes, type AppointmentPluginDependencies } from './plugins/appointments.js';
+import { registerPosTefRoutes, type PosTefPluginDependencies } from './plugins/pos-tef.js';
+import { registerPurchaseReceiptsRoutes, type PurchaseReceiptsPluginDependencies } from './plugins/purchases-receipts.js';
+import { registerInventoryLotsRoutes, type InventoryLotsPluginDependencies } from './plugins/inventory-lots.js';
+import { registerInventoryReservationRoutes, type InventoryReservationPluginDependencies } from './plugins/inventory-reservations.js';
+import { registerInventoryTransferRoutes, type InventoryTransferPluginDependencies } from './plugins/inventory-transfers.js';
+import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';
+import { postgresServiceOrderBackend } from './service-orders/index.js';
+import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
 import { registerSalesQuoteShareRoutes } from './plugins/sales-quote-share.js';
 import type { SalesQuoteSharePluginDependencies } from './plugins/sales-quote-share.js';
 import { registerFinanceSetupRoutes } from './plugins/finance-setup.js';
@@ -239,7 +256,7 @@ import { registerPublicLookupRoutes } from './plugins/public-lookups.js';
 import { registerPublicLookupsCnpjRoutes } from './plugins/public-lookups-cnpj.js';
 import { registerPublicLookupsHolidaysCepRoutes } from './plugins/public-lookups-holidays-cep.js';
 import { registerAuditTrailRoutes } from './plugins/audit-trail.js';
-import type { AuditTrailQueryRepository, AuditTrailRepository } from './audit-trail/index.js';
+import type { AuditRequest, AuditTrailQueryRepository, AuditTrailRepository } from './audit-trail/index.js';
 import { registerRequestIdPlugin } from './plugins/request-id.js';
 import { registerRedisPlugin } from './plugins/redis.js';
 import { registerRoutePolicyPlugin } from './plugins/route-policy.js';
@@ -399,6 +416,30 @@ export async function buildApp(
   fiscalGas: FiscalGasPluginDependencies = {},
   // FIX-O9 (item 10): RNTRC do transportador por estabelecimento (ler e gravar, com a trilha). App de teste: em memória. Padrão: Postgres.
   fiscalCarrier: FiscalCarrierPluginDependencies = {},
+  // F5-B1: depósitos do estoque (razão v2: GET/POST/PATCH /api/inventory/v2/locations). App de teste: em memória. Padrão: Postgres.
+  inventoryLocations: InventoryLocationPluginDependencies = {},
+  // F5-C1: compras (cotações, pedidos, alçada e histórico) — o MESMO objeto nos dois plugins. App de teste: em memória. Padrão: Postgres.
+  purchases: PurchasesPluginDependencies = {},
+  // F5-D1: terminais do PDV (GET/POST/PATCH /api/pos/v2/terminals). App de teste: em memória. Padrão: Postgres.
+  posTerminals: PosTerminalPluginDependencies = {},
+  // F5-E1: ordens de serviço (itens, checklist, fotos, aceite e estados). App de teste: em memória. Padrão: Postgres.
+  serviceOrders: ServiceOrderPluginDependencies = {},
+  // F5-B2: razão de estoque v2 (saldos, movimentos, estorno com prévia, conferência). App de teste: em memória. Padrão: Postgres.
+  inventoryV2: InventoryV2PluginDependencies = {},
+  // F5-D2: turno do PDV (abrir, sangria/suprimento, fechar por forma, reabrir). App de teste: em memória. Padrão: Postgres.
+  posV2: PosV2PluginDependencies = {},
+  // F5-E2: agenda tipada (agendamentos, expediente, folgas, horários livres). App de teste: em memória. Padrão: Postgres.
+  appointments: AppointmentPluginDependencies = {},
+  // F5-D4: maquininha/TEF do PDV (cobrar, consultar, desfazer). App de teste: em memória. Padrão: Postgres + TEF_PROVIDER.
+  posTef: PosTefPluginDependencies = {},
+  // F5-C2: recebimento de compra (conferência e entrada no estoque com custo). App de teste: em memória. Padrão: Postgres.
+  purchaseReceipts: PurchaseReceiptsPluginDependencies = {},
+  // F5-B3: lotes e validade (lista com saldo, correção, alertas de vencimento do sino). App de teste: em memória. Padrão: Postgres.
+  inventoryLots: InventoryLotsPluginDependencies = {},
+  // F5-B4: reservas e bloqueios do estoque (manual, liberar, bloquear, liberar bloqueio). App de teste: em memória. Padrão: Postgres.
+  inventoryReservations: InventoryReservationPluginDependencies = {},
+  // F5-B4: transferência entre depósitos (rascunho, prévia, conclusão atômica, cancelar). App de teste: em memória. Padrão: Postgres.
+  inventoryTransfers: InventoryTransferPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -517,11 +558,26 @@ export async function buildApp(
     { receivables: salesReceivablesReads },
   );
   await registerCommissionsRoutes(app, commissions ?? { receivables: salesReceivablesReads, service: commissionsService });
+  // F5-B8 (junção da onda 3): a venda de Vendas (e a do funil) movimenta o estoque pelo razão da B2 — adaptador real da porta
+  // de estoque de Vendas, na MESMA transação da venda, já com a porta Postgres de reservas da B4 (pedido com "reservar no
+  // pedido": criar/liberar pela E4; consumir dentro do `post`). O NoopInventoryPort fica até a L1 apagar com varredura. App de
+  // teste (vendas em memória, `sales.store`) segue sem estoque, salvo quando o teste passa `sales.inventory`. A trilha do
+  // componente de kit que arredonda para 0,000 grava na transação da venda (ator: quem gravou a venda).
+  // FIX-F5-O3 (B4): a requisição sintética no tipo mínimo da trilha (AuditRequest), sem cast; o ator vem do evento.
+  const salesInventoryRequest: AuditRequest = { id: 'sistema:vendas-estoque', ip: undefined, authenticated: false };
+  const salesInventory = sales.inventory ?? (sales.store ? undefined : createSalesInventoryWithReservations({
+    audit: async (event, tx, { scope, actorId }) => {
+      const sink = auditSinkOf(app);
+      if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+      await recordAuditMaybeInForeignTransaction(sink, salesInventoryRequest, { ...event, scope, actorKind: 'user', actorId }, tx);
+    },
+  }));
   await registerSalesRoutes(app, {
     ...sales,
     lookups: salesLookups,
     receivables: sales.receivables ?? salesReceivables,
     commissions: sales.commissions ?? commissionsService,
+    ...(salesInventory ? { inventory: salesInventory } : {}),
   });
   await registerCrmRoutes(app, {
     ...crm,
@@ -530,6 +586,7 @@ export async function buildApp(
       lookups: salesLookups,
       receivables: sales.receivables ?? salesReceivables,
       commissions: sales.commissions ?? commissionsService,
+      ...(salesInventory ? { inventory: salesInventory } : {}),
     },
   });
   // F2-C8: relatório de vendas e resumo do cliente, sobre os mesmos repositórios das vendas, pessoas e consultas de crédito.
@@ -809,7 +866,35 @@ export async function buildApp(
   await registerFiscalReceivedPayableRoutes(app, fiscalReceivedPayablesRest);
   // F4-PEND-SRV (item 5): sino fiscal (vendas confirmadas sem nota viva; alertas de manifestação das recebidas).
   await registerFiscalBellRoutes(app, fiscalBell);
-  await registerPrivacySubjectsRoutes(app, privacySubjects);
+  // F5 onda 1 (junção): depósitos (B1), compras (C1), terminais do PDV (D1) e ordens de serviço (E1). Todos usam app.access
+  // (registerAccessControl) e a trilha (registerAuditTrailRoutes); a OS usa app.storage. Depois das rotas fiscais (a E1 pede
+  // "depois de registerFiscalFileRoutes").
+  await registerInventoryLocationRoutes(app, inventoryLocations);
+  // F5 onda 2 (junção): razão de estoque v2 (B2), logo depois dos depósitos.
+  await registerInventoryV2Routes(app, inventoryV2);
+  // F5 onda 3 (junção): lotes e alertas de vencimento (B3); reserva, bloqueio e transferência (B4), sobre o razão v2.
+  await registerInventoryLotsRoutes(app, inventoryLots);
+  await registerInventoryReservationRoutes(app, inventoryReservations);
+  await registerInventoryTransferRoutes(app, inventoryTransfers);
+  await registerPurchaseOrdersRoutes(app, purchases);
+  await registerPurchaseQuotationsRoutes(app, purchases);
+  // F5 onda 3 (junção): recebimento de compra (C2); usa app.access e app.auditTrail; razão de estoque pela porta (mesma tx).
+  await registerPurchaseReceiptsRoutes(app, purchaseReceipts);
+  await registerPosTerminalRoutes(app, posTerminals);
+  // F5 onda 2 (junção): turno do PDV (D2) e maquininha/TEF (D4), depois dos terminais; usam app.access e app.auditTrail.
+  await registerPosV2Routes(app, posV2);
+  await registerPosTefRoutes(app, posTef);
+  await registerServiceOrderRoutes(app, serviceOrders);
+  // F5 onda 2 (junção): agenda tipada (E2), logo depois das ordens de serviço.
+  await registerAppointmentRoutes(app, appointments);
+  // Junção F5 onda 1 (E1, juncoes.md item 8): o pedido do titular anonimiza também os aceites das OS do cliente, no MESMO
+  // COMMIT (Postgres). Com loja própria (app de teste), quem passa a loja passa também os anonimizadores ligados.
+  await registerPrivacySubjectsRoutes(app, {
+    linkedAnonymizers: privacySubjects.store
+      ? []
+      : [serviceOrderAcceptanceAnonymizer(postgresServiceOrderBackend(app.database)) as LinkedPartyAnonymizer<unknown>],
+    ...privacySubjects,
+  });
   await registerSearchRoutes(app, { access: requestScopedSearchAccess(app.access) });
   await registerOnboardingMissionsRoutes(app);
   await registerPublicDeveloperRoutes(app, config);

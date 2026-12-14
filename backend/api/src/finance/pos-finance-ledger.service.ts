@@ -248,8 +248,12 @@ export class PosFinanceLedgerService<Tx = ScopedDatabaseClient> {
 
 function assertAllocation(payments: PosSalePayment[], total: number): void {
   const allocated = payments.reduce((sum, payment) => sum + payment.amount, 0);
+  // FIX-F5-O3 (B7): a regra publicada não muda (tolerância de até R$ 0,01, só de arredondamento do caminho antigo em reais);
+  // a mensagem passa a dizer a regra como ela é, em vez de "igual".
   if (Math.abs(allocated - total) > 0.01) {
-    throw new PosError('POS_FINANCE_ALLOCATION_MISMATCH', 'Payment allocation must match the sale total.', 409);
+    // R-F5-14: o caminho antigo não grava troco; pagamento acima do total continua recusado (o troco é da venda v2, D3).
+    throw new PosError('POS_FINANCE_ALLOCATION_MISMATCH',
+      'A soma dos pagamentos tem de bater com o total da venda (diferença de no máximo R$ 0,01, só de arredondamento). Confira os valores das formas de pagamento (no caixa antigo o troco não é lançado: informe em dinheiro só o valor da venda).', 409);
   }
 }
 

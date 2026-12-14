@@ -6,7 +6,6 @@ import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
-import { PRESET_PROFILE_KEYS } from '../api/src/access-control/access.types.js';
 import { createDdaPartnerResolver } from '../api/src/banking/dda/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
@@ -15,6 +14,7 @@ import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/
 import { createBatchPartnerResolver } from '../api/src/payments/batches/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
+import { PRE_F5_PRESET_PROFILE_KEYS } from './helpers/access-matrix-history.js';
 import { buildTestApp } from './helpers/app.js';
 import { FakePaymentProvider, fakePaymentRouter } from './helpers/charges-fixtures.js';
 import { cobrancaComPlanoPara } from './helpers/entitlements.js';
@@ -61,6 +61,8 @@ const COMPANY_ROLE: Record<UserKey, string> = {
   dono: 'company_owner', administrador: 'company_admin', financeiro: 'financial', vendedor: 'sales', comprador: 'operator', atendente: 'operator',
   contador: 'accountant', somente_leitura: 'viewer', restrito_conta_x: 'financial', restrito_centro_comercial: 'financial', financeiro_sem_approve: 'financial',
   colega: 'sales', donoB: 'company_owner',
+  // F5-A1: presets novos (fora da matriz da F3; papel só para o tipo completo).
+  operador_caixa: 'operator', tecnico: 'operator', estoquista: 'operator',
 };
 
 type Caso = { perfil: string; caso: string; rota: string; esperado: string; obtido: string; ok: boolean };
@@ -251,7 +253,8 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
     for (const user of USER_KEYS) {
       await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, $3, 'active')", [users[user], `h2-${user}-${run}@exemplo.test`, `H2 ${user}`]);
     }
-    for (const preset of PRESET_PROFILE_KEYS) await addMember(preset, companyA, await presetProfile(companyA, preset));
+    // F5-A1: os 8 perfis prontos da F3 (a matriz do financeiro; os presets da F5 não têm financeiro).
+    for (const preset of PRE_F5_PRESET_PROFILE_KEYS) await addMember(preset, companyA, await presetProfile(companyA, preset));
     await addMember('colega', companyA, await presetProfile(companyA, 'vendedor'));
     await addMember('donoB', companyB, await presetProfile(companyB, 'dono'));
 

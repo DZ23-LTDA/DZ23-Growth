@@ -4,7 +4,7 @@ import { AuditTrailError } from './audit-trail.service.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../database/index.js';
-import type { AuditEvent, AuditSink } from './audit-trail.service.js';
+import type { AuditEvent, AuditRequest, AuditSink } from './audit-trail.service.js';
 
 /**
  * F1-D3: como as escritas gravam a trilha.
@@ -71,7 +71,7 @@ export function auditHook(request: FastifyRequest, sink: AuditSink | undefined):
  */
 export async function recordAuditInForeignTransaction(
   sink: AuditSink,
-  request: FastifyRequest,
+  request: AuditRequest,
   event: AuditEvent,
   transaction: DatabaseTransaction,
 ): Promise<void> {
@@ -105,7 +105,7 @@ export async function recordAuditInForeignTransaction(
 /** Grava com a transação quando existir (de outro escopo de RLS); sem ela, grava direto. Falha → AuditWriteError. */
 export async function recordAuditMaybeInForeignTransaction(
   sink: AuditSink,
-  request: FastifyRequest,
+  request: AuditRequest,
   event: AuditEvent,
   transaction?: DatabaseTransaction,
 ): Promise<void> {

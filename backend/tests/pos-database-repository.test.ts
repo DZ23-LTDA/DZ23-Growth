@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { PosRepository } from '../api/src/pos/pos.repository.js';
 import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosFinanceLedgerService } from '../api/src/finance/index.js';
-import type { DatabaseService } from '../api/src/database/index.js';
+import { PostgresShiftRepository, ShiftError, ShiftService, inMemoryShiftBackend } from '../api/src/pos/shifts/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../api/src/database/index.js';
 import type { PosCatalogPort } from '../api/src/pos/pos-catalog.port.js';
 
 type Kind = 'read' | 'write';
@@ -14,6 +15,8 @@ class Query implements PromiseLike<unknown[]> {
   from() { return this; }
   where() { return this; }
   limit() { return this; }
+  /** F5-D2: a venda antiga trava o turno escolhido (`SELECT … FOR SHARE`). */
+  for() { return this; }
   orderBy() { return this; }
   returning() { return this; }
   onConflictDoNothing() { return this; }
@@ -48,7 +51,11 @@ class FakeClient {
   next(kind: Kind) { return (kind === 'read' ? this.reads : this.writes).shift() ?? []; }
 }
 
-function repository(fake: FakeClient) {
+/**
+ * F5-D2: abrir, fechar, reabrir e sangria/suprimento delegam ao serviço do turno (`ShiftService`). Aqui ele roda em
+ * memória (mesmas recusas do banco); a prova no Postgres está em f5-pdv-turno-concorrencia.integration.test.ts.
+ */
+function repository(fake: FakeClient, shifts?: ShiftService<unknown>) {
   const database = {
     getClient: () => fake,
     withTenantScope: <T>(_scope: unknown, handler: (client: FakeClient) => Promise<T>) => handler(fake),
@@ -62,7 +69,13 @@ function repository(fake: FakeClient) {
       ? { id: productId, itemId: productId, name: 'Produto', unitPriceCents: 5000, isService: false }
       : null,
   };
-  return new PosRepository(database, catalog);
+  return new PosRepository(database, catalog, shifts ?? new ShiftService(inMemoryShiftBackend()));
+}
+
+/** Turno em memória para os testes do caminho antigo (sem unidade: "Caixa 1" da empresa). */
+function shiftMemory() {
+  const backend = inMemoryShiftBackend({ now: () => now });
+  return { backend, memory: backend.memory, shifts: new ShiftService(backend, { now: () => now }) };
 }
 
 const now = new Date('2026-07-30T10:00:00.000Z');
@@ -73,13 +86,9 @@ const openRegister = {
   closedAt: null, createdBy: 'actor-id', updatedBy: 'actor-id', createdAt: now, updatedAt: now,
   deletedAt: null,
 };
-const closedRegister = {
-  ...openRegister, status: 'fechado', expectedAmount: '150.00', informedAmount: '150.00',
-  difference: '0.00', notes: 'Conferido', closedAt: now,
-};
 const saleRow = {
   id: 'sale-id', ...scope, registerId: openRegister.id, clientId: 'client-id', vendor: 'Vendedor',
-  observations: 'Observação', discount: '5.00', subtotal: '105.00', total: '100.00', status: 'concluida',
+  observations: 'Observação', discount: '5.00', subtotal: '105.00', total: '100.00', changeCents: 0, status: 'concluida',
   cancelReason: null, canceledAt: null, canceledBy: null, synced: true, createdBy: 'actor-id',
   updatedBy: 'actor-id', createdAt: now, updatedAt: now, deletedAt: null,
 };
@@ -99,36 +108,35 @@ const manualMovement = {
 describe('PosRepository database contract', () => {
   it('reads, opens and rejects a second open register', async () => {
     const fake = new FakeClient();
-    const client = repository(fake);
-    fake.reads.push([openRegister], []);
-    fake.writes.push([openRegister]);
+    const { shifts, memory } = shiftMemory();
+    const client = repository(fake, shifts);
+    fake.reads.push([openRegister]);
 
     await expect(client.getCurrentRegister(scope)).resolves.toMatchObject({ id: openRegister.id, initialAmount: 100, status: 'aberto' });
-    await expect(client.openRegister(scope, { operator: 'Operador', initialAmount: 100, actorId: 'actor-id' }))
-      .resolves.toMatchObject({ id: openRegister.id, openedAt: now.toISOString() });
-    expect(fake.values).toContainEqual(expect.objectContaining({ ...scope, operator: 'Operador', initialAmount: '100.00' }));
+    const opened = await client.openRegister(scope, { operator: 'Operador', initialAmount: 100, actorId: 'actor-id' });
+    expect(opened).toMatchObject({ operator: 'Operador', initialAmount: 100, status: 'aberto', openedAt: now.toISOString() });
+    // F5-D2: gravado em centavos no turno do "Caixa 1" (o serviço do turno), com o evento `aberto`.
+    expect(memory.rawShift(opened.id)).toMatchObject({ ...scope, operator: 'Operador', initialAmountCents: 10000, createdBy: 'actor-id' });
+    expect(memory.rawEvents().map((event) => event.eventType)).toEqual(['aberto']);
 
-    const conflict = new FakeClient();
-    conflict.reads.push([openRegister]);
-    await expect(repository(conflict).openRegister(scope, { operator: 'Outro', initialAmount: 0, actorId: 'actor-id' }))
+    await expect(client.openRegister(scope, { operator: 'Outro', initialAmount: 0, actorId: 'actor-id' }))
       .rejects.toMatchObject({ code: 'POS_REGISTER_ALREADY_OPEN', statusCode: 409 });
   });
 
   it('closes a balanced register and reopens a closed register', async () => {
-    const closing = new FakeClient();
-    closing.reads.push([openRegister], [], []);
-    closing.writes.push([{ ...closedRegister, expectedAmount: '100.00', informedAmount: '100.00' }]);
-    await expect(repository(closing).closeRegister(scope, {
-      registerId: openRegister.id, informedAmount: 100, notes: 'Conferido', actorId: 'actor-id',
+    const { shifts, memory } = shiftMemory();
+    const client = repository(new FakeClient(), shifts);
+    const opened = await client.openRegister(scope, { operator: 'Operador', initialAmount: 100, actorId: 'actor-id' });
+    await expect(client.closeRegister(scope, {
+      registerId: opened.id, informedAmount: 100, notes: 'Conferido', actorId: 'actor-id',
     })).resolves.toMatchObject({ status: 'fechado', expectedAmount: 100, informedAmount: 100, difference: 0 });
-    expect(closing.values).toContainEqual(expect.objectContaining({ status: 'fechado', expectedAmount: '100.00' }));
+    expect(memory.rawShift(opened.id)).toMatchObject({ status: 'fechado', expectedAmountCents: 10000, informedAmountCents: 10000, differenceCents: 0, notes: 'Conferido' });
 
-    const reopening = new FakeClient();
-    reopening.reads.push([closedRegister], []);
-    reopening.writes.push([openRegister]);
-    await expect(repository(reopening).reopenRegister(scope, { registerId: openRegister.id, actorId: 'actor-id' }))
-      .resolves.toMatchObject({ id: openRegister.id, status: 'aberto' });
-    expect(reopening.values).toContainEqual(expect.objectContaining({ status: 'aberto', closedAt: null }));
+    await expect(client.reopenRegister(scope, { registerId: opened.id, actorId: 'actor-id' }))
+      .resolves.toMatchObject({ id: opened.id, status: 'aberto' });
+    expect(memory.rawShift(opened.id)).toMatchObject({ status: 'aberto', closedAt: null, expectedAmountCents: null });
+    // F5-D2 (ADR-0008 §2.4): o fechamento anterior não é apagado — continua no histórico numerado.
+    expect(memory.rawLines()).toEqual([expect.objectContaining({ closingSeq: 1, method: 'dinheiro', expectedCents: 10000, informedCents: 10000 })]);
   });
 
   it('hydrates sales and exposes only manual cash movements', async () => {
@@ -145,13 +153,16 @@ describe('PosRepository database contract', () => {
   });
 
   it('creates a scoped cash movement only with an open register', async () => {
+    const { shifts, memory } = shiftMemory();
     const fake = new FakeClient();
-    fake.reads.push([openRegister]);
-    fake.writes.push([manualMovement]);
-    await expect(repository(fake).createCashMovement(scope, {
+    const client = repository(fake, shifts);
+    const opened = await client.openRegister(scope, { operator: 'Operador', initialAmount: 100, actorId: 'actor-id' });
+    // O turno aberto do "Caixa 1" é lido fora (leitura curta) e conferido de novo sob a trava pelo serviço.
+    fake.reads.push([{ ...openRegister, id: opened.id }]);
+    await expect(client.createCashMovement(scope, {
       type: 'sangria', amount: 20, reason: 'Troco', operator: 'Operador', actorId: 'actor-id',
-    })).resolves.toMatchObject({ id: manualMovement.id, type: 'sangria', amount: 20 });
-    expect(fake.values).toContainEqual(expect.objectContaining({ ...scope, registerId: openRegister.id, amount: '20.00' }));
+    })).resolves.toMatchObject({ registerId: opened.id, type: 'sangria', amount: 20, reason: 'Troco' });
+    expect(memory.rawMovements()).toEqual([expect.objectContaining({ shiftId: opened.id, type: 'sangria', amountCents: 2000, reason: 'Troco' })]);
 
     const missing = new FakeClient();
     missing.reads.push([]);
@@ -175,7 +186,8 @@ describe('PosRepository database contract', () => {
     });
     const finance = vi.spyOn(PosFinanceLedgerService.prototype, 'recordSale').mockResolvedValue(undefined);
     const fake = new FakeClient();
-    fake.reads.push([], [openRegister], [saleRow], [itemRow], [paymentRow]);
+    // F5-D2: depois de escolher o turno, a venda o trava (FOR SHARE) e reconfere — uma leitura a mais.
+    fake.reads.push([], [openRegister], [openRegister], [saleRow], [itemRow], [paymentRow]);
     fake.writes.push([{ id: 'idempotency-id', ...scope }], [], [], [], [manualMovement], [], [], []);
     const client = repository(fake);
 
@@ -202,7 +214,7 @@ describe('PosRepository database contract', () => {
 
   it('F2-F1: produto fora do catálogo → 422 POS_PRODUCT_NOT_FOUND antes de qualquer gravação', async () => {
     const fake = new FakeClient();
-    fake.reads.push([], [openRegister]);
+    fake.reads.push([], [openRegister], [openRegister]);
     await expect(repository(fake).finalizeSale(scope, {
       idempotencyKey: 'idempotency-key-2', actorId: 'actor-id', discount: 0, subtotal: 10, total: 10,
       items: [{ productId: 'sumiu', name: 'Sumiu', unitPrice: 10, quantity: 1 }],
@@ -221,17 +233,22 @@ describe('PosRepository database contract', () => {
     const inventorySnapshot = {
       payload: { items: [{ productId: 'product-id', name: 'Produto', unitPrice: 50, quantity: 2 }] },
     };
+    // F5-D2: o dinheiro devolvido (R$ 100,00) sai do turno ATUAL do terminal da venda (serviço do turno, em memória).
+    const { shifts, memory } = shiftMemory();
+    const current = await repository(new FakeClient(), shifts).openRegister(scope, { operator: 'Operador', initialAmount: 150, actorId: 'actor-id' });
+    const sale = { ...saleRow, registerId: current.id };
     const fake = new FakeClient();
     fake.reads.push(
-      [saleRow], [itemRow], [paymentRow],
+      [sale], [itemRow], [paymentRow],
       [inventorySnapshot],
-      [canceledRow], [itemRow], [paymentRow],
+      [{ ...canceledRow, registerId: current.id }], [itemRow], [paymentRow],
     );
-    fake.writes.push([canceledRow], [{ ...manualMovement, type: 'cancelamento', amount: '100.00' }], []);
+    fake.writes.push([{ ...canceledRow, registerId: current.id }], []);
 
-    await expect(repository(fake).cancelSale(scope, {
+    await expect(repository(fake, shifts).cancelSale(scope, {
       id: saleRow.id, reason: 'Lançamento incorreto', operator: 'Operador', actorId: 'actor-id',
     })).resolves.toMatchObject({ id: saleRow.id, status: 'cancelada', cancelReason: 'Lançamento incorreto' });
+    expect(memory.rawMovements()).toEqual([expect.objectContaining({ shiftId: current.id, type: 'cancelamento', amountCents: 10000, reason: 'Lançamento incorreto' })]);
     expect(inventory).toHaveBeenCalledWith(expect.objectContaining({
       ...scope, saleId: saleRow.id, items: [{ productId: 'product-id', name: 'Produto', unitPrice: 50, quantity: 2 }],
     }));
@@ -258,18 +275,21 @@ describe('PosRepository database contract', () => {
     })).resolves.toMatchObject({ status: 'cancelada', cancelReason: 'Anterior' });
     expect(canceled.writes).toHaveLength(0);
 
-    const sameOpen = new FakeClient(); sameOpen.reads.push([openRegister]);
-    await expect(repository(sameOpen).reopenRegister(scope, { registerId: openRegister.id, actorId: 'actor-id' }))
-      .resolves.toMatchObject({ id: openRegister.id, status: 'aberto' });
+    const { shifts } = shiftMemory();
+    const client = repository(new FakeClient(), shifts);
+    const first = await client.openRegister(scope, { operator: 'Operador', initialAmount: 100, actorId: 'actor-id' });
+    await expect(client.reopenRegister(scope, { registerId: first.id, actorId: 'actor-id' }))
+      .resolves.toMatchObject({ id: first.id, status: 'aberto' });
 
-    const otherOpen = new FakeClient(); otherOpen.reads.push([closedRegister], [openRegister]);
-    await expect(repository(otherOpen).reopenRegister(scope, { registerId: closedRegister.id, actorId: 'actor-id' }))
-      .rejects.toMatchObject({ code: 'POS_REGISTER_ALREADY_OPEN', statusCode: 409 });
-
-    const alreadyClosed = new FakeClient(); alreadyClosed.reads.push([closedRegister]);
-    await expect(repository(alreadyClosed).closeRegister(scope, {
-      registerId: closedRegister.id, informedAmount: 150, actorId: 'actor-id',
+    await client.closeRegister(scope, { registerId: first.id, informedAmount: 100, actorId: 'actor-id' });
+    await expect(client.closeRegister(scope, {
+      registerId: first.id, informedAmount: 150, actorId: 'actor-id',
     })).rejects.toMatchObject({ code: 'POS_REGISTER_NOT_OPEN', statusCode: 409 });
+
+    // F5-D2 (ADR-0008 §2.2): com outro turno aberto no MESMO terminal, o anterior não reabre (já não é o último → 409).
+    await client.openRegister(scope, { operator: 'Outro', initialAmount: 0, actorId: 'actor-id' });
+    await expect(client.reopenRegister(scope, { registerId: first.id, actorId: 'actor-id' }))
+      .rejects.toMatchObject({ code: 'POS_SHIFT_REOPEN_NOT_LATEST', statusCode: 409 });
   });
 
   it('summarizes integration outbox state without claiming that legacy effects were processed', async () => {
@@ -294,8 +314,48 @@ describe('PosRepository database contract', () => {
     await expect(repository(saleMissing).cancelSale(scope, { id: 'missing', reason: 'Erro', operator: 'Operador', actorId: 'actor-id' }))
       .rejects.toMatchObject({ code: 'POS_SALE_NOT_FOUND', statusCode: 404 });
 
-    const writeMissing = new FakeClient(); writeMissing.reads.push([]); writeMissing.writes.push([]);
-    await expect(repository(writeMissing).openRegister(scope, { operator: 'Operador', initialAmount: 0, actorId: 'actor-id' }))
-      .rejects.toMatchObject({ code: 'POS_WRITE_FAILED', statusCode: 500 });
+    // F5-D2 / FIX-F5-O2 (item 6): a gravação do turno que não volta na releitura (Postgres: INSERT sem linha visível) é um
+    // erro de DOMÍNIO em português — o erro vem do repositório REAL (não de um mock que devolve o que o teste espera).
+    const invisible = { execute: async () => ({ rows: [] }) } as unknown as DatabaseTransaction;
+    const postgres = new PostgresShiftRepository();
+    const written = await postgres.insertShift(invisible, scope, { businessUnitId: null, terminalId: 'terminal-id', operator: 'Operador', initialAmountCents: 0, actorId: 'actor-id' })
+      .then(() => null, (error: unknown) => error);
+    const expected = {
+      code: 'POS_SHIFT_WRITE_FAILED', statusCode: 500,
+      message: 'Não foi possível confirmar a gravação no caixa (o registro não voltou na releitura). Nada foi gravado: atualize a tela e tente de novo.',
+    };
+    expect(written).toBeInstanceOf(ShiftError);
+    expect(written).toMatchObject({ ...expected, details: { step: 'turno' } });
+    for (const [step, attempt] of [
+      ['movimento', () => postgres.insertCashMovement(invisible, scope, { shiftId: 'shift-id', businessUnitId: null, type: 'sangria', amountCents: 100, reason: 'Troco', operator: 'Operador', actorId: 'actor-id' })],
+      ['evento', () => postgres.insertEvent(invisible, scope, { registerId: 'shift-id', eventType: 'aberto', createdBy: 'actor-id' })],
+    ] as const) {
+      await expect(attempt(), step).rejects.toMatchObject({ ...expected, details: { step } });
+    }
+    // Abrir pelo caminho antigo com essa falha: o MESMO erro de domínio sobe (nada traduzido para outro código) e nada fica aberto.
+    const { backend, memory } = shiftMemory();
+    vi.spyOn(memory, 'insertShift').mockRejectedValueOnce(written);
+    await expect(repository(new FakeClient(), new ShiftService(backend)).openRegister(scope, { operator: 'Operador', initialAmount: 0, actorId: 'actor-id' }))
+      .rejects.toMatchObject(expected);
+    expect(memory.rawEvents()).toEqual([]);
+  });
+
+  it('FIX-F5-O2 (item 6): cancelar — o UPDATE da venda travada não devolve linha → 409 de domínio (antes devolvia a venda em silêncio, com o estorno lançado)', async () => {
+    const inventory = vi.spyOn(InventoryStockService.prototype, 'reversePosSale').mockResolvedValue(undefined);
+    const finance = vi.spyOn(PosFinanceLedgerService.prototype, 'reverseSale').mockResolvedValue(undefined);
+    const { shifts } = shiftMemory();
+    const current = await repository(new FakeClient(), shifts).openRegister(scope, { operator: 'Operador', initialAmount: 150, actorId: 'actor-id' });
+    const sale = { ...saleRow, registerId: current.id };
+    const canceledElsewhere = { ...sale, status: 'cancelada', cancelReason: 'Outra pessoa', canceledAt: now, canceledBy: 'Outro' };
+    const fake = new FakeClient();
+    // Venda travada e lida como concluída; o UPDATE não devolve linha; a releitura a vê cancelada.
+    fake.reads.push([sale], [itemRow], [paymentRow], [canceledElsewhere], [itemRow], [paymentRow]);
+    fake.writes.push([]);
+    await expect(repository(fake, shifts).cancelSale(scope, { id: saleRow.id, reason: 'Lançamento incorreto', operator: 'Operador', actorId: 'actor-id' }))
+      .rejects.toMatchObject({ code: 'POS_SALE_CANCEL_CONFLICT', statusCode: 409, message: 'A venda mudou enquanto era cancelada. Atualize a tela e tente de novo.' });
+    expect(inventory).not.toHaveBeenCalled();
+    expect(finance).not.toHaveBeenCalled();
+    inventory.mockRestore();
+    finance.mockRestore();
   });
 });

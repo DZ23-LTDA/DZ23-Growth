@@ -26,7 +26,8 @@ const tenant = 'tenant_1';
 const company = 'company-1';
 const members = {
   'dono-1': { role: 'company_owner' },
-  'contador-1': { role: 'accountant' },
+  // F5-A1: o contador passou a ver o caixa; quem não tem o PDV no perfil é o atendente (papel operator).
+  'atendente-1': { role: 'operator' },
 } as const;
 type Member = keyof typeof members;
 
@@ -217,9 +218,9 @@ describe('F1-FIX16: o PDV confere módulo e licença em todas as rotas', () => {
     const context = await appFor({ billing: cobrancaSemPdv(), moduleAccess });
     try {
       const problems: string[] = [];
-      // O contador não tem o PDV nem vendas: toda rota com ação do perfil dá 403 do perfil.
+      // O atendente não tem o PDV nem cria/edita/exclui vendas: toda rota com ação do perfil dá 403 do perfil.
       for (const route of posRoutes.filter((candidate) => candidate.method !== 'GET' || candidate.url === '/api/pos/register/current' || candidate.url === '/api/pos/integration-outbox/status')) {
-        const response = await send(context.app, 'contador-1', route);
+        const response = await send(context.app, 'atendente-1', route);
         const code = errorCode(response.body);
         if (response.statusCode !== 403 || code !== 'ACCESS_ACTION_DENIED') problems.push(`${route.method} ${route.url} → ${response.statusCode} ${code ?? ''}`);
       }

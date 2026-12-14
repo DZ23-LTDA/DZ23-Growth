@@ -10,7 +10,8 @@ export type PosPaymentMethod =
   | 'link';
 
 export type PosSaleStatus = 'concluida' | 'cancelada';
-export type PosRegisterStatus = 'aberto' | 'fechado' | 'divergente';
+/** F5-D2: 'fechando' = fechamento iniciado (ADR-0008 §2.2); o caminho antigo só o mostra. */
+export type PosRegisterStatus = 'aberto' | 'fechando' | 'fechado' | 'divergente';
 export type PosCashMovementType = 'sangria' | 'suprimento';
 export type PosInternalCashMovementType = PosCashMovementType | 'venda' | 'cancelamento';
 
@@ -83,6 +84,8 @@ export type PosCashMovement = {
 export type PosFinalizeSaleInput = {
   idempotencyKey: string;
   actorId: string;
+  /** F5-D2: "só os seus" — a venda só entra no turno aberto pela própria pessoa (conferido sob a trava do turno). */
+  ownerOnly?: boolean;
   businessUnitId?: string;
   items: PosSaleItem[];
   payments: PosSalePayment[];

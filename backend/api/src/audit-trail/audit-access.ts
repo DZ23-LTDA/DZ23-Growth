@@ -1,6 +1,6 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessContextError } from '../access-control/access.service.js';
-import { auditContentVisibility } from './audit-visibility.js';
+import { auditContentVisibility, auditInventoryCostVisible } from './audit-visibility.js';
 import type { AccessService } from '../access-control/access.service.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -29,6 +29,18 @@ export class AuditViewAccess {
     } catch (error) {
       if (error instanceof AccessContextError) return false;
       throw error;
+    }
+  }
+
+  /**
+   * Junção O3 (R-F5-08): a pessoa pode ver CUSTO do estoque na trilha (valor de movimento, custo médio)? Erro ao ler o
+   * acesso: não (falha fechada).
+   */
+  async costVisibility(request: FastifyRequest): Promise<boolean> {
+    try {
+      return auditInventoryCostVisible(await this.access.forRequest(request));
+    } catch {
+      return false;
     }
   }
 

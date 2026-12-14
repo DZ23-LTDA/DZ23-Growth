@@ -12,7 +12,7 @@
 
 | Onde | O que faz | Arquivo |
 |---|---|---|
-| Catálogo no TypeScript (único lugar) | as 9 classes da §3 (1–9), versão 1, regra, prazo, guarda estendida, base legal, "depois do prazo", origem do valor e `aValidar` | `backend/api/src/privacy/retention/retention-policy.ts` |
+| Catálogo no TypeScript (único lugar) | as 9 classes da §3 (1–9) e, desde a junção da onda 1 da F5, a 19 (ordem de serviço, `20261213000360`), versão 1, regra, prazo, guarda estendida, base legal, "depois do prazo", origem do valor e `aValidar` | `backend/api/src/privacy/retention/retention-policy.ts` |
 | Espelho no banco | `public.privacy_retention_policies` (global, versionada, só-inserção: nova versão = linha nova) semeada com os mesmos valores; `dz23_private.privacy_retention_until(classe, fato, ligados[], trava)` faz a mesma conta | `20261203001800_f3_guarda_por_classe.sql` |
 | Prova de igualdade | a semente = o catálogo (texto) e a tabela + a função = o catálogo + `retentionUntil` (grade de datas × todas as classes, com ligados e trava, no Postgres) | `backend/tests/f3-guarda-migration.test.ts`, `backend/tests/f3-guarda.integration.test.ts` |
 | Anonimização do titular | cada registro de guarda leva **classe, versão e a base legal da classe** (`privacy_retention_records.policy_class`, `policy_version`, `legal_basis`); venda/pedido, título e DDA → classe 1; contrato com cobrança e Pix Automático → classe 6; linha de extrato → classe 3, e **conciliada segue o título**; sem data → dia de negócio de São Paulo (`businessToday`) | `party-anonymizer.ts`, `subject-requests.repository.ts`, funções `f3_anonymize_party_finance` / `f3_anonymize_party_dda` recriadas na 001800 |
@@ -22,6 +22,7 @@
 | Fim da guarda (F3-EXPURGO) | rotina `lgpd-expurgo-guarda` do worker (1×/dia por empresa, lotes de 100, até 20 lotes) chama `dz23_private.privacy_purge_expired` (SECURITY DEFINER, só a empresa da transação). **Modo simular por padrão** (decisão D1 abaixo) | `backend/api/src/privacy/retention/retention-purge.job.ts`, `backend/api/src/scheduler/privacy-jobs.ts` |
 | Trilha da eliminação | `privacy_purge_runs` (cada rodada, simulada ou real, só contagens) e `privacy_purge_events` (cada eliminação: classe, fonte, id, prazo — nunca o dado eliminado), ambas só-inserção; um evento `privacy.retention.purge` na `audit_trail` por lote que eliminou | 001800 + rotina |
 | Nunca apagado | razão (classe 2, só-inserção) e `audit_trail` (classe 8): o expurgo só **conta** o razão vencido (`ledgerPendingDecision`) | 001800 |
+| Classe ordem_servico (F5-E1, junção da onda 1) | anexos da OS com `retention_class = 'ordem_servico'` (CHECK), linha nunca apagada (gatilho), remoção de foto só fora da guarda (OS em edição e sem aceite); a classe **19** está no catálogo e na tabela com a regra `indeterminado` (prazo a validar com contador e advogado, PEND-85: `privacy_retention_until` devolve nulo, **não expira**); a LGPD do titular anonimiza o aceite da OS no MESMO COMMIT do pedido (nome → rótulo, documento → nulo; o SHA-256 do conteúdo fica) | `20261213000350_f5_ordens_de_servico.sql`, `20261213000360_f5_guarda_ordem_servico.sql`, `service-orders/acceptance/party-anonymizer-link.ts` |
 
 ### 1.1 O que o expurgo faz por classe ("Depois do prazo")
 
@@ -109,6 +110,7 @@ não corre. Tudo depende de validação.
 | 16 | Importação e migração | planilhas de importação (C7), `legacy_migration_reports` | conclusão da importação | nenhuma obrigação própria | planilha bruta: **proposta técnica 90 dias**; relatório de reconciliação segue a classe 1 | eliminar a planilha |
 | 17 | Eventos contábeis (ADR-0003) | `accounting_events` | `occurred_on` | CC 1.194; Lei 8.218/91 art. 11 (a validar) | o mesmo da classe 2 | não se apaga evento isolado |
 | 18 | Credenciais e segredos | `integration_connections` (cifrado) | revogação | segurança, LGPD 46 | **não é guarda**: eliminar na revogação | — |
+| 19 | Ordem de serviço (fotos, traço e aceite do cliente) | `service_order_attachments` (objetos em `service-orders/<inquilino>/<empresa>/<OS>/…`), `service_order_acceptances`, `service_orders`, `service_order_events` | conclusão, faturamento ou cancelamento da OS | LGPD 16 I; CDC 26 e 27 (vício e fato do serviço; a validar); CC 206 §5º I (cobrança; a validar) | **a validar com contador e advogado (PEND-85)**; enquanto a validar, **não expira** (nada é apagado; regra `indeterminado` no catálogo e na tabela). Proposta técnica para a validação: 31/12 de A+5, com guarda estendida enquanto a venda/título da OS (classe 1) estiver viva | anonimizar nome e documento do aceite (LGPD do titular, F5-E1, ligado ao pedido do titular na junção da onda 1) mantendo a OS, os valores e o SHA-256 do conteúdo; fotos e traço: decisão da dona ao fim do prazo |
 
 Depois do **cancelamento da assinatura** (Plano §18.15): modo só leitura/arquivo para as classes 1–6, 8, 13 e 17 até o
 fim da guarda, com exportação. Regras de acesso, cobrança (se houver) e eliminação ao fim **dependem da dona**

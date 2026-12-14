@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
-import { computeExpectedCashAmount } from './pos.domain.js';
+import { toCents } from '../../../shared/src/money.js';
+import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { PosError } from './pos.errors.js';
+import { ShiftError, ShiftService, postgresShiftBackend } from './shifts/index.js';
 import { assertPosSaleWithoutLiveFiscalDocument } from './pos-fiscal-lock.js';
 import { buildPosOutboxDiagnostic, buildPosOutboxEffectKey } from './pos.integration-outbox.js';
 import { DrizzlePosCatalogPort, resolvePosSaleItems } from './pos-catalog.port.js';
@@ -44,6 +46,7 @@ import type {
 } from './pos.schema.js';
 import type { PosOutboxDiagnostic } from './pos.integration-outbox.js';
 import type { PosCatalogPort } from './pos-catalog.port.js';
+import type { PosActorContext, Shift, ShiftBackend } from './shifts/index.js';
 import { posSalesSyncTaskId } from './pos-sales-sync.js';
 
 import type { PosSalesSyncAction, PosSalesSyncPending, PosSalesSyncStore } from './pos-sales-sync.js';
@@ -54,12 +57,23 @@ export class PosRepository implements PosSalesSyncStore {
   private readonly inventory = new InventoryStockService();
   private readonly finance = new PosFinanceLedgerService();
 
-  /** F2-F1: o PDV vende o que está no catálogo novo (lido na transação da venda). */
+  private readonly shifts: ShiftService<unknown>;
+
+  /**
+   * F2-F1: o PDV vende o que está no catálogo novo (lido na transação da venda).
+   * F5-D2: abrir, fechar, reabrir e sangria/suprimento do caminho antigo delegam ao serviço do turno (`shifts`), que trava
+   * o turno (`FOR UPDATE`, T6), confere "só os seus" sob a trava, grava o histórico (eventos e fechamentos numerados,
+   * só-inserção) e calcula em centavos. Padrão: Postgres; testes sem banco passam o serviço em memória.
+   */
   constructor(
     private readonly database: DatabaseService,
     private readonly catalog: PosCatalogPort<ScopedDatabaseClient> = new DrizzlePosCatalogPort(),
-  ) {}
+    shifts?: ShiftService<unknown>,
+  ) {
+    this.shifts = shifts ?? new ShiftService(postgresShiftBackend(database) as ShiftBackend<unknown>);
+  }
 
+  /** F5-D2: o caminho antigo olha só o "Caixa 1" (com vários terminais, ele não pode escolher um turno qualquer). */
   async getCurrentRegister(scope: PosScope): Promise<PosCashRegister | null> {
     const row = await this.database.withTenantScope(scope, async (db) => this.getLatestRegisterRow(db, scope));
     return row ? toRegister(row) : null;
@@ -69,112 +83,48 @@ export class PosRepository implements PosSalesSyncStore {
     scope: PosScope,
     input: { operator: string; initialAmount: number; actorId: string; businessUnitId?: string },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const registerScope = input.businessUnitId
-        ? { ...scope, businessUnitId: input.businessUnitId, businessUnitIds: [input.businessUnitId] }
-        : { ...scope, businessUnitIds: [] as string[] };
-      const current = await this.getOpenRegisterRow(db, registerScope);
-      if (current) {
-        throw new PosError('POS_REGISTER_ALREADY_OPEN', 'There is already an open POS register.', 409);
-      }
-
-      const now = new Date();
-      const rows = await db.insert(posCashRegisters).values({
-        id: randomUUID(),
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
-        operator: input.operator,
-        status: 'aberto',
-        initialAmount: toMoney(input.initialAmount),
-        openedAt: now,
-        createdBy: input.actorId,
-        updatedBy: input.actorId,
-        createdAt: now,
-        updatedAt: now,
-      }).returning().execute();
-
-      return toRegister(required(rows));
-    });
+    const unit = input.businessUnitId ?? null;
+    const ctx = this.legacyContext({ ...scope, businessUnitIds: unit ? [unit] : [] }, input.actorId, false);
+    const shift = await this.legacy(() => this.shifts.legacyOpen(ctx, { businessUnitId: unit, operator: input.operator, initialAmountCents: toCents(input.initialAmount) }));
+    return shiftToRegister(shift);
   }
 
   async closeRegister(
     scope: PosScope,
-    input: { registerId: string; informedAmount: number; notes?: string; actorId: string },
+    input: { registerId: string; informedAmount: number; notes?: string; actorId: string; ownerOnly?: boolean },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getRegisterRow(db, scope, input.registerId);
-      if (!register) {
-        throw new PosError('POS_REGISTER_NOT_FOUND', 'POS register was not found.', 404);
-      }
-      if (register.status !== 'aberto' || register.closedAt) {
-        throw new PosError('POS_REGISTER_NOT_OPEN', 'POS register is not open.', 409);
-      }
-
-      const frontendRegister = toRegister(register);
-      const expectedAmount = computeExpectedCashAmount(
-        frontendRegister,
-        await this.listSalesForRegister(db, scope, input.registerId),
-        await this.listManualMovementsForRegister(db, scope, input.registerId),
-      );
-      const difference = Number((input.informedAmount - expectedAmount).toFixed(2));
-      const status = Math.abs(difference) < 0.01 ? 'fechado' : 'divergente';
-      const now = new Date();
-      const rows = await db.update(posCashRegisters).set({
-        status,
-        expectedAmount: toMoney(expectedAmount),
-        informedAmount: toMoney(input.informedAmount),
-        difference: toMoney(difference),
-        ...(input.notes ? { notes: input.notes } : {}),
-        closedAt: now,
-        updatedAt: now,
-        updatedBy: input.actorId,
-      }).where(and(
-        eq(posCashRegisters.id, input.registerId),
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        isNull(posCashRegisters.deletedAt),
-      )).returning().execute();
-
-      return toRegister(required(rows));
-    });
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    const shift = await this.legacy(() => this.shifts.legacyClose(ctx, input.registerId, {
+      informedCashCents: toCents(input.informedAmount), ...(input.notes ? { notes: input.notes } : {}),
+    }));
+    return shiftToRegister(shift);
   }
 
   async reopenRegister(
     scope: PosScope,
-    input: { registerId: string; actorId: string },
+    input: { registerId: string; actorId: string; ownerOnly?: boolean },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getRegisterRow(db, scope, input.registerId);
-      if (!register) {
-        throw new PosError('POS_REGISTER_NOT_FOUND', 'POS register was not found.', 404);
-      }
-      if (register.status === 'aberto' && !register.closedAt) {
-        return toRegister(register);
-      }
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    return shiftToRegister(await this.legacy(() => this.shifts.legacyReopen(ctx, input.registerId)));
+  }
 
-      const open = await this.getOpenRegisterRow(db, scope);
-      if (open) {
-        throw new PosError('POS_REGISTER_ALREADY_OPEN', 'There is already an open POS register.', 409);
-      }
+  /** Contexto do caminho antigo: turno alheio para "só os seus" → 403 ACCESS_OWN_ONLY (contrato do FIX-F5-O0). */
+  private legacyContext(scope: PosScope, actorId: string, ownerOnly: boolean): PosActorContext {
+    const businessUnitIds = [...new Set(scope.businessUnitIds ?? (scope.businessUnitId ? [scope.businessUnitId] : []))];
+    return { scope: { tenantId: scope.tenantId, companyId: scope.companyId, businessUnitIds }, actorId, ownerOnly, foreignShift: 'forbidden' };
+  }
 
-      const rows = await db.update(posCashRegisters).set({
-        status: 'aberto',
-        expectedAmount: null,
-        informedAmount: null,
-        difference: null,
-        closedAt: null,
-        updatedAt: new Date(),
-        updatedBy: input.actorId,
-      }).where(and(
-        eq(posCashRegisters.id, input.registerId),
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        isNull(posCashRegisters.deletedAt),
-      )).returning().execute();
-
-      return toRegister(required(rows));
-    });
+  /** Códigos publicados das rotas antigas (até a L1) para os casos que já existiam; o resto vem do serviço do turno. */
+  private async legacy<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof ShiftError)) throw error;
+      if (error.code === 'POS_SHIFT_NOT_FOUND') throw new PosError('POS_REGISTER_NOT_FOUND', 'Caixa não encontrado nesta empresa. Atualize a tela e confira o caixa.', 404);
+      if (error.code === 'POS_SHIFT_ALREADY_OPEN') throw new PosError('POS_REGISTER_ALREADY_OPEN', 'Já existe um caixa aberto neste terminal. Feche o caixa atual antes de abrir outro.', 409);
+      if (error.code === 'POS_SHIFT_CLOSED') throw new PosError('POS_REGISTER_NOT_OPEN', 'Este caixa não está aberto. Abra um caixa para continuar.', 409);
+      throw error;
+    }
   }
 
   async listSales(scope: PosScope): Promise<PosSale[]> {
@@ -198,13 +148,18 @@ export class PosRepository implements PosSalesSyncStore {
       const existing = await this.getIdempotentSale(db, scope, input.idempotencyKey, input.businessUnitId);
       if (existing) return existing;
 
-      const register = await this.getOpenRegisterRow(db, scope);
-      if (!register) {
-        throw new PosError('POS_REGISTER_REQUIRED', 'An open POS register is required.', 409);
+      const candidate = await this.getOpenRegisterRow(db, scope);
+      if (!candidate) {
+        throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para vender. Abra o caixa e tente de novo.', 409);
       }
-      if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
-        throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
+      if (candidate.businessUnitId && input.businessUnitId && candidate.businessUnitId !== input.businessUnitId) {
+        throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'O caixa aberto é de outra unidade de negócio. Escolha a unidade do caixa e tente de novo.', 409);
       }
+      // F5-D2: o turno é travado (FOR SHARE) e conferido de novo — estado e "só os seus" — ANTES da primeira gravação
+      // (a venda antiga já tomava a trava do turno pela FK de pos_sales nesse ponto, antes do estoque; a D3 troca este
+      // caminho pela venda v2, que trava o turno por último). Fechamento ou sangria em andamento (FOR UPDATE) fazem a
+      // venda esperar; se o turno fechou ou entrou em fechamento, 409 — a venda não cai num turno fechado.
+      const register = await this.lockRegisterForSale(db, scope, candidate.id, input);
       const saleBusinessUnitId = register.businessUnitId ?? input.businessUnitId;
       // F2-F1: cada item tem que estar ativo no catálogo da empresa (422 POS_PRODUCT_NOT_FOUND, nada
       // gravado); o nome gravado é o do catálogo, o preço é o cobrado no caixa.
@@ -223,7 +178,7 @@ export class PosRepository implements PosSalesSyncStore {
       if (!idempotencyRows[0]) {
         const concurrent = await this.getIdempotentSale(db, scope, input.idempotencyKey, saleBusinessUnitId);
         if (concurrent) return concurrent;
-        throw new PosError('POS_FINALIZE_IN_PROGRESS', 'POS sale finalization is already in progress.', 409);
+        throw new PosError('POS_FINALIZE_IN_PROGRESS', 'Esta venda já está sendo gravada. Aguarde alguns segundos e confira a lista de vendas.', 409);
       }
 
       const now = new Date();
@@ -351,7 +306,7 @@ export class PosRepository implements PosSalesSyncStore {
 
       const sale = await this.getSaleById(db, scope, saleId);
       if (!sale) {
-        throw new PosError('POS_SALE_WRITE_FAILED', 'POS sale could not be loaded after finalization.', 500);
+        throw new PosError('POS_SALE_WRITE_FAILED', 'A venda foi gravada, mas não foi possível lê-la de volta. Atualize a tela antes de tentar de novo.', 500);
       }
 
       return sale;
@@ -379,15 +334,29 @@ export class PosRepository implements PosSalesSyncStore {
 
   async cancelSale(scope: PosScope, input: PosCancelSaleInput): Promise<PosSale> {
     return this.database.withTenantScope(scope, async (db) => {
-      const sale = await this.getSaleById(db, scope, input.id);
-      if (!sale) {
-        throw new PosError('POS_SALE_NOT_FOUND', 'POS sale was not found.', 404);
+      // F5-D2: T1 = a venda, travada (FOR UPDATE): duas conexões cancelando a mesma venda → a segunda espera e devolve a
+      // venda já cancelada (um estorno só).
+      const saleRow = await this.lockSaleRow(db, scope, input.id);
+      const sale = saleRow ? (await this.hydrateSales(db, [saleRow]))[0] : undefined;
+      if (!saleRow || !sale) {
+        throw new PosError('POS_SALE_NOT_FOUND', 'Venda do caixa não encontrada nesta empresa. Atualize a lista de vendas.', 404);
       }
       if (sale.status === 'cancelada') {
         return sale;
       }
       // F4-H1: venda com NFC-e viva não cancela no caixa (409 SALE_LOCKED_BY_FISCAL_DOCUMENT).
       await assertPosSaleWithoutLiveFiscalDocument(db, scope, sale.id);
+
+      // F5-D2 (ADR-0008 §2.2/§2.3, corrige H8): o dinheiro devolvido sai do turno ATUAL do terminal da venda, nunca do
+      // turno original já fechado; sem turno aberto → 409 POS_SHIFT_REQUIRED e nada é gravado (a transação é desfeita).
+      // Ordem: o turno atual é travado ANTES do estorno de estoque, como a venda antiga (que trava o turno antes do
+      // estoque); a D3 troca os dois caminhos juntos pela ordem da ADR (turno por último).
+      const refundCents = cashRefundCents(sale.payments, saleRow.changeCents);
+      if (refundCents > 0) {
+        await this.shifts.refundCashForCancellationIn(db, this.legacyContext(scope, input.actorId, false), {
+          originalShiftId: sale.registerId, saleId: sale.id, amountCents: refundCents, reason: input.reason, operator: input.operator,
+        });
+      }
 
       const now = new Date();
       const rows = await db.update(posSales).set({
@@ -406,24 +375,10 @@ export class PosRepository implements PosSalesSyncStore {
       )).returning().execute();
 
       if (!rows[0]) {
-        const concurrent = await this.getSaleById(db, scope, input.id);
-        if (concurrent?.status === 'cancelada') return concurrent;
-        throw new PosError('POS_SALE_CANCEL_CONFLICT', 'POS sale could not be canceled.', 409);
-      }
-
-      const cashAmount = cashPaymentTotal(sale.payments);
-      if (cashAmount > 0) {
-        await this.insertCashMovement(db, scope, {
-          registerId: sale.registerId,
-          saleId: sale.id,
-          ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-          type: 'cancelamento',
-          amount: cashAmount,
-          reason: input.reason,
-          operator: input.operator,
-          actorId: input.actorId,
-          createdAt: now,
-        });
+        // FIX-F5-O2: a venda está travada (T1) e foi lida concluída; o UPDATE sem linha é inconsistência, nunca um
+        // "já cancelada" a devolver em silêncio — o estorno em dinheiro acima já entrou nesta transação e seria gravado de
+        // novo. Erro de domínio: a transação inteira é desfeita e quem chama relê a venda.
+        throw new PosError('POS_SALE_CANCEL_CONFLICT', 'A venda mudou enquanto era cancelada. Atualize a tela e tente de novo.', 409);
       }
 
       const originalInventoryEffectKey = buildPosOutboxEffectKey({
@@ -492,7 +447,7 @@ export class PosRepository implements PosSalesSyncStore {
 
       const updated = await this.getSaleById(db, scope, required(rows).id);
       if (!updated) {
-        throw new PosError('POS_SALE_WRITE_FAILED', 'POS sale could not be loaded after cancellation.', 500);
+        throw new PosError('POS_SALE_WRITE_FAILED', 'O cancelamento foi gravado, mas não foi possível ler a venda de volta. Atualize a tela.', 500);
       }
 
       return updated;
@@ -531,31 +486,32 @@ export class PosRepository implements PosSalesSyncStore {
       operator: string;
       actorId: string;
       businessUnitId?: string;
+      ownerOnly?: boolean;
     },
   ): Promise<PosCashMovement> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getOpenRegisterRow(db, scope);
-      if (!register) {
-        throw new PosError('POS_REGISTER_REQUIRED', 'An open POS register is required.', 409);
-      }
-      if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
-        throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
-      }
-
-      const movementInput = {
-        registerId: register.id,
-        ...(register.businessUnitId ?? input.businessUnitId ? { businessUnitId: register.businessUnitId ?? input.businessUnitId } : {}),
-        type: input.type,
-        amount: input.amount,
-        operator: input.operator,
-        actorId: input.actorId,
-        createdAt: new Date(),
-        ...(input.reason ? { reason: input.reason } : {}),
-      };
-      const row = await this.insertCashMovement(db, scope, movementInput);
-
-      return toCashMovement(row);
-    });
+    // Preparar fora: qual é o turno aberto do "Caixa 1" (leitura curta). Conferir dentro: o serviço do turno trava o
+    // turno (FOR UPDATE), confere de novo estado e "só os seus" e recalcula o dinheiro sob a trava (F5-D2).
+    const register = await this.database.withTenantScope(scope, async (db) => this.getOpenRegisterRow(db, scope));
+    if (!register) {
+      throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para lançar sangria ou suprimento. Abra o caixa e tente de novo.', 409);
+    }
+    if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
+      throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'O caixa aberto é de outra unidade de negócio. Escolha a unidade do caixa e tente de novo.', 409);
+    }
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    const movement = await this.legacy(() => this.shifts.legacyCashMovement(ctx, register.id, {
+      type: input.type, amountCents: toCents(input.amount), operator: input.operator, ...(input.reason ? { reason: input.reason } : {}),
+    }));
+    return {
+      id: movement.id,
+      registerId: movement.shiftId,
+      ...(register.businessUnitId ? { businessUnitId: register.businessUnitId } : {}),
+      type: movement.type,
+      amount: legacyReais(movement.amountCents),
+      ...(movement.reason ? { reason: movement.reason } : {}),
+      operator: input.operator,
+      createdAt: movement.createdAt,
+    };
   }
 
   /* ----------------------------------------------------------------------------------------------
@@ -677,13 +633,20 @@ export class PosRepository implements PosSalesSyncStore {
         eq(posCashRegisters.companyId, scope.companyId),
         visibleUnitCondition(posCashRegisters.businessUnitId, scope),
         isNull(posCashRegisters.deletedAt),
+        legacyTerminalCondition(),
       ))
-      .orderBy(desc(posCashRegisters.openedAt))
+      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
+      .limit(1)
       .execute();
 
     return rows[0];
   }
 
+  /**
+   * F5-D2: turno aberto (ou em fechamento, para responder 409 POS_SHIFT_CLOSING) do "Caixa 1" visível. Sem os índices
+   * antigos, mais de um terminal da unidade pode ter turno aberto; o caminho antigo não conhece terminal e fica no
+   * "Caixa 1" (ADR-0008 §2.1), até a D3/L1.
+   */
   private async getOpenRegisterRow(
     db: ScopedDatabaseClient,
     scope: PosScope,
@@ -694,33 +657,48 @@ export class PosRepository implements PosSalesSyncStore {
         eq(posCashRegisters.tenantId, scope.tenantId),
         eq(posCashRegisters.companyId, scope.companyId),
         visibleUnitCondition(posCashRegisters.businessUnitId, scope),
-        eq(posCashRegisters.status, 'aberto'),
+        inArray(posCashRegisters.status, ['aberto', 'fechando']),
         isNull(posCashRegisters.closedAt),
         isNull(posCashRegisters.deletedAt),
+        legacyTerminalCondition(),
       ))
-      .orderBy(desc(posCashRegisters.openedAt))
+      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
+      .limit(1)
       .execute();
 
     return rows[0];
   }
 
-  private async getRegisterRow(
+  /**
+   * F5-D2: a venda antiga trava o turno escolhido (FOR SHARE) e reconfere, sob a trava, o estado (fechando → 409
+   * POS_SHIFT_CLOSING; fechado → 409 POS_SHIFT_CLOSED) e o dono ("só os seus": turno de outro → 403 ACCESS_OWN_ONLY).
+   */
+  private async lockRegisterForSale(
     db: ScopedDatabaseClient,
     scope: PosScope,
     registerId: string,
-  ): Promise<PosCashRegisterRow | undefined> {
+    input: Pick<PosFinalizeSaleInput, 'actorId' | 'ownerOnly'>,
+  ): Promise<PosCashRegisterRow> {
     const rows = await db.select()
       .from(posCashRegisters)
       .where(and(
         eq(posCashRegisters.id, registerId),
         eq(posCashRegisters.tenantId, scope.tenantId),
         eq(posCashRegisters.companyId, scope.companyId),
-        visibleUnitCondition(posCashRegisters.businessUnitId, scope),
         isNull(posCashRegisters.deletedAt),
       ))
+      .for('share')
       .execute();
-
-    return rows[0];
+    const register = rows[0];
+    if (!register) {
+      throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para vender. Abra o caixa e tente de novo.', 409);
+    }
+    if (input.ownerOnly === true && register.createdBy !== input.actorId) {
+      throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action: 'create' }));
+    }
+    if (register.status === 'fechando') throw new ShiftError('POS_SHIFT_CLOSING');
+    if (register.status !== 'aberto' || register.closedAt) throw new ShiftError('POS_SHIFT_CLOSED');
+    return register;
   }
 
   private async getSaleById(
@@ -744,6 +722,22 @@ export class PosRepository implements PosSalesSyncStore {
     return (await this.hydrateSales(db, [sale]))[0];
   }
 
+  /** F5-D2: a venda travada para o cancelamento (T1, `FOR UPDATE`); lida de novo depois da espera. */
+  private async lockSaleRow(db: ScopedDatabaseClient, scope: PosScope, saleId: string): Promise<PosSaleRow | undefined> {
+    const rows = await db.select()
+      .from(posSales)
+      .where(and(
+        eq(posSales.id, saleId),
+        eq(posSales.tenantId, scope.tenantId),
+        eq(posSales.companyId, scope.companyId),
+        visibleUnitCondition(posSales.businessUnitId, scope),
+        isNull(posSales.deletedAt),
+      ))
+      .for('update')
+      .execute();
+    return rows[0];
+  }
+
   private async getIdempotentSale(
     db: ScopedDatabaseClient,
     scope: PosScope,
@@ -765,44 +759,6 @@ export class PosRepository implements PosSalesSyncStore {
       .execute();
     const saleId = rows[0]?.saleId;
     return saleId ? this.getSaleById(db, scope, saleId) : undefined;
-  }
-
-  private async listSalesForRegister(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    registerId: string,
-  ): Promise<PosSale[]> {
-    const rows = await db.select()
-      .from(posSales)
-      .where(and(
-        eq(posSales.tenantId, scope.tenantId),
-        eq(posSales.companyId, scope.companyId),
-        eq(posSales.registerId, registerId),
-        visibleUnitCondition(posSales.businessUnitId, scope),
-        isNull(posSales.deletedAt),
-      ))
-      .execute();
-
-    return this.hydrateSales(db, rows);
-  }
-
-  private async listManualMovementsForRegister(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    registerId: string,
-  ): Promise<PosCashMovement[]> {
-    const rows = await db.select()
-      .from(posCashMovements)
-      .where(and(
-        eq(posCashMovements.tenantId, scope.tenantId),
-        eq(posCashMovements.companyId, scope.companyId),
-        eq(posCashMovements.registerId, registerId),
-        visibleUnitCondition(posCashMovements.businessUnitId, scope),
-        isNull(posCashMovements.deletedAt),
-      ))
-      .execute();
-
-    return rows.filter(isManualMovementRow).map(toCashMovement);
   }
 
   private async hydrateSales(db: ScopedDatabaseClient, rows: PosSaleRow[]): Promise<PosSale[]> {
@@ -876,6 +832,36 @@ function toRegister(row: PosCashRegisterRow): PosCashRegister {
     ...(row.notes ? { notes: row.notes } : {}),
     status: row.status as PosCashRegister['status'],
   };
+}
+
+/**
+ * F5-D2: turno (centavos) → formato das rotas antigas (reais em número). `cents / 100` divide dois inteiros exatos e dá o
+ * mesmo número que o texto decimal do banco daria (o caminho antigo devolvia `Number('75.25')`); só para a resposta.
+ */
+function legacyReais(cents: number): number {
+  return cents / 100;
+}
+
+function shiftToRegister(shift: Shift): PosCashRegister {
+  return {
+    id: shift.id,
+    ...(shift.businessUnitId ? { businessUnitId: shift.businessUnitId } : {}),
+    operator: shift.operator,
+    openedAt: shift.openedAt,
+    ...(shift.closedAt ? { closedAt: shift.closedAt } : {}),
+    initialAmount: legacyReais(shift.initialAmountCents),
+    ...(shift.expectedAmountCents !== null ? { expectedAmount: legacyReais(shift.expectedAmountCents) } : {}),
+    ...(shift.informedAmountCents !== null ? { informedAmount: legacyReais(shift.informedAmountCents) } : {}),
+    ...(shift.differenceCents !== null ? { difference: legacyReais(shift.differenceCents) } : {}),
+    status: shift.status,
+  };
+}
+
+/** F5-D2: só turnos do "Caixa 1" do caminho antigo (terminal `is_legacy_default`). */
+function legacyTerminalCondition() {
+  return sql`EXISTS (SELECT 1 FROM public.pos_terminals AS legacy_terminal
+    WHERE legacy_terminal.tenant_id = ${posCashRegisters.tenantId} AND legacy_terminal.company_id = ${posCashRegisters.companyId}
+      AND legacy_terminal.id = ${posCashRegisters.terminalId} AND legacy_terminal.is_legacy_default)`;
 }
 
 function toSale(row: PosSaleRow, items: PosSaleItem[], payments: PosSalePayment[]): PosSale {
@@ -953,6 +939,12 @@ function cashPaymentTotal(payments: PosSalePayment[]): number {
     .toFixed(2));
 }
 
+/** F5-D2: dinheiro que volta ao cliente no cancelamento = Σ dinheiro entregue − troco da venda (em centavos). */
+function cashRefundCents(payments: PosSalePayment[], changeCents: number): number {
+  const cash = payments.filter((payment) => payment.method === 'dinheiro').reduce((total, payment) => total + toCents(payment.amount), 0);
+  return Math.max(0, cash - changeCents);
+}
+
 function parseInventorySnapshot(payload: unknown): PosSaleItem[] | undefined {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
   const items = (payload as Record<string, unknown>).items;
@@ -981,7 +973,7 @@ function fromNumeric(value: string | number): number {
 
 function required<TRow>(rows: TRow[]): TRow {
   if (!rows[0]) {
-    throw new PosError('POS_WRITE_FAILED', 'POS write failed.', 500);
+    throw new PosError('POS_WRITE_FAILED', 'Não foi possível gravar no caixa. Atualize a tela e tente de novo.', 500);
   }
 
   return rows[0];

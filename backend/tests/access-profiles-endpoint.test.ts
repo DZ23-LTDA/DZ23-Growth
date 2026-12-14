@@ -116,12 +116,14 @@ describe('F1-C4: quem gerencia perfis', () => {
     expect((await call(app, 'operador', 'GET', '/api/access/profiles')).status).toBe(403);
   });
 
-  it('GET lista os 8 perfis prontos com concessões, escopos e quantos membros usam', async () => {
+  it('GET lista os 11 perfis prontos com concessões, escopos e quantos membros usam', async () => {
     const { app } = await buildFixture();
     const response = await call(app, 'admin', 'GET', '/api/access/profiles');
     expect(response.status).toBe(200);
     const items = response.body.data.items as Array<{ name: string; presetKey: string | null; isSystem: boolean; memberCount: number; grants: unknown[] }>;
-    expect(items.filter((item) => item.isSystem)).toHaveLength(8);
+    // F5-A1: os 8 da F1 mais operador de caixa, técnico e estoquista.
+    expect(items.filter((item) => item.isSystem)).toHaveLength(11);
+    expect(items.filter((item) => item.isSystem).map((item) => item.presetKey)).toEqual(expect.arrayContaining(['operador_caixa', 'tecnico', 'estoquista']));
     expect(items.find((item) => item.presetKey === 'dono')?.memberCount).toBe(1);
     expect(items.find((item) => item.presetKey === 'vendedor')?.memberCount).toBe(0);
   });

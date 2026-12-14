@@ -89,6 +89,11 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
       expect(JSON.stringify(movementsB.json())).not.toContain(unitA);
       expect(forgedRead.statusCode).toBe(403);
       expect(forgedWrite.statusCode).toBe(403);
+      // FIX-F5-O3c (B3): a unidade existe só na própria empresa (outra empresa e inexistente dão o mesmo "não"), sem criar depósito.
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, unitA)).toBe(true);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, randomUUID())).toBe(false);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId: randomUUID() }, unitA)).toBe(false);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, 'nao-e-uuid')).toBe(false);
 
       const ledger = await context.database.withTenantScope({ tenantId, companyId }, async (scoped) => scoped.execute(sql`
         SELECT business_unit_id::text, previous_stock::text, resulting_stock::text,
@@ -112,6 +117,25 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
 });
 
 async function cleanupFixtures(database: Pool): Promise<void> {
+  // F5-B2: o estoque passa pelo razão (movimento com depósito, saldo da unidade e do depósito). O razão é só-inserção e tem
+  // RLS por empresa para todo papel: a limpeza roda numa transação no escopo da empresa, com o gatilho de só-inserção
+  // desligado só nela (mecanismo da F3/F5-B1). Nenhuma asserção mudou.
+  const client = await database.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+    await client.query('ALTER TABLE inventory_stock_movements DISABLE TRIGGER trg_inventory_stock_movements_append_only');
+    for (const table of ['inventory_stock_movements', 'inventory_location_balances', 'inventory_stock_balances', 'inventory_locations']) {
+      await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+    }
+    await client.query('ALTER TABLE inventory_stock_movements ENABLE TRIGGER trg_inventory_stock_movements_append_only');
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
   await database.query('DELETE FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM business_unit_memberships WHERE tenant_id = $1', [tenantId]);

@@ -65,7 +65,10 @@ describe('F3-GUARDA: migração 001800 (texto)', () => {
     const seed = up.slice(up.indexOf('INSERT INTO public.privacy_retention_policies'), up.indexOf(';\n', up.indexOf('INSERT INTO public.privacy_retention_policies')));
     expect(seed).toContain('(policy_class, class_number, version, title, reference_fact, rule, amount, follows_linked, extended_hold, legal_basis, after_period, value_origin, a_validar, created_by)');
     const rows = [...seed.matchAll(/^\s*\((.*)\),?$/gmu)].map((match) => sqlValues(match[1]!));
-    expect(rows.map((row) => row.slice(0, 13))).toEqual(RETENTION_POLICIES.map((policy) => [
+    // Junção F5 onda 1: a semente desta migração são as classes 1–9 da F3; a classe 19 (ordem_servico) é semeada pela
+    // 20261213000360 e conferida campo a campo em f5-guarda-ordem-servico-migration.test.ts (as duas juntas = o catálogo).
+    expect(RETENTION_POLICIES.filter((policy) => policy.classNumber > 9).map((policy) => policy.policyClass)).toEqual(['ordem_servico']);
+    expect(rows.map((row) => row.slice(0, 13))).toEqual(RETENTION_POLICIES.filter((policy) => policy.classNumber <= 9).map((policy) => [
       policy.policyClass, policy.classNumber, policy.version, policy.title, policy.referenceFact, policy.rule, policy.amount,
       policy.followsLinked, policy.extendedHold, policy.legalBasis, policy.afterPeriod, policy.valueOrigin, policy.aValidar,
     ]));

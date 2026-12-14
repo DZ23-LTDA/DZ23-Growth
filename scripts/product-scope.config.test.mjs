@@ -85,6 +85,9 @@ const PRECISA_PEGAR = [
   "model: 'claude-3-5-sonnet'",
   "'meta_business'",
   'meta_business_app_id',
+  // R-F5-09: o que continua proibido mesmo com a OS na F5 (recurso de OS de segmento, Barber).
+  'cellstore-service-orders',
+  'src/services/barbershop.service.ts',
 ];
 
 const NAO_PODE_PEGAR = [
@@ -130,6 +133,12 @@ const NAO_PODE_PEGAR = [
   "SOFIA_LLM_MODEL=deepseek-flash",
   'SOFIA_LLM_PROVIDER',
   'realtimeChannel',
+  // R-F5-09 (GOAL V3.2 §11): ordem de serviço e agenda são da F5; o código da E1 não pode ser acusado.
+  'backend/api/src/plugins/service-orders.ts',
+  'backend/api/src/service-orders/orders/order.repository.ts',
+  "app.register(serviceOrdersPlugin, { prefix: '/api/service-orders' })",
+  'f5-ordens-servico.ts',
+  'WorkOrdersPage',
 ];
 
 test('escopo varre as pastas certas e o device-hub-agent está proibido', async () => {
@@ -213,4 +222,16 @@ test('legado: os padrões pegam as formas escapadas e variantes do ambiente anti
   for (const vizinho of ['1150.230.85.211', ['150', '230', '85', '2110'].join('.'), ['150', '230', '85', '21'].join('.'), '150.230.85', '203.0.113.10', '150x230y85z211']) {
     assert.deepEqual(pega(vizinho), [], `pegou por engano ${vizinho}`);
   }
+});
+
+// R-F5-09: o GOAL V3.2 §11 põe compras, estoque, PDV/TEF, conciliação de cartões, OS e agenda na F5. A restrição D12 de
+// ordens de serviço sai; cada item que continua proibido está aqui, um a um (tirar um exige decisão nova).
+test('escopo: a lista de padrões proibidos é a decidida na R-F5-09 (sem ordens de serviço)', () => {
+  assert.deepEqual(FORBIDDEN_PATTERNS.map(({ id }) => id), [
+    'barber', 'beleza', 'segmento-modulo', 'segmento-recurso', 'segmento-codigo', 'segmento-caminho', 'credito', 'portais',
+    'ponto-funcionario', 'equipe-campo', 'device-hub', 'assinatura-avancada', 'campanhas', 'recuperacao-leads', 'consultas',
+    'marketplace', 'n8n', 'affiliate', 'woovi', 'outros-pagamentos', 'outros-fiscais', 'sofia-lab', 'backfill-legado',
+    'provedores-removidos',
+  ]);
+  assert.equal(FORBIDDEN_PATTERNS.some(({ motivo }) => /ordens de servi/iu.test(motivo)), false);
 });

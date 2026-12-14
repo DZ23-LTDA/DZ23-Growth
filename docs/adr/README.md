@@ -16,6 +16,8 @@ tarefas derivadas.
 | [ADR-0004](ADR-0004-motor-tributario-bitemporal.md) | Motor tributário versionado e bi-temporal, escala de alíquota (ppm) e arredondamento fiscal | proposto (F4-A2): implementação nas tarefas A6, C1, C3, C4 e C5 da F4 |
 | [ADR-0005](ADR-0005-estabelecimento.md) | Estabelecimento (filial) com CNPJ alfanumérico, IE, IM, município e fuso | proposto (F4-A3): implementado na própria A3 (migração `20261210000200`) |
 | [ADR-0006](ADR-0006-contrato-f3-f4-fiscal-financeiro.md) | Contrato F3↔F4: retenções, liquidação, devolução e split payment | proposto (F4-A4): implementação nas tarefas H3 e H4 da F4 |
+| [ADR-0007](ADR-0007-estoque-e-custo.md) | Estoque e custo: razão único, quantidade em milésimos, custo médio por valor total, devolução, depósito, lote, ordem de travas e conferência | proposto (F5-A2): implementação nas tarefas A5, B1–B8, C2–C5, D3, E3 e H1 da F5 |
+| [ADR-0008](ADR-0008-pdv-turno-offline-sincronizacao.md) | PDV: terminal, turno, centavos, fechamento por forma com trava, reabertura aprovada, venda offline e sincronização idempotente (Plano §18.18) | proposto (F5-A3): implementação nas tarefas D1, D2, D3, D4, D6, D7 e L1 da F5 |
 
 Base de leitura de todas: branch `dz23/f3-financeiro-bancos-cobranca`, HEAD `89ae438c`. Os arquivos que a F3-FIX5
 alterava sem commit foram lidos pelo HEAD (`git show HEAD:<arquivo>`). Durante a F3-PRE a FIX5 foi commitada
@@ -24,3 +26,6 @@ alterava sem commit foram lidos pelo HEAD (`git show HEAD:<arquivo>`). Durante a
 ADRs da F4 (0004 em diante): base de leitura no branch `dz23/f4-fiscal-notas-reforma`, HEAD `f3d91bf7` (último commit da
 F3). Valores de alíquota nos exemplos são sintéticos; regra legal sem ato e artigo conferidos fica "a confirmar na fonte
 oficial (K1)".
+
+ADRs da F5 (0007 em diante): base de leitura no branch `dz23/f5-compras-estoque-pdv-os`, HEAD `218b3349` (último commit da
+F4). A ordem de travas T1…T7 da ADR-0007 vale para toda a F5; a ADR-0008 a segue (turno do PDV em T6, por último).

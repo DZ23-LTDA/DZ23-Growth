@@ -11,6 +11,10 @@ import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type Preset
  * presetGrantRowsBeforeF3 / PRE_F3_ACCESS_RESOURCES.
  * F4-A1: a 20261210000100 acrescenta os recursos da F4 e muda `fiscal` (ADDED_IN_F4A1, CHANGED_IN_F4A1).
  * As migrações de antes da F4 comparam com presetGrantRowsBeforeF4 / PRE_F4_ACCESS_RESOURCES.
+ * F5-A1: a 20261213000100 acrescenta service_orders, 3 perfis prontos (F5_PRESET_PROFILE_KEYS) e muda o
+ * quadro de compras/estoque/caixa/agenda dos 8 perfis antigos (ADDED_IN_F5A1, CHANGED_IN_F5A1). As
+ * migrações de antes da F5 comparam com presetGrantRowsBeforeF5 / PRE_F5_ACCESS_RESOURCES /
+ * PRE_F5_PRESET_PROFILE_KEYS (as funções "Before*" já descontam a F5).
  */
 export const F2_ACCESS_RESOURCES = ['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests'] as const satisfies readonly AccessResource[];
 
@@ -20,22 +24,78 @@ export const F3_ACCESS_RESOURCES = ['charges', 'reconciliation', 'payment_batche
 /** F4-A1: recursos da F4, no fim de ACCESS_RESOURCES (migração 20261210000100). */
 export const F4_ACCESS_RESOURCES = ['fiscal_setup', 'fiscal_received'] as const satisfies readonly AccessResource[];
 
+/** F5-A1: recurso da F5, no fim de ACCESS_RESOURCES (migração 20261213000100). */
+export const F5_ACCESS_RESOURCES = ['service_orders'] as const satisfies readonly AccessResource[];
+
+/** F5-A1: perfis prontos da F5, no fim de PRESET_PROFILE_KEYS (migração 20261213000100). */
+export const F5_PRESET_PROFILE_KEYS = ['operador_caixa', 'tecnico', 'estoquista'] as const satisfies readonly PresetProfileKey[];
+
 const F2_SET: ReadonlySet<string> = new Set(F2_ACCESS_RESOURCES);
 const F3_SET: ReadonlySet<string> = new Set(F3_ACCESS_RESOURCES);
 const F4_SET: ReadonlySet<string> = new Set(F4_ACCESS_RESOURCES);
+const F5_SET: ReadonlySet<string> = new Set(F5_ACCESS_RESOURCES);
+const F5_KEYS: ReadonlySet<string> = new Set(F5_PRESET_PROFILE_KEYS);
+
+/** Os 8 perfis prontos de antes da F5, na ordem de PRESET_PROFILE_KEYS. */
+export const PRE_F5_PRESET_PROFILE_KEYS: readonly PresetProfileKey[] = PRESET_PROFILE_KEYS.filter((key) => !F5_KEYS.has(key));
 
 /** Recursos da F1, na ordem de ACCESS_RESOURCES. */
 export const F1_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES
-  .filter((resource) => !F2_SET.has(resource) && !F3_SET.has(resource) && !F4_SET.has(resource));
+  .filter((resource) => !F2_SET.has(resource) && !F3_SET.has(resource) && !F4_SET.has(resource) && !F5_SET.has(resource));
 
 /** Recursos de antes da F3 (F1 + F2), na ordem de ACCESS_RESOURCES. */
 export const PRE_F3_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES
-  .filter((resource) => !F3_SET.has(resource) && !F4_SET.has(resource));
+  .filter((resource) => !F3_SET.has(resource) && !F4_SET.has(resource) && !F5_SET.has(resource));
 
 /** Recursos de antes da F4 (F1 + F2 + F3), na ordem de ACCESS_RESOURCES. */
-export const PRE_F4_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES.filter((resource) => !F4_SET.has(resource));
+export const PRE_F4_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES
+  .filter((resource) => !F4_SET.has(resource) && !F5_SET.has(resource));
+
+/** Recursos de antes da F5 (F1 a F4), na ordem de ACCESS_RESOURCES. */
+export const PRE_F5_ACCESS_RESOURCES: readonly AccessResource[] = ACCESS_RESOURCES.filter((resource) => !F5_SET.has(resource));
 
 export type PresetGrantRow = { key: PresetProfileKey; resource: AccessResource; actions: string[]; ownOnly: boolean };
+
+/*
+ * F5-A1: concessões em recursos de ANTES da F5 que a 20261213000100 acrescenta aos 8 perfis antigos (cada
+ * uma no fim da lista do perfil, antes de service_orders) e as que ela muda (`before` é o que as migrações
+ * de antes gravaram; `after`, o quadro da F5). As migrações antigas (imutáveis) não têm isso.
+ */
+export const ADDED_IN_F5A1: readonly PresetGrantRow[] = [
+  { key: 'financeiro', resource: 'inventory', actions: ['view'], ownOnly: false },
+  { key: 'financeiro', resource: 'pos', actions: ['view'], ownOnly: false },
+  // R-F5-06 (coordenador): o vendedor fecha o próprio turno (edit), como o operador de caixa.
+  { key: 'vendedor', resource: 'pos', actions: ['view', 'create', 'edit'], ownOnly: true },
+  { key: 'vendedor', resource: 'inventory', actions: ['view'], ownOnly: false },
+  { key: 'contador', resource: 'inventory', actions: ['view'], ownOnly: false },
+  { key: 'contador', resource: 'pos', actions: ['view'], ownOnly: false },
+];
+
+type GrantShape = { actions: string[]; ownOnly: boolean };
+
+export const CHANGED_IN_F5A1: ReadonlyArray<{ key: PresetProfileKey; resource: AccessResource; before: GrantShape; after: GrantShape }> = [
+  { key: 'financeiro', resource: 'purchases', before: { actions: ['view'], ownOnly: false }, after: { actions: ['view', 'approve'], ownOnly: false } },
+  // R-F5-05 (coordenador): o vendedor mantém o Editar da F4, só que nos próprios agendamentos; o atendente não muda.
+  { key: 'vendedor', resource: 'calendar', before: { actions: ['view', 'create', 'edit'], ownOnly: false }, after: { actions: ['view', 'create', 'edit'], ownOnly: true } },
+  { key: 'comprador', resource: 'purchases', before: { actions: ['view', 'create', 'edit'], ownOnly: false }, after: { actions: ['view', 'create', 'edit', 'delete'], ownOnly: false } },
+];
+
+/** Matriz de antes da F5-A1 (a da F4) dentro de um conjunto de recursos: só os 8 perfis antigos. */
+export function presetGrantRowsBeforeF5(resources: readonly AccessResource[]): PresetGrantRow[] {
+  return presetGrantRowsWithin(resources)
+    .filter((row) => !F5_KEYS.has(row.key) && !F5_SET.has(row.resource))
+    .filter((row) => !ADDED_IN_F5A1.some((added) => added.key === row.key && added.resource === row.resource))
+    .map((row) => {
+      const changed = CHANGED_IN_F5A1.find((change) => change.key === row.key && change.resource === row.resource);
+      return changed ? { ...row, actions: [...changed.before.actions], ownOnly: changed.before.ownOnly } : row;
+    });
+}
+
+/** Contagem por perfil (os 8 antigos) de antes da F5-A1. */
+export function presetGrantCountsBeforeF5(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
+  const rows = presetGrantRowsBeforeF5(resources);
+  return PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, rows.filter((row) => row.key === key).length]);
+}
 
 /*
  * F4-A1: a 20261210000100 mexe em `fiscal` (recurso da F1) nos perfis prontos — o vendedor passa a ver as
@@ -52,9 +112,9 @@ export const CHANGED_IN_F4A1: ReadonlyArray<{ key: PresetProfileKey; resource: A
   { key: 'contador', resource: 'fiscal', before: ['view'], after: ['view', 'edit'], ownOnly: false },
 ];
 
-/** Matriz de antes da F4-A1 (a da F3) dentro de um conjunto de recursos. */
+/** Matriz de antes da F4-A1 (a da F3) dentro de um conjunto de recursos (parte da matriz de antes da F5). */
 export function presetGrantRowsBeforeF4(resources: readonly AccessResource[]): PresetGrantRow[] {
-  return presetGrantRowsWithin(resources)
+  return presetGrantRowsBeforeF5(resources)
     .filter((row) => !ADDED_IN_F4A1.some((added) => added.key === row.key && added.resource === row.resource))
     .map((row) => {
       const changed = CHANGED_IN_F4A1.find((change) => change.key === row.key && change.resource === row.resource);
@@ -65,7 +125,7 @@ export function presetGrantRowsBeforeF4(resources: readonly AccessResource[]): P
 /** Contagem por perfil de antes da F4-A1. */
 export function presetGrantCountsBeforeF4(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
   const rows = presetGrantRowsBeforeF4(resources);
-  return PRESET_PROFILE_KEYS.map((key) => [key, rows.filter((row) => row.key === key).length]);
+  return PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, rows.filter((row) => row.key === key).length]);
 }
 
 /*
@@ -102,7 +162,7 @@ export function presetGrantRowsBeforeF3(resources: readonly AccessResource[]): P
 
 /** Contagem por perfil de antes da F3-A1. */
 export function presetGrantCountsBeforeF3(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
-  return PRESET_PROFILE_KEYS.map((key) => [key, presetGrantRowsBeforeF3(resources).filter((row) => row.key === key).length]);
+  return PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, presetGrantRowsBeforeF3(resources).filter((row) => row.key === key).length]);
 }
 
 /*

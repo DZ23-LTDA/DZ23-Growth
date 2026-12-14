@@ -45,6 +45,10 @@ const EXPECTED_F2: Readonly<Record<PresetProfileKey, Expected>> = {
     commissions: { actions: ['view'] },
     data_imports: { actions: ['view'] },
   },
+  // F5-A1: presets novos não têm nada da F2.
+  operador_caixa: {},
+  tecnico: {},
+  estoquista: {},
 };
 
 function f2GrantsOf(key: PresetProfileKey): Expected {

@@ -21,7 +21,8 @@ import type { WorkspaceModuleAccess, WorkspaceModuleScope } from '../api/src/wor
  * ativo). Perfis lidos do banco: os 8 perfis prontos provisionados na empresa e gravados no vínculo
  * de cada membro (company_memberships.access_profile_id). Prova, pela API inteira:
  *   - estoque: comprador lê e grava movimento (saldo muda no banco); financeiro, contador, vendedor
- *     e atendente recebem 403 ACCESS_ACTION_DENIED e nenhum movimento é gravado;
+ *     e atendente recebem 403 ACCESS_ACTION_DENIED e nenhum movimento é gravado (F5-A1: financeiro,
+ *     contador e vendedor passaram a VER o estoque; gravar continua 403; atendente segue sem estoque);
  *   - atendimento: vendedor e atendente leem conversas; financeiro, contador e comprador recebem 403;
  *   - PDV: comprador não vê o caixa (403); o dono vê (200, consulta real ao banco).
  *
@@ -92,7 +93,23 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
   });
 
   async function cleanup(): Promise<void> {
-    await admin.query('DELETE FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+    // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    await admin.query('BEGIN');
+    try {
+      await admin.query('ALTER TABLE inventory_stock_movements DISABLE TRIGGER USER');
+      // FIX-F5-O3 (B8): o DELETE do razão roda só no escopo da empresa (abaixo); o de antes, sem escopo, não via linha nenhuma (RLS).
+      // F5-B2: o estoque passa pelo razão (depósito e saldo por depósito); o razão tem RLS por empresa para todo papel:
+      // a limpeza roda no escopo da empresa e tira também o saldo do depósito e o depósito (a linha da empresa vem depois).
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      await admin.query('DELETE FROM inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      await admin.query('DELETE FROM inventory_location_balances WHERE tenant_id = $1', [tenantId]);
+      await admin.query('DELETE FROM inventory_locations WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE inventory_stock_movements ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     await admin.query('DELETE FROM document_sequences WHERE tenant_id = $1', [tenantId]);
@@ -169,7 +186,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     return Number(rows[0]!.total);
   }
 
-  it('estoque: comprador lê e grava (saldo no banco); os outros perfis recebem 403 sem gravar', async () => {
+  // F5-A1: financeiro, contador e vendedor passaram a ver o estoque (só ver: gravar continua 403); atendente segue sem estoque.
+  it('estoque: comprador lê e grava (saldo no banco); financeiro, contador e vendedor só leem; atendente recebe 403; ninguém mais grava', async () => {
     // F2-I3: o produto é do catálogo novo (/api/products responde 410); o saldo fica em inventory_item_stock.
     const productId = randomUUID();
     await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto FIX13', $4, 10, 'dono')", [productId, tenantId, companyId, `FIX13-${run}`]);
@@ -183,9 +201,14 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
 
     for (const key of ['financeiro', 'contador', 'vendedor', 'atendente'] as const) {
       const read = await call(key, 'GET', '/api/inventory/movements');
-      expect(read.statusCode, `${key}: ${read.body}`).toBe(403);
-      expect(read.json().error.code).toBe('ACCESS_ACTION_DENIED');
-      expect(read.body).not.toContain(productId);
+      if (key === 'atendente') {
+        expect(read.statusCode, `${key}: ${read.body}`).toBe(403);
+        expect(read.json().error.code).toBe('ACCESS_ACTION_DENIED');
+        expect(read.body).not.toContain(productId);
+      } else {
+        expect(read.statusCode, `${key}: ${read.body}`).toBe(200);
+        expect(read.json().data).toEqual([expect.objectContaining({ productId, type: 'entrada', resultingStock: 4 })]);
+      }
       const write = await call(key, 'POST', '/api/inventory/movements', { productId, type: 'saida', quantity: 1 });
       expect(write.statusCode, `${key}: ${write.body}`).toBe(403);
       expect(write.json().error.code).toBe('ACCESS_ACTION_DENIED');
@@ -216,7 +239,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     const denied = await call('comprador', 'GET', '/api/pos/register/current');
     expect(denied.statusCode, denied.body).toBe(403);
     expect(denied.json().error.code).toBe('ACCESS_ACTION_DENIED');
-    const open = await call('vendedor', 'POST', '/api/pos/registers/open', { operator: 'Vendedor', initialAmount: 0 });
+    // F5-A1: o vendedor passou a vender no caixa (pos: ver e criar, só os seus); quem não tem o PDV no perfil é o atendente.
+    const open = await call('atendente', 'POST', '/api/pos/registers/open', { operator: 'Atendente', initialAmount: 0 });
     expect(open.statusCode, open.body).toBe(403);
     expect(open.json().error.code).toBe('ACCESS_ACTION_DENIED');
     const allowed = await call('dono', 'GET', '/api/pos/register/current');
@@ -272,7 +296,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
  * F1-FIX16 item 1 no Postgres real (banco descartável; a API conecta como dz23_app, com RLS ativo).
  * O serviço de módulos é o real (estado salvo em workspace_records + licença), como em produção:
  *   - o dono desliga o PDV pela API de módulos; abrir caixa dá 409 WORKSPACE_MODULE_NOT_INSTALLED
- *     e nenhum caixa é gravado; o contador (sem o PDV no perfil) recebe 403 do perfil antes;
+ *     e nenhum caixa é gravado; o comprador (sem o PDV no perfil; F5-A1: o contador passou a ver o
+ *     caixa) recebe 403 do perfil antes;
  *   - religado, o dono abre o caixa (linha gravada em pos_cash_registers);
  *   - plano sem o PDV (`modules.business` desligado): 403 BILLING_FEATURE_DISABLED, nada gravado.
  */
@@ -288,11 +313,11 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
   const run16 = randomUUID().slice(0, 8);
   const tenantId = randomUUID();
   const companyId = randomUUID();
-  const users = { dono: randomUUID(), contador: randomUUID() };
+  const users = { dono: randomUUID(), comprador: randomUUID() };
   type UserKey16 = keyof typeof users;
   const memberships: Record<UserKey16, { role: string; preset: string }> = {
     dono: { role: 'company_owner', preset: 'dono' },
-    contador: { role: 'accountant', preset: 'contador' },
+    comprador: { role: 'operator', preset: 'comprador' },
   };
 
   const admin = new Client({ connectionString: migrationUrl });
@@ -411,8 +436,8 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
       const denied = await call(context, 'dono', method, url, payload);
       expect(denied.statusCode, `${method} ${url}: ${denied.body}`).toBe(409);
       expect(denied.json().error.code).toBe('WORKSPACE_MODULE_NOT_INSTALLED');
-      const profile = await call(context, 'contador', method, url, payload);
-      expect(profile.statusCode, `contador ${method} ${url}: ${profile.body}`).toBe(403);
+      const profile = await call(context, 'comprador', method, url, payload);
+      expect(profile.statusCode, `comprador ${method} ${url}: ${profile.body}`).toBe(403);
       expect(profile.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
     expect(await registerCount()).toBe(0);

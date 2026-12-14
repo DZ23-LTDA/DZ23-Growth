@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { buildTestApp } from './helpers/app.js';
 
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -119,6 +120,99 @@ describe('inventory Business Unit authorization', () => {
     expect(mutation.json().error.code).toBe('INVENTORY_BUSINESS_UNIT_FORBIDDEN');
     // F2-I3: a leitura do produto antigo saiu (410); o saldo não é mais projetado por ali.
     expect(create).not.toHaveBeenCalled();
+  });
+
+  // FIX-F5-O3b (B9): como nas rotas novas do estoque, o DONO vê todas as unidades mesmo sem linha de vínculo de unidade.
+  it('owner without a unit link sees every unit on the legacy movement routes; non-owners keep their units', async () => {
+    const context = await scopedApp();
+    vi.spyOn(context.app.inventoryStock, 'hasBusinessUnits').mockResolvedValue(true);
+    // FIX-F5-O3c (B3): a unidade pedida pelo dono é conferida na empresa (aqui, unitB existe; o caso contrário tem teste próprio).
+    vi.spyOn(context.app.inventoryStock, 'businessUnitExists').mockResolvedValue(true);
+    const owner = PRESET_PROFILES.dono;
+    vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => (request.actor?.id === 'legacy-manager'
+      ? { profileId: 'preset:dono', profileName: owner.name, isOwner: true, grants: owner.grants.map((grant) => ({ resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })),
+        scopes: { bankAccountIds: 'all', costCenterIds: 'all' } }
+      : { profileId: 'preset:gerente', profileName: 'Gerente', isOwner: false, grants: [{ resource: 'inventory', actions: ['view', 'create', 'edit'], ownOnly: false }],
+        scopes: { bankAccountIds: 'all', costCenterIds: 'all' } }));
+    const list = vi.spyOn(context.app.inventoryStock, 'listMovements').mockResolvedValue([]);
+    const create = vi.spyOn(context.app.inventoryStock, 'recordManualMovement').mockResolvedValue({
+      id: '60000000-0000-4000-8000-000000000002', productId, businessUnitId: unitB,
+      type: 'entrada', quantity: 1, previousStock: 0, resultingStock: 1, createdAt: new Date().toISOString(),
+    });
+    const ownerHeaders = { ...auth(await token('legacy-manager')), 'idempotency-key': 'owner-all-units-0001' };
+
+    const all = await context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: ownerHeaders });
+    expect(all.statusCode, all.body).toBe(200);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ allUnits: true }));
+    expect(list.mock.lastCall![0]).not.toHaveProperty('businessUnitIds');
+    const oneUnit = await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: ownerHeaders });
+    expect(oneUnit.statusCode, oneUnit.body).toBe(200);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ businessUnitIds: [unitB] }));
+    // Gravar: o dono escolhe a unidade (qualquer uma); sem escolher, pede a unidade (400), nunca "sem acesso" (403).
+    const written = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: ownerHeaders, payload: { productId, businessUnitId: unitB, type: 'entrada', quantity: 1 } });
+    expect(written.statusCode, written.body).toBe(200);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ businessUnitId: unitB }));
+    const unchosen = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...ownerHeaders, 'idempotency-key': 'owner-all-units-0002' }, payload: { productId, type: 'entrada', quantity: 1 } });
+    expect(unchosen.statusCode, unchosen.body).toBe(400);
+    expect(unchosen.json().error.code).toBe('INVENTORY_BUSINESS_UNIT_REQUIRED');
+
+    // Quem não é dono continua só com a unidade dele (lista vazia = nada; outra unidade = 403).
+    const memberHeaders = { ...auth(await token('manager-a', unitA)), 'idempotency-key': 'member-unit-a-0001' };
+    await context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: memberHeaders });
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ businessUnitIds: [unitA] }));
+    expect(list.mock.lastCall![0]).not.toHaveProperty('allUnits');
+    expect((await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: memberHeaders })).statusCode).toBe(403);
+    expect((await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: memberHeaders, payload: { productId, businessUnitId: unitB, type: 'saida', quantity: 1 } })).statusCode).toBe(403);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  // FIX-F5-O3c (B3): o DONO com unidade de outra empresa ou inexistente → 404 "unidade não encontrada", o MESMO nos dois casos,
+  // antes de tocar o estoque (antes: 409 "depósito padrão" e risco de criar depósito). Unidade da empresa segue gravando.
+  it('owner with a unit of another company or a missing unit gets the same 404 before the stock is touched', async () => {
+    const context = await scopedApp();
+    vi.spyOn(context.app.inventoryStock, 'hasBusinessUnits').mockResolvedValue(true);
+    const owner = PRESET_PROFILES.dono;
+    vi.spyOn(context.app.access, 'forRequest').mockResolvedValue({
+      profileId: 'preset:dono', profileName: owner.name, isOwner: true, grants: owner.grants.map((grant) => ({ resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })),
+      scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+    });
+    const otherCompanyUnit = '44444444-4444-4444-8444-444444444444';
+    const missingUnit = '55555555-5555-4555-8555-555555555555';
+    const exists = vi.spyOn(context.app.inventoryStock, 'businessUnitExists').mockImplementation(async (_scope, id) => id === unitB);
+    // O estoque real responderia 409 "depósito padrão" para a unidade que a empresa não tem: aqui ele nem pode ser chamado.
+    const create = vi.spyOn(context.app.inventoryStock, 'recordManualMovement').mockImplementation(async (input) => {
+      if (input.businessUnitId !== unitB) throw Object.assign(new Error('Esta unidade ainda não tem depósito padrão de venda.'), { code: 'INVENTORY_DEFAULT_LOCATION_MISSING', statusCode: 409, expose: true });
+      return { id: '60000000-0000-4000-8000-000000000003', productId, businessUnitId: unitB, type: 'entrada', quantity: 1, previousStock: 0, resultingStock: 1, createdAt: new Date().toISOString() };
+    });
+    const list = vi.spyOn(context.app.inventoryStock, 'listMovements').mockResolvedValue([]);
+    const ownerToken = await token('legacy-manager');
+    const ownerHeaders = (key: string) => ({ ...auth(ownerToken), 'idempotency-key': key });
+
+    const responses: Array<{ code: string; message: string }> = [];
+    for (const [index, unit] of [otherCompanyUnit, missingUnit].entries()) {
+      const written = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: ownerHeaders(`owner-foreign-unit-000${index}`),
+        payload: { productId, businessUnitId: unit, type: 'entrada', quantity: 1 } });
+      const viaQuery = await context.app.inject({ method: 'POST', url: `/api/inventory/movements?businessUnitId=${unit}`, headers: ownerHeaders(`owner-foreign-query-000${index}`),
+        payload: { productId, type: 'entrada', quantity: 1 } });
+      const read = await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unit}`, headers: ownerHeaders(`owner-foreign-read-000${index}`) });
+      for (const response of [written, viaQuery, read]) {
+        expect(response.statusCode, response.body).toBe(404);
+        expect(response.json().error).toMatchObject({ code: 'INVENTORY_BUSINESS_UNIT_NOT_FOUND' });
+        expect(response.json().error.message).toMatch(/^Unidade não encontrada nesta empresa/u);
+        responses.push(response.json().error);
+      }
+    }
+    // Igual nos dois casos (outra empresa = inexistente): mesmo código, mesma mensagem, nada que revele a outra empresa.
+    expect(new Set(responses.map((error) => `${error.code}|${error.message}`)).size).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(exists).toHaveBeenCalledWith({ tenantId: 'tenant_1', companyId: 'company-1' }, missingUnit);
+
+    // A unidade da empresa continua gravando e lendo.
+    const ok = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: ownerHeaders('owner-own-unit-0001'), payload: { productId, businessUnitId: unitB, type: 'entrada', quantity: 1 } });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect((await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: ownerHeaders('owner-own-read-0001') })).statusCode).toBe(200);
   });
 
   // F2-I3: o produto antigo saiu; saldo só muda por movimento (o catálogo não tem campo de saldo e o

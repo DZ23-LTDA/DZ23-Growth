@@ -25,8 +25,9 @@ async function token(actorId: string): Promise<string> {
 
 const members = [
   { id: 'manager-1', role: 'manager' },
+  // F5-A1: contador (ver) e vendedor (ver e vender, só os seus) passaram a ter o PDV; sem PDV fica o atendente.
+  { id: 'atendente-1', role: 'operator' },
   { id: 'contador-1', role: 'accountant' },
-  { id: 'vendedor-1', role: 'sales' },
 ];
 
 async function appWithMembers() {
@@ -55,10 +56,10 @@ async function get(app: FastifyInstance, actorId: string, url: string) {
 }
 
 describe('F2-F1: listas do PDV sem pos.view → 403', () => {
-  it('contador e vendedor (sem PDV): 403 ACCESS_ACTION_DENIED e o PDV não é consultado', async () => {
+  it('atendente (sem PDV): 403 ACCESS_ACTION_DENIED e o PDV não é consultado', async () => {
     const context = await appWithMembers();
     try {
-      for (const actor of ['contador-1', 'vendedor-1']) {
+      for (const actor of ['atendente-1']) {
         for (const url of ['/api/pos/sales', '/api/pos/cash-movements']) {
           const response = await get(context.app, actor, url);
           expect(response.statusCode, `${actor} ${url}: ${response.body}`).toBe(403);
@@ -74,15 +75,17 @@ describe('F2-F1: listas do PDV sem pos.view → 403', () => {
     }
   });
 
-  it('administrador (vê o PDV): recebe as listas', async () => {
+  it('administrador e contador (F5-A1: o contador vê o caixa) recebem as listas', async () => {
     const context = await appWithMembers();
     try {
-      const sales = await get(context.app, 'manager-1', '/api/pos/sales');
-      expect(sales.statusCode, sales.body).toBe(200);
-      expect(sales.json().data).toHaveLength(1);
-      const movements = await get(context.app, 'manager-1', '/api/pos/cash-movements');
-      expect(movements.statusCode, movements.body).toBe(200);
-      expect(movements.json().data).toHaveLength(1);
+      for (const actor of ['manager-1', 'contador-1']) {
+        const sales = await get(context.app, actor, '/api/pos/sales');
+        expect(sales.statusCode, sales.body).toBe(200);
+        expect(sales.json().data).toHaveLength(1);
+        const movements = await get(context.app, actor, '/api/pos/cash-movements');
+        expect(movements.statusCode, movements.body).toBe(200);
+        expect(movements.json().data).toHaveLength(1);
+      }
     } finally {
       await context.close();
     }

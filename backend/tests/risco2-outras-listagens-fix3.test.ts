@@ -188,7 +188,7 @@ async function appWithMembers() {
     billing: cobrancaComPlano('business', tenant, company),
     sales: domain.salesOption,
     usersFallbackData: {
-      users: ['manager-1', 'contador-1'].map((id) => ({
+      users: ['manager-1', 'contador-1', 'atendente-1'].map((id) => ({
         id, email: `${id}@dz23.com.br`, status: 'active' as const, profile: { displayName: id },
         createdAt: '2026-07-02T00:00:00.000Z', updatedAt: '2026-07-02T00:00:00.000Z',
       })),
@@ -197,10 +197,12 @@ async function appWithMembers() {
       tenantMemberships: [
         { actorId: 'manager-1', tenantId: tenant, role: 'manager', status: 'active' },
         { actorId: 'contador-1', tenantId: tenant, role: 'accountant', status: 'active' },
+        { actorId: 'atendente-1', tenantId: tenant, role: 'operator', status: 'active' },
       ],
       companyMemberships: [
         { actorId: 'manager-1', tenantId: tenant, companyId: company, role: 'manager', status: 'active' },
         { actorId: 'contador-1', tenantId: tenant, companyId: company, role: 'accountant', status: 'active' },
+        { actorId: 'atendente-1', tenantId: tenant, companyId: company, role: 'operator', status: 'active' },
       ],
     },
   });
@@ -245,20 +247,28 @@ describe('F1-FIX3 item 7: API de desenvolvedor', () => {
 });
 
 describe('F1-FIX3 item 7: PDV', () => {
-  it('quem não vê o PDV nem vendas (contador) recebe listas vazias no avançado e 403 nas listas do caixa; o administrador vê', async () => {
+  // F5-A1: nenhum perfil pronto de papel da empresa fica sem o PDV E sem vendas (o contador passou a ver o caixa). As duas
+  // metades do caso antigo ficam com quem as tem: o atendente (sem o PDV; vê vendas, logo vê os orçamentos) e o contador
+  // (vê o caixa, sem vendas: nenhum orçamento).
+  it('quem não vê o PDV (atendente) recebe listas vazias no avançado e 403 nas listas do caixa; sem vendas (contador) não vê orçamento; o administrador vê', async () => {
     const context = await appWithMembers();
     const listSales = vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([{ id: 'sale-1', total: 50 }] as never);
     const listMovements = vi.spyOn(context.app.pos, 'listCashMovements').mockResolvedValue([{ id: 'mov-1', amount: 5 }] as never);
     try {
-      const advanced = await get(context.app, 'contador-1', '/api/pos/advanced');
+      const advanced = await get(context.app, 'atendente-1', '/api/pos/advanced');
       expect(advanced.statusCode, advanced.body).toBe(200);
       for (const [key, value] of Object.entries(advanced.json().data as Record<string, unknown[]>)) {
+        // Orçamento é documento de venda: o atendente vê vendas (desde a F1).
+        if (key === 'quotes') continue;
         expect(value, key).toEqual([]);
       }
-      expect(advanced.body).not.toContain('Cliente do orçamento');
+      const noSales = await get(context.app, 'contador-1', '/api/pos/advanced');
+      expect(noSales.statusCode, noSales.body).toBe(200);
+      expect((noSales.json().data as Record<string, unknown[]>).quotes).toEqual([]);
+      expect(noSales.body).not.toContain('Cliente do orçamento');
       // F2-F1 (dívida da F1): sem `pos.view` as listas do PDV respondem 403 (eram lista vazia), sem dado.
       for (const url of ['/api/pos/sales', '/api/pos/cash-movements']) {
-        const denied = await get(context.app, 'contador-1', url);
+        const denied = await get(context.app, 'atendente-1', url);
         expect(denied.statusCode, `${url}: ${denied.body}`).toBe(403);
         expect(denied.json().error.code, url).toBe('ACCESS_ACTION_DENIED');
         expect(denied.body, url).not.toContain('sale-1');

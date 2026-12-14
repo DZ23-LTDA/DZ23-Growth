@@ -117,7 +117,7 @@ describeWithDatabase('F1-FIX12: troca de papel provisiona os perfis prontos na m
   it('troca na empresa sem perfis prontos: provisiona na transação da troca e liga o perfil pronto do papel novo', async () => {
     const updated = await client.updateCompanyMembership(tenantId, companies.bare, users.companySwitch, { role: 'sales' });
     expect(updated?.role).toBe('sales');
-    expect(await presetCount(companies.bare)).toBe(8);
+    expect(await presetCount(companies.bare)).toBe(11); // F5-A1: 11 perfis prontos (8 até a F4)
     expect(await profileOf(companies.bare, users.companySwitch)).toBe(await preset(companies.bare, 'vendedor'));
   });
 
@@ -126,7 +126,7 @@ describeWithDatabase('F1-FIX12: troca de papel provisiona os perfis prontos na m
     const updated = await client.updateTenantMembership(tenantId, users.tenantSwitch, { role: 'operator' });
     expect(updated?.role).toBe('operator');
     expect(await presetCount(companies.provisioned)).toBe(before);
-    expect(await presetCount(companies.bareTenant)).toBe(8);
+    expect(await presetCount(companies.bareTenant)).toBe(11); // F5-A1: 11 perfis prontos (8 até a F4)
     expect(await profileOf(companies.provisioned, users.tenantSwitch)).toBe(await preset(companies.provisioned, 'vendedor'));
     expect(await profileOf(companies.bareTenant, users.tenantSwitch)).toBe(await preset(companies.bareTenant, 'financeiro'));
   });

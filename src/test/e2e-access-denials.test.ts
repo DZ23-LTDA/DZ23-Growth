@@ -29,13 +29,21 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
 
   // F1-FIX13: o servidor passou a negar atendimento, movimentos de estoque, caixa do PDV, documentos
   // e notas fiscais para quem não tem `view` no recurso; a simulação nega igual.
+  // F5-A1: contador e vendedor passaram a ver estoque e caixa (o vendedor, o caixa "só os seus"); quem não vê estoque nem
+  // caixa é o atendente.
   it("nega atendimento, estoque, caixa, documentos e notas como o servidor (F1-FIX13)", () => {
-    for (const path of ["/api/inbox/conversations", "/api/inbox/quality", "/api/inbox/queues", "/api/inbox/queues/q1/holidays", "/api/inventory/movements", "/api/pos/register/current", "/api/pos/integration-outbox/status", "/api/storage/documents"]) {
+    for (const path of ["/api/inbox/conversations", "/api/inbox/quality", "/api/inbox/queues", "/api/inbox/queues/q1/holidays", "/api/storage/documents"]) {
       expect(accessDecision("contador", path), path).toEqual({ kind: "deny" });
     }
-    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/fiscal/documents/d1"]) {
+    for (const path of ["/api/inventory/movements", "/api/pos/register/current", "/api/pos/integration-outbox/status"]) {
+      expect(accessDecision("atendente", path), path).toEqual({ kind: "deny" });
+      expect(accessDecision("contador", path), `contador ${path}`).toBeNull();
+    }
+    for (const path of ["/api/fiscal/documents/d1"]) {
       expect(accessDecision("vendedor", path), path).toEqual({ kind: "deny" });
     }
+    expect(accessDecision("vendedor", "/api/inventory/movements")).toBeNull();
+    expect(accessDecision("vendedor", "/api/pos/register/current")).toBeNull();
     expect(accessDecision("financeiro", "/api/inbox/conversations")).toEqual({ kind: "deny" });
     // F4-A1: vendedor tem `fiscal` view com "só os seus": prontidão passa, lista vem vazia.
     expect(accessDecision("vendedor", "/api/fiscal/readiness")).toBeNull();
@@ -67,9 +75,12 @@ describe("e2e: negações simuladas iguais às do servidor (F1-FIX12 item 5)", (
     expect(accessDecision("somente_leitura", "/api/fiscal/v2/received/capture-targets")).toEqual({ kind: "deny" });
   });
 
+  // F5-A1: quem vê o caixa só "os seus" (vendedor) recebe a lista vazia; o contador passou a ver o caixa inteiro.
   it("onde o servidor esvazia a lista, a simulação devolve vazio (não 403)", () => {
-    expect(accessDecision("contador", "/api/pos/sales")).toEqual({ kind: "empty" });
-    expect(accessDecision("contador", "/api/pos/cash-movements")).toEqual({ kind: "empty" });
+    expect(accessDecision("vendedor", "/api/pos/sales")).toEqual({ kind: "empty" });
+    expect(accessDecision("vendedor", "/api/pos/cash-movements")).toEqual({ kind: "empty" });
+    expect(accessDecision("contador", "/api/pos/sales")).toBeNull();
+    expect(accessDecision("contador", "/api/pos/cash-movements")).toBeNull();
     expect(accessDecision("vendedor", "/api/developer/api-keys")).toEqual({ kind: "empty" });
   });
 

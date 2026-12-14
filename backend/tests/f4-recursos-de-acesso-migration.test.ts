@@ -3,14 +3,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
 import {
   ADDED_IN_F4A1,
   CHANGED_IN_F4A1,
   F4_ACCESS_RESOURCES,
   PRE_F4_ACCESS_RESOURCES,
-  presetGrantCountsWithin,
-  presetGrantRowsWithin,
+  PRE_F5_ACCESS_RESOURCES,
+  PRE_F5_PRESET_PROFILE_KEYS,
+  presetGrantCountsBeforeF5,
+  presetGrantRowsBeforeF5,
 } from './helpers/access-matrix-history.js';
 
 /*
@@ -26,6 +27,9 @@ import {
  *   Bloco final: CHECK, contagens, dono/search_path/ACL da função e dono de TODA SECURITY DEFINER.
  *   4. down/ apaga as concessões novas, devolve `fiscal` da F3 aos perfis prontos e volta o CHECK e a
  *      função da F3 (corpo idêntico ao da 20261203000100).
+ * F5-A1: a 20261213000100 acrescenta service_orders, 3 perfis prontos e muda compras/estoque/caixa/agenda;
+ * a migração da F4 (imutável) compara com a matriz de antes da F5 (PRE_F5_ACCESS_RESOURCES,
+ * PRE_F5_PRESET_PROFILE_KEYS, presetGrantRowsBeforeF5).
  */
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const name = '20261210000100_f4_recursos_de_acesso.sql';
@@ -65,7 +69,7 @@ function resourceCheck(source: string): string[] {
 /** Concessões que a F4-A1 acrescenta: as dos recursos da F4 e as de ADDED_IN_F4A1, na ordem de presets.ts. */
 function f4Backfill() {
   const f4 = new Set<string>(F4_ACCESS_RESOURCES);
-  return presetGrantRowsWithin(ACCESS_RESOURCES).filter((row) => f4.has(row.resource)
+  return presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES).filter((row) => f4.has(row.resource)
     || ADDED_IN_F4A1.some((added) => added.key === row.key && added.resource === row.resource));
 }
 
@@ -85,7 +89,7 @@ describe(`migração ${name}`, () => {
 
   it('CHECK da migração é igual a ACCESS_RESOURCES', () => {
     expect(sql).toContain('ALTER TABLE public.access_profile_grants DROP CONSTRAINT access_profile_grants_resource_check;');
-    expect(resourceCheck(sql)).toEqual([...ACCESS_RESOURCES]);
+    expect(resourceCheck(sql)).toEqual([...PRE_F5_ACCESS_RESOURCES]);
   });
 
   it('perfis prontos existentes: `fiscal` do financeiro e do contador vai para o quadro da F4, só em perfil pronto', () => {
@@ -140,9 +144,9 @@ describe(`migração ${name}`, () => {
     const fn = block(sql, `CREATE OR REPLACE FUNCTION ${signature}`, '$provision$;');
     const presets = block(fn, 'FROM (VALUES', ') AS preset(preset_key, name)');
     const names = [...presets.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
-    expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
+    expect(names).toEqual(PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(ACCESS_RESOURCES));
+    expect(grantRows(values)).toEqual(presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES));
   });
 
   it('a conferência final falha fechada (CHECK, contagens, `fiscal` dos perfis prontos, função, dono de toda SECURITY DEFINER)', () => {
@@ -157,11 +161,11 @@ describe(`migração ${name}`, () => {
     }
     const counts = block(check, 'JOIN (VALUES', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(presetGrantCountsWithin(ACCESS_RESOURCES));
-    expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...ACCESS_RESOURCES]);
+    expect(rows).toEqual(presetGrantCountsBeforeF5(PRE_F5_ACCESS_RESOURCES));
+    expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...PRE_F5_ACCESS_RESOURCES]);
     // `fiscal` de cada perfil pronto igual a presets.ts.
     const fiscal = block(check, 'LEFT JOIN (VALUES', ') AS expected_fiscal(preset_key, resource, actions, own_only)');
-    expect(grantRows(fiscal)).toEqual(presetGrantRowsWithin(['fiscal']));
+    expect(grantRows(fiscal)).toEqual(presetGrantRowsBeforeF5(['fiscal']));
     expect(check).toContain('function_row.proowner = v_migrator');
     expect(check).toContain("'search_path=pg_catalog' = ANY (function_row.proconfig)");
     expect(check).toMatch(/aclexplode\(function_row\.proacl\)[\s\S]*grantee <> v_app/u);

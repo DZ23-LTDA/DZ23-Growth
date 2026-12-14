@@ -11,11 +11,11 @@ export async function handleListInventoryMovements(request: FastifyRequest, app:
   const query = inventoryCompanyQuerySchema.parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:read');
   // F1-FIX13: o perfil de acesso decide antes do módulo e do banco (sem `inventory.view`: 403).
-  await requireAccess(request, { resource: 'inventory', action: 'view' });
+  const access = await requireAccess(request, { resource: 'inventory', action: 'view' });
   await app.workspaceModuleAccess.assertEnabled(scope, 'inventory');
   // Movimento não tem dono: com "só os seus" no estoque, nenhum (falha fechada, como no PDV).
   if (!(await canViewAllOf(request, 'inventory'))) return successResponse([], request.id);
-  const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read');
+  const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read', access.isOwner === true);
   return successResponse(await app.inventoryStock.listMovements({
     ...scope,
     ...(query.productId ? { productId: query.productId } : {}),
@@ -28,14 +28,16 @@ export async function handleCreateInventoryMovement(request: FastifyRequest, app
   const query = inventoryCompanyQuerySchema.pick({ companyId: true, businessUnitId: true }).parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:write');
   // F1-FIX13: sem `inventory.create`, 403 antes de validar o corpo ou tocar o saldo.
-  await requireAccess(request, { resource: 'inventory', action: 'create' });
+  const access = await requireAccess(request, { resource: 'inventory', action: 'create' });
+  const owner = access.isOwner === true;
   const body = inventoryMovementBodySchema.parse(request.body);
   const requestedBusinessUnitId = body.businessUnitId ?? query.businessUnitId;
   if (body.businessUnitId && query.businessUnitId && body.businessUnitId !== query.businessUnitId) {
     throw new PosError('INVENTORY_BUSINESS_UNIT_MISMATCH', 'A unidade informada é inconsistente.', 400);
   }
-  const businessUnitId = await resolveInventoryWriteUnit(request, app, scope, requestedBusinessUnitId);
-  if (businessUnitId) {
+  const businessUnitId = await resolveInventoryWriteUnit(request, app, scope, requestedBusinessUnitId, owner);
+  // FIX-F5-O3b (B9): o DONO grava em qualquer unidade da empresa (como nas rotas novas do estoque), mesmo sem vínculo de unidade.
+  if (businessUnitId && !owner) {
     requirePermission(request, 'workspace:data:write', { ...scope, businessUnitId, scope: 'company' });
   }
   return successResponse(await app.inventoryStock.recordManualMovement({
@@ -56,7 +58,15 @@ async function resolveInventoryUnitScope(
   scope: { tenantId: string; companyId: string },
   requestedBusinessUnitId: string | undefined,
   permission: 'workspace:data:read' | 'workspace:data:write',
-): Promise<{ businessUnitIds?: string[]; includeLegacy?: boolean }> {
+  owner: boolean,
+): Promise<{ businessUnitIds?: string[]; includeLegacy?: boolean; allUnits?: true }> {
+  // FIX-F5-O3b (B9): o DONO vê todas as unidades (como nas rotas novas do estoque), mesmo sem linha de vínculo de unidade:
+  // sem unidade pedida, todos os movimentos da empresa; com unidade pedida, os dela. Quem não é dono continua como antes.
+  if (owner) {
+    if (!requestedBusinessUnitId) return { allUnits: true };
+    await assertOwnerUnitOfCompany(app, scope, requestedBusinessUnitId);
+    return { businessUnitIds: [requestedBusinessUnitId] };
+  }
   const ids = [...new Set(request.authContext?.businessUnitIds ?? [])].sort();
   if (requestedBusinessUnitId) {
     requirePermission(request, permission, {
@@ -76,17 +86,33 @@ async function resolveInventoryWriteUnit(
   app: FastifyInstance,
   scope: { tenantId: string; companyId: string },
   requestedBusinessUnitId: string | undefined,
+  owner: boolean,
 ): Promise<string | undefined> {
-  if (requestedBusinessUnitId) return requestedBusinessUnitId;
+  if (requestedBusinessUnitId) {
+    if (owner) await assertOwnerUnitOfCompany(app, scope, requestedBusinessUnitId);
+    return requestedBusinessUnitId;
+  }
   const ids = [...new Set(request.authContext?.businessUnitIds ?? [])];
   if (ids.length === 1) return ids[0];
-  if (ids.length > 1) {
+  // FIX-F5-O3b (B9): o dono alcança todas as unidades — com unidades na empresa, ele escolhe uma (400), nunca "sem acesso" (403).
+  if (ids.length > 1 || (owner && await app.inventoryStock.hasBusinessUnits(scope))) {
     throw new PosError('INVENTORY_BUSINESS_UNIT_REQUIRED', 'Selecione a unidade para movimentar o estoque.', 400);
   }
   if (await app.inventoryStock.hasBusinessUnits(scope)) {
     throw new PosError('INVENTORY_BUSINESS_UNIT_FORBIDDEN', 'Você não possui acesso a uma unidade de estoque.', 403);
   }
   return undefined;
+}
+
+/**
+ * FIX-F5-O3c (B3): o dono não passa pelo vínculo de unidade (B9), então a unidade pedida é conferida aqui, ANTES de tocar o
+ * estoque: de outra empresa ou inexistente → 404 igual nos dois casos (antes caía em 409 "depósito padrão" e podia tentar
+ * criar depósito para a unidade). Quem não é dono já é barrado pelo vínculo (403).
+ */
+async function assertOwnerUnitOfCompany(app: FastifyInstance, scope: { tenantId: string; companyId: string }, businessUnitId: string): Promise<void> {
+  if (!(await app.inventoryStock.businessUnitExists(scope, businessUnitId))) {
+    throw new PosError('INVENTORY_BUSINESS_UNIT_NOT_FOUND', 'Unidade não encontrada nesta empresa. Escolha uma unidade da lista e tente de novo.', 404);
+  }
 }
 
 function resolveScope(

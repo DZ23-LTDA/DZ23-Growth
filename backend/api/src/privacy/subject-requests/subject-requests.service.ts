@@ -14,6 +14,7 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { PartyPersonalDataExport } from './party-personal-data.export.js';
 import type {
   AnonymizationOutcome,
+  LinkedPartyAnonymizer,
   PrivacyParty,
   PrivacySubjectsStore,
   SubjectRequest,
@@ -83,12 +84,40 @@ export interface AnonymizationResult {
   retained: string[];
   retention: { count: number };
   cleared: AnonymizationOutcome['cleared'];
+  /** FIX-F5-O1: o que cada módulo ligado anonimizou (ex.: `{ resource: 'service_orders', anonymized: 1 }`). */
+  linked: LinkedAnonymizationResult[];
+}
+
+export type LinkedAnonymizationResult = Awaited<ReturnType<LinkedPartyAnonymizer>>;
+
+/**
+ * Nome legível de cada recurso que um módulo ligado anonimiza (FIX-F5-O2: o texto ao titular nunca mostra nome interno de
+ * sistema — nem o recurso técnico nem a classe de guarda). Módulo novo entra aqui com o nome que a pessoa reconhece.
+ */
+// FIX-F5-O3 (B8): sem a entrada de `service_orders` — a OS tem texto próprio abaixo (a entrada nunca era lida).
+const LINKED_RESOURCE_NAMES: Readonly<Record<string, string>> = {
+  appointments: 'Agendamentos',
+};
+
+/** Frases da resposta ao titular para o que os módulos ligados anonimizaram (só o que mudou algo). */
+export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymizationResult[]): string[] {
+  return linked.filter((item) => item.anonymized > 0).map((item) => {
+    if (item.resource === 'service_orders') {
+      return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço, as fotos e o resumo aceito ficam guardados pelo prazo legal de guarda de documentos (prazo ainda em validação).`;
+    }
+    const name = Object.prototype.hasOwnProperty.call(LINKED_RESOURCE_NAMES, item.resource) ? LINKED_RESOURCE_NAMES[item.resource] : undefined;
+    return name === undefined
+      ? `Outros registros do sistema: ${item.anonymized} anonimizado(s).`
+      : `${name}: ${item.anonymized} registro(s) anonimizado(s).`;
+  });
 }
 
 export class PrivacySubjectsService<Tx = unknown> {
   constructor(
     private readonly store: PrivacySubjectsStore<Tx>,
     private readonly now: () => Date = () => new Date(),
+    /** Junção F5 onda 1: anonimizações de outros módulos (aceite da OS), na MESMA transação do pedido. */
+    private readonly linkedAnonymizers: readonly LinkedPartyAnonymizer<Tx>[] = [],
   ) {}
 
   /** Registra o pedido. A mesma `idempotencyKey` devolve o mesmo pedido (`replayed: true`). */
@@ -269,9 +298,18 @@ export class PrivacySubjectsService<Tx = unknown> {
         at,
         actorId,
       });
+      // Junção F5 onda 1: o que outros módulos guardam do titular (aceite da OS) sai no mesmo COMMIT; falha desfaz tudo.
+      const linked: LinkedAnonymizationResult[] = [];
+      for (const anonymizeLinked of this.linkedAnonymizers) {
+        linked.push(await anonymizeLinked(tx, {
+          scope, partyId, actorId, requestId: request.id,
+          audit: (event) => context.audit(event, this.store.auditTransaction(tx)),
+        }));
+      }
       const closed = await this.store.closeRequest(tx, scope, request.id, {
         status: 'concluido',
-        response: anonymizationResponseText(plan),
+        // FIX-F5-O1: a resposta ao titular também cita o que os outros módulos anonimizaram (aceite da OS).
+        response: [anonymizationResponseText(plan), ...linkedAnonymizationResponseText(linked)].join(' '),
         legalBasis: plan.legalBasis,
         ...(request.partyId === null ? { partyId } : {}),
         at,
@@ -302,6 +340,7 @@ export class PrivacySubjectsService<Tx = unknown> {
         retained: plan.retained,
         retention: { count: plan.retention.length },
         cleared: outcome.cleared,
+        linked,
       };
     });
   }

@@ -1,3 +1,4 @@
+import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PartyDocument, PartyKind, PartyRole, PartyScope } from '../../parties/index.js';
 import type { RetentionPolicyClass } from '../retention/retention-policy.js';
@@ -529,6 +530,19 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   fiscalOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
 }
+
+/**
+ * Junção F5 onda 1: anonimização de OUTRO módulo ligada ao titular (por exemplo, o aceite da ordem de serviço da F5-E1),
+ * chamada pelo pedido do titular DENTRO da mesma transação, depois do cadastro e antes de concluir o pedido. Falha desfaz
+ * tudo. Grava a própria trilha por `audit` (na mesma transação). Devolve quantos registros anonimizou.
+ */
+export type LinkedPartyAnonymizer<Tx = unknown> = (tx: Tx, input: {
+  scope: SubjectScope;
+  partyId: string;
+  actorId: string;
+  requestId: string;
+  audit: (event: AuditEvent) => Promise<void>;
+}) => Promise<{ resource: string; anonymized: number }>;
 
 /* ------------------------------------------------------------------------------------------------
  * Erros

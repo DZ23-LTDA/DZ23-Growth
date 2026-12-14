@@ -17,11 +17,12 @@ import {
  * Prazos técnicos (PEND-07): todos `aValidar`, com a origem do valor marcada. O espelho SQL e a prova de igualdade
  * estão em f3-guarda-migration.test.ts (texto) e f3-guarda.integration.test.ts (Postgres).
  */
-describe('F3-GUARDA: catálogo da matriz (classes 1–9)', () => {
-  it('nove classes, na ordem da matriz, versão 1, todas a validar e com a base legal da classe', () => {
+describe('F3-GUARDA: catálogo da matriz (classes 1–9 e, desde a junção F5 onda 1, a 19)', () => {
+  it('as nove classes da F3 e a 19 (ordem de serviço), na ordem da matriz, versão 1, todas a validar e com a base legal da classe', () => {
     expect(RETENTION_POLICY_VERSION).toBe(1);
     expect(RETENTION_POLICIES.map((policy) => [policy.classNumber, policy.policyClass])).toEqual([
       [1, 'titulo'], [2, 'razao'], [3, 'extrato'], [4, 'aviso_provedor'], [5, 'nota_fiscal'], [6, 'contrato'], [7, 'cadastro'], [8, 'auditoria'], [9, 'log_tecnico'],
+      [19, 'ordem_servico'],
     ]);
     expect(RETENTION_POLICY_CLASSES).toEqual(RETENTION_POLICIES.map((policy) => policy.policyClass));
     for (const policy of RETENTION_POLICIES) {
@@ -48,6 +49,8 @@ describe('F3-GUARDA: catálogo da matriz (classes 1–9)', () => {
       cadastro: ['maior_ligado', null, true, true, 'anonimizar', 'vinculo'],
       auditoria: ['maior_ligado', null, true, true, 'nao_apagar', 'vinculo'],
       log_tecnico: ['meses', 6, false, false, 'eliminar', 'minimo_legal'],
+      // Junção F5 onda 1 (PEND-85): prazo a validar com contador e advogado — não vence enquanto a validar.
+      ordem_servico: ['indeterminado', null, false, true, 'a_definir', 'proposta_tecnica'],
     });
     expect(retentionPolicy('titulo').legalBasis).toMatch(/CTN arts\. 173, 174 e 195/u);
     expect(retentionPolicy('aviso_provedor').legalBasis).toMatch(/proposta técnica, a validar/u);
@@ -108,6 +111,26 @@ describe('F3-GUARDA: prazo por classe', () => {
     expect(retentionUntil('cadastro', { factDate: '2026-12-10', linkedUntil: ['2030-12-31', '2032-12-31'] }).until).toBe('2032-12-31');
     expect(retentionUntil('cadastro', { factDate: '2026-12-10' }).until).toBeNull();
     expect(retentionUntil('auditoria', { factDate: '2026-12-10', linkedUntil: [null] })).toMatchObject({ until: null, held: true });
+  });
+
+  it('junção F5 onda 1: ordem de serviço (classe 19) a validar não vence — sem ligado, com ligado e com trava (PEND-85)', () => {
+    for (const input of [
+      { factDate: '2015-01-10' },
+      { factDate: '2015-01-10', linkedUntil: ['2016-12-31'] },
+      { factDate: '2015-01-10', holds: ['processo' as const] },
+    ]) {
+      const decision = retentionUntil('ordem_servico', input);
+      expect(decision, JSON.stringify(input)).toMatchObject({ policyClass: 'ordem_servico', policyVersion: 1, until: null, held: true });
+      expect(isRetentionExpired(decision, '2099-12-31'), JSON.stringify(input)).toBe(false);
+    }
+    expect(retentionPolicy('ordem_servico').legalBasis).toMatch(/a validar com contador e advogado \(PEND-85\); enquanto a validar, não expira/u);
+  });
+
+  it('FIX-F5-O1: a regra indeterminado decide ANTES da data do fato (OS ainda sem conclusão não estoura); as outras classes seguem exigindo a data', () => {
+    for (const factDate of ['', '1800-01-01', 'sem-data']) {
+      expect(retentionUntil('ordem_servico', { factDate }), factDate).toMatchObject({ policyClass: 'ordem_servico', until: null, held: true });
+      expect(() => retentionUntil('titulo', { factDate }), factDate).toThrow('PRIVACY_RETENTION_DATE_INVALID');
+    }
   });
 
   it('a decisão leva a classe, a versão e a base legal da classe (é o que vai para o registro de guarda)', () => {

@@ -11,7 +11,7 @@ import {
   type AccessResource,
   PRESET_PROFILE_KEYS,
 } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
+import { F1_ACCESS_RESOURCES, PRE_F5_PRESET_PROFILE_KEYS, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: perfis prontos (presets) do controle de acesso fino. As listas abaixo são as do plano
@@ -23,6 +23,8 @@ import { F1_ACCESS_RESOURCES, presetGrantRowsBeforeF3 } from './helpers/access-m
  * vale a matriz da F1 como o plano da F1 definiu (o acréscimo está em access-presets-f3.test.ts).
  * F4-A1: a F4 mudou `fiscal` (recurso da F1) — vendedor ganha "só os seus", financeiro e contador ganham
  * ações; aqui continua valendo a matriz da F1 (o quadro fiscal está em access-presets-f4.test.ts).
+ * F5-A1: a F5 acrescentou 3 perfis prontos no fim de PRESET_PROFILE_KEYS e mudou compras/estoque/caixa/
+ * agenda; aqui valem os 8 perfis da F1 (PRE_F5_PRESET_PROFILE_KEYS; a F5 está em access-presets-f5.test.ts).
  */
 const ALL = [...ACCESS_ACTIONS];
 const VCE: AccessAction[] = ['view', 'create', 'edit'];
@@ -46,9 +48,11 @@ function everything(): Expected {
 
 describe('vocabulário compartilhado (F1-C1)', () => {
   it('lista os 8 perfis prontos na ordem do plano', () => {
-    expect([...PRESET_PROFILE_KEYS]).toEqual([
+    expect([...PRE_F5_PRESET_PROFILE_KEYS]).toEqual([
       'dono', 'administrador', 'financeiro', 'vendedor', 'comprador', 'atendente', 'contador', 'somente_leitura',
     ]);
+    // F5-A1: os 8 da F1 continuam no começo, na mesma ordem.
+    expect(PRESET_PROFILE_KEYS.slice(0, 8)).toEqual([...PRE_F5_PRESET_PROFILE_KEYS]);
     expect(Object.keys(PRESET_PROFILES)).toEqual([...PRESET_PROFILE_KEYS]);
   });
 });
@@ -143,10 +147,13 @@ describe('perfis prontos com exatamente as listas do plano (F1-C1)', () => {
   });
 
   it('nomes em português, únicos por empresa', () => {
-    const names = PRESET_PROFILE_KEYS.map((key) => PRESET_PROFILES[key].name);
+    const names = PRE_F5_PRESET_PROFILE_KEYS.map((key) => PRESET_PROFILES[key].name);
     expect(names).toEqual([
       'Dono', 'Administrador', 'Financeiro', 'Vendedor', 'Comprador', 'Atendente', 'Contador', 'Somente leitura',
     ]);
+    // F5-A1: com os 3 novos, os nomes continuam únicos.
+    const allNames = PRESET_PROFILE_KEYS.map((key) => PRESET_PROFILES[key].name);
+    expect(new Set(allNames).size).toBe(allNames.length);
   });
 
   it('os perfis prontos são imutáveis em tempo de execução', () => {

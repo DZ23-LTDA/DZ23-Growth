@@ -2,6 +2,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { ACCESS_RESOURCES } from '../access-control/access.types.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from '../access-control/workspace-resource-map.js';
 import { LEGACY_FINANCE_AUDIT_AREAS, isLegacyFinanceResource } from '../finance/legacy/legacy-finance-resources.js';
+import { INVENTORY_COST_FIELDS, canViewInventoryCost } from '../inventory/ledger/cost-visibility.js';
 
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 
@@ -25,6 +26,28 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   fiscal_batch_export: ['fiscal'],
   // F4-FIX-O18: título da F3 que a conferência da liquidação deixou para trás (o id é do título: notas fiscais E contas a receber).
   fiscal_settlement_link: ['fiscal', 'finance_receivables'],
+  // Junção F5 onda 1: trilha dos depósitos (B1), das compras (C1: pedido, cotação e alçada) e dos terminais e do turno do
+  // PDV (D1). A ordem de serviço (E1) grava `service_orders`, que já é uma área de acesso.
+  inventory_locations: ['inventory'],
+  purchase_orders: ['purchases'],
+  purchase_quotations: ['purchases'],
+  purchase_approval_rules: ['purchases'],
+  pos_terminals: ['pos'],
+  pos_shift_events: ['pos'],
+  pos_shift_closing_lines: ['pos'],
+  // Junção F5 onda 2: razão de estoque v2 (B2: movimento, estorno, componente arredondado e a conferência de saldo) e a
+  // maquininha do PDV (D4). O turno (D2) grava `pos_shift_events` (acima); a agenda (E2) grava `calendar`, já uma área.
+  inventory_stock_movements: ['inventory'],
+  inventory_item_stock: ['inventory'],
+  pos_card_transactions: ['pos'],
+  // Junção F5 onda 3: recebimento de compra (C2), lotes e alertas de vencimento (B3), reserva, bloqueio e transferência (B4).
+  // A venda de Vendas (B8) grava no razão (`inventory_stock_movements`, acima).
+  purchase_receipts: ['purchases'],
+  inventory_lots: ['inventory'],
+  inventory_lot_expiry_alerts: ['inventory'],
+  inventory_reservations: ['inventory'],
+  inventory_blocks: ['inventory'],
+  inventory_transfers: ['inventory'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],
@@ -70,6 +93,7 @@ const AREA_LABELS: Readonly<Record<AccessResource, string>> = Object.freeze({
   finance_setup: 'Configurações do financeiro',
   fiscal_setup: 'Configurações fiscais',
   fiscal_received: 'Notas recebidas',
+  service_orders: 'Ordens de serviço',
 });
 
 /** Áreas de acesso que o recurso do evento exige; lista vazia = desconhecido (nunca libera). */
@@ -106,6 +130,40 @@ export function auditContentVisibility(actorId: string, access: EffectiveAccess 
     cache.set(resource, visible);
     return visible;
   };
+}
+
+/**
+ * Junção O3 (auditoria F5-O2, R-F5-08): na trilha de recurso da área do ESTOQUE, os campos de custo (valor de movimento,
+ * custo médio, valor em estoque, diferença de custo — `INVENTORY_COST_FIELDS` e qualquer `*Cents`/`*Cost`) só saem para
+ * quem pode ver custo (`canViewInventoryCost`). O corte é profundo (objeto dentro de `changes` também).
+ */
+const normalizeKey = (key: string) => key.replace(/[_\s-]/gu, '').toLowerCase();
+const COST_KEYS: ReadonlySet<string> = new Set<string>([...INVENTORY_COST_FIELDS, 'originalValueCents', 'unitCostCents'].map(normalizeKey));
+/**
+ * FIX-F5-O3 (M6): o reconhecedor não olha caixa nem snake_case — `unit_cost`, `value_cents`, `cost`, `Cost`, `TOTALCENTS`
+ * e `averageCost` são custo (terminam em "cents" ou "cost", ou estão na lista).
+ */
+const isCostKey = (key: string) => {
+  const normalized = normalizeKey(key);
+  return COST_KEYS.has(normalized) || normalized.endsWith('cents') || normalized.endsWith('cost');
+};
+
+function stripCost(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripCost);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !isCostKey(key)).map(([key, inner]) => [key, stripCost(inner)]));
+}
+
+/** A pessoa pode ver custo do estoque? (mesma regra das rotas do estoque; sem acesso conhecido: não). */
+export function auditInventoryCostVisible(access: EffectiveAccess | undefined): boolean {
+  return canViewInventoryCost(access);
+}
+
+/** `changes` sem os campos de custo quando o evento é da área do estoque e a pessoa não pode ver custo. */
+export function auditChangesForCost<T extends Record<string, [unknown, unknown]> | null>(resource: string, changes: T, costVisible: boolean): T {
+  if (costVisible || changes === null || !auditAreasFor(resource).includes('inventory')) return changes;
+  return Object.fromEntries(Object.entries(changes).filter(([key]) => !isCostKey(key))
+    .map(([key, pair]) => [key, [stripCost(pair[0]), stripCost(pair[1])]])) as T;
 }
 
 /** Resumo genérico, sem conteúdo: "Registro de Vendas alterado". */
