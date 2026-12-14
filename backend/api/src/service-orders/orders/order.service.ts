@@ -57,7 +57,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const MEMBER_PATTERN = /^[\p{L}\p{N}\p{P}\p{S}]{1,200}$/u;
 
 /** Impressão estável (HKDF-SHA256, 32 bytes) de chave e de pedido; não é hash de senha (CodeQL js/insufficient-password-hash). */
-export const sha256Text = (value: string) => Buffer.from(hkdfSync('sha256', Buffer.from(value, 'utf8'), 'dz23:ordem-servico:v1', '', 32)).toString('hex');
+export const fingerprintText = (value: string) => Buffer.from(hkdfSync('sha256', Buffer.from(value, 'utf8'), 'dz23:ordem-servico:v1', '', 32)).toString('hex');
 
 export interface ServiceOrderDependencies<Tx> {
   backend: ServiceOrderBackend<Tx>;
@@ -106,7 +106,7 @@ export class ServiceOrderCore<Tx> {
 
   keyHash(key: string): string {
     if (typeof key !== 'string' || !IDEMPOTENCY_PATTERN.test(key)) throw new ServiceOrderError('SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID');
-    return sha256Text(key);
+    return fingerprintText(key);
   }
 
   /**
@@ -342,7 +342,7 @@ export class ServiceOrderService<Tx> {
     const items = prepareItems(input.items);
     if (items.some((item) => item.id !== null)) throw new ServiceOrderError('SERVICE_ORDER_ITEM_INVALID', { field: 'id do item' });
     const totalCents = orderTotalCents(items);
-    const fingerprint = sha256Text(canonicalServiceOrderJson({
+    const fingerprint = fingerprintText(canonicalServiceOrderJson({
       customerPartyId, technicianMemberId, vendorMemberId, businessUnitId, equipment, reportedIssue, diagnosis,
       items: items.map(({ id: _id, ...item }) => item),
     }));
@@ -458,7 +458,7 @@ export class ServiceOrderService<Tx> {
     const reason = prepareReason(input.reason);
     const keyHash = input.idempotencyKey === undefined ? null : this.core.keyHash(input.idempotencyKey);
     const operation: RequestOperation = to === 'cancelada' ? 'cancel' : 'transition';
-    const fingerprint = sha256Text(canonicalServiceOrderJson({ to, reason: reason ?? null, expectedVersion: input.expectedVersion ?? null }));
+    const fingerprint = fingerprintText(canonicalServiceOrderJson({ to, reason: reason ?? null, expectedVersion: input.expectedVersion ?? null }));
     const attempt = () => this.core.transaction(ctx, async (tx) => {
       const row = await this.core.loadVisible(tx, ctx, id, true);
       if (keyHash !== null) {

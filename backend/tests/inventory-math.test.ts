@@ -8,6 +8,7 @@ import {
   EMPTY_STOCK_POSITION,
   outflowValue,
   proportionalValue,
+  surplusValue,
   type StockPosition,
 } from '../shared/src/inventory-math.js';
 import { InventoryMathError, MAX_QTY_MILLI } from '../shared/src/quantity.js';
@@ -354,5 +355,39 @@ describe('entradas inválidas recusadas com erro de domínio', () => {
         expect(message).not.toMatch(/\b(the|is|was|not|already|required|invalid)\b/iu);
       }
     }
+  });
+});
+
+/*
+ * F5-B5 (ADR-0007 §2.6 (2) e §5): sobra de inventário entra pela quantidade × custo médio da ÚLTIMA posição não zerada, numa
+ * fórmula só — `divideRoundHalfEven(valorRef × qtdSobra, qtdRef)` (NBR 5891), sem limite ao saldo; nunca houve posição → valor
+ * 0 e custo desconhecido. Exemplos fechados à mão na própria ADR.
+ */
+describe('surplusValue (F5-B5, ADR-0007 §2.6 (2))', () => {
+  it.each([
+    ['posição 20,000 / 22000 e sobra 30,000 (maior que o saldo)', pos(20_000, 22_000), 30_000, 33_000],
+    ['posição 3,000 / 1000 e sobra 1,000 → 333,33… → 333', pos(3_000, 1_000), 1_000, 333],
+    ['saldo zero com última posição 2,000 / 667 e sobra 1,000 → 333,5 → 334 (empate vai para o par)', pos(2_000, 667), 1_000, 334],
+    ['posição 20,000 / 22000 e sobra 2,000 (espelho do caso 12)', pos(20_000, 22_000), 2_000, 2_200],
+    ['posição 0,005 / 1 e sobra 0,001 → 0,2 → 0', pos(5, 1), 1, 0],
+  ])('%s', (_label, reference, qty, expected) => {
+    expect(surplusValue(reference, qty)).toEqual({ valueCents: expected, costUnknown: false });
+  });
+
+  it('sem nenhuma posição não zerada (null): valor 0 e custo desconhecido', () => {
+    expect(surplusValue(null, 5_000)).toEqual({ valueCents: 0, costUnknown: true });
+  });
+
+  it('quantidade inválida (zero, negativa, fracionária) → INVENTORY_QUANTITY_INVALID; referência zerada ou fora do formato → INVENTORY_POSITION_INVALID', () => {
+    expect(codeOf(() => surplusValue(pos(1_000, 100), 0))).toBe('INVENTORY_QUANTITY_INVALID');
+    expect(codeOf(() => surplusValue(pos(1_000, 100), -1))).toBe('INVENTORY_QUANTITY_INVALID');
+    expect(codeOf(() => surplusValue(pos(1_000, 100), 1.5))).toBe('INVENTORY_QUANTITY_INVALID');
+    expect(codeOf(() => surplusValue(null, 0))).toBe('INVENTORY_QUANTITY_INVALID');
+    expect(codeOf(() => surplusValue(pos(0, 0), 1_000))).toBe('INVENTORY_POSITION_INVALID');
+    expect(codeOf(() => surplusValue(pos(1_000, -5), 1_000))).toBe('INVENTORY_POSITION_INVALID');
+  });
+
+  it('valor acima do limite seguro de centavos → INVENTORY_VALUE_INVALID (nunca perde precisão calado)', () => {
+    expect(codeOf(() => surplusValue(pos(1, Number.MAX_SAFE_INTEGER), 2))).toBe('INVENTORY_VALUE_INVALID');
   });
 });

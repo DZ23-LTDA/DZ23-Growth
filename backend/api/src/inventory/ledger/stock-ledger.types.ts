@@ -45,6 +45,13 @@ export const EXPIRED_REFUSED_KINDS: ReadonlySet<StockMovementKind> = new Set(['s
 export const VALUE_ALLOWED_KINDS: ReadonlySet<StockMovementKind> = new Set(['purchase_receipt', 'opening_balance', 'entry', 'production_output']);
 /** Estorno manual (`adjustment` com `reversesMovementId`) só destes tipos (ADR-0007 §2.5 (4)). */
 export const MANUALLY_REVERSIBLE_KINDS: ReadonlySet<StockMovementKind> = new Set(['entry', 'output', 'adjustment']);
+/**
+ * F5-B6 (R-F5-17; ADR-0007 §2.5 (5): produção se estorna pelo DOCUMENTO de origem): o estorno da ordem de produção concluída é
+ * `adjustment` com `reversesMovementId` de cada `production_consume`/`production_output` dela, e só com a MESMA origem (tipo e
+ * id) da original. A rota genérica `POST /api/inventory/v2/movements/:id/reverse` (B2) continua recusando (ela confere a própria
+ * lista).
+ */
+export const DOCUMENT_REVERSIBLE_KINDS: ReadonlySet<StockMovementKind> = new Set(['production_consume', 'production_output']);
 
 export interface NewLotInput {
   code: string;

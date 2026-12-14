@@ -56,15 +56,16 @@ $f5d4_role$;
 -- FIX-F5-O2: número de cartão (PAN) num texto — 13 a 19 dígitos, primeiro dígito 2 a 6 e dígito verificador de Luhn
 -- (`isCardNumber` em pos/tef/card-terminal.port.ts). FIX-F5-O3b (R3), a MESMA regra de `containsCardNumber` (provada com um
 -- corpus só, tests/fixtures/tef/cartao-corpus.SINTETICO.json, rodado contra as duas):
---   - todo espaço Unicode (tab, NBSP, espaço fino, ideográfico, de largura zero…) vira o espaço comum e espaços repetidos
---     viram um (FIX-F5-O3c, B1);
+--   - todo hífen Unicode vira o hífen comum e todo espaço Unicode (tab, NEL, NBSP, U+180E, espaço fino, ideográfico, de
+--     largura zero…) vira o espaço comum; espaços repetidos viram um (FIX-F5-O3c, B1; junção O4);
 --   - CONTÍGUO: grupo de dígitos sem separador, de 13 a 19 dígitos, primeiro dígito 2–6 e Luhn → cartão; começando com 2, só
 --     os 4 primeiros dígitos de 2221 a 2720 (faixa da série 2; carimbo "2026…" não é cartão — FIX-F5-O3c, B2);
 --   - FORMATADO: a corrente é a maior sequência de grupos com o MESMO separador (espaço, ponto, dois-pontos, barra,
 --     sublinhado, vírgula, hífen). FIX-F5-O3c (M1): dentro dela contam as JANELAS de grupos contíguos num formato de cartão —
 --     4-6-5 e 4-6-4 sempre; 4-4-4-4 e 4-4-4-1..7 só quando os grupos logo fora da janela (se houver) NÃO têm 4 dígitos.
 --     "4111 1111 1111 1111 12/28" e "150 4111 1111 1111 1111" são cartão; data ISO com hora, referência com traços, CNPJ e
---     chave de NF-e em grupos de 4 não são.
+--     chave de NF-e em grupos de 4 não são. FIX-F5-O4 (M2): o grupo de 4 que é o ANO de uma data dd[/.-]mm[/.-](19|20)aa
+--     (dia 1–31, mês 1–12, o mesmo separador) não conta como "vizinho de 4": "13/12/2026 4111 1111 1111 1111" é cartão.
 -- Usada nos CHECKs do nsu, da referência do provedor, do motivo da recusa e do desfazimento, da bandeira e do carrinho: o app
 -- precisa de EXECUTE (CHECK roda com o papel de quem grava).
 CREATE FUNCTION dz23_private.f5_contains_card_number(p_value text) RETURNS boolean
@@ -79,13 +80,20 @@ DECLARE
   v_separator text := NULL;
   v_previous_digits text := NULL;
   v_previous_after text := NULL;
+  v_before_previous_digits text := NULL;
+  v_before_previous_after text := NULL;
+  v_year boolean := false;
+  v_previous_year boolean := false;
+  v_years boolean[] := ARRAY[]::boolean[];
   v_count integer;
   v_digits text;
   v_sum integer;
   v_digit integer;
   v_length integer;
 BEGIN
-  v_text := pg_catalog.regexp_replace(p_value, '[\t\n\v\f\r \u00a0\u1680\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]', ' ', 'g');
+  -- Junção O4: todo hífen Unicode (U+00AD, U+2010–2015, U+2212) vira o hífen comum; NEL (U+0085) e U+180E viram espaço.
+  v_text := pg_catalog.regexp_replace(p_value, '[\u00ad\u2010-\u2015\u2212]', '-', 'g');
+  v_text := pg_catalog.regexp_replace(v_text, '[\t\n\v\f\r \u0085\u00a0\u1680\u180e\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]', ' ', 'g');
   v_text := pg_catalog.regexp_replace(v_text, ' {2,}', ' ', 'g');
   -- Um grupo de dígitos por vez, com o que vem depois dele até o próximo dígito (o separador, se for um). NULL no fim = fecha.
   FOR v_match IN
@@ -94,6 +102,14 @@ BEGIN
       UNION ALL SELECT NULL::text[], 9223372036854775807) AS groups
      ORDER BY groups.n
   LOOP
+    -- FIX-F5-O4 (M2): o grupo é o ano de uma data dd[/.-]mm[/.-](19|20)aa com os dois grupos antes dele? (CASE: o cast só
+    -- roda em 1 ou 2 dígitos.)
+    v_year := CASE
+      WHEN v_match IS NULL OR v_before_previous_digits IS NULL OR v_previous_digits IS NULL THEN false
+      WHEN v_match[1] !~ '^(19|20)[0-9]{2}$' OR v_before_previous_after !~ '^[/.-]$' OR v_previous_after IS DISTINCT FROM v_before_previous_after THEN false
+      WHEN v_before_previous_digits !~ '^[0-9]{1,2}$' OR v_previous_digits !~ '^[0-9]{1,2}$' THEN false
+      ELSE v_before_previous_digits::integer BETWEEN 1 AND 31 AND v_previous_digits::integer BETWEEN 1 AND 12
+    END;
     IF v_match IS NOT NULL AND pg_catalog.char_length(v_match[1]) BETWEEN 13 AND 19 THEN
       v_candidates := v_candidates || v_match[1];
     END IF;
@@ -107,11 +123,12 @@ BEGIN
            AND pg_catalog.char_length(v_chain[v_start + 2]) IN (4, 5) THEN
           v_candidates := v_candidates || (v_chain[v_start] || v_chain[v_start + 1] || v_chain[v_start + 2]);
         END IF;
-        -- 4-4-4-4 e 4-4-4-1..7: só se os grupos logo fora da janela (se houver) NÃO têm 4 dígitos.
+        -- 4-4-4-4 e 4-4-4-1..7: só se os grupos logo fora da janela (se houver) NÃO têm 4 dígitos — o ano de uma data
+        -- dd/mm/aaaa não conta como vizinho de 4 (FIX-F5-O4, M2).
         IF v_start + 3 <= v_count AND pg_catalog.char_length(v_chain[v_start]) = 4 AND pg_catalog.char_length(v_chain[v_start + 1]) = 4
            AND pg_catalog.char_length(v_chain[v_start + 2]) = 4 AND pg_catalog.char_length(v_chain[v_start + 3]) BETWEEN 1 AND 7
-           AND COALESCE(pg_catalog.char_length(v_chain[v_start - 1]), 0) <> 4
-           AND COALESCE(pg_catalog.char_length(v_chain[v_start + 4]), 0) <> 4 THEN
+           AND (COALESCE(pg_catalog.char_length(v_chain[v_start - 1]), 0) <> 4 OR COALESCE(v_years[v_start - 1], false))
+           AND (COALESCE(pg_catalog.char_length(v_chain[v_start + 4]), 0) <> 4 OR COALESCE(v_years[v_start + 4], false)) THEN
           v_candidates := v_candidates || (v_chain[v_start] || v_chain[v_start + 1] || v_chain[v_start + 2] || v_chain[v_start + 3]);
         END IF;
       END LOOP;
@@ -119,17 +136,23 @@ BEGIN
       IF v_previous_after IS NOT NULL AND v_previous_after ~ '^[ .:/_,-]+$' THEN
         -- Outro separador: a nova corrente começa no grupo anterior.
         v_chain := ARRAY[v_previous_digits, v_match[1]];
+        v_years := ARRAY[v_previous_year, v_year];
         v_separator := v_previous_after;
       ELSE
         v_chain := ARRAY[v_match[1]];
+        v_years := ARRAY[v_year];
         v_separator := NULL;
       END IF;
     ELSE
       v_chain := v_chain || v_match[1];
+      v_years := v_years || v_year;
       v_separator := v_previous_after;
     END IF;
+    v_before_previous_digits := v_previous_digits;
+    v_before_previous_after := v_previous_after;
     v_previous_digits := v_match[1];
     v_previous_after := v_match[2];
+    v_previous_year := v_year;
   END LOOP;
   FOREACH v_digits IN ARRAY v_candidates LOOP
     v_length := pg_catalog.char_length(v_digits);
@@ -478,6 +501,8 @@ BEGIN
      OR dz23_private.f5_contains_card_number('pedido:20261213:4111.1111.1111.1111') IS NOT TRUE
      OR dz23_private.f5_contains_card_number('4111 1111 1111 1111 12/28') IS NOT TRUE
      OR dz23_private.f5_contains_card_number('4111  1111 1111 1111') IS NOT TRUE
+     OR dz23_private.f5_contains_card_number('13/12/2026 4111 1111 1111 1111') IS NOT TRUE
+     OR dz23_private.f5_contains_card_number('13/12/2026 3526 1211 2223 3300 0181 5500 1000 0000 0000 0000 0000') IS NOT FALSE
      OR dz23_private.f5_contains_card_number('3526 1211 2223 3300 0181 5500 1000 0000 0000 0000 0000') IS NOT FALSE
      OR dz23_private.f5_contains_card_number('20261213103025') IS NOT FALSE
      OR dz23_private.f5_contains_card_number('1765584000000') IS NOT FALSE

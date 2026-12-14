@@ -7,10 +7,10 @@ import { describe, expect, it } from 'vitest';
 /*
  * F5-B2 (ADR-0007 §2.1 "um único serviço grava"; auditoria das ondas 0+1, item 1): varredura de quem ESCREVE no razão e nos
  * três saldos (`inventory_stock_movements`, `inventory_item_stock`, `inventory_stock_balances`, `inventory_location_balances`)
- * em backend/api/src. Só o repositório do razão escreve. Os dois escritores LEGADOS que ainda existem têm dono em outra
- * tarefa (não podem ser mexidos pela B2) e ficam listados aqui com o motivo; qualquer escritor NOVO faz o teste falhar.
- *   - fiscal-focus/drizzle-fiscal-product-import.repository.ts — importação de produtos da NF-e da F2-I2 (ADR-0007 P-06):
- *     a C3 leva para o razão e a L1 corta (R-F5-01). Grava movimento sem depósito e o saldo da unidade, sem a empresa.
+ * em backend/api/src. Só o repositório do razão escreve. O escritor LEGADO que ainda existe tem dono em outra tarefa (não
+ * pode ser mexido pela B2) e fica listado aqui com o motivo; qualquer escritor NOVO faz o teste falhar.
+ *   - F5-C3 (junção O4): a importação de produtos da NF-e da F2-I2 (fiscal-focus/*) passa pelo razão desde a C3 (R-F5-01)
+ *     e saiu desta lista.
  *   - workspace-records/workspace-records.repository.ts — estoque inicial do cadastro antigo de produtos (workspace_records,
  *     recurso legado; só a L1 mexe em workspace-records/*): grava só o movimento legado, sem saldo.
  * Venda e estorno do PDV antigo, movimento manual e kit passam pelo razão desde a B2 (prova: f5-razao-concorrencia).
@@ -25,7 +25,6 @@ const LEDGER = 'inventory/ledger/stock-ledger.repository.ts';
 const HOLDS = 'inventory/reservations/reservation.repository.ts';
 const HOLD_COLUMNS = new Set(['reserved', 'blocked', 'updated_by', 'updated_at']);
 const KNOWN_LEGACY: Record<string, string> = {
-  'fiscal-focus/drizzle-fiscal-product-import.repository.ts': 'importação F2-I2 — C3 leva ao razão, L1 corta (R-F5-01)',
   'workspace-records/workspace-records.repository.ts': 'estoque inicial do cadastro antigo de produtos — L1',
 };
 
@@ -38,7 +37,7 @@ function files(directory: string): string[] {
 }
 
 describe('quem escreve no razão de estoque e nos saldos', () => {
-  it('só o repositório do razão (mais os dois legados com dono, listados) escreve movimento ou saldo', () => {
+  it('só o repositório do razão (mais o legado com dono, listado) escreve movimento ou saldo', () => {
     const writers = new Map<string, string[]>();
     for (const path of files(root)) {
       const source = readFileSync(path, 'utf8');

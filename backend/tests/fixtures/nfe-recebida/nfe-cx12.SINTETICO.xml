@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe35261212345678000195550010000012351000012356" versao="4.00">
+<ide><cUF>35</cUF><mod>55</mod><serie>1</serie><nNF>1235</nNF><tpAmb>1</tpAmb></ide>
+<emit><CNPJ>12345678000195</CNPJ><xNome>Fornecedor SINTETICO Ltda</xNome></emit>
+<det nItem="1"><prod><cProd>COPO-CX12-SINT</cProd><cEAN>SEM GTIN</cEAN><xProd>Copo descartavel caixa com 12 SINTETICO</xProd><NCM>39241000</NCM><CFOP>5102</CFOP><uCom>CX</uCom><qCom>2.0000</qCom><vUnCom>60.0000000000</vUnCom><vProd>120.00</vProd></prod>
+<imposto><ICMS><ICMS00><orig>0</orig><CST>00</CST><vICMS>14.40</vICMS></ICMS00></ICMS></imposto></det>
+<total><ICMSTot><vProd>120.00</vProd><vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>0.00</vDesc><vOutro>0.00</vOutro><vIPI>0.00</vIPI><vST>0.00</vST><vNF>120.00</vNF></ICMSTot></total>
+<infAdic><infCpl>XML SINTETICO de teste (F5-C3): caixa com 12 unidades.</infCpl></infAdic>
+</infNFe></NFe></nfeProc>

@@ -6,16 +6,21 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { PosRepository } from '../api/src/pos/index.js';
+import { SaleV2Service, postgresSaleV2Backend } from '../api/src/pos/sales-v2/index.js';
 import { ShiftService, postgresShiftBackend } from '../api/src/pos/shifts/index.js';
 import { DatabasePosShiftOwnerReader } from '../api/src/routes/pos/pos.handlers.js';
 import { finalizeSaleBodySchema } from '../api/src/routes/pos/pos.schemas.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.js';
+import { cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { PosActorContext } from '../api/src/pos/shifts/index.js';
+import type { SaleV2ActorContext } from '../api/src/pos/sales-v2/index.js';
+import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
 /*
  * F5-D2 no Postgres real (banco descartável dz23_f5_d2; tabelas da F5-D1, sem migração nova). Os três defeitos que a D2
@@ -706,4 +711,135 @@ describeWithDatabase('F5-D2: turno do PDV — histórico numerado, trava do turn
       WHERE datname = current_database() AND state LIKE 'idle in transaction%' AND usename LIKE 'dz23_f5_d2%' AND pid <> pg_catalog.pg_backend_pid()`);
     expect(result.rows[0]).toEqual({ n: 0 });
   });
+});
+
+/*
+ * F5-D3 (acréscimo neste arquivo da D2; ADR-0008 §2.3, risco 3 do plano): venda v2 × fechamento no Postgres real. A venda trava o
+ * turno com FOR SHARE POR ÚLTIMO (depois do estoque, T3–T5); o fechamento trava o turno com FOR UPDATE. Com barreira (uma segunda
+ * conexão segura o turno como um fechamento em andamento), 100 repetições: a venda fica esperando com o estoque já travado e, quando
+ * o "fechamento" confirma, recebe 409 POS_SHIFT_CLOSED sem gravar nada; quando ele desiste, a venda entra e o fechamento seguinte a
+ * conta no dinheiro esperado. Mais 20 rodadas sem barreira (venda e fechamento de verdade ao mesmo tempo). Nenhum impasse.
+ */
+const VS_ROUNDS = 100;
+const VS_FREE_ROUNDS = 20;
+const VS_DEADLOCK = new Set(['40P01', '40001', '55P03', 'POS_SALE_CONCURRENT_UPDATE', 'POS_SHIFT_CONCURRENT_UPDATE', 'INVENTORY_CONCURRENT_UPDATE']);
+
+describeWithDatabase('F5-D3: venda v2 × fechamento do turno (Postgres real, turno travado por último)', () => {
+  const admin = new Client({ connectionString: migrationUrl });
+  const holder = new Client({ connectionString: appUrl });
+  let database: DatabaseService;
+  let sales: SaleV2Service<DatabaseTransaction>;
+  let shifts: ShiftService<DatabaseTransaction>;
+  let tenant = '';
+  let scope: EstoqueScope;
+  let product = '';
+  let terminal = '';
+
+  const shiftCtx = (): PosActorContext => ({ scope: { ...scope, businessUnitIds: [] }, actorId: 'caixa-1', ownerOnly: false, foreignShift: 'not_found' });
+  const saleCtx = (): SaleV2ActorContext => ({ scope: { ...scope, businessUnitIds: [] }, actorId: 'caixa-1', ownerOnly: false, foreignShift: 'not_found', audit: null });
+  const sell = (shiftId: string) => sales.finalize(saleCtx(), {
+    deviceId: randomUUID(), clientSaleId: randomUUID(), terminalId: terminal, shiftId,
+    items: [{ productId: product, qtyMilli: 1000, unitPriceCents: 500, discountCents: 0 }], discountCents: 0,
+    payments: [{ method: 'dinheiro', amountCents: 1000 }], changeCents: 500,
+  });
+  const adminRows = async <T>(text: string, params: unknown[]): Promise<T[]> => {
+    await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false), set_config('dz23.business_unit_ids', '', false)", [scope.tenantId, scope.companyId]);
+    return (await admin.query(text, params)).rows as T[];
+  };
+  const close = async (shiftId: string) => {
+    const preview = await shifts.closingPreview(shiftCtx(), shiftId);
+    return shifts.close(shiftCtx(), shiftId, { informed: preview.lines.map((line) => ({ method: line.method, informedCents: line.expectedCents ?? 0 })), previewHash: preview.previewHash, idempotencyKey: `d3-fechar-${randomUUID()}` });
+  };
+  const open = async () => (await shifts.open(shiftCtx(), { terminalId: terminal, initialAmountCents: 10000, operator: 'Caixa 1' }, `d3-abrir-${randomUUID()}`)).shift.id;
+
+  beforeAll(async () => {
+    await admin.connect();
+    await holder.connect();
+    database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '8', DATABASE_CONNECTION_TIMEOUT: '15000', DATABASE_STATEMENT_TIMEOUT: '15000' })));
+    sales = new SaleV2Service(postgresSaleV2Backend(database));
+    shifts = new ShiftService(postgresShiftBackend(database));
+    const created = await createTenantWithCompanies(admin, 'd3-turno', 1);
+    tenant = created.tenantId;
+    scope = created.scopes[0]!;
+    product = await createCatalogProduct(admin, scope, { name: 'Bala da corrida', salePrice: '5.00', costPrice: '1.00' });
+    const ledger = new StockLedgerService<DatabaseTransaction>(new PostgresStockLedgerRepository());
+    await database.withTenantScope({ ...scope, businessUnitIds: [] }, async (tx) => {
+      const location = await ledger.resolveDefaultSalesLocation(tx, { ...scope, businessUnitIds: [] }, 'estoquista-1', null);
+      await ledger.post(tx, { ...scope, businessUnitIds: [] }, 'estoquista-1', [{ kind: 'entry', productId: product, locationId: location.id, lotId: null, qtyMilli: 1_000_000, valueCents: 100_000,
+        origin: { kind: 'teste_d3', id: randomUUID(), lineId: product }, effectKey: `d3-turno-entrada:${randomUUID()}`, reason: 'Entrada SINTETICO' }]);
+    });
+    terminal = randomUUID();
+    await adminRows('SELECT 1', []);
+    await admin.query(`INSERT INTO public.pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, 'Terminal da corrida D3', $4, 'teste:f5d3', 'teste:f5d3')`,
+      [terminal, scope.tenantId, scope.companyId, `D3T-${terminal.slice(0, 6).toUpperCase()}`]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    if (tenant) await cleanupEstoqueTenant(admin, tenant, [scope.companyId]);
+    await database?.shutdown().catch(() => undefined);
+    await holder.end();
+    await admin.end();
+  });
+
+  it(`venda e fechamento simultâneos: a venda entra antes ou recebe 409 POS_SHIFT_CLOSED (${VS_ROUNDS} repetições com barreira + ${VS_FREE_ROUNDS} sem barreira, nenhum impasse)`, async () => {
+    const problems: string[] = [];
+    let entered = 0;
+    let refused = 0;
+    for (let round = 0; round < VS_ROUNDS; round += 1) {
+      const shiftId = await open();
+      const stockBefore = (await adminRows<{ stock: string }>('SELECT stock::text AS stock FROM public.inventory_item_stock WHERE product_id = $1', [product]))[0]!.stock;
+      await holder.query('BEGIN');
+      try {
+        await holder.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('dz23.business_unit_ids', '', true)", [scope.tenantId, scope.companyId]);
+        await holder.query('SELECT id FROM public.pos_cash_registers WHERE id = $1 FOR UPDATE', [shiftId]);
+        const sale = settle(sell(shiftId));
+        // A venda já passou pelo estoque (T3–T5) e espera o turno (T6, por último).
+        if (!(await stillPending(sale, 250))) problems.push(`rodada ${round}: a venda não esperou o turno`);
+        if (round % 2 === 0) {
+          await holder.query("UPDATE public.pos_cash_registers SET status = 'fechado', expected_amount_cents = 10000, informed_amount_cents = 10000, difference_cents = 0, closed_at = now() WHERE id = $1", [shiftId]);
+          await holder.query('COMMIT');
+          const outcome = await sale;
+          if (outcome.ok || outcome.code !== 'POS_SHIFT_CLOSED') problems.push(`rodada ${round}: esperava 409 POS_SHIFT_CLOSED, veio ${JSON.stringify(outcome)}`);
+          else refused += 1;
+          const leftovers = await adminRows('SELECT id FROM public.pos_sales WHERE register_id = $1', [shiftId]);
+          if (leftovers.length > 0) problems.push(`rodada ${round}: venda gravada em turno fechado`);
+          const stockAfter = (await adminRows<{ stock: string }>('SELECT stock::text AS stock FROM public.inventory_item_stock WHERE product_id = $1', [product]))[0]!.stock;
+          if (stockAfter !== stockBefore) problems.push(`rodada ${round}: estoque mudou sem venda (${stockBefore} → ${stockAfter})`);
+        } else {
+          await holder.query('ROLLBACK');
+          const outcome = await sale;
+          if (!outcome.ok) problems.push(`rodada ${round}: esperava a venda, veio ${JSON.stringify(outcome)}`);
+          else entered += 1;
+          const closed = await close(shiftId);
+          if (closed.closing.lines.find((line) => line.method === 'dinheiro')?.expectedCents !== 10500) problems.push(`rodada ${round}: dinheiro esperado sem a venda`);
+        }
+        if (VS_DEADLOCK.has((await sale).code ?? '')) problems.push(`rodada ${round}: impasse ${(await sale).code}`);
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined);
+      }
+    }
+    for (let round = 0; round < VS_FREE_ROUNDS; round += 1) {
+      const shiftId = await open();
+      const [sale, closing] = await Promise.all([settle(sell(shiftId)), settle(close(shiftId))]);
+      for (const outcome of [sale, closing]) if (!outcome.ok && VS_DEADLOCK.has(outcome.code ?? '')) problems.push(`livre ${round}: impasse ${outcome.code}`);
+      if (sale.ok && closing.ok) {
+        // Os dois passaram: a venda entrou ANTES do fechamento e está no esperado (senão a prévia ficaria velha).
+        const [line] = await adminRows<{ expected: number }>("SELECT expected_cents::int AS expected FROM public.pos_shift_closing_lines WHERE register_id = $1 AND method = 'dinheiro'", [shiftId]);
+        if (line?.expected !== 10500) problems.push(`livre ${round}: venda e fechamento passaram, mas o esperado é ${line?.expected}`);
+      } else if (sale.ok) {
+        if (closing.code !== 'POS_SHIFT_PREVIEW_STALE') problems.push(`livre ${round}: fechamento ${closing.code}`);
+        await close(shiftId);
+      } else if (!['POS_SHIFT_CLOSED', 'POS_SHIFT_CLOSING'].includes(sale.code ?? '')) {
+        problems.push(`livre ${round}: venda ${sale.code}`);
+      }
+      const [state] = await adminRows<{ status: string }>('SELECT status FROM public.pos_cash_registers WHERE id = $1', [shiftId]);
+      if (state!.status === 'aberto') await close(shiftId);
+    }
+    expect(problems).toEqual([]);
+    expect(entered).toBe(VS_ROUNDS / 2);
+    expect(refused).toBe(VS_ROUNDS / 2);
+    const idle = await admin.query(`SELECT count(*)::int AS n FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%' AND pid <> pg_catalog.pg_backend_pid()`);
+    expect(idle.rows[0]).toEqual({ n: 0 });
+  }, 300_000);
 });

@@ -18,7 +18,7 @@ import { normalizePersonDocument } from '../../../../shared/src/person-document.
 import { ANONYMIZED_SIGNER_NAME } from '../service-order.types.js';
 import { ServiceOrderError } from '../service-order.errors.js';
 import { assertServiceOrderTransition } from '../orders/order-state.js';
-import { sha256Text } from '../orders/order.service.js';
+import { fingerprintText } from '../orders/order.service.js';
 import { assertSignaturePng } from '../attachments/image-content.js';
 import { serviceOrderObjectKey } from '../attachments/attachment.service.js';
 import { serviceOrderAttachmentId } from '../attachments/attachment-id.js';
@@ -64,7 +64,7 @@ export class ServiceOrderAcceptanceService<Tx> {
     const signatureSha256 = signature ? createHash('sha256').update(signature).digest('hex') : null;
     const keyHash = input.idempotencyKey === undefined ? null : this.core.keyHash(input.idempotencyKey);
     // O aceite inteiro (o que a pessoa decidiu): replay só se TUDO for igual — hash, nome, documento e traço.
-    const fingerprint = sha256Text(canonicalServiceOrderJson({ contentSha256: input.contentSha256, signerName, signerDocument, signatureSha256 }));
+    const fingerprint = fingerprintText(canonicalServiceOrderJson({ contentSha256: input.contentSha256, signerName, signerDocument, signatureSha256 }));
 
     /** Confere (fora e de novo dentro): replay, estado e hash. `null` = pode aceitar. */
     const check = async (tx: Tx, lock: boolean): Promise<{ row: OrderRow; replay: ServiceOrderResult | null }> => {

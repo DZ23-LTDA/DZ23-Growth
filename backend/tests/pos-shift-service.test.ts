@@ -329,6 +329,28 @@ describe('F5-D2: devolução em dinheiro ao cancelar venda (turno ATUAL do termi
     expect(env.memory.rawMovements().filter((movement) => (movement.type as string) === 'cancelamento')).toHaveLength(1);
     expect(await failure(refund(1400))).toMatchObject({ code: 'POS_SHIFT_IDEMPOTENCY_CONFLICT' });
   });
+
+  it('junção O4 (conferência do relato da D3): venda mista do turno A cancelada no turno B — B só conta o DINHEIRO devolvido; o cartão não entra em nenhuma forma de B; A fechado não é recalculado', async () => {
+    const env = setup();
+    const original = await openShift(env, 'caixa-1', 1000);
+    const sale = env.memory.addSale(scope, { shiftId: original.id, payments: [{ method: 'dinheiro', amountCents: 2000 }, { method: 'credito', amountCents: 3000 }] });
+    await closeWith(env, original.id, [{ method: 'dinheiro', informedCents: 3000 }, { method: 'credito', informedCents: 3000 }]);
+    const linesBefore = env.memory.rawLines();
+    const current = await openShift(env, 'caixa-2', 5000);
+    env.memory.cancelSale(scope, sale, current.id);
+    // B: dinheiro = 5000 − 2000 (o dinheiro devolvido); nenhuma linha de crédito (o estorno do cartão não passa pela gaveta).
+    const preview = await env.service.closingPreview(env.ctx('caixa-2'), current.id);
+    expect(preview.lines).toEqual([{ method: 'dinheiro', expectedCents: 3000 }]);
+    // A: o fechamento gravado não muda e o turno não é recalculado enquanto houver um turno depois dele no terminal.
+    expect(env.memory.rawLines()).toEqual(linesBefore);
+    expect(await failure(env.service.closingPreview(env.ctx('caixa-1'), original.id))).toMatchObject({ code: 'POS_SHIFT_CLOSED' });
+    const closingSeq = 1;
+    const shiftA = env.memory.rawShift(original.id)!;
+    const { approvalPreviewHash } = await import('../api/src/pos/shifts/closing.js');
+    const reopenHash = approvalPreviewHash('reabrir', { shiftId: original.id, version: shiftA.version, status: shiftA.status, closingSeq });
+    expect(await failure(env.service.reopen(env.ctx('dono-1'), original.id, { reason: 'Conferir de novo o turno', previewHash: reopenHash, idempotencyKey: key('reabrir') })))
+      .toMatchObject({ code: 'POS_SHIFT_REOPEN_NOT_LATEST' });
+  });
 });
 
 describe('F5-D2: caminho antigo (rotas /api/pos/registers*)', () => {

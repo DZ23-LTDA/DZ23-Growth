@@ -195,10 +195,12 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
       expect(productB.rows).toEqual([
         expect.objectContaining({ tenant_id: scopeB.tenantId, company_id: scopeB.companyId, name: 'Produto privado B', stock: '7.000' }),
       ]);
+      // Junção O4 (F5-D3, ADR-0008 §9): o movimento da venda do PDV fica com sale_id vazio (o turno é travado por último e a FK
+      // não é adiável) e o vínculo é pela ORIGEM: pdv_venda / pdv_cancelamento com o id da venda. Os mesmos números de antes.
       const ledger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
-        SELECT tenant_id, company_id, product_id::text, movement_type, quantity::text, previous_stock::text, resulting_stock::text
+        SELECT tenant_id, company_id, product_id::text, movement_type, quantity::text, previous_stock::text, resulting_stock::text, sale_id::text AS sale_id
         FROM inventory_stock_movements
-        WHERE sale_id = ${sale.json().data.id}::uuid
+        WHERE origin_kind = 'pdv_venda' AND origin_id = ${sale.json().data.id}
       `));
       expect(ledger.rows).toEqual([
         expect.objectContaining({
@@ -209,12 +211,13 @@ describeWithDatabase('tenant isolation through HTTP and PostgreSQL', () => {
           quantity: '-1.000',
           previous_stock: '7.000',
           resulting_stock: '6.000',
+          sale_id: null,
         }),
       ]);
       const cancellationLedger = await context.database.withTenantScope(scopeA, async (db) => db.execute(sql`
         SELECT movement_type, count(*)::int AS count
         FROM inventory_stock_movements
-        WHERE sale_id = ${cancellableSale.json().data.id}::uuid
+        WHERE origin_kind IN ('pdv_venda', 'pdv_cancelamento') AND origin_id = ${cancellableSale.json().data.id}
         GROUP BY movement_type
         ORDER BY movement_type
       `));

@@ -585,3 +585,54 @@ nenhuma bloqueia a F5 em simulação.
 - **D7:** telas da §2.2, §2.3, §2.9; nada calculado no navegador além do troco exibido.
 - **L1:** `terminal_id NOT NULL`, remoção do gatilho de preenchimento, gatilho de dinheiro passa a recusar escrita nas
   colunas antigas, remoção do caminho offline do zustand.
+
+## 9. Histórico
+
+- **14/12 — junção da onda 4 (F5-D3, venda do PDV v2).**
+  - **`sale_id` vazio no movimento de estoque da venda.** A venda v2 trava o turno por ÚLTIMO (T6, §2.3); a FK não adiável de
+    `inventory_stock_movements.sale_id` para `pos_sales` exigiria a venda gravada ANTES do razão (turno antes do estoque).
+    O movimento fica com `sale_id` nulo e o vínculo é pela origem (`origin_kind = 'pdv_venda'`, `origin_id` = id da venda;
+    estorno: `pdv_cancelamento`). Custo se errado: relatório que junte movimento e venda pelo `sale_id` não acha as vendas v2 —
+    quem lê usa a origem (a conferência e o cancelamento já usam).
+  - **Total que não bate na rota antiga.** `POST /api/pos/sales/finalize` passa pelo MESMO núcleo da venda v2; total ou
+    subtotal informados que não batem com os itens (além de 1 centavo do arredondamento em reais) → `422
+    POS_SALE_TOTAL_MISMATCH`, nada gravado (código novo; antes a rota gravava o total informado sem conferir). Custo: cliente
+    antigo que mandava total "ajustado" na mão recebe 422 e precisa mandar o desconto.
+  - **Impressão digital na rota antiga** (`pos-sale-legacy:` + JSON canônico): a mesma chave com outro corpo → `409
+    POS_IDEMPOTENCY_CONFLICT` (H9). Junção O4: a repetição pela chave devolve a venda gravada ANTES de procurar o caixa aberto
+    (comportamento publicado da F2 — o caixa pode ter fechado depois da 1ª tentativa); chave nova sem caixa continua `409
+    POS_REGISTER_REQUIRED` (provado no Postgres em `f5-juncao-o4.integration`).
+  - **Estorno de outras formas no fechamento (conferido na junção, sem mudança).** O esperado do dinheiro só conta dinheiro
+    (inicial, dinheiro entregue, troco, suprimento, sangria e o movimento `cancelamento` do turno); venda mista de um turno
+    anterior cancelada no turno atual entra no atual só pelo dinheiro devolvido — o cartão/Pix não muda nenhuma forma do turno
+    atual nem o fechamento gravado do anterior (que só se recalcula se for reaberto, e só o último turno do terminal reabre).
+  - **NFC-e da venda v2** pela F4 (origem `pdv`, espelho em Vendas sem segunda baixa), provada com o provedor de SIMULAÇÃO dos
+    testes da F4; o emissor HTTP do `open_notas_br` (simulador 4680) é coberto pelos contratos da F4, não por esta origem —
+    PARCIAL até a J2/F10.
+  - **Detector de número de cartão (D4, triagem do FIX-F5-O3c).** Hífens Unicode (U+00AD, U+2010–2015, U+2212) viram o hífen
+    comum e NEL (U+0085) e U+180E viram espaço antes da procura, no serviço e no banco (`dz23_private.f5_contains_card_number`,
+    migração 20261213000450 corrigida no lugar: nada da F5 publicado); bordas 2220/2221/2720/2721 e o limite aceito
+    "13/12/2026 4111 1111 1111 1111" (`cartao: false`) no corpus compartilhado, rodado também no Postgres.
+- **14/12 — FIX-F5-O4b (auditoria do FIX-F5-O4).**
+  - **Pagamentos da rota antiga contra o total do SERVIDOR** (`fitLegacyPayments`, `POST /api/pos/sales/finalize`; o caminho
+    antigo não grava troco). Antes os pagamentos eram conferidos contra o total INFORMADO, que já podia estar 1 centavo longe do
+    servidor: a gaveta chegava a ficar 2 centavos abaixo do registrado e a sobra do empate saía também de Pix/cartão. A regra
+    exata, com S = total do servidor (meio-par, o que se grava), T = total pela regra da tela antiga (meio para cima por linha,
+    `legacyScreenTotals`) e P = Σ pagamentos informados:
+    1. P < S − 1 → recusa. P = S − 1 (a folga de sempre) → o centavo que falta entra no ÚLTIMO pagamento que não é dinheiro; só
+       dinheiro → no último pagamento.
+    2. P > S + máx(1, T − S) → recusa. Senão a sobra (P − S) sai do DINHEIRO, do último pagamento em dinheiro para o primeiro; o
+       que o dinheiro não cobre sai do último pagamento (com valor) **só se for 1 centavo**; 2 ou mais → recusa.
+    3. Recusa = `POS_PAYMENTS_MISMATCH` no núcleo, respondido pela rota antiga com o código que ela publicou (R-F5-14): `409
+       POS_FINANCE_ALLOCATION_MISMATCH`, nada gravado. Forma que zera sai da lista; venda, pagamentos gravados, caixa e título
+       do financeiro = S.
+    Custo: venda da tela antiga com 2+ linhas empatadas paga só em Pix/cartão é recusada (a pessoa refaz com parte em
+    dinheiro, ou na tela nova, que usa a prévia do servidor — a D6/D7 tira o cálculo da tela e o ajuste deixa de existir).
+  - **Lista da rota antiga com teto** (`GET /api/pos/sales` → `SaleV2Service.listAll`): no máximo `LIST_ALL_MAX` (100 000,
+    opção `listAllMax` do serviço) vendas, lidas em páginas de 1 000; passou → `422 POS_SALE_LIST_TOO_LARGE` com a próxima
+    ação (a lista paginada `GET /api/pos/v2/sales`, por cursor ou turno). Nunca a lista cortada calada, nunca a empresa inteira
+    na memória da API.
+  - **Detector de cartão:** "13/12/2026 3526 1211 2223 3300" (só os 4 primeiros grupos de uma chave de NF-e depois de uma data)
+    é `cartao: true` no corpus — falso positivo aceito por desenho (sem o resto da chave é indistinguível de um cartão; prefere-se
+    recusar a gravar um número de cartão), igual no serviço e no banco. O limite "13/12/2026 4111 1111 1111 1111" citado acima
+    já é `cartao: true` desde o FIX-F5-O4 (M2).

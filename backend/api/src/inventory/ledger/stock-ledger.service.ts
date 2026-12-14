@@ -26,7 +26,7 @@ import { isExpired, pickFefo } from './fefo.js';
 import { lotKey, normalizeNewLot, upsertNewLots } from './lot-upsert.js';
 import { NoopInventoryAccountingPort } from './inventory-accounting.port.js';
 import {
-  AVERAGE_OUTFLOW_KINDS, EXPIRED_REFUSED_KINDS, INBOUND_KINDS, InventoryLedgerError, MANUALLY_REVERSIBLE_KINDS, RETURN_OF, SALE_LIKE_KINDS,
+  AVERAGE_OUTFLOW_KINDS, DOCUMENT_REVERSIBLE_KINDS, EXPIRED_REFUSED_KINDS, INBOUND_KINDS, InventoryLedgerError, MANUALLY_REVERSIBLE_KINDS, RETURN_OF, SALE_LIKE_KINDS,
   STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, VALUE_ALLOWED_KINDS, availabilityKey,
 } from './stock-ledger.types.js';
 
@@ -663,7 +663,9 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
         ? original.kind === expected && (!legacy || (item.reversesMovementId !== null && item.kind === 'pos_reversal'))
         : item.kind === 'purchase_return'
           ? original.kind === 'purchase_receipt' && !legacy
-          : item.kind === 'adjustment' && MANUALLY_REVERSIBLE_KINDS.has(original.kind) && !legacy;
+          : item.kind === 'adjustment' && !legacy && (MANUALLY_REVERSIBLE_KINDS.has(original.kind)
+            || (DOCUMENT_REVERSIBLE_KINDS.has(original.kind) && item.reversesMovementId !== null
+              && item.origin.kind === original.originKind && item.origin.id === original.originId));
       if (!allowed) throw new InventoryLedgerError('INVENTORY_MOVEMENT_NOT_REVERSIBLE', undefined, { movementId: original.id, kind: original.kind, requestIndex: item.index });
       // Junção O3 (auditoria F5-O2): o estorno total volta para o MESMO depósito e o MESMO lote da original (o valor exato da
       // saída só faz sentido no saldo de onde ela saiu). Legado sem depósito (antes da abertura) segue a regra antiga.

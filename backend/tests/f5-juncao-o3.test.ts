@@ -32,10 +32,11 @@ afterEach(async () => {
 });
 
 describe('junção F5 onda 3: inventário de acesso e rotas no app real', () => {
-  it('os três fragmentos da onda 3 estão no fim da lista, na ordem C2, B3, B4, com 7, 3 e 12 rotas', () => {
+  it('os três fragmentos da onda 3 vêm logo antes dos da onda 4, na ordem C2, B3, B4, com 7, 3 e 12 rotas', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
-    expect(names.slice(-3)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
-    expect(names.slice(-7, -3)).toEqual(['f5-estoque', 'f5-pdv-turno', 'f5-agenda', 'f5-pdv-tef']);
+    // Junção O4: os 4 fragmentos da onda 4 entram no fim (conferidos em f5-juncao-o4.test.ts).
+    expect(names.slice(-7, -4)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
+    expect(names.slice(-11, -7)).toEqual(['f5-estoque', 'f5-pdv-turno', 'f5-agenda', 'f5-pdv-tef']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
     expect([routes('f5-recebimentos'), routes('f5-lotes'), routes('f5-reservas-transferencias')]).toEqual([7, 3, 12]);
   });

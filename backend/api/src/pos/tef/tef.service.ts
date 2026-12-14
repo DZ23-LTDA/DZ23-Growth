@@ -408,6 +408,34 @@ export class TefService<Tx = unknown> {
   }
 
   /**
+   * F5-D3: desfaz na maquininha a cobrança de uma venda CANCELADA. O cancelamento da venda (transação da D3) já gravou o pedido de
+   * desfazimento na cobrança (`pending_operation = cancelamento`, chave e motivo); aqui, DEPOIS do COMMIT e fora de transação de
+   * banco, a maquininha é chamada e o resultado é gravado numa transação que só trava a cobrança. Idempotente: cobrança já
+   * cancelada, sem pedido de desfazimento ou sem maquininha ligada → devolve como está (a rotina `reconsulta-tef` e a tela mostram o
+   * desfazimento em andamento). Resposta incerta → `incerta` (consulta antes de qualquer nova tentativa).
+   */
+  async completeSaleCancellation(ctx: TefActorContext, id: string): Promise<CardTransaction> {
+    const provider = this.provider;
+    const before = await this.run(ctx.scope, async (tx) => {
+      const found = await this.backend.repository.find(tx, ctx.scope, idOf(id, 'Cobrança'));
+      if (!found) throw new TefError('POS_TEF_TRANSACTION_NOT_FOUND');
+      return found;
+    });
+    if (!provider || before.status !== 'aprovada' || before.pendingOperation !== 'cancelamento' || !before.saleId || !before.cancelIdempotencyKey || !before.providerRef) {
+      return toCardTransaction(before);
+    }
+    const outcome = await this.callProvider(() => provider.cancel({
+      transactionRef: before.providerRef!, amountCents: before.amountCents, idempotencyKey: providerCancelKey(before.id, before.cancelIdempotencyKey!),
+    }));
+    return toCardTransaction(await this.run(ctx.scope, async (tx) => {
+      const current = await this.backend.repository.lock(tx, ctx.scope, before.id);
+      if (!current) throw new TefError('POS_TEF_TRANSACTION_NOT_FOUND');
+      if (current.version !== before.version) return current;
+      return (await this.applyCancelOutcome(tx, ctx, current, outcome)).row;
+    }));
+  }
+
+  /**
    * Avisa a maquininha que o DZ23 gravou a venda (D3 chama DEPOIS do COMMIT da venda, fora de transação). Idempotente: já
    * confirmada → devolve como está. Falha do provedor não desfaz nada: a confirmação pode ser repetida.
    */

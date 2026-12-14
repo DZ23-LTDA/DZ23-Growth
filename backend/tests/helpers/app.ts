@@ -209,6 +209,14 @@ import { inMemoryHoldBackend } from '../../api/src/inventory/reservations/index.
 import { inMemoryTransferBackend } from '../../api/src/inventory/transfers/index.js';
 import type { InventoryReservationPluginDependencies } from '../../api/src/plugins/inventory-reservations.js';
 import type { InventoryTransferPluginDependencies } from '../../api/src/plugins/inventory-transfers.js';
+import { inMemoryCountBackend } from '../../api/src/inventory/counts/index.js';
+import type { InventoryCountPluginDependencies } from '../../api/src/plugins/inventory-counts.js';
+import { inMemoryProductionBackend } from '../../api/src/inventory/production/index.js';
+import type { InventoryProductionPluginDependencies } from '../../api/src/plugins/inventory-production.js';
+import { InMemoryReceivedDocuments, InMemoryXmlEntryRepository, inMemoryXmlEntryBackend } from '../../api/src/purchases/xml-entry/index.js';
+import type { PurchaseXmlEntryPluginDependencies } from '../../api/src/plugins/purchases-xml-entry.js';
+import { fakeSaleV2Backend } from './pos-sale-v2-fake.js';
+import type { PosV2SalesPluginDependencies } from '../../api/src/plugins/pos-v2-sales.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -339,6 +347,14 @@ export type BuildTestAppOptions = {
   inventoryReservations?: InventoryReservationPluginDependencies;
   /** F5-B4: transferências entre depósitos (padrão: em memória). */
   inventoryTransfers?: InventoryTransferPluginDependencies;
+  /** F5-B5: inventário com contagem cega (padrão: em memória). */
+  inventoryCounts?: InventoryCountPluginDependencies;
+  /** F5-B6: ficha técnica e produção (padrão: em memória). */
+  inventoryProduction?: InventoryProductionPluginDependencies;
+  /** F5-C3: entrada por XML (padrão: em memória, com recebimento, razão, notas e entradas próprios e vazios). */
+  purchaseXmlEntry?: PurchaseXmlEntryPluginDependencies;
+  /** F5-D3: venda do PDV v2 (padrão: backend de teste em memória, sem maquininha e sem espelho em Vendas). */
+  posV2Sales?: PosV2SalesPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -738,6 +754,21 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     // F5-B4: reservas/bloqueios e transferências em memória.
     { backend: inMemoryHoldBackend(), ...(options.inventoryReservations ?? {}) },
     { backend: inMemoryTransferBackend(), ...(options.inventoryTransfers ?? {}) },
+    // F5-B5: inventário em memória.
+    { backend: inMemoryCountBackend(), ...(options.inventoryCounts ?? {}) },
+    // F5-B6: ficha técnica e produção em memória.
+    { backend: inMemoryProductionBackend(), ...(options.inventoryProduction ?? {}) },
+    // F5-C3: entrada por XML em memória (o teste do fluxo inteiro passa `backend` com o cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      const receiptBackend = inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
+      return {
+        backend: inMemoryXmlEntryBackend({ receiptBackend, documents: new InMemoryReceivedDocuments(), entries: new InMemoryXmlEntryRepository() }),
+        ...(options.purchaseXmlEntry ?? {}),
+      };
+    })(),
+    // F5-D3: venda do PDV v2 com backend de teste em memória, sem maquininha e sem espelho em Vendas.
+    { backend: fakeSaleV2Backend().backend, tefProvider: null, salesSync: async () => true, ...(options.posV2Sales ?? {}) },
   );
 
   return {

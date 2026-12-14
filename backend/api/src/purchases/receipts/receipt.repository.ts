@@ -81,6 +81,8 @@ function lineOf(row: DbRow): ReceiptLine {
     },
     stockMovementId: textOrNull(row.stock_movement_id),
     lotId: textOrNull(row.lot_id),
+    // F5-C3: nItem da NF-e (recebimento de origem xml); null na linha conferida à mão.
+    xmlItemNumber: row.xml_item_number === null || row.xml_item_number === undefined ? null : Number(row.xml_item_number),
   };
 }
 
@@ -177,11 +179,13 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
     for (const line of record.lines) {
       await tx.execute(sql`
         INSERT INTO public.purchase_receipt_lines (id, tenant_id, company_id, receipt_id, line_no, order_line_id, product_id, qty, purchase_unit, conversion_factor,
-          stock_qty, unit_price_cents, discount_cents, ipi_cents, icms_st_cents, product_cents, cost_cents, lot_code, lot_expires_on, lot_manufactured_on, created_by, updated_by)
+          stock_qty, unit_price_cents, discount_cents, ipi_cents, icms_st_cents, product_cents, cost_cents, lot_code, lot_expires_on, lot_manufactured_on, xml_item_number,
+          created_by, updated_by)
         VALUES (${line.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${record.id}::uuid, ${line.lineNo}, ${line.orderLineId}::uuid, ${line.productId}::uuid,
           ${qtyText(line.qtyMilli)}::numeric, ${line.purchaseUnit}, ${factor4Text(line.conversionFactor4)}::numeric, ${qtyText(line.stockQtyMilli)}::numeric,
           ${line.unitPriceCents}, ${line.discountCents}, ${line.ipiCents}, ${line.icmsStCents}, ${line.productCents}, ${line.costCents}, ${line.lot?.code ?? null},
-          ${line.lot?.expiresOn ?? null}::date, ${line.lot?.manufacturedOn ?? null}::date, ${record.updatedBy ?? record.createdBy}, ${record.updatedBy ?? record.createdBy})`);
+          ${line.lot?.expiresOn ?? null}::date, ${line.lot?.manufacturedOn ?? null}::date, ${line.xmlItemNumber ?? null}::integer,
+          ${record.updatedBy ?? record.createdBy}, ${record.updatedBy ?? record.createdBy})`);
     }
     for (const item of record.divergences) {
       await tx.execute(sql`
@@ -269,7 +273,7 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
              l.unit_price_cents::text AS unit_price_cents, l.discount_cents::text AS discount_cents, l.ipi_cents::text AS ipi_cents,
              l.icms_st_cents::text AS icms_st_cents, l.product_cents::text AS product_cents, l.cost_cents::text AS cost_cents, l.lot_code,
              l.lot_expires_on::text AS lot_expires_on, l.lot_manufactured_on::text AS lot_manufactured_on, l.stock_movement_id::text AS stock_movement_id,
-             l.lot_id::text AS lot_id
+             l.lot_id::text AS lot_id, l.xml_item_number
         FROM public.purchase_receipt_lines AS l
        WHERE l.tenant_id = ${scope.tenantId} AND l.company_id = ${scope.companyId} AND l.receipt_id::text = ANY(${textArray(ids)})
        ORDER BY l.receipt_id, l.line_no, l.id`);

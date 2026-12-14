@@ -24,11 +24,14 @@ const itemSchema = z.object({
   quantity: z.number().positive(), unitPrice: posAdvancedMoneySchema, discount: posAdvancedMoneySchema.optional(),
 }).passthrough();
 const idempotencySchema = z.string().trim().min(8).max(200);
+// Triagem F5-FIXO4C: id de venda sempre em minúsculas (a busca por id já normaliza; a conferência de duplicidade e o índice
+// único comparam o texto — o mesmo id em MAIÚSCULAS não pode virar uma segunda devolução ou comissão).
+const saleIdSchema = z.string().uuid().transform((value) => value.toLowerCase());
 const suspendedSchema = z.object({ operator: z.string().trim().min(1).max(200), clientId: z.string().max(200).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), observations: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
 const quoteSchema = z.object({ validUntil: z.string().date(), clientId: z.string().max(200).optional(), clientName: z.string().max(500).optional(), vendor: z.string().max(200).optional(), items: z.array(itemSchema).min(1).max(500), discount: posAdvancedMoneySchema.default(0), total: posAdvancedMoneySchema, notes: z.string().max(2_000).optional(), idempotencyKey: idempotencySchema }).strict();
-const quotePatchSchema = z.object({ status: z.enum(['aberto', 'convertido', 'expirado', 'cancelado']), convertedSaleId: z.string().max(200).optional() }).strict();
-const returnSchema = z.object({ saleId: z.string().uuid(), operator: z.string().trim().min(1).max(200), refundMethod: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']), reason: z.enum(['defeito', 'arrependimento', 'troca', 'outro']), notes: z.string().max(2_000).optional(), exchangeSaleId: z.string().uuid().optional(), idempotencyKey: idempotencySchema }).strict();
-const commissionSchema = z.object({ saleId: z.string().uuid(), idempotencyKey: idempotencySchema }).strict();
+const quotePatchSchema = z.object({ status: z.enum(['aberto', 'convertido', 'expirado', 'cancelado']), convertedSaleId: z.string().max(200).transform((value) => value.toLowerCase()).optional() }).strict();
+const returnSchema = z.object({ saleId: saleIdSchema, operator: z.string().trim().min(1).max(200), refundMethod: z.enum(['dinheiro', 'pix', 'debito', 'credito', 'vale', 'voucher', 'fiado', 'crediario', 'link']), reason: z.enum(['defeito', 'arrependimento', 'troca', 'outro']), notes: z.string().max(2_000).optional(), exchangeSaleId: saleIdSchema.optional(), idempotencyKey: idempotencySchema }).strict();
+const commissionSchema = z.object({ saleId: saleIdSchema, idempotencyKey: idempotencySchema }).strict();
 const operatorSchema = z.object({ name: z.string().trim().min(1).max(200), pin: z.string().regex(/^\d{4,8}$/u), role: z.enum(['operador', 'supervisor', 'gerente']) }).strict();
 const verifyOperatorSchema = z.object({ pin: z.string().regex(/^\d{4,8}$/u) }).strict();
 const auditActionSchema = z.enum(['abertura_caixa', 'fechamento_caixa', 'sangria', 'suprimento', 'venda_finalizada', 'cancelamento', 'desconto_manual', 'alteracao_preco', 'venda_sem_estoque', 'reimpressao', 'troca', 'devolucao', 'abertura_gaveta', 'fechamento_divergente', 'suspender_venda', 'retomar_venda', 'orcamento_criado', 'orcamento_convertido', 'comissao_paga']);
@@ -120,8 +123,8 @@ export async function handleUpdateQuote(request: FastifyRequest, app: FastifyIns
   const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'sales', action: 'edit' }); await requirePosModule(app, scope); const { id } = posIdParamsSchema.parse(request.params); const body = quotePatchSchema.parse(request.body);
   const context = await quoteContext(request, app, scope, actor.id);
   if (body.status === 'convertido' && body.convertedSaleId) {
-    // A venda do caixa que converteu: concluída, desta empresa (e das unidades de quem pede).
-    const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.convertedSaleId && item.status === 'concluida');
+    // A venda do caixa que converteu: concluída, desta empresa (e das unidades de quem pede). FIX-F5-O4c (M1): pelo id.
+    const sale = await concludedSale(app, scope, body.convertedSaleId);
     if (!sale) {
       // Sem a venda, decide primeiro pelo orçamento (404/403 vêm antes do 422 da venda).
       await assertQuoteEditable(app, context, id);
@@ -172,7 +175,7 @@ async function accessOf(request: FastifyRequest) {
 export async function handleCreateReturn(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-returns', 'create'); await requirePosModule(app, scope); const body = returnSchema.parse(request.body);
   const repeated = await findIdempotent(app, scope, 'pos-returns', body.idempotencyKey); if (repeated) return successResponse(repeated, request.id);
-  const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale) throw new WorkspaceRecordRouteError('POS_RETURN_SALE_NOT_FOUND', 'Venda concluída não encontrada para devolução.');
+  const sale = await concludedSale(app, scope, body.saleId); if (!sale) throw new WorkspaceRecordRouteError('POS_RETURN_SALE_NOT_FOUND', 'Venda concluída não encontrada para devolução.');
   const prior = await listAllWorkspaceRecordItems(app.workspaceRecords, { ...scope, resource: 'pos-returns' }); if (prior.some((item) => item.saleId === body.saleId)) throw new WorkspaceRecordRouteError('POS_RETURN_ALREADY_RECORDED', 'Esta venda já possui devolução ou troca registrada.', 409);
   const payload = { ...body, items: sale.items, refundAmount: sale.total };
   let result: Awaited<ReturnType<typeof createIdempotent>>; try { result = await createIdempotent(request, app, scope, 'pos-returns', body.idempotencyKey, actor.id, payload); } catch (error) { if (isUniqueViolation(error)) throw new WorkspaceRecordRouteError('POS_RETURN_ALREADY_RECORDED', 'Esta venda já possui devolução ou troca registrada.', 409); throw error; }
@@ -199,7 +202,7 @@ export async function handleDeleteCommissionRule(request: FastifyRequest, _app: 
 export async function handleCreateCommission(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireAccess(request, { resource: 'pos', action: 'create' }); await requirePosModule(app, scope);
   const body = commissionSchema.parse(request.body);
-  const sale = (await app.pos.listSales(scope)).find((item) => item.id === body.saleId && item.status === 'concluida'); if (!sale) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_FOUND', 'Venda concluída não encontrada.');
+  const sale = await concludedSale(app, scope, body.saleId); if (!sale) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_FOUND', 'Venda concluída não encontrada.');
   const result = await createCommissionForSale(request, app, scope, sale, actor.id);
   if (!result.salesDocumentId) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALE_NOT_RECORDED', 'A venda tem item fora do catálogo e não foi para Vendas. Cadastre o item no catálogo e tente de novo.', 409);
   if (!result.salespersonId) throw new WorkspaceRecordRouteError('POS_COMMISSION_SALESPERSON_NOT_FOUND', 'O vendedor desta venda não está cadastrado (ou há dois com o mesmo nome). Cadastre o vendedor em Configurações › Vendas e tente de novo.', 409);
@@ -272,6 +275,15 @@ export async function handleVerifyOperator(request: FastifyRequest, app: Fastify
 export async function handleCreateAudit(request: FastifyRequest, app: FastifyInstance) {
   const actor = requireAuthentication(request); const scope = resolveScope(request, 'workspace:data:write'); await requireWorkspaceAccess(request, 'pos-audit', 'create'); await requirePosModule(app, scope); const body = auditSchema.parse(request.body);
   return successResponse(await audit(request, app, scope, actor.id, body), request.id);
+}
+
+/**
+ * FIX-F5-O4c (M1): a venda concluída do caixa pelo id (`findSale`), com o MESMO alcance da lista antiga (empresa + unidades da
+ * sessão, sem "só os seus"). Antes lia a lista inteira (`listSales`, até 100 mil vendas; acima do teto, 422) para achar UMA.
+ */
+async function concludedSale(app: FastifyInstance, scope: { tenantId: string; companyId: string; businessUnitIds: string[] }, saleId: string): Promise<PosSale | undefined> {
+  const sale = await app.pos.findSale(scope, saleId);
+  return sale && sale.status === 'concluida' ? sale : undefined;
 }
 
 function resolveScope(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write') {

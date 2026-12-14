@@ -48,6 +48,14 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   inventory_reservations: ['inventory'],
   inventory_blocks: ['inventory'],
   inventory_transfers: ['inventory'],
+  // Junção F5 onda 4: inventário (B5), ficha técnica e produção (B6), entrada por XML e vínculo do fornecedor (C3) e a venda do
+  // PDV v2 (D3: venda e cancelamento). Os valores vão em chaves `*Cents` (o corte de custo da trilha, R-F5-08, já cobre).
+  inventory_counts: ['inventory'],
+  inventory_bills_of_materials: ['inventory'],
+  production_orders: ['inventory'],
+  purchase_xml_entries: ['purchases'],
+  purchase_supplier_product_links: ['purchases'],
+  pos_sales: ['pos'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],

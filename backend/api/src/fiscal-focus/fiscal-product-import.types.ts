@@ -19,6 +19,11 @@ export interface FiscalProductImportResult {
   updated: number;
   products: Array<{ id: string; sku: string; name: string }>;
   replayed: boolean;
+  /**
+   * FIX-F5-O4b (B2): produtos da nota que entraram no estoque com custo desconhecido (valor 0; algum valor da nota fora do
+   * formato, total que não fecha ou item descartado). Vem do serviço; o registro gravado da importação não o guarda.
+   */
+  costUnknownItems?: number;
 }
 
 export interface FiscalProductImportRepository {

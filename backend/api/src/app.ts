@@ -153,6 +153,10 @@ import { registerPurchaseReceiptsRoutes, type PurchaseReceiptsPluginDependencies
 import { registerInventoryLotsRoutes, type InventoryLotsPluginDependencies } from './plugins/inventory-lots.js';
 import { registerInventoryReservationRoutes, type InventoryReservationPluginDependencies } from './plugins/inventory-reservations.js';
 import { registerInventoryTransferRoutes, type InventoryTransferPluginDependencies } from './plugins/inventory-transfers.js';
+import { registerInventoryCountRoutes, type InventoryCountPluginDependencies } from './plugins/inventory-counts.js';
+import { registerInventoryProductionRoutes, type InventoryProductionPluginDependencies } from './plugins/inventory-production.js';
+import { registerPurchaseXmlEntryRoutes, type PurchaseXmlEntryPluginDependencies } from './plugins/purchases-xml-entry.js';
+import { registerPosV2SalesRoutes, type PosV2SalesPluginDependencies } from './plugins/pos-v2-sales.js';
 import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';
 import { postgresServiceOrderBackend } from './service-orders/index.js';
 import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
@@ -440,6 +444,14 @@ export async function buildApp(
   inventoryReservations: InventoryReservationPluginDependencies = {},
   // F5-B4: transferência entre depósitos (rascunho, prévia, conclusão atômica, cancelar). App de teste: em memória. Padrão: Postgres.
   inventoryTransfers: InventoryTransferPluginDependencies = {},
+  // F5-B5: inventário com contagem cega e ajuste aprovado (abrir, contar, encerrar, revisar, aprovar, cancelar). App de teste: em memória. Padrão: Postgres.
+  inventoryCounts: InventoryCountPluginDependencies = {},
+  // F5-B6: ficha técnica e produção (versões, ordem, prévia, conclusão, cancelar, estorno). App de teste: em memória. Padrão: Postgres.
+  inventoryProduction: InventoryProductionPluginDependencies = {},
+  // F5-C3: entrada de compra pelo XML da nota recebida (uma entrada por nota). App de teste: em memória. Padrão: Postgres + app.storage.
+  purchaseXmlEntry: PurchaseXmlEntryPluginDependencies = {},
+  // F5-D3: venda do PDV v2 (vender, prévia, lista, cancelar com prévia). App de teste: backend de teste. Padrão: Postgres + TEF_PROVIDER.
+  posV2Sales: PosV2SalesPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -876,14 +888,22 @@ export async function buildApp(
   await registerInventoryLotsRoutes(app, inventoryLots);
   await registerInventoryReservationRoutes(app, inventoryReservations);
   await registerInventoryTransferRoutes(app, inventoryTransfers);
+  // F5 onda 4 (junção): inventário (B5) e ficha técnica e produção simples (B6), sobre o razão v2.
+  await registerInventoryCountRoutes(app, inventoryCounts);
+  await registerInventoryProductionRoutes(app, inventoryProduction);
   await registerPurchaseOrdersRoutes(app, purchases);
   await registerPurchaseQuotationsRoutes(app, purchases);
   // F5 onda 3 (junção): recebimento de compra (C2); usa app.access e app.auditTrail; razão de estoque pela porta (mesma tx).
   await registerPurchaseReceiptsRoutes(app, purchaseReceipts);
+  // F5 onda 4 (junção): entrada por XML (C3) — recebimento da C2 em modo XML, razão pela porta, nota recebida lida pela porta (mesma tx).
+  await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry);
   await registerPosTerminalRoutes(app, posTerminals);
   // F5 onda 2 (junção): turno do PDV (D2) e maquininha/TEF (D4), depois dos terminais; usam app.access e app.auditTrail.
   await registerPosV2Routes(app, posV2);
   await registerPosTefRoutes(app, posTef);
+  // F5 onda 4 (junção): venda do PDV v2 (D3); usa app.access, app.auditTrail, app.pos e app.posSales (o plugin público do PDV
+  // decora os dois antes).
+  await registerPosV2SalesRoutes(app, posV2Sales);
   await registerServiceOrderRoutes(app, serviceOrders);
   // F5 onda 2 (junção): agenda tipada (E2), logo depois das ordens de serviço.
   await registerAppointmentRoutes(app, appointments);

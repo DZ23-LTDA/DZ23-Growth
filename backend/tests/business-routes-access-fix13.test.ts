@@ -140,8 +140,10 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
     finalizeSale: vi.spyOn(context.app.pos, 'finalizeSale').mockRejectedValue(reached()),
     cancelSale: vi.spyOn(context.app.pos, 'cancelSale').mockRejectedValue(reached()),
     createCashMovement: vi.spyOn(context.app.pos, 'createCashMovement').mockRejectedValue(reached()),
-    // Devolução e comissão procuram a venda concluída: nenhuma aqui (responde 4xx conhecido).
+    // A lista de vendas do caixa (GET /api/pos/sales): nenhuma aqui.
     listSales: vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([]),
+    // FIX-F5-O4c (M1): devolução, comissão e conversão procuram a venda concluída pelo id: nenhuma aqui (responde 4xx conhecido).
+    findSale: vi.spyOn(context.app.pos, 'findSale').mockResolvedValue(undefined),
   };
   // FIX-F5-O0: o "só os seus" do caixa lê o dono do turno; sem banco, nenhum turno é conhecido (o serviço decide).
   const noShift = async () => ({ found: false });

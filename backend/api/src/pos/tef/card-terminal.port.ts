@@ -110,7 +110,13 @@ export function isCardNumber(digits: string): boolean {
  * FIX-F5-O3b (R3): todo espaço Unicode (tab, quebra, NBSP, espaço fino, ideográfico, de largura zero…) vira o espaço comum
  * antes de procurar o cartão. A MESMA lista está no banco (`dz23_private.f5_contains_card_number`).
  */
-const SPACE_CHARACTERS = /[\t\n\v\f\r \u00a0\u1680\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]/gu;
+const SPACE_CHARACTERS = /[\t\n\v\f\r \u0085\u00a0\u1680\u180e\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]/gu;
+/**
+ * Junção O4 (triagem do FIX-F5-O3c): todo hífen Unicode (hífen, hífen inseparável, traço numérico, meia-risca, travessão,
+ * barra horizontal, sinal de menos e o hífen invisível U+00AD) vira o hífen comum antes de procurar o cartão; NEL (U+0085)
+ * e U+180E entram na troca por espaço acima. A MESMA troca está no banco (`dz23_private.f5_contains_card_number`).
+ */
+const HYPHEN_CHARACTERS = /[\u00ad\u2010-\u2015\u2212]/gu;
 /** FIX-F5-O3c (B1): espaços repetidos (depois da troca acima) viram um só — "4111  1111 1111 1111" tem um separador só. */
 const REPEATED_SPACES = / {2,}/gu;
 /** Cada grupo de dígitos com o que vem depois dele até o próximo dígito (o separador, se for um). */
@@ -123,25 +129,45 @@ const SEPARATOR_RUN = /^[ .:/_,-]+$/u;
  *   - 4-6-5 (Amex) e 4-6-4 (Diners): o grupo de 6 já as separa de uma sequência de grupos de 4 (sem conferir vizinhos);
  *   - 4-4-4-4 e 4-4-4-1..7 (até 19 dígitos): só quando os grupos logo fora da janela (se existirem) NÃO têm 4 dígitos — a
  *     chave de NF-e em grupos de 4 e a referência "2026-0001-0002-0003-0004" continuam fora; "4111 1111 1111 1111 12/28",
- *     "150 4111 1111 1111 1111" e a data antes do cartão passam a contar.
+ *     "150 4111 1111 1111 1111" e a data ISO antes do cartão ("2026-12-13 4111 1111 1111 1111": o último grupo da data tem
+ *     2 dígitos) passam a contar. FIX-F5-O4 (M2): o grupo de 4 que é o ANO de uma data `dd[/.-]mm[/.-](19|20)aa` (dia 1–31,
+ *     mês 1–12, o mesmo separador entre os três) não conta como "vizinho de 4" — "13/12/2026 4111 1111 1111 1111" (antes um
+ *     limite aceito) é cartão; a chave de NF-e em grupos de 4 depois da data continua fora (o vizinho dela é outro grupo dela).
  */
-function cardWindows(lengths: readonly number[]): Array<[number, number]> {
+function cardWindows(lengths: readonly number[], dateYear: readonly boolean[]): Array<[number, number]> {
   const windows: Array<[number, number]> = [];
+  const fourDigitNeighbor = (index: number) => lengths[index] === 4 && dateYear[index] !== true;
   for (let start = 0; start < lengths.length; start += 1) {
     const [first, second, third, fourth] = [lengths[start], lengths[start + 1], lengths[start + 2], lengths[start + 3]];
     if (first === 4 && second === 6 && (third === 5 || third === 4)) windows.push([start, start + 3]);
     if (first === 4 && second === 4 && third === 4 && fourth !== undefined && fourth >= 1 && fourth <= 7
-        && lengths[start - 1] !== 4 && lengths[start + 4] !== 4) {
+        && !fourDigitNeighbor(start - 1) && !fourDigitNeighbor(start + 4)) {
       windows.push([start, start + 4]);
     }
   }
   return windows;
 }
 
+/** FIX-F5-O4 (M2): separador de data (um caractere só, o mesmo entre dia, mês e ano). */
+const DATE_SEPARATOR = /^[/.-]$/u;
+const DATE_YEAR = /^(19|20)[0-9]{2}$/u;
+const DAY_OR_MONTH = /^[0-9]{1,2}$/u;
+
+/** O grupo `current` é o ano de uma data `dd[/.-]mm[/.-](19|20)aa` formada com os dois grupos antes dele? */
+function isDateYear(beforePrevious: { digits: string; after: string } | null, previous: { digits: string; after: string } | null, current: string): boolean {
+  if (!beforePrevious || !previous || !DATE_YEAR.test(current)) return false;
+  if (!DATE_SEPARATOR.test(beforePrevious.after) || previous.after !== beforePrevious.after) return false;
+  if (!DAY_OR_MONTH.test(beforePrevious.digits) || !DAY_OR_MONTH.test(previous.digits)) return false;
+  const day = Number(beforePrevious.digits);
+  const month = Number(previous.digits);
+  return day >= 1 && day <= 31 && month >= 1 && month <= 12;
+}
+
 /**
  * Algum trecho do texto é um número de cartão (`isCardNumber`)? FIX-F5-O3b (R3) e FIX-F5-O3c, a regra que o serviço e o
  * banco seguem:
- *   - todo espaço Unicode vira o espaço comum e espaços repetidos viram um (B1);
+ *   - todo hífen Unicode vira o hífen comum, todo espaço Unicode (NEL e U+180E inclusive) vira o espaço comum e espaços
+ *     repetidos viram um (B1; junção O4);
  *   - CONTÍGUO: um grupo de dígitos sem separador, de 13 a 19 dígitos, primeiro dígito 2–6 (2 só de 2221 a 2720, B2) e Luhn
  *     → cartão (uma sequência maior, como a chave de NF-e de 44 dígitos, não é);
  *   - FORMATADO: grupos com o MESMO separador entre si formam uma corrente (espaço, ponto, dois-pontos, barra, sublinhado,
@@ -154,27 +180,37 @@ function cardWindows(lengths: readonly number[]): Array<[number, number]> {
 export function containsCardNumber(text: string): boolean {
   const candidates: string[] = [];
   let chain: string[] = [];
+  // FIX-F5-O4 (M2): ao lado de cada grupo da corrente, se ele é o ano de uma data dd/mm/aaaa (não conta como vizinho de 4).
+  let years: boolean[] = [];
   let separator: string | null = null;
   const flush = () => {
-    for (const [from, to] of cardWindows(chain.map((group) => group.length))) candidates.push(chain.slice(from, to).join(''));
+    for (const [from, to] of cardWindows(chain.map((group) => group.length), years)) candidates.push(chain.slice(from, to).join(''));
   };
+  let beforePrevious: { digits: string; after: string } | null = null;
   let previous: { digits: string; after: string } | null = null;
-  for (const match of text.replace(SPACE_CHARACTERS, ' ').replace(REPEATED_SPACES, ' ').matchAll(DIGIT_GROUP)) {
+  let previousYear = false;
+  for (const match of text.replace(HYPHEN_CHARACTERS, '-').replace(SPACE_CHARACTERS, ' ').replace(REPEATED_SPACES, ' ').matchAll(DIGIT_GROUP)) {
     const current = { digits: match[1]!, after: match[2]! };
+    const currentYear = isDateYear(beforePrevious, previous, current.digits);
     if (current.digits.length >= 13 && current.digits.length <= 19) candidates.push(current.digits);
     if (previous === null || !SEPARATOR_RUN.test(previous.after)) {
       flush();
       chain = [current.digits];
+      years = [currentYear];
       separator = null;
     } else if (separator === null || previous.after === separator) {
       chain.push(current.digits);
+      years.push(currentYear);
       separator = previous.after;
     } else {
       flush();
       chain = [previous.digits, current.digits];
+      years = [previousYear, currentYear];
       separator = previous.after;
     }
+    beforePrevious = previous;
     previous = current;
+    previousYear = currentYear;
   }
   flush();
   return candidates.some(isCardNumber);

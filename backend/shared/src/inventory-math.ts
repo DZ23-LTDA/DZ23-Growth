@@ -135,6 +135,30 @@ export function proportionalValue(
   return Math.min(share, remainingValue);
 }
 
+/**
+ * F5-B5 (ADR-0007 §2.6 (2) e §5): valor da SOBRA de inventário (ajuste para mais sem vínculo). Entra pela quantidade × custo
+ * médio da ÚLTIMA posição não zerada, numa fórmula só: `divideRoundHalfEven(valorRef × qtdSobra, qtdRef)` (NBR 5891). A
+ * referência é a posição atual se a quantidade é > 0; com saldo zero, a do movimento mais recente do caminho novo com saldo
+ * > 0 (o razão lê); `null` se o produto nunca teve posição — aí valor 0 e custo desconhecido. Sobra MAIOR que o saldo é
+ * aceita (é multiplicação pelo custo médio, não saída).
+ */
+export function surplusValue(reference: StockPosition | null, surplusQtyMilli: number): { valueCents: number; costUnknown: boolean } {
+  const qty = assertQtyMilli(surplusQtyMilli, 'surplusQtyMilli');
+  if (qty === 0) {
+    throw new InventoryMathError('INVENTORY_QUANTITY_INVALID', 'Sobra sem quantidade: informe a quantidade que sobrou (maior que zero).', 'surplusQtyMilli');
+  }
+  if (reference === null) return { valueCents: 0, costUnknown: true };
+  const current = assertPosition(reference);
+  if (current.qtyMilli === 0) {
+    throw new InventoryMathError(
+      'INVENTORY_POSITION_INVALID',
+      'A posição de referência da sobra precisa ter saldo maior que zero (a atual ou a última não zerada). Rode a conferência do estoque.',
+      'reference',
+    );
+  }
+  return { valueCents: fromValueBig(divideRoundHalfEven(BigInt(current.valueCents) * BigInt(qty), BigInt(current.qtyMilli))), costUnknown: false };
+}
+
 /** Custo unitário médio em reais com 4 casas, SÓ para exibir ("11.0000"); NBR 5891 na 4ª casa; sem saldo → "0.0000". */
 export function averageUnitCostDisplay(pos: StockPosition): string {
   const current = assertPosition(pos);

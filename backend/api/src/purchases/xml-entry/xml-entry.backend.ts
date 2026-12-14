@@ -1,0 +1,58 @@
+import { PurchaseReceiptService } from '../receipts/receipt.service.js';
+import { postgresReceiptBackend } from '../receipts/receipt.backend.js';
+import { PostgresReceivedDocumentReader, storageXmlStore } from './received-document.reader.js';
+import { PostgresXmlEntryRepository } from './xml-entry.repository.js';
+
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { LedgerSqlClient, StockLedgerPort } from '../../inventory/ledger/index.js';
+import type { PurchaseScope } from '../purchases.types.js';
+import type { InMemoryReceiptBackend } from '../receipts/receipt.backend.js';
+import type { ReceiptPayablePort } from '../receipts/receipt.types.js';
+import type { InMemoryReceivedDocuments } from './received-document.reader.js';
+import type { XmlEntryBackend } from './xml-entry.service.js';
+import type { InMemoryXmlEntryRepository } from './xml-entry.repository.js';
+
+/**
+ * F5-C3: montagem da entrada por XML. Postgres: UMA transação por operação (`withTenantScope` das compras); o recebimento,
+ * o razão, a leitura da nota e a entrada recebem a MESMA `tx` (nenhuma segunda conexão). Memória: a transação do
+ * recebimento (fila, razão em memória que desfaz o estoque) mais o desfazer das entradas e vínculos se o trabalho falha.
+ */
+export function postgresXmlEntryBackend(database: DatabaseService, options: {
+  storage?: { getObject(key: string): Promise<{ body: Uint8Array }> } | undefined;
+  ledger?: StockLedgerPort<LedgerSqlClient>;
+  payable?: ReceiptPayablePort<DatabaseTransaction>;
+  now?: () => Date;
+} = {}): XmlEntryBackend<DatabaseTransaction> {
+  const receiptBackend = postgresReceiptBackend(database, options.ledger);
+  return {
+    receipts: new PurchaseReceiptService<DatabaseTransaction>({ backend: receiptBackend, ...(options.now ? { now: options.now } : {}), ...(options.payable ? { payable: options.payable } : {}) }),
+    documents: new PostgresReceivedDocumentReader(),
+    xml: storageXmlStore(options.storage),
+    entries: new PostgresXmlEntryRepository(),
+    transaction: (scope: PurchaseScope, work) => receiptBackend.transaction(scope, work),
+  };
+}
+
+export function inMemoryXmlEntryBackend(options: {
+  receiptBackend: InMemoryReceiptBackend;
+  documents: InMemoryReceivedDocuments;
+  entries: InMemoryXmlEntryRepository;
+  payable?: ReceiptPayablePort<unknown>;
+  now?: () => Date;
+}): XmlEntryBackend<unknown> {
+  return {
+    receipts: new PurchaseReceiptService<unknown>({ backend: options.receiptBackend, ...(options.now ? { now: options.now } : {}), ...(options.payable ? { payable: options.payable } : {}) }),
+    documents: options.documents,
+    xml: options.documents,
+    entries: options.entries,
+    transaction: <T>(scope: PurchaseScope, work: (tx: unknown) => Promise<T>): Promise<T> => options.receiptBackend.transaction(scope, async (tx) => {
+      const snapshot = options.entries.snapshot();
+      try {
+        return await work(tx);
+      } catch (error) {
+        options.entries.restore(snapshot);
+        throw error;
+      }
+    }),
+  };
+}

@@ -176,6 +176,8 @@ export async function registerPublicFiscalFocusRoutes(
 
   app.post('/api/fiscal/imports/received-nfe', {
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }),
+    // FIX-F5-O4c (B3): o contrato da resposta, com `costUnknownItems` (FIX-F5-O4b B2), documentado no OpenAPI.
+    schema: receivedInvoiceImportRouteSchema,
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -290,6 +292,54 @@ export async function registerPublicFiscalFocusRoutes(
 const protectedSchema = {
   tags: ['fiscal'],
   security: [{ bearerAuth: [] }],
+};
+
+/**
+ * FIX-F5-O4c (B3): resposta da importação de produtos pela chave de uma NF-e recebida (`FiscalProductImportResult`). Os objetos
+ * aceitam campos a mais (`additionalProperties`): o esquema documenta, não corta a resposta.
+ */
+export const receivedInvoiceImportRouteSchema = {
+  ...protectedSchema,
+  summary: 'Importa os produtos de uma NF-e recebida pela chave de acesso',
+  description: 'Lê a nota recebida na Focus NFe pela chave de acesso e cria ou atualiza os produtos dela no catálogo, com a entrada no '
+    + 'estoque pelo razão. Repetir a mesma chave devolve o mesmo resultado (`replayed`). Exige fiscal: criar.',
+  response: {
+    200: {
+      description: 'Importação feita (ou repetida)',
+      type: 'object',
+      additionalProperties: true,
+      properties: {
+        success: { type: 'boolean' },
+        data: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            accessKey: { type: 'string', description: 'Chave de acesso da nota (44 dígitos).' },
+            businessUnitId: { type: 'string', description: 'Unidade de negócio da entrada no estoque (sem unidade: a empresa).' },
+            created: { type: 'integer', description: 'Produtos criados no catálogo.' },
+            updated: { type: 'integer', description: 'Produtos já existentes atualizados.' },
+            products: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: true,
+                properties: { id: { type: 'string' }, sku: { type: 'string' }, name: { type: 'string' } },
+              },
+            },
+            replayed: { type: 'boolean', description: 'true quando a mesma chave já tinha sido importada (nada gravado de novo).' },
+            costUnknownItems: {
+              type: 'integer',
+              minimum: 0,
+              description: 'Produtos da nota que entraram no estoque com custo desconhecido (valor 0): algum valor da nota fora do formato, '
+                + 'total que não fecha ou item descartado. Calculado a cada chamada (inclusive na repetição); o registro da importação não o guarda.',
+            },
+          },
+        },
+        requestId: { type: 'string' },
+        timestamp: { type: 'string', format: 'date-time' },
+      },
+    },
+  },
 };
 
 /**

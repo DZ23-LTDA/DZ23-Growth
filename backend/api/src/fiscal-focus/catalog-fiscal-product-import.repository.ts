@@ -41,9 +41,22 @@ export interface FiscalImportLedger<Tx = unknown> {
   isDuplicate(error: unknown): boolean;
 }
 
-/** Entrada de estoque da nota para o item (movimento + saldo da unidade, quando houver). */
+/**
+ * Entrada de estoque da nota para o item (movimento + saldo da unidade, quando houver). FIX-F5-O4 (M3): a entrada leva o
+ * PRÓPRIO produto da nota (`product`, com o que o razão precisa) — quem grava nunca casa entradas e produtos pela posição.
+ * FIX-F5-O4b (B3): `product` é OBRIGATÓRIO (sem ele a entrada não teria custo, lote nem nItem da nota); a entrada sem ele é
+ * recusada com erro explícito (`FISCAL_IMPORT_STOCK_PRODUCT_REQUIRED`).
+ */
+export interface FiscalStockEntry {
+  accessKey: string;
+  productId: string;
+  quantity: number;
+  businessUnitId?: string;
+  product: FiscalImportedProduct;
+}
+
 export interface FiscalStockEntries<Tx = unknown> {
-  record(tx: Tx, context: FiscalActorContext, entry: { accessKey: string; productId: string; quantity: number; businessUnitId?: string }): Promise<void>;
+  record(tx: Tx, context: FiscalActorContext, entry: FiscalStockEntry): Promise<void>;
 }
 
 export type FiscalImportAuditWriter<Tx = unknown> = (events: readonly AuditEvent[], tx: Tx) => Promise<void>;
@@ -90,7 +103,7 @@ export class CatalogFiscalProductImportRepository<Tx = unknown> implements Fisca
             result.created += 1;
           }
           result.products.push({ id: item.id, sku: product.sku, name: item.name });
-          await stock?.record(tx, context, { accessKey, productId: item.id, quantity: product.quantity, ...(businessUnitId ? { businessUnitId } : {}) });
+          await stock?.record(tx, context, { accessKey, productId: item.id, quantity: product.quantity, product, ...(businessUnitId ? { businessUnitId } : {}) });
         }
         await audit(events, tx);
         await ledger.save(tx, scope, accessKey, context.actorId, result);

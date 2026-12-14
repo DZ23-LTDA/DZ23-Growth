@@ -7,6 +7,8 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { InventoryStockService } from '../api/src/inventory/index.js';
 import { PosRepository } from '../api/src/pos/index.js';
+import { SaleV2Service, postgresSaleV2Backend } from '../api/src/pos/sales-v2/index.js';
+import { companyBusinessUnitIds } from '../api/src/plugins/pos-v2-sales.js';
 import { validEnv } from './helpers/env.js';
 import {
   adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies,
@@ -89,13 +91,25 @@ describeWithDatabase('F5-B2 passo 0: venda do PDV num caixa com unidade de negó
     expect(sale.status).toBe('concluida');
     expect(await stockOf()).toEqual({ company: '8.000', unit: '8.000' });
     await adminCompanyScope(admin, scope);
+    // F5-D3: a venda do PDV (v2 e rota antiga) liga o movimento pela origem (pdv_venda + id da venda); sale_id fica nulo, porque a FK não deferível para pos_sales travaria o turno antes do estoque.
     const { rows } = await admin.query<{ quantity: string; business_unit_id: string; previous_unit_stock: string; resulting_unit_stock: string; previous_stock: string; resulting_stock: string }>(
       `SELECT quantity::text, business_unit_id::text, previous_unit_stock::text, resulting_unit_stock::text, previous_stock::text, resulting_stock::text
-         FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2 AND sale_id = $3 AND movement_type = 'pos_sale'`,
+         FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2 AND origin_kind = 'pdv_venda' AND origin_id = $3 AND movement_type = 'pos_sale'`,
       [scope.tenantId, scope.companyId, sale.id]);
     expect(rows).toEqual([{
       quantity: '-2.000', business_unit_id: unitId, previous_unit_stock: '10.000', resulting_unit_stock: '8.000', previous_stock: '10.000', resulting_stock: '8.000',
     }]);
+  });
+
+  it('FIX-F5-O4 M5: o dono sem vínculo de unidade lê a venda da unidade pelas unidades da empresa; a lista vazia (quem não é dono) não lê', async () => {
+    expect(saleId).not.toBe('');
+    const sales = new SaleV2Service(postgresSaleV2Backend(database));
+    const ownerUnits = await companyBusinessUnitIds(database, scope);
+    expect(ownerUnits).toEqual([unitId]);
+    const ctx = (businessUnitIds: string[]) => ({ scope: { ...scope, businessUnitIds }, actorId: 'dono-sem-vinculo', ownerOnly: false, foreignShift: 'not_found' as const,
+      audit: async () => undefined });
+    expect(await sales.get(ctx(ownerUnits), saleId)).toMatchObject({ id: saleId, businessUnitId: unitId });
+    await expect(sales.get(ctx([]), saleId)).rejects.toMatchObject({ code: 'POS_SALE_NOT_FOUND', statusCode: 404 });
   });
 
   it('cancelar a venda do PDV com unidade devolve a empresa e a unidade', async () => {

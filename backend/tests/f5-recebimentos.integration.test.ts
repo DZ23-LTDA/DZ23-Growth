@@ -16,6 +16,7 @@ import { PurchaseReceiptError } from '../api/src/purchases/receipts/receipt.erro
 import { PurchaseReceiptService } from '../api/src/purchases/receipts/receipt.service.js';
 import { validEnv } from './helpers/env.js';
 import { runDownStatementByStatement } from './helpers/f5-down-transacao.js';
+import { undoLaterF5Migrations } from './helpers/f5-downs-posteriores.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { BUYER_APPROVER, OWN_ONLY_BUYER, accessWith } from './helpers/purchase-fixtures.js';
@@ -441,6 +442,8 @@ describeWithDatabase('F5-C2: recebimento de compra no PostgreSQL (duas conexões
     }
     await admin.query('BEGIN');
     try {
+      // Junção F5 onda 4 (C3): o down/ da 000700 (FK para o recebimento, coluna e CHECK da linha) roda antes.
+      expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213000700_f5_entrada_por_xml.sql']);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of RECEIPT_TABLES) await admin.query(`DELETE FROM public.${table}`);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);

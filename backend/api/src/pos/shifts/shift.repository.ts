@@ -308,8 +308,8 @@ export class PostgresShiftRepository implements ShiftRepository<DatabaseTransact
     const refundsByMethod: Partial<Record<ShiftClosingMethod, number>> = {};
     for (const row of payments.rows as Array<{ method: ShiftClosingMethod; cents: string; canceled_cents: string }>) {
       paymentsByMethod[row.method] = centsFromDb(row.cents);
-      // Caminho antigo (até a D3): o cancelamento sempre fica no turno da venda; o dinheiro devolvido é o movimento
-      // `cancelamento` do turno (abaixo) e as outras formas são estornadas pelos pagamentos da venda cancelada.
+      // Estornos por forma, EXCETO dinheiro (FIX-F5-O4, B8): o dinheiro devolvido é só o movimento `cancelamento` do turno
+      // (abaixo); as outras formas são estornadas pelos pagamentos das vendas DESTE turno que estão canceladas.
       if (row.method !== 'dinheiro') refundsByMethod[row.method] = centsFromDb(row.canceled_cents);
     }
     const byType = new Map((movements.rows as Array<{ type: string; cents: string; quantity: number }>).map((row) => [row.type, row] as const));

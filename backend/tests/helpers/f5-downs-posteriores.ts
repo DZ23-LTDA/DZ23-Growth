@@ -8,13 +8,17 @@ import type { Client } from 'pg';
  * esta função logo depois do BEGIN: ela esvazia, só dentro da transação, o que cada down/ posterior recusaria (o dono da
  * tabela desliga o gatilho de só-inserção) e roda esses downs. Tudo volta no ROLLBACK do teste.
  *
- *   000200 (razão v2, B1)          ← 000550 (transferências, B4: FK para depósito, lote e empresa; colunas no bloqueio),
+ *   000200 (razão v2, B1)          ← 000700 (entrada por XML, C3: recebimento em modo XML), 000650 (ficha técnica e produção,
+ *                                    B6: FK para o depósito), 000600 (inventário, B5: FK para depósito e lote),
+ *                                    000550 (transferências, B4: FK para depósito, lote e empresa; colunas no bloqueio),
  *                                    000520 (alertas de validade, B3: FK para o lote e o gatilho de só-inserção da B1),
  *                                    000500 (recebimentos, C2: FK para depósito e lote) e 000370 (subtransação do razão, B2)
- *   000300 (PDV em centavos, D1)   ← 000450 (cobranças no cartão, D4: FK para venda, turno e terminal) e
- *                                    000380 (evento estorno_venda, D2: CHECKs de pos_shift_events)
+ *   000300 (PDV em centavos, D1)   ← 000750 (venda do PDV v2, D3: FK do terminal da venda), 000450 (cobranças no cartão, D4:
+ *                                    FK para venda, turno e terminal) e 000380 (evento estorno_venda, D2: CHECKs de pos_shift_events)
  *   000350 (ordens de serviço, E1) ← 000400 (agenda, E2: FK do agendamento para a OS)
- *   000250 (compras, C1)           ← 000500 (recebimentos, C2: FK do recebimento para o pedido e a linha do pedido)
+ *   000250 (compras, C1)           ← 000700 (entrada por XML, C3) e 000500 (recebimentos, C2: FK do recebimento para o pedido e
+ *                                    a linha do pedido)
+ *   000500 (recebimentos, C2)      ← 000700 (entrada por XML, C3: FK do recebimento, coluna xml_item_number e o CHECK do produto)
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -76,14 +80,72 @@ const TRANSFERS: LaterDown = {
   ],
 };
 
-const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350', readonly LaterDown[]> = {
-  '000200': [TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [RECEIPTS],
-  '000300': [TEF, REFUND_EVENT],
+// F5-B5 (junção O4): a 000600 aponta FK para depósito e lote (inventory_counts → inventory_locations; inventory_count_items →
+// inventory_lots). O down/ recusa com inventário gravado; os gatilhos recusam apagar: nesta transação (desfeita no fim) o
+// dado sai antes (a política *_migrator USING true deixa o migrador apagar todas as empresas).
+const COUNTS: LaterDown = {
+  migration: '20261213000600_f5_inventario.sql',
+  table: 'public.inventory_counts',
+  prepare: [
+    ...['inventory_count_items', 'inventory_counts'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.inventory_count_items', 'DELETE FROM public.inventory_counts',
+  ],
+};
+// F5-B6 (junção O4): a 000650 aponta FK para o depósito (B1) e para o catálogo. O down/ recusa com ficha ou ordem gravadas:
+// nesta transação (desfeita no fim) o dado sai antes (os gatilhos de guarda recusam apagar; a política *_migrator mostra todas
+// as linhas).
+const PRODUCTION: LaterDown = {
+  migration: '20261213000650_f5_ficha_tecnica_producao.sql',
+  table: 'public.production_orders',
+  prepare: [
+    ...['production_order_items', 'production_orders', 'inventory_bom_items', 'inventory_bills_of_materials'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.production_order_items', 'DELETE FROM public.production_orders', 'DELETE FROM public.inventory_bom_items',
+    'DELETE FROM public.inventory_bills_of_materials',
+  ],
+};
+// F5-C3 (junção O4): o down/ da entrada por XML recusa com entrada por XML, vínculo salvo ou recebimento de origem xml; os
+// gatilhos de só inserção recusam apagar entrada e vínculo. Nesta transação (desfeita no fim) os gatilhos saem e o dado sai
+// antes do down/ (as linhas 'importacao_produtos' saem com a tabela).
+const XML_ENTRY: LaterDown = {
+  migration: '20261213000700_f5_entrada_por_xml.sql',
+  table: 'public.purchase_xml_entries',
+  prepare: [
+    ...['purchase_xml_entries', 'purchase_supplier_product_links', 'purchase_receipt_divergences', 'purchase_receipt_lines', 'purchase_receipts']
+      .map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.purchase_xml_entries', 'DELETE FROM public.purchase_supplier_product_links',
+    "DELETE FROM public.purchase_receipt_divergences AS d USING public.purchase_receipts AS r WHERE d.receipt_id = r.id AND r.source = 'xml'",
+    "DELETE FROM public.purchase_receipt_lines AS l USING public.purchase_receipts AS r WHERE l.receipt_id = r.id AND r.source = 'xml'",
+    "DELETE FROM public.purchase_receipts WHERE source = 'xml'",
+  ],
+};
+// F5-D3 (junção O4): a 000750 aponta FK de pos_sales para o terminal (000300, D1) e recusa o down com venda v2 gravada. Nesta
+// transação (desfeita no fim) as marcas da venda v2 saem antes (RLS forçado: NO FORCE só nesta transação).
+const SALE_V2: LaterDown = {
+  migration: '20261213000750_f5_pdv_fingerprint.sql',
+  table: 'public.pos_sales',
+  prepare: [
+    'ALTER TABLE public.pos_finalize_idempotency NO FORCE ROW LEVEL SECURITY', 'ALTER TABLE public.pos_sale_items NO FORCE ROW LEVEL SECURITY',
+    'UPDATE public.pos_finalize_idempotency SET fingerprint = NULL WHERE fingerprint IS NOT NULL',
+    'UPDATE public.pos_sale_items SET price_divergence_cents = NULL, stock_pending = false, lot_id = NULL WHERE price_divergence_cents IS NOT NULL OR stock_pending OR lot_id IS NOT NULL',
+  ],
+};
+
+// Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
+const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000500', readonly LaterDown[]> = {
+  '000200': [XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [XML_ENTRY, RECEIPTS],
+  '000300': [SALE_V2, TEF, REFUND_EVENT],
   '000350': [AGENDA],
+  '000500': [XML_ENTRY],
 };
 
 async function applied(admin: Client, later: LaterDown): Promise<boolean> {
+  if (later === SALE_V2) {
+    // pos_sales existe desde a baseline: o que diz se a 000750 está aplicada é a coluna da impressão digital.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pos_finalize_idempotency' AND column_name = 'fingerprint'",
+    )).rows[0]!.n === 1;
+  }
   if (later === REFUND_EVENT) {
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_constraint WHERE conrelid = 'public.pos_shift_events'::regclass AND conname = 'pos_shift_events_refund_check'",

@@ -173,6 +173,8 @@ export function receiptPreviewHash(receipt: Receipt): string {
       conversionFactor4: line.conversionFactor4, stockQtyMilli: line.stockQtyMilli, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents,
       ipiCents: line.ipiCents, icmsStCents: line.icmsStCents, productCents: line.productCents, costCents: line.costCents,
       lot: line.lot ? { code: line.lot.code, expiresOn: line.lot.expiresOn ?? null, manufacturedOn: line.lot.manufacturedOn ?? null } : null,
+      // F5-C3: só a linha do XML leva o nItem (a do recebimento manual fica com o mesmo hash de antes).
+      xmlItemNumber: line.xmlItemNumber ?? undefined,
     })),
     divergences: receipt.divergences.map((item) => ({ id: item.id, kind: item.kind, lineId: item.lineId, expected: item.expected, received: item.received, blocking: item.blocking })),
   });

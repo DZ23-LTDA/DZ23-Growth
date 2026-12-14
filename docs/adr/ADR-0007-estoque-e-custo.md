@@ -228,7 +228,13 @@ zerar. No caso 11 a empresa não muda; D1 perde 5,000 e D2 ganha 5,000 em quanti
      valor em estoque, com diferença registrada na trilha `inventory.movement.reverse`).
   5. **Não se estornam por movimento:** `opening_balance`, `transfer_*`, `count_adjustment`, `production_*`,
      `purchase_receipt` (corrige-se pelo documento: nova contagem, transferência inversa, devolução de compra) e
-     movimento que já é estorno ou devolução (`INVENTORY_MOVEMENT_NOT_REVERSIBLE`, 409).
+     movimento que já é estorno ou devolução (`INVENTORY_MOVEMENT_NOT_REVERSIBLE`, 409). **Produção se estorna pelo
+     documento de origem, nunca pela rota genérica** (R-F5-17, F5-B6): o estorno da ordem de produção concluída é um
+     `adjustment` com `reverses_movement_id` de cada `production_consume`/`production_output` dela, não legado e com a MESMA
+     origem (`origin_kind`/`origin_id`) da original (`DOCUMENT_REVERSIBLE_KINDS` no razão), numa chamada só: o acabado sai pelo
+     valor da entrada limitado ao valor em estoque (regra 3, diferença fora do razão) e cada componente volta pelo valor exato
+     do consumo; uma vez só (`reverses_movement_id` único). A rota `POST /api/inventory/v2/movements/:id/reverse` continua
+     recusando `production_*` (409).
   6. **Quem calcula:** o razão. O chamador manda `reversesMovementId` **ou** `returnsMovementId` (nunca os dois) e
      **nunca** manda `valueCents` em saída, estorno ou devolução.
 - **Motivo.** Devolver pelo valor da saída deixa o valor do estoque idêntico ao de antes do erro (decisão 4); devolver
@@ -650,3 +656,32 @@ citados em cada item da §2. Esta ADR não tem código: o estado dela na RTM (RE
     404 igual ao inexistente).
   - **Idempotência (B5).** Conclusão de transferência repetida com a mesma chave e OUTRO `previewHash` → 409; o CHECK de
     `inventory_blocks` exige chave E hash juntos.
+
+- **14/12 — R-F5-17 (F5-B6, onda 4).** Estorno da produção pelo documento de origem (§2.5 (5)): o razão aceita `adjustment` com
+  `reversesMovementId` de `production_consume`/`production_output` só não legado e com a MESMA origem (tipo e id) da original
+  (`DOCUMENT_REVERSIBLE_KINDS`); a rota genérica de estorno continua recusando. Custo se errado: um estorno de produção por fora
+  da ordem — mitigado pela regra da mesma origem, pelo índice único de `reverses_movement_id` e pelos testes da B6.
+
+- **14/12 — junção da onda 4 (B5, B6, C3; a D3 está na ADR-0008 §9).**
+  - **B5 (inventário).** O recorte do que aconteceu durante a contagem é pela **marca do razão** (`pg_current_snapshot()` na
+    abertura e em cada contagem, comparada com o `ledger_xact_id` do movimento), não pelo relógio: venda que começou antes da
+    abertura e confirmou depois entra no intervalo e não vira falta. Esperado = retrato + movimentos visíveis na marca da
+    contagem e não no retrato; ajuste = contado − esperado (provado no Postgres com a conta independente "Σ de todos os
+    movimentos visíveis na marca da contagem" em `f5-juncao-o4.integration`). **Um inventário ativo por depósito** (índice
+    único); recontagem explícita (`recountOf`); linha não contada não é ajustada (a prévia mostra quantas); contagem cega em
+    toda leitura (também na trilha: a abertura não leva o saldo do retrato); `surplusValue` em `shared/inventory-math.ts`
+    (§5), igual ao do razão em 207 casos. Custo se errado: inventário que precisa de dois times no mesmo depósito espera o
+    primeiro terminar — aceito (um por vez evita dois ajustes da mesma linha).
+  - **B6 (ficha técnica e produção).** R-F5-17 acima. Fila por empresa só ao gravar a ficha (`pg_advisory_xact_lock`, para o
+    detector de ciclo); vigência começa hoje ou depois; o detector olha versões vigentes e futuras; componente só produto com
+    estoque próprio; a produção consome e entra no MESMO depósito (consumo e acabado num `post`, mesmo `ledger_xact_id`).
+  - **C3 (entrada por XML).** Desvios aceitos: o XML é baixado FORA da transação e o sha256 conferido dentro ("preparar fora,
+    conferir dentro"; custo: uma leitura a mais); a prévia é `POST` (corpo com as escolhas); o CHECK do produto da linha da C2
+    vale só para linha sem `xml_item_number` (a linha do XML usa o vProd, não qtd × preço); recebimento XML sem pedido não
+    gera divergência "não pedido"; os 4 arquivos da C2 mudaram o mínimo (`finishConfirm` extraído sem mudar a regra,
+    `enterFromXml`). §6 P-06 / R-F5-01: a importação de produtos da F2-I2 entra pelo razão (`entry`, origem `nota_importada`,
+    `fiscal-import:<chave>:<nItem>`) e a mesma nota nunca entra pelos dois caminhos (409 nos dois sentidos); produto com lote sem
+    `rastro` único → 422; a L1 corta a gravação de estoque desse caminho. A guarda `f5-razao-escritores` não lista mais a F2-I2.
+  - **Junção.** A entrada por XML reaproveita a regra de unidade do recebimento da C2 (depósito de unidade fora do alcance → 422;
+    recebimento de unidade invisível para quem não tem a unidade); corrida mista PDV v2 × Vendas × XML × produção × inventário
+    no mesmo produto e depósito sem impasse e com a conferência (7 fórmulas) sem divergência.

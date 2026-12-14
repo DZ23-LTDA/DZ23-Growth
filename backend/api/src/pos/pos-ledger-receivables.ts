@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
 
-import { toCents } from '../../../shared/src/money.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { todayInBrazil } from '../sales/sales.service.js';
 
@@ -26,6 +25,9 @@ import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } f
  * F3-C3: as linhas da F2 ganharam a parcela migrada (mesmo id do título antigo); a leitura não junta mais
  * workspace_records. Linha que não migrou (sem parcela) conta como cancelada — não libera comissão; o
  * título antigo está no relatório do que não migrou.
+ *
+ * F5-D3: lê só as colunas em centavos (`pos_finance_ledger_entries.amount_cents`, `fin_installments.*_cents`), como texto do
+ * `bigint` convertido sem `Number` de `numeric` (ADR-0001; a coluna antiga em reais fica só para a L1).
  */
 export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransaction>, database: DatabaseService): ReceivablesPort<DatabaseTransaction> {
   return {
@@ -54,14 +56,14 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
   const posSaleId = readPosMirrorMarker(docs.rows[0]?.internal_notes as string | null | undefined);
   if (!posSaleId || !UUID_PATTERN.test(posSaleId)) return [];
   const entries = await db.execute(sql`
-    SELECT e.payment_index, e.workspace_record_id::text AS record_id, e.amount::text AS amount,
+    SELECT e.payment_index, e.workspace_record_id::text AS record_id, e.amount_cents::text AS amount_cents,
            e.fin_installment_id::text AS installment_id, i.status AS installment_status, i.amount_cents::text AS installment_amount_cents,
            i.paid_cents::text AS installment_paid_cents, i.due_date::text AS installment_due_date
     FROM public.pos_finance_ledger_entries e
     LEFT JOIN public.fin_installments i
       ON i.id = e.fin_installment_id AND i.tenant_id = e.tenant_id AND i.company_id = e.company_id
     WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}
-      AND e.sale_id = ${posSaleId}::uuid AND e.movement_type = 'pos_sale' AND e.amount > 0
+      AND e.sale_id = ${posSaleId}::uuid AND e.movement_type = 'pos_sale' AND e.amount_cents > 0
     ORDER BY e.payment_index
   `);
   const today = todayInBrazil();
@@ -72,23 +74,33 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
       installment: index + 1,
       receivableId: String(row.record_id),
       status: 'cancelada' as ReceivableStatus,
-      amountCents: toCents(String(row.amount)),
+      amountCents: entryCents(row.amount_cents),
       paidCents: 0,
       dueDate: today,
     };
   });
 }
 
+/** `bigint` do Postgres (texto) → centavos inteiros seguros (F5-D3). */
+function entryCents(value: unknown): number {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/u.test(value)) {
+    const big = BigInt(value);
+    if (big <= BigInt(Number.MAX_SAFE_INTEGER) && big >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(big);
+  }
+  throw new Error(`POS_LEDGER_CENTS_OUT_OF_RANGE:${String(value)}`);
+}
+
 /** F3-C2: parcela do razão → situação da porta (parcial conta o pago; renegociada/cancelada não libera). */
 function ledgerStatus(row: Record<string, unknown>, index: number, today: string): SaleReceivableStatus {
   const installmentStatus = typeof row.installment_status === 'string' ? row.installment_status : null;
-  const amountCents = Number(row.installment_amount_cents ?? toCents(String(row.amount)));
+  const amountCents = row.installment_amount_cents === null || row.installment_amount_cents === undefined ? entryCents(row.amount_cents) : entryCents(row.installment_amount_cents);
   const dueDate = typeof row.installment_due_date === 'string' ? row.installment_due_date : today;
   const status: ReceivableStatus = installmentStatus === 'paga'
     ? 'paga'
     : installmentStatus === 'aberta' || installmentStatus === 'parcial'
       ? (dueDate < today ? 'vencida' : 'aberta')
       : 'cancelada';
-  const paidCents = status === 'cancelada' ? 0 : Number(row.installment_paid_cents ?? 0);
+  const paidCents = status === 'cancelada' ? 0 : entryCents(row.installment_paid_cents ?? '0');
   return { installment: index + 1, receivableId: String(row.installment_id), status, amountCents, paidCents, dueDate };
 }

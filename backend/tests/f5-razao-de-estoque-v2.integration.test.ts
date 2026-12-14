@@ -239,7 +239,9 @@ describeWithDatabase('F5-B1: razão de estoque v2 no Postgres real', () => {
       // Junção F5 onda 2: a 000370 (B2) troca os gatilhos adiados do razão e põe ledger_xact_id; o down dela roda antes do
       // da B1, nesta transação desfeita.
       // Junção O3: as três migrações da onda 3 que apontam para o razão v2 (B4, B3, C2) saem antes, na ordem inversa.
+      // Junção O4: entrada por XML (C3), ficha técnica e produção (B6) e inventário (B5) saem antes, também na ordem inversa.
       expect(await undoLaterF5Migrations(admin, '000200')).toEqual([
+        '20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',
         '20261213000550_f5_transferencias.sql', '20261213000520_f5_alertas_validade.sql', '20261213000500_f5_recebimentos.sql', '20261213000370_f5_razao_subtransacao.sql',
       ]);
       // O down/ recusa com dado de uso; dentro desta transação (desfeita no fim) o que o caminho novo gravou sai antes.

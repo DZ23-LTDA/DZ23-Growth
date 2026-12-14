@@ -317,7 +317,8 @@ describeWithDatabase('F5-B8: venda de Vendas movimenta o estoque (Postgres real,
     expect(await movements(A, posMirrorSaleId(A, sale.id))).toEqual([]);
     expect(Number((await company(A, product.lapis))!.stock)).toBe(Number(before!.stock) - 2);
     await adminCompanyScope(admin, A);
-    expect(await count("SELECT count(*) AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2 AND sale_id = $3 AND movement_type = 'pos_sale'",
+    // F5-D3: a venda do PDV (v2 e rota antiga) liga o movimento pela origem (pdv_venda + id da venda); sale_id fica nulo, porque a FK não deferível para pos_sales travaria o turno antes do estoque.
+    expect(await count("SELECT count(*) AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2 AND origin_kind = 'pdv_venda' AND origin_id = $3 AND movement_type = 'pos_sale'",
       [A.tenantId, A.companyId, sale.id])).toBe(1);
     // Cancelado no caixa: o PDV devolve; o espelho cancelado não devolve de novo.
     const cancelled = await pos.cancelSale(A, { id: sale.id, reason: 'Cliente desistiu', operator: 'Caixa B8', actorId: 'user-operadora' });

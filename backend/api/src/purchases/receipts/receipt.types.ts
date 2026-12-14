@@ -92,6 +92,35 @@ export interface ReceiptLine {
   /** Depois do confirm: o movimento `purchase_receipt` do razão (a C5 devolve por ele) e o lote. */
   stockMovementId: string | null;
   lotId: string | null;
+  /**
+   * F5-C3: nItem da NF-e recebida (recebimento de origem `xml`). Preenchido: `productCents` é o vProd do XML (o total da
+   * linha, ADR-0007 §2.3) e `unitPriceCents` é só a referência (vProd ÷ quantidade, meio-par) para a divergência de preço.
+   */
+  xmlItemNumber?: number | null;
+}
+
+/**
+ * F5-C3: o recebimento em MODO XML — linhas e custo TRAVADOS vindos da nota recebida (quantidade, fator, produto,
+ * desconto, IPI, ST e o custo de aquisição já rateado pelo `allocatePurchaseCosts` com os valores do XML). O serviço do
+ * recebimento grava e confirma numa transação de quem chama (a entrada por XML, que já travou a nota): T1 o recebimento
+ * (nasce aqui) → T2–T5 o `post` do razão → T6 o pedido → T7 inserções. Ids determinísticos (a prévia da C3 calcula as
+ * mesmas divergências que o confirm grava).
+ */
+export interface XmlReceiptDraft {
+  receiptId: string;
+  purchaseOrderId: string | null;
+  supplierPartyId: string;
+  locationId: string;
+  receivedFiscalDocumentId: string;
+  /** Conta a pagar que a nota já tem (F4): o recebimento só liga; sem ela, a porta da C4 (se ligada) cria. */
+  notePayableDocumentId: string | null;
+  /** Despesas do cabeçalho do XML que não vieram por item (já rateadas nas linhas). */
+  header: ReceiptHeaderCosts;
+  lines: Array<Omit<ReceiptLine, 'stockMovementId' | 'lotId'> & { xmlItemNumber: number }>;
+  acceptedDivergenceIds: string[];
+  idempotencyKey: string;
+  requestFingerprint: string;
+  confirmFingerprint: string;
 }
 
 export interface Receipt {

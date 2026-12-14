@@ -11,7 +11,9 @@ import { timeOrderedUuid } from '../purchase-ids.js';
 import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
 import { nextPurchaseOrderStatus } from '../orders/order-state.js';
-import { checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects } from './receipt-math.js';
+import {
+  assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
+} from './receipt-math.js';
 import { PurchaseReceiptError } from './receipt.errors.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -21,7 +23,7 @@ import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, Pu
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
   ConfirmedMovement, ConfirmedMovementView, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
-  ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput,
+  ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
 /**
@@ -354,7 +356,19 @@ export class PurchaseReceiptService<Tx = unknown> {
       }
       const missing = before.divergences.filter((item) => item.blocking && !accepted.includes(item.id));
       if (missing.length > 0) throw new PurchaseReceiptError('PURCHASE_DIVERGENCE_NOT_ACCEPTED', undefined, { divergences: missing.map(publicDivergence) });
+      return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, null);
+    });
+  }
 
+  /**
+   * T2–T7 do confirm (F5-C3: extraído do `confirm` da C2 sem mudar a regra, para o modo XML usar o MESMO caminho): o razão,
+   * o pedido (T6), as inserções e a conta a pagar. `before` já está travado (T1) e conferido pelo chamador.
+   * `notePayableDocumentId` (modo XML): conta a pagar que a nota recebida já tem — o recebimento só liga (decisão 7);
+   * sem ela, a porta da C4 (se ligada) decide.
+   */
+  private async finishConfirm(tx: Tx, ctx: PurchaseActorContext, before: ReceiptRecord, accepted: string[], key: string, confirmFingerprint: string,
+    notePayableDocumentId: string | null): Promise<ReceiptConfirmResult> {
+    {
       /* T2–T5 — o razão (uma chamada; lote novo e saldos travados pelo próprio post) */
       const requests: StockMovementRequest[] = before.lines.map((line) => ({
         kind: 'purchase_receipt', productId: line.productId, locationId: before.locationId, lotId: null,
@@ -414,7 +428,13 @@ export class PurchaseReceiptService<Tx = unknown> {
       await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.confirm', resource: 'purchase_receipts', recordId: before.id,
         summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}`,
         before: auditState(before), after: { ...auditState(confirmed), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
-      if (this.payable) {
+      if (notePayableDocumentId !== null) {
+        // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
+        if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, notePayableDocumentId, version + 1, version, ctx.actorId)) {
+          throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+        }
+        confirmed = { ...confirmed, payableDocumentId: notePayableDocumentId, version: version + 1 };
+      } else if (this.payable) {
         const payable = await this.payable.ensurePayable(tx, ctx, {
           ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
           paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
@@ -434,7 +454,120 @@ export class PurchaseReceiptService<Tx = unknown> {
           averageUnitCost: averageUnitCostDisplay({ qtyMilli: movement.resulting.companyQtyMilli, valueCents: movement.resulting.companyValueCents }),
         })), canViewInventoryCost(ctx.access)),
       };
+    }
+  }
+
+  /**
+   * F5-C3 — recebimento em MODO XML, na transação de quem chama (a entrada por XML, que já travou a nota recebida e conferiu
+   * que ela ainda não entrou): linhas e custo travados do XML; confere depósito (unidade ao alcance), fornecedor, pedido
+   * (alcance, situação, fornecedor), produtos, lote e as linhas do pedido; calcula as divergências com o pedido (regras da
+   * C2: a mais, preço e item não pedido pedem aceite de `purchases.approve`); grava o recebimento (T1: nasce nesta
+   * transação, origem `xml`, com a nota) e a conferência; e confirma pelo MESMO caminho do `confirm` (razão T2–T5, pedido
+   * T6, inserções T7). Criar = `purchases.create` (A1: "create … entrada por XML").
+   */
+  async enterFromXml(tx: Tx, ctx: PurchaseActorContext, draft: XmlReceiptDraft): Promise<ReceiptConfirmResult> {
+    this.assertAction(ctx, 'create');
+    const accepted = [...new Set(draft.acceptedDivergenceIds.map((value) => uuidOf(value, 'Divergência aceita')))].sort();
+    if (accepted.length > 0) this.assertAction(ctx, 'approve');
+    if (draft.lines.length === 0 || draft.lines.length > MAX_LINES) throw invalid(`A nota precisa ter de 1 a ${MAX_LINES} itens para entrar no estoque.`);
+    const key = requireKey(draft.idempotencyKey);
+    const refs = this.backend.purchases.references;
+    const location = await refs.location(tx, ctx.scope, draft.locationId);
+    if (!location || !location.active || !this.unitAllowed(ctx, location.businessUnitId)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOCATION_INVALID');
+    const supplier = (await refs.suppliers(tx, ctx.scope, [draft.supplierPartyId])).get(draft.supplierPartyId);
+    if (!supplier || !supplier.isSupplier || !supplier.active) throw new PurchaseReceiptError('PURCHASE_RECEIPT_SUPPLIER_INVALID');
+    const order = draft.purchaseOrderId ? await this.loadOrder(tx, ctx, draft.purchaseOrderId) : null;
+    if (order) {
+      if (!RECEIVABLE.has(order.status)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE', undefined, { status: order.status });
+      if (order.supplierPartyId !== draft.supplierPartyId) throw new PurchaseReceiptError('PURCHASE_RECEIPT_SUPPLIER_MISMATCH');
+    }
+    const productIds = [...new Set(draft.lines.map((line) => line.productId))].sort();
+    const products = await refs.products(tx, ctx.scope, productIds);
+    for (const productId of productIds) {
+      const product = products.get(productId);
+      if (!product || product.type !== 'produto' || !product.active) throw new PurchaseReceiptError('PURCHASE_RECEIPT_PRODUCT_INVALID', undefined, { productId });
+    }
+    const rules = await this.backend.catalog.lotRules(tx, ctx.scope, productIds);
+    draft.lines.forEach((line, index) => {
+      const rule = rules.get(line.productId) ?? { tracksLots: false, tracksExpiry: false };
+      if (rule.tracksLots && !line.lot) throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOT_REQUIRED', undefined, { productId: line.productId, xmlItem: line.xmlItemNumber, line: index + 1 });
+      if (!rule.tracksLots && line.lot) throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOT_NOT_TRACKED', undefined, { productId: line.productId, xmlItem: line.xmlItemNumber, line: index + 1 });
+      if (rule.tracksExpiry && line.lot && !line.lot.expiresOn) {
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOT_EXPIRY_REQUIRED', undefined, { productId: line.productId, xmlItem: line.xmlItemNumber, line: index + 1 });
+      }
+      if (line.orderLineId === null) return;
+      const orderLine = order?.lines.find((candidate) => candidate.id === line.orderLineId);
+      if (!orderLine || orderLine.productId !== line.productId || orderLine.purchaseUnit !== line.purchaseUnit || orderLine.conversionFactor4 !== line.conversionFactor4) {
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_LINE_INVALID', undefined, { xmlItem: line.xmlItemNumber, line: index + 1 });
+      }
     });
+    const receiptLines: ReceiptLine[] = draft.lines.map((line, index) => ({ ...line, lineNo: index + 1, stockMovementId: null, lotId: null }));
+    assertReceiptTotals(receiptLines);
+    // Divergência é com o PEDIDO vinculado (regras da C2). Sem pedido, a nota fiscal é o documento da entrada: não há "item
+    // não pedido" para aceitar (diferente do recebimento manual sem pedido, em que cada linha pede aceite).
+    const divergences = order ? computeDivergences(draft.receiptId, receiptLines, order.lines.map((line) => ({
+      id: line.id, productId: line.productId, qtyMilli: line.qtyMilli, receivedQtyMilli: line.receivedQtyMilli, unitPriceCents: line.unitPriceCents,
+    }))) : [];
+    const byId = new Map(divergences.map((item) => [item.id, item]));
+    for (const divergenceId of accepted) {
+      const divergence = byId.get(divergenceId);
+      if (!divergence || !divergence.blocking) throw new PurchaseReceiptError('PURCHASE_RECEIPT_DIVERGENCE_INVALID', undefined, { divergenceId });
+    }
+    const missing = divergences.filter((item) => item.blocking && !accepted.includes(item.id));
+    if (missing.length > 0) throw new PurchaseReceiptError('PURCHASE_DIVERGENCE_NOT_ACCEPTED', undefined, { divergences: missing.map(publicDivergence) });
+
+    /* T1 — o recebimento nasce nesta transação (rascunho, origem xml, com a nota) e recebe a conferência do XML */
+    const at = this.now().toISOString();
+    const record: ReceiptRecord = {
+      id: draft.receiptId, purchaseOrderId: draft.purchaseOrderId, supplierPartyId: draft.supplierPartyId, locationId: draft.locationId, businessUnitId: location.businessUnitId,
+      status: 'rascunho', source: 'xml', header: { ...draft.header }, goodsCents: 0, totalCostCents: 0, lines: [], divergences: [],
+      receivedFiscalDocumentId: draft.receivedFiscalDocumentId, payableDocumentId: null, version: 1, createdBy: ctx.actorId, createdAt: at, updatedAt: at,
+      updatedBy: ctx.actorId, confirmedAt: null, confirmedBy: null, cancelledAt: null, cancelledBy: null, cancelReason: null, idempotencyKey: key,
+      requestFingerprint: draft.requestFingerprint, confirmIdempotencyKey: null, confirmFingerprint: null,
+    };
+    try {
+      await this.backend.receipts.insert(tx, ctx.scope, record);
+    } catch (error) {
+      if (error instanceof PurchaseRepositoryConflict) throw new PurchaseReceiptError('PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT');
+      throw error;
+    }
+    const conferred: ReceiptRecord = {
+      ...record, status: 'em_conferencia', lines: receiptLines, divergences, version: 2, updatedAt: at, updatedBy: ctx.actorId,
+      goodsCents: receiptLines.reduce((sum, line) => sum + line.productCents, 0), totalCostCents: receiptLines.reduce((sum, line) => sum + line.costCents, 0),
+    };
+    if (!await this.backend.receipts.replaceLines(tx, ctx.scope, conferred, 1)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+    const auditTx = this.backend.purchases.auditTransaction(tx);
+    await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.create', resource: 'purchase_receipts', recordId: record.id,
+      summary: `Recebimento de compra iniciado pela entrada por XML da nota recebida${draft.purchaseOrderId ? ', a partir do pedido' : ', sem pedido'}`,
+      after: { ...auditState(conferred), source: 'xml', receivedFiscalDocumentId: draft.receivedFiscalDocumentId } }, auditTx);
+    return this.finishConfirm(tx, ctx, conferred, accepted, key, draft.confirmFingerprint, draft.notePayableDocumentId);
+  }
+
+  /**
+   * F5-C3: o resultado gravado de um recebimento CONFIRMADO (repetição da entrada por XML com a mesma chave), na transação
+   * de quem chama. Fora do alcance (unidade, "só os seus") → 404 igual ao inexistente.
+   */
+  async confirmedResult(tx: Tx, ctx: PurchaseReadContext, receiptId: string): Promise<ReceiptConfirmResult> {
+    const record = await this.load(tx, ctx, receiptId, false);
+    if (record.status !== 'confirmado') throw new PurchaseReceiptError('PURCHASE_RECEIPT_STATUS_INVALID', undefined, { status: record.status });
+    return this.replayConfirm(tx, ctx, record);
+  }
+
+  /** O recebimento é visível para quem pede? (a entrada por XML não revela o id de um recebimento fora do alcance) */
+  isVisible(ctx: PurchaseReadContext, receipt: Pick<Receipt, 'businessUnitId' | 'createdBy'>): boolean {
+    return this.visible(ctx, receipt);
+  }
+
+  /** F5-C3 (prévia da entrada por XML): o pedido com a MESMA regra de alcance do recebimento (fora → 404 igual ao inexistente). */
+  async visibleOrder(tx: Tx, ctx: PurchaseReadContext, orderId: string): Promise<PurchaseOrderRecord> {
+    return this.loadOrder(tx, ctx, uuidOf(orderId, 'Pedido de compra'));
+  }
+
+  /** F5-C3 (prévia da entrada por XML): o depósito de entrada com a MESMA regra do recebimento (inexistente, desativado ou de unidade fora do alcance → 422). */
+  async usableLocation(tx: Tx, ctx: PurchaseReadContext, locationId: string): Promise<{ id: string; businessUnitId: string | null }> {
+    const location = await this.backend.purchases.references.location(tx, ctx.scope, uuidOf(locationId, 'Depósito'));
+    if (!location || !location.active || !this.unitAllowed(ctx, location.businessUnitId)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_LOCATION_INVALID');
+    return { id: location.id, businessUnitId: location.businessUnitId };
   }
 
   /** Repetição do confirm (mesma chave e mesmo corpo): devolve o gravado, sem tocar estoque nem pedido. */

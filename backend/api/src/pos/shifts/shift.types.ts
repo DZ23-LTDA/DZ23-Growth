@@ -71,7 +71,11 @@ export interface ShiftTerminalRow {
  * - `changeCents`: Σ troco das vendas do turno;
  * - `suprimentoCents`/`sangriaCents`: movimentos manuais do turno;
  * - `cashRefundCents`: devoluções em dinheiro de cancelamentos feitos NESTE turno (movimento `cancelamento` do turno);
- * - `refundsByMethod`: estornos das outras formas em cancelamentos feitos neste turno;
+ * - `refundsByMethod`: por forma, EXCETO dinheiro (FIX-F5-O4, B8: o dinheiro devolvido é só o `cashRefundCents` acima, nunca
+ *   entra aqui), os estornos dos cancelamentos feitos neste turno (o banco soma os pagamentos das vendas
+ *   DESTE turno que estão canceladas — é o mesmo conjunto porque os fatos só são calculados para o turno aberto/em fechamento,
+ *   que é o atual do terminal, e um turno fechado só reabre se for o último do terminal; venda de turno anterior cancelada
+ *   agora não entra aqui: só o dinheiro devolvido, pelo movimento `cancelamento`. Conferido na junção O4);
  * - `salesCount`, `lastSale`, `movementsCount`: entram no `previewHash` (venda ou movimento novo invalida a prévia).
  */
 export interface ClosingFacts {
