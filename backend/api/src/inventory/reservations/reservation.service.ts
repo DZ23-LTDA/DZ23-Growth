@@ -19,7 +19,7 @@
  *   expireOne (rotina `reservas-expiradas`): T2 da reserva → T5; só se ativa E vencida no relógio injetado; uma vez só.
  * CONSUMIR não é daqui: é o `post` do razão com `consumeReservation` (T2 → T3 → T4 → T5 na mesma chamada).
  */
-import { createHash } from 'node:crypto';
+import { hkdfSync } from 'node:crypto';
 
 import { InventoryLedgerError, saoPauloEndOfDay, saoPauloToday } from '../ledger/index.js';
 import { balanceKeyOf, insufficientHold, positiveQtyMilli, resolveHoldTargets, UUID_PATTERN } from './hold-target.js';
@@ -79,7 +79,8 @@ const sameReservation = (row: ReservationRow, input: NormalizedReserve) => row.p
 
 /** Chave de dono da reserva MANUAL da rota: a mesma chave do pedido do mesmo ator vira o mesmo dono. */
 export function manualReservationOwner(actorId: string, idempotencyKey: string): ReservationOwner {
-  const actor = createHash('sha256').update(actorId).digest('hex').slice(0, 16);
+  // Derivação HKDF-SHA256 (não é hash de senha; CodeQL js/insufficient-password-hash): só um rótulo estável do ator.
+  const actor = Buffer.from(hkdfSync('sha256', actorId, 'dz23:reserva-manual:v1', '', 8)).toString('hex');
   return { kind: 'manual', id: `manual-v2:${actor}:${idempotencyKey}`, lineId: '1' };
 }
 

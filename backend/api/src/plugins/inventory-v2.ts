@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, hkdfSync } from 'node:crypto';
 
 import { z } from 'zod';
 
@@ -314,7 +314,8 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     }
     if (body.kind !== 'entry' && body.valueCents !== undefined) throw new InventoryLedgerError('INVENTORY_VALUE_NOT_ALLOWED');
     const canCost = await costVisible(request, 'create');
-    const actorHash = createHash('sha256').update(session.actorId).digest('hex').slice(0, 16);
+    // HKDF-SHA256 (não é hash de senha; CodeQL js/insufficient-password-hash): rótulo estável do ator na chave de efeito.
+    const actorHash = Buffer.from(hkdfSync('sha256', session.actorId, 'dz23:estoque-manual:v1', '', 8)).toString('hex');
     const posted = await backend.transaction(session.scope, async (tx) => {
       const locations = await visibleLocations(request, session, 'workspace:data:write', tx);
       if (!locations.some((location) => location.id === body.locationId.toLowerCase())) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');

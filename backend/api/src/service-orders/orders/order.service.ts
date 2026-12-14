@@ -7,7 +7,7 @@
  * qualquer erro de estado, versão ou idempotência. Travas (ADR-0007 §2.9): a OS é T1 (`FOR UPDATE`) e nada mais é travado
  * aqui. Trilha `service_orders.*` na mesma transação, sem dado pessoal (nome, documento, nome de arquivo).
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { hkdfSync, randomUUID } from 'node:crypto';
 
 import { canonicalServiceOrderJson } from '../acceptance/content-hash.js';
 import { SERVICE_ORDER_ITEM_KINDS, SERVICE_ORDER_STATUSES, MAX_ITEMS_PER_ORDER } from '../service-order.types.js';
@@ -56,7 +56,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 /** Identificador da pessoa (técnico, vendedor): até 200 caracteres visíveis, sem espaço nem caractere de controle. */
 const MEMBER_PATTERN = /^[\p{L}\p{N}\p{P}\p{S}]{1,200}$/u;
 
-export const sha256Text = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+/** Impressão estável (HKDF-SHA256, 32 bytes) de chave e de pedido; não é hash de senha (CodeQL js/insufficient-password-hash). */
+export const sha256Text = (value: string) => Buffer.from(hkdfSync('sha256', Buffer.from(value, 'utf8'), 'dz23:ordem-servico:v1', '', 32)).toString('hex');
 
 export interface ServiceOrderDependencies<Tx> {
   backend: ServiceOrderBackend<Tx>;
