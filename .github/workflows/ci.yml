@@ -279,7 +279,8 @@ jobs:
   codeql:
     name: CodeQL (JavaScript/TypeScript)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 30 min não bastavam mais com a F5 (a análise passou de 30 min em 14/12/2026).
+    timeout-minutes: 60
     permissions:
       actions: read
       contents: read
