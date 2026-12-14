@@ -105,6 +105,9 @@ jobs:
         working-directory: backend
       - run: npm run lint
         working-directory: backend
+        env:
+          # O eslint do backend passou de 4 GB (limite padrão do Node) com a F5; o executor tem 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
       - run: npm run build
         working-directory: backend
       # F0-C4b: as suítes *.integration.test.ts rodam só no job postgres-integration (com CI=true
