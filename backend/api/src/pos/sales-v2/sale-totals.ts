@@ -149,22 +149,23 @@ export function fitLegacyPayments<T extends { method: PosPaymentMethod; amountCe
   if (difference < 0) {
     const nonCash = fitted.map((payment, index) => (payment.method === 'dinheiro' ? -1 : index)).filter((index) => index >= 0);
     fitted[nonCash.length > 0 ? nonCash[nonCash.length - 1]! : fitted.length - 1]!.amountCents -= difference;
-    return fitted;
+  } else {
+    let excess = difference;
+    for (let index = fitted.length - 1; index >= 0 && excess > 0; index -= 1) {
+      if (fitted[index]!.method !== 'dinheiro') continue;
+      const taken = Math.min(excess, fitted[index]!.amountCents);
+      fitted[index]!.amountCents -= taken;
+      excess -= taken;
+    }
+    if (excess > 1) throw mismatch();
+    if (excess === 1) {
+      let last = fitted.length - 1;
+      while (last >= 0 && fitted[last]!.amountCents === 0) last -= 1;
+      if (last < 0) throw mismatch();
+      fitted[last]!.amountCents -= 1;
+    }
   }
-  let excess = difference;
-  for (let index = fitted.length - 1; index >= 0 && excess > 0; index -= 1) {
-    if (fitted[index]!.method !== 'dinheiro') continue;
-    const taken = Math.min(excess, fitted[index]!.amountCents);
-    fitted[index]!.amountCents -= taken;
-    excess -= taken;
-  }
-  if (excess > 1) throw mismatch();
-  if (excess === 1) {
-    let last = fitted.length - 1;
-    while (last >= 0 && fitted[last]!.amountCents === 0) last -= 1;
-    if (last < 0) throw mismatch();
-    fitted[last]!.amountCents -= 1;
-  }
+  // Junção O5 (pendência a): saída ÚNICA — a forma que zera sai da lista também no ramo de 1 centavo abaixo.
   return fitted.filter((payment) => payment.amountCents > 0);
 }
 

@@ -156,7 +156,7 @@ describeWithDatabase('F5-E1: ordens de serviço no PostgreSQL', () => {
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 2: o agendamento da E2 (000400) aponta a OS; o down dela roda antes, nesta transação desfeita.
-      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213000400_f5_agenda.sql']);
+      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
       // Esvazia só dentro da transação (o dono da tabela desliga os gatilhos de só-inserção; tudo volta no ROLLBACK).
       for (const table of TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query(`TRUNCATE ${TABLES.map((table) => `public.${table}`).join(', ')}`);
@@ -431,7 +431,9 @@ describeWithDatabase('F5-E1: ordens de serviço no PostgreSQL', () => {
     // FIX-F5-O2 (item 9): "fora de transação" = comando a comando (o marcador numa transação, o resto noutra), sem relógio.
     const refused = await runDownStatementByStatement(admin, downSql);
     expect(refused.message).toMatch(/DZ23_F5_ORDENS_SERVICO_DOWN_NOT_IN_TRANSACTION/u);
-    const still = await admin.query<{ n: string }>("SELECT count(*)::text AS n FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE 'service\\_order%' AND relkind = 'r'");
+    // F5-E3: conta só as 10 tabelas desta migração (a 000850 da E3 acrescenta service_order_part_movements e
+    // service_order_labor_entries, que não são da 000350).
+    const still = await admin.query<{ n: string }>("SELECT count(*)::text AS n FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY ($1::text[]) AND relkind = 'r'", [TABLES]);
     expect(still.rows[0]!.n).toBe(String(TABLES.length));
   });
 

@@ -19,6 +19,7 @@ import type {
   OrderVisibility,
   RequestRow,
   ServiceOrderBackend,
+  ServiceOrderExecutionHooks,
   ServiceOrderRepository,
   TemplateRow,
 } from './order.repository.js';
@@ -276,16 +277,27 @@ export interface InMemoryServiceOrderBackend extends ServiceOrderBackend<InMemor
   readonly repository: InMemoryServiceOrderRepository;
 }
 
-export function inMemoryServiceOrderBackend(): InMemoryServiceOrderBackend {
+/**
+ * F5-E3: `execution` liga peças/mão de obra/agenda (memória); `around` embrulha cada transação (o estoque em memória
+ * desfaz junto com a OS quando o trabalho falha).
+ */
+export interface InMemoryServiceOrderBackendOptions {
+  execution?: ServiceOrderExecutionHooks<InMemoryServiceOrderTx>;
+  around?: <T>(work: () => Promise<T>) => Promise<T>;
+}
+
+export function inMemoryServiceOrderBackend(options: InMemoryServiceOrderBackendOptions = {}): InMemoryServiceOrderBackend {
   const repository = new InMemoryServiceOrderRepository();
   let queue: Promise<unknown> = Promise.resolve();
   return {
     repository,
+    ...(options.execution ? { execution: options.execution } : {}),
     transaction<T>(scope: ServiceOrderScope, work: (tx: InMemoryServiceOrderTx) => Promise<T>): Promise<T> {
       const run = async () => {
         const snapshot = clone(repository.state);
         try {
-          return await work({ scope: only(scope), inMemory: true });
+          const body = () => work({ scope: only(scope), inMemory: true });
+          return await (options.around ? options.around(body) : body());
         } catch (error) {
           repository.state = snapshot;
           throw error;

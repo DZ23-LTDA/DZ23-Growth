@@ -636,3 +636,22 @@ nenhuma bloqueia a F5 em simulação.
     é `cartao: true` no corpus — falso positivo aceito por desenho (sem o resto da chave é indistinguível de um cartão; prefere-se
     recusar a gravar um número de cartão), igual no serviço e no banco. O limite "13/12/2026 4111 1111 1111 1111" citado acima
     já é `cartao: true` desde o FIX-F5-O4 (M2).
+- **18/12 — junção da onda 5 (F5-D5, conciliação de cartões; pendências do PDV).**
+  - **D5 (conciliação de cartões).** Arquivo do adquirente (layout SINTÉTICO; adquirente real: PEND-83) casado com a cobrança
+    da maquininha (NSU + autorização) ou por dia/forma/parcelas/valor com UMA candidata. O PDV (F3-C2) já lança o cartão PAGO na
+    conta de cartões no dia da venda; confirmar a liquidação casada (prévia + `previewHash`) lança a **taxa** (registrado − líquido:
+    MDR, antecipação e o centavo da rota antiga) como **título a pagar** de origem `pdv`, categoria `tarifas`, baixado na conta de
+    cartões, e faz a **transferência** do líquido da conta de cartões para a conta do depósito. O título da venda continua com UMA
+    baixa (nunca uma segunda baixa do mesmo dinheiro); uma vez por casamento (trava + chaves determinísticas); desfazer estorna
+    os dois (baixa já conciliada no extrato → 409). Custo: na conciliação bancária da F3 o depósito aparece como transferência,
+    não como baixa.
+  - **UUID nunca é cartão** (intermitente da D4, junção O5). O miolo de um UUID aleatório (`carrinho-…-<uuid>`) formava, em
+    ~0,017 % dos casos, um 4-4-4-4 com Luhn válido e o carrinho era recusado como "número de cartão". Agora todo UUID (hexadecimal
+    8-4-4-4-12, sem hexadecimal colado) vira uma letra antes da procura, no serviço e no banco (`dz23_private.f5_contains_card_number`,
+    migração 20261213000450 corrigida no lugar, como na junção O4); o corpus compartilhado ganhou UUIDs (inclusive só de dígitos
+    e em maiúsculas) e o cartão ao lado de um UUID continua cartão. Custo se errado: um cartão escrito exatamente no formato de
+    um UUID (8-4-4-4-12 hexadecimal) passaria — formato que nenhum leitor de cartão produz.
+  - **Rota antiga: texto do troco** (`POS_FINANCE_ALLOCATION_MISMATCH`). O texto do empate de peso ("A venda é R$ X…") só quando a
+    tela arredondou para cima (T > S) e o pago não passa de T; dinheiro a mais (sem empate, ou acima da tela) volta ao **texto do
+    troco** ("no caixa antigo o troco não é lançado"). `fitLegacyPayments` tem saída única: a forma que zera sai da lista também
+    no ramo de 1 centavo abaixo.

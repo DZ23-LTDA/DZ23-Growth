@@ -685,3 +685,34 @@ citados em cada item da §2. Esta ADR não tem código: o estado dela na RTM (RE
   - **Junção.** A entrada por XML reaproveita a regra de unidade do recebimento da C2 (depósito de unidade fora do alcance → 422;
     recebimento de unidade invisível para quem não tem a unidade); corrida mista PDV v2 × Vendas × XML × produção × inventário
     no mesmo produto e depósito sem impasse e com a conferência (7 fórmulas) sem divergência.
+
+- **18/12 — junção da onda 5 (B7, C4, E3; a D5 está na ADR-0008 §9).**
+  - **B7 (indicadores).** Só leitura (`inventory/analytics/*`, 3 rotas GET), numa transação `REPEATABLE READ READ ONLY`; somas no
+    banco só a partir do início do período; teto de 10 000 produtos (422) e paginação. **R-F5-18:** mínimo e máximo são POR
+    EMPRESA (o banco só tem `min_stock`/`max_stock` por empresa e produto; o REQ-F5-029 fala "por produto"); a resposta avisa
+    `limitsScope: empresa`. Limite por depósito fica para depois da F5 (exige migração e escritor novo). **Consumo** = saídas de
+    Vendas + PDV (venda v2 e rota antiga, origem `pdv_venda`) + OS (consumo de peça, E3) + produção (consumo), menos estornos e
+    devoluções; produto que cruza o corte da curva fica na classe de cima; giro nulo com estoque médio zero; múltiplo de compra
+    pelo fator da última linha de pedido não cancelada; lote vencido sai do disponível. Custo se errado: sugestão de compra por
+    empresa quando a loja tem depósitos com necessidades diferentes — a pessoa ajusta a quantidade no pedido.
+  - **C4 (conta a pagar do recebimento e último custo).** CHECK próprio `fin_documents_purchase_ref_check` (origem `compra`
+    exige uuid) em vez de mexer no CHECK fiscal da F4; índice único `fin_documents_purchase_receipt_payable_key` (uma conta por
+    recebimento) e a MESMA trava da nota da F4 `recebida-a-pagar` (uma conta por nota; F4→XML, XML→F4 e corrida provados).
+    Categoria: "Fornecedores e insumos" do plano padrão → "Custo das mercadorias" → 1ª despesa ativa de Custos → 409; sem centro.
+    Ator da conta = quem confirmou, com autoridade do sistema (`access: 'system'`, como PDV e comissões). Parcelas pela condição
+    do pedido; sem pedido, pelo prazo do fornecedor ou à vista (não pelas duplicatas do XML: ler o XML dentro da transação
+    violaria "preparar fora"). A porta da C4 é ligada pela junção nos confirms da C2 e da C3 (mesma transação, T7). Último custo
+    só por recebimento confirmado, sem regredir (gatilho); variação recusa; alerta de alta > 10 % no sino. Risco residual
+    (avaliado na junção, NÃO bloqueado): recebimento manual com conta `compra` e, ANTES do vínculo, a conta da mesma nota lançada
+    pela F4 → duas contas até a pessoa ligar (o vínculo recusa com `409 PURCHASE_PAYABLE_DUPLICATE` e diz o que fazer); a F4 não
+    tem como saber, antes do vínculo, que a nota é daquele recebimento, e recusar por fornecedor/valor travaria notas legítimas.
+  - **E3 (execução da OS).** Peça da OS **sem FK para o razão** (`service_order_part_movements` liga movimento ↔ OS ↔ item; FK
+    para o razão prenderia o down da 000200); estoque **ligado por padrão** no backend Postgres da OS (OS com peça sem saldo →
+    409 ao executar); entrar em execução reserva (FEFO para lote, reserva por lote como a B4), concluir consome a reserva num
+    único `post`, cancelar depois de concluída estorna pelo valor exato; valor hora fixado no início do apontamento; item de
+    mão de obra = 1 × total; devolução parcial só com OS concluída e não muda o total (a E4 decide se cobra). **R-F5-19:**
+    agendar a OS exige `service_orders.edit` + `calendar.create` — pelos presets só dono e administrador agendam; atendente e
+    técnico não (pendência para a dona decidir os presets).
+  - **Junção.** Os indicadores contam o consumo da OS e as saídas do PDV v2 pela origem (provado no Postgres em
+    `f5-juncao-o5.integration`, numa corrida no mesmo produto e depósito com recebimento + conta, OS reservada e concluída, venda
+    v2 no cartão conciliada e leituras dos indicadores no meio; no fim empresa = razão = depósitos e a conferência sem divergência).

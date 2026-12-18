@@ -56,6 +56,9 @@ const NON_WORKSPACE_AUDIT_RESOURCES: Readonly<Record<string, readonly AccessReso
   purchase_xml_entries: ['purchases'],
   purchase_supplier_product_links: ['purchases'],
   pos_sales: ['pos'],
+  // Junção F5 onda 5: conciliação de cartões (D5): arquivo do adquirente e casamento — área da conciliação (escopo de conta).
+  card_acquirer_files: ['reconciliation'],
+  card_reconciliation_matches: ['reconciliation'],
   onboarding: ['settings'],
   limits: ['settings'],
   user: ['users'],

@@ -22,9 +22,15 @@ export type InstallmentStatus = (typeof INSTALLMENT_STATUSES)[number];
  * F3-TARIFA: `cobranca` = título gerado pela liquidação de uma cobrança (tarifa do provedor e a devolução dela; migração 001802).
  * F4-H4 (ADR-0006): `nota_fiscal` = crédito do cliente pela devolução de uma nota emitida; `nota_recebida` = conta a pagar
  * lançada a partir de uma nota recebida (F4-F3). Só o fiscal cria títulos destas origens (migração 001370).
+ * F5-C4: `compra` = conta a pagar de um recebimento de compra SEM nota fiscal (`origin_ref` = id do recebimento, uma por
+ * recebimento: índice `fin_documents_purchase_receipt_payable_key`, migração 20261213000800). Recebimento com nota usa
+ * `nota_recebida` (uma por nota). Só o recebimento cria títulos desta origem (a API de títulos não aceita origem no corpo).
  */
 export const FINANCE_ORIGINS = ['manual', 'venda', 'contrato', 'pdv', 'comissao', 'conciliacao', 'dda',
-  'importacao', 'migracao', 'renegociacao', 'recorrencia', 'agente', 'cobranca', 'nota_fiscal', 'nota_recebida'] as const;
+  'importacao', 'migracao', 'renegociacao', 'recorrencia', 'agente', 'cobranca', 'nota_fiscal', 'nota_recebida', 'compra'] as const;
+
+/** F5-C4: origens que só nascem das compras (recebimento sem nota). */
+export const PURCHASE_FINANCE_ORIGINS = ['compra'] as const;
 export type FinanceOrigin = (typeof FINANCE_ORIGINS)[number];
 
 /** F4-H4: origens que só o fiscal cria (via `fiscal` do razão). */

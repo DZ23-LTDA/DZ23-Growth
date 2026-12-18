@@ -556,9 +556,14 @@ function legacySaleError(error: unknown): unknown {
     // R-F5-14: o caminho antigo não grava troco; pagamento diferente do total (folga de 1 centavo) continua recusado.
     // FIX-F5-O4c (B1): a recusa leva o total do SERVIDOR, o pago e o da tela (centavos) e, quando o pago passa do total (empate
     // da tela pago só em Pix/cartão), diz o valor certo e a saída.
+    // Junção O5 (pendência b): o texto do empate de peso só quando a TELA arredondou para cima (tela > servidor) e o pago não
+    // passa do total da tela; dinheiro a mais (sem empate, ou acima da tela) volta ao texto do troco.
     const details = legacyPaymentDetails(error.details);
-    const message = details.paidCents !== undefined && details.totalCents !== undefined && details.paidCents > details.totalCents
-      ? `A venda é ${formatBRL(details.totalCents)} (arredondamento dos itens por peso). Informe parte em dinheiro ou reduza o Pix/cartão para ${formatBRL(details.totalCents)}.`
+    const { paidCents, totalCents, screenTotalCents } = details;
+    const weightTie = paidCents !== undefined && totalCents !== undefined && screenTotalCents !== undefined
+      && paidCents > totalCents && screenTotalCents > totalCents && paidCents <= screenTotalCents;
+    const message = weightTie && totalCents !== undefined
+      ?`A venda é ${formatBRL(totalCents)} (arredondamento dos itens por peso). Informe parte em dinheiro ou reduza o Pix/cartão para ${formatBRL(totalCents)}.`
       : 'A soma dos pagamentos tem de bater com o total da venda (diferença de no máximo R$ 0,01, só de arredondamento). Confira os valores das formas de pagamento (no caixa antigo o troco não é lançado: informe em dinheiro só o valor da venda).';
     return Object.assign(new PosError('POS_FINANCE_ALLOCATION_MISMATCH', message, 409), { details });
   }

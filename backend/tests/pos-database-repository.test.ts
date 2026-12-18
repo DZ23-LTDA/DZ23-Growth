@@ -407,6 +407,30 @@ describe('PosRepository database contract', () => {
     expect((under as Error).message).not.toMatch(/\b(the|is|payment|must)\b/iu);
   });
 
+  // Junção O5 (pendência b, triagem F5-FIXO4C): o texto do empate de peso só vale quando a tela arredondou para cima
+  // (tela > servidor) e o pago não passa do total da tela; dinheiro a mais (sem empate, ou acima da tela) volta ao texto do troco.
+  it('Junção O5 (b): pago acima do total sem empate (ou acima da tela) → o texto do troco, com os mesmos detalhes', async () => {
+    const TROCO = 'A soma dos pagamentos tem de bater com o total da venda (diferença de no máximo R$ 0,01, só de arredondamento). Confira os valores das formas de pagamento (no caixa antigo o troco não é lançado: informe em dinheiro só o valor da venda).';
+    // Sem empate (tela = servidor = R$ 50,00) e R$ 50,10 em dinheiro: é troco, não arredondamento de peso.
+    const cash = legacySales();
+    cash.openCaixa1();
+    const overCash = await cash.client.finalizeSale(scope, {
+      ...legacySaleInput, idempotencyKey: 'idempotency-key-o5-troco', payments: [{ method: 'dinheiro', amount: 50.1 }],
+    }).then(() => null, (error: unknown) => error);
+    expect(overCash).toMatchObject({ code: 'POS_FINANCE_ALLOCATION_MISMATCH', statusCode: 409, details: { paidCents: 5010, totalCents: 5000, screenTotalCents: 5000 } });
+    expect((overCash as Error).message).toBe(TROCO);
+    expect(cash.log.filter((entry) => entry.startsWith('claim') || entry.startsWith('insertSale'))).toEqual([]);
+    // Com empate (tela 5,26, servidor 5,24), mas Pix de R$ 5,30 (acima da tela): também não é o empate.
+    const tie = { productId: PRODUTO, name: 'Produto', unitPrice: 5.25, quantity: 0.5 };
+    const pixOver = legacySales();
+    pixOver.openCaixa1();
+    const overScreen = await pixOver.client.finalizeSale(scope, {
+      ...legacySaleInput, idempotencyKey: 'idempotency-key-o5-acima-da-tela', subtotal: 5.26, total: 5.26, items: [tie, tie], payments: [{ method: 'pix', amount: 5.3 }],
+    }).then(() => null, (error: unknown) => error);
+    expect(overScreen).toMatchObject({ code: 'POS_FINANCE_ALLOCATION_MISMATCH', statusCode: 409, details: { paidCents: 530, totalCents: 524, screenTotalCents: 526 } });
+    expect((overScreen as Error).message).toBe(TROCO);
+  });
+
   it('FIX-F5-O4c M1: findSale acha UMA venda pelo id sem a leitura completa (com o teto em 1 e duas vendas, a lista recusa e a busca acha)', async () => {
     const env = fakeSaleV2Backend({ shiftOwner: 'actor-id' });
     const fake = new FakeClient();

@@ -185,6 +185,9 @@ const FORWARD_MIGRATIONS = [
   '20261213000650_f5_ficha_tecnica_producao.sql', // F5-B6: f5-ficha-tecnica-producao-migration.test.ts, f5-ficha-tecnica-producao.integration.test.ts
   '20261213000700_f5_entrada_por_xml.sql', // F5-C3: f5-entrada-por-xml-migration.test.ts, f5-entrada-por-xml.integration.test.ts
   '20261213000750_f5_pdv_fingerprint.sql', // F5-D3: f5-pdv-fingerprint-migration.test.ts, f5-pdv-venda.integration.test.ts
+  '20261213000800_f5_compra_a_pagar_e_custo.sql', // F5-C4: f5-compra-a-pagar-migration.test.ts, f5-compra-a-pagar.integration.test.ts
+  '20261213000850_f5_os_pecas_mao_de_obra.sql', // F5-E3: f5-os-pecas-mao-de-obra-migration.test.ts, f5-os-pecas-mao-de-obra.integration.test.ts
+  '20261213000870_f5_conciliacao_cartoes.sql', // F5-D5: f5-conciliacao-cartoes-migration.test.ts, f5-conciliacao-cartoes.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

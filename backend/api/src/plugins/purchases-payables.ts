@@ -1,0 +1,105 @@
+import { z } from 'zod';
+
+import { auditSinkOf } from '../audit-trail/audit-writer.js';
+import { successResponse } from '../core/responses.js';
+import {
+  E401, E403_READ, E403_RECORD, E503, IDEMPOTENCY_KEY, UUID, errorEnvelope, ok, purchaseAccessFirst, purchaseContext, security, tags,
+} from '../purchases/purchase-http.js';
+import { PurchaseCostQueryService, ReceiptNoteLinkService, ReceiptPayableService, postgresPayablesBackend } from '../purchases/payables/index.js';
+import { PurchaseReceiptService } from '../purchases/receipts/receipt.service.js';
+import { postgresReceiptBackend } from '../purchases/receipts/receipt.backend.js';
+import { PostgresXmlEntryRepository } from '../purchases/xml-entry/xml-entry.repository.js';
+
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { ReceiptPayableBackend } from '../purchases/payables/index.js';
+import type { ReceiptBackend } from '../purchases/receipts/receipt.backend.js';
+import type { XmlEntryRepository } from '../purchases/xml-entry/xml-entry.repository.js';
+
+/**
+ * F5-C4: API da conta a pagar do recebimento e do custo de compra.
+ *
+ *   POST /api/purchases/receipt-note-links                edit  liga a nota recebida (XML que chega depois) ao recebimento
+ *                                                              manual confirmado: sem nova entrada no estoque e sem outra conta
+ *                                                              (idempotente pela idempotencyKey; 201, repetição 200)
+ *   GET  /api/purchases/products/purchase-costs           view  último custo de compra (catálogo) e custo médio (razão) por produto
+ *   GET  /api/purchases/costs/alerts                       view  alertas "o custo de compra subiu mais de 10 %" (fonte do sino)
+ *
+ * A conta a pagar do confirm em si não tem rota: ela nasce no confirm da C2/C3 pela porta (`postgresPurchaseReceiptEffects`,
+ * junção do `app.ts`). Inventário de acesso: fragmento `f5-compra-a-pagar`. Custo só para quem pode ver custo (R-F5-08).
+ */
+export type PurchasePayablesPluginDependencies = {
+  /** Recebimento + compras + razão de estoque numa transação. Padrão: Postgres (`app.database`). App de teste: em memória. */
+  receiptBackend?: ReceiptBackend<unknown>;
+  /** Notas, cadastro, catálogo e o razão da F3. Padrão: Postgres. */
+  payablesBackend?: ReceiptPayableBackend<unknown>;
+  /** Entradas por nota (C3). Padrão: Postgres. */
+  entries?: XmlEntryRepository<unknown>;
+  /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
+  audit?: AuditSink;
+  now?: () => Date;
+};
+
+const linkBody = z.object({ receiptId: UUID, receivedDocumentId: UUID, idempotencyKey: IDEMPOTENCY_KEY }).strict();
+const costsQuery = z.object({
+  productIds: z.string().trim().min(1).max(3800).transform((value) => value.split(',').map((item) => item.trim())).pipe(z.array(UUID).min(1).max(100)),
+}).strict();
+const alertsQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).optional() }).strict();
+
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Requisição inválida (campo fora do formato ou desconhecido)');
+const E404_LINK = errorEnvelope(404, ['PURCHASE_RECEIPT_NOT_FOUND', 'PURCHASE_PAYABLE_NOTE_NOT_FOUND'],
+  'Recebimento inexistente ou fora do alcance (outra empresa, unidade, "só os seus"); nota recebida inexistente nesta empresa');
+const E409_LINK = errorEnvelope(409, ['PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', 'PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED', 'PURCHASE_PAYABLE_DUPLICATE',
+  'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT', 'PURCHASE_PAYABLE_CONCURRENT_UPDATE', 'PURCHASE_PAYABLE_CATEGORY_MISSING', 'PURCHASE_XML_ALREADY_ENTERED', 'PURCHASE_XML_NOT_ENTERABLE',
+  'PURCHASE_XML_HOMOLOGATION'],
+'Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida');
+const E422_LINK = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID', 'PURCHASE_XML_SUPPLIER_MISMATCH'], 'Emitente da nota diferente do fornecedor do recebimento, ou pedido fora do formato');
+const E422_COSTS = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID'], 'Lista de produtos fora do formato (1 a 100 UUIDs)');
+
+const schemas = {
+  link: { tags, security, summary: 'Liga a nota recebida ao recebimento manual (XML que chega depois)',
+    description: 'Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed).',
+    response: { 200: ok('Vínculo (repetição)'), 201: ok('Nota ligada ao recebimento'), 400: E400, 401: E401, 403: E403_RECORD, 404: E404_LINK, 409: E409_LINK, 422: E422_LINK, 503: E503 } },
+  costs: { tags, security, summary: 'Custo de compra dos produtos',
+    description: 'Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids.',
+    response: { 200: ok('Custos'), 400: E400, 401: E401, 403: E403_READ, 422: E422_COSTS } },
+  alerts: { tags, security, summary: 'Alertas de alta do custo de compra (sino)',
+    description: 'Query limit (1 a 100, padrão 50). "Custo de <produto> subiu X%" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. Sem permissão de ver custo: lista vazia.',
+    response: { 200: ok('Alertas'), 400: E400, 401: E401, 403: E403_READ } },
+} as const;
+
+export async function registerPurchasePayablesRoutes(app: FastifyInstance, dependencies: PurchasePayablesPluginDependencies = {}): Promise<void> {
+  let services: { link: ReceiptNoteLinkService<unknown>; costs: PurchaseCostQueryService<unknown> } | undefined;
+  // Postgres só quando a rota é usada (o app de teste sem banco registra a rota com a memória).
+  const servicesOf = () => {
+    if (services) return services;
+    const receiptBackend = dependencies.receiptBackend ?? (postgresReceiptBackend(app.database) as ReceiptBackend<unknown>);
+    const payablesBackend = dependencies.payablesBackend ?? (postgresPayablesBackend() as ReceiptPayableBackend<unknown>);
+    const receipts = new PurchaseReceiptService<unknown>({ backend: receiptBackend, ...(dependencies.now ? { now: dependencies.now } : {}) });
+    const payables = new ReceiptPayableService<unknown>({ backend: payablesBackend, ...(dependencies.now ? { now: dependencies.now } : {}) });
+    services = {
+      link: new ReceiptNoteLinkService<unknown>({ backend: { receipts, entries: dependencies.entries ?? (new PostgresXmlEntryRepository() as XmlEntryRepository<unknown>), payables } }),
+      costs: new PurchaseCostQueryService<unknown>({ backend: { repository: payablesBackend.repository, ledger: receiptBackend.ledger, transaction: (scope, work) => receiptBackend.transaction(scope, work) } }),
+    };
+    return services;
+  };
+  const sink = dependencies.audit ?? auditSinkOf(app);
+  const read = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:read', sink);
+  const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
+
+  app.post('/api/purchases/receipt-note-links', { schema: schemas.link, preValidation: purchaseAccessFirst('purchases', 'edit') }, async (request, reply) => {
+    const body = linkBody.parse(request.body ?? {});
+    const result = await servicesOf().link.link(await write(request), body.receiptId, { receivedDocumentId: body.receivedDocumentId, idempotencyKey: body.idempotencyKey });
+    return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
+  });
+
+  app.get('/api/purchases/products/purchase-costs', { schema: schemas.costs, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+    const query = costsQuery.parse(request.query ?? {});
+    return successResponse(await servicesOf().costs.productCosts(await read(request), query.productIds), request.id);
+  });
+
+  app.get('/api/purchases/costs/alerts', { schema: schemas.alerts, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+    const query = alertsQuery.parse(request.query ?? {});
+    return successResponse(await servicesOf().costs.costAlerts(await read(request), query.limit !== undefined ? { limit: query.limit } : {}), request.id);
+  });
+}

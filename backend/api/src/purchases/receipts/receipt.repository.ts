@@ -35,6 +35,12 @@ export interface ReceiptRepository<Tx> {
   cancel(tx: Tx, scope: PurchaseScope, id: string, change: { version: number; reason: string; at: string; by: string }, previousVersion: number): Promise<boolean>;
   /** Liga a conta a pagar (C4) ao recebimento confirmado, uma vez. */
   setPayable(tx: Tx, scope: PurchaseScope, id: string, payableDocumentId: string, version: number, previousVersion: number, by: string): Promise<boolean>;
+  /**
+   * F5-C4: liga a nota recebida a um recebimento MANUAL confirmado (XML que chega depois), uma vez, e a conta a pagar se ele
+   * ainda não tem (a da nota). `false` se a versão mudou, ele não está confirmado ou já tem nota.
+   */
+  setReceivedDocument(tx: Tx, scope: PurchaseScope, id: string, change: { receivedFiscalDocumentId: string; payableDocumentId: string | null; version: number; by: string },
+    previousVersion: number): Promise<boolean>;
   list(tx: Tx, scope: PurchaseScope, query: ReceiptListQuery): Promise<{ items: ReceiptRecord[]; total: number }>;
   /** Σ das despesas do cabeçalho dos recebimentos CONFIRMADOS de um pedido (para sugerir o que falta no próximo). */
   confirmedHeaderTotals(tx: Tx, scope: PurchaseScope, purchaseOrderId: string): Promise<ReceiptHeaderCosts>;
@@ -242,6 +248,17 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
     return rows.length > 0;
   }
 
+  async setReceivedDocument(tx: DatabaseTransaction, scope: PurchaseScope, id: string,
+    change: { receivedFiscalDocumentId: string; payableDocumentId: string | null; version: number; by: string }, previousVersion: number): Promise<boolean> {
+    const rows = await queryRows(tx, sql`
+      UPDATE public.purchase_receipts AS r SET received_fiscal_document_id = ${change.receivedFiscalDocumentId}::uuid,
+        payable_document_id = COALESCE(r.payable_document_id, ${change.payableDocumentId}::uuid), version = ${change.version}, updated_by = ${change.by}
+       WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.id = ${id}::uuid AND r.version = ${previousVersion}
+         AND r.status = 'confirmado' AND r.source = 'manual' AND r.received_fiscal_document_id IS NULL
+      RETURNING r.id::text AS id`);
+    return rows.length > 0;
+  }
+
   async list(tx: DatabaseTransaction, scope: PurchaseScope, query: ReceiptListQuery): Promise<{ items: ReceiptRecord[]; total: number }> {
     const filtered = sql`r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId}
       ${query.createdBy === undefined ? sql`` : sql`AND r.created_by = ${query.createdBy}`}
@@ -400,6 +417,16 @@ export class InMemoryReceiptRepository implements ReceiptRepository<unknown> {
     const current = this.rows.get(id);
     if (!current || current.scope !== scopeKey(scope) || current.version !== previousVersion || current.status !== 'confirmado' || current.payableDocumentId !== null) return false;
     Object.assign(current, { payableDocumentId, version, updatedBy: by });
+    return true;
+  }
+
+  async setReceivedDocument(_tx: unknown, scope: PurchaseScope, id: string,
+    change: { receivedFiscalDocumentId: string; payableDocumentId: string | null; version: number; by: string }, previousVersion: number): Promise<boolean> {
+    const current = this.rows.get(id);
+    if (!current || current.scope !== scopeKey(scope) || current.version !== previousVersion || current.status !== 'confirmado' || current.source !== 'manual'
+      || current.receivedFiscalDocumentId !== null) return false;
+    Object.assign(current, { receivedFiscalDocumentId: change.receivedFiscalDocumentId, payableDocumentId: current.payableDocumentId ?? change.payableDocumentId,
+      version: change.version, updatedBy: change.by });
     return true;
   }
 

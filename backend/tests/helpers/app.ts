@@ -217,6 +217,13 @@ import { InMemoryReceivedDocuments, InMemoryXmlEntryRepository, inMemoryXmlEntry
 import type { PurchaseXmlEntryPluginDependencies } from '../../api/src/plugins/purchases-xml-entry.js';
 import { fakeSaleV2Backend } from './pos-sale-v2-fake.js';
 import type { PosV2SalesPluginDependencies } from '../../api/src/plugins/pos-v2-sales.js';
+import { InMemoryInventoryAnalyticsRepository, inMemoryInventoryAnalyticsBackend } from '../../api/src/inventory/analytics/index.js';
+import type { InventoryAnalyticsPluginDependencies } from '../../api/src/plugins/inventory-analytics.js';
+import { inMemoryPayablesBackend } from '../../api/src/purchases/payables/index.js';
+import type { PurchasePayablesPluginDependencies } from '../../api/src/plugins/purchases-payables.js';
+import type { ServiceOrderExecutionPluginDependencies } from '../../api/src/plugins/service-orders-execution.js';
+import { inMemoryCardReconBackend } from '../../api/src/card-reconciliation/index.js';
+import type { CardReconciliationPluginDependencies } from '../../api/src/plugins/card-reconciliation.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -355,6 +362,14 @@ export type BuildTestAppOptions = {
   purchaseXmlEntry?: PurchaseXmlEntryPluginDependencies;
   /** F5-D3: venda do PDV v2 (padrão: backend de teste em memória, sem maquininha e sem espelho em Vendas). */
   posV2Sales?: PosV2SalesPluginDependencies;
+  /** F5-B7: indicadores de estoque (padrão: em memória, sobre um razão vazio). */
+  inventoryAnalytics?: InventoryAnalyticsPluginDependencies;
+  /** F5-C4: vínculo nota × recebimento e custo de compra (padrão: em memória, recebimento, notas, entradas e financeiro próprios e vazios). */
+  purchasePayables?: PurchasePayablesPluginDependencies;
+  /** F5-E3: execução da OS (padrão: o MESMO backend em memória das OS; sem portas de estoque/agenda — quem chama a rota passa `execution`). */
+  serviceOrdersExecution?: ServiceOrderExecutionPluginDependencies;
+  /** F5-D5: conciliação de cartões (padrão: em memória, sem pagamentos do PDV). */
+  cardReconciliation?: CardReconciliationPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -769,6 +784,20 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     })(),
     // F5-D3: venda do PDV v2 com backend de teste em memória, sem maquininha e sem espelho em Vendas.
     { backend: fakeSaleV2Backend().backend, tefProvider: null, salesSync: async () => true, ...(options.posV2Sales ?? {}) },
+    // F5-B7: indicadores sobre um razão em memória vazio (o teste da rota passa `backend` com o cenário dele).
+    { backend: inMemoryInventoryAnalyticsBackend(new InMemoryInventoryAnalyticsRepository(new InMemoryStockLedgerRepository())), ...(options.inventoryAnalytics ?? {}) },
+    // F5-C4: vínculo nota × recebimento e custo de compra em memória (o teste do fluxo inteiro passa os backends do cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      return {
+        receiptBackend: inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) }), payablesBackend: inMemoryPayablesBackend(),
+        entries: new InMemoryXmlEntryRepository(), ...(options.purchasePayables ?? {}),
+      };
+    })(),
+    // F5-E3: execução da OS sobre o MESMO backend em memória das OS.
+    { backend: serviceOrderBackend, ...(options.serviceOrdersExecution ?? {}) },
+    // F5-D5: conciliação de cartões em memória (o teste do fluxo passa `backend` com as vendas dele).
+    { backend: inMemoryCardReconBackend(), ownerBusinessUnitIds: async () => [], ...(options.cardReconciliation ?? {}) },
   );
 
   return {

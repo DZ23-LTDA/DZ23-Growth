@@ -226,9 +226,13 @@ export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; p
 /**
  * Porta da conta a pagar do recebimento (a C4 liga). Chamada na MESMA transação do confirm, depois do estoque e do
  * pedido (T7). Sem porta, nada acontece (nenhum título). Devolve a conta criada ou ligada.
+ * F5-C4: `payableDocumentId: null` = nenhuma conta (recebimento de total zero, bonificação). `afterConfirm` (opcional) roda
+ * em TODO confirm, depois da conta — também quando a nota já tinha conta e `ensurePayable` não foi chamada —: o último custo
+ * de compra e o alerta de alta.
  */
 export interface ReceiptPayablePort<Tx> {
-  ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<{ payableDocumentId: string; created: boolean }>;
+  ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<{ payableDocumentId: string | null; created: boolean }>;
+  afterConfirm?(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<unknown>;
 }
 
 export type ReceiptListQuery = {

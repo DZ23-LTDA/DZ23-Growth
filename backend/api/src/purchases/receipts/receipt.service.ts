@@ -22,7 +22,7 @@ import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
-  ConfirmedMovement, ConfirmedMovementView, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
+  ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
   ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
@@ -428,6 +428,10 @@ export class PurchaseReceiptService<Tx = unknown> {
       await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.confirm', resource: 'purchase_receipts', recordId: before.id,
         summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}`,
         before: auditState(before), after: { ...auditState(confirmed), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
+      const confirmedFor = (): ConfirmedReceipt => ({
+        ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
+        paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
+      });
       if (notePayableDocumentId !== null) {
         // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
         if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, notePayableDocumentId, version + 1, version, ctx.actorId)) {
@@ -435,15 +439,17 @@ export class PurchaseReceiptService<Tx = unknown> {
         }
         confirmed = { ...confirmed, payableDocumentId: notePayableDocumentId, version: version + 1 };
       } else if (this.payable) {
-        const payable = await this.payable.ensurePayable(tx, ctx, {
-          ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
-          paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
-        });
-        if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, payable.payableDocumentId, version + 1, version, ctx.actorId)) {
-          throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+        const payable = await this.payable.ensurePayable(tx, ctx, confirmedFor());
+        // F5-C4: `null` = nenhuma conta (recebimento de total zero).
+        if (payable.payableDocumentId !== null) {
+          if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, payable.payableDocumentId, version + 1, version, ctx.actorId)) {
+            throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+          }
+          confirmed = { ...confirmed, payableDocumentId: payable.payableDocumentId, version: version + 1 };
         }
-        confirmed = { ...confirmed, payableDocumentId: payable.payableDocumentId, version: version + 1 };
       }
+      // F5-C4: depois da conta, o último custo de compra (todo recebimento confirmado, com ou sem conta nova).
+      if (this.payable?.afterConfirm) await this.payable.afterConfirm(tx, ctx, confirmedFor());
       return {
         receipt: toView(confirmed),
         orderStatus,

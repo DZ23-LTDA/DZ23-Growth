@@ -15,10 +15,13 @@ import type { Client } from 'pg';
  *                                    000500 (recebimentos, C2: FK para depósito e lote) e 000370 (subtransação do razão, B2)
  *   000300 (PDV em centavos, D1)   ← 000750 (venda do PDV v2, D3: FK do terminal da venda), 000450 (cobranças no cartão, D4:
  *                                    FK para venda, turno e terminal) e 000380 (evento estorno_venda, D2: CHECKs de pos_shift_events)
- *   000350 (ordens de serviço, E1) ← 000400 (agenda, E2: FK do agendamento para a OS)
+ *   000350 (ordens de serviço, E1) ← 000850 (execução da OS, E3: FK da peça e do apontamento para a OS e o item) e 000400 (agenda,
+ *                                    E2: FK do agendamento para a OS)
  *   000250 (compras, C1)           ← 000700 (entrada por XML, C3) e 000500 (recebimentos, C2: FK do recebimento para o pedido e
  *                                    a linha do pedido)
- *   000500 (recebimentos, C2)      ← 000700 (entrada por XML, C3: FK do recebimento, coluna xml_item_number e o CHECK do produto)
+ *   000500 (recebimentos, C2)      ← 000800 (conta a pagar e último custo, C4: FK do alerta de custo para o recebimento) e 000700
+ *                                    (entrada por XML, C3: FK do recebimento, coluna xml_item_number e o CHECK do produto)
+ *   000200 e 000250 também ← 000800 (pela 000500)
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -130,13 +133,38 @@ const SALE_V2: LaterDown = {
   ],
 };
 
+// F5-C4 (junção O5): a 000800 aponta FK do alerta de custo para o recebimento (000500) e acrescenta o último custo ao catálogo. O
+// down/ recusa com conta 'compra', alerta ou último custo gravado: nesta transação (desfeita no fim) o alerta e o último custo
+// saem antes (as contas 'compra' só nascem com a porta da C4 ligada; se houver, o down recusa e diz por quê).
+const PAYABLES: LaterDown = {
+  migration: '20261213000800_f5_compra_a_pagar_e_custo.sql',
+  table: 'public.purchase_cost_alerts',
+  prepare: [
+    'ALTER TABLE public.purchase_cost_alerts DISABLE TRIGGER USER', 'DELETE FROM public.purchase_cost_alerts',
+    'ALTER TABLE public.catalog_items DISABLE TRIGGER trg_catalog_items_last_purchase_guard',
+    'UPDATE public.catalog_items SET last_purchase_cost_cents = NULL, last_purchase_at = NULL, last_purchase_receipt_id = NULL WHERE last_purchase_receipt_id IS NOT NULL',
+  ],
+};
+// F5-E3 (junção O5): a 000850 aponta FK para a OS e o item (000350) e troca o CHECK de operation da chave de repetição da OS.
+// O down/ recusa com dado: nesta transação (desfeita no fim) os gatilhos saem e o dado sai antes (a política *_migrator mostra
+// todas as linhas).
+const OS_EXECUTION: LaterDown = {
+  migration: '20261213000850_f5_os_pecas_mao_de_obra.sql',
+  table: 'public.service_order_labor_entries',
+  prepare: [
+    ...['service_order_part_movements', 'service_order_labor_entries', 'service_order_requests'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.service_order_part_movements', 'DELETE FROM public.service_order_labor_entries',
+    "DELETE FROM public.service_order_requests WHERE operation IN ('schedule', 'labor_start', 'labor_stop', 'labor_manual', 'labor_cancel', 'part_return')",
+  ],
+};
+
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000500', readonly LaterDown[]> = {
-  '000200': [XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [XML_ENTRY, RECEIPTS],
+  '000200': [PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [PAYABLES, XML_ENTRY, RECEIPTS],
   '000300': [SALE_V2, TEF, REFUND_EVENT],
-  '000350': [AGENDA],
-  '000500': [XML_ENTRY],
+  '000350': [OS_EXECUTION, AGENDA],
+  '000500': [PAYABLES, XML_ENTRY],
 };
 
 async function applied(admin: Client, later: LaterDown): Promise<boolean> {

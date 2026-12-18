@@ -93,6 +93,15 @@
     { "caso": "FIX-F5-O4 (M2): referência 2026 em grupos de 4 depois da data (2026 fora da faixa 2221–2720)", "texto": "13/12/2026 2026 0001 0002 0003", "cartao": false },
     { "caso": "FIX-F5-O4 (M2): data ISO antes da chave de NF-e em grupos de 4", "texto": "2026-12-13 3526 1211 2223 3300 0181 5500 1000 0000 0000 0000 0000", "cartao": false },
     { "caso": "FIX-F5-O4 (M2): data e hora por extenso com data DD.MM.AAAA", "texto": "Recusado em 13.12.2026 às 12:30:45", "cartao": false },
-    { "caso": "FIX-F5-O4b (B6): falso positivo aceito por desenho — só os 4 primeiros grupos de uma chave de NF-e depois da data DD/MM/AAAA formam um 4-4-4-4 de 16 dígitos com o ano fora da vizinhança; sem o resto da chave, o texto é indistinguível de um cartão e é recusado (prefere-se recusar a gravar um número de cartão)", "texto": "13/12/2026 3526 1211 2223 3300", "cartao": true }
+    { "caso": "FIX-F5-O4b (B6): falso positivo aceito por desenho — só os 4 primeiros grupos de uma chave de NF-e depois da data DD/MM/AAAA formam um 4-4-4-4 de 16 dígitos com o ano fora da vizinhança; sem o resto da chave, o texto é indistinguível de um cartão e é recusado (prefere-se recusar a gravar um número de cartão)", "texto": "13/12/2026 3526 1211 2223 3300", "cartao": true },
+    { "caso": "Junção O5 (d): UUID v4 do carrinho tomado por cartão (semente 16301 do mulberry32, reprodução do intermitente da D4) — UUID (hex 8-4-4-4-12) nunca é cartão", "texto": "carrinho-m1-0518d9af-6976-4189-9084-37207ae63eb5", "cartao": false },
+    { "caso": "Junção O5 (d): UUID v4 (semente 19924) sozinho", "texto": "83f58c30-5463-4064-9897-35d739db8bde", "cartao": false },
+    { "caso": "Junção O5 (d): UUID v4 (semente 35126) em MAIÚSCULAS", "texto": "4857AD82-4232-4285-9312-46EA49B0D67E", "cartao": false },
+    { "caso": "Junção O5 (d): UUID com hífen Unicode (U+2010) também é UUID", "texto": "0518d9af‐6976‐4189‐9084‐37207ae63eb5", "cartao": false },
+    { "caso": "Junção O5 (d): UUID só de dígitos com o miolo 4111-1111-1111-1111", "texto": "20261213-4111-1111-1111-111111111111", "cartao": false },
+    { "caso": "Junção O5 (d): UUID com o miolo 4111-1111-1111-1111 e o fim hexadecimal (antes tomado por cartão)", "texto": "20261213-4111-1111-1111-1111abcdef00", "cartao": false },
+    { "caso": "Junção O5 (d): cartão ao lado de um UUID continua cartão", "texto": "carrinho 0518d9af-6976-4189-9084-37207ae63eb5 cartão 4111 1111 1111 1111", "cartao": true },
+    { "caso": "Junção O5 (d): 8-4-4-4 sem o grupo de 12 não é UUID: o cartão formatado continua cartão", "texto": "abcd4111-1111-1111-1111", "cartao": true },
+    { "caso": "Junção O5 (d): grupo de 12 colado em mais hexadecimal não é UUID (13 no último grupo)", "texto": "0518d9af-4111-1111-1111-1111abcdef001", "cartao": true }
   ]
 }

@@ -11,6 +11,7 @@ import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
 import { companyTimeZoneSql } from '../../companies/business-time-zone.js';
+import { createPostgresServiceOrderExecution } from '../execution/postgres-execution.js';
 import { SERVICE_ORDER_STATUSES } from '../service-order.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -20,6 +21,7 @@ import type {
   ChecklistTemplateItem,
   ServiceOrderAcceptanceKind,
   ServiceOrderAttachmentKind,
+  ServiceOrderContext,
   ServiceOrderEventKind,
   ServiceOrderItemKind,
   ServiceOrderListQuery,
@@ -76,7 +78,9 @@ export interface EventRow {
   occurredAt: string;
 }
 
-export type RequestOperation = 'open' | 'transition' | 'cancel' | 'accept' | 'photo' | 'checklist';
+/** F5-E3 (migração 20261213000850): agendar, apontamento de mão de obra e devolução de peça usam a mesma chave de repetição. */
+export type RequestOperation = 'open' | 'transition' | 'cancel' | 'accept' | 'photo' | 'checklist'
+  | 'schedule' | 'labor_start' | 'labor_stop' | 'labor_manual' | 'labor_cancel' | 'part_return';
 
 export interface RequestRow {
   keyHash: string;
@@ -190,15 +194,37 @@ export interface ServiceOrderRepository<Tx> {
   anonymizeAcceptances(tx: Tx, scope: ServiceOrderScope, orderIds: readonly string[], signerName: string, at: string): Promise<number>;
 }
 
+/**
+ * F5-E3: o que a execução (peças no estoque, mão de obra, agenda) faz na transação da OS, com a OS JÁ travada (T1) e a
+ * versão nova gravada. A ordem de travas segue a ADR-0007 §2.9: T1 (OS) → T2–T5 (o `post` do razão e a porta de reservas)
+ * → escritas que só inserem. Sem `execution` (backend em memória da E1) a OS não mexe no estoque.
+ */
+export interface ServiceOrderExecutionHooks<Tx> {
+  /** Antes de gravar a mudança de estado (recusa sem escrever nada: cronômetro de mão de obra correndo). */
+  beforeTransition(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, to: ServiceOrderStatus, repository: ServiceOrderRepository<Tx>): Promise<void>;
+  /** Depois da mudança de estado gravada: reserva (execução), consumo (conclusão), liberação/estorno (cancelamento). */
+  afterTransition(tx: Tx, ctx: ServiceOrderContext, before: OrderRow, after: OrderRow, repository: ServiceOrderRepository<Tx>): Promise<void>;
+  /** Antes de gravar os itens editados (recusa: item de mão de obra gerado pelo apontamento não se edita à mão). */
+  beforeItemsChanged(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, current: readonly ItemRow[], next: readonly ItemRow[], repository: ServiceOrderRepository<Tx>): Promise<void>;
+  /** Depois dos itens gravados (OS em execução: reserva a peça nova e libera a que saiu ou mudou). */
+  afterItemsChanged(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, items: readonly ItemRow[], repository: ServiceOrderRepository<Tx>): Promise<void>;
+}
+
 export interface ServiceOrderBackend<Tx> {
   readonly repository: ServiceOrderRepository<Tx>;
   transaction<T>(scope: ServiceOrderScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** F5-E3: peças, mão de obra e agenda na transação da OS (Postgres: ligado por padrão). */
+  readonly execution?: ServiceOrderExecutionHooks<Tx>;
 }
 
-export function postgresServiceOrderBackend(database: DatabaseService): ServiceOrderBackend<DatabaseTransaction> {
+export function postgresServiceOrderBackend(database: DatabaseService, options: { execution?: ServiceOrderExecutionHooks<DatabaseTransaction> | null } = {}): ServiceOrderBackend<DatabaseTransaction> {
+  // F5-E3: por padrão a OS no Postgres mexe no estoque pelas portas (razão da B2, reservas da B4) e cancela o agendamento
+  // da agenda (E2), tudo na transação da OS. `execution: null` desliga (só para teste da E1 sem estoque).
+  const execution = options.execution === undefined ? createPostgresServiceOrderExecution() : options.execution;
   return {
     repository: new PostgresServiceOrderRepository(),
     transaction: (scope, work) => database.withTenantScope(scope, work),
+    ...(execution ? { execution } : {}),
   };
 }
 

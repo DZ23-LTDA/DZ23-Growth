@@ -37,6 +37,23 @@ const ERRORS = {
   SERVICE_ORDER_CONTENT_HASH_INVALID: { status: 422, message: 'Resumo do aceite fora do formato. Abra o resumo da ordem de serviço de novo e colete o aceite.' },
   ACCESS_OWN_ONLY: { status: 403, message: 'Você só pode mexer em ordens de serviço suas (em que você é o técnico ou o vendedor).' },
   SERVICE_ORDER_STORAGE_UNAVAILABLE: { status: 503, message: 'O armazenamento de arquivos está fora do ar e nada foi gravado. Tente de novo em instantes.' },
+  // F5-E3: agenda, peças e mão de obra da OS.
+  SERVICE_ORDER_NOT_SCHEDULABLE: { status: 409, message: 'Só se agenda a ordem de serviço aberta ou já agendada. Para a OS em execução, use a agenda do técnico.' },
+  SERVICE_ORDER_PART_NOT_FOUND: { status: 404, message: 'Peça não encontrada nesta ordem de serviço. Atualize a tela e escolha a peça de novo.' },
+  SERVICE_ORDER_PART_RETURN_NOT_ALLOWED: { status: 409, message: 'A devolução de peça é feita com a ordem de serviço concluída e ainda não faturada. Confira o estado da OS.' },
+  SERVICE_ORDER_PART_NOT_CONSUMED: { status: 409, message: 'Esta peça ainda não saiu do estoque (a baixa acontece na conclusão). Para não usar a peça, tire-a da OS em execução.' },
+  SERVICE_ORDER_PART_MOVEMENT_REQUIRED: { status: 422, message: 'A peça saiu de mais de um lote: escolha de qual saída (movimento) é a devolução.' },
+  SERVICE_ORDER_LOCATION_DENIED: { status: 422, message: 'Depósito da peça não encontrado nesta empresa. Escolha um depósito da lista em Estoque → Depósitos.' },
+  SERVICE_ORDER_LABOR_NOT_FOUND: { status: 404, message: 'Apontamento de mão de obra não encontrado nesta ordem de serviço. Atualize a tela.' },
+  SERVICE_ORDER_LABOR_NOT_IN_EXECUTION: { status: 409, message: 'A mão de obra só é apontada com a ordem de serviço em execução. Passe a OS para execução e tente de novo.' },
+  SERVICE_ORDER_LABOR_RUNNING: { status: 409, message: 'Há cronômetro de mão de obra correndo nesta ordem de serviço. Pare o cronômetro antes de enviar a OS para o aceite.' },
+  SERVICE_ORDER_LABOR_NOT_RUNNING: { status: 409, message: 'Este apontamento não está com o cronômetro correndo. Atualize a tela.' },
+  SERVICE_ORDER_LABOR_OVERLAP: { status: 409, message: 'O técnico já tem um apontamento de mão de obra neste horário (ou um cronômetro correndo). Pare o outro apontamento ou ajuste o horário.' },
+  SERVICE_ORDER_LABOR_TOO_SHORT: { status: 422, message: 'O apontamento tem menos de 1 minuto. Cancele o cronômetro ou lance o período manualmente.' },
+  SERVICE_ORDER_LABOR_INVALID: { status: 422, message: 'Período da mão de obra fora das regras: use início e fim com fuso, fim depois do início, até 24 horas e não no futuro.' },
+  SERVICE_ORDER_LABOR_SERVICE_INVALID: { status: 422, message: 'Escolha um serviço ativo do catálogo (tipo serviço) para o valor hora da mão de obra.' },
+  SERVICE_ORDER_LABOR_ITEM_LOCKED: { status: 409, message: 'O item de mão de obra é gerado pelo apontamento e não se edita à mão. Para corrigir, cancele o apontamento (exige aprovar) e lance de novo.' },
+  SERVICE_ORDER_LABOR_APPROVAL_REQUIRED: { status: 403, message: 'Cancelar um apontamento já lançado exige a permissão de aprovar em ordens de serviço.' },
 } as const satisfies Record<string, { status: number; message: string }>;
 
 export type ServiceOrderErrorCode = keyof typeof ERRORS;
@@ -68,7 +85,14 @@ const HINTS: Readonly<Record<string, ServiceOrderErrorCode>> = {
   DZ23_SERVICE_ORDER_ALREADY_ACCEPTED: 'SERVICE_ORDER_ALREADY_ACCEPTED',
   // FIX-F5-O1: o aceite só aponta para o anexo do traço (tipo assinatura) da mesma OS.
   DZ23_SERVICE_ORDER_SIGNATURE_ATTACHMENT_INVALID: 'SERVICE_ORDER_SIGNATURE_INVALID',
+  // F5-E3 (migração 20261213000850): apontamento de mão de obra.
+  DZ23_SERVICE_ORDER_LABOR_NOT_IN_EXECUTION: 'SERVICE_ORDER_LABOR_NOT_IN_EXECUTION',
+  DZ23_SERVICE_ORDER_LABOR_INVALID_TRANSITION: 'SERVICE_ORDER_LABOR_NOT_RUNNING',
+  DZ23_SERVICE_ORDER_LABOR_IMMUTABLE: 'SERVICE_ORDER_CONCURRENT_UPDATE',
 };
+
+/** F5-E3: a exclusão do apontamento (mesmo técnico, períodos que se sobrepõem). */
+export const SERVICE_ORDER_LABOR_OVERLAP_CONSTRAINT = 'service_order_labor_entries_no_overlap';
 
 type PgLike = { code?: unknown; hint?: unknown; constraint?: unknown; cause?: unknown };
 
@@ -94,6 +118,7 @@ export function serviceOrderErrorFromDatabase(error: unknown): ServiceOrderError
   const pg = postgresErrorOf(error);
   if (pg.code === null) return null;
   if (pg.hint && HINTS[pg.hint]) return new ServiceOrderError(HINTS[pg.hint]!);
+  if (pg.code === '23P01' && pg.constraint === SERVICE_ORDER_LABOR_OVERLAP_CONSTRAINT) return new ServiceOrderError('SERVICE_ORDER_LABOR_OVERLAP');
   if (pg.code === '40P01' || pg.code === '40001' || pg.code === '55P03') return new ServiceOrderError('SERVICE_ORDER_CONCURRENT_UPDATE');
   if (pg.code === '23503') {
     if (pg.constraint?.includes('customer')) return new ServiceOrderError('SERVICE_ORDER_CUSTOMER_NOT_FOUND');

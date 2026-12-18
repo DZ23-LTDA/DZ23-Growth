@@ -315,7 +315,7 @@ export const receivedInvoiceImportRouteSchema = {
           additionalProperties: true,
           properties: {
             accessKey: { type: 'string', description: 'Chave de acesso da nota (44 dígitos).' },
-            businessUnitId: { type: 'string', description: 'Unidade de negócio da entrada no estoque (sem unidade: a empresa).' },
+            businessUnitId: { type: 'string', description: 'Presente só quando a entrada foi feita numa unidade de negócio.' },
             created: { type: 'integer', description: 'Produtos criados no catálogo.' },
             updated: { type: 'integer', description: 'Produtos já existentes atualizados.' },
             products: {

@@ -117,6 +117,13 @@ const SPACE_CHARACTERS = /[\t\n\v\f\r \u0085\u00a0\u1680\u180e\u2000-\u200d\u202
  * e U+180E entram na troca por espaço acima. A MESMA troca está no banco (`dz23_private.f5_contains_card_number`).
  */
 const HYPHEN_CHARACTERS = /[\u00ad\u2010-\u2015\u2212]/gu;
+/**
+ * Junção O5 (pendência d, intermitente da D4): um UUID (hexadecimal 8-4-4-4-12, maiúsculo ou minúsculo, sem hexadecimal
+ * colado antes ou depois) NUNCA é cartão — o miolo de um UUID aleatório formava, em ~0,017 % dos casos, um 4-4-4-4 com Luhn
+ * válido. Depois da troca dos hífens, cada UUID vira a letra `u` (quebra a corrente de grupos). A MESMA troca está no banco
+ * (`dz23_private.f5_contains_card_number`, migração 20261213000450).
+ */
+const UUID_SHAPE = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/giu;
 /** FIX-F5-O3c (B1): espaços repetidos (depois da troca acima) viram um só — "4111  1111 1111 1111" tem um separador só. */
 const REPEATED_SPACES = / {2,}/gu;
 /** Cada grupo de dígitos com o que vem depois dele até o próximo dígito (o separador, se for um). */
@@ -167,7 +174,7 @@ function isDateYear(beforePrevious: { digits: string; after: string } | null, pr
  * Algum trecho do texto é um número de cartão (`isCardNumber`)? FIX-F5-O3b (R3) e FIX-F5-O3c, a regra que o serviço e o
  * banco seguem:
  *   - todo hífen Unicode vira o hífen comum, todo espaço Unicode (NEL e U+180E inclusive) vira o espaço comum e espaços
- *     repetidos viram um (B1; junção O4);
+ *     repetidos viram um (B1; junção O4); um UUID (hexadecimal 8-4-4-4-12) vira uma letra e nunca é cartão (junção O5);
  *   - CONTÍGUO: um grupo de dígitos sem separador, de 13 a 19 dígitos, primeiro dígito 2–6 (2 só de 2221 a 2720, B2) e Luhn
  *     → cartão (uma sequência maior, como a chave de NF-e de 44 dígitos, não é);
  *   - FORMATADO: grupos com o MESMO separador entre si formam uma corrente (espaço, ponto, dois-pontos, barra, sublinhado,
@@ -189,7 +196,7 @@ export function containsCardNumber(text: string): boolean {
   let beforePrevious: { digits: string; after: string } | null = null;
   let previous: { digits: string; after: string } | null = null;
   let previousYear = false;
-  for (const match of text.replace(HYPHEN_CHARACTERS, '-').replace(SPACE_CHARACTERS, ' ').replace(REPEATED_SPACES, ' ').matchAll(DIGIT_GROUP)) {
+  for (const match of text.replace(HYPHEN_CHARACTERS, '-').replace(UUID_SHAPE, 'u').replace(SPACE_CHARACTERS, ' ').replace(REPEATED_SPACES, ' ').matchAll(DIGIT_GROUP)) {
     const current = { digits: match[1]!, after: match[2]! };
     const currentYear = isDateYear(beforePrevious, previous, current.digits);
     if (current.digits.length >= 13 && current.digits.length <= 19) candidates.push(current.digits);

@@ -41,8 +41,9 @@ afterEach(async () => {
 describe('junção F5 onda 4: inventário de acesso e rotas no app real', () => {
   it('os quatro fragmentos da onda 4 estão no fim da lista, na ordem B5, B6, C3, D3, com 8, 11, 3 e 6 rotas', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
-    expect(names.slice(-4)).toEqual(WAVE4.map((item) => item.fragment));
-    expect(names.slice(-7, -4)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
+    // Junção O5: os 4 fragmentos da onda 5 entraram no fim (conferidos no f5-juncao-o5); os da onda 4 andaram 4 posições.
+    expect(names.slice(-8, -4)).toEqual(WAVE4.map((item) => item.fragment));
+    expect(names.slice(-11, -8)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
     expect(WAVE4.map((item) => routes(item.fragment))).toEqual(WAVE4.map((item) => item.routes));
     // Toda decisão das rotas novas é pelo perfil ANTES do corpo; a C3 decide "por registro" (nota alheia → 404 igual ao
@@ -72,11 +73,12 @@ describe('junção F5 onda 4: inventário de acesso e rotas no app real', () => 
     const app = src('app.ts');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
-    expect(params.slice(-5)).toEqual(['inventoryTransfers', 'inventoryCounts', 'inventoryProduction', 'purchaseXmlEntry', 'posV2Sales']);
+    // Junção O5: os 4 parâmetros da onda 5 entraram no fim (conferidos no f5-juncao-o5).
+    expect(params.slice(-9, -4)).toEqual(['inventoryTransfers', 'inventoryCounts', 'inventoryProduction', 'purchaseXmlEntry', 'posV2Sales']);
     const at = (text: string) => app.indexOf(text);
     expect(at('await registerInventoryCountRoutes(app, inventoryCounts);')).toBeGreaterThan(at('await registerInventoryTransferRoutes(app, inventoryTransfers);'));
     expect(at('await registerInventoryProductionRoutes(app, inventoryProduction);')).toBeGreaterThan(at('await registerInventoryCountRoutes(app, inventoryCounts);'));
-    expect(at('await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry);')).toBeGreaterThan(at('await registerPurchaseReceiptsRoutes(app, purchaseReceipts);'));
+    expect(at('await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry')).toBeGreaterThan(at('await registerPurchaseReceiptsRoutes(app, purchaseReceipts'));
     expect(at('await registerPosV2SalesRoutes(app, posV2Sales);')).toBeGreaterThan(at('await registerPosTefRoutes(app, posTef);'));
   });
 });
@@ -143,14 +145,15 @@ describe('junção F5 onda 4: migrações e integrações', () => {
 
   it('downs posteriores: a ordem inversa nas listas da 000200, 000250, 000300 e 000500, e os ciclos das ondas anteriores conferem a lista', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
-    expect(helper).toContain("'000200': [XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
-    expect(helper).toContain("'000250': [XML_ENTRY, RECEIPTS],");
+    // Junção O5: a conta a pagar (C4, PAYABLES) entrou na frente das listas da 000200, 000250 e 000500 (conferido no f5-juncao-o5).
+    expect(helper).toContain("'000200': [PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
+    expect(helper).toContain("'000250': [PAYABLES, XML_ENTRY, RECEIPTS],");
     expect(helper).toContain("'000300': [SALE_V2, TEF, REFUND_EVENT],");
-    expect(helper).toContain("'000500': [XML_ENTRY],");
+    expect(helper).toContain("'000500': [PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain(
       "'20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',\n        '20261213000550_f5_transferencias.sql',");
-    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
-    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213000700_f5_entrada_por_xml.sql']);");
+    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
+    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
     expect(test('f5-pdv-centavos-terminais.integration.test.ts')).toContain(
       "toEqual(['20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
   });

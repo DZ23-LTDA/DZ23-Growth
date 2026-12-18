@@ -425,6 +425,7 @@ export class ServiceOrderService<Tx> {
       }
       const at = this.core.now();
       let totalCents = row.totalCents;
+      let nextItems: ItemRow[] | null = null;
       if (changes.items !== undefined) {
         const current = await this.repository.listItems(tx, ctx, [row.id]);
         const currentIds = new Set(current.map((item) => item.id));
@@ -433,6 +434,9 @@ export class ServiceOrderService<Tx> {
         if (keptIds.size !== changes.items.filter((item) => item.id !== null).length) throw new ServiceOrderError('SERVICE_ORDER_ITEM_INVALID', { field: 'id do item repetido' });
         await this.assertProducts(tx, ctx, changes.items);
         const next = changes.items.map((item, position): ItemRow => ({ ...item, id: item.id ?? randomUUID(), orderId: row.id, position }));
+        // F5-E3: o item de mão de obra gerado pelo apontamento não se edita à mão (recusa antes de gravar).
+        await this.core.deps.backend.execution?.beforeItemsChanged(tx, ctx, row, current, next, this.repository);
+        nextItems = next;
         await this.repository.deleteItems(tx, ctx, row.id, current.filter((item) => !keptIds.has(item.id)).map((item) => item.id));
         await this.repository.updateItems(tx, ctx, next.filter((item) => currentIds.has(item.id)), ctx.actorId, at);
         await this.repository.insertItems(tx, ctx, next.filter((item) => !currentIds.has(item.id)), ctx.actorId, at);
@@ -444,6 +448,8 @@ export class ServiceOrderService<Tx> {
         ...(equipment !== undefined ? { equipmentDescription: equipment.description, equipmentSerial: equipment.serial } : {}),
         totalCents,
       });
+      // F5-E3: OS em execução — reserva a peça nova e libera a que saiu ou mudou (T2–T5 depois da OS, T1).
+      if (nextItems !== null) await this.core.deps.backend.execution?.afterItemsChanged(tx, ctx, updated, nextItems, this.repository);
       await this.core.recordEvent(tx, ctx, row.id, ctx.actorId, { kind: 'atualizada', at });
       await this.core.audit(tx, ctx, 'service_orders.updated', row.id, `Ordem de serviço ${row.number} alterada.`, {
         version: updated.version, totalCents, fields: Object.keys(patch).filter((field) => (patch as Record<string, unknown>)[field] !== undefined).sort(),
@@ -500,8 +506,14 @@ export class ServiceOrderService<Tx> {
       const [acceptance] = await this.repository.listAcceptances(tx, ctx, [row.id]);
       if (!acceptance) throw new ServiceOrderError('SERVICE_ORDER_ACCEPTANCE_REQUIRED');
     }
+    const execution = this.core.deps.backend.execution;
+    // F5-E3: recusas da execução (cronômetro correndo) antes de gravar.
+    await execution?.beforeTransition(tx, ctx, row, to, this.repository);
     const at = this.core.now();
     const updated = await this.core.bumpVersion(tx, ctx, row, { status: to, ...(to === 'cancelada' ? { cancelReason: reason } : {}) });
+    // F5-E3: peças no estoque (reserva na execução, consumo na conclusão, liberação/estorno no cancelamento), apontamentos e
+    // agendamento — depois da OS (T1) e antes das inserções de evento e trilha.
+    await execution?.afterTransition(tx, ctx, row, updated, this.repository);
     await this.core.recordEvent(tx, ctx, row.id, ctx.actorId, { kind: options.hasAcceptance ? 'aceite' : 'transicao', from: row.status, to, reason: reason || null, at });
     await this.core.audit(tx, ctx, options.hasAcceptance ? 'service_orders.accepted' : 'service_orders.status_changed', row.id,
       `Ordem de serviço ${row.number}: ${row.status} → ${to}.`, { from: row.status, to, version: updated.version, ...options.auditAfter });

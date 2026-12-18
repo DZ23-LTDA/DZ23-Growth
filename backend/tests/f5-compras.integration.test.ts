@@ -504,7 +504,7 @@ describeWithDatabase('F5-C1: compras no PostgreSQL', () => {
     // F5-C2: as tabelas do recebimento (purchase_receipt*, 20261213000500) são da migração seguinte e ficam fora da lista.
     // F5-C3 (junção O4): as da entrada por XML (purchase_xml_entries, purchase_supplier_product_links, 20261213000700) também.
     const tables = async () => (await admin.query<{ name: string }>(
-      "SELECT c.relname AS name FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'purchase\\_%' ESCAPE '\\' AND c.relname NOT LIKE 'purchase\\_receipt%' ESCAPE '\\' AND c.relname NOT IN ('purchase_xml_entries', 'purchase_supplier_product_links') ORDER BY 1",
+      "SELECT c.relname AS name FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'purchase\\_%' ESCAPE '\\' AND c.relname NOT LIKE 'purchase\\_receipt%' ESCAPE '\\' AND c.relname NOT IN ('purchase_xml_entries', 'purchase_supplier_product_links', 'purchase_cost_alerts') ORDER BY 1",
     )).rows.map((row) => row.name);
     const all = ['purchase_approval_rules', 'purchase_order_events', 'purchase_order_lines', 'purchase_orders', 'purchase_quotation_items', 'purchase_quotation_proposals',
       'purchase_quotation_suppliers', 'purchase_quotations', 'purchase_sequences'];
@@ -526,7 +526,7 @@ describeWithDatabase('F5-C1: compras no PostgreSQL', () => {
       // Junção F5 onda 3 (F5-C2): os recebimentos (20261213000500) apontam FKs para o pedido e a linha do pedido; o down/
       // deles roda antes do da C1, nesta transação desfeita.
       // Junção O4: a entrada por XML (20261213000700, C3) aponta para o recebimento e sai antes dele.
-      expect(await undoLaterF5Migrations(admin, '000250')).toEqual(['20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql']);
+      expect(await undoLaterF5Migrations(admin, '000250')).toEqual(['20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql']);
       // O down vale para o banco inteiro: nesta transação (desfeita no fim) as tabelas de compras ficam vazias.
       for (const table of APPEND_ONLY) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
       for (const table of [...APPEND_ONLY, ...PURCHASE_TABLES]) await admin.query(`DELETE FROM ${table}`);

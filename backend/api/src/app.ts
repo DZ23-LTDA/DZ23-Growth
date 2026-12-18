@@ -157,6 +157,11 @@ import { registerInventoryCountRoutes, type InventoryCountPluginDependencies } f
 import { registerInventoryProductionRoutes, type InventoryProductionPluginDependencies } from './plugins/inventory-production.js';
 import { registerPurchaseXmlEntryRoutes, type PurchaseXmlEntryPluginDependencies } from './plugins/purchases-xml-entry.js';
 import { registerPosV2SalesRoutes, type PosV2SalesPluginDependencies } from './plugins/pos-v2-sales.js';
+import { registerInventoryAnalyticsRoutes, type InventoryAnalyticsPluginDependencies } from './plugins/inventory-analytics.js';
+import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies } from './plugins/purchases-payables.js';
+import { postgresPurchaseReceiptEffects } from './purchases/payables/index.js';
+import { registerServiceOrderExecutionRoutes, type ServiceOrderExecutionPluginDependencies } from './plugins/service-orders-execution.js';
+import { registerCardReconciliationRoutes, type CardReconciliationPluginDependencies } from './plugins/card-reconciliation.js';
 import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';
 import { postgresServiceOrderBackend } from './service-orders/index.js';
 import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
@@ -452,6 +457,14 @@ export async function buildApp(
   purchaseXmlEntry: PurchaseXmlEntryPluginDependencies = {},
   // F5-D3: venda do PDV v2 (vender, prévia, lista, cancelar com prévia). App de teste: backend de teste. Padrão: Postgres + TEF_PROVIDER.
   posV2Sales: PosV2SalesPluginDependencies = {},
+  // F5-B7: indicadores de estoque (curva ABC, giro e cobertura, mínimo/máximo e sugestão de compra). Só leitura. App de teste: em memória. Padrão: Postgres.
+  inventoryAnalytics: InventoryAnalyticsPluginDependencies = {},
+  // F5-C4: conta a pagar do recebimento (vínculo nota × recebimento manual) e custo de compra. App de teste: em memória. Padrão: Postgres.
+  purchasePayables: PurchasePayablesPluginDependencies = {},
+  // F5-E3: execução da OS (agenda, peças no estoque, mão de obra). App de teste: em memória. Padrão: Postgres (razão, reservas e agenda).
+  serviceOrdersExecution: ServiceOrderExecutionPluginDependencies = {},
+  // F5-D5: conciliação de cartões (arquivo do adquirente, casar, confirmar no financeiro, desfazer, pendências). App de teste: em memória. Padrão: Postgres.
+  cardReconciliation: CardReconciliationPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -891,12 +904,19 @@ export async function buildApp(
   // F5 onda 4 (junção): inventário (B5) e ficha técnica e produção simples (B6), sobre o razão v2.
   await registerInventoryCountRoutes(app, inventoryCounts);
   await registerInventoryProductionRoutes(app, inventoryProduction);
+  // F5 onda 5 (junção): indicadores de estoque (B7), leitura do razão v2 numa transação REPEATABLE READ READ ONLY.
+  await registerInventoryAnalyticsRoutes(app, inventoryAnalytics);
   await registerPurchaseOrdersRoutes(app, purchases);
   await registerPurchaseQuotationsRoutes(app, purchases);
+  // F5 onda 5 (junção): a conta a pagar e o último custo (C4) nascem no confirm da C2 e da C3 pela MESMA porta, na mesma
+  // transação; só no recebimento do Postgres (o app de teste passa o backend e a porta dele).
+  const purchaseReceiptEffects = postgresPurchaseReceiptEffects();
   // F5 onda 3 (junção): recebimento de compra (C2); usa app.access e app.auditTrail; razão de estoque pela porta (mesma tx).
-  await registerPurchaseReceiptsRoutes(app, purchaseReceipts);
+  await registerPurchaseReceiptsRoutes(app, purchaseReceipts.backend ? purchaseReceipts : { payable: purchaseReceiptEffects, ...purchaseReceipts });
   // F5 onda 4 (junção): entrada por XML (C3) — recebimento da C2 em modo XML, razão pela porta, nota recebida lida pela porta (mesma tx).
-  await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry);
+  await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry.backend ? purchaseXmlEntry : { payable: purchaseReceiptEffects, ...purchaseXmlEntry });
+  // F5 onda 5 (junção): vínculo da nota que chega depois do recebimento manual e leituras de custo (C4).
+  await registerPurchasePayablesRoutes(app, purchasePayables);
   await registerPosTerminalRoutes(app, posTerminals);
   // F5 onda 2 (junção): turno do PDV (D2) e maquininha/TEF (D4), depois dos terminais; usam app.access e app.auditTrail.
   await registerPosV2Routes(app, posV2);
@@ -904,9 +924,13 @@ export async function buildApp(
   // F5 onda 4 (junção): venda do PDV v2 (D3); usa app.access, app.auditTrail, app.pos e app.posSales (o plugin público do PDV
   // decora os dois antes).
   await registerPosV2SalesRoutes(app, posV2Sales);
+  // F5 onda 5 (junção): conciliação de cartões (D5); usa app.access e app.auditTrail; o financeiro da F3 pela porta (mesma tx).
+  await registerCardReconciliationRoutes(app, cardReconciliation);
   await registerServiceOrderRoutes(app, serviceOrders);
   // F5 onda 2 (junção): agenda tipada (E2), logo depois das ordens de serviço.
   await registerAppointmentRoutes(app, appointments);
+  // F5 onda 5 (junção): execução da OS (E3) — agenda, peças e mão de obra —, depois das OS e da agenda.
+  await registerServiceOrderExecutionRoutes(app, serviceOrdersExecution);
   // Junção F5 onda 1 (E1, juncoes.md item 8): o pedido do titular anonimiza também os aceites das OS do cliente, no MESMO
   // COMMIT (Postgres). Com loja própria (app de teste), quem passa a loja passa também os anonimizadores ligados.
   await registerPrivacySubjectsRoutes(app, {

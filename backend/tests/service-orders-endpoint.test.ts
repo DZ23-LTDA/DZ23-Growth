@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import { serviceOrderExecutionRouteAccess } from '../api/src/access-control/route-inventory/f5-os-execucao.js';
 import { serviceOrdersRouteAccess } from '../api/src/access-control/route-inventory/f5-ordens-servico.js';
 import { registerServiceOrderRoutes } from '../api/src/plugins/service-orders.js';
 import { createServiceOrderModule, inMemoryServiceOrderBackend } from '../api/src/service-orders/index.js';
@@ -108,8 +109,10 @@ const fill = (path: string) => path.replace(':attachmentId', UNKNOWN).replace(':
 describe('F5-E1: rotas da ordem de serviço', () => {
   it('toda rota do plugin tem decisão no fragmento f5-ordens-servico e vice-versa', async () => {
     const fixture = await buildFixture();
+    // F5-E3: as rotas da execução (`/api/service-orders/:id/{schedule,parts,labor}…`) são do fragmento f5-os-execucao.
+    const execution = new Set(Object.keys(serviceOrderExecutionRouteAccess.routes));
     const registered = fixture.app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/service-orders'))
+      .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/service-orders') && !execution.has(`${route.method} ${route.path}`))
       .map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(serviceOrdersRouteAccess.routes).sort());
     expect(registered).toHaveLength(17);

@@ -66,6 +66,7 @@ $f5d4_role$;
 --     "4111 1111 1111 1111 12/28" e "150 4111 1111 1111 1111" são cartão; data ISO com hora, referência com traços, CNPJ e
 --     chave de NF-e em grupos de 4 não são. FIX-F5-O4 (M2): o grupo de 4 que é o ANO de uma data dd[/.-]mm[/.-](19|20)aa
 --     (dia 1–31, mês 1–12, o mesmo separador) não conta como "vizinho de 4": "13/12/2026 4111 1111 1111 1111" é cartão.
+--   - Junção O5: um UUID (hexadecimal 8-4-4-4-12) vira uma letra antes de procurar: UUID nunca é cartão.
 -- Usada nos CHECKs do nsu, da referência do provedor, do motivo da recusa e do desfazimento, da bandeira e do carrinho: o app
 -- precisa de EXECUTE (CHECK roda com o papel de quem grava).
 CREATE FUNCTION dz23_private.f5_contains_card_number(p_value text) RETURNS boolean
@@ -93,6 +94,8 @@ DECLARE
 BEGIN
   -- Junção O4: todo hífen Unicode (U+00AD, U+2010–2015, U+2212) vira o hífen comum; NEL (U+0085) e U+180E viram espaço.
   v_text := pg_catalog.regexp_replace(p_value, '[\u00ad\u2010-\u2015\u2212]', '-', 'g');
+  -- Junção O5 (pendência d): um UUID (hexadecimal 8-4-4-4-12, sem hexadecimal colado) nunca é cartão: vira a letra u.
+  v_text := pg_catalog.regexp_replace(v_text, '(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f])', 'u', 'g');
   v_text := pg_catalog.regexp_replace(v_text, '[\t\n\v\f\r \u0085\u00a0\u1680\u180e\u2000-\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff]', ' ', 'g');
   v_text := pg_catalog.regexp_replace(v_text, ' {2,}', ' ', 'g');
   -- Um grupo de dígitos por vez, com o que vem depois dele até o próximo dígito (o separador, se for um). NULL no fim = fecha.
