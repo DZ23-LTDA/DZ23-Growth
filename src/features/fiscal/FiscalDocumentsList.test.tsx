@@ -420,22 +420,27 @@ describe("FiscalDocumentsList — notas emitidas com estado claro (F4-I1)", () =
   });
 
   it("sem violações de acessibilidade (lista, cartões e estados)", async () => {
-    const { container } = renderList();
+    const { container, client } = renderList();
     await screen.findByRole("link", { name: "Abrir a nota 1-101" });
+    // Toda consulta da tela termina antes do axe: uma que chegasse durante a análise geraria aviso de act (CI F5-O6).
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     await expectNoAxeViolations(container);
   });
 
   it("sem violações de acessibilidade em 390 px", async () => {
     setViewport(390);
-    const { container } = renderList();
+    const { container, client } = renderList();
     await screen.findByRole("link", { name: "Abrir a nota 1-101" });
+    // Toda consulta da tela termina antes do axe: uma que chegasse durante a análise geraria aviso de act (CI F5-O6).
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     await expectNoAxeViolations(container);
   });
 
   it("sem violações de acessibilidade no vazio e no erro", async () => {
     server.documents = [];
-    const { container } = renderList();
+    const { container, client } = renderList();
     await screen.findByText("Nenhuma nota fiscal emitida ainda");
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     await expectNoAxeViolations(container);
   });
 });
